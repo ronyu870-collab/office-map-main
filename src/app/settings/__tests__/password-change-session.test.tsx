@@ -53,8 +53,8 @@ afterEach(async () => {
 
 async function seed(trusted: boolean, expiresIn = 3600) {
   const { setTrustedDevice, deviceAwareAuthStorage } = await import('@/src/services/trustedDevice');
-  setTrustedDevice(trusted);
   const session = fixture.issueSession(expiresIn);
+  setTrustedDevice(session.user.id, trusted, 'sb-fixture-auth-token');
   deviceAwareAuthStorage.setItem('sb-fixture-auth-token', JSON.stringify(session));
   const { clearSessionCache } = await import('@/src/services/Auth'); clearSessionCache();
   return session;
@@ -73,6 +73,12 @@ describe('password change through actual page, route, SDK, storage and session p
   ])('returns home, survives same-browser reload and logout/new-password login (%j)', async ({ trusted, required }) => {
     fixture.setRequired(required);
     const previous = await seed(trusted);
+    const draftKey = `quarterly-draft:v1:${previous.user.id}:2026:Q4:GradeA`;
+    const queryKey = `trusted-query:last:${previous.user.id}`;
+    const handoffKey = 'colliers-ai-v2:handoff:old-session';
+    localStorage.setItem(draftKey, 'keep');
+    sessionStorage.setItem(queryKey, 'old query');
+    sessionStorage.setItem(handoffKey, 'old handoff');
     const view = render(<App />);
     await submit();
     await waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/'));
@@ -81,6 +87,9 @@ describe('password change through actual page, route, SDK, storage and session p
     expect(navigation.replace).not.toHaveBeenCalledWith('/settings?required=1');
     const changed = (await client.auth.getSession()).data.session;
     expect(changed?.access_token).not.toBe(previous.access_token);
+    expect(sessionStorage.getItem(queryKey)).toBeNull();
+    expect(sessionStorage.getItem(handoffKey)).toBeNull();
+    expect(localStorage.getItem(draftKey)).toBe('keep');
     expect(changed?.user.app_metadata.must_change_password).toBe(false);
     expect(fixture.required).toBe(false);
     expect(fixture.audits.filter(row => row.action_type === 'CHANGE_PASSWORD')).toHaveLength(1);
@@ -94,7 +103,12 @@ describe('password change through actual page, route, SDK, storage and session p
     await waitFor(() => expect(screen.getByTestId('session')).toHaveTextContent('authenticated:false'));
     expect(navigation.replace).not.toHaveBeenCalledWith('/settings?required=1');
 
+    sessionStorage.setItem(queryKey, 'new query');
+    sessionStorage.setItem('__impersonation_state', 'old simulation');
     await act(async () => { await auth.signOut(); });
+    expect(sessionStorage.getItem(queryKey)).toBeNull();
+    expect(sessionStorage.getItem('__impersonation_state')).toBeNull();
+    expect(localStorage.getItem(draftKey)).toBe('keep');
     expect((await client.auth.getSession()).data.session).toBeNull();
     expect(sessionStorage.getItem('__auth_session_cache')).toBeNull();
     await expect(auth.signInWithPassword({ email: fixture.email, password: fixture.temporaryPassword, phone: fixture.phone })).rejects.toThrow('登录失败');

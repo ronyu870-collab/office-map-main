@@ -4,7 +4,7 @@ import { useChat } from '@ai-sdk/react';
 import { generateId, type UIMessage } from 'ai';
 import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
@@ -17,7 +17,7 @@ import { cleanConversationTitle } from '../conversation-title';
 import { aiConversationId } from '../conversation-link';
 import { WorkspaceState } from './ColliersAiErrorBoundary';
 import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
-import { clearDrafts, isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
+import { isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
 import { MessageContent, toolProgress, toolProgressSteps } from './MessageContent';
 import { activeMentionQuery, appendImageBriefPrompt, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
@@ -58,17 +58,13 @@ export function ColliersAiWorkspace() {
   const loginId = session && (getSessionIdFromAccessToken(session.session.access_token) ?? session.sessionId);
   const draftScope = status === 'authenticated' && session && loginId
     ? JSON.stringify([session.session.user.id, session.user.id, loginId]) : null;
-  const previous = useRef<string | null>(null);
   const scope = JSON.stringify([status, draftScope, session?.role, targetUserId]);
-  useEffect(() => {
-    if (status === 'loading') return;
-    if (status === 'unauthenticated' || isImpersonating || previous.current && previous.current !== scope) clearDrafts();
-    previous.current = scope;
-  }, [scope, status, isImpersonating]);
+  const actorId = session?.session?.user.id;
+  const effectiveId = session?.user.id;
+  const identity = useMemo(() => status === 'authenticated' && actorId && effectiveId
+    ? { actorId, effectiveId } : null, [status, actorId, effectiveId]);
   if (status === 'loading' || isStopping) return <WorkspaceState title="正在检查访问权限" loading />;
   if (isImpersonating) return <WorkspaceState title="当前处于身份模拟模式" description="退出模拟后，可使用自己的账号访问 Colliers AI。" />;
-  const identity = status === 'authenticated' && session
-    ? { actorId: session.session.user.id, effectiveId: session.user.id } : null;
   return <AccessGate key={scope} draftScope={draftScope} identity={identity} />;
 }
 
@@ -84,9 +80,8 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
     else if (code === 'FEATURE_DISABLED') setAccess('disabled');
     else if (workspaceAccess && code === 'FORBIDDEN') setAccess('forbidden');
     else return false;
-    if (code !== 'FEATURE_DISABLED') clearDrafts(draftScope ?? undefined);
     return true;
-  }, [draftScope]);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void fetchAiStatus(controller.signal).then(result => {
@@ -100,9 +95,6 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
     }).finally(() => { if (!controller.signal.aborted) setCheckingModel(false); });
     return () => controller.abort();
   }, [attempt, checkSession]);
-  useEffect(() => {
-    if (access === 'login' || access === 'forbidden') clearDrafts(draftScope ?? undefined);
-  }, [access, draftScope]);
 
   switch (access) {
     case 'loading': return <WorkspaceState title="正在检查访问权限" loading />;
@@ -226,12 +218,12 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   useEffect(() => {
     writeDrafts(draftScope, savedDrafts.current, excludedDrafts.current);
     const url = new URL(window.location.href);
-    if (entry.handoffId !== null) removeQuestionHandoff(entry.handoffId);
+    if (entry.handoffId !== null) removeQuestionHandoff(entry.handoffId, identity);
     if (url.searchParams.get('new') !== '1' && !url.searchParams.has('handoff')) return;
     if (url.searchParams.get('new') === '1') url.searchParams.delete('conversation');
     for (const key of ['new', 'handoff', 'aiIntent', 'aiBuilding']) url.searchParams.delete(key);
     window.history.replaceState(null, '', url);
-  }, [draftScope, entry.handoffId]);
+  }, [draftScope, entry.handoffId, identity]);
 
   const markUnreadable = useCallback((id: string, error: unknown) => {
     setUnavailableHistory(current => new Set([...current, id]));

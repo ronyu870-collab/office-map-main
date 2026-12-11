@@ -22,7 +22,7 @@ vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ sta
 vi.mock('@/src/services/intelligenceApi', () => ({ readProposalCandidates: fixture.read }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 import { getProposalDraftScope, PROPOSAL_DRAFT_EVENT } from '@/src/lib/intelligence/proposalDraft';
-import { PROPOSAL_DRAFT_STORAGE_KEY } from '@/src/lib/intelligence/proposalDraftStorage';
+import { proposalDraftStorageKey } from '@/src/lib/intelligence/proposalDraftStorage';
 import { ProposalWorkspace } from '../ProposalWorkspace';
 
 const draft: ProposalDraft = { version: 1, clientName: '', requirementFingerprint: 'fixture', proposalReference: 'original-result', updatedAt: '2026-11-10T00:00:00Z',
@@ -32,7 +32,8 @@ const draft: ProposalDraft = { version: 1, clientName: '', requirementFingerprin
   items: [{ buildingId: 'alpha', buildingName: '合成甲楼', addedAt: '2026-11-10' }, { buildingId: 'beta', buildingName: '合成乙楼', addedAt: '2026-11-10' }],
 };
 function setDraft(next = draft) {
-  window.sessionStorage.setItem(PROPOSAL_DRAFT_STORAGE_KEY, JSON.stringify({ scope: getProposalDraftScope(currentSession()), draft: next }));
+  const scope = getProposalDraftScope(currentSession())!;
+  window.sessionStorage.setItem(proposalDraftStorageKey(scope), JSON.stringify({ scope, draft: next }));
   window.dispatchEvent(new Event(PROPOSAL_DRAFT_EVENT));
 }
 const names = () => screen.getAllByRole('article').map(article => within(article).getByRole('heading', { level: 2 }).textContent);
@@ -166,11 +167,13 @@ it('never shows a previous account’s client name or re-reads its candidate IDs
   await act(async () => { fireEvent.blur(name); });
   expect(name).toHaveValue('上一账号的合成客户');
 
+  const previousScope = getProposalDraftScope(currentSession())!;
   fixture.user = 'operator-two'; fixture.operator = 'operator-two'; fixture.token = 'token-two'; fixture.login = 'login-two';
   view.rerender(<ProposalWorkspace />);
   expect(await screen.findByText('还没有客户方案草稿')).toBeInTheDocument();
   expect(screen.queryByDisplayValue('上一账号的合成客户')).not.toBeInTheDocument();
-  expect(window.sessionStorage.getItem(PROPOSAL_DRAFT_STORAGE_KEY)).toBeNull();
+  expect(window.sessionStorage.getItem(proposalDraftStorageKey(previousScope))).toContain('上一账号的合成客户');
+  expect(window.sessionStorage.getItem(proposalDraftStorageKey(getProposalDraftScope(currentSession())!))).toBeNull();
   expect(fixture.read).toHaveBeenCalledTimes(1);
 });
 

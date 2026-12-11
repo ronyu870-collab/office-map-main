@@ -236,4 +236,15 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(request.mock.calls[0][0]).toBe(request.mock.calls[1][0]);
   });
 
+  it('distinguishes a fresh server write from a reused cached receipt via submitWithOutcome', async () => {
+    const { storage } = memoryStorage();
+    const send = vi.fn().mockResolvedValue(receipt);
+    const attempt = new QuarterlySubmissionAttempt(identity, storage);
+    expect(await attempt.submitWithOutcome(batch(100), send)).toEqual({ receipt, reused: false });
+    expect(await attempt.submitWithOutcome(batch(100), send)).toEqual({ receipt, reused: true });
+    expect(await new QuarterlySubmissionAttempt(identity, storage).submitWithOutcome(batch(100), send)).toEqual({ receipt, reused: true });
+    expect(await new QuarterlySubmissionAttempt(identity, storage).submitWithOutcome(batch(200), send)).toEqual({ receipt, reused: false });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
 });

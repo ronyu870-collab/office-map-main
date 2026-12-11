@@ -18,7 +18,6 @@ vi.mock("@/src/components/SessionProvider", () => ({ useAppSession: () => sessio
 vi.mock("@/src/services/Auth", () => ({ signInWithPassword: vi.fn() }));
 vi.mock("@/src/utils/audit", () => ({ logActionImmediate: vi.fn() }));
 vi.mock("@/src/utils/performanceLogger", () => ({ perfStart: vi.fn(), perfEnd: vi.fn(), perfMark: vi.fn() }));
-vi.mock("@/src/services/trustedDevice", () => ({ setTrustedDevice: vi.fn() }));
 vi.mock("@/src/services/passwordChangeNotice", () => ({
   hasPasswordChangeNotice: () => false,
   setPasswordChangeNotice: vi.fn(),

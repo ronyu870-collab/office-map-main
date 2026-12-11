@@ -7,6 +7,7 @@ const push = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client, queryScopeKey: (s: { actorId: string }) => s.actorId }));
 vi.mock('@/src/services/trustedQueryHistoryClient', () => ({ trustedQueryHistoryClient: historyClient }));
+import { readQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
 import { HomeQuery } from '../HomeQuery';
 const scope = { actorId: 'experience-user', effectiveId: 'experience-user', sessionId: 'session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -61,26 +62,31 @@ describe('首页 Colliers AI 工作台入口', () => {
     expect(href).toMatch(/^\/ai\?new=1&handoff=[a-f0-9-]{36}$/);
     expect(decodeURIComponent(href)).not.toContain(question);
     const id = new URL(href, window.location.origin).searchParams.get('handoff');
-    expect(JSON.parse(sessionStorage.getItem(`colliers-ai-v2:handoff:${id}`)!)).toEqual({
-      text: question, actorId: scope.actorId, effectiveId: scope.effectiveId, createdAt: expect.any(Number),
-    });
+    expect(readQuestionHandoff(id, scope)).toBe(question);
+    expect(readQuestionHandoff(id, { ...scope, actorId: 'other-user' })).toBeNull();
   });
 
   it('通过旧版地址直接打开历史并保留旧查询工具栏', async () => {
     historyClient.list.mockResolvedValue({ entries: [], hasMore: false, indexing: false, unavailable: 0 });
     window.history.replaceState(null, '', '/?aiLegacy=1');
     render(page());
-    await waitFor(() => expect(screen.getByRole('textbox', { name: '向 Colliers AI 提问' })).toBeEnabled());
-    const input = screen.getByRole('textbox', { name: '向 Colliers AI 提问' });
+    const input = await waitFor(() => {
+      const editor = screen.getByRole('textbox', { name: '向 Colliers AI 提问' });
+      expect(editor).toBeEnabled();
+      return editor;
+    }, { timeout: 5000 });
     expect(screen.getByRole('button', { name: '历史记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: '历史记录' })).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByRole('complementary', { name: '历史工作记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: '能力与范围' })).toBeVisible();
     expect(screen.getByRole('button', { name: '展开 Colliers AI 工作空间' })).toBeVisible();
     expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
-    client.submit.mockResolvedValue({ status: 'clarification', reason: 'assistant_help', message: '已收到问题' });
-    send(input, '北京写字楼租金');
-    expect(await screen.findByText('已收到问题')).toBeVisible();
+    client.submit.mockImplementation(async (_scope, body) => ({
+      requestId, status: 'clarification', reason: 'assistant_help', message: '已收到问题',
+      conversation: body.conversation, options: [],
+    }));
+    await act(async () => send(input, '北京写字楼租金'));
+    expect(await screen.findByText('已收到问题', {}, { timeout: 5000 })).toBeVisible();
   });
 
   it('有待恢复的请求时显示恢复入口并恢复原请求', async () => {

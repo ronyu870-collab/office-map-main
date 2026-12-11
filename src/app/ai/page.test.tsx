@@ -13,11 +13,11 @@ import { STARTER_PROMPTS, type ConversationSummary, type ToolOutputPayload } fro
 import AiPage from './page';
 
 const mocks = vi.hoisted(() => ({
-  session: vi.fn(), appSession: vi.fn(), setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(),
+  impersonating: false, session: vi.fn(), appSession: vi.fn(), setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn(),
   createUrl: vi.fn(), revokeUrl: vi.fn(),
 }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: mocks.appSession }));
-vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: mocks.impersonating }) }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: mocks.session }));
 vi.mock('echarts/core', () => ({
   use: vi.fn(), init: () => ({ setOption: mocks.setOption, resize: mocks.resize, dispose: mocks.dispose }),
@@ -318,6 +318,7 @@ async function sendQuestion(text = '核查 CBD 第三季度数据') {
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  mocks.impersonating = false;
   mocks.appSession.mockReturnValue(login());
   mocks.session.mockResolvedValue({ session: { access_token: 'fixture-token' } });
   mocks.createUrl.mockReturnValue('blob:fixture');
@@ -468,7 +469,9 @@ describe('首页问题交接', () => {
   function openHandoff(owner = identity) {
     const href = createQuestionHandoff(question, owner)!;
     window.history.replaceState(null, '', href + '&view=research#composer');
-    return 'colliers-ai-v2:handoff:' + new URLSearchParams(window.location.search).get('handoff');
+    return 'colliers-ai-v2:handoff:' + JSON.stringify([
+      owner.actorId, owner.effectiveId, new URLSearchParams(window.location.search).get('handoff'),
+    ]);
   }
 
   afterEach(() => window.history.replaceState(null, '', '/ai'));
@@ -516,7 +519,8 @@ describe('首页问题交接', () => {
 
     render(<AiPage />);
     expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
-    await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
+    if (reason === 'expired') await waitFor(() => expect(sessionStorage.getItem(key)).toBeNull());
+    else expect(sessionStorage.getItem(key)).not.toBeNull();
     expect(persistedDrafts()).not.toContain(question);
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   });
@@ -1186,11 +1190,25 @@ describe('/ai', () => {
       mocks.appSession.mockReturnValue(identity);
       view.rerender(<AiPage />);
       expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('');
-      expect(persistedDrafts()).toBe('');
+      expect(persistedDrafts()).toContain('离开前正在写');
     }
   });
 
-  it.each([['UNAUTHENTICATED', 401], ['FORBIDDEN', 403]])('访问失效 %s 时清理此前的内部草稿', async (code, statusCode) => {
+  it('模拟期间不加载真实账号的草稿，退出模拟后恢复原草稿', async () => {
+    mockApi();
+    const view = render(<AiPage />);
+    fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '管理员正在编辑的草稿' } });
+    mocks.impersonating = true;
+    view.rerender(<AiPage />);
+    expect(screen.getByRole('heading', { name: '当前处于身份模拟模式' })).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+    expect(persistedDrafts()).toContain('管理员正在编辑的草稿');
+    mocks.impersonating = false;
+    view.rerender(<AiPage />);
+    expect(await screen.findByRole('textbox', { name: '输入问题' })).toHaveValue('管理员正在编辑的草稿');
+  });
+
+  it.each([['UNAUTHENTICATED', 401], ['FORBIDDEN', 403]])('访问失效 %s 时隐藏账号草稿', async (code, statusCode) => {
     mockApi();
     const view = render(<AiPage />);
     fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '失效前的正文' } });
@@ -1199,10 +1217,11 @@ describe('/ai', () => {
     mockApi({ status: () => apiError(code, statusCode) });
     render(<AiPage />);
     await screen.findByRole('heading', { name: code === 'FORBIDDEN' ? '暂未开通 AI 助手权限' : '请登录后使用 Colliers AI' });
-    expect(persistedDrafts()).toBe('');
+    expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+    expect(persistedDrafts()).toContain('失效前的正文');
   });
 
-  it('登出主动清除持久化草稿', async () => {
+  it('登出后隐藏账号草稿', async () => {
     mockApi();
     const view = render(<AiPage />);
     fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '登出前的正文' } });
@@ -1211,7 +1230,8 @@ describe('/ai', () => {
     mocks.session.mockResolvedValueOnce(null);
     view.rerender(<AiPage />);
     await screen.findByRole('heading', { name: '请登录后使用 Colliers AI' });
-    expect(persistedDrafts()).toBe('');
+    expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
+    expect(persistedDrafts()).toContain('登出前的正文');
   });
 
   it.each([['CONFLICT', 409], ['NOT_FOUND', 404], ['FORBIDDEN', 403]])('历史追问失败 %s 时与新会话草稿分槽', async (code, statusCode) => {

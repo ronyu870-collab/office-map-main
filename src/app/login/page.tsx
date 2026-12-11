@@ -10,7 +10,6 @@ import { useLanguage } from '@/src/i18n/useLanguage';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { logActionImmediate } from '@/src/utils/audit';
 import { perfStart, perfEnd, perfMark } from '@/src/utils/performanceLogger';
-import { setTrustedDevice } from '@/src/services/trustedDevice';
 import { hasPasswordChangeNotice, setPasswordChangeNotice, subscribeToPasswordChangeNotice } from '@/src/services/passwordChangeNotice';
 import { Button, IconButton, Input } from '@/src/components/ui';
 import { isEditorialVisualPreview } from '@/src/utils/visualPreview';
@@ -63,8 +62,7 @@ export default function LoginPage() {
 
     try {
       perfStart('登录-验证凭据');
-      setTrustedDevice(trustDevice);
-      await signInWithPassword({ email: email.trim(), password, phone: phone.trim() });
+      await signInWithPassword({ email: email.trim(), password, phone: phone.trim(), trustDevice });
       setPasswordChangeNotice(false);
       perfEnd('登录-验证凭据');
 

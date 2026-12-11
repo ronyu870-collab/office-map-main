@@ -1,5 +1,5 @@
 const LEGACY_PROPOSAL_DRAFT_KEY = 'colliers:intelligence-proposal-draft:v1';
-export const PROPOSAL_DRAFT_STORAGE_KEY = 'colliers:intelligence-proposal-draft:v2';
+const LEGACY_OWNED_DRAFT_KEY = 'colliers:intelligence-proposal-draft:v2';
 
 export function getProposalDraftStorage(): Storage | null {
   try {
@@ -14,13 +14,25 @@ export function clearUnownedProposalDraft(target: Storage) {
   target.removeItem(LEGACY_PROPOSAL_DRAFT_KEY);
 }
 
-export function clearProposalDraftStorage() {
-  const target = getProposalDraftStorage();
-  if (!target) return;
+export const proposalDraftStorageKey = (scope: string) =>
+  `colliers:intelligence-proposal-draft:v3:${encodeURIComponent(scope)}`;
+
+/** Promote the older single-slot record using its original verified scope. */
+export function migrateLegacyProposalDraft(target: Storage) {
+  clearUnownedProposalDraft(target);
+  const raw = target.getItem(LEGACY_OWNED_DRAFT_KEY);
+  if (!raw) return;
+
   try {
-    target.removeItem(PROPOSAL_DRAFT_STORAGE_KEY);
-    clearUnownedProposalDraft(target);
-  } catch {
-    // Storage can be unavailable; the authenticated UI still drops its scope.
+    const record = JSON.parse(raw);
+    const scope: unknown = typeof record?.scope === 'string' ? JSON.parse(record.scope) : null;
+    if (Array.isArray(scope) && scope.length === 4 && scope.every(value => typeof value === 'string' && value)) {
+      const key = proposalDraftStorageKey(record.scope);
+      if (target.getItem(key) === null) target.setItem(key, raw);
+    }
+  } catch (error) {
+    // Keep a recoverable legacy record if the new key could not be written.
+    if (!(error instanceof SyntaxError)) throw error;
   }
+  target.removeItem(LEGACY_OWNED_DRAFT_KEY);
 }

@@ -466,7 +466,8 @@
     ],
     "file": "src/app/search/search.focus.test.tsx",
     "cases": [
-      "keeps unified search focus and caret across loading, results, and Chinese composition"
+      "keeps unified search focus and caret across loading, results, and Chinese composition",
+      "keeps the active search and expanded results mounted across token renewal"
     ]
   },
   {

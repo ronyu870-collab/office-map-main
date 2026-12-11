@@ -20,11 +20,10 @@ import {
   getSessionFast,
   type AuthSessionResult,
 } from '@/src/services/Auth';
-import { getTrustedDeviceRemainingMs, isTrustedDevice } from '@/src/services/trustedDevice';
+import { getTrustedDeviceRemainingMs } from '@/src/services/trustedDevice';
 import { isPasswordSignInPending, subscribeToPasswordSignIn } from '@/src/services/passwordSignInTransition';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
-import { clearDrafts as clearColliersAiDrafts } from '@/src/features/colliers-ai/client/drafts';
-import { clearProposalDraftStorage } from '@/src/lib/intelligence/proposalDraftStorage';
+import { clearBrowserSessionResidue } from '@/src/services/browserSessionResidue';
 import { isPitchSharePath } from '@/src/lib/pitch/workspace/shareLink';
 
 export type AppSessionStatus = 'loading' | 'authenticated' | 'unauthenticated';
@@ -91,16 +90,6 @@ export function useAppSession(): AppSessionContextValue {
   return context ?? standalone;
 }
 
-function clearQueryRecoveryReferences() {
-  clearColliersAiDrafts();
-  try {
-    for (let index = sessionStorage.length - 1; index >= 0; index--) {
-      const key = sessionStorage.key(index);
-      if (key?.startsWith('trusted-query:last:')) sessionStorage.removeItem(key);
-    }
-  } catch { /* Storage is optional. */ }
-}
-
 /**
  * Root session owner.
  *
@@ -117,9 +106,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [session, setResolvedSession] = useState<AuthSessionResult | null>(null);
   const publishedSessionRef = useRef<AuthSessionResult | null>(null);
   const setSession = useCallback((value: AuthSessionResult | null) => {
-    const previous = publishedSessionRef.current;
-    if (previous && (!value || previous.user.id !== value.user.id || previous.session.user.id !== value.session.user.id
-      || previous.role !== value.role || previous.sessionId !== value.sessionId)) clearQueryRecoveryReferences();
     publishedSessionRef.current = value;
     setResolvedSession(value);
   }, []);
@@ -195,17 +181,22 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pathname, router, session, status]);
 
+  const hasCredential = Boolean(session?.session);
+  const actorId = session?.session?.user?.id;
+  const appSessionId = session?.sessionId;
   useEffect(() => {
     sessionManagerRef.current?.stop();
     sessionManagerRef.current = null;
 
-    if (pathname === '/login' || status !== 'authenticated' || !session?.session) {
+    if (pathname === '/login' || status !== 'authenticated' || !hasCredential) {
       return;
     }
 
     let trustedExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const expireTrustedSession = async () => {
+      clearBrowserSessionResidue();
+      clearSessionCache();
       try {
         await supabase.auth.signOut();
       } finally {
@@ -216,17 +207,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    if (isTrustedDevice()) {
-      const remaining = getTrustedDeviceRemainingMs();
-      if (remaining !== null) {
-        trustedExpiryTimer = setTimeout(() => {
-          void expireTrustedSession();
-        }, remaining);
-      }
-
-      return () => {
-        if (trustedExpiryTimer) clearTimeout(trustedExpiryTimer);
-      };
+    const remaining = getTrustedDeviceRemainingMs(actorId);
+    if (remaining !== null) {
+      trustedExpiryTimer = setTimeout(() => {
+        void expireTrustedSession();
+      }, remaining);
+      return () => { if (trustedExpiryTimer) clearTimeout(trustedExpiryTimer); };
     }
 
     const manager = new SessionManager({
@@ -234,6 +220,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       warningTime: 2 * 60 * 1000,
       throttleInterval: 2000,
       onLogout: async () => {
+        clearBrowserSessionResidue();
+        clearSessionCache();
         try {
           await supabase.auth.signOut();
         } catch (error) {
@@ -264,7 +252,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       }
       if (trustedExpiryTimer) clearTimeout(trustedExpiryTimer);
     };
-  }, [pathname, handlesSignOutInPlace, router, session, setSession, status]);
+  }, [pathname, handlesSignOutInPlace, router, hasCredential, actorId, appSessionId, setSession, status]);
 
   useEffect(() => subscribeToPasswordSignIn(transition => {
     sessionGenerationRef.current += 1;
@@ -281,12 +269,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, authSession) => {
       if (event === 'SIGNED_OUT') {
-        clearQueryRecoveryReferences();
+        clearBrowserSessionResidue();
         setAllowHomeNavigation(false);
         sessionGenerationRef.current += 1;
         inFlightSessionRef.current = null;
         clearSessionCache();
-        clearProposalDraftStorage();
         setSession(null);
         setStatus('unauthenticated');
         setShowWarning(false);
@@ -305,7 +292,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           const nextLogin = getSessionIdFromAccessToken(authSession.access_token);
           if (authSession.user.id !== previous.user.id || (previousLogin && nextLogin && previousLogin !== nextLogin)) {
             // Stop the prior workspace before the new role/profile read resolves.
-            clearProposalDraftStorage();
+            clearBrowserSessionResidue();
             setSession(null);
             setStatus('loading');
             setShowWarning(false);

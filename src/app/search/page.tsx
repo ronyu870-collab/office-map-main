@@ -69,7 +69,7 @@ export default function BrokerSearchPage() {
   if (status === 'unauthenticated') return <div className="p-5"><Link href="/login">登录后使用统一搜索</Link></div>;
   if (status !== 'authenticated' || !session || session.user.app_metadata?.must_change_password) return <LoadingState label="正在确认访问权限" />;
   if (!canAccessModule('map', session.role)) return <div className="p-5">当前账号无法访问搜索。</div>;
-  return <SearchWorkspace key={JSON.stringify([session.user.id, session.role, session.session.access_token, targetUserId, targetRole])} companyAccess={canAccessModule('lease-submission', targetRole ?? session.role)} />;
+  return <SearchWorkspace key={JSON.stringify([session.user.id, session.role, targetUserId, targetRole])} companyAccess={canAccessModule('lease-submission', targetRole ?? session.role)} />;
 }
 
 function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {

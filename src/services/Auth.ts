@@ -1,5 +1,7 @@
 import type { Session, User } from '@supabase/supabase-js';
-import { supabase } from './supabaseClient';
+import { getAuthStorageKey, supabase } from './supabaseClient';
+import { deviceAwareAuthStorage, setTrustedDevice } from './trustedDevice';
+import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { clearMapReadCache } from './mapReadCache';
 import { clearCompareSnapshot } from './compareSnapshot';
 import { isPasswordSignInPending, runPasswordSignIn } from './passwordSignInTransition';
@@ -102,9 +104,15 @@ function readSessionCache(): AuthSessionResult | null {
       typeof parsed.data?.user?.id === 'string' &&
       typeof parsed.data?.session?.access_token === 'string';
 
-    if (isValid) return parsed.data ?? null;
+    if (isValid && parsed.data) {
+      const persisted: unknown = JSON.parse(deviceAwareAuthStorage.getItem(getAuthStorageKey()) ?? 'null');
+      const current = persisted as Partial<Session> | null;
+      if (current?.user?.id === parsed.data.user.id &&
+        current.access_token === parsed.data.session.access_token &&
+        (!current.expires_at || current.expires_at * 1000 > Date.now())) return parsed.data;
+    }
 
-    // 旧版本或其他 Supabase 项目的缓存不能跨迁移继续使用。
+    // 只有 SDK 仍在使用这份有效凭据时，应用会话缓存才可复用。
     sessionStorage.removeItem(AUTH_SESSION_CACHE_KEY);
   } catch (error) {
     console.warn('读取会话缓存失败，已忽略旧缓存:', error);
@@ -157,6 +165,7 @@ export async function signInWithPassword(params: {
   email: string;
   password: string;
   phone: string;
+  trustDevice?: boolean;
 }): Promise<AuthSessionResult> {
   const email = params.email?.trim();
   const password = params.password ?? '';
@@ -165,10 +174,11 @@ export async function signInWithPassword(params: {
   if (!password) throw new TypeError('signInWithPassword: password 不能为空');
   if (!phone || !/^\d{11}$/.test(phone)) throw new TypeError('signInWithPassword: 手机号必须为 11 位数字');
 
-  return runPasswordSignIn(() => verifyPasswordSignIn(email, password, phone));
+  return runPasswordSignIn(() => verifyPasswordSignIn(email, password, phone, params.trustDevice));
 }
 
-async function verifyPasswordSignIn(email: string, password: string, phone: string): Promise<AuthSessionResult> {
+async function verifyPasswordSignIn(email: string, password: string, phone: string, trustDevice?: boolean): Promise<AuthSessionResult> {
+  clearBrowserSessionResidue();
   clearSessionCache();
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) throw new Error(`登录失败：${error.message}`);
@@ -225,6 +235,9 @@ async function verifyPasswordSignIn(email: string, password: string, phone: stri
   if (sessionError || !current.session || !sameCredential(data.session, current.session)) {
     throw new Error('登录状态已变化，请重新登录');
   }
+  if (trustDevice !== undefined) {
+    try { setTrustedDevice(userId, trustDevice, getAuthStorageKey()); } catch { /* Device persistence is optional. */ }
+  }
   const result = { user: current.session.user, session: current.session, role, displayName, sessionId };
 
   // 缓存预热：登录成功后立即写入缓存（跳转到首页后瞬间命中，无需再查库）
@@ -242,11 +255,14 @@ export async function signOut(): Promise<void> {
     await updateSessionId(user.id, null);
   }
 
-  // 清除客户端缓存
+  clearBrowserSessionResidue();
   clearSessionCache();
-
-  const { error } = await supabase.auth.signOut();
-  if (error) throw new Error(`登出失败：${error.message}`);
+  try {
+    const { error } = await supabase.auth.signOut();
+    if (error) throw new Error(`登出失败：${error.message}`);
+  } finally {
+    clearSessionCache();
+  }
 }
 
 export async function getSession(): Promise<AuthSessionResult | null> {
