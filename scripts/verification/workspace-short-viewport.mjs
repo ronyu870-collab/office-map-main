@@ -19,6 +19,10 @@ export async function verifyShortViewport(page, { base }) {
       const c = window.__workspaceMap.getCenter(), lng = c.getLng?.() ?? c.lng, lat = c.getLat?.() ?? c.lat;
       return Math.abs(lng - before[0]) > .000001 || Math.abs(lat - before[1]) > .000001;
     }, cameraBefore);
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.map-workspace-layout[data-map-layout-ready="true"] > .map-workspace-right[data-open]');
+      return pane && pane.getAnimations().every(animation => animation.playState === 'finished');
+    });
     const mapStrip = await page.evaluate(() => document.querySelector('.map-workspace-right[data-open]').getBoundingClientRect().top - document.querySelector('#map-container').getBoundingClientRect().top);
     assert.ok(mapStrip >= 82, `region keeps real map room below short tools: ${mapStrip}`);
     await page.screenshot({ path: `/tmp/map-short-region-${viewport.width}.png`, animations: 'disabled' });

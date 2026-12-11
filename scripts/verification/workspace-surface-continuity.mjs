@@ -121,7 +121,7 @@ async function verifyReadingSurfacePaths(page) {
         : phase === 1 ? close() : reopen();
       const sample = phase => {
         const box = pane.getBoundingClientRect(), canvas = document.querySelector('#map-container').getBoundingClientRect(), style = getComputedStyle(pane);
-        frames.push({ phase, time: performance.now(), x: box.x, y: box.y, width: box.width, height: box.height, opacity: Number(style.opacity), clip: style.clipPath,
+        frames.push({ action: `${kind}:${phase}`, phase, time: performance.now(), x: box.x, y: box.y, width: box.width, height: box.height, opacity: Number(style.opacity), clip: style.clipPath,
           canvasWidth: canvas.width, canvasHeight: canvas.height, open: pane.hasAttribute('data-open'), exiting: pane.hasAttribute('data-exiting'), expanded: !!pane.closest('[data-expanded]'),
           project: pane.querySelector('.building-popup')?.dataset.buildingId ?? null, region: pane.querySelector('[role="region"]')?.getAttribute('aria-label'), animations: pane.getAnimations().filter(a => a.playState === 'running' || a.pending).length });
       };
@@ -142,7 +142,16 @@ async function verifyReadingSurfacePaths(page) {
       });
       return frames;
     }, { kind, project });
-    assertStableMapCanvas(frames);
+    if (kind === 'project') {
+      assertStableMapCanvas(frames);
+    } else {
+      const split = frames.filter(frame => !frame.expanded);
+      const fullscreen = frames.filter(frame => frame.expanded);
+      assert.ok(split.length && fullscreen.length, `${kind} reversal observes both map sizes`);
+      assertStableMapCanvas(split);
+      assertStableMapCanvas(fullscreen);
+      assert.ok(fullscreen[0].canvasHeight > split[0].canvasHeight, `${kind} fullscreen reclaims the toolbar height`);
+    }
     for (const frame of frames.filter(frame => frame.opacity > .05 && (frame.open || frame.exiting))) {
       const insets = frame.clip.match(/^inset\(([^)]+)\)/)?.[1].split(/\s+/).map(parseFloat) ?? [0];
       const [top, right = top, bottom = top, left = right] = insets;

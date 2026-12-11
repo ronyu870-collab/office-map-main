@@ -176,15 +176,19 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
       state[side] = open;
     }
   }, [accessibleLeft, accessibleRight]);
+  const fullscreenReading = expanded && accessibleRight && (kind === 'submarket' || kind === 'building');
   React.useLayoutEffect(() => {
     if (!expanded) return;
     const workbench = root.current?.closest('.map-workbench-page');
     // Disclosure content is portalled, so hiding the toolbar alone cannot dismiss it.
-    workbench?.querySelectorAll<HTMLDetailsElement>('.map-workbench-tools .map-disclosure[open], aside[inert] .map-disclosure[open]')
+    const hiddenDisclosures = fullscreenReading
+      ? '.map-workbench-tools .map-disclosure[open], aside[inert] .map-disclosure[open]'
+      : 'aside[inert] .map-disclosure[open]';
+    workbench?.querySelectorAll<HTMLDetailsElement>(hiddenDisclosures)
       .forEach(details => { details.open = false; });
     const aside = accessibleRight ? rightRef.current : leftRef.current;
     if (aside && !aside.contains(document.activeElement)) aside.focus({ preventScroll: true });
-  }, [expanded, accessibleRight, contentKey]);
+  }, [expanded, accessibleRight, contentKey, fullscreenReading]);
   const blurPanel = (side: 'left' | 'right', event: React.FocusEvent<HTMLElement>) => {
     if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) panelFocused.current[side] = false;
   };
@@ -192,7 +196,8 @@ export function MapWorkspaceLayout({ left, right, children, leftOpen, rightOpen,
   return <div ref={root} className="map-workspace-layout" data-compact={columns.compact || undefined}
     data-header-only={columns.compact && mode === 'compact' && (modeKey === 'submarket' || modeKey === 'building') && available.height > 0 && sheetHeight <= 52 || undefined}
     data-short-stage={columns.compact && available.height > 0 && available.height < 320 || undefined}
-    data-expanded={expanded || undefined} data-dragging={dragging || undefined} data-left-priority={showLeftFirst || undefined}
+    data-expanded={expanded || undefined} data-fullscreen-reading={fullscreenReading || undefined}
+    data-dragging={dragging || undefined} data-left-priority={showLeftFirst || undefined}
     data-map-layout-ready={!columns.compact || (!leftVisible && !rightVisible) || !contentPending && measuredKey === summaryKey ? 'true' : 'false'}
     style={{ '--workspace-left': `${columns.left}px`, '--workspace-right': `${columns.right}px`, '--workspace-sheet-height': `${sheetHeight}px`, '--workspace-exit-right': `${lastGeometry.current.right}px`, '--workspace-exit-left': `${lastGeometry.current.left}px`, '--workspace-exit-height': `${lastGeometry.current.height}px`, '--workspace-map-left': `${!columns.compact && accessibleLeft ? columns.left : 0}px`, '--workspace-map-right': `${!columns.compact && accessibleRight ? displayWidth : 0}px`, '--workspace-map-bottom': `calc(${columns.compact && (accessibleLeft || accessibleRight) ? sheetHeight : 0}px + var(--workspace-attribution-height))` } as React.CSSProperties}>
     <WorkspacePanelContext.Provider value={columns.compact ? { compact: true, mode: modes.filters ?? 'compact', setMode, restore: restoreMode } : null}>

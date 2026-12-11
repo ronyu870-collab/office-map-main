@@ -346,7 +346,7 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
 .map-workspace-layout[data-compact] .workspace-restore-filter { bottom: calc(var(--workspace-sheet-height) + var(--workspace-attribution-height) + 12px); left: 12px; }
 .map-workspace-layout[data-expanded] > aside[data-open] { position: absolute; inset: 0; grid-row: 1 / -1; grid-column: 1 / -1; z-index: 390; height: 100%; border: 0; }
 .map-workspace-layout[data-expanded] > main { visibility: hidden; }
-.map-workbench .map-workbench-page:has(> .map-workspace-layout[data-expanded]) > :is(.map-workbench-tools, .workspace-data-notice) { display: none; }
+.map-workbench .map-workbench-page:has(> .map-workspace-layout[data-fullscreen-reading]) > :is(.map-workbench-tools, .workspace-data-notice) { display: none; }
 .map-workspace-layout[data-expanded] { padding-bottom: 0; }
 .map-workspace-layout[data-expanded] .map-workspace-resize { display: none; }
 .workspace-panel-header { flex-shrink: 0; min-width: 0; padding: 8px 12px; border-bottom: 1px solid var(--cd-color-border); background: var(--cd-color-surface-alt); }
