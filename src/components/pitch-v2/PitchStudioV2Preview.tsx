@@ -1351,6 +1351,7 @@ export function PitchStudioV2Preview({
           previewPageIds: options || result.patches?.length ? changedRefinePages(deck, result.deck) : undefined,
           showPagePreview: Boolean(options), turn: { ...turn, affectedPages, refinedDeck: result.deck } });
       } else {
+        if (options?.visualRepair) setRefineFeedback({ text: summary });
         setHistory(current => ({ ...current, turns: [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] }));
       }
     } catch (err) {

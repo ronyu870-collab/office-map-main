@@ -2,6 +2,7 @@ import { layoutProjectedLocation } from './location-projection';
 import { normalizePitchChart } from './chart-safety';
 import { plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
+import { estimatePitchTextWidth } from './text-layout';
 import type { PitchBox, PitchMark, PitchPage } from './themes';
 import type { PitchChart, PitchSlide } from './types';
 
@@ -124,7 +125,10 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   const left = x + axisWidth + 6;
   const right = x + w - (chart.type === 'combo' ? axisWidth + 5 : 10);
   const top = y + (showLegend ? 42 : 24);
-  const waterfallFooter = (w < 420 ? 89 : 59) + (colors.language === 'bilingual' ? 16 : 0);
+  const waterfallLabelWidth = (right - left) / chart.categories.length;
+  const longWaterfallLabels = chart.type === 'waterfall'
+    && chart.categories.some(label => estimatePitchTextWidth(label, commercialBody) > waterfallLabelWidth - 2);
+  const waterfallFooter = (w < 420 || longWaterfallLabels ? 89 : 59) + (colors.language === 'bilingual' ? 16 : 0);
   const bottom = y + h - (chart.type === 'waterfall' ? waterfallFooter : showLegend ? 51 : 33);
   const width = right - left;
   const plotHeight = bottom - top;
@@ -157,7 +161,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   };
   const labels = () => chart.categories.forEach((label, i) => {
     const pair = chart.type === 'waterfall' && colors.language === 'bilingual' && label.includes(' / ');
-    p.text(pair ? label.replace(' / ', '\n') : label, center(i) - step / 2, bottom + 8, step, 'center', false, palette.ink, pair ? 38 : 20);
+    p.text(pair ? label.replace(' / ', '\n') : label, center(i) - step / 2, bottom + 8, step, 'center', false, palette.ink, pair || longWaterfallLabels ? 56 : 20);
   });
   const legend = (names: string[]) => {
     if (!showLegend) return;

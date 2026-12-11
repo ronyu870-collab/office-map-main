@@ -15,7 +15,7 @@ import { isPinnedPitchSourcePage } from './source-replay';
 import { compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { publicPitchModelText } from './model-input';
 import { groundedDocumentCopy } from './copy-guard';
-import { hasSparsePitchBody, usesCompactPitchStory } from './document-copy';
+import { hasSparsePitchBody, usesCompactPitchStory, visiblePitchCopy } from './document-copy';
 import { isPitchContactHeader } from './intake';
 
 export interface VisualAuditIssue {
@@ -505,6 +505,14 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
         autoFixable: fixable,
       });
     }
+    if (!overflowCount && textOnlyDocumentScenarios(deck, slide)) {
+      issues.push({
+        id: `${slide.id}:sparse-body`, slideId: slide.id, slideIndex, kind: 'sparse-body',
+        message: `第 ${pageNum} 页的条目适合按正文要点展示。`,
+        suggestion: '切换到要点版式，让正文占据主要版面。',
+        autoFixable: !protectedVisualPage(slide) && roomierPage(deck, slide, slideIndex) !== slide,
+      });
+    }
     if (!overflowCount && sparseBodyPage(slide) && !(slide.kind === 'freeform' && usesCompactPitchStory(slide))) {
       issues.push({
         id: `${slide.id}:sparse-body`, slideId: slide.id, slideIndex, kind: 'sparse-body',
@@ -874,14 +882,27 @@ function visualAlternatives(slide: PitchSlide): readonly string[] {
     case 'freeform': return ['open-story', 'two-column-story', ...(slide.images?.length ? ['photo-notes', 'gallery-strip'] : [])];
     case 'comparison': return slide.options.some(option => option.score !== undefined) ? [] : ['matrix-table', 'matrix-transposed'];
     case 'spotlight': return slide.image ? ['photo-left', 'photo-top', 'banner-trio'] : ['data-only'];
+    case 'scenario-options': return slide.scenarios.every(item => item.benefits.length <= 1 && item.considerations.length <= 1) ? pitchVariants[slide.kind] : [];
     case 'chart-insight': return slide.metrics?.length ? [] : ['dual-split', 'wide-chart'];
     case 'key-points': case 'timeline': case 'mep-esg': case 'monograph-spread': return pitchVariants[slide.kind];
     default: return [];
   }
 }
 
+function textOnlyDocumentScenarios(deck: PitchDeck, slide: PitchSlide) {
+  if (deck.scenario !== 'general-document' || slide.kind !== 'scenario-options' || slide.criteria?.length
+    || slide.scenarios.some(item => item.recommended || visiblePitchCopy(item.metric) || visiblePitchCopy(item.timing)
+      || [...item.benefits, ...item.considerations].some(visiblePitchCopy))) return;
+  return slide.scenarios.map(({ name, headline }) => ({ heading: name, body: headline }));
+}
+
 function roomierPage(deck: PitchDeck, slide: PitchSlide, index: number) {
   const original = pageOverflow(deck, slide, index);
+  const sparseScenarios = textOnlyDocumentScenarios(deck, slide);
+  if (sparseScenarios) {
+    const candidate = pitchSlideSchema.safeParse({ ...slide, kind: 'key-points', variant: 'anchor-split', points: sparseScenarios });
+    if (candidate.success && pageOverflow(deck, candidate.data, index) <= original) return candidate.data;
+  }
   const missingPhoto = slide.kind === 'spotlight' && !slide.image && slide.variant !== 'data-only'
     || slide.kind === 'freeform' && !slide.images?.length && ['gallery-strip', 'photo-notes'].includes(slide.variant);
   const crowded = slide.kind === 'comparison' && ['cards-2-3', 'score-cards'].includes(slide.variant)
@@ -902,7 +923,7 @@ function roomierPage(deck: PitchDeck, slide: PitchSlide, index: number) {
   return best;
 }
 
-const writableVisualFields = new Set(['title', 'subtitle', 'heading', 'body', 'recommendation', 'verdict', 'conclusion', 'takeaway', 'positioning', 'message', 'summary']);
+const writableVisualFields = new Set(['title', 'subtitle', 'heading', 'body', 'headline', 'recommendation', 'verdict', 'conclusion', 'takeaway', 'positioning', 'message', 'summary']);
 
 type MeasuredField = VisualField & { value: string; contact: boolean };
 

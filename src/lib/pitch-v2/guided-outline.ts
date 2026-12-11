@@ -164,12 +164,12 @@ export function buildDocumentPresentation(input: DocumentInput) {
     const detail = pitchDocumentPair.exec(topic.trim());
     return detail ? [`## ${detail[1].trim()}`, detail[3]] : suppliedContent ? [topic.trim()] : [];
   }).filter(Boolean) ?? [];
-  const merged = markdown && parseMarkdownDocuments(markdown, language, pageCount);
+  const merged = markdown && parseMarkdownDocuments(markdown, language, pageCount, input.documentMode === 'enrich');
   const source = merged?.text ?? [
     `# ${title}`, audience && documentText(audience, language),
     ...(topics.length && !topics[0].startsWith('## ') ? [`## ${title}`] : []), ...topics,
   ].filter(Boolean).join('\n');
-  const parsed = merged?.parsed ?? parseMarkdownDeck(source, language, pageCount, true);
+  const parsed = merged?.parsed ?? parseMarkdownDeck(source, language, pageCount, true, input.documentMode === 'enrich');
   if ((!markdown && !topics.length)
     || !parsed.pages.some(page => !page.divider && page.blocks.some(block => block.kind !== 'heading'))
       && !parsed.translationSources.size && !parsed.intro.some(block => block.kind !== 'heading')) {

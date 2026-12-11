@@ -11,8 +11,8 @@ export const diagramBodySize = 17;
 export const diagramBox: PitchBox = { x: 48, y: 136, w: 864, h: 300 };
 
 export const consultingDiagramGuidance = {
-  'process-flow': 'diagram.nodes 2–4 项，按行动顺序排列。',
-  'funnel-stages': 'diagram.nodes 2–4 项，由总体到子集；定量时 diagram.measure={label,unit,values}，以同一数据集原值逐项对应，数值须非负且逐层递减或持平。',
+  'process-flow': 'diagram.nodes 2–5 项，按行动顺序排列。',
+  'funnel-stages': 'diagram.nodes 2–5 项，由总体到子集；定量时 diagram.measure={label,unit,values}，以同一数据集原值逐项对应，数值须非负且逐层递减或持平。',
   'matrix-2x2': 'diagram.axes={x,y} 从低到高，diagram.nodes 恰好 4 项，顺序左上、右上、左下、右下。',
   'layered-architecture': 'diagram.nodes 2–4 项，从决策层排到执行层，每层说明其职责。',
   'pros-cons-split': 'diagram.nodes 恰好 2 项，分别写收益与代价，或用户明确要求比较的两面。',
@@ -24,10 +24,12 @@ export function diagramMeasureValue(value: number, unit: string) {
 
 export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette, highlightSoft }: Pick<PitchPage, 'palette' | 'highlightSoft'>) {
   const { nodes, focusIndex } = slide.diagram;
-  const { x, y, w, h } = diagramBox;
+  const denseFunnel = slide.kind === 'funnel-stages' && nodes.length === 5;
+  const box = denseFunnel ? { ...diagramBox, h: diagramBox.h + 24 } : diagramBox;
+  const { x, y, w, h } = box;
   const { ink, secondary, accent, line } = palette;
   const marks: DiagramMark[] = [];
-  const size = diagramBodySize;
+  const size = denseFunnel ? 14 : diagramBodySize;
   function write(text: string, box: PitchBox, opts: { bold?: boolean; align?: 'left' | 'center' | 'right'; field?: DiagramField; color?: string } = {}) {
     const { bold = false, align = 'left', field, color = ink } = opts;
     marks.push({ kind: 'text', text, box, size, minSize: size, complete: true, color, bold, align, field });
@@ -47,6 +49,20 @@ export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette
 
   switch (slide.kind) {
     case 'process-flow': {
+      if (nodes.length === 5) {
+        const row = h / nodes.length;
+        rule(x + 8, y + 18, x + 8, y + (nodes.length - 1) * row + 18, secondary);
+        nodes.forEach((node, index) => {
+          const top = y + index * row;
+          surface({ x: x + 3, y: top + 13, w: 10, h: 10 }, index === focusIndex ? accent : secondary, 'circle');
+          if (index) rule(x + 31, top, x + w, top);
+          write(node.heading, { x: x + 31, y: top + 6, w: 275, h: row - 9 },
+            { bold: true, field: { index, field: 'heading' } });
+          write(node.body, { x: x + 320, y: top + 6, w: w - 320, h: row - 9 },
+            { color: secondary, field: { index, field: 'body' } });
+        });
+        break;
+      }
       const gap = 28;
       const column = (w - gap * (nodes.length - 1)) / nodes.length;
       const headingHeight = nodes.some(node => estimatePitchTextWidth(node.heading, size) > column - 2) ? 46 : 25;
@@ -69,9 +85,9 @@ export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette
     }
     case 'funnel-stages': {
       const { measure } = slide.diagram;
-      const row = (h - (measure ? 36 : 8)) / nodes.length;
-      const center = x + 212;
-      const maxWidth = 344;
+      const row = (h - (measure ? 26 : 8)) / nodes.length;
+      const center = x + 166;
+      const maxWidth = 304;
       const widths = measure ? measure.values.map(value => maxWidth * (value / measure.values[0]))
         : nodes.map((_, index) => maxWidth * (1 - index * .13));
       for (let index = 0; index < nodes.length; index++) {
@@ -84,13 +100,15 @@ export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette
           { x: center + lower / 2, y: top + row - 8 }, { x: center - lower / 2, y: top + row - 8 },
         ] });
         else rule(center - 4, top + row / 2, center + 4, top + row / 2, focus ? accent : secondary, 1.2);
-        if (index) rule(x + 416, top - 5, x + w, top - 5);
+        if (index) rule(x + 340, top - 5, x + w, top - 5);
         if (measure) write(diagramMeasureValue(measure.values[index], measure.unit),
-          { x: x + 416, y: top + 6, w: 150, h: 42 }, { bold: true });
-        const left = measure ? 584 : 416;
-        content(index, { x: x + left, y: top + 6, w: w - left, h: row - 11 }, 22, 0);
+          { x: x + 340, y: top + 6, w: 86, h: 30 }, { bold: true });
+        const left = measure ? 440 : 340;
+        const compact = nodes.length === 5;
+        content(index, { x: x + left, y: top + (compact ? 1 : 6), w: w - left, h: row - (compact ? 2 : 11) },
+          compact ? 17 : 22, 0);
       }
-      if (measure) write(measure.label, { x, y: y + h - 25, w: 410, h: 24 }, { align: 'center', color: secondary });
+      if (measure) write(measure.label, { x, y: y + h - 25, w: 332, h: 24 }, { align: 'center', color: secondary });
       break;
     }
     case 'matrix-2x2': {
@@ -101,7 +119,9 @@ export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette
         const left = grid.x + (index % 2) * (grid.w / 2);
         const top = grid.y + Math.floor(index / 2) * (grid.h / 2);
         if (index === focusIndex) surface({ x: left, y: top, w: grid.w / 2, h: grid.h / 2 }, highlightSoft);
-        content(index, { x: left + 25, y: top + 20, w: grid.w / 2 - 50, h: grid.h / 2 - 21 }, 27);
+        const innerWidth = grid.w / 2 - 44;
+        const headingHeight = estimatePitchTextWidth(nodes[index].heading, size) > innerWidth ? 43 : 22;
+        content(index, { x: left + 22, y: top + 12, w: innerWidth, h: grid.h / 2 - 14 }, headingHeight);
       }
       rule(midX, grid.y, midX, grid.y + grid.h, secondary, .8);
       rule(grid.x, midY, grid.x + grid.w, midY, secondary, .8);
@@ -140,17 +160,17 @@ export function layoutConsultingDiagram(slide: ConsultingDiagramSlide, { palette
     }
     case 'pros-cons-split': {
       const column = w / 2 - 38;
-      const top = y + 51;
+      const top = y + 15;
       rule(x + w / 2, top, x + w / 2, y + h - 33, secondary, .85);
       for (let index = 0; index < 2; index++) {
         const left = index ? x + w / 2 + 38 : x;
         rule(left, top, left + column, top, index === focusIndex ? accent : line, index === focusIndex ? 2.3 : 1);
-        content(index, { x: left, y: top + 19, w: column, h: h - 90 }, 30, 13);
+        content(index, { x: left, y: top + 19, w: column, h: h - 38 }, 48, 8);
       }
       break;
     }
   }
-  return { box: diagramBox, marks };
+  return { box, marks };
 }
 
 export function consultingDiagramPreview<K extends ConsultingDiagramKind>(kind: K, language?: PitchLanguage): Extract<ConsultingDiagramSlide, { kind: K }>;
