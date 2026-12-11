@@ -118,7 +118,7 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
                       <tr key={col.key} className={isMatchKey ? 'bg-blue-50' : ''}>
                         <td className="px-3 py-1.5 font-medium">
                           {col.label}
-                          {isMatchKey && <span className="ml-1.5 text-[10px] text-blue-600 bg-blue-100 px-1 rounded">匹配键</span>}
+                          {isMatchKey && <span className="ml-1.5 text-xs text-blue-600 bg-blue-100 px-1 rounded">匹配键</span>}
                         </td>
                         <td className="px-3 py-1.5 text-zinc-500">
                           {col.type === 'text' ? '文本' : col.type === 'number' ? '数字' : col.type === 'boolean' ? '是/否' : col.type === 'date' ? '日期' : col.type}

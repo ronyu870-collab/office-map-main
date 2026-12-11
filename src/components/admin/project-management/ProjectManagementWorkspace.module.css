@@ -841,3 +841,43 @@
     transition: none;
   }
 }
+
+.card { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.card .node { flex: 1; }
+.planCount {
+  display: flex;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-inline: 10px;
+  border-radius: var(--cd-radius-md);
+  color: var(--cd-color-brand);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+}
+.planCount svg { flex: none; }
+.planCount:hover { background: var(--cd-color-brand-soft); }
+.planCount:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.currentState {
+  display: grid;
+  gap: 10px;
+  margin-block-end: 18px;
+  padding-block-end: 16px;
+  border-bottom: 1px solid var(--cd-color-border);
+  font-size: 14px;
+}
+.stateHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stateHeader h3 { font-size: 16px; font-weight: 600; }
+.editState { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; }
+.editState label { display: grid; align-content: start; gap: 5px; }
+.editState input, .editState textarea { min-height: 44px; font-size: 16px; }
+.editState textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--cd-color-border); border-radius: var(--cd-radius-md); background: var(--cd-color-surface); }
+.editState textarea:focus-visible { outline: 2px solid var(--focus); }
+.editFocus, .editActions { grid-column: 1 / -1; }
+.editFocus { display: grid; gap: 5px; }
+.editActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.stateError { color: var(--cd-color-danger); }

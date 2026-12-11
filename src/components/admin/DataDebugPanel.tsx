@@ -49,7 +49,7 @@ function BreakdownCard({ title, formula, numerator, denominator, result, exclude
           <h3 className="text-sm font-bold text-zinc-800">{title}</h3>
           <span className="text-lg font-bold text-[var(--cd-color-brand)]">{isPercentage ? formatPct(result) : valueFormatter(result)}</span>
         </div>
-        <p className="text-[11px] text-zinc-500 mt-1 font-mono">{formula}</p>
+        <p className="text-xs text-zinc-500 mt-1 font-mono">{formula}</p>
       </div>
       <div className="flex items-center gap-6 border-b border-[var(--cd-color-border)] px-5 py-3 text-xs">
         <div><span className="text-zinc-500">分子 Σ：</span><span className="font-semibold text-zinc-800">{numerator.toFixed(1)}</span></div>

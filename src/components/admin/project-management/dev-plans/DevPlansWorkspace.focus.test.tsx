@@ -3,8 +3,8 @@ import { expect, it, vi } from 'vitest';
 import { EMPTY_PLAN, type DevPlan } from '@/src/lib/admin/dev-plans/model';
 import { DevPlansWorkspace } from './DevPlansWorkspace';
 
-const fixture = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), router: { push: vi.fn(), replace: vi.fn() } }));
-vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(), useRouter: () => fixture.router }));
+const fixture = vi.hoisted(() => ({ list: vi.fn(), update: vi.fn(), query: '', router: { push: vi.fn(), replace: vi.fn() } }));
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(fixture.query), useRouter: () => fixture.router }));
 vi.mock('@/src/services/devPlanApi', () => ({ listDevPlans: fixture.list, updateDevPlan: fixture.update }));
 
 it('keeps the development plan search focused while results and status change', async () => {
@@ -28,4 +28,22 @@ it('keeps the development plan search focused while results and status change', 
   await waitFor(() => expect(status).toHaveValue('in_progress'));
   expect(fixture.update).toHaveBeenCalledWith(alpha, { status: 'in_progress' });
   expect(search).toHaveFocus();
+});
+
+it('filters a project using explicit links first and module mapping only when it is unassigned', async () => {
+  fixture.query = 'project=pitch-ppt';
+  const basic = { ...EMPTY_PLAN, id: 'a', plan_code: 'DEV-001', title: '模块自动关联', module: 'ppt', source_issue_id: null, images: [], updated_at: '', created_at: '' };
+  fixture.list.mockResolvedValue([
+    basic,
+    { ...basic, id: 'b', title: '其他项目优先', roadmap_project_id: 'annual-report' },
+    { ...basic, id: 'c', title: '指定本项目', module: 'research', roadmap_project_id: 'pitch-ppt' },
+  ]);
+  render(<DevPlansWorkspace />);
+  expect(await screen.findByText('模块自动关联')).toBeInTheDocument();
+  expect(screen.getByText('指定本项目')).toBeInTheDocument();
+  expect(screen.queryByText('其他项目优先')).toBeNull();
+  expect(screen.getByText('项目 · Pitch / PPT Studio')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '清除项目筛选' }));
+  expect(fixture.router.push).toHaveBeenCalledWith('/admin?section=pm&tab=plans', { scroll: false });
+  fixture.query = '';
 });

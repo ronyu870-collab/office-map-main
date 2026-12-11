@@ -1,5 +1,6 @@
 'use client';
 
+import type { ProjectId } from '@/src/types/projectRoadmap';
 import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Button, Dialog } from '@/src/components/ui';
@@ -21,13 +22,13 @@ const asDraftImages = (plan?: DevPlan): DraftImage[] => (plan?.images ?? []).map
 const imageChanged = (images: DraftImage[], plan?: DevPlan) =>
   images.length !== (plan?.images.length ?? 0) || images.some((image, index) => image.id !== plan?.images[index]?.id || image.caption !== plan.images[index].caption);
 
-export function DevPlanEditor({ initialPlan, onSaved, onRemove, onBack, onAction }: {
-  initialPlan?: DevPlan; onSaved: (plan: DevPlan, open: boolean) => void;
+export function DevPlanEditor({ initialPlan, defaultProject, onSaved, onRemove, onBack, onAction }: {
+  initialPlan?: DevPlan; defaultProject?: ProjectId | null; onSaved: (plan: DevPlan, open: boolean) => void;
   onRemove: (plan: DevPlan) => void; onBack: () => void;
   onAction: (plan: DevPlan, action: 'copy' | 'export') => Promise<void>;
 }) {
   const [saved, setSaved] = useState(initialPlan);
-  const [draft, setDraft] = useState(() => fields(initialPlan));
+  const [draft, setDraft] = useState(() => initialPlan ? fields(initialPlan) : { ...EMPTY_PLAN, roadmap_project_id: defaultProject ?? null });
   const [images, setImages] = useState(() => asDraftImages(initialPlan));
   const [preview, setPreview] = useState<{ src: string; alt: string } | null>(null);
   const [markdown, setMarkdown] = useState(false);
@@ -39,7 +40,7 @@ export function DevPlanEditor({ initialPlan, onSaved, onRemove, onBack, onAction
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const { register } = useAdminEditProtection();
-  const dirty = JSON.stringify(draft) !== JSON.stringify(fields(saved)) || imageChanged(images, saved);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved ? fields(saved) : { ...EMPTY_PLAN, roadmap_project_id: defaultProject ?? null }) || imageChanged(images, saved);
 
   useEffect(() => {
     if (!initialPlan) title.current?.focus();

@@ -254,7 +254,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                     {opened ? '收起正文' : '查看全文'}
                   </Button>
                 )}
-                <p className="mt-2 text-[11px] text-zinc-400">
+                <p className="mt-2 text-xs text-zinc-600">
                   由 <MaskedText>{notice.updated_by}</MaskedText> 发布于 {new Date(notice.updated_at).toLocaleString('zh-CN', { hour12: false })}
                 </p>
               </div>
@@ -286,7 +286,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                   >
                     {saving === draft.id ? '发布中...' : '发布公告'}
                   </Button>
-                  <span className="ml-auto text-[11px] text-zinc-400">{draft.text.length} 字</span>
+                  <span className="ml-auto text-xs text-zinc-600">{draft.text.length} 字</span>
                 </div>
               </div>
             );

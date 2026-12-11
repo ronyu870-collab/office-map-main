@@ -46,7 +46,7 @@ const DETAIL_LABELS: Record<string,string> = {
 
 const FIELD_NAMES: Record<string, string> = {
   ...DETAIL_LABELS, name: '名称', chinese_name: '中文姓名', full_name: '姓名', email: '邮箱', role: '角色',
-  permissions: '权限', enabled: '启用状态', rental_price: '租金', net_effective_rent: '净有效租金',
+  progress: '估计进度', focus: '阶段重点', permissions: '权限', enabled: '启用状态', rental_price: '租金', net_effective_rent: '净有效租金',
   vacancy_rate: '空置率', vacant_area: '空置面积', total_area: '总面积', area: '面积',
   rent: '租金', grade: '等级', address: '地址', title: '标题', content: '内容', updated_at: '更新时间',
 };

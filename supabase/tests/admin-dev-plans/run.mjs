@@ -100,4 +100,49 @@ try {
   assert.deepEqual(audit.map(row => row.op),['create','patch','convert','complete','complete','order','export','delete_image','delete']);
   assert.ok(audit.every(row => row.user_id === ADMIN));
   console.log('PASS PostgreSQL 17: real role checks, idempotency, image ordering, transactional audit and rollback');
+  await sql.query(await readFile(new URL('../../migrations/20261211050930_admin_roadmap_overrides.sql', import.meta.url), 'utf8'));
+  await sql.query('create policy fixture_service on public.admin_roadmap_overrides to service_role using(true) with check(true)');
+  const roadmap = async (actor = ADMIN, role = 'service_role') =>
+    (await scoped(role, 'select public.admin_project_roadmap_read($1) as result', [actor])).rows[0].result;
+  const save = async (revision, progress, focus = '核对新版演示文件', actor = ADMIN, role = 'service_role') =>
+    (await scoped(role, 'select public.admin_project_roadmap_save($1,$2,$3,$4,$5,$6,$7) as result',
+      [actor, 'pitch-ppt', '核心方案 PPT', revision, '制作与交付复核', progress, focus])).rows[0].result;
+
+  assert.deepEqual(await roadmap(), { counts: [], overrides: [] });
+  await assert.rejects(roadmap(VIEWER), denied);
+  await assert.rejects(roadmap(ADMIN, 'authenticated'), denied);
+  await assert.rejects(save(null, 50, '', VIEWER), denied);
+  await assert.rejects(save(null, 50, '', ADMIN, 'authenticated'), denied);
+  await assert.rejects(scoped('authenticated', 'select * from public.admin_roadmap_overrides'), denied);
+  await assert.rejects(save(null, 101), error => error.code === '23514');
+  for (const input of [
+    { title: '001', module: 'ppt', status: 'ready' },
+    { title: '002', module: 'ppt', status: 'in_progress' },
+    { title: '003', module: 'pitch', roadmap_project_id: 'annual-report', status: 'done' },
+    { title: '004', module: 'research', roadmap_project_id: 'pitch-ppt', status: 'ready' },
+    { title: '005', module: 'pitch', status: 'paused' },
+  ]) await action('create', randomUUID(), input);
+  const initial = await save(null, 0, ' ');
+  assert.equal(initial.progress, 0);
+  assert.equal(initial.focus, null);
+  assert.equal((await save(initial.revision, 0, '')).revision, initial.revision);
+  const updated = await save(initial.revision, 100);
+  assert.notEqual(updated.revision, initial.revision);
+  await assert.rejects(save(initial.revision, 25), error => error.code === '40001');
+  await assert.rejects(save(null, 30), error => error.code === '40001');
+  const current = await roadmap();
+  assert.deepEqual(current.overrides, [updated]);
+  assert.deepEqual(current.counts.sort((a, b) => a.module.localeCompare(b.module)), [
+    { module: 'pitch', roadmap_project_id: 'annual-report', ready: 0, in_progress: 0, done: 1 },
+    { module: 'ppt', roadmap_project_id: null, ready: 1, in_progress: 1, done: 0 },
+    { module: 'research', roadmap_project_id: 'pitch-ppt', ready: 1, in_progress: 0, done: 0 },
+  ]);
+  await sql.query("alter table public.audit_logs add constraint fixture_deny_roadmap check (target_table <> 'admin_roadmap_overrides' or (new_values->>'progress')::int <> 20)");
+  await assert.rejects(save(updated.revision, 20), error => error.code === '23514');
+  assert.deepEqual((await roadmap()).overrides, [updated]);
+  const changes = (await sql.query("select user_id,old_values,new_values from public.audit_logs where target_table='admin_roadmap_overrides' order by id")).rows;
+  assert.deepEqual(changes.map(row => [row.user_id, row.old_values?.progress ?? null, row.new_values.progress]),
+    [[ADMIN, null, 0], [ADMIN, 0, 100]]);
+  console.log('PASS PostgreSQL 17: roadmap aggregate, revision conflicts, authorization and transactional audit');
+
 } finally { await db.close(); }

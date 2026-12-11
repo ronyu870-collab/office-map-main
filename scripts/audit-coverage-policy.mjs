@@ -1,5 +1,10 @@
 const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace|writeCoreAudit)\s*\(/gi;
 export const RELIABLE_ROUTES = new Map([
+  // The service-only save function commits the override and its audit row together.
+  ['src/app/api/admin/project-roadmap/route.ts',[
+    "await dependencies.client.rpc('admin_project_roadmap_save'", "p_actor: identity.caller.id",
+    "p_expected_revision: value.expected_revision", "roadmapOverride.parse(saved.data)",
+  ]],
   ['src/app/api/admin/dev-plans/[[...path]]/route.ts',[
     'handleDevPlanRequest(', "await actor.client.rpc('admin_dev_plan_action'", "'create', input.id, input",
     "section ? 'delete_image' : 'delete'", "await adminAction(actor, 'export'",

@@ -1,12 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check } from 'lucide-react';
+import { ArrowRight, Check } from 'lucide-react';
+import Link from 'next/link';
 
 import { useAppSession } from '@/src/components/SessionProvider';
 import { Button, ErrorState, LoadingState } from '@/src/components/ui';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import type { ProjectId, ProjectRoadmapPayload } from '@/src/types/projectRoadmap';
+import { devPlanHref } from '@/src/lib/admin/dev-plans/model';
+import { applyRoadmapOverride, roadmapOverride } from '@/src/lib/admin/roadmapUpdates';
+import type { ProjectId, ProjectRoadmapPayload, RoadmapOverride, RoadmapOverrideInput, RoadmapPlanCounts } from '@/src/types/projectRoadmap';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 
 import { ProjectManagementModal } from './ProjectManagementModal';
@@ -42,6 +45,18 @@ function Keywords({ terms, emphasize }: { terms: readonly string[]; emphasize: b
     </span>
   ));
 }
+
+const emptyCounts: RoadmapPlanCounts = { readyCount: 0, inProgressCount: 0, doneCount: 0 };
+function planCountLabel(counts: RoadmapPlanCounts) {
+  const parts = [
+    counts.readyCount ? `${counts.readyCount} 条待跑` : '',
+    counts.inProgressCount ? `${counts.inProgressCount} 条进行中` : '',
+    counts.doneCount ? `${counts.doneCount} 条已完成` : '',
+  ].filter(Boolean);
+  return parts.join(' · ') || '查看关联计划';
+}
+
+type SaveOverride = (input: RoadmapOverrideInput, signal: AbortSignal) => Promise<RoadmapOverride>;
 
 type Selection = { id: ProjectId; opener: HTMLButtonElement };
 type LoadResult = { scope: string; attempt: number; data: ProjectRoadmapPayload | null };
@@ -82,13 +97,35 @@ function ProjectRoadmapLoader() {
   }, [accessToken, attempt, scope]);
 
   const current = result?.scope === scope && result.attempt === attempt ? result : null;
-  if (current?.data) return <ProjectRoadmapBoard key={scope} data={current.data} />;
+  const save: SaveOverride = async (input, signal) => {
+    const response = await fetch('/api/admin/project-roadmap', {
+      method: 'PATCH', signal, cache: 'no-store',
+      headers: withImpersonationHeaders({
+        Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json',
+      }),
+      body: JSON.stringify(input),
+    });
+    const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : '暂时无法保存项目状态');
+    const saved = roadmapOverride.parse(body);
+    setResult(previous => !previous?.data || previous.scope !== scope || previous.attempt !== attempt ? previous : ({
+      ...previous,
+      data: {
+        ...previous.data,
+        projects: { ...previous.data.projects, [saved.project_id]: applyRoadmapOverride(previous.data.projects[saved.project_id], saved) },
+      },
+    }));
+    return saved;
+  };
+
+  if (current?.data) return <ProjectRoadmapBoard key={scope} data={current.data} onSave={save} />;
 
   const loading = status === 'loading' || (scope !== null && current === null);
   return (
     <div className={styles.workspace}>
       <div className={styles.content}>
-        <h2 className={styles.pageTitle}>项目管理</h2>
+        <h2 className={styles.pageTitle}>项目总览</h2>
         {loading ? (
           <LoadingState label="正在加载项目路线图" rows={0} role="status" className="min-h-40" />
         ) : (
@@ -104,7 +141,9 @@ function ProjectRoadmapLoader() {
   );
 }
 
-function ProjectRoadmapBoard({ data: { stations, projects } }: { data: ProjectRoadmapPayload }) {
+function ProjectRoadmapBoard({ data: { stations, projects, planCounts }, onSave }: {
+  data: ProjectRoadmapPayload; onSave?: SaveOverride;
+}) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [hovered, setHovered] = useState<ProjectId | null>(null);
   const [keyboardFocus, setKeyboardFocus] = useState<ProjectId | null>(null);
@@ -119,7 +158,7 @@ function ProjectRoadmapBoard({ data: { stations, projects } }: { data: ProjectRo
     <>
       <div className={styles.workspace} data-modal-open={!!selection}>
         <div className={styles.content}>
-          <h2 className={styles.pageTitle}>项目管理</h2>
+          <h2 className={styles.pageTitle}>项目总览</h2>
           <ol className={styles.stations} aria-label="项目时间线">
             {stations.map((station, index) => (
               <li className={styles.station} key={station.title}>
@@ -139,8 +178,8 @@ function ProjectRoadmapBoard({ data: { stations, projects } }: { data: ProjectRo
                     const emphasize = project.tone === 'priority' || project.tone === 'rework';
 
                     return (
+                      <div className={styles.card} key={id}>
                       <button
-                        key={id}
                         type="button"
                         className={styles.node}
                         aria-haspopup="dialog"
@@ -182,6 +221,11 @@ function ProjectRoadmapBoard({ data: { stations, projects } }: { data: ProjectRo
                           {relation && <span className={styles.relation}>{relationshipLabels[relation]}</span>}
                         </span>
                       </button>
+                      {planCounts && <Link href={devPlanHref(undefined, id)} prefetch={false}
+                        aria-label={`${project.title}的开发计划，${planCountLabel(planCounts[id] ?? emptyCounts)}`} className={styles.planCount}>
+                        {planCountLabel(planCounts[id] ?? emptyCounts)}<ArrowRight size={14} aria-hidden="true" />
+                      </Link>}
+                      </div>
                     );
                   })}
                 </div>
@@ -202,6 +246,8 @@ function ProjectRoadmapBoard({ data: { stations, projects } }: { data: ProjectRo
           station={stations.find(station => station.projects.includes(selection.id))!}
           inputs={inputsFor(selection.id)}
           opener={selection.opener}
+          showPlans={Boolean(planCounts)}
+          onSave={onSave}
           onSelect={id => setSelection({ ...selection, id })}
           onClose={() => setSelection(null)}
         />

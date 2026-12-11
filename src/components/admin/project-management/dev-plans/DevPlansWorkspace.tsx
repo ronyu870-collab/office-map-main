@@ -6,7 +6,7 @@ import { Plus } from 'lucide-react';
 import { Button, EmptyState, Input, LoadingState } from '@/src/components/ui';
 import { useAdminEditProtection } from '@/src/components/admin/AdminEditProtection';
 import {
-  DEV_PLAN_EFFORT, DEV_PLAN_MODULES, DEV_PLAN_PRIORITY, DEV_PLAN_STATUS, devPlanHref,
+  DEV_PLAN_EFFORT, DEV_PLAN_MODULES, DEV_PLAN_PRIORITY, DEV_PLAN_PROJECTS, DEV_PLAN_STATUS, devPlanHref, isRoadmapProject, planRoadmapProject,
   type DevPlan, type PlanFields,
 } from '@/src/lib/admin/dev-plans/model';
 import { planMarkdown } from '@/src/lib/admin/dev-plans/markdown';
@@ -16,7 +16,10 @@ import { PlanSelect } from './PlanSelect';
 
 export function DevPlansWorkspace() {
   const router = useRouter();
-  const selectedId = useSearchParams().get('plan');
+  const searchParams = useSearchParams();
+  const selectedId = searchParams.get('plan');
+  const requestedProject = searchParams.get('project');
+  const project = isRoadmapProject(requestedProject) ? requestedProject : null;
   const { requestNavigation } = useAdminEditProtection();
   const [plans, setPlans] = useState<DevPlan[] | null>(null);
   const [error, setError] = useState('');
@@ -40,21 +43,22 @@ export function DevPlansWorkspace() {
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return (plans ?? []).filter(plan => (!status || plan.status === status) && (!module || plan.module === module)
+      && (!project || planRoadmapProject(plan) === project)
       && (!priority || plan.priority === priority) && (!effort || plan.effort === effort)
       && (!needle || [plan.plan_code, plan.title, plan.prompt_body].some(text => text.toLocaleLowerCase().includes(needle))))
       .sort((left, right) => right.sort_order - left.sort_order || right.updated_at.localeCompare(left.updated_at));
-  }, [plans, status, module, priority, effort, query]);
+  }, [plans, status, module, priority, effort, query, project]);
   const selected = plans?.find(plan => plan.id === selectedId);
   const editing = Boolean(selected) || selectedId === 'new';
 
   function open(id?: string) {
     if ((id ?? null) === selectedId) return;
-    void requestNavigation(() => router.push(devPlanHref(id), { scroll: false }));
+    void requestNavigation(() => router.push(devPlanHref(id, project), { scroll: false }));
   }
 
   function saved(plan: DevPlan, shouldOpen = false) {
     setPlans(previous => [...(previous ?? []).filter(item => item.id !== plan.id), plan]);
-    if (shouldOpen) router.replace(devPlanHref(plan.id), { scroll: false });
+    if (shouldOpen) router.replace(devPlanHref(plan.id, project), { scroll: false });
   }
 
   async function action(plan: DevPlan, operation: 'copy' | 'export') {
@@ -97,6 +101,11 @@ export function DevPlansWorkspace() {
           </div>
 
           <div className="space-y-3">
+            {project && <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">项目 · {DEV_PLAN_PROJECTS[project]}</span>
+              <Button type="button" variant="ghost" className="min-h-11" onClick={() => void requestNavigation(() =>
+                router.push(devPlanHref(selectedId ?? undefined), { scroll: false }))}>清除项目筛选</Button>
+            </div>}
             <div role="group" aria-label="按状态筛选" className="flex flex-wrap gap-1.5">
               {Object.entries(statusOptions).map(([key, label]) => <button type="button" key={key} aria-pressed={key === status}
                 onClick={() => setStatus(key as typeof status)}
@@ -136,8 +145,8 @@ export function DevPlansWorkspace() {
           </ul>}
         </div>
       </section>
-      {editing && <DevPlanEditor key={selectedId} initialPlan={selected} onSaved={saved} onBack={() => open()}
-        onRemove={plan => { setPlans(list => list?.filter(item => item.id !== plan.id) ?? []); router.replace(devPlanHref()); }}
+      {editing && <DevPlanEditor key={selectedId} initialPlan={selected} defaultProject={project} onSaved={saved} onBack={() => open()}
+        onRemove={plan => { setPlans(list => list?.filter(item => item.id !== plan.id) ?? []); router.replace(devPlanHref(undefined, project)); }}
         onAction={action} />}
     </div>
   </div>;

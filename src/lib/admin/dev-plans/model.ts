@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ProjectId } from '@/src/types/projectRoadmap';
 
 export const DEV_PLAN_MODULES = {
   map: '市场地图', lease: '租赁成交', update: '季度填报', research: '研究报告中心',
@@ -16,6 +17,20 @@ export const DEV_PLAN_PROJECTS = {
   'pitch-ppt': 'Pitch / PPT Studio', 'ai-hub': 'Colliers AI', 'lead-gen': '线索挖掘',
   'client-archive': '客户档案', 'deal-execution': '交易执行', 'external-intel': '外部情报',
 } as const;
+const roadmapByModule: Partial<Record<keyof typeof DEV_PLAN_MODULES, ProjectId>> = {
+  map: 'building-base', data: 'building-base', lease: 'lease-base', update: 'q4-report',
+  research: 'research-center', pitch: 'pitch-ppt', ppt: 'pitch-ppt', ai: 'ai-hub',
+  oss: 'ops-base', admin: 'ops-base',
+};
+
+export function isRoadmapProject(value: string | null): value is ProjectId {
+  return Boolean(value && Object.hasOwn(DEV_PLAN_PROJECTS, value));
+}
+
+export function planRoadmapProject(plan: Pick<PlanFields, 'roadmap_project_id' | 'module'>) {
+  return plan.roadmap_project_id ?? roadmapByModule[plan.module] ?? null;
+}
+
 export const IMAGE_EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' } as const;
 export const IMAGE_BUCKET = 'admin-dev-plan-images';
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
@@ -68,6 +83,9 @@ export function safeImageName(name: string, mime: ImageMime) {
   return safeName(name.replace(/\.[^.]+$/, ''), 'screenshot') + '.' + IMAGE_EXTENSIONS[mime];
 }
 
-export function devPlanHref(id?: string) {
-  return '/admin?section=pm&tab=plans' + (id ? '&plan=' + encodeURIComponent(id) : '');
+export function devPlanHref(id?: string, project?: ProjectId | null) {
+  const params = new URLSearchParams({ section: 'pm', tab: 'plans' });
+  if (project) params.set('project', project);
+  if (id) params.set('plan', id);
+  return '/admin?' + params.toString();
 }

@@ -711,12 +711,12 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
                         <tr>
                           <td colSpan={7} className="bg-gradient-to-r from-zinc-50 to-zinc-100/50 px-6 py-4 border-t border-zinc-200">
                             {expandedError ? <ReadError message={expandedError} retry={() => void handleExpandUser(s.user_id, true)} /> : expandedLoading ? (
-                              <div className="flex items-center gap-2 text-xs text-zinc-400 py-2">
+                              <div className="flex items-center gap-2 text-xs text-zinc-600 py-2">
                                 <div className="h-4 w-4 animate-spin rounded-full border-2 border-zinc-300 border-t-zinc-500" />
                                 加载中...
                               </div>
                             ) : expandedSessions.length === 0 ? (
-                              <div className="text-xs text-zinc-400 py-2 flex items-center gap-2">
+                              <div className="text-xs text-zinc-600 py-2 flex items-center gap-2">
                                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
                                 </svg>
@@ -742,14 +742,14 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
                                       }
                                       className="inline-flex items-center gap-2 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-xs transition-colors hover:border-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)]"
                                     >
-                                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-[#003e7e] text-white text-[10px] font-bold">
+                                      <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-[#003e7e] text-white text-xs font-bold">
                                         {ses.session_index}
                                       </span>
                                       <div className="flex flex-col items-start">
                                         <span className="text-zinc-800 font-medium">
                                           {(() => { const d = new Date(ses.timestamps[ses.timestamps.length - 1]); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })()}
                                         </span>
-                                        <span className="text-zinc-400 text-[10px]">
+                                        <span className="text-zinc-400 text-xs">
                                           {new Date(ses.timestamps[ses.timestamps.length - 1]).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}
                                           {ses.gradeSummary && ` · ${ses.gradeSummary}`}
                                           {` · ${ses.building_count}项`}
@@ -876,7 +876,7 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
           </select>
         </div>
 
-        <span className="ml-auto text-xs text-zinc-400">
+        <span className="ml-auto text-xs text-zinc-600">
           {loading ? "加载中…" : result.error ? "记录数量未知" : `${rows.length} 条记录`}
         </span>
 
@@ -914,7 +914,7 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
                 <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" />
               </div>
             ) : logRows.length === 0 ? (
-              <div className="text-center py-6 text-xs text-zinc-400">
+              <div className="text-center py-6 text-xs text-zinc-600">
                 暂无当前提交操作记录（不包含旧版 quarterly_updates；日志缺失不代表未提交）
               </div>
             ) : (
@@ -1009,7 +1009,7 @@ function DraftSection({ dicts }: { dicts: DictBundle }) {
             {t === "all" ? "全部" : TAB_LABELS[t] || t}
           </button>
         ))}
-        <span className="ml-auto text-xs text-zinc-400">
+        <span className="ml-auto text-xs text-zinc-600">
           {loading ? "加载中…" : drafts.error ? "草稿数量未知" : `${nonEmpty.length} 条有数据 / ${empty.length} 条为空`}
         </span>
         <button
@@ -1181,7 +1181,7 @@ function DraftSection({ dicts }: { dicts: DictBundle }) {
                 <tr>
                   <td
                     colSpan={6}
-                    className="px-4 py-3 text-xs text-zinc-400 bg-zinc-50/30"
+                    className="px-4 py-3 text-xs text-zinc-600 bg-zinc-50/30"
                   >
                     <details>
                       <summary className="cursor-pointer hover:text-zinc-600">
@@ -1196,7 +1196,7 @@ function DraftSection({ dicts }: { dicts: DictBundle }) {
                             <span className="font-medium text-zinc-600">
                               {dicts.user_roles?.[r.user_id || ""] || r.user_name || r.user_id || "未知用户"}
                             </span>
-                            <span className="px-2 py-0.5 text-[10px] rounded bg-zinc-100 text-zinc-500">
+                            <span className="px-2 py-0.5 text-xs rounded bg-zinc-100 text-zinc-500">
                               {TAB_LABELS[r.tab] || r.tab} · {r.record_year ?? "未知年份"} Q{r.record_quarter ?? "?"} · 版本 {r.revision ?? "未知"}
                             </span>
                             <span className="text-zinc-400">
@@ -1296,7 +1296,7 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
         <select value={quarter} onChange={(e) => setQuarter(Number(e.target.value))} className="rounded border border-zinc-300 px-2 py-1 text-xs">
           {[1, 2, 3, 4].map((q) => <option key={q} value={q}>Q{q}</option>)}
         </select>
-        <span className="text-xs text-zinc-400">{loading ? "加载中…" : result.error ? "记录数量未知" : `${rows.length} 条记录`}</span>
+        <span className="text-xs text-zinc-600">{loading ? "加载中…" : result.error ? "记录数量未知" : `${rows.length} 条记录`}</span>
         {!loading && !result.error && rows.length > 0 && (
           <button onClick={handleExport} className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-zinc-200 bg-white text-xs font-medium hover:bg-zinc-50 hover:border-[#003e7e] transition">
             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-zinc-400">

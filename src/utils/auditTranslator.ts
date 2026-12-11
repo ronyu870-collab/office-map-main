@@ -360,6 +360,7 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
 
     // 数据操作（管理后台）
     case "ADMIN_DATA_OPERATION": {
+      if (p.operation === 'roadmap_update') return "更新了项目总览状态";
       if (p.operation === 'ai_public_source_backfill') return '补充子市场公开资料';
       if (p.operation === 'ai_source_asof_correction') return '修正子市场资料来源日期';
       if (p.operation === 'auto_publish_submarket_client_brief') return '发布子市场客户展示资料';

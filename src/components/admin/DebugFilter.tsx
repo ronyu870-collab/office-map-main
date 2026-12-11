@@ -109,7 +109,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
           <SectionHeader label="项目类型" sectionKey="projectTypes" />
           {openSections.projectTypes && (
             <div className="mt-1 mb-3 px-1">
-              <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+              <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                 <input type="checkbox" checked={state.projectTypes.length === 3}
                   ref={el => { if (el) el.indeterminate = state.projectTypes.length > 0 && state.projectTypes.length < 3; }}
                   onChange={e => setState(p => ({ ...p, projectTypes: e.target.checked ? ['甲级写字楼', '乙级写字楼', '产业园区'] : [] }))}
@@ -121,7 +121,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                     <input type="checkbox" checked={state.projectTypes.includes(pt)}
                       onChange={() => setState(prev => { const s = new Set(prev.projectTypes); s.has(pt) ? s.delete(pt) : s.add(pt); return { ...prev, projectTypes: Array.from(s) }; })}
                       className="h-4 w-4 rounded border-zinc-300 text-blue-700" />
-                    <span className="truncate text-[11px] text-zinc-700">{pt}</span>
+                    <span className="truncate text-xs text-zinc-700">{pt}</span>
                   </label>
                 ))}
               </div>
@@ -134,7 +134,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
           <SectionHeader label="行政区" sectionKey="districts" />
           {openSections.districts && (
             <div className="mt-1 mb-3 px-1">
-              <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+              <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                 <input type="checkbox" checked={state.districts.length === districts.length}
                   ref={el => { if (el) el.indeterminate = state.districts.length > 0 && state.districts.length < districts.length; }}
                   onChange={e => toggleAll('districts', districts, e.target.checked)}
@@ -146,7 +146,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                     <input type="checkbox" checked={state.districts.includes(d)}
                       onChange={() => toggle('districts', d)}
                       className="h-4 w-4 rounded border-zinc-300 text-blue-700" />
-                    <span className="truncate text-[11px] text-zinc-700">{d}</span>
+                    <span className="truncate text-xs text-zinc-700">{d}</span>
                   </label>
                 ))}
               </div>
@@ -159,7 +159,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
           <SectionHeader label="子市场" sectionKey="submarkets" />
           {openSections.submarkets && (
             <div className="mt-1 mb-3 px-1">
-              <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+              <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                 <input type="checkbox" checked={state.submarkets.length === submarkets.length}
                   ref={el => { if (el) el.indeterminate = state.submarkets.length > 0 && state.submarkets.length < submarkets.length; }}
                   onChange={e => toggleAll('submarkets', submarkets, e.target.checked)}
@@ -171,7 +171,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                     <input type="checkbox" checked={state.submarkets.includes(s)}
                       onChange={() => toggle('submarkets', s)}
                       className="h-4 w-4 rounded border-zinc-300 text-blue-700" />
-                    <span className="truncate text-[11px] text-zinc-700">{s}</span>
+                    <span className="truncate text-xs text-zinc-700">{s}</span>
                   </label>
                 ))}
               </div>
@@ -184,7 +184,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
           <SectionHeader label="LEED认证" sectionKey="leeds" />
           {openSections.leeds && (
             <div className="mt-1 mb-3 px-1">
-              <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+              <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                 <input type="checkbox" checked={state.leeds.length === leeds.length}
                   ref={el => { if (el) el.indeterminate = state.leeds.length > 0 && state.leeds.length < leeds.length; }}
                   onChange={e => toggleAll('leeds', leeds, e.target.checked)}
@@ -196,7 +196,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                     <input type="checkbox" checked={state.leeds.includes(l)}
                       onChange={() => toggle('leeds', l)}
                       className="h-4 w-4 rounded border-zinc-300 text-blue-700" />
-                    <span className="truncate text-[11px] text-zinc-700">{l === 'NULL' ? '无' : l}</span>
+                    <span className="truncate text-xs text-zinc-700">{l === 'NULL' ? '无' : l}</span>
                   </label>
                 ))}
               </div>
@@ -214,25 +214,25 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                   const isText = TEXT_FIELDS.has(filter.field);
                   return (
                     <div key={filter.id} className="flex items-center gap-1.5">
-                      <select className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[70px] outline-none"
+                      <select className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[70px] outline-none"
                         value={filter.field} onChange={e => updateNumericFilter(filter.id, 'field', e.target.value)}>
                         {NUMERIC_FIELDS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
                       </select>
                       {isText ? (
-                        <span className="text-[11px] px-1 text-zinc-400 w-[42px] text-center">含</span>
+                        <span className="text-xs px-1 text-zinc-400 w-[42px] text-center">含</span>
                       ) : (
-                        <select className="text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 w-[42px] outline-none text-center"
+                        <select className="text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 w-[42px] outline-none text-center"
                           value={filter.operator} onChange={e => updateNumericFilter(filter.id, 'operator', e.target.value)}>
                           {NUMERIC_OPERATORS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                         </select>
                       )}
                       {isText ? (
                         <input type="text" placeholder="模糊搜索"
-                          className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none"
+                          className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none"
                           value={filter.value} onChange={e => updateNumericFilter(filter.id, 'value', e.target.value)} />
                       ) : (
                         <input type="number" placeholder="数值"
-                          className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none"
+                          className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none"
                           value={filter.value} onChange={e => updateNumericFilter(filter.id, 'value', e.target.value ? Number(e.target.value) : '')} />
                       )}
                       <button type="button" onClick={() => removeNumericFilter(filter.id)}
@@ -244,7 +244,7 @@ export function DebugFilter({ districts, submarkets, leeds, onFilterChange }: De
                 })}
               </div>
               <button onClick={addNumericFilter}
-                className="w-full text-[11px] py-1.5 border border-dashed border-zinc-300 rounded-md text-zinc-500 hover:border-primary hover:text-primary hover:bg-primary/5 transition-[color,background-color,border-color,opacity] motion-reduce:transition-none">
+                className="w-full text-xs py-1.5 border border-dashed border-zinc-300 rounded-md text-zinc-500 hover:border-primary hover:text-primary hover:bg-primary/5 transition-[color,background-color,border-color,opacity] motion-reduce:transition-none">
                 + 添加筛选条件
               </button>
             </div>
