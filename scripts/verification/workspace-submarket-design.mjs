@@ -347,14 +347,19 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     const legendTrigger = page.locator('.map-workspace-legend > summary');
     await defaultTarget.click();
     await expectFullscreenResearch(page, selectedName);
-    const brief = page.locator('.map-workspace-layout[data-expanded] > .map-workspace-right[data-open]');
+    const briefSelector = '.map-workspace-layout[data-expanded] > .map-workspace-right[data-open]';
+    const brief = page.locator(briefSelector);
+    await brief.locator('.submarket-lead').waitFor();
+    await page.waitForFunction(selector => {
+      const pane = document.querySelector(selector);
+      return pane && !pane.getAnimations().some(animation => animation.pending || animation.playState === 'running');
+    }, briefSelector);
     const viewport = await brief.evaluate(element => {
       const { x, y, width, height } = element.getBoundingClientRect();
       return { x, y, width, height, innerWidth, innerHeight, fits: element.scrollWidth <= element.clientWidth };
     });
     assert.ok(Math.abs(viewport.x) < 1 && Math.abs(viewport.y) < 1 && viewport.width === viewport.innerWidth && viewport.height === viewport.innerHeight && viewport.fits,
       `fullscreen research fills the viewport without horizontal overflow: ${JSON.stringify(viewport)}`);
-    await brief.locator('.submarket-lead').waitFor();
     if (shots) await page.screenshot({ path: join(shots, `overview-${width}.png`), animations: 'disabled' });
     await brief.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
     const selectedProject = rows.find(row => row.submarket === selectedName);
