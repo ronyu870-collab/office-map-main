@@ -111,7 +111,7 @@ try {
       await historicalPeriod.waitFor();
       assert.equal(writes, 0);
       if (!baseline) {
-        const quoteRow = page.getByRole('row').filter({ has: quote });
+        const quoteRow = quote.locator('xpath=ancestor::tr[1]');
         const historicalQuote = width === 390
           ? quoteRow.getByLabel('报价历史参考：444', { exact: true })
           : quoteRow.getByRole('cell', { name: '444', exact: true });
@@ -122,6 +122,7 @@ try {
           await fallbackRow.getByText('无上季数据', { exact: true }).waitFor();
           assert.equal(await fallbackRow.getByRole('cell', { name: /^(222|333)$/ }).count(), 0);
         }
+        await page.getByText('填写工具', { exact: true }).click();
         await page.getByRole('button', { name: '批量填写 / 复制' }).click();
         const pasted = page.getByLabel('粘贴表格内容');
         await pasted.fill('120\t30\t110\t2\t0\t合成行备注');
@@ -130,6 +131,7 @@ try {
         if (process.env.BROKER_EVIDENCE_DIR) await page.screenshot({ path: join(process.env.BROKER_EVIDENCE_DIR, `quarterly-${width}.png`) });
         await page.getByRole('button', { name: '写入草稿' }).click();
         assert.equal(await quote.inputValue(), '120');
+        await page.getByText('填写工具', { exact: true }).click();
         await page.getByRole('button', { name: '单元格备注' }).click();
         await page.getByLabel('备注内容').fill('合成单元格备注');
         await page.getByRole('button', { name: '完成' }).click();

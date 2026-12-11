@@ -1091,7 +1091,7 @@ export function QuarterlyUpdateWorkspace() {
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
             onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
             <summary className="min-h-9 cursor-pointer rounded px-1.5 py-2 text-[13px] font-medium text-zinc-700 sm:px-2">填写工具</summary>
-            <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-20 flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
+            <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-[var(--cd-z-dropdown)] flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
               {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
               <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
             </div>

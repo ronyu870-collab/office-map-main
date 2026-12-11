@@ -196,6 +196,7 @@ try {
         const confirmPublish = page.getByRole('dialog', { name: '确认结转本季指标' });
         await check('confirm', confirmPublish);
         await confirmPublish.getByRole('button', { name: '确认写入' }).click();
+        await page.getByText('确认结转本季指标', { exact: true }).waitFor({ state: 'detached' });
         await surface.getByText('592 / 594', { exact: true }).waitFor();
         const open = surface.getByRole('button', { name: '开启 2027 Q1' });
         assert.equal(await open.isDisabled(), true);

@@ -1,5 +1,5 @@
 // Real PostgreSQL 17, separate connections, synthetic fixture only.
-// Deliberately refuses arbitrary URLs, credentials, hosts and non-CI execution.
+// Accepts the CI service or an explicitly marked disposable local instance.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
