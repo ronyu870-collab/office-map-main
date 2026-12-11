@@ -217,6 +217,21 @@ describe('Home workspace behavior', () => {
     expect(navigation.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
   });
 
+  it('renders uniform line icons instead of raster thumbnails across all business entries including PPT Studio and Research Hub', () => {
+    render(<HomeWorkspace pitchStudioVisible />);
+
+    const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
+    const links = navigation.getAllByRole('link');
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/map', '/intelligence', '/intelligence/pitch', '/lease-submission', '/update', '/oss', '/research',
+    ]);
+
+    for (const link of links) {
+      expect(link.querySelector('img')).toBeNull();
+      expect(link.querySelectorAll('svg').length).toBeGreaterThanOrEqual(2);
+    }
+  });
+
   it('does not expose the admin entry while impersonating', () => {
     state.impersonating = true;
     render(<HomeWorkspace />);

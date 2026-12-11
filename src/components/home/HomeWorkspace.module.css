@@ -119,5 +119,3 @@
   .activityGrid { grid-template-columns: 1fr; gap: 18px; }
   .communication { border-left: 0; padding-left: 0; }
 }
-
-.workspacePhoto { inline-size: 42px; block-size: 32px; flex-shrink: 0; object-fit: cover; border-radius: 5px; }
