@@ -40,6 +40,18 @@ describe('OccupierInsightsEditorial v2 second flagship benchmark', () => {
     expect(readingAudit).not.toHaveBeenCalled();
   });
 
+  it('uses catalog art for the report cover and panorama and falls back to local photos', () => {
+    const { container } = render(<OccupierInsightsEditorial />);
+    const cover = container.querySelector<HTMLImageElement>('#oi-opening img')!;
+    const panorama = container.querySelector<HTMLImageElement>('img[class*="panoramaImg"]')!;
+    expect(cover.src).toContain('/colliers-media-library/workplace-interior/');
+    expect(panorama.src).toContain('/colliers-media-library/urban-transit-macro/');
+    fireEvent.error(cover);
+    fireEvent.error(panorama);
+    expect(new URL(cover.src).pathname).toBe('/occupier-insights/office-workplace.webp');
+    expect(new URL(panorama.src).pathname).toBe('/occupier-insights/office-ecosystem-panorama.webp');
+  });
+
   it('focuses and selects the current checklist for manual copying without losing the chosen filters', () => {
     render(<OccupierInsightsEditorial />);
     fireEvent.click(screen.getByRole('tab', { name: /整体搬迁/ }));

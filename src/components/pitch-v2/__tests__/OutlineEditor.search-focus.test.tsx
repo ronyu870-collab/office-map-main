@@ -1,11 +1,17 @@
-import { useState } from 'react';
+import { Profiler, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OutlineBuildingCandidate, PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { snapshotMediaPrefix } from '@/src/lib/media-library/urls';
 import { OutlineEditor } from '../OutlineEditor';
+import { illustrateSlideTemplates } from '../slide-templates';
 
 const requestMock = vi.hoisted(() => vi.fn());
 vi.mock('../client', () => ({ pitchRequest: requestMock }));
+vi.mock('../slide-templates', async original => {
+  const templates = await original<typeof import('../slide-templates')>();
+  return { ...templates, illustrateSlideTemplates: vi.fn(templates.illustrateSlideTemplates) };
+});
 
 const basePlan: PitchOutlinePlan = {
   title: '北京办公选址方案',
@@ -34,17 +40,69 @@ const basePlan: PitchOutlinePlan = {
   engineMode: 'structured',
 };
 
-function Harness() {
-  const [plan, setPlan] = useState<PitchOutlinePlan>(basePlan);
+function Harness({ initialPlan = basePlan }: { initialPlan?: PitchOutlinePlan } = {}) {
+  const [plan, setPlan] = useState<PitchOutlinePlan>(initialPlan);
   return <OutlineEditor plan={plan} onChange={setPlan} />;
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe('OutlineEditor building search focus', () => {
+  it('keeps 12-page typing and Chinese composition immediate while deferring catalog ranking', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const rank = vi.mocked(illustrateSlideTemplates);
+    const slides = Array.from({ length: 12 }, (_, i) => ({ ...basePlan.slides[0], id: `cover-${i}` }));
+    const durations: number[] = [];
+    render(<Profiler id="outline" onRender={(_id, phase, duration) => { if (phase === 'update') durations.push(duration); }}>
+      <Harness initialPlan={{ ...basePlan, slides }} />
+    </Profiler>);
+    expect(rank).toHaveBeenCalledTimes(1);
+    expect(rank.mock.calls[0][1]).toHaveLength(320);
+    const title = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '第 1 页标题' });
+    const purpose = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '第 1 页要点' });
+    act(() => title.focus());
+    for (const value of ['西', '西城', '西城区', '西城区选址', '西城区选址建议']) {
+      fireEvent.change(title, { target: { value } });
+      expect(title).toHaveValue(value);
+      expect(title).toHaveFocus();
+      act(() => vi.advanceTimersByTime(100));
+    }
+    act(() => purpose.focus());
+    fireEvent.compositionStart(purpose);
+    fireEvent.change(purpose, { target: { value: '核对交付条件' } });
+    purpose.setSelectionRange(3, 3);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(rank).toHaveBeenCalledTimes(1);
+    expect(purpose).toHaveFocus();
+    expect(purpose.selectionStart).toBe(3);
+    fireEvent.compositionEnd(purpose, { data: '条件' });
+    const typingDurations = durations.slice();
+    act(() => vi.advanceTimersByTime(300));
+    expect(rank).toHaveBeenCalledTimes(2);
+    expect(rank.mock.lastCall?.[3]?.get('cover-0')).toBe('西城区选址建议 核对交付条件');
+    expect(screen.getByRole('textbox', { name: '第 1 页要点' })).toBe(purpose);
+    expect(purpose).toHaveFocus();
+    expect(purpose.selectionStart).toBe(3);
+    if (process.env.PITCH_OUTLINE_PROFILE === '1') {
+      typingDurations.sort((a, b) => a - b);
+      console.info('Outline edit render median (ms)', typingDurations[Math.floor(typingDurations.length / 2)].toFixed(2));
+    }
+  });
+  it('renders distinct cloud thumbnails for the same template and uses local art on image error', () => {
+    const first = basePlan.slides[0];
+    const plan = { ...basePlan, slides: [first, { ...first, id: 'cover-2', title: '望京选址建议' }] };
+    render(<OutlineEditor plan={plan} onChange={vi.fn()} />);
+    const thumbs = screen.getAllByRole('img', { name: /版式预览/ });
+    const images = thumbs.map(thumb => thumb.querySelector('img')!);
+    for (const image of images) expect(image.src).toContain(`${snapshotMediaPrefix}cover-hero/`);
+    expect(images[0].src).not.toBe(images[1].src);
+    fireEvent.error(images[0]);
+    expect(new URL(images[0].src).pathname).toMatch(/^\/pitch-studio\/.*\.webp$/);
+  });
   it('retains AI provenance while marking edited deck and page titles as manual', () => {
     const onChange = vi.fn();
     const plan = { ...basePlan, engineMode: 'ai' as const,

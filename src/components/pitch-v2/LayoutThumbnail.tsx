@@ -1,10 +1,20 @@
+import { memo, useId } from 'react';
+import { MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { isAdvancedChart, layoutChartGraphic } from '@/src/lib/pitch-v2/commercial-graphics';
-import { layoutPitchPage, pitchCanvas } from '@/src/lib/pitch-v2/themes';
+import { pitchMediaCatalog } from '@/src/lib/pitch-v2/media-catalog';
+import { pitchPhotoPosition } from '@/src/lib/pitch-v2/photo-framing';
+import { layoutPitchPage, pitchAtelierShade, pitchCanvas, pitchHeroShade } from '@/src/lib/pitch-v2/themes';
 import type { PitchSlide, PitchThemeId } from '@/src/lib/pitch-v2/types';
 import styles from './pitch-v2.module.css';
 
-export function LayoutThumbnail({ slide, themeId, language }: { slide: PitchSlide; themeId: PitchThemeId; language?: PitchLanguage }) {
+const localArt = new Set(pitchMediaCatalog.map(({ src }) => src));
+
+export const LayoutThumbnail = memo(function LayoutThumbnail({ slide, themeId, language }: {
+  slide: PitchSlide; themeId: PitchThemeId; language?: PitchLanguage;
+}) {
+  const thumbnailId = useId();
   const preview = slide.kind === 'renewal-relocation' && slide.plans.every(plan => plan.occupancy === null)
     ? { ...slide, plans: [
       { ...slide.plans[0], occupancy: 900, fitOut: 220, disruption: 0, incentives: 80 },
@@ -30,6 +40,26 @@ export function LayoutThumbnail({ slide, themeId, language }: { slide: PitchSlid
         const left = mark.align === 'right' ? x + w - length : mark.align === 'center' ? x + (w - length) / 2 : x;
         return <rect key={i} x={left} y={y + Math.min(h / 2, 12)} width={length} height={row} fill={mark.color} opacity={mark.bold ? .85 : .47} />;
       }
+      if (mark.kind === 'image' && !mark.logo && (isMediaImageUrl(mark.media.src) || localArt.has(mark.media.src))) {
+        const { src, fallbackSrc, fit } = mark.media;
+        const shadeId = `${thumbnailId}-${i}`;
+        const horizontal = mark.shadeDirection === 'horizontal';
+        const stops = mark.shadeStops ?? (horizontal ? pitchAtelierShade : pitchHeroShade);
+        return <g key={i}>
+          <rect x={x} y={y} width={w} height={h} fill={mark.background ?? page.highlightSoft} />
+          <foreignObject x={x} y={y} width={w} height={h}>
+            <MediaLibraryImage src={src} fallbackSrc={fallbackSrc && localArt.has(fallbackSrc) ? fallbackSrc : '/pitch-studio/cover-architectural-facade.webp'}
+              alt="" width={Math.ceil(w)} height={Math.ceil(h)} loading="lazy" referrerPolicy="no-referrer"
+              style={{ display: 'block', width: '100%', height: '100%', objectFit: fit ?? 'cover', objectPosition: pitchPhotoPosition(mark.media) }} />
+          </foreignObject>
+          {mark.shade && <>
+            <defs><linearGradient id={shadeId} x2={horizontal ? '100%' : '0%'} y2={horizontal ? '0%' : '100%'}>
+              {stops.map(([offset, opacity]) => <stop key={offset} offset={`${offset}%`} stopColor={mark.shade} stopOpacity={opacity} />)}
+            </linearGradient></defs>
+            <rect x={x} y={y} width={w} height={h} fill={`url(#${shadeId})`} />
+          </>}
+        </g>;
+      }
       if (mark.kind === 'image') return <g key={i}>
         <rect x={x} y={y} width={w} height={h} fill={page.highlightSoft} />
         <path d={`M${x+w*.14},${y+h*.83} L${x+w*.38},${y+h*.44} L${x+w*.53},${y+h*.67}
@@ -50,4 +80,4 @@ export function LayoutThumbnail({ slide, themeId, language }: { slide: PitchSlid
           y={Math.min(py(value), py(0))} height={Math.max(5, Math.abs(py(value) - py(0)))} fill={palette.accent} opacity={.7} />)}</g>;
     })}
   </svg>;
-}
+});

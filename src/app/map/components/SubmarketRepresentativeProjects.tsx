@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
 import { photoSummaries, publicPhotoUrl, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
 import { createReadingContext } from '@/src/utils/readingAuditContext';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
@@ -107,12 +108,13 @@ export function selectRepresentativeProjects(buildings: readonly MarketBuilding[
   return examples;
 }
 
-function ProjectPhoto({ id, name, photos, active }: { id: string; name: string; photos: readonly BuildingPhotoSummary[]; active: boolean }) {
+function ProjectPhoto({ project, photos, active }: { project: Project; photos: readonly BuildingPhotoSummary[]; active: boolean }) {
+  const { id, name, building } = project;
   const root = React.useRef<HTMLDivElement>(null);
   const [image, setImage] = React.useState<{ url: string; photoId: string; retry?: () => void } | null>(null);
   const [context] = React.useState(() => createReadingContext('map_gallery'));
   React.useEffect(() => {
-    if (!active || !root.current) return;
+    if (!active || !photos.length || !root.current) return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
     const load = async () => {
@@ -150,14 +152,14 @@ function ProjectPhoto({ id, name, photos, active }: { id: string; name: string; 
     };
   }, [id, photos, active, context]);
   return <div ref={root} className="submarket-project-photo">
-    {active && image && (
+    {active && (image ? (
       // eslint-disable-next-line @next/next/no-img-element -- The authenticated preview may be a browser-local blob.
       <img src={image.url} alt={`${name}实景`} width={640} height={400} decoding="async" referrerPolicy="no-referrer"
         onError={() => image.retry ? image.retry() : setImage(null)}
         onLoad={() => observeBusinessReading('VIEW_BUILDING_PHOTO', 'map', {
           target_table: 'building_photos', target_id: image.photoId, building_id: id, photo_id: image.photoId, observation: 'displayed',
         }, context)} />
-    )}
+    ) : <MarketReferencePhoto submarket={building.submarket} grade={building.grade} className="submarket-project-reference" />)}
   </div>;
 }
 
@@ -265,5 +267,5 @@ function ProjectAssetMeta({ project }: { project: Project }) {
 
 function ApprovedProjectPhotos({ project, active }: { project: Project; active: boolean }) {
   const photos = React.useMemo(() => photoSummaries(project.building.photos), [project.building.photos]);
-  return photos.length ? <ProjectPhoto key={JSON.stringify([project.id, active, photos])} id={project.id} name={project.name} photos={photos} active={active} /> : null;
+  return <ProjectPhoto key={JSON.stringify([project.id, active, photos])} project={project} photos={photos} active={active} />;
 }

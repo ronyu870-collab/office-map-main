@@ -4,6 +4,7 @@ import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
+import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -67,6 +68,7 @@ type FlagshipOptions = {
   embedded?: boolean;
   visible?: boolean;
   edition?: ResearchEdition;
+  mediaAssets?: readonly MediaAsset[];
   scrollRoot?: RefObject<HTMLDivElement | null>;
   onReadingHrefChange?: (href: string) => void;
   onAccessRevoked?: () => void;
@@ -108,7 +110,7 @@ export function QuarterlyResearchFlagship(options: FlagshipOptions = {}) {
 }
 
 function FlagshipReader({
-  owner, token, embedded, visible = true, edition: controlledEdition, scrollRoot, onReadingHrefChange, onAccessRevoked,
+  owner, token, embedded, visible = true, edition: controlledEdition, mediaAssets, scrollRoot, onReadingHrefChange, onAccessRevoked,
 }: FlagshipOptions & { owner: string; token: string }) {
   const Content = scrollRoot ? 'div' : 'main';
   const Heading = scrollRoot ? 'h3' : 'h1';
@@ -141,7 +143,8 @@ function FlagshipReader({
   const requestKey = `${owner}:${edition}:${attempt}`;
   const error = failure?.key === requestKey ? failure.message : '';
   const payload = loaded && loaded.owner === owner && loaded.edition === edition ? loaded.payload : null;
-  const assets = useMediaCatalog(visible);
+  const catalog = useMediaCatalog(visible && !mediaAssets);
+  const assets = mediaAssets ?? catalog;
   const cover = resolveResearchCoverPhoto({
     coverImage: '/occupier-insights/office-cover.webp', coverImageAlt: '北京办公建筑',
     title: '北京写字楼市场', category: 'quarterly', period: edition, stockCover: true,
@@ -577,6 +580,7 @@ function FlagshipReader({
         />
 
         <SpatialSubmarketWorkspace
+          mediaAssets={assets}
           payload={payload}
           selectedArea={selectedArea}
           activeMetric={activeMetric}

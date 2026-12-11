@@ -6,6 +6,7 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
 import { canReadQuarterlyResearch, isResearchEdition, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import { cleanResearchFilters, quarterlyReadingHref, validSection, type ResearchView } from '@/src/lib/quarterly-research/readingView';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { useLegacyResearchFrame } from '../QuarterlyResearch';
@@ -56,6 +57,7 @@ function CompareReader({ token }: { token: string }) {
   const both = desktop && view === 'both';
   const showNew = view !== 'legacy';
   const showLegacy = both || view === 'legacy';
+  const mediaAssets = useMediaCatalog(showNew && !blocked);
   const legacyFrameRef = useRef<HTMLIFrameElement>(null);
   const newScrollRoot = useRef<HTMLDivElement>(null);
   const returnLink = useRef<HTMLAnchorElement>(null);
@@ -165,6 +167,7 @@ function CompareReader({ token }: { token: string }) {
                 embedded
                 edition={edition}
                 visible={showNew}
+                mediaAssets={mediaAssets}
                 scrollRoot={newScrollRoot}
                 onReadingHrefChange={onReadingHrefChange}
                 onAccessRevoked={revoke}

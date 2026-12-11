@@ -14,6 +14,7 @@ type DeckMediaOptions = {
   authorizedAlternatives?: ReadonlyMap<string, readonly PitchMedia[]>;
   primaryPhotoPages?: ReadonlyMap<string, string>;
   excludeUrls?: Iterable<string>;
+  templateFallbacks?: boolean;
   keepPageIds?: ReadonlySet<string>;
   topics?: ReadonlyMap<string, string>;
   title?: string;
@@ -63,7 +64,9 @@ function pitchMediaSearch(slide: PitchSlide, deck: PitchDeck, mark: ImageMark | 
 export function createDeckMediaAssigner(options: DeckMediaOptions) {
   const { assets, keepPageIds, topics, title } = options;
   const authorized = new Set(options.authorizedUrls);
-  const used = new Set(Array.from(options.excludeUrls ?? [], pitchMediaIdentity));
+  const excluded = Array.from(options.excludeUrls ?? [], pitchMediaIdentity);
+  const used = new Set(excluded);
+  const allowedBackups = pitchMediaCatalog.filter(photo => !authorized.has(photo.src));
   const unused = (src: string) => !used.has(pitchMediaIdentity(src));
   const claim = (media: PitchMedia) => {
     used.add(pitchMediaIdentity(media.src));
@@ -78,6 +81,8 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
     const marks = layoutPitchPage(deck, slide, index).marks.filter((mark): mark is ImageMark =>
       mark.kind === 'image' && !mark.logo);
     const topic = [topics?.get(slide.id), title].filter(Boolean).join(' ');
+    // Each preview competes for public images, while its backups only compete with pages already in the deck and slots on this page.
+    const usedBackups = options.templateFallbacks ? new Set(excluded) : used;
     function assign(image: PitchMedia | undefined, market?: string): PitchMedia | undefined {
       if (!image) return;
       const real = authorized.has(image.src);
@@ -102,11 +107,14 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       const find = (pool: readonly MediaAsset[], preferences: MediaSearch) => searchMediaCatalog(pool, { ...preferences, limit: 1 })[0];
       const asset = (matchingMarket && find(matchingMarket, query)) || find(preferred, query) || find(available, query)
         || find(available, { ...query, category: market ? ['beijing-submarkets', 'architecture-details'] : undefined });
-      const originalFallback = localArt.has(image.src) ? image : pitchMediaCatalog.find(photo => photo.src === image.fallbackSrc);
-      const fallback = originalFallback && unused(originalFallback.src) && !authorized.has(originalFallback.src)
-        ? originalFallback : pitchMediaCatalog.find(photo => unused(photo.src) && !authorized.has(photo.src));
-      if (!asset) return fallback && claim(pitchMediaSchema.parse(fallback));
-      if (fallback) claim(fallback);
+      const originalFallback = localArt.has(image.src) && !authorized.has(image.src) ? image
+        : allowedBackups.find(photo => photo.src === image.fallbackSrc);
+      const availableBackup = (src: string) => !usedBackups.has(pitchMediaIdentity(src));
+      const fallback = (originalFallback && availableBackup(originalFallback.src) ? originalFallback
+        : allowedBackups.find(photo => availableBackup(photo.src)))
+        ?? (options.templateFallbacks ? originalFallback ?? allowedBackups[0] : undefined);
+      if (fallback) usedBackups.add(pitchMediaIdentity(fallback.src));
+      if (!asset) return fallback && pitchMediaSchema.parse(fallback);
       return claim(pitchMediaFromAsset(asset, deck.language, fallback));
     }
     if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') {

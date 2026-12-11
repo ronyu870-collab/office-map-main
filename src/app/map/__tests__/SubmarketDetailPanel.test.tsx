@@ -165,15 +165,25 @@ describe('submarket research workspace', () => {
     expect(revoke).toHaveBeenCalledWith('blob:submarket-cover');
   });
 
-  it('omits a missing cover without interrupting the handout', async () => {
+  it('uses a matched public cover when the approved cover cannot be loaded', async () => {
     api.read.mockResolvedValueOnce({ ...payload, profile: { ...guideProfile, hasCover: true } });
     api.loadCover.mockResolvedValueOnce(null);
     render(<ReadingWorkspace mode="full" />);
     await screen.findByText(guide.summary);
     await waitFor(() => expect(api.loadCover).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('img', { name: 'CBD建筑风貌' })).not.toBeInTheDocument();
-    expect(document.querySelector('.submarket-cover')).not.toBeInTheDocument();
+    const cover = document.querySelector('.submarket-cover');
+    expect(cover).toHaveTextContent('商圈环境参考');
+    expect(cover?.querySelector('img')).toHaveAttribute('src', expect.stringMatching(/beijing-submarkets\/.*cbd/));
     expect(screen.getByRole('region', { name: '市场核心指标' })).toBeVisible();
+  });
+
+  it('shows the public cover without fetching a private photo when the profile has no cover', async () => {
+    api.read.mockResolvedValueOnce({ ...payload, profile: { ...guideProfile, hasCover: false } });
+    render(<ReadingWorkspace mode="full" />);
+    await screen.findByText(guide.summary);
+    expect(document.querySelector('.submarket-cover')).toHaveTextContent('商圈环境参考');
+    expect(api.loadCover).not.toHaveBeenCalled();
   });
 
   it('presents the CBD drawer as a single page and opens the complete guide', async () => {

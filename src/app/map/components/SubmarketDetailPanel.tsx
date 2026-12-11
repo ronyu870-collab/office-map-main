@@ -101,7 +101,7 @@ function SubmarketWorkspace({
 
   const { payload, profile, trendState, retry } = detail;
   const layout = quick && !editing ? 'quick' : expanded ? 'expanded' : 'standard';
-  const showCover = Boolean(profile?.hasCover && layout !== 'quick' && !suspended);
+  const showCover = layout !== 'quick' && !suspended;
   const auditGrade = expanded ? grade : parkOnly ? 'park' : 'all';
   const lastReading = React.useRef('');
   React.useEffect(() => {
@@ -164,7 +164,7 @@ function SubmarketWorkspace({
   const authorizedQuarter = formalQuarters.length ? Math.max(...formalQuarters) : null;
   const marketKpis = <SubmarketMarketKpis summary={summary} buildings={buildings} benchmark={beijingBenchmarkBuildings}
     parkTrend={parkOnly ? parkTrend : emptyTrend} parkOnly={parkOnly} inventory={inventory}
-    layout={layout} withCover={showCover} supply={supply} />;
+    layout={layout} withCover={showCover && Boolean(profile?.hasCover)} supply={supply} />;
   const intro = <div className="submarket-intro">
     {expanded && <>
       <p className="submarket-masthead-title" aria-hidden="true">{name}</p>
@@ -234,7 +234,7 @@ function SubmarketWorkspace({
             </div> : <>
               <div className={expanded ? 'submarket-hero' : 'submarket-section-flow'}>
                 <div className="submarket-hero-spread">
-                  {showCover && <SubmarketCoverFigure name={name} />}
+                  {showCover && <SubmarketCoverFigure name={name} hasCover={Boolean(profile?.hasCover)} />}
                   {(expanded || guide) && intro}
                 </div>
                 {marketKpis}

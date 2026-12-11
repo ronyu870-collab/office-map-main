@@ -356,4 +356,9 @@ it('shows the authorized building photo attribution, source and licence with saf
   expect(link).toHaveAttribute('href', license);
   expect(link).toHaveAttribute('target', '_blank');
   expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  const column = within(image.closest('th')!);
+  fireEvent.error(image);
+  const reference = column.getByText('商圈环境参考').closest('figure')?.querySelector('img');
+  expect(reference?.getAttribute('src')).toMatch(/colliers-media-library\/beijing-submarkets\/.*cbd/);
+  expect(column.queryByRole('link', { name: '许可' })).not.toBeInTheDocument();
 });

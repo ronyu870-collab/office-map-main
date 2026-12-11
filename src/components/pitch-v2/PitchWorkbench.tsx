@@ -5,6 +5,7 @@ import { ArrowRight, CheckCircle2, House } from 'lucide-react';
 import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
@@ -174,6 +175,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const [recent, setRecent] = useState<PitchDraft[]>([]);
   const [ready, setReady] = useState(false);
   const [home, setHome] = useState(true);
+  const assets = useMediaCatalog(home);
   const queuedHistory = useRef(false);
   const homeHeading = useRef<HTMLHeadingElement>(null);
   const focusHome = useRef(false);
@@ -626,7 +628,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     setError('');
     try {
       await flush();
-      const { deck, plan } = createPitchPreset(id, draft.language, draft.tone);
+      const { deck, plan } = createPitchPreset(id, draft.language, draft.tone, assets);
       const next = namedDraft({ ...newDraft(), prompt: plan.prompt, language: plan.language, tone: plan.tone, plan, generatedFrom: plan, deck, step: 'deck', matchesPlan: true });
       await store.saveDraft(next);
       watchCloudWrite(next.id);

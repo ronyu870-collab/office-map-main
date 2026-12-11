@@ -170,6 +170,14 @@
   object-fit: cover;
   object-position: center 50%;
 }
+.submarket-cover-reference { position: relative; }
+.submarket-cover-reference figcaption {
+  position: absolute;
+  inset: auto auto 8px 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--sm-surface);
+}
 [data-submarket-layout="standard"] .submarket-cover {
   aspect-ratio: 16 / 9;
   border-radius: 10px;
@@ -436,12 +444,15 @@
   background: var(--sm-surface);
 }
 .submarket-project-grid[data-compact] .submarket-project-row + .submarket-project-row { border-top: 1px solid var(--sm-rule); }
-.submarket-project-photo:has(img) {
+.submarket-project-photo:has(> img) {
   aspect-ratio: 16 / 10;
   border-radius: 9px 9px 0 0;
   background: var(--sm-surface-tone);
 }
-.submarket-project-photo img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 9px 9px 0 0; }
+.submarket-project-photo > img, .submarket-project-reference img { display: block; width: 100%; object-fit: cover; border-radius: 9px 9px 0 0; }
+.submarket-project-photo > img { height: 100%; }
+.submarket-project-reference img { height: auto; aspect-ratio: 16 / 10; }
+.submarket-project-reference figcaption { margin: 6px 12px 0; }
 @media (prefers-reduced-motion: no-preference) {
   .submarket-cover img, .submarket-project-photo img { animation: submarket-photo-in 180ms ease-out; }
 }

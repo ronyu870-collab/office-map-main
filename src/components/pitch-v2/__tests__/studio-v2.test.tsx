@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeLeaseCostModel } from '@/src/lib/pitch-v2/cost-model';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import { pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
+import { pitchMediaCatalog } from '@/src/lib/pitch-v2/media-catalog';
 import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
 import { checkPitchBeforeSend } from '@/src/lib/pitch-v2/executive-critic';
 import { presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
@@ -202,6 +204,50 @@ describe('方案工作台', () => {
     expect(deck.slides[1]).toMatchObject({ kind: 'executive-summary', verdict: '—' });
     expect(JSON.stringify(deck.slides[1])).not.toMatch(/国贸|面积|租金|4,200|目标迁入/);
   });
+
+  it('inserts the depicted cloud template with a local fallback and excludes existing deck art', () => {
+    const changed = vi.fn();
+    const sample = createSampleSiteSelectionDeck();
+    render(<PitchStudioV2Preview initialDeck={{ ...sample, scenario: 'site-selection', slides: [sample.slides[0]] }} onDeckChange={changed} />);
+    const addCover = () => {
+      fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+      const gallery = within(screen.getByRole('dialog', { name: '选择页面模板' }));
+      const button = gallery.getByRole('button', { name: '方案封面' });
+      const src = button.querySelector('img')?.getAttribute('src');
+      expect(src).toMatch(/colliers-media-library\/cover-hero\//);
+      fireEvent.click(button);
+      expect(changed.mock.lastCall?.[0].slides.at(-1).image).toMatchObject({ src, illustrative: true, fallbackSrc: expect.stringMatching(/^\/pitch-studio\//) });
+      return src;
+    };
+    expect(addCover()).not.toBe(addCover());
+  });
+
+  it('reserves gallery backups for inserted pages and reuses them after the pool runs out', () => {
+    const changed = vi.fn();
+    const sample = createSampleSiteSelectionDeck();
+    const approved = new Set(pitchMediaCatalog.map(photo => photo.src));
+    render(<PitchStudioV2Preview initialDeck={sample} onDeckChange={changed} />);
+    const insertedUrls = new Set<string>();
+    for (let i = 0; i < 7; i++) {
+      const before = pitchDeckSchema.parse(changed.mock.lastCall?.[0]);
+      const previousBackups = new Set(before.slides.flatMap(pitchSlideImages).flatMap(image => image ? [image.src, image.fallbackSrc] : []));
+      const freeBeforeInsert = [...approved].filter(src => !previousBackups.has(src)).length;
+      fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+      const gallery = within(screen.getByRole('dialog', { name: '选择页面模板' }));
+      fireEvent.click(gallery.getByRole('button', { name: '多楼画廊' }));
+      const deck = pitchDeckSchema.parse(changed.mock.lastCall?.[0]);
+      const images = pitchSlideImages(deck.slides.at(-1)!);
+      expect(images).toHaveLength(3);
+      for (const image of images) {
+        expect(image?.src).toContain('/colliers-media-library/');
+        expect(insertedUrls.has(image!.src)).toBe(false);
+        insertedUrls.add(image!.src);
+        expect(approved.has(image!.fallbackSrc!)).toBe(true);
+      }
+      const fresh = images.map(image => image?.fallbackSrc).filter(src => !previousBackups.has(src));
+      expect(new Set(fresh).size).toBe(Math.min(3, freeBeforeInsert));
+    }
+  }, 30_000);
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();

@@ -150,22 +150,22 @@ function CompareBuildingPhoto({ row, photo }: { row: Row; photo: BuildingPhotoSu
       const url = objectUrl ?? access.url;
       if (url) setPicture({ url, source: access.source_url, credit: access.attribution_text || access.source_name,
         license: access.license_url });
+      else setFailed(true);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [row.id, photo.id]);
-  if (!picture || failed) return null;
+  if (failed) return <MarketReferencePhoto submarket={row.submarket} grade={row.grade} compact />;
+  if (!picture) return null;
   return <figure className="mt-2">
     <Image src={picture.url} alt={photo.caption} width={320} height={180} unoptimized loading="lazy"
       className="aspect-video w-full rounded-md object-cover" onError={() => setFailed(true)} />
     <figcaption className="mt-1 flex flex-wrap gap-x-2 text-xs font-normal">
       <span>{photo.caption}</span>
-      {picture.license && <>
-        {picture.source ? <a href={picture.source} target="_blank" rel="noopener noreferrer">{picture.credit || '照片来源'}</a> : picture.credit}
-        <a href={picture.license} target="_blank" rel="noopener noreferrer">许可</a>
-      </>}
+      {picture.source ? <a href={picture.source} target="_blank" rel="noopener noreferrer">{picture.credit || '照片来源'}</a> : picture.credit}
+      {picture.license && <a href={picture.license} target="_blank" rel="noopener noreferrer">许可</a>}
     </figcaption>
   </figure>;
 }

@@ -2,7 +2,7 @@
   "version": "1.0.0",
   "bucket": "colliers-media-library",
   "generatedAt": "2026-12-10T16:50:32Z",
-  "totalCount": 318,
+  "totalCount": 320,
   "assets": [
     {
       "id": "cover-hero-001",
@@ -1093,6 +1093,41 @@
       ]
     },
     {
+      "id": "cover-hero-032",
+      "category": "cover-hero",
+      "path": "cover-hero/cover-hero-032-white-precast-facade.webp",
+      "publicUrl": "https://qhgxougfzzmgqjzzwudf.supabase.co/storage/v1/object/public/colliers-media-library/cover-hero/cover-hero-032-white-precast-facade.webp",
+      "width": 1920,
+      "height": 1080,
+      "aspect": "16:9",
+      "altZh": "浅色预制板办公立面",
+      "altEn": "Off-white precast office facade",
+      "tone": "light",
+      "safeZone": "bottom",
+      "focalX": 75,
+      "focalY": 33,
+      "modules": [
+        "ppt-studio",
+        "research",
+        "home"
+      ],
+      "scenarios": [
+        "executive-report",
+        "quarterly-brief"
+      ],
+      "slideUses": [
+        "cover",
+        "hero",
+        "banner"
+      ],
+      "submarkets": [],
+      "industries": [],
+      "tags": [
+        "建筑摄影",
+        "城市形象"
+      ]
+    },
+    {
       "id": "cover-hero-033",
       "category": "cover-hero",
       "path": "cover-hero/cover-hero-033-clear-sky-corner-glass.webp",
@@ -1281,6 +1316,41 @@
       "safeZone": "bottom",
       "focalX": 60,
       "focalY": 40,
+      "modules": [
+        "ppt-studio",
+        "research",
+        "home"
+      ],
+      "scenarios": [
+        "executive-report",
+        "quarterly-brief"
+      ],
+      "slideUses": [
+        "cover",
+        "hero",
+        "banner"
+      ],
+      "submarkets": [],
+      "industries": [],
+      "tags": [
+        "建筑摄影",
+        "城市形象"
+      ]
+    },
+    {
+      "id": "cover-hero-039",
+      "category": "cover-hero",
+      "path": "cover-hero/cover-hero-039-clear-sky-headquarters-banner.webp",
+      "publicUrl": "https://qhgxougfzzmgqjzzwudf.supabase.co/storage/v1/object/public/colliers-media-library/cover-hero/cover-hero-039-clear-sky-headquarters-banner.webp",
+      "width": 2100,
+      "height": 900,
+      "aspect": "21:9",
+      "altZh": "春日晴空下的总部檐口",
+      "altEn": "Headquarters roofline against a clear spring sky",
+      "tone": "light",
+      "safeZone": "left",
+      "focalX": 74,
+      "focalY": 54,
       "modules": [
         "ppt-studio",
         "research",

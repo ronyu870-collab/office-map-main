@@ -43,7 +43,8 @@ function textRuns(text: string, serif?: boolean, accent?: string): PptxGenJS.Tex
 }
 
 type RemotePitchImage = { buffer: Buffer; format: 'png' | 'jpeg' | 'webp' };
-const remoteImages = new Map<string, RemotePitchImage>();
+const remoteImages = new Map<string, RemotePitchImage & { expires: number }>();
+const remoteImageTtlMs = 10 * 60 * 1000;
 const maxCachedBytes = 32 * 1024 * 1024;
 let cachedBytes = 0;
 
@@ -76,10 +77,14 @@ async function downloadPitchImage(src: string, timeout: number): Promise<RemoteP
 
 async function readRemotePitchImage(src: string, deadline?: number) {
   const cached = remoteImages.get(src);
-  if (cached) {
+  if (cached && Date.now() < cached.expires) {
     remoteImages.delete(src);
     remoteImages.set(src, cached);
     return cached;
+  }
+  if (cached) {
+    remoteImages.delete(src);
+    cachedBytes -= cached.buffer.length;
   }
   const remaining = deadline === undefined ? 8000 : Math.min(8000, deadline - Date.now());
   if (remaining <= 0) throw new Error('已达素材库图片读取时限');
@@ -95,7 +100,7 @@ async function readRemotePitchImage(src: string, deadline?: number) {
     cachedBytes -= remoteImages.get(oldest)!.buffer.length;
     remoteImages.delete(oldest);
   }
-  remoteImages.set(src, image);
+  remoteImages.set(src, { ...image, expires: Date.now() + remoteImageTtlMs });
   cachedBytes += image.buffer.length;
   return image;
 }

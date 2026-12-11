@@ -1,9 +1,18 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
 import { loadSubmarketCover } from '@/src/services/submarketCoverClient';
 
-export function SubmarketCoverFigure({ name }: { name: string }) {
+export function SubmarketCoverFigure({ name, hasCover = true }: { name: string; hasCover?: boolean }) {
+  return hasCover ? <SubmarketCover key={name} name={name} /> : <SubmarketCoverReference name={name} />;
+}
+
+function SubmarketCoverReference({ name }: { name: string }) {
+  return <MarketReferencePhoto submarket={name} className="submarket-cover submarket-cover-reference" />;
+}
+
+function SubmarketCover({ name }: { name: string }) {
   const [src, setSrc] = useState<string | null>();
 
   useEffect(() => {
@@ -22,7 +31,7 @@ export function SubmarketCoverFigure({ name }: { name: string }) {
     };
   }, [name]);
 
-  if (src === null) return null;
+  if (src === null) return <SubmarketCoverReference name={name} />;
   return <figure className="submarket-cover" aria-hidden={!src || undefined}>
     {src && (
       // eslint-disable-next-line @next/next/no-img-element -- The authenticated cover is a browser-local blob.
