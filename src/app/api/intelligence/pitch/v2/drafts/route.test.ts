@@ -43,6 +43,7 @@ function query(data: unknown, error: unknown = null) {
 }
 
 beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-server');

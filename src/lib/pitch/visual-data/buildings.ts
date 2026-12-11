@@ -3,10 +3,10 @@ import { parseQueryPlan } from '@/src/lib/intelligence/query/plan';
 import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
 import { loadDataAuthority, type DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
 import { submarketDatabaseNames } from '@/src/app/map/model/marketIdentity';
-import { marketVisualSelectionSchema, visualBuildingIds } from '../contracts/visual-reference';
-import type { PitchContext } from '../data/store';
+import { marketVisualSelectionSchema, visualBuildingIds } from '../../pitch-shared/contracts/visual-reference';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { LocationBuilding } from './location';
-export { marketVisualSelectionSchema, visualBuildingIds } from '../contracts/visual-reference';
+export { marketVisualSelectionSchema, visualBuildingIds } from '../../pitch-shared/contracts/visual-reference';
 
 const buildings = z.array(z.object({
   id: z.uuid(), name: z.string().min(1), submarket: z.string().nullable(),

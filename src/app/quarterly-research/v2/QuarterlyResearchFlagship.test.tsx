@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { QuarterlyResearchCompare } from '../compare/QuarterlyResearchCompare';

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { pitchHandoffPrefix, readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
+import { pitchHandoffPrefix, readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
 import { pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
 import { pitchInterviewRequestSchema, type PitchInterviewRequest } from '@/src/lib/pitch-v2/interview';

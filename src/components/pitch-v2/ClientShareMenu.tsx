@@ -3,8 +3,8 @@
 import { ExternalLink, Link2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
-import type { ApprovedShareSource } from '@/src/lib/pitch/workspace/client-share-source';
-import { pitchClientSharePath } from '@/src/lib/pitch/workspace/shareLink';
+import type { ApprovedShareSource } from '@/src/lib/pitch-shared/contracts/approved-share-source';
+import { pitchClientSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchHeaders } from './client';
 import styles from './pitch-v2.module.css';
@@ -19,8 +19,8 @@ function liveLink(receipt: { id: string; expiresAt: string }): Result | undefine
   if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
 }
 
-export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pitch?classic=1', disabled, historyOnly = false, onCheck, checkResult }: {
-  sourceProject?: ApprovedShareSource; projectHref?: string; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
+export function ClientShareMenu({ sourceProject, onPickProject, disabled, historyOnly = false, onCheck, checkResult }: {
+  sourceProject?: ApprovedShareSource; onPickProject?: () => void; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
   const [days, setDays] = useState(7);
   const [approved, setApproved] = useState(false);
@@ -198,14 +198,14 @@ export function ClientShareMenu({ sourceProject, projectHref = '/intelligence/pi
   return <details ref={menu} onToggle={event => { if (event.currentTarget.open) void refresh(); }}
     name={historyOnly ? undefined : 'pitch-studio-toolbar'} data-pitch-layer data-share-history={historyOnly || undefined}
     className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
-    <summary className={styles.button}><Link2 size={17} aria-hidden="true" />分享链接</summary>
+    <summary className={styles.button}><Link2 size={17} aria-hidden="true" />{historyOnly ? '分享记录' : '分享链接'}</summary>
     <section className={styles.sharePanel} aria-label="客户只读分享">
       <div className={styles.shareHeading}>
         <h2>客户只读分享</h2>
         {onCheck && <button type="button" className={styles.button} onClick={onCheck}>发前检查</button>}
       </div>
       {checkResult}
-      {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 <a href={projectHref}>打开项目工作台</a></p>}
+      {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 {onPickProject && <button type="button" className={styles.button} onClick={() => { if (menu.current) menu.current.open = false; onPickProject(); }}>选择对客项目</button>}</p>}
       {result && !historyOnly ? <>
         <input ref={link} aria-label="客户分享链接" readOnly value={result.url} onFocus={event => event.currentTarget.select()} />
         <p>有效至 {expiryFormat.format(Date.parse(result.expiresAt))}</p>

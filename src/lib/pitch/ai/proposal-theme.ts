@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import type { ProposalStyle } from "../integration-contracts";
 
 const themeIds: Record<ProposalStyle, string> = {

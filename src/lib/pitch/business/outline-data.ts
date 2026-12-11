@@ -2,7 +2,7 @@ import { DocumentError } from "@/src/lib/intelligence/knowledge/safeArchive";
 import { cellText, units } from "@/src/lib/intelligence/query/presentation";
 import type { PitchDataSnapshot } from "./adapter";
 import { quarterComparisons } from "./quarter-comparison";
-import { digest } from "../data/store";
+import { digest } from "../../pitch-shared/data/store";
 
 /** Snapshot and result IDs are fresh on every query. Bind what was actually
  * reviewed instead: the exact rows, missing states, records, and authority. */

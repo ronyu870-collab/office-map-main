@@ -11,7 +11,7 @@ import {installPitchDataFixture} from './business-data-fixture.mjs';
 import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial } from './inventory-fixture.mjs';
 import {grantQuery} from '../ai-query-authority/database.mjs';
 import {BUILDINGS} from '../ai-query-authority/snapshot-fixture.mjs';
-const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/business/workflow.ts'),library=require('../../../src/lib/pitch/library/workflow.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts'),{digest}=require('../../../src/lib/pitch/data/store.ts');
+const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/business/workflow.ts'),library=require('../../../src/lib/pitch/library/workflow.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts'),{digest}=require('../../../src/lib/pitch-shared/data/store.ts');
 const db=await createPitchDatabase(),files=new Map();let count=0;
 const check=async(name,fn)=>{await fn();count++;console.log('PASS '+name);};
 const rpcOrder={ai_lease_research_snapshot:['p_actor','p_effective','p_session'],ai_query_authority:['p_actor','p_effective','p_session'],ai_query_snapshot_read:['p_actor','p_effective','p_session','p_permission_revision','p_fields','p_periods','p_inventory','p_submarkets','p_building_ids'],
@@ -480,7 +480,7 @@ try {
    }
  });
  await check('reviewed query receipts bind their actual objects and preserve independent human notes', async () => {
-   const { captureReviewedQuery } = require('../../../src/lib/pitch/business/document-version.ts');
+   const { captureReviewedQuery } = require('../../../src/lib/pitch-shared/business/document-version.ts');
    const { layoutSlides } = require('../../../src/lib/pitch/layout/engine.ts');
    const { STUDIO_THEME } = require('../../../src/lib/pitch/design/theme.ts');
    const workspace = require('../../../src/lib/pitch/workspace/workflow.ts');
@@ -964,7 +964,7 @@ try {
    const { prepareProposalEdition, probeQuarterCorrection, readEditionBaseline } =
      require('../../../src/lib/pitch/workspace/proposal-edition.ts');
    const { startProposalTask, runProposalTask } = require('../../../src/lib/pitch/workspace/proposal-tasks.ts');
-   const { captureReviewedQuery } = require('../../../src/lib/pitch/business/document-version.ts');
+   const { captureReviewedQuery } = require('../../../src/lib/pitch-shared/business/document-version.ts');
    const { studioRegistry } = require('../../../src/lib/pitch/data/renderWorkflow.ts');
    const { layoutSlides } = require('../../../src/lib/pitch/layout/engine.ts');
    const { projectContextSchema } = require('../../../src/lib/pitch/workspace/protocol.ts');
@@ -1096,7 +1096,7 @@ try {
      await assert.rejects(getWorkspace(ordinary,c.projectId),/PITCH_DENIED/);
      const opened=await renderSharedSlide(ordinary,input);
      assert.match(opened.svg,/<svg/);
-     const {captureReviewedQuery}=require('../../../src/lib/pitch/business/document-version.ts');
+     const {captureReviewedQuery}=require('../../../src/lib/pitch-shared/business/document-version.ts');
      const {layoutSlides}=require('../../../src/lib/pitch/layout/engine.ts');
      const {STUDIO_THEME}=require('../../../src/lib/pitch/design/theme.ts');
      const [formal]=(await db.rpc(OWNER,{action:'business_generation',projectId:c.projectId})).snapshots;

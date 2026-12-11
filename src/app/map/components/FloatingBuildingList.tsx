@@ -1,5 +1,5 @@
 'use client';
-import { MAX_PITCH_BUILDINGS, PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { MAX_PITCH_BUILDINGS, PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 

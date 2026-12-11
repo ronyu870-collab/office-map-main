@@ -1,4 +1,6 @@
-import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
+import { projectContextSchema } from '../../pitch-shared/data/project-context';
+export { projectContextSchema, type ProjectContext } from '../../pitch-shared/data/project-context';
+import { aiEvidenceSourceSchema } from '../../pitch-shared/contracts/ai-evidence';
 import { researchEditions } from '@/src/config/quarterlyResearch';
 import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from "zod";
@@ -13,23 +15,10 @@ import { objectMoveSchema, objectTextSchema, objectOrderSchema, objectGroupsSche
 import { dynamicParametersSchema, generationPartSchema } from "../business/protocol";
 import { revisionRefs } from "../ai/protocol";
 import { quarterSchema } from "@/src/lib/intelligence/query/contracts";
-import { buildingHandoffSchema } from '../comparison';
+import { buildingHandoffSchema } from '../../pitch-shared/comparison';
 
 const id = z.uuid(),
   title = z.string().trim().min(1).max(160);
-export const projectContextSchema = z.strictObject({
-  buildingIds: z.array(id).max(20).default([]),
-  client: z.string().max(160).default(""),
-  business: z.string().max(100).default(""),
-  language: z.enum(["zh", "en"]).default("zh"),
-  period: z
-    .string()
-    .regex(/^\d{4}-Q[1-4]$/)
-    .or(z.literal(""))
-    .default(""),
-  notes: z.string().max(2000).default(""),
-});
-export type ProjectContext = z.infer<typeof projectContextSchema>;
 export const pageEditSchema = z.strictObject({
   id,
   duplicateOf: id.optional(),

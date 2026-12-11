@@ -1,5 +1,5 @@
 import { handleBusinessRequest } from '@/src/lib/pitch/business/http';
-import { pitchDependencies } from '@/src/lib/pitch/data/store';
+import { pitchDependencies } from '@/src/lib/pitch-shared/data/store';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export const maxDuration=60;

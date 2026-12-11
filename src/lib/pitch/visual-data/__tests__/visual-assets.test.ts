@@ -12,13 +12,14 @@ import { proposalFixture } from '../../proposals/__tests__/fixture';
 import { contentHash, inspectPhotoBytes } from '../photo-file';
 import { getBuildingPhotoChoices, loadBuildingPhotoMedia } from '../photos';
 import { classifyBuildingPhoto, reusablePhotoLicense, selectBuildingPhotos, type PhotoCandidate } from '../photo-selection';
-import { readPitchLocation, readPitchStackingPlan } from '../derived-assets';
+import { readPitchLocation, readPitchStackingPlan } from '../../../pitch-shared/visual-data/derived-assets';
 import { createLocationSchematic, locationSchematicSvg } from '../location';
-import { createStackingVisual } from '../stacking';
+import { createStackingVisual } from '../../../pitch-shared/visual-data/stacking';
 import { readProposalVisualMaterials } from '../proposal-materials';
 import { getVisualPageReceipts, resolvePitchVisualAsset, resolveReferencedVisualMedia, resolveVisualPageMedia } from '../resolve';
-import { readStackingAppendix, withAuditedStackingDelivery } from '../stacking-delivery';
-import type { PitchContext } from '../../data/store';
+import { withAuditedStackingDelivery } from '../../../pitch-shared/visual-data/stacking-delivery';
+import { readStackingAppendix } from '../stacking-appendix';
+import type { PitchContext } from '../../../pitch-shared/data/store';
 import { assetInputSchema, slideContentSchema, type SlideContent } from '../../contracts/content';
 
 const id = (i: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(i).padStart(12, '0')}`;

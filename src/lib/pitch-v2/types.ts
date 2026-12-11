@@ -1,5 +1,5 @@
 import { isPitchClientLogo } from './client-logo';
-import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
+import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
 import { pitchScenarioSchema } from './scenarios';

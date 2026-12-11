@@ -1,4 +1,4 @@
-import { pitchSharePath, pitchShareQueryKey } from '@/src/lib/pitch/workspace/shareLink';
+import { pitchSharePath, pitchShareQueryKey } from '@/src/lib/pitch-shared/workspace/shareLink';
 
 import { getLeaseResume } from '../lease-submission/leaseResume';
 

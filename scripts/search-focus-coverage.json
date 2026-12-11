@@ -46,6 +46,17 @@
     ]
   },
   {
+    "id": "homepage-ai-handoff-composer",
+    "roots": [
+      "src/components/home/HomeAiEntry.tsx",
+      "src/components/home/HomeQuestionEntry.tsx"
+    ],
+    "file": "src/components/home/__tests__/home-ai-entry.test.tsx",
+    "cases": [
+      "keeps the modern homepage input focused through renewal and IME and hands off the question"
+    ]
+  },
+  {
     "id": "homepage-query-focus-transition",
     "roots": [
       "src/components/home/HomeQuery.tsx",
@@ -564,140 +575,6 @@
     "file": "src/components/home/__tests__/home-query-data-table.test.tsx",
     "cases": [
       "continues search through result updates, middle edits, empty results and IME without losing focus or selection"
-    ]
-  },
-  {
-    "id": "pitch-studio-workspace",
-    "roots": [
-      "src/components/pitch/PitchWorkspace.tsx",
-      "src/components/pitch/workspace/Projects.tsx",
-      "src/components/pitch/workspace/Manager.tsx",
-      "src/components/pitch/workspace/BuildingLeaseReview.tsx"
-    ],
-    "file": "src/components/pitch/PitchWorkspace.focus.test.tsx",
-    "cases": [
-      "keeps project name focused through continuous typing and cursor edits",
-      "keeps page text focused through autosave and restores real server edits after remount",
-      "keeps project search stable through delayed empty results, middle edits and IME",
-      "keeps category fields focused while editing and switching static filters",
-      "reviews lease evidence for the selected building with the chosen dates, source and permitted aggregation"
-    ]
-  },
-  {
-    "id": "pitch-slide-navigator",
-    "roots": [
-      "src/components/pitch/workspace/SlideNavigator.tsx"
-    ],
-    "file": "src/components/pitch/workspace/SlideNavigator.focus.test.tsx",
-    "cases": [
-      "keeps page search focused through empty results and Chinese input"
-    ]
-  },
-  {
-    "id": "pitch-material-library",
-    "roots": [
-      "src/components/pitch/library/MaterialLibrary.tsx"
-    ],
-    "file": "src/components/pitch/library/MaterialLibrary.focus.test.tsx",
-    "cases": [
-      "keeps library search focused through delayed results, cursor edits, empty results and IME"
-    ]
-  },
-  {
-    "id": "pitch-business-studio",
-    "roots": [
-      "src/components/pitch/business/BusinessStudio.tsx"
-    ],
-    "file": "src/components/pitch/business/BusinessStudio.focus.test.tsx",
-    "cases": [
-      "keeps asset search stable through delayed results, middle edits, empty results and Chinese IME",
-      "keeps real building selection search focused when authorized catalog results change"
-    ]
-  },
-  {
-    "id": "pitch-workspace-controls",
-    "roots": [
-      "src/components/pitch/workspace/TemplatePicker.tsx",
-      "src/components/pitch/workspace/Parameters.tsx",
-      "src/components/pitch/workspace/Assets.tsx",
-      "src/components/pitch/workspace/ExportPanel.tsx"
-    ],
-    "file": "src/components/pitch/workspace/Controls.focus.test.tsx",
-    "cases": [
-      "keeps template and enterprise asset searches stable through delayed results, middle edits, empty matches and IME",
-      "keeps building and business asset search focused and submits actual selected bindings",
-      "accepts editable quarter and submarket text without resetting partially typed values or separators",
-      "exports only selected indices and exposes success only after a ready receipt with downloadable bytes"
-    ]
-  },
-  {
-    "id": "pitch-workspace-data-refresh",
-    "roots": [
-      "src/components/pitch/workspace/DataRefresh.tsx"
-    ],
-    "file": "src/components/pitch/workspace/DataRefresh.test.tsx",
-    "cases": [
-      "keeps the quarter field focused while typing, then applies only the reviewed quarter and fingerprint"
-    ]
-  },
-  {
-    "id": "pitch-workspace-handoff-review",
-    "roots": [
-      "src/components/pitch/workspace/HandoffReview.tsx"
-    ],
-    "file": "src/components/pitch/workspace/PitchWorkflow.test.tsx",
-    "cases": [
-      "keeps the handoff quarter focused while projects load and confirms the reviewed selection once"
-    ]
-  },
-  {
-    "id": "pitch-workspace-proposal-preview",
-    "roots": [
-      "src/components/pitch/workspace/ProposalPreview.tsx"
-    ],
-    "file": "src/components/pitch/workspace/ProposalPreview.focus.test.tsx",
-    "cases": [
-      "keeps site requirements focused through delayed candidate results and Chinese composition"
-    ]
-  },
-  {
-    "id": "pitch-workspace-recovery",
-    "roots": [
-      "src/components/pitch/workspace/WorkspaceRecovery.tsx"
-    ],
-    "file": "src/components/pitch/workspace/WorkspaceRecovery.focus.test.tsx",
-    "cases": [
-      "keeps replacement search focused through Chinese composition, delayed results and no matches"
-    ]
-  },
-  {
-    "id": "pitch-workspace-image-replacement",
-    "roots": [
-      "src/components/pitch/workspace/ImageReplacement.tsx"
-    ],
-    "file": "src/components/pitch/workspace/ImageReplacement.focus.test.tsx",
-    "cases": [
-      "keeps the published image search focused and ignores stale replies before selecting a version"
-    ]
-  },
-  {
-    "id": "pitch-ai-assist",
-    "roots": [
-      "src/components/pitch/workspace/AiAssist.tsx"
-    ],
-    "file": "src/components/pitch/workspace/AiAssist.focus.test.tsx",
-    "cases": [
-      "keeps assistant keywords focused through delayed results, middle edits and Chinese IME"
-    ]
-  },
-  {
-    "id": "pitch-ai-manager",
-    "roots": [
-      "src/components/pitch/workspace/AiManager.tsx"
-    ],
-    "file": "src/components/pitch/workspace/AiManager.focus.test.tsx",
-    "cases": [
-      "keeps model filter focused through delayed and stale results, middle edits and Chinese IME"
     ]
   },
   {

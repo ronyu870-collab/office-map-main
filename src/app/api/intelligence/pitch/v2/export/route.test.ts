@@ -40,6 +40,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', audit);
   mocks.authority.mockReset().mockResolvedValue(access);
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-only');
@@ -69,8 +70,8 @@ describe('Pitch Studio V2 export security', () => {
     expect(mocks.authority).not.toHaveBeenCalled();
   });
 
-  it('returns 403 when Pitch V2 is disabled', async () => {
-    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
+  it.each(['PITCH_STUDIO_ENABLED', 'PITCH_STUDIO_V2_ENABLED'])('returns 403 when %s is disabled', async flag => {
+    vi.stubEnv(flag, 'false');
     expect((await post({ deck, format: 'pdf' })).status).toBe(403);
     expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_EXPORT', user_id: actorId, auth_session_id: sessionId,
       module: 'ppt-studio', target_name: '提案文件', details: { outcome: 'denied' } });

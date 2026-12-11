@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { PITCH_TOOL_SCHEMAS, type PitchToolName } from "./toolSchemas";
 import { workspaceCommandSchema, saveSchema } from "../workspace/protocol";
 import { preparePitch, recommendAssets, suggestOutline } from "./routing";

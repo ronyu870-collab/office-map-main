@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { ArrowRight, CheckCircle2, House } from 'lucide-react';
 import { ZodError } from 'zod';
-import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
-import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
+import type { PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
+import { pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
@@ -22,6 +22,7 @@ import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intak
 import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { GuidedBrief } from './GuidedBrief';
+import { ApprovedPitchProjects } from './ApprovedPitchProjects';
 import { defaultStudioTheme } from './TemplatePicker';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
@@ -175,6 +176,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const [recent, setRecent] = useState<PitchDraft[]>([]);
   const [ready, setReady] = useState(false);
   const [home, setHome] = useState(true);
+  const [approvedProjectsOpen, setApprovedProjectsOpen] = useState(false);
   const assets = useMediaCatalog(home);
   const queuedHistory = useRef(false);
   const homeHeading = useRef<HTMLHeadingElement>(null);
@@ -877,7 +879,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   </header>;
   const internalDeck = deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
 
-  return <>{recovered && <div className={styles.recoveryNotice}>
+  return <>{approvedProjectsOpen && <ApprovedPitchProjects currentProjectId={draft.projectId ?? draft.handoff?.caseProject}
+    onClose={() => setApprovedProjectsOpen(false)} />}
+  {recovered && <div className={styles.recoveryNotice}>
     <span role="status">已重置无法读取的本地草稿记录</span>
     <button className={styles.textAction} type="button" onClick={() => setRecovered(false)}>关闭提示</button>
   </div>}
@@ -885,7 +889,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     onInputCapture={protectDraftFromRefresh} onChangeCapture={protectDraftFromRefresh}
     onDragStartCapture={protectDraftFromRefresh}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
     teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
-    approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
+    onOpenApprovedProjects={() => setApprovedProjectsOpen(true)}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
     onSyncBuildings={internalDeck ? undefined : handleSyncBuildings}
     onRefine={handleRefine}
@@ -906,7 +910,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     saveNotice={cloudNotice ?? (saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined)}
     retrySync={linkUnavailable || cloudStatus.pending.length > 0
       ? { label: retryLabel, disabled: retryingCloud, action: () => void retryCloudSync().catch(() => undefined) } : undefined}
-    onNew={() => void manage('new')} onDraft={(action, id) => void manage(action, id)} />
+    onNew={() => void manage('new')} onOpenApprovedProjects={() => setApprovedProjectsOpen(true)} onDraft={(action, id) => void manage(action, id)} />
   : generatingDeck ? <PitchGenerationPreview {...generatingDeck} navigation={workspaceNavigation} onCancel={cancelRequest}
     onSelect={id => { generatedSelection.current = id; }} />
   : (step !== 'deck' || !deck) && <main className={styles.shell} onInputCapture={protectDraftFromRefresh} onChangeCapture={protectDraftFromRefresh}>

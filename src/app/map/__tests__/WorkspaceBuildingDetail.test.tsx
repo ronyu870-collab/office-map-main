@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { WorkspaceBuildingDetail } from '../components/WorkspaceBuildingDetail';
 import type { WorkspaceBuildingDetail as Detail } from '../workspace/buildingDetail';
 import { MapReadingContext } from '../workspace/continuity';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 const base: Detail = { building: { id: 'stock-a', name: '甲楼', _dataType: 'existing', submarket: 'CBD', location_lng: null, location_lat: null, metrics: [], owner: '业主' }, metric: null, photos: [], canEdit: false, isDemo: false, overrides: {} };
 const actions = () => ({ onClose: vi.fn(), onAction: vi.fn(), onDisposeTrend: vi.fn() });

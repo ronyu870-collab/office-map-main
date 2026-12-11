@@ -8,7 +8,7 @@ import { redactSubmittedCredentials } from "@/src/lib/intelligence/query/auditCr
 import { createRpcAuditPort } from "@/src/lib/intelligence/query/auditStore";
 import { queryHttpDependencies } from "@/src/lib/intelligence/query/http";
 import { loadDataAuthority } from "@/src/lib/intelligence/query/serverAuthority";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { configSchema } from "./protocol";
 import { readProposalBrief, type ProposalRequest } from "./proposal-brief";
 import type { ProposalModel } from "./proposal-interpretation";

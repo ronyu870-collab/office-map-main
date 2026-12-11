@@ -7,7 +7,7 @@ import {
 } from '@/src/lib/quarterly-research/readingView';
 import { assetInputSchema, slideContentSchema } from '../contracts/content';
 import { DEFAULT_THEME } from '../design/theme';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import { layoutSlides } from '../layout/engine';
 import { quarterlyViewSlides } from './quarterly-view';
 

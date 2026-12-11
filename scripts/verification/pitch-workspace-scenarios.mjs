@@ -29,7 +29,6 @@ export async function verifyPitchWorkspace({
   admin,
   scope,
   call,
-  library,
   check,
   until,
   ids,
@@ -321,33 +320,7 @@ export async function verifyPitchWorkspace({
     assert.equal(generated.workspace.page_settings[data.id].origin, "data");
     const gates = await db.query("select allow_client_export from public.pitch_content_assets where id=any($1::uuid[])", [generated.slides.map(p => p.asset_id)]);
     assert.ok(gates.rows.length > 0 && gates.rows.every(asset => asset.allow_client_export === false));
-    if (process.env.PITCH_WORKSPACE_BROWSER === "true") {
-      const { verifyPitchOutlineBrowser } = await import("./pitch-workspace-browser.mjs");
-      const research = (await db.query("select id, current_version as version from public.pitch_content_assets where id=$1", [ids.research])).rows[0];
-      const media = await library(admin, { action: "search", kind: "media", state: "published", validity: "valid" });
-      assert.equal(media.status, 200, JSON.stringify(media.body));
-      const image = media.body.items.find(item => item.mime === "image/png");
-      assert.ok(image, "published synthetic image from the imported historical PPTX");
-      await verifyPitchOutlineBrowser({ app, who: admin, buildingName: "提纲核对测试楼", period, research, image,
-        changeQuarter: () => db.query("update public.building_metrics set net_effective_rent=80 where building_id=$1 and record_year=2026 and record_quarter=2", [building]),
-        readProject: async projectId => (await workspace(admin, { action: "get", projectId })).body,
-        assertClientDenied: async projectId => {
-          const gate = await db.query(`select g.id, g.can_client_export from private.pitch_grants g
-            join public.pitch_projects p on (g.organization_id,g.region,g.city,g.business_line)
-              =(p.organization_id,p.region,p.city,p.business_line)
-            where g.user_id=$1 and p.id=$2 and g.valid_until>now()`, [admin.id, projectId]);
-          assert.equal(gate.rows.length, 1);
-          const grant = gate.rows[0];
-          await db.query("update private.pitch_grants set can_client_export=true where id=$1", [grant.id]);
-          try {
-            const out = await call(admin, { action: "export_start", projectId, exportId: randomUUID(), audience: "client", format: "pptx" }, true);
-            assert.equal(out.status, 403, JSON.stringify(out.body));
-          } finally {
-            await db.query("update private.pitch_grants set can_client_export=$1 where id=$2", [grant.can_client_export, grant.id]);
-          }
-        },
-      });
-    }
+
   });
   await check(
     "workspace HTTP saves configuration, content, order and active page across new requests; stale save returns 409",
@@ -548,25 +521,7 @@ export async function verifyPitchWorkspace({
     detail = reset.body;
     assert.ok(detail.slides[0].scene.elements.every((element) => !element.editorId));
   });
-  if (process.env.PITCH_WORKSPACE_BROWSER === "true")
-    await check(
-      "automated desktop and mobile editor persists actual HTTP changes and exports downloadable files",
-      async () => {
-        await (
-          await import("./pitch-workspace-browser.mjs")
-        ).verifyPitchWorkspaceBrowser({
-          app,
-          who: admin,
-          detail,
-        });
-        detail = (
-          await workspace(admin, {
-            action: "get",
-            projectId: detail.project.id,
-          })
-        ).body;
-      },
-    );
+
   await check(
     "workspace HTTP restoration, project copy, private preferences and original data revocation stay enforced",
     async () => {

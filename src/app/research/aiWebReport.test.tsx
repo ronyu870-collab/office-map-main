@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import type { AiWebReportPayload, ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
 import { ResearchHubPage } from './ResearchHubPage';
 import { AiWebReportPage } from './ai/[id]/AiWebReportPage';
@@ -211,7 +211,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('56.9 万㎡')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /阅读本期季报/ })).toHaveAttribute('href', '/quarterly-research/v2');
     expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v2');
-    expect(screen.getByRole('link', { name: '旧版对照' })).toHaveAttribute('href', '/occupier-insights');
+    expect(screen.queryByRole('link', { name: '旧版对照' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /进入完整图鉴/ })).toHaveAttribute('href', '/research/submarkets');
 
     // Direct portal links in top bar (no redundant drawer)

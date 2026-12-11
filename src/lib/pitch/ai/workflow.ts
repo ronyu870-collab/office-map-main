@@ -9,7 +9,7 @@ import type {
 } from "@/src/lib/intelligence/agent/modelProtocol";
 import { summarizeModelOperations } from "@/src/lib/intelligence/agent/modelOperationsView";
 import { documentTokens } from "@/src/lib/intelligence/knowledge/parser";
-import { digest, pitchRpc, type PitchContext } from "../data/store";
+import { digest, pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { slideContentSchema, assetInputSchema } from "../contracts/content";
 import { stableId } from "../library/extract";
 import {

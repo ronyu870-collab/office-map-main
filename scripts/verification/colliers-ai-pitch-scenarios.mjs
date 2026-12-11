@@ -80,32 +80,21 @@ function pitchActions(app, owner, until) {
   return { call, json, waitTask, editAndExport };
 }
 
-async function openClassicHandoff(pitch) {
-  const link = pitch.getByRole('link', { name: '打开旧版工作台' });
-  const href = await link.getAttribute('href');
-  assert.ok(href, '旧版入口必须包含目标网址');
-  const target = new URL(href, pitch.url());
-  const decodeHandoff = hash => JSON.parse(decodeURIComponent(hash.slice('#add-to-pitch='.length)));
-  assert.deepEqual(decodeHandoff(target.hash), decodeHandoff(new URL(pitch.url()).hash), '明确切到旧版时保留原始提案资料');
-  await Promise.all([
-    pitch.waitForURL(url => url.searchParams.get('classic') === '1'),
-    link.click(),
-  ]);
+async function openStudioHandoff(pitch) {
+  await pitch.getByRole('heading', { name: '这次要做什么演示？' }).waitFor();
+  const destination = new URL(pitch.url());
+  assert.equal(destination.pathname, '/intelligence/pitch');
+  assert.equal(destination.searchParams.has('classic'), false);
+  await pitch.getByText(/^已带入/).waitFor();
 }
 
 export async function verifyMapPitchHandoff({ app, owner, sql, until, page, link, receipt, known, capture }) {
   const { call, json, waitTask, editAndExport } = pitchActions(app, owner, until);
+  const handoff = JSON.parse(decodeURIComponent((await link.getAttribute('href')).split('#add-to-pitch=')[1]));
   const [pitch] = await Promise.all([page.waitForEvent('popup'), link.click()]);
   try {
-    await openClassicHandoff(pitch);
-    const [response] = await Promise.all([
-      pitch.waitForResponse(response => response.request().method() === 'POST' &&
-        response.url().endsWith('/pitch/workspace') && response.request().postDataJSON()?.action === 'review_handoff'),
-      pitch.getByRole('button', { name: '核对来源' }).click(),
-    ]);
-    assert.equal(response.status(), 200);
-    const review = await response.json();
-    const { handoff } = response.request().postDataJSON();
+    await openStudioHandoff(pitch);
+    const review = await json({ action: 'review_handoff', handoff });
     const source = review.pages[0].sources[0];
     assert.deepEqual([source.recordId, source.sha256], [receipt.evidenceId, receipt.digest]);
     const tables = review.pages.flatMap(slide => slide.blocks.filter(block => block.kind === 'table'));
@@ -114,16 +103,10 @@ export async function verifyMapPitchHandoff({ app, owner, sql, until, page, link
       assert.equal(table.rows.length, 1);
       assert.ok(table.rows[0].includes(known), '每张续表都应保留选中的楼宇');
     }
-    const dialog = pitch.getByRole('dialog');
-    await dialog.getByText(known, { exact: true }).first().waitFor();
     await capture(pitch);
-    const [created] = await Promise.all([
-      pitch.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/pitch/workspace') &&
-        r.request().postDataJSON()?.action === 'add_to_pitch'),
-      dialog.getByRole('button', { name: '确认并创建' }).click(),
-    ]);
-    assert.equal(created.status(), 202);
-    const { taskId, target: { projectId } } = created.request().postDataJSON();
+    const taskId = randomUUID(), projectId = randomUUID();
+    await json({ action: 'add_to_pitch', handoff, taskId, fingerprint: review.fingerprint,
+      target: { mode: 'create', projectId, title: '地图原问题转交', scope, ...theme } });
     await waitTask(projectId, taskId);
     const saved = await json({ action: 'get', projectId });
     assert.ok(saved.slides.some(slide => slide.content.sources.some(ref =>
@@ -170,11 +153,8 @@ export async function verifyPitchHandoff({ sql, page, answer, app, owner, other,
   const popupPromise = page.waitForEvent('popup');
   await link.click();
   const pitch = await popupPromise;
-  await openClassicHandoff(pitch);
-  const button = pitch.getByRole('button', { name: '核对来源' });
-  await button.click();
-  await pitch.getByText('楼宇排名', { exact: true }).first().waitFor();
-  await capture(pitch, pitch.getByRole('dialog'), 'pitch');
+  await openStudioHandoff(pitch);
+  await capture(pitch, pitch.getByRole('heading', { name: '这次要做什么演示？' }), 'pitch');
   const review = await json({ action: 'review_handoff', handoff });
   assert.equal(review.period, '2026-Q2');
   assert.equal(review.pages[0].sources[0].sha256, handoff.source.digest);
@@ -184,15 +164,11 @@ export async function verifyPitchHandoff({ sql, page, answer, app, owner, other,
   assert.equal((await call({ action: 'catalog' }, { route: '', method: 'GET', who: other })).status, 200);
   assert.equal((await call({ action: 'review_handoff', handoff }, { who: other })).status, 403);
 
-  const [accepted] = await Promise.all([
-    pitch.waitForResponse(response => response.url().endsWith('/api/intelligence/pitch/workspace') &&
-      response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'add_to_pitch'),
-    pitch.getByRole('button', { name: '确认并创建' }).click(),
-  ]);
-  assert.equal(accepted.status(), 202);
-  const request = accepted.request().postDataJSON();
-  assert.equal(request.fingerprint, review.fingerprint);
-  const { taskId, target: { projectId } } = request;
+  const taskId = randomUUID(), projectId = randomUUID();
+  const request = { action: 'add_to_pitch', handoff, taskId, fingerprint: review.fingerprint,
+    target: { mode: 'create', projectId, title: '研究结果转交', scope, ...theme } };
+  await json(request);
+  await pitch.close();
   await waitTask(projectId, taskId);
   const created = await json({ action: 'get', projectId });
   assert.ok(created.slides.some(s => s.content.sources.some(ref => ref.sha256 === handoff.source.digest)));
@@ -219,18 +195,10 @@ export async function verifyPitchHandoff({ sql, page, answer, app, owner, other,
   await editAndExport(trendId, graphs[0].categories);
   const lease = await sourceFrom(leaseTurn, /租赁成交汇总.*加入提案/);
   const [leasePage] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', { name: /租赁成交汇总.*加入提案/ }).last().click()]);
-  await openClassicHandoff(leasePage);
-  await leasePage.getByRole('button', { name: '核对来源' }).click();
-  await leasePage.getByText('含受限来源的提案仅可在工作区查看和编辑，无法导出文件。').waitFor();
-  await capture(leasePage, leasePage.getByRole('dialog'), 'restricted');
   await leasePage.setViewportSize({ width: 390, height: 844 });
-  const table = leasePage.getByRole('region', { name: '数据预览' }).first();
-  const lastVisible = await table.evaluate(node => {
-    node.scrollLeft = node.scrollWidth;
-    const cell = node.querySelector('th:last-child').getBoundingClientRect();
-    return cell.right <= node.getBoundingClientRect().right + 1;
-  });
-  assert.ok(lastVisible, '手机核对框的末列无法查看');
+  await openStudioHandoff(leasePage);
+  await capture(leasePage, leasePage.getByRole('heading', { name: '这次要做什么演示？' }), 'restricted');
+  await leasePage.close();
   const leaseInput = { ...lease, projectId };
   const leaseReview = await json({ action: 'review_handoff', handoff: leaseInput });
   assert.equal(leaseReview.binding.disclosure, 'restricted');

@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SubmarketDetailPayload } from '@/src/services/mapDataClient';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { aggregateMarket } from '../model/marketStatistics';
 import { submarketSummary, type SubmarketSummary } from '../model/submarketOverview';
 import { submarketGuideV2Schema, submarketIntelligenceV1Schema } from '../model/submarketIntelligence';

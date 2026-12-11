@@ -1,6 +1,6 @@
 import { projectRoadmapWithActivity, roadmapOverride, roadmapOverrideInput, roadmapRead } from '@/src/lib/admin/roadmapUpdates';
 import { getProjectRoadmapData } from '@/src/lib/admin/projectRoadmapData';
-import { authorizePitch, pitchDependencies, pitchRpc, type PitchDependencies } from '@/src/lib/pitch/data/store';
+import { authorizePitch, pitchDependencies, pitchRpc, type PitchDependencies } from '@/src/lib/pitch-shared/data/store';
 import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { canAccessAdminConsole } from '@/src/utils/adminAccess';
 

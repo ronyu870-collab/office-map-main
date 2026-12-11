@@ -3,7 +3,7 @@ import { readQuerySnapshots } from "@/src/lib/intelligence/query/snapshotReader"
 import { loadDataAuthority } from "@/src/lib/intelligence/query/serverAuthority";
 import type { NumericFact, Quarter } from "@/src/lib/intelligence/query/contracts";
 import { shanghaiToday } from "@/src/lib/sales-materials/model";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import type { PitchScope, SourceReference } from "../contracts/content";
 import { stableId } from "../library/extract";
 import { proposalInventoryRelationSchema, type ProposalMatchingCandidate, type ProposalMatchingUnit } from "./proposal-matching";

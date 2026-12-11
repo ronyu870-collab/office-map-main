@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
 import { slideSceneSchema, type SlideScene } from '../contracts/scene';
-import { pitchRpc, type PitchContext } from '../data/store';
+import { pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 import { noteSubtitle, workspaceChartTypeSchema } from './presentation-edits';
 import type { WorkspaceDetail } from './protocol';
 

@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateBusinessProject } from "../business/workflow";
 import type { Generation } from "../business/protocol";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { STUDIO_THEME } from "../design/theme";
 import { layoutFixture } from "../fixtures/layouts";
 
 const calls = vi.hoisted(() => ({ rpc: vi.fn(), read: vi.fn() }));
-vi.mock("../data/store", async importOriginal => ({ ...await importOriginal<typeof import("../data/store")>(), pitchRpc: calls.rpc }));
+vi.mock("../../pitch-shared/data/store", async importOriginal => ({ ...await importOriginal<typeof import("../../pitch-shared/data/store")>(), pitchRpc: calls.rpc }));
 vi.mock("../business/adapter", async importOriginal => ({ ...await importOriginal<typeof import("../business/adapter")>(), runPitchDataAdapter: calls.read }));
 
 const projectId = "10000000-0000-4000-8000-000000000140";

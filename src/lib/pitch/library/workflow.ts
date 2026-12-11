@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { documentTokens } from '@/src/lib/intelligence/knowledge/parser';
 import { DocumentError, limited } from '@/src/lib/intelligence/knowledge/safeArchive';
-import { digest, makeFile, readFile, uploadFile, pitchRpc, mediaRowSchema, type PitchContext } from '../data/store';
+import { digest, makeFile, readFile, uploadFile, pitchRpc, mediaRowSchema, type PitchContext } from '../../pitch-shared/data/store';
 import { assetInputSchema, slideContentSchema, type ContentAssetInput } from '../contracts/content';
 import { designThemeSchema } from '../design/theme';
 import { buildTemplateContent, templateConfigSchema } from '../templates/registry';

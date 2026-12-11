@@ -1,5 +1,5 @@
 export function pitchStudioEnabled(env: NodeJS.ProcessEnv = process.env) {
-  return env.PITCH_STUDIO_V2_ENABLED === 'true';
+  return env.PITCH_STUDIO_ENABLED === 'true' && env.PITCH_STUDIO_V2_ENABLED === 'true';
 }
 
 export function leaseExpiryReviewEnabled(env: NodeJS.ProcessEnv = process.env) {

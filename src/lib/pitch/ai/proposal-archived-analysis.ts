@@ -8,7 +8,7 @@ import { loadDataAuthority } from "@/src/lib/intelligence/query/serverAuthority"
 import { FIELD_REGISTRY_VERSION } from "@/src/lib/intelligence/query/registry";
 import { runPitchDataAdapter } from "../business/adapter";
 import { dynamicParametersSchema } from "../business/protocol";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import type { ProposalBrief } from "../integration-contracts";
 import { stableId } from "../library/extract";
 import type { ComposedProposalPage, ProposalDirectorPorts } from "./proposal-director";

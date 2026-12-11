@@ -29,6 +29,7 @@ beforeEach(() => {
   vi.stubEnv('COLLIERS_AI_V2_PAUSED', undefined);
   vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', 'private-test-id,another-private-test-id');
   vi.stubEnv('COLLIERS_AI_V2_ROLLOUT_PERCENT', '12');
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
   vi.stubEnv('BUILDING_PHOTO_PREVIEWS_ENABLED', '1');

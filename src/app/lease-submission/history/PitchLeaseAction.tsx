@@ -1,6 +1,6 @@
 "use client";
 
-import { PitchHandoffLink, usePitchHandoffEnabled, type PitchLeaseSearchSource } from "@/src/components/pitch/PitchHandoffLink";
+import { PitchHandoffLink, usePitchHandoffEnabled, type PitchLeaseSearchSource } from "@/src/components/pitch-shared/PitchHandoffLink";
 import { leaseFilterParams, type FilterState } from "./filters";
 
 function readPitchLeaseSource(filters: FilterState, source: FilterState["source"]): PitchLeaseSearchSource | null {

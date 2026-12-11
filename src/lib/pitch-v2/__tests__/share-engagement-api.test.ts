@@ -6,8 +6,8 @@ import { GET as insights } from '@/src/app/api/intelligence/pitch/workspace/rout
 
 const mock = vi.hoisted(() => ({ rpc: vi.fn(), verify: vi.fn() }));
 vi.mock('server-only', () => ({}));
-vi.mock('@/src/lib/pitch/data/store', async importOriginal => ({
-  ...await importOriginal<typeof import('@/src/lib/pitch/data/store')>(),
+vi.mock('@/src/lib/pitch-shared/data/store', async importOriginal => ({
+  ...await importOriginal<typeof import('@/src/lib/pitch-shared/data/store')>(),
   pitchDependencies: () => ({ client: { rpc: mock.rpc } }),
   authorizePitch: async (request: Request) => {
     if (!mock.verify(request)) throw new Error('QUERY_UNAUTHENTICATED');

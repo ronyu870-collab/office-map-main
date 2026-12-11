@@ -1,5 +1,5 @@
 import 'server-only';
-import type { AiEvidenceSource } from '@/src/lib/pitch/contracts/ai-evidence';
+import type { AiEvidenceSource } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
 import { errorDetails } from '@/src/features/colliers-ai/server/errors';
 import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
@@ -20,7 +20,7 @@ import {
   canonicalBusinessSubmarket, latestFormalQuarter, loadDataAuthority, officeGrade, queryProject, queryTransactions,
   type BusinessQueryContext, type DataAuthority, type NumericField, type Quarter, type QueryPlan, type QueryResult, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
-import { digest } from '@/src/lib/pitch/data/store';
+import { digest } from '@/src/lib/pitch-shared/data/store';
 import { readAuthorizedPitchPhotos, type AuthorizedPitchPhoto } from './authorized-photos';
 import { readNativeStacking } from './stacking-source';
 import type { PitchLanguage } from './locale';

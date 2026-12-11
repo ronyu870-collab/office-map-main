@@ -6,7 +6,7 @@ import { slideSceneSchema } from '../contracts/scene';
 import type { SlideContent } from '../contracts/content';
 import { prepareBusinessPages } from '../business/workflow';
 import { layoutMarketEditionPage } from '../ai/proposal-generation-runtime';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import { PRESENTATION_THEME_CANDIDATES, STUDIO_THEME } from '../design/theme';
 import { designComparisonCover, designDemos, fixtureImages, fixtureMediaId } from '../fixtures/design';
 import { layoutSlides } from '../layout/engine';

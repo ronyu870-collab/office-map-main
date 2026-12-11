@@ -8,7 +8,7 @@ import { after } from 'next/server';
 import { GET, POST } from '@/src/app/api/intelligence/pitch/route';
 import { POST as businessPost } from '@/src/app/api/intelligence/pitch/business/route';
 import { verifyQueryIdentity } from '@/src/lib/intelligence/query/serverAuthority';
-import { pitchDependencies } from './data/store';
+import { pitchDependencies } from '../pitch-shared/data/store';
 import { STUDIO_THEME } from './design/theme';
 import { MIME } from './render/format';
 import { STUDIO_TEMPLATE } from './templates/registry';
@@ -18,8 +18,8 @@ vi.mock('@/src/lib/intelligence/query/serverAuthority', async original => ({
   ...await original<typeof import('@/src/lib/intelligence/query/serverAuthority')>(),
   verifyQueryIdentity: vi.fn(),
 }));
-vi.mock('./data/store', async original => ({
-  ...await original<typeof import('./data/store')>(),
+vi.mock('../pitch-shared/data/store', async original => ({
+  ...await original<typeof import('../pitch-shared/data/store')>(),
   pitchDependencies: vi.fn(),
 }));
 

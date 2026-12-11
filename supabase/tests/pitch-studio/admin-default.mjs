@@ -11,7 +11,7 @@ import { grantQuery } from '../ai-query-authority/database.mjs';
 const db = await createPitchDatabase();
 const require = createRequire(import.meta.url);
 const { composeProject } = require('../../../src/lib/pitch/data/renderWorkflow.ts');
-const { digest } = require('../../../src/lib/pitch/data/store.ts');
+const { digest } = require('../../../src/lib/pitch-shared/data/store.ts');
 const { getWorkspace } = require('../../../src/lib/pitch/workspace/workflow.ts');
 const load = name => readFile(new URL('../../migrations/' + name, import.meta.url), 'utf8');
 const session = sessionFor(ADMIN);

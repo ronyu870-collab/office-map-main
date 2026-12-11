@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { HomeQueryMarkdown } from '@/src/components/home/HomeQueryMarkdown';
-import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { trackReportDisplayed, trackReportInteraction, type ReportDocumentDescriptor } from '@/src/lib/research-studio/contract';

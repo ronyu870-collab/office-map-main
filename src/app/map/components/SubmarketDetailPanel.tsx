@@ -4,7 +4,7 @@ import * as React from 'react';
 import { ChevronRight, Pencil } from 'lucide-react';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { useIsDemo } from '@/src/components/demo';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { WorkspacePanelContext, WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { SubmarketProfileEditor } from './SubmarketProfileEditor';

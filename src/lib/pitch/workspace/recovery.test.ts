@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlideContent } from "../contracts/content";
 import { layoutSlides } from "../layout/engine";
 import { STUDIO_THEME } from "../design/theme";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { readDocumentBindings } from "./documentBindings";
 import { handleRecoveryCommand, recoveryCommandSchema } from "./recovery";
 
 const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock("../data/store", async importOriginal => ({
-  ...await importOriginal<typeof import("../data/store")>(),
+vi.mock("../../pitch-shared/data/store", async importOriginal => ({
+  ...await importOriginal<typeof import("../../pitch-shared/data/store")>(),
   pitchRpc: rpc,
 }));
 

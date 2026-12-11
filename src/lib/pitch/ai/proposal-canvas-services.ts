@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { mediaRowSchema, pitchRpc, type PitchContext } from "../data/store";
+import { mediaRowSchema, pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { loadMedia, studioRegistry } from "../data/renderWorkflow";
 import { assertSceneQuality } from "../layout/quality";
 import type { WorkspaceDetail, WorkspaceSave } from "../workspace/protocol";

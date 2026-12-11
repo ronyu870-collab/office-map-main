@@ -5,7 +5,7 @@ import {
   pitchRpc,
   type PitchContext,
   type PitchDependencies,
-} from "../data/store";
+} from "../../pitch-shared/data/store";
 import { readQueryBody } from "@/src/lib/intelligence/query/httpBody";
 import { isQuerySameOrigin } from "@/src/lib/intelligence/query/sameOrigin";
 import { aiCommandSchema } from "./protocol";
@@ -17,7 +17,6 @@ import {
   operationsSummary,
 } from "./workflow";
 import { recommendAssets, preparePitch, suggestOutline } from "./routing";
-import type { PreviewProposalQuarter, ProposalRevisionServices } from "./proposal-revision-runtime";
 import type { ProposalExecution, ReviewedProposal } from "./proposal-workflow";
 const headers = {
   "Cache-Control": "private, no-store",
@@ -30,7 +29,6 @@ export async function handleAiRequest(
   request: Request,
   deps: PitchDependencies,
   schedule?: (work: () => Promise<void>) => void,
-  revisionServices?: PreviewProposalQuarter | ProposalRevisionServices,
   proposalExecution?: (ctx: PitchContext) => ProposalExecution,
 ) {
   let ctx: Awaited<ReturnType<typeof authorizePitch>> | undefined;
@@ -103,16 +101,6 @@ export async function handleAiRequest(
       }
       const { generateConfirmedProposal } = await import("./proposal-generation-runtime");
       return reply(await generateConfirmedProposal(ctx, c.confirmation, schedule));
-    }
-    if (c.action === "proposal_revision" || c.action === "proposal_apply_photo" || c.action === "proposal_apply_language") {
-      const { planProposalRevision } = await import("./proposal-revision-runtime");
-      const { installedWorkspaceReviewServices } = await import("./workspace-review");
-      const services = revisionServices ?? installedWorkspaceReviewServices(request, deps);
-      return reply(c.action === "proposal_revision"
-        ? await planProposalRevision(ctx, c.input, services)
-        : await planProposalRevision(ctx, c.confirmation.input, services, {
-          kind: c.action === "proposal_apply_photo" ? "photo" : "language", fingerprint: c.confirmation.fingerprint,
-        }));
     }
     if (c.action === "outline")
       return reply(await suggestOutline(ctx, c.query, c.projectId));

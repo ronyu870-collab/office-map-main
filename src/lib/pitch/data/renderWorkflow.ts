@@ -1,3 +1,5 @@
+import { loadMedia, mediaKey, readStoredMedia } from '../../pitch-shared/data/slide-media';
+export { loadMedia } from '../../pitch-shared/data/slide-media';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { PitchCommand } from '../contracts/api';
@@ -12,35 +14,13 @@ import { artifactName, exportFormats, MIME } from '../render/format';
 import { inspectMedia, sceneMediaReferences, type SceneMedia } from '../render/media';
 import { artifactVisualSourcesSchema, assertArtifactVisualSources, prepareVisualDelivery } from '../visual-data/artifact';
 import { fitResolvedVisualImages, getVisualPageReceipts, resolveReferencedVisualMedia } from '../visual-data/resolve';
-import { makeFile, mediaRowSchema, persistRenderExportFailure, pitchRpc, readFile, uploadFile, type PitchContext } from './store';
+import { makeFile, mediaRowSchema, persistRenderExportFailure, pitchRpc, readFile, uploadFile, type PitchContext } from '../../pitch-shared/data/store';
 
 // Include the deployed build so an updated renderer cannot silently reuse a
 // package produced with earlier rendering code.
 const deliveryRevision = 'pitch-export-output/1' + (process.env.VERCEL_GIT_COMMIT_SHA ? '/' + process.env.VERCEL_GIT_COMMIT_SHA : '');
 const pageSchema = z.object({ id: z.uuid(), content: slideContentSchema, scene: slideSceneSchema });
 const previewContextSchema = z.object({ slides: z.array(pageSchema).min(1).max(50), themes: z.array(z.object({ definition: designThemeSchema })), media: z.array(mediaRowSchema) });
-const mediaKey = ({ id, version }: Pick<SceneMedia, 'id' | 'version'>) => `${id}:${version}`;
-async function readStoredMedia(ctx: PitchContext, row: z.infer<typeof mediaRowSchema>): Promise<SceneMedia> {
-  ctx.signal.throwIfAborted();
-  const bytes = await readFile(ctx, { bucket: 'pitch-studio-private', path: row.storage_path,
-    mime: row.mime, size: row.size_bytes, sha256: row.sha256 });
-  return { id: row.id, version: row.version, mime: row.mime, bytes };
-}
-export async function loadMedia(ctx: PitchContext, rows: z.infer<typeof mediaRowSchema>[], scenes: z.infer<typeof slideSceneSchema>[],
-  { missing = 'PITCH_MEDIA_UNAVAILABLE', resolved = [] }: { missing?: string; resolved?: readonly SceneMedia[] } = {}) {
-  const refs = sceneMediaReferences(scenes), files: SceneMedia[] = [...resolved];
-  const available = new Map(rows.map(row => [mediaKey(row), row]));
-  const seen = new Set(resolved.map(mediaKey));
-  for (const ref of refs) {
-    const key = mediaKey(ref);
-    if (seen.has(key)) continue;
-    const row = available.get(key);
-    if (!row) throw new Error(missing);
-    seen.add(key);
-    files.push(await readStoredMedia(ctx, row));
-  }
-  return inspectMedia(files);
-}
 function createPdfPageMedia(ctx: PitchContext, rows: z.infer<typeof mediaRowSchema>[], scenes: z.infer<typeof slideSceneSchema>[], resolved: readonly SceneMedia[] = []) {
   const available = new Map(rows.map(row => [mediaKey(row), row]));
   const preloaded = new Map(resolved.map(row => [mediaKey(row), row]));

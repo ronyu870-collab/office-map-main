@@ -1,10 +1,10 @@
 import { z } from 'zod';
+import { fileReferenceSchema } from '../../pitch-shared/contracts/file-reference';
+export { fileReferenceSchema, type FileReference } from '../../pitch-shared/contracts/file-reference';
 import { lifecycleSchema, localizedTextSchema, scopeSchema, slideContentSchema } from './content';
 
 /** Version 1 domain DTOs. Snake-case database rows are mapped at data adapters;
  * callers must not use transport rows as an unversioned content protocol. */
-export const fileReferenceSchema = z.strictObject({ bucket: z.literal('pitch-studio-private'), path: z.string().regex(/^[\w/-]+\.[a-z0-9]+$/).refine(p => !p.includes('..')), sha256: z.string().regex(/^[a-f0-9]{64}$/), mime: z.string().min(1).max(150), size: z.number().int().positive().max(24 * 1024 * 1024) });
-export type FileReference = z.infer<typeof fileReferenceSchema>;
 export const entityMetadataSchema = z.strictObject({ id: z.uuid(), createdBy: z.uuid(), updatedBy: z.uuid(), scope: scopeSchema, state: lifecycleSchema, version: z.number().int().positive(), createdAt: z.iso.datetime(), updatedAt: z.iso.datetime() });
 export type EntityMetadata = z.infer<typeof entityMetadataSchema>;
 export const sourceDocumentSchema = entityMetadataSchema.extend({ file: fileReferenceSchema, filename: z.string().min(1).max(300), language: z.string().min(2).max(30), dataAsOf: z.iso.date(), isTestData: z.boolean(), visibility: z.enum(['private', 'organization']) });

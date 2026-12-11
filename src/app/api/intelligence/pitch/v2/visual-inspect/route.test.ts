@@ -38,6 +38,7 @@ beforeEach(() => {
   create.mockReset().mockReturnValue(db.client);
   fetchProvider.mockReset().mockRejectedValue(new Error('UNMOCKED_PROVIDER_REQUEST'));
   vi.stubGlobal('fetch', fetchProvider);
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'local-test-service');

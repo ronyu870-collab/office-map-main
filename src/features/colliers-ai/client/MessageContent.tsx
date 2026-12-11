@@ -1,9 +1,9 @@
 import { getToolName, isTextUIPart, isToolUIPart, type UIMessage } from 'ai';
-import { MAX_PITCH_BUILDINGS, PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { MAX_PITCH_BUILDINGS, PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { mapBuildingHref } from '@/src/lib/broker/links';
 import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { aiConversationHref } from '../conversation-link';
-import { pitchEvidenceDomain } from '@/src/lib/pitch/contracts/ai-evidence';
+import { pitchEvidenceDomain } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { resultContext } from '../result-context';
 import { ArrowDown, ArrowUp, ChevronDown, Download } from 'lucide-react';
 import Link from 'next/link';

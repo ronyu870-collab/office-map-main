@@ -6,7 +6,7 @@ import Image from 'next/image';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import {
   ReportProvenanceAppendix,
   ReportTocDrawer,

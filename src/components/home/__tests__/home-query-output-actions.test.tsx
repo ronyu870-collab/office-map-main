@@ -8,7 +8,7 @@ import { renderResultCopy } from '@/src/lib/intelligence/query/resultOutput';
 const client = vi.hoisted(() => ({ copy: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client }));
 import { HomeQueryResultActions } from '../HomeQueryResultActions';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 const scope = { actorId: 'one', effectiveId: 'one', sessionId: 'session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

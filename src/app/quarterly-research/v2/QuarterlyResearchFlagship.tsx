@@ -8,7 +8,7 @@ import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';

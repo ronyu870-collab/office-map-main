@@ -20,7 +20,7 @@ vi.mock('../CompareHeader', async (importOriginal) => {
   } };
 });
 import { invalidateCompareSnapshot } from '@/src/services/compareSnapshot';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import BuildingCompareWorkspace from '../BuildingCompareWorkspace';
 
 const buildings = [{ id: 'target', name: 'Target', grade: 'A', submarket: 'CBD' }, ...Array.from({ length: 7 }, (_, i) => ({ id: `b${i}`, name: `Candidate ${i}`, grade: 'A', submarket: 'CBD' }))];

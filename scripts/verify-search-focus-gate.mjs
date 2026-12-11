@@ -62,6 +62,15 @@ test('editing tests or gate policy reruns required cases, but unrelated Markdown
     ['map: removed required case "continues typing".']);
 });
 
+test('a registry entry can retire only with deletion of all source entrypoints and its test', () => {
+  const after = new Map(baseFiles);
+  after.delete(root);
+  const paths = [root, testPath];
+  const replacement = { ...entry, id: 'replacement', roots: [wrapper] };
+  assert.deepEqual(plan(paths, after, baseFiles, [replacement]).errors, []);
+  assert.deepEqual(plan([root], after, baseFiles, [replacement]).errors, ['Removed registered regression: map']);
+});
+
 test('a registered case must actually pass; missing, skipped, failed or duplicate cases are rejected', () => {
   const report = assertionResults => ({ testResults: [{ name: testPath, assertionResults }] });
   const row = status => ({ title: 'continues typing', status });

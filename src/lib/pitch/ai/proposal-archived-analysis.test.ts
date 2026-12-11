@@ -4,7 +4,7 @@ import JSZip from "jszip";
 import type { QueryResultView } from "@/src/lib/intelligence/query/presentation";
 import { FIELD_REGISTRY_VERSION } from "@/src/lib/intelligence/query/registry";
 import { slideSceneSchema } from "../contracts/scene";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { STUDIO_THEME } from "../design/theme";
 import { STUDIO_TEMPLATE } from "../templates/registry";
 import { renderPitchPptx } from "../render/pptx";
@@ -16,7 +16,7 @@ import { prepareProposal } from "./proposal-runtime";
 import { createProposalTaskFixture } from "./proposal-task-fixture";
 
 const mocks = vi.hoisted(() => ({ rpc: vi.fn(), data: vi.fn(), archived: vi.fn(), recheck: vi.fn() }));
-vi.mock("../data/store", async original => ({ ...await original<typeof import("../data/store")>(), pitchRpc: mocks.rpc }));
+vi.mock("../../pitch-shared/data/store", async original => ({ ...await original<typeof import("../../pitch-shared/data/store")>(), pitchRpc: mocks.rpc }));
 vi.mock("../business/adapter", async original => ({ ...await original<typeof import("../business/adapter")>(), runPitchDataAdapter: mocks.data }));
 vi.mock("@/src/lib/intelligence/query/http", () => ({ queryHttpDependencies: () => ({ enabled: true, keys: {} }) }));
 vi.mock("@/src/lib/intelligence/query/recovery", () => ({ readOwnResult: vi.fn(), recoverOwnResult: mocks.archived }));

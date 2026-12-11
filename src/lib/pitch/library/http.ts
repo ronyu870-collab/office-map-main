@@ -1,6 +1,6 @@
 import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { z } from 'zod';
-import { authorizePitch,pitchRpc,type PitchDependencies } from '../data/store';
+import { authorizePitch,pitchRpc,type PitchDependencies } from '../../pitch-shared/data/store';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 import { documentTokens } from '@/src/lib/intelligence/knowledge/parser';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';

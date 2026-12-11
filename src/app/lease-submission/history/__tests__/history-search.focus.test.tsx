@@ -18,7 +18,7 @@ vi.mock('@/src/components/ui', () => ({
     <button {...rest}>{children}</button>,
 }));
 import LeaseHistoryPage from '../page';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 const access = { canReadHistory: true, effectiveRole: 'admin', effectiveSource: 'all', impersonating: false };
 const records = [

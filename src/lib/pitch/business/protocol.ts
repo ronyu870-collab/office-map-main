@@ -1,5 +1,5 @@
-import { aiEvidenceSourceSchema } from '../contracts/ai-evidence';
-import { comparisonSchema, matchesComparison } from '../comparison';
+import { aiEvidenceSourceSchema } from '../../pitch-shared/contracts/ai-evidence';
+import { comparisonSchema, matchesComparison } from '../../pitch-shared/comparison';
 import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { z } from 'zod';
 import { localizedTextSchema, scopeSchema, slideContentSchema } from '../contracts/content';

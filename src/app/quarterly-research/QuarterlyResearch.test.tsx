@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QuarterlyResearch } from './QuarterlyResearch';
 import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 const ctx = vi.hoisted(() => ({
   status: 'authenticated', impersonating: false,

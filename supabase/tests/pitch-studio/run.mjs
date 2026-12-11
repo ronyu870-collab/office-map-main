@@ -281,7 +281,7 @@ try {
  await check('workspace save, reopen and revision retain the exact visual receipt in existing source snapshots',async()=>{
   const {getWorkspace}=require('../../../src/lib/pitch/workspace/workflow.ts');
   const {layoutSlides}=require('../../../src/lib/pitch/layout/engine.ts');
-  const {digest}=require('../../../src/lib/pitch/data/store.ts');
+  const {digest}=require('../../../src/lib/pitch-shared/data/store.ts');
   const {pinVisual}=require('../../../src/lib/pitch/visual-data/reference.ts');
   const {getVisualPageReceipts}=require('../../../src/lib/pitch/visual-data/resolve.ts');
   const project=randomUUID(),visualAsset=randomUUID();

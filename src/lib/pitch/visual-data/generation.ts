@@ -1,9 +1,9 @@
 import { PROTOCOL, slideContentSchema } from '../contracts/content';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { DynamicParameters } from '../business/protocol';
 import type { DesignTheme } from '../design/theme';
-import { readPitchLocation } from './derived-assets';
-import { readStackingAppendix } from './stacking-delivery';
+import { readPitchLocation } from '../../pitch-shared/visual-data/derived-assets';
+import { readStackingAppendix } from './stacking-appendix';
 
 export async function readVisualGenerationPage(ctx: PitchContext, parameters: DynamicParameters, theme: DesignTheme,
   city: string, language: 'zh' | 'en') {

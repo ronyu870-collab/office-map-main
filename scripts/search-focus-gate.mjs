@@ -89,6 +89,9 @@ export function planCoverage({ before, after, changed, previous, current }) {
   const roots = new Set();
   for (const entry of previous) {
     const next = byId.get(entry.id);
+    const retired = !next && changed.has(entry.file)
+      && entry.roots.every(root => changed.has(root) && before.has(root) && !after.has(root));
+    if (retired) continue;
     if (!next) errors.push(`Removed registered regression: ${entry.id}`);
     else {
       for (const title of entry.cases) {

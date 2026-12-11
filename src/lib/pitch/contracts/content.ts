@@ -2,7 +2,7 @@ import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
 import { researchEditions } from '@/src/config/quarterlyResearch';
 import { z } from 'zod';
 import { chartEmphasisSchema, chartTypeSchema, imageFitSchema, imageFocusSchema, scatterAxisSchema } from './visual';
-import { visualReferenceReceiptSchema } from './visual-reference';
+import { visualReferenceReceiptSchema } from '../../pitch-shared/contracts/visual-reference';
 
 export const PROTOCOL = 'colliers-pitch/1' as const;
 export const lifecycleSchema = z.enum(['draft', 'pending_review', 'published', 'archived']);

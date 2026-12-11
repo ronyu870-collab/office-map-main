@@ -24,7 +24,7 @@ import { getTrustedDeviceRemainingMs } from '@/src/services/trustedDevice';
 import { isPasswordSignInPending, subscribeToPasswordSignIn } from '@/src/services/passwordSignInTransition';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { clearBrowserSessionResidue } from '@/src/services/browserSessionResidue';
-import { isPitchSharePath } from '@/src/lib/pitch/workspace/shareLink';
+import { isPitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 
 export type AppSessionStatus = 'loading' | 'authenticated' | 'unauthenticated';
 

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/src/app/api/intelligence/pitch/workspace/route';
-import { readV2ClientShare } from '@/src/lib/pitch/workspace/sharing-v2';
+import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 import { layoutFixture } from '@/src/lib/pitch/fixtures/layouts';
 import { DEFAULT_THEME } from '@/src/lib/pitch/design/theme';
 import { DAYS_PER_RENT_MONTH, YUAN_PER_WAN } from '../cost-model';
@@ -51,6 +51,7 @@ function request(body: Record<string, unknown> = {}, { auth = true, origin }: { 
 }
 
 beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.example');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-only');

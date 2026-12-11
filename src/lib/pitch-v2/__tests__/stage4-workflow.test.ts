@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
-import { classicPitchHref, pitchEntryInput } from '../handoff';
+import { pitchEntryInput } from '../handoff';
 import { pitchTones, pitchWritingStyle } from '../locale';
 import { pitchIntent, planPitchOutline } from '../planner';
 import { refinePitchDeck } from '../refine';
@@ -101,8 +101,8 @@ describe('跨模块入稿', () => {
       comparison: { targetId: a, fields: ['vacant_area', 'net_effective_rent'], periods: ['2026-Q1', '2025-Q4'] } } as const;
     const hash = '#add-to-pitch=' + encodeURIComponent(JSON.stringify({ source, language: 'en', caseProject: projectId }));
     const route = pitchEntryInput(new URL('https://example.test/intelligence/pitch?project=' + projectId + hash));
-    expect(route).toMatchObject({ classic: false, language: 'en', projectId, handoff: { source } });
-    expect(pitchEntryInput(new URL('https://example.test/intelligence/pitch?classic=1' + hash)).classic).toBe(true);
+    expect(route).toMatchObject({ language: 'en', projectId, handoff: { source } });
+    expect(pitchEntryInput(new URL('https://example.test/intelligence/pitch?classic=1' + hash)).handoff).toEqual(route.handoff);
     const compare: PitchSlide = { id: 'handoff-reference-1', kind: 'comparison', variant: 'matrix-table', title: 'Selected comparison',
       columns: [{ key: 'space', label: 'Available area' }],
       options: [{ name: 'CP Center', values: { space: 900 } }, { name: 'FFC', values: { space: 1400 } }] };
@@ -133,15 +133,14 @@ describe('跨模块入稿', () => {
     const source = { kind: 'quarterly-research', edition: '2026Q2' };
     const route = pitchEntryInput(new URL('https://example.test/intelligence/pitch#add-to-pitch=' +
       encodeURIComponent(JSON.stringify({ source, language: 'bilingual' }))));
-    expect(route).toMatchObject({ classic: false, language: 'bilingual', handoff: { source } });
+    expect(route).toMatchObject({ language: 'bilingual', handoff: { source } });
   });
 });
 
-it('项目原链接打开原稿，独立参数启动新版，返回路径保留项目 ID', () => {
+it('历史书签与新版入口均保留原项目标识', () => {
   const base = 'https://example.test/intelligence/pitch';
-  expect(pitchEntryInput(new URL(base + '?project=' + projectId))).toMatchObject({ classic: true, projectId });
-  expect(pitchEntryInput(new URL(base + '?fromProject=' + projectId))).toMatchObject({ classic: false, projectId });
-  expect(classicPitchHref(projectId)).toContain('project=' + projectId);
+  expect(pitchEntryInput(new URL(base + '?project=' + projectId))).toMatchObject({ projectId });
+  expect(pitchEntryInput(new URL(base + '?fromProject=' + projectId))).toMatchObject({ projectId });
 });
 
 it.each([

@@ -1,9 +1,8 @@
 'use client';
 
-import { ArrowRight, ArrowUpRight, CheckCircle2, FileText, MoreHorizontal, Plus } from 'lucide-react';
+import { ArrowRight, CheckCircle2, FileText, MoreHorizontal, Plus } from 'lucide-react';
 import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import type { RefObject } from 'react';
-import { classicPitchHref } from '@/src/lib/pitch-v2/handoff';
 import type { PitchDraft } from '@/src/lib/pitch-v2/draft-store';
 import { TemplatePageImage, defaultStudioTheme } from './TemplatePicker';
 import styles from './workbench.module.css';
@@ -19,7 +18,7 @@ function closeDraftMenu(button: HTMLButtonElement) {
   }
 }
 
-export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, retrySync, onNew, onDraft }: {
+export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, retrySync, onNew, onDraft, onOpenApprovedProjects }: {
   heading: RefObject<HTMLHeadingElement | null>;
   drafts: PitchDraft[];
   busy: boolean;
@@ -27,12 +26,13 @@ export function PitchStudioHome({ heading, drafts, busy, error, saveNotice, retr
   saveNotice?: string;
   retrySync?: { label: string; disabled: boolean; action: () => void };
   onNew: () => void;
+  onOpenApprovedProjects: () => void;
   onDraft: (action: 'continue' | 'copy' | 'delete', id: string) => void;
 }) {
   return <main className={`${styles.shell} ${styles.studioHome}`}>
     <header className={styles.homeBar}>
       <span>PPT Studio</span>
-      <a href={classicPitchHref()}>项目与旧版工作台<ArrowUpRight size={15} aria-hidden="true" /></a>
+      <button type="button" className={styles.textAction} onClick={onOpenApprovedProjects}>对客项目</button>
     </header>
     <div className={styles.homeContent}>
       <section className={styles.homeHero} aria-labelledby="pitch-home-heading">

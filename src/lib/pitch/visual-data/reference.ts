@@ -1,9 +1,9 @@
 import { sourceReferenceSchema } from '../contracts/content';
-import { pinnedVisualInput, type VisualOrigin, type VisualReferenceReceipt } from '../contracts/visual-reference';
+import { pinnedVisualInput, type VisualOrigin, type VisualReferenceReceipt } from '../../pitch-shared/contracts/visual-reference';
 import type { VisualAssetReference } from '../integration-contracts';
 import { contentHash } from './photo-file';
-export { pinnedVisualInput, visualSha256 } from '../contracts/visual-reference';
-export type { VisualOrigin } from '../contracts/visual-reference';
+export { pinnedVisualInput, visualSha256 } from '../../pitch-shared/contracts/visual-reference';
+export type { VisualOrigin } from '../../pitch-shared/contracts/visual-reference';
 
 /** Visual metadata extends the common reference. Persist it with the opaque reference to reopen it. */
 export type PinnedVisualReference = VisualAssetReference & {

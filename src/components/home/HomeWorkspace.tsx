@@ -25,7 +25,7 @@ import { WorkspaceShell } from '@/src/components/layout';
 import { HomeIntentLink } from './HomeIntentLink';
 import { HomeQueryBoundary } from './HomeQueryBoundary';
 import { queryScopeKey } from '@/src/services/trustedQueryClient';
-import { HomeQuery } from './HomeQuery';
+import { HomeAiEntry } from './HomeAiEntry';
 import styles from './HomeWorkspace.module.css';
 import type { HomeTeamActivityProps } from './HomeTeamActivity';
 import { useAppSession, useCanStartHomeNavigation } from '@/src/components/SessionProvider';
@@ -472,7 +472,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             <div className={styles.workSurface}>
               {(canSeeIntelligence || !activeSession) && <div className={styles.queryArea}>
                 {activeSession ? <HomeQueryBoundary surface="workspace" resetKey={visibleQueryScope}>
-                  <HomeQuery scope={queryScope} displayName={activeSession.displayName} />
+                  <HomeAiEntry key={visibleQueryScope} scope={queryScope} displayName={activeSession.displayName} />
                 </HomeQueryBoundary>
                   : <div className={styles.querySkeleton} aria-hidden="true" />}
               </div>}

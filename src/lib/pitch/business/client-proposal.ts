@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { scopeSchema, slideContentSchema } from '../contracts/content';
 import { studioRegistry } from '../data/renderWorkflow';
-import { digest, mediaRowSchema, pitchRpc, type PitchContext } from '../data/store';
+import { digest, mediaRowSchema, pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 import { normalizationPlan } from '../library/normalize';
 import { usableEvidence } from '../proposals/page-content';
 import { caseDisplay } from './content';

@@ -1,6 +1,6 @@
 'use client';
 import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { leedDisplayValue } from '@/src/lib/leed-display';
 import { coordinateNotice } from '@/src/lib/map-coordinates';

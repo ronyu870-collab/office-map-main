@@ -3,7 +3,7 @@ import { queryHttpDependencies } from '@/src/lib/intelligence/query/http';
 import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { readOwnResult, recoverOwnResult } from '@/src/lib/intelligence/query/recovery';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 
 export async function readAnalysisPlan(ctx: PitchContext, requestId: string, resultId?: string) {
   const { keys, enabled } = queryHttpDependencies();

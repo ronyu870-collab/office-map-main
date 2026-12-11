@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { pitchRpc, type PitchContext } from '../data/store';
+import { pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 import { proposalRequiresReview } from './proposal-retry';
 
 const confirmationSchema = z.object({

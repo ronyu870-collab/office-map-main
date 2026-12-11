@@ -1,4 +1,5 @@
-import { PitchHandoffProvider } from '@/src/components/pitch/PitchHandoffLink';
+import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
+import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { BROKER_ID, brokerReturn } from '@/src/lib/broker/links';
 import { MapSalesMaterialsBridge } from './MapSalesMaterialsBridge';
 import './map-workbench.css';
@@ -46,7 +47,7 @@ export default async function MapPage({ searchParams }: MapPageProps) {
       <MapSalesMaterialsBridge />
       {initialIntelligenceHandoff ? <MapProposalBridge enabled /> : null}
       <MapCompetitorModeGuard />
-      <PitchHandoffProvider enabled={process.env.PITCH_STUDIO_ENABLED === 'true'}>
+      <PitchHandoffProvider enabled={pitchStudioEnabled()}>
         <MapRouteGate resume={params.get('resume')} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} queryContext={queryContext} />
       </PitchHandoffProvider>
     </>

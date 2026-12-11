@@ -42,18 +42,6 @@ const WRITE_TIMEOUT_MS = 120_000;
 const READ_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
-export function checkClassicPitchAccess(parent: AbortSignal) {
-  return withRequestTimeout(READ_TIMEOUT_MS, parent, async signal => {
-    const headers = await pitchHeaders();
-    signal.throwIfAborted();
-    const response = await fetch('/api/intelligence/pitch?action=catalog', { headers, signal, cache: 'no-store' });
-    if (!response.ok) throw await pitchResponseError(response, '无法打开旧版工作台，请重试。');
-    const catalog = await response.json();
-    if (!Array.isArray(catalog?.scopes)) throw new Error('无法读取工作台配置。');
-    if (!catalog.scopes.length) throw new PitchRequestError('当前账号没有使用旧版工作台的权限。', 403);
-  });
-}
-
 function request<T>(path: string, body: unknown, parent: AbortSignal | undefined, read: (response: Response, signal: AbortSignal) => Promise<T>, fallback: string, accept?: string) {
   const timeout = body === undefined ? READ_TIMEOUT_MS : path === 'export' || path === 'download' ? DOWNLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS;
   return withRequestTimeout(timeout, parent, async signal => {

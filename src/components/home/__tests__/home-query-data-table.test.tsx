@@ -7,7 +7,7 @@ import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { fixture } from '@/src/lib/intelligence/query/__tests__/fixtures';
 const client = vi.hoisted(() => ({ download: vi.fn(), reportDelivery: vi.fn() }));
 vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: client }));
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { HomeQueryDataTable } from '../HomeQueryDataTable';
 const scope = { actorId: 'owner', effectiveId: 'owner', sessionId: 'session', targetId: null };
 const requestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

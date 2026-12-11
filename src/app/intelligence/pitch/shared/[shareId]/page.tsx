@@ -1,39 +1,28 @@
-import type { Metadata } from "next";
-import { notFound } from "next/navigation";
-import { SharedPresentation } from "@/src/components/pitch/workspace/SharedPresentation";
-import { PitchPresentation, PitchShareMessage } from "@/src/components/pitch-v2/PitchPresentation";
-import { pitchSharePath } from "@/src/lib/pitch/workspace/shareLink";
-import { readV2ClientShare } from "@/src/lib/pitch/workspace/sharing-v2";
+import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
+import { PitchPresentation, PitchShareMessage } from '@/src/components/pitch-v2/PitchPresentation';
+import { pitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
+import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 
-export const dynamic = "force-dynamic";
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: "共享演示",
+  title: '共享演示',
   robots: { index: false, follow: false },
-  referrer: "no-referrer",
+  referrer: 'no-referrer',
 };
 
-export default async function SharedPitchPage({ params, searchParams }: {
-  params: Promise<{ shareId: string }>;
-  searchParams?: Promise<{ view?: string | string[] }>;
-}) {
+export default async function SharedPitchPage({ params }: { params: Promise<{ shareId: string }> }) {
   const { shareId } = await params;
   if (!pitchSharePath(shareId)) notFound();
   const id = shareId.toLowerCase();
-  const clientView = (await searchParams)?.view === "client";
-  let snapshot: Awaited<ReturnType<typeof readV2ClientShare>> = null;
-  let readFailed = false;
+  let snapshot: Awaited<ReturnType<typeof readV2ClientShare>>;
   try {
     snapshot = await readV2ClientShare(id);
   } catch {
-    readFailed = true;
+    return <PitchShareMessage temporary />;
   }
-  if (readFailed) {
-    if (clientView) return <PitchShareMessage temporary />;
-  } else {
-    if (snapshot?.status === "ready") return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt}
-      shareId={id} allowTourBooking={snapshot.allowTourBooking} />;
-    if (snapshot?.status === "unavailable" || clientView) return <PitchShareMessage />;
-  }
-  return <SharedPresentation shareId={id} />;
+  if (snapshot?.status !== 'ready') return <PitchShareMessage />;
+  return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt}
+    shareId={id} allowTourBooking={snapshot.allowTourBooking} />;
 }

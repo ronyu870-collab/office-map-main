@@ -65,7 +65,7 @@ export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)']],
   ['src/lib/pitch/http.ts', ['await downloadArtifact(', 'return auditCoreResponse(']],
   ['src/lib/pitch/library/http.ts', ['await sourceFile(', 'return finish(response)']],
-  ['src/lib/pitch/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],
+  ['src/lib/pitch-shared/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],
   ['src/lib/pitch/workspace/http.ts', ['auditCoreResponse(', 'return finish(workspaceFailure(error))']],
   ['src/lib/intelligence/control/managementHttp.ts', ['auditCoreResponse(', "'AI_CONFIG_UPDATE'", "'AI_GRANT_UPDATE'"]],
   ['src/lib/intelligence/query/recoveryHttp.ts', ['auditCoreResponse(', 'return finish(response)', "'RESEARCH_REPORT_EXPORT'"]],

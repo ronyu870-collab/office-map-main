@@ -4,7 +4,7 @@ import { PROTOCOL, slideContentSchema, type PitchScope } from '../contracts/cont
 import { slideSceneSchema } from '../contracts/scene';
 import { buildTemplateContent, layoutContent, templateConfigSchema } from '../templates/registry';
 import { designThemeSchema } from '../design/theme';
-import { digest, makeFile, mediaRowSchema, pitchRpc, readFile, uploadFile, type PitchContext } from './store';
+import { digest, makeFile, mediaRowSchema, pitchRpc, readFile, uploadFile, type PitchContext } from '../../pitch-shared/data/store';
 import type { PitchCommand } from '../contracts/api';
 import { PPTX_MIME } from '../render/pptx';
 import type { LayoutId } from '../contracts/scene';

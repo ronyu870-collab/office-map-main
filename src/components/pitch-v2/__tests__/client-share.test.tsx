@@ -61,9 +61,11 @@ it.each([401, 503])('返回 %i 时明确报告错误，不展示链接', async s
 it('公开预览只能前往项目工作台，不能提交草稿', () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
-  render(<ClientShareMenu projectHref="/intelligence/pitch?classic=1&project=existing" />);
+  const onPickProject = vi.fn();
+  render(<ClientShareMenu onPickProject={onPickProject} />);
   fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
-  expect(screen.getByRole('link', { name: '打开项目工作台' })).toHaveAttribute('href', '/intelligence/pitch?classic=1&project=existing');
+  fireEvent.click(screen.getByRole('button', { name: '选择对客项目' }));
+  expect(onPickProject).toHaveBeenCalledOnce();
   expect(screen.queryByRole('button', { name: publish })).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -155,7 +157,7 @@ it('无生效链接或失去新签发资格时，仍可看当前项目的历史�
   const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ activeLink: null, tourCount: 1, tours: [tour] }));
   vi.stubGlobal('fetch', fetch);
   render(<ClientShareMenu sourceProject={{ ...sourceProject, revision: 8 }} historyOnly />);
-  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  fireEvent.click(screen.getByText('分享记录', { selector: 'summary' }));
   fireEvent.click(await screen.findByText('收到 1 条带看预约'));
   expect(screen.getByText('历史预约楼宇')).toBeVisible();
   expect(screen.getByText(/^lin@example\.test/)).toBeVisible();

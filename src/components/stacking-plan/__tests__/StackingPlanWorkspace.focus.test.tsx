@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StackingPlanWorkspace } from '../StackingPlanWorkspace';
 import styles from '../StackingPlanWorkspace.module.css';
-import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 const mocks = vi.hoisted(() => ({
   useAppSession: vi.fn(),

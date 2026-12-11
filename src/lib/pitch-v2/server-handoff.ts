@@ -1,8 +1,6 @@
 import 'server-only';
-import { digest } from '@/src/lib/pitch/data/store';
-import type { PitchContext } from '@/src/lib/pitch/data/store';
-import { reviewHandoff } from '@/src/lib/pitch/workspace/handoff';
-import { getWorkspace } from '@/src/lib/pitch/workspace/workflow';
+import { digest, type PitchContext } from '@/src/lib/pitch-shared/data/store';
+import { readHandoffProject, reviewDataHandoff } from '@/src/lib/pitch-shared/data/handoff';
 import type { PlanPitchRequest } from './outline-types';
 import type { PitchSlide } from './types';
 import { pitchCopy, type PitchLanguage } from './locale';
@@ -26,7 +24,7 @@ function groups<T>(items: readonly T[], size: number) {
 export async function resolvePitchHandoff(ctx: PitchContext, input: HandoffRequest): Promise<ResolvedPitchHandoff> {
   const { handoff, projectId } = input;
   const caseId = handoff?.caseProject ?? projectId;
-  const project = caseId ? await getWorkspace(ctx, caseId) : undefined;
+  const project = caseId ? await readHandoffProject(ctx, caseId) : undefined;
   const context = project?.workspace.context;
   const brief = [project?.project.title, context?.client, context?.business, context?.notes].filter(Boolean).join(' · ');
   const source = handoff?.source;
@@ -38,9 +36,9 @@ export async function resolvePitchHandoff(ctx: PitchContext, input: HandoffReque
   const comparison = source.kind === 'buildings' ? source.comparison : undefined;
   const periods = comparison && source.kind === 'buildings' ? Object.fromEntries(source.buildingIds.flatMap((id, i) =>
     comparison.periods[i] ? [[id, comparison.periods[i]!]] : [])) : undefined;
-  const reviewed = await reviewHandoff(ctx, { action: 'review_handoff', handoff: {
+  const reviewed = await reviewDataHandoff(ctx, {
     source, projectId: caseId, period: handoff?.period, language: language === 'en' ? 'en' : 'zh',
-  } });
+  }, project);
   const result: ResolvedPitchHandoff = { ...base, buildingIds: reviewed.buildingIds.length ? reviewed.buildingIds : base.buildingIds, periods };
   if (reviewed.status !== 'ready') return result;
   result.period = reviewed.period || period;
