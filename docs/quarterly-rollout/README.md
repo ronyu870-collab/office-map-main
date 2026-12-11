@@ -1,7 +1,48 @@
 # Quarterly reliability: staged operator rollout
 
-These are preparation artifacts. No production execution is authorized by their
-presence, and successful synthetic tests are not production approval.
+## Quarterly rollover wizard
+
+The migration `20261211041936_quarterly_rollover_wizard.sql` removes the
+quarter-configuration freeze from both public setter signatures. The old
+`get_quarterly_rollout_status()` still responds to authenticated callers and
+returns `false`. Existing rollout controls are retained for compatibility.
+Do not run the historical freeze scripts below on an environment that has applied
+the wizard migration.
+
+The migration creates a private table that records the reviewed and published
+versions for a period, adds the three wizard RPCs, and restricts direct client
+writes to the two current-period keys in `app_settings`. It does not change
+existing metric, draft, submission or assignment rows on application. Other
+admin setting keys retain the existing policy.
+
+1. Apply the migration before deploying the UI. Schedule the change with the
+   administrator, close older admin tabs and confirm no earlier setter is
+   running. Both legacy signatures still support authorized forward changes for
+   compatibility. Use the wizard for the reviewed, audited sequence.
+2. Open **管理后台 → 填报管理 → 季度结转**. Review the active tracked stock
+   buildings with at least one current assignment to an active staff account.
+   Each building counts once. Review or export the missing-submission list.
+3. Confirm the official write. The wizard uses the latest valid current-period
+   submission per building, converts vacancy percent into a ratio and preserves
+   missing values. It leaves identical locked rows untouched. The changed
+   metrics, per-row audit events, source-submission IDs and review receipt
+   commit together. If a later submission or formal metric changes the
+   reviewed plan, refresh and review again.
+4. Review previous-quarter comparison coverage and explicitly confirm any
+   missing comparisons before opening the next quarter. This writes the period
+   keys, copies assignments for future supply that has not entered the market
+   and records the operator and coverage in the same transaction. Earlier
+   drafts and submissions stay in their original periods.
+
+A lock timeout or error rolls back the corresponding write. Rerun preflight
+before retrying. For a UI rollback, retain the migration and the audit and
+receipt records. A completed cutover cannot be reversed by an ordinary setter.
+Review any production data correction separately.
+
+## Earlier rollout phases A–C
+
+The following sections document the original staged rollout and its isolated
+database fixtures.
 
 ## A. Expansion migration only
 
@@ -89,9 +130,8 @@ restore relabel behavior as an automatic rollback. If A times out, its transacti
 rolls back atomically; stop instead of retrying. If B or C fails, its transaction
 rolls back atomically. If a UI deployment needs rollback, keep the additive tables,
 archives and request evidence intact and obtain an operator-approved plan for
-which clients/RPCs remain enabled. Keep or re-establish the configuration freeze
-when its safety purpose still applies. Any function/flag rollback is a separately
-reviewed action, not an unattended cleanup step.
+which clients/RPCs remain enabled. The original rollout used a separate reviewed function and flag rollback. The
+wizard migration supersedes that freeze procedure.
 
 
 ## Known pre-existing identity constraint
