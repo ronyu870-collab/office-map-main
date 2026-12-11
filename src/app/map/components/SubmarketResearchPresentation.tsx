@@ -37,7 +37,7 @@ export function ResearchCoreMetrics({ items, scope, measured, label = '市场核
           <dt><Icon size={15} strokeWidth={1.75} aria-hidden="true" /><span>{item.label}</span></dt>
           <dd className="submarket-kpi-reading">{item.value != null && Number.isFinite(item.value) ? <>
             {item.approximate && <span>约 </span>}<strong>{researchNumber(item.value, item.precision ?? 1)}</strong><span className="submarket-kpi-unit"> {item.unit}</span>
-          </> : <span>未收录</span>}</dd>
+          </> : <span>—</span>}</dd>
           {item.context && <dd className="submarket-muted submarket-kpi-note">{item.context}</dd>}
         </div>;
       })}

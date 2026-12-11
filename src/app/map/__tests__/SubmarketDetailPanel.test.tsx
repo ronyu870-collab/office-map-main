@@ -152,7 +152,8 @@ describe('submarket research workspace', () => {
     const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:submarket-cover');
     const revoke = vi.spyOn(URL, 'revokeObjectURL');
     const { unmount } = render(<ReadingWorkspace />);
-    const cover = await screen.findByRole('img', { name: 'CBD建筑风貌' });
+    await act(async () => {});
+    const cover = screen.getByRole('img', { name: 'CBD建筑风貌' });
     expect(objectUrl).toHaveBeenCalledTimes(1);
     expect(cover).toHaveAttribute('src', 'blob:submarket-cover');
     expect(cover.closest('figure')).toHaveTextContent(/^$/);
@@ -407,7 +408,7 @@ describe('submarket research workspace', () => {
     }));
     render(<ReadingWorkspace mode="full" name="上地" buildings={buildings} summary={{ ...summary, name: '上地', officeCount: 0, parkCount: 1 }} />);
     const kpis = screen.getByRole('region', { name: '市场核心指标' });
-    await waitFor(() => expect(kpis).toHaveTextContent('2026Q2 园区季度'));
+    await waitFor(() => expect(kpis).toHaveTextContent('2026Q2'));
     expect(kpis).toHaveTextContent(/园区存量.*1\.0/);
     expect(kpis).not.toHaveTextContent('3.0');
   });
@@ -417,7 +418,8 @@ describe('submarket research workspace', () => {
     api.read.mockResolvedValueOnce({ ...payload, trends: { ...trends, park } });
     const first = render(<ReadingWorkspace mode="full" name="上地" canEdit={false} />);
     const kpis = screen.getByRole('region', { name: '市场核心指标' });
-    expect(await screen.findByText('单项目观测不构成区域行情。')).toBeVisible();
+    await waitFor(() => expect(kpis).toHaveTextContent('28.0'));
+    expect(screen.queryByText(/单项目观测不构成区域行情/)).not.toBeInTheDocument();
     expect(kpis).toHaveTextContent('园区存量');
     expect(kpis).not.toHaveTextContent('97.0');
     expect(screen.queryByRole('group', { name: '楼宇等级' })).not.toBeInTheDocument();
@@ -439,9 +441,16 @@ describe('submarket research workspace', () => {
     api.read.mockResolvedValueOnce({ ...payload, trends: { ...emptyTrend, park } });
     render(<ReadingWorkspace mode="full" name="上地" canEdit={false} />);
     const kpis = within(screen.getByRole('region', { name: '市场核心指标' }));
-    expect(await kpis.findByText(/2026Q3 园区季度 · 完整子市场 · 样本不足（1 个有效样本）/)).toBeVisible();
+    expect(await kpis.findByText('2026Q3 · 全区')).toBeVisible();
+    expect(kpis.getByText('平均空置率').closest('div')).toHaveTextContent('2026Q3 · 全区');
+    for (const label of ['园区存量', '未来供应']) {
+      const metric = kpis.getByText(label).closest('div');
+      expect(metric).toHaveTextContent('当前筛选');
+      expect(metric).not.toHaveTextContent('全区');
+    }
+    expect(kpis.queryByText(/样本不足/)).not.toBeInTheDocument();
     const rent = kpis.getByText('平均净有效租金').closest('div');
-    expect(rent).toHaveTextContent('未收录');
+    expect(rent).toHaveTextContent('—');
     expect(rent).not.toHaveTextContent(/97\.0|111\.0|2026Q2/);
     expect(kpis.getByText('29.0')).toBeVisible();
     await userEvent.click(screen.getByText('查看季度明细'));
@@ -466,9 +475,10 @@ describe('submarket research workspace', () => {
       const chart = await screen.findByRole('region', { name: '指标走势' });
       expect(chart).toHaveTextContent(/151\.0.*155\.0/);
       expect(chart).not.toHaveTextContent(/161\.0|18\.0%/);
-      expect(screen.getByText('部分指标或季度样本不足，请参考具体项目的正式行情。')).toBeVisible();
+      expect(screen.queryByText(/样本不足/)).not.toBeInTheDocument();
     } else {
-      expect(await screen.findByText('有效季度样本不足以形成区域趋势，请参考具体项目的正式行情。')).toBeVisible();
+      expect(await screen.findByText('暂无连续区域趋势，请查看下方具体项目行情。')).toBeVisible();
+      expect(screen.queryByText(/样本不足/)).not.toBeInTheDocument();
       expect(screen.queryByRole('region', { name: '指标走势' })).not.toBeInTheDocument();
     }
     await userEvent.click(screen.getByText('查看季度明细'));
@@ -726,4 +736,35 @@ it('cancels real research-form route and history events without saving or losing
     expect(screen.getByLabelText('一句话定位')).toHaveValue('导航取消后仍需保留的草稿');
     expect(api.save).not.toHaveBeenCalled();
   } finally { view.unmount(); vi.unstubAllGlobals(); }
+});
+
+it('reveals the fullscreen toolbar title only after the hero leaves the scroller', async () => {
+  render(<ReadingWorkspace mode="full" />);
+  await screen.findByText(profile.headline);
+  const heading = screen.getByRole('heading', { name: 'CBD' });
+  const hero = document.querySelector<HTMLElement>('.submarket-masthead-title')!;
+  const scroller = screen.getByRole('region', { name: '商圈概况' });
+  vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 48, 390, 600));
+  const box = vi.spyOn(hero, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 62, 350, 42));
+  expect(heading).toHaveAttribute('data-title-hidden');
+  box.mockReturnValue(new DOMRect(20, -4, 350, 42));
+  fireEvent.scroll(scroller);
+  expect(heading).not.toHaveAttribute('data-title-hidden');
+  box.mockReturnValue(new DOMRect(20, 62, 350, 42));
+  fireEvent.scroll(scroller);
+  expect(heading).toHaveAttribute('data-title-hidden');
+});
+
+it('marks a cross-quarter KPI scope once and suppresses a one-project office average', async () => {
+  const office = (id: string, quarter: number, vacant_area?: number) => ({
+    id, submarket: 'CBD', grade: 'A', metrics: [{ record_year: 2026, record_quarter: quarter, is_locked: true,
+      total_area: 500, net_effective_rent: 200, vacant_area }],
+  });
+  const buildings = [office('a', 1, 42), office('b', 2)];
+  render(<ReadingWorkspace mode="full" buildings={buildings} summary={submarketSummary(buildings, 'CBD')} />);
+  await screen.findByText(profile.headline);
+  const kpis = within(screen.getByRole('region', { name: '市场核心指标' }));
+  expect(kpis.getAllByText(/跨季度/)).toHaveLength(1);
+  expect(kpis.getByText('200.0')).toBeVisible();
+  expect(kpis.getByText('平均空置率').closest('div')).toHaveTextContent('—');
 });

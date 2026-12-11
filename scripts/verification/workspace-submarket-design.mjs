@@ -1,4 +1,4 @@
-import { openMapDrawingTools } from './workspace-actions.mjs';
+import { expectFullscreenResearch, openMapDrawingTools, returnResearchToSplit } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { installSyntheticMap } from '../performance/fixtures/map-adapter.mjs';
@@ -175,13 +175,13 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
   const names = areas.map(area => area[0]);
   // Synthetic buildings have new identities. Do not inherit identity-bound
   // photo records from the CBD fixture: research now previews them on visibility.
-  const rows = names.map((name, i) => ({ ...stock[0], id: `design-${i}`, name: `${name}测试楼`, submarket: name, grade: ['丰台科技园','上地','四季青','北清路'].includes(name) ? 'BP' : 'A',
+  const rows = names.map((name, i) => ({ ...stock[0], id: `design-${i}`, name: `${name}测试楼`, submarket: name, grade: ['通惠河传媒走廊','丰台科技园','上地','四季青','北清路'].includes(name) ? 'BP' : 'A',
     photos: [], location_lng: areas[i][1], location_lat: areas[i][2],
     leed_certification: i === 3 ? null : i % 2 ? "Gold" : "N",
     building_metrics: stock[0].building_metrics.map((m, index) => ({ ...m, id: `design-metric-${i}-${index}`, building_id: `design-${i}`, net_effective_rent: i === 3 ? null : i === 1 ? 205.3 : 81.2 + i * 18, vacancy_rate: i === 3 ? .163 : .12 })) }));
   // Park-only and mixed product fixtures exercise actual aggregation, while
   // 四季青 intentionally retains a single observation.
-  for (const [market, grade, rent, index] of [['上地','BP',180,16], ['望京-酒仙桥','BP',900,17]]) {
+  for (const [market, grade, rent, index] of [['上地','BP',180,16], ['望京-酒仙桥','BP',900,17], ['望京-酒仙桥','B',205.3,18], ['东城商务区','A',null,19]]) {
     const baseRow = rows.find(row => row.submarket === market);
     rows.push({ ...baseRow, id: `design-${index}`, name: market + '第二项目', grade,
       building_metrics: baseRow.building_metrics.map((m,i)=>({...m,id:`design-metric-${index}-${i}`,building_id:`design-${index}`,net_effective_rent:rent})) });
@@ -273,13 +273,13 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       assert.deepEqual(bubbles.map(bubble => bubble.name).sort(), [...names].sort(), 'each named region appears exactly once');
       for (const [index, a] of bubbles.entries()) {
         assert.equal(a.radius, '50%');
-        assert.equal(a.width, 108);
+        assert.equal(a.width, width <= 640 ? 108 : 116);
         assert.equal(a.height, a.width);
         assert.ok(a.fits, `${a.name} text fits inside the circle ${JSON.stringify(a)}`);
         assert.match(a.background, /^rgb\(/, 'solid fill without alpha');
         assert.equal(a.alpha, '1', 'the displayed circle is fully opaque');
         assert.equal(a.parentAlpha, '1', 'the native marker wrapper is fully opaque');
-        assert.ok(!a.text.includes('¥—') && !a.text.includes('甲乙级 0'), 'no invented metric or inventory');
+        assert.doesNotMatch(a.text, /¥—|甲乙级 0|样本不足|未收录/, 'no invented metric or visible missing-data text');
         assert.ok(a.x >= mapBounds.x + 7.5 && a.y >= mapBounds.y + 7.5 &&
           a.x + a.width <= mapBounds.x + mapBounds.width - 7.5 &&
           a.y + a.height <= mapBounds.y + mapBounds.height - 7.5, `${a.name} fits the map extent`);
@@ -294,9 +294,10 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       assert.equal(profile.text, '玉渊潭区域资料');
       assert.equal(profile.background, 'rgb(89, 107, 120)');
       if (mode === 'default') {
-        assert.match(bubbles.find(b => b.name === '丰台科技园').text, /样本不足产业园 1 个/);
+        assert.equal(bubbles.find(b => b.name === '丰台科技园').text, '丰台科技园产业园 1 个');
         assert.match(bubbles.find(b => b.name === '上地').text, /产业园 2 个/);
-        assert.match(bubbles.find(b => b.name === '望京-酒仙桥').text, /¥205\.3·12\.0%甲乙级 1 · 园区 1/);
+        assert.equal(bubbles.find(b => b.name === '上地').background, 'rgb(136, 91, 62)');
+        assert.match(bubbles.find(b => b.name === '望京-酒仙桥').text, /¥205\.3·12\.0%甲乙级 2园区 1/);
         assert.equal(bubbles.find(b => b.name === '四季青').background, profile.background);
       }
       if (mode === 'vacancy') assert.equal(await page.locator('[data-submarket="东城商务区"] .map-submarket-bubble__primary').textContent(), '16.3%');
@@ -336,10 +337,7 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       if (shots && width === 1536 && mode === 'rent') await page.screenshot({ path: join(shots, '02-desktop-submarkets-rent.png') });
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'detached' });
-      if (shots && mode === 'default' && [1536, 390].includes(width)) {
-        const file = width === 1536 ? '01-desktop-submarkets-project.png' : '05-mobile-submarkets.png';
-        await page.screenshot({ path: join(shots, file) });
-      }
+      if (shots && mode === 'default') await page.screenshot({ path: join(shots, `submarkets-${width}.png`) });
     }
     await setMode('default');
     const selectedName = '通惠河传媒走廊';
@@ -347,7 +345,27 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     const defaultTarget = target.and(page.locator('[data-render-mode="default"]'));
     const viewControls = page.getByRole('group', { name: '地图视角' });
     const legendTrigger = page.locator('.map-workspace-legend > summary');
-    await defaultTarget.focus(); await defaultTarget.press('Enter');
+    await defaultTarget.click();
+    await expectFullscreenResearch(page, selectedName);
+    const brief = page.locator('.map-workspace-layout[data-expanded] > .map-workspace-right[data-open]');
+    const viewport = await brief.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height, innerWidth, innerHeight, fits: element.scrollWidth <= element.clientWidth };
+    });
+    assert.ok(Math.abs(viewport.x) < 1 && Math.abs(viewport.y) < 1 && viewport.width === viewport.innerWidth && viewport.height === viewport.innerHeight && viewport.fits,
+      `fullscreen research fills the viewport without horizontal overflow: ${JSON.stringify(viewport)}`);
+    await brief.locator('.submarket-lead').waitFor();
+    if (shots) await page.screenshot({ path: join(shots, `overview-${width}.png`), animations: 'disabled' });
+    await brief.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
+    const selectedProject = rows.find(row => row.submarket === selectedName);
+    await page.locator(`#map-container[data-marker-tier="building"] [data-fixture-name="${selectedProject.id}"]`).waitFor();
+    if (shots) await page.screenshot({ path: join(shots, `projects-${width}.png`), animations: 'disabled' });
+    await viewControls.getByRole('button', { name: '复位视角' }).press('Enter');
+    await waitForSettledBubbles('default');
+    assert.equal(await target.getAttribute('aria-pressed'), 'true');
+    await defaultTarget.press('Enter');
+    await expectFullscreenResearch(page, selectedName);
+    await returnResearchToSplit(page);
     const pane = page.locator('.map-workspace-layout[data-map-layout-ready="true"] > .map-workspace-right[data-open]');
     await pane.waitFor();
     await setMode('rent');
@@ -372,9 +390,17 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       if (shots && width === 390) await page.screenshot({ path: join(shots, '07-mobile-compact-legend.png') });
     }
     await pane.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
+    await page.locator('#map-container[data-marker-tier="building"]').waitFor();
+    await viewControls.getByRole('button', { name: '复位视角' }).press('Enter');
     await waitForSettledBubbles('rent');
-    assert.equal(await visibleBubbles.count(), 16, 'closing the drawer restores all circles while the selected region persists');
+    const mutedColors = await page.locator('.map-submarket-bubble[data-submarket="CBD"]').evaluate(circle => {
+      const { backgroundColor, color, opacity } = getComputedStyle(circle);
+      return { backgroundColor, color, opacity };
+    });
+    assert.deepEqual(mutedColors, { backgroundColor: 'rgb(226, 232, 238)', color: 'rgb(36, 54, 71)', opacity: '1' });
+    assert.equal(await visibleBubbles.count(), 16, 'resetting the view restores all circles while the selected region persists');
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
+    if (shots) await page.screenshot({ path: join(shots, `selected-${width}.png`), animations: 'disabled' });
     if (width <= 1100) {
       await page.getByRole('button', { name: '筛选', exact: true }).click();
       const drawer = page.locator('.map-workspace-left[data-open]');
@@ -412,7 +438,7 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
     await page.evaluate(() => {
       const map = window.__submarketMap;
       map.emit('zoomstart');
-      map.zoom = 13.16;
+      map.zoom = 12.33;
       map.position();
       map.emit('zoomchange');
     });
@@ -579,8 +605,39 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       assert.ok(await checkControls());
       if (shots && width === 1536) await page.screenshot({ path: join(shots, '06-desktop-building-overlays.png') });
     }
-    assert.deepEqual(errors, [], 'selection and quick mode changes have no runtime errors');
     assert.equal(await page.evaluate(() => window.__submarketMapInstances), 1, 'mode updates reuse the map');
+    if (width === 390) {
+      const separated = { ...selectedProject, id: 'design-distant', name: '通惠河东侧项目', location_lng: selectedProject.location_lng + .18, building_metrics: [] };
+      rows.push(separated);
+      await page.reload();
+      await page.locator('#map-container[data-marker-tier="submarket"]').waitFor();
+      await setMode('default');
+      await waitForSettledBubbles('default');
+      await defaultTarget.press('Enter');
+      await expectFullscreenResearch(page, selectedName);
+      await page.getByRole('button', { name: '关闭子市场介绍', exact: true }).click();
+      await page.waitForFunction(ids => {
+        const map = document.querySelector('#map-container[data-marker-tier="building"]');
+        if (!map) return false;
+        const { left, right, top, bottom } = map.getBoundingClientRect();
+        return ids.some(id => {
+          const marker = map.querySelector(`[data-fixture-marker="${id}"]`);
+          if (!marker) return false;
+          const bounds = marker.getBoundingClientRect();
+          return bounds.width > 0 && bounds.left >= left && bounds.right <= right && bounds.top >= top && bounds.bottom <= bottom;
+        });
+      }, [selectedProject.id, separated.id]);
+      await page.setViewportSize({ width: 320, height: 844 });
+      await openMapDrawingTools(page);
+      assert.match(await page.getByRole('button', { name: '筛选', exact: true }).innerText(), /筛选/);
+      const search = await page.locator('.map-toolbar-search').boundingBox();
+      assert.ok(search.width >= 200, 'the filter label leaves enough room for search even at 320px');
+    }
+    assert.deepEqual(errors, [], 'selection and quick mode changes have no runtime errors');
     return { width, submarketDesign: true, names, modes, solidFill: true, completeLongNames: true, keyboardSelection: true, quickModesStable: true, desktopHover: width >= 1200, synchronizedLegend: true, cameraControls: true, platesWithPanelOpen: compact ? 1 : 16, platesAfterClose: 16, mapInstances: 1 };
+  } catch (error) {
+    if (shots) await page.screenshot({ path: join(shots, `failure-${width}.png`) }).catch(() => {});
+    console.error('Submarket design failure state', { width, url: page.url(), errors });
+    throw error;
   } finally { await page.close(); }
 }

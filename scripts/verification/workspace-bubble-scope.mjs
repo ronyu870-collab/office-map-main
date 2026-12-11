@@ -23,10 +23,12 @@ export async function verifyBubbleScope(page,{width,base}) {
       if (!circle || circle.hidden) return false;
       const style=getComputedStyle(circle);
       const { width, height }=circle.getBoundingClientRect();
-      return style.visibility==='visible' && width===108 && height===108 && style.borderRadius==='50%' &&
-        circle.querySelector('.map-submarket-bubble__primary')?.textContent===`¥${rent}.0` &&
-        circle.querySelector('.map-submarket-bubble__secondary')?.textContent===`${vacancy}.0%` &&
-        circle.querySelector('.map-submarket-bubble__count')?.textContent===`甲乙级 ${count} 个` &&
+      return style.visibility==='visible' && width===(innerWidth <= 640 ? 108 : 116) && height===width && style.borderRadius==='50%' &&
+        (count === 1 ? !circle.querySelector('.map-submarket-bubble__metrics')
+          : circle.querySelector('.map-submarket-bubble__primary')?.textContent===`¥${rent}.0` &&
+            circle.querySelector('.map-submarket-bubble__secondary')?.textContent===`${vacancy}.0%`) &&
+        circle.querySelector('.map-submarket-bubble__count')?.textContent===`甲级 ${count} 个` &&
+        circle.title.includes(`${rent}.0元/平方米/月`) &&
         circle.title.includes(`空置率${vacancy}.0%`);
     },{selector:circleSelector,count,rent,vacancy});
   };

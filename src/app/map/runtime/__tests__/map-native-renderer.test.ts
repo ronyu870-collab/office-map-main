@@ -6,6 +6,7 @@ import { MapDataStore } from '../../model/MapDataStore';
 import { createDefaultFilterState } from '../../model/mapDomain';
 import { submarketSummary } from '../../model/submarketOverview';
 import { MapController } from '@/src/services/MapController';
+import { MAP_BUILDING_TIER_MIN_ZOOM, MAP_PROJECT_ZOOM } from '../mapMarkerZoom';
 import { installMapVisualContinuityV2 } from '../mapVisualContinuityV2';
 import { installMapInteractionHardening } from '../mapInteractionHardening';
 import { installFallbackMarkerHardening, installNativeMarkerRenderer } from '../mapNativeMarkerRenderer';
@@ -146,8 +147,8 @@ it('keeps legacy controller summaries within the supplied result scope', () => {
     MapController.prototype.renderMarkers.call(controller,[all[0]] as never,'default',undefined,undefined,false,overview as never);
     return (controller.submarketMarkers[0].options.content as HTMLElement).textContent;
   };
-  expect(render()).toContain('甲乙级 1 个'); expect(render()).toContain('¥100.0');
-  expect(render(all)).toContain('甲乙级 2 个'); expect(render(all)).toContain('¥200.0');
+  expect(render()).toBe('CBD甲级 1 个');
+  expect(render(all)).toContain('甲级 2 个'); expect(render(all)).toContain('¥200.0');
 });
 
 it.each(['v3', 'v2', 'native'] as const)('%s summarizes the filtered observations without borrowing excluded cache records', async version => {
@@ -165,17 +166,19 @@ it.each(['v3', 'v2', 'native'] as const)('%s summarizes the filtered observation
       return harness.markerInstances.slice(start).map(marker => marker.options.content as HTMLElement);
     };
     const first = await render([all[0]]);
-    expect(first).toHaveLength(1); expect(first[0].textContent).toContain('¥100');
+    expect(first).toHaveLength(1); expect(first[0].querySelector('.map-submarket-bubble__metrics')).toBeNull();
+    expect(first[0].title).toContain('100.0元/平方米/月');
     expect(first[0].title).toContain('空置率10.0%');
-    expect(first[0].textContent).toContain('甲乙级 1 个');
+    expect(first[0].textContent).toContain('甲级 1 个');
     const second = await render([all[1]]);
-    expect(second).toHaveLength(1); expect(second[0].textContent).toContain('¥300');
+    expect(second).toHaveLength(1); expect(second[0].querySelector('.map-submarket-bubble__metrics')).toBeNull();
+    expect(second[0].title).toContain('300.0元/平方米/月');
     expect(second[0].title).toContain('空置率30.0%');
     expect(await render([])).toEqual([]);
     // A caller can still request a separately declared overview scope.
     {
       const explicit = await render([all[0]], all);
-      expect(explicit[0].textContent).toContain('甲乙级 2 个');
+      expect(explicit[0].textContent).toContain('甲级 2 个');
       expect(explicit[0].textContent).toContain('¥200');
     }
   } finally { cleanup?.(); }
@@ -253,8 +256,10 @@ describe('native map visual hierarchy', () => {
         controller.renderMarkers(rows, 'default');
         await flushFrames();
         const bubble = harness.markerInstances.slice(before).find(marker => (marker.options.content as HTMLElement)?.title?.startsWith('CBD'))?.options.content as HTMLElement;
-        expect(bubble.textContent).toContain(`甲乙级 ${summary.officeCount} 个`);
-        expect(bubble.textContent).toContain(`¥${summary.rent!.toFixed(1)}`);
+        expect(bubble.textContent).toContain(`甲级 ${summary.officeCount} 个`);
+        if (summary.rentSampleCount >= 2) expect(bubble.textContent).toContain(`¥${summary.rent!.toFixed(1)}`);
+        else expect(bubble.querySelector('.map-submarket-bubble__metrics')).toBeNull();
+        expect(bubble.title).toContain(`${summary.rent!.toFixed(1)}元/平方米/月`);
         expect(bubble.title).toContain(`空置率${summary.vacancyPct!.toFixed(1)}%`);
       }
       expect(submarketSummary([located, unlocated], 'CBD').officeCount).toBe(2);
@@ -270,6 +275,7 @@ describe('native map visual hierarchy', () => {
     const cleanup = installMapInteractionHardening(controller as never, 'map-container');
     const data = [
       building('yufu', '玉渊潭', 116.294204, 39.92354, 205.8, 0.31),
+      building('yufu2', '玉渊潭', 116.295, 39.924, 205.8, 0.31),
       building('other', 'CBD', 116.46, 39.91, 305, 0.08),
     ];
     try {
@@ -280,11 +286,11 @@ describe('native map visual hierarchy', () => {
       // Complete office observations retain weighted rent, vacant percentage and office count.
       expect(populated?.textContent).toContain('¥205.8');
       expect(populated?.title).toContain('空置率31.0%');
-      expect(populated?.textContent).toContain('甲乙级 1 个');
+      expect(populated?.textContent).toContain('甲级 2 个');
       expect(populated?.querySelector('.map-submarket-bubble__primary')?.textContent).toBe('¥205.8');
       expect(populated?.querySelector('.map-submarket-bubble__secondary')?.textContent).toBe('31.0%');
-      expect(populated?.querySelector('.map-submarket-bubble__count')?.textContent).toBe('甲乙级 1 个');
-      expect(contents.find(node => node.title.startsWith('CBD'))?.textContent).toContain('¥305');
+      expect(populated?.querySelector('.map-submarket-bubble__count')?.textContent).toBe('甲级 2 个');
+      expect(contents.find(node => node.title.startsWith('CBD'))?.title).toContain('305.0元/平方米/月（单项目观测）');
       const pending = contents.find(node => node.title.startsWith('四季青'));
       expect(pending?.textContent).toBe('四季青区域资料');
       expect(pending?.querySelector('.map-submarket-bubble__metrics')).toBeNull();
@@ -294,7 +300,7 @@ describe('native map visual hierarchy', () => {
       expect((onAreaOpen.mock.calls[0]?.[0] as CustomEvent)?.detail).toEqual({ name: '四季青' });
       expect(harness.setZoomAndCenter).not.toHaveBeenCalled();
       window.removeEventListener('map-submarket-open', onAreaOpen);
-      expect(harness.massMarksInstances[0].data).toHaveLength(2);
+      expect(harness.massMarksInstances[0].data).toHaveLength(3);
 
       const previousMarkers = harness.markerInstances.length;
       controller.renderMarkers(data, 'default', undefined, undefined, false);
@@ -309,14 +315,15 @@ describe('native map visual hierarchy', () => {
     } finally { cleanup?.(); }
   });
 
-  it('keeps A/B indicators where observed and names-only markers for unobserved areas', async () => {
+  it('shows recorded vacancy and omits an unrecorded certification row', async () => {
     const harness = createNativeHarness();
     const controller = {
       AMap: harness.AMap, map: harness.map,
       renderMarkers: vi.fn(), clearMarkers: vi.fn(),
     };
     const cleanup = installMapInteractionHardening(controller as never, 'map-container');
-    const data = [building('yufu', '玉渊潭', 116.294204, 39.92354, 205.8, 0.31)];
+    const data = [building('yufu', '玉渊潭', 116.294204, 39.92354, 205.8, 0.31),
+      building('yufu2', '玉渊潭', 116.295, 39.924, 205.8, 0.31)];
     try {
       for (const mode of ['vacancy', 'leed'] as const) {
         const previous = harness.markerInstances.length;
@@ -324,8 +331,8 @@ describe('native map visual hierarchy', () => {
         await flushFrames();
         const contents = harness.markerInstances.slice(previous).map(marker => marker.options.content as HTMLElement);
         const yuyuantan = contents.find(node => node.title.startsWith('玉渊潭'));
-        expect(yuyuantan?.textContent).toContain('甲乙级 1 个');
-        expect(yuyuantan?.querySelector('.map-submarket-bubble__metrics')).not.toBeNull();
+        expect(yuyuantan?.textContent).toContain('甲级 2 个');
+        expect(Boolean(yuyuantan?.querySelector('.map-submarket-bubble__metrics'))).toBe(mode === 'vacancy');
         const sijiqing = contents.find(node => node.title.startsWith('四季青'));
         expect(sijiqing?.textContent).toBe('四季青区域资料');
         expect(sijiqing?.querySelector('.map-submarket-bubble__metrics')).toBeNull();
@@ -403,7 +410,7 @@ describe('native map visual hierarchy', () => {
     expect(document.getElementById('map-container')?.dataset.markerTier).toBe('dot');
 
     harness.emitMap('zoomstart');
-    harness.setZoom(13.16);
+    harness.setZoom(12.33);
     harness.emitMap('zoomchange');
     expect(harness.massMarksInstances[0].setOpacity.mock.lastCall?.[0]).toBeGreaterThan(0);
     expect(harness.labelsLayerInstances[0].setOpacity.mock.lastCall?.[0]).toBeGreaterThan(0);
@@ -422,12 +429,18 @@ describe('native map visual hierarchy', () => {
     mass.handlers.emit('click', { data: mass.data[0] });
     expect(controller.openBuildingInfoWindow).not.toHaveBeenCalled();
 
-    harness.setZoom(13.35);
+    harness.setZoom(MAP_BUILDING_TIER_MIN_ZOOM);
     harness.emitMap('zoomend');
     expect(harness.massMarksInstances[0].setOpacity.mock.lastCall?.[0]).toBe(0);
     expect(harness.labelsLayerInstances[0].setOpacity.mock.lastCall?.[0]).toBe(1);
     expect(decodeURIComponent(icon.setIcon.mock.lastCall[0].image)).toContain('viewBox="0 0 34 34"');
     expect(document.getElementById('map-container')?.dataset.markerTier).toBe('building');
+    expect(harness.labelsLayerInstances[1].setOpacity.mock.lastCall?.[0]).toBe(0);
+
+    harness.setZoom(12.9);
+    harness.emitMap('zoomend');
+    expect(harness.labelsLayerInstances[1].setOpacity.mock.lastCall?.[0]).toBeGreaterThan(0);
+    expect(harness.labelMarkerInstances.find(marker => marker.options.name === 'a:name')?.options.zooms[0]).toBe(MAP_PROJECT_ZOOM.nameMin);
 
     cleanup();
   });
@@ -836,4 +849,29 @@ it.each(['v3','v2','native'] as const)('%s excludes explicit negatives and missi
     expect(bubble.textContent).toContain('已认证 1 个');
     expect(bubble.textContent).not.toContain('%');
   } finally {cleanup?.();}
+});
+
+it('retains all overview bubbles and highlights multiple selected regions across renders', async () => {
+  const harness = createNativeHarness();
+  const host = document.getElementById('map-container')!;
+  const controller = new MapController();
+  Object.assign(controller, { AMap: harness.AMap, map: harness.map });
+  const cleanup = installMapInteractionHardening(controller, 'map-container');
+  const rows = [building('a', 'CBD', 116.46, 39.91, 205, .2),
+    building('b', '金融街', 116.36, 39.91, 200, .2),
+    building('c', '中关村', 116.31, 39.99, 190, .2)];
+  try {
+    controller.setWorkspaceSubmarkets(['CBD', '金融街']);
+    controller.renderMarkers(rows.slice(0, 2) as never, 'default', undefined, undefined, false, rows as never);
+    await flushFrames();
+    const bubbles = harness.markerInstances.map(marker => marker.options.content as HTMLElement);
+    expect(bubbles.map(bubble => bubble.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'false']);
+    expect(host).toHaveAttribute('data-submarket-filtered');
+    host.append(...bubbles);
+    controller.setWorkspaceSubmarkets(['中关村']);
+    expect(bubbles.map(bubble => bubble.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true']);
+    controller.setWorkspaceSubmarkets([]);
+    expect(host).not.toHaveAttribute('data-submarket-filtered');
+    expect(bubbles.every(bubble => bubble.getAttribute('aria-pressed') === 'false')).toBe(true);
+  } finally { cleanup(); }
 });

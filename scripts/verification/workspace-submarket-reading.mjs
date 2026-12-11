@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, expectFullscreenResearch, returnResearchToSplit } from './workspace-actions.mjs';
 
 export async function verifySubmarketReading(page,{width,base,evidencePrefix='map-submarket'}) {
   const points=[['2025Q4',180,10],['2026Q1',0,0],['2026Q2',null,null],['2026Q3',170,13],['2026Q4',165,10],['2027Q1',160,9]].map(([period,rent,vacancyPct])=>({period,year:Number(period.slice(0,4)),quarter:Number(period.at(-1)),rent,vacancyPct,rentSamples:rent==null?0:2,vacancySamples:vacancyPct==null?0:3,rentArea:100,vacancyArea:100}));
@@ -57,8 +57,7 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   };
   const openResearch=async()=>{
     await page.evaluate(()=>window.dispatchEvent(new CustomEvent('map-submarket-open',{detail:{name:'CBD'}})));
-    await panel.waitFor();
-    await readyLayout();
+    await expectFullscreenResearch(page, 'CBD');
   };
   const openHandbook=async(target=panel)=>{
     if(await target.getAttribute('data-submarket-layout')==='expanded')return;
@@ -88,6 +87,8 @@ export async function verifySubmarketReading(page,{width,base,evidencePrefix='ma
   await page.waitForFunction(()=>window.__workspaceMap?.getCenter());
   const clear=page.getByRole('button',{name:'清空',exact:true});if(await clear.isVisible())await clear.click();
   await openResearch();
+  await returnResearchToSplit(page);
+  await readyLayout();
   const identityOnly=await page.locator('.map-workspace-layout[data-header-only]').count()>0;
   if(identityOnly)assert.equal(await panel.getByRole('region',{name:'市场核心指标',exact:true}).isVisible(),false,'identity summary does not expose clipped metric controls');
   await primary.waitFor();

@@ -351,7 +351,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceDetailHandler: ((detail: WorkspaceBuildingDetail) => void) | null = null;
   private workspaceBuilding: WorkspaceBuilding | null = null;
   private workspaceSelectionMarker: any | null = null;
-  private workspaceSubmarket: string | null = null;
+  private workspaceSubmarkets = new Set<string>();
 
   private workspaceSelectedBuilding: WorkspaceBuilding | null = null;
   private workspaceSelectionContent: HTMLDivElement | null = null;
@@ -388,12 +388,13 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     return this.baseMapPointsVisible ? ['bg', 'road', 'building', 'point'] : ['bg', 'road', 'building'];
   }
 
-  getWorkspaceSubmarket(): string | null { return this.workspaceSubmarket; }
-  setWorkspaceSubmarket(name: string | null): void {
-    this.workspaceSubmarket = name;
+  getWorkspaceSubmarkets(): ReadonlySet<string> { return this.workspaceSubmarkets; }
+  setWorkspaceSubmarkets(names: readonly string[]): void {
+    this.workspaceSubmarkets = new Set(names.map(normalizeMapSubmarket).filter(Boolean));
     const host: HTMLElement | null = this.map?.getContainer?.() ?? document.getElementById('map-container');
+    host?.toggleAttribute('data-submarket-filtered', this.workspaceSubmarkets.size > 0);
     host?.querySelectorAll<HTMLButtonElement>('.map-submarket-bubble').forEach(bubble => {
-      bubble.setAttribute('aria-pressed', String(bubble.dataset.submarket === name));
+      bubble.setAttribute('aria-pressed', String(this.workspaceSubmarkets.has(bubble.dataset.submarket ?? '')));
     });
   }
   isWorkspaceActive(): boolean { return Boolean(this.workspaceDetailHandler); }
@@ -957,7 +958,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const hasConds = this._compFilterConds.length > 0;
 
     const competitors = this._allBuildingsCache.filter((b) => {
-      if (this.workspaceSubmarket && normalizeMapSubmarket(b.submarket) !== this.workspaceSubmarket) return false;
+      if (this.workspaceSubmarkets.size === 1 && !this.workspaceSubmarkets.has(normalizeMapSubmarket(b.submarket))) return false;
       if (b.id === buildingId) return false;
       if (!hasMapCoordinates(b)) return false;
       const dist = this.calculateDistance(
@@ -1554,9 +1555,9 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private workspaceCameraHandler: ((move: (immediately?: boolean) => void) => void) | null = null;
   setWorkspaceCameraHandler(handler: ((move: (immediately?: boolean) => void) => void) | null) { this.workspaceCameraHandler = handler; }
 
-  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false, includeNames = false): boolean {
+  fitToBuildings(buildingsData: BuildingWithMetrics[], coordinated = false, immediately = false, includeNames = false, minZoom?: number): boolean {
     if (!coordinated && this.workspaceCameraHandler) {
-      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate, includeNames));
+      this.workspaceCameraHandler(immediate => this.fitToBuildings(buildingsData, true, immediate, includeNames, minZoom));
       return false;
     }
     if (!this.map || !this.AMap || buildingsData.length === 0) return false;
@@ -1564,7 +1565,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     const container = this.map.getContainer?.() ?? document.getElementById('map-container');
     if (!container) return false;
     const { rect, reserved } = readMapVisibleArea(container);
-    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved), includeNames);
+    const camera = fitMapExtent(buildingsData, rect, visibleMapRect(rect, reserved), includeNames, minZoom);
     // Diagnose invalid coordinates without correcting production records or
     // excluding a geographically distant but valid business project.
     const invalid = buildingsData.flatMap(building => {
@@ -2093,7 +2094,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     }
 
     for (const { name, center, summary } of buildSubmarketBubbleEntries(items, overviewBuildings ?? items, this._allBuildingsCache ?? items, _showAreaPlaceholders)) {
-      const element = createSubmarketBubble({ name, summary, mode: renderMode, selected: this.getWorkspaceSubmarket?.() === name });
+      const element = createSubmarketBubble({ name, summary, mode: renderMode, selected: this.getWorkspaceSubmarkets?.()?.has(name) });
       const openBrief = () => window.dispatchEvent(new CustomEvent("map-submarket-open", { detail: { name } }));
       element.addEventListener("click", event => { event.stopPropagation(); openBrief(); });
       const marker = new AMap.Marker({ position: center, content: element, anchor: "center", zIndex: 92, topWhenClick: true });

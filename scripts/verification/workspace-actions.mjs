@@ -24,3 +24,24 @@ export async function openMapDrawingTools(page) {
   }
   await page.getByRole('region', { name: '市场实时指标', exact: true }).waitFor({ state: 'visible' });
 }
+
+export async function expectFullscreenResearch(page, name) {
+  const expanded = page.locator('.map-workspace-layout[data-expanded]');
+  await expanded.getByRole('region', { name, exact: true }).waitFor();
+  await page.locator('.map-workbench-tools > header').waitFor({ state: 'hidden' });
+  await page.locator('.map-workspace-toolbar').waitFor({ state: 'hidden' });
+  await expanded.locator('main[inert]').waitFor({ state: 'attached' });
+}
+
+export async function returnResearchToSplit(page) {
+  await clickWorkspaceAction(page, '返回地图分屏');
+  await page.locator('.map-workspace-layout:not([data-expanded]) > main:not([inert])').waitFor();
+  await page.locator('.map-workbench-tools > header').waitFor();
+  await page.locator('.map-workspace-toolbar').waitFor();
+}
+
+export async function openResearchSplit(page, name) {
+  await page.evaluate(region => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: region } })), name);
+  await expectFullscreenResearch(page, name);
+  await returnResearchToSplit(page);
+}

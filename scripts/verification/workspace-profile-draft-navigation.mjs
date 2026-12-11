@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clickWorkspaceAction } from './workspace-actions.mjs';
+import { clickWorkspaceAction, openResearchSplit } from './workspace-actions.mjs';
 
 // Real browser dialogs and history against the production editor. Transport and
 // administrator identity are isolated; this never writes a production profile.
@@ -19,7 +19,7 @@ export async function verifyProfileDraftNavigation(page, { width, base, userId }
   };
   const openEditor = async () => {
     await page.waitForFunction(() => window.__workspaceMap?.getCenter());
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
+    await openResearchSplit(page, 'CBD');
     const panel = page.getByRole('region', { name: 'CBD', exact: true });
     await panel.getByText('国际商务集聚区', { exact: true }).waitFor();
     await clickWorkspaceAction(page, '维护资料');

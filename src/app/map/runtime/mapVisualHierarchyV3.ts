@@ -7,7 +7,7 @@ import { MAP_BUILDING_LABEL_STYLE, mapBuildingLabel } from './mapMarkerLabel';
 import { markerTextColor } from './mapMarkerContrast';
 
 import type { MapController } from '@/src/services/MapController';
-import { MAP_BUILDING_TIER_MIN_ZOOM } from './mapMarkerZoom';
+import { MAP_BUILDING_TIER_MIN_ZOOM, MAP_PROJECT_ZOOM } from './mapMarkerZoom';
 import { mapOptionalNumber } from '../model/vacancyMetrics';
 import { controllerInternals, type ControllerInternals } from './mapNativeMarkerRenderer';
 import { latestFormalMetric } from '../model/quarterlyFacts';
@@ -46,10 +46,10 @@ const BREAKPOINTS = {
   dotToBuilding: MAP_BUILDING_TIER_MIN_ZOOM,
   submarketGestureStart: 11.42,
   submarketGestureEnd: 11.66,
-  buildingGestureStart: 13.02,
-  buildingGestureEnd: 13.30,
-  namesStart: 13.92,
-  namesFull: 14.28,
+  buildingGestureStart: MAP_PROJECT_ZOOM.detailMin,
+  buildingGestureEnd: MAP_PROJECT_ZOOM.dotMax,
+  namesStart: MAP_PROJECT_ZOOM.nameMin,
+  namesFull: MAP_PROJECT_ZOOM.nameFull,
 } as const;
 
 const PALETTE = {
@@ -363,7 +363,7 @@ export function installMapVisualHierarchyV3(
       const marker = new LabelMarker({
         name: `future:${String(supply?.id ?? supply?.building_id ?? index)}:${index}`,
         position: [lng, lat],
-        zooms: [12.8, 20],
+        zooms: [MAP_PROJECT_ZOOM.detailMin, 20],
         opacity: 1,
         rank: 3100,
         zIndex: 3100,
@@ -395,7 +395,7 @@ export function installMapVisualHierarchyV3(
     const ranks = new Map<string, number>();
     const submarkets: any[] = [];
     for (const { name, center, summary } of buildSubmarketBubbleEntries(buildings, overviewBuildings ?? buildings, c._allBuildingsCache ?? buildings, showAreaPlaceholders)) {
-      const element = createSubmarketBubble({ name, summary, mode, selected: c.getWorkspaceSubmarket?.() === name });
+      const element = createSubmarketBubble({ name, summary, mode, selected: c.getWorkspaceSubmarkets?.()?.has(name) });
       const openBrief = () => {
         if (currentTier === 'submarket' && !zooming) window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name } }));
       };
@@ -437,7 +437,7 @@ export function installMapVisualHierarchyV3(
       mass = new MassMarks(massData, {
         opacity: 0,
         zIndex: 76,
-        zooms: [10.6, 13.6],
+        zooms: [10.6, MAP_PROJECT_ZOOM.dotMax],
         cursor: 'pointer',
         alwaysRender: true,
         style: styles,
@@ -461,7 +461,7 @@ export function installMapVisualHierarchyV3(
     }
 
     const detail = new LabelsLayer({
-      zooms: [12.8, 20],
+      zooms: [MAP_PROJECT_ZOOM.detailMin, 20],
       zIndex: 112,
       collision: true,
       allowCollision: false,
@@ -470,7 +470,7 @@ export function installMapVisualHierarchyV3(
       opacity: 0,
     });
     const names = new LabelsLayer({
-      zooms: [13.8, 20],
+      zooms: [MAP_PROJECT_ZOOM.nameMin, 20],
       zIndex: 113,
       collision: true,
       allowCollision: false,
@@ -505,7 +505,7 @@ export function installMapVisualHierarchyV3(
       const icon = new LabelMarker({
         name: String(building.id ?? ''),
         position: [building.location_lng, building.location_lat],
-        zooms: [12.8, 20],
+        zooms: [MAP_PROJECT_ZOOM.detailMin, 20],
         opacity: 1,
         rank,
         zIndex: rank,
@@ -541,7 +541,7 @@ export function installMapVisualHierarchyV3(
       const nameLabel = new LabelMarker({
         name: `${building.id}:name`,
         position: [building.location_lng, building.location_lat],
-        zooms: [13.8, 20],
+        zooms: [MAP_PROJECT_ZOOM.nameMin, 20],
         opacity: 1,
         rank: Math.max(1, rank - 1),
         zIndex: rank,
@@ -605,7 +605,7 @@ export function installMapVisualHierarchyV3(
       }
     }
     if (current && zoom < BREAKPOINTS.buildingGestureEnd) {
-      const size = reduced || zoom < 12.93 ? 12 : zoom < 13.12 ? 14 : 15;
+      const size = reduced || zoom < BREAKPOINTS.buildingGestureStart ? 12 : zoom < BREAKPOINTS.dotToBuilding ? 14 : 15;
       if (size !== current.dotSize) {
         current.resizeDots(size);
         current.dotSize = size;

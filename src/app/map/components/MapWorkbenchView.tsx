@@ -18,14 +18,14 @@ import { WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { MapDisclosure } from './MapDisclosure';
 import { MapFilterSummary } from './MapFilterSummary';
 import { MapMarketDataDetails } from './MarketDataDetails';
-import { submarketScale, SUBMARKET_LEED_COLORS, SUBMARKET_NEUTRAL, SUBMARKET_PROJECT_COLOR } from '../runtime/mapSubmarketPresentation';
+import { submarketScale, SUBMARKET_LEED_COLORS, SUBMARKET_NEUTRAL, SUBMARKET_PARK_COLOR, SUBMARKET_PROJECT_COLOR } from '../runtime/mapSubmarketPresentation';
 import { compactMarketArea } from '../model/mapMetricPresentation';
 import { futureSupplyImage, leedMarkerVisual } from '../runtime/mapSelectionMarker';
 import { animateWorkspace, WORKSPACE_MOTION } from '../runtime/workspaceMotion';
 import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../workspace/continuity';
 import { hasMapEscapeDialog } from '../workspace/escape';
 import { contentPanelWidth, type PanelWidths, type WorkspaceKind } from '../workspace/workspaceState';
-import { Maximize2, Minimize2, ChevronDown, ChevronLeft, Info, MoreHorizontal, Home, List, ListFilter, ArrowRight, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
+import { PanelRightClose, PanelRightOpen, ChevronDown, ChevronLeft, Info, MoreHorizontal, Home, List, ListFilter, ArrowRight, CalendarDays, Plus, Minus, RotateCcw } from 'lucide-react';
 import { FullBuildingList } from './FullBuildingList';
 import { type FullListBuilding } from '../model/fullBuildingList';
 import { describeMapSearchMatch, rankMapSearchCandidates } from '../model/mapSearchCandidates';
@@ -275,7 +275,11 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
       { label: '记录不全 / 区域资料', ...neutralSwatch },
     ],
   } : aggregate && mode === 'default' ? {
-    title: '子市场', items: [{ label: '行情 · 项目数', style: { backgroundColor: SUBMARKET_PROJECT_COLOR } }, { label: '行情未收录 / 区域资料', ...neutralSwatch }],
+    title: '子市场', items: [
+      { label: '写字楼行情', style: { backgroundColor: SUBMARKET_PROJECT_COLOR } },
+      { label: '产业园行情', style: { backgroundColor: SUBMARKET_PARK_COLOR } },
+      { label: '项目数 / 区域资料', ...neutralSwatch },
+    ],
   } : mode === 'default' && compareGroups.length > 0
     ? {
         title: '项目对比组',
@@ -856,9 +860,9 @@ export function MapWorkbenchView({
         <div data-map-focus-top data-inline-filters={!compactTools || undefined} data-tools-collapsed={toolsHidden || undefined} className="map-workspace-toolbar">
           <div className="map-toolbar-primary">
             <IconButton label={focusMode ? '恢复工作区' : '地图专注'} active={focusMode} onClick={() => onFocusModeChange?.()}>
-              {focusMode ? <Minimize2 size={16} strokeWidth={1.75} aria-hidden="true" /> : <Maximize2 size={16} strokeWidth={1.75} aria-hidden="true" />}
+              {focusMode ? <PanelRightOpen size={16} strokeWidth={1.75} aria-hidden="true" /> : <PanelRightClose size={16} strokeWidth={1.75} aria-hidden="true" />}
             </IconButton>
-            <IconButton label="筛选" active={isFilterPanelOpen} filterCount={compactTools ? filterCount : 0} onClick={toggleFilterPanel}>
+            <IconButton label="筛选" text="筛选" active={isFilterPanelOpen} filterCount={compactTools ? filterCount : 0} onClick={toggleFilterPanel}>
               <ListFilter size={16} strokeWidth={1.75} aria-hidden="true" />
             </IconButton>
           </div>
@@ -937,6 +941,7 @@ export function MapWorkbenchView({
       {dataNotice ? <div role="alert" className="workspace-data-notice"><span>{dataNotice}</span><button type="button" className="workspace-business-action" onClick={() => { void onRetryNotice?.(); }}>重新读取</button></div> : null}
       <MapWorkspaceLayout contentPending={rightKind === 'submarket' && fullListBusy} left={isFullListVisible ? null : filters} right={rightContent}
         leftOpen={isFilterPanelOpen} rightOpen={rightOpen} focus={focusMode} width={preferredWidth} kind={panelKind}
+        researchView={rightView?.kind === 'submarket' ? rightView : undefined}
         contentKey={rightView?.kind === 'building' ? `building:${rightView.building.id}` : rightView?.kind === 'submarket' ? `submarket:${rightView.name}` : panelKind}
         backLabel={!searchChoicesVisible || rightKind === 'search' ? backLabel : null} onBack={onWorkspaceBack}
         onWidthChange={value => onWorkspaceWidth?.(value, panelKind)}>

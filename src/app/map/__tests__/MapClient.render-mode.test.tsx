@@ -108,7 +108,7 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
     buildingDetailPanel, rightKind, backLabel, onWorkspaceBack,
     onRenderModeChange,
     onSearch, onOpenList, onRetryMap,
-    onFilterChange, stats, futureSupplies,
+    onFilterChange, onRemoveFilterChip, onResetFilters, stats, futureSupplies,
   }: {
     stats: {visibleProjectCount:string; totalArea:string};
     futureSupplies: {id:string}[];
@@ -119,6 +119,8 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
     onSearch: (value: string) => void; onOpenList: () => void;
     onRetryMap: () => void;
     onFilterChange: (state: SidebarFilterState) => void;
+    onRemoveFilterChip: (state: Partial<SidebarFilterState>) => void;
+    onResetFilters: () => void;
   }) => (
     <>
       {queryPanel}
@@ -129,10 +131,15 @@ vi.mock('@/src/app/map/components/MapWorkbenchView', () => ({
       {rightKind === 'building' ? buildingDetailPanel : null}
       {backLabel ? <button type="button" onClick={onWorkspaceBack}>返回{backLabel}</button> : null}
       <button type="button" onClick={onOpenList}>open-list</button>
+      <button type="button" onClick={() => onRemoveFilterChip({ submarkets: createDefaultFilterState().submarkets })}>clear-submarket</button>
+      <button type="button" onClick={onResetFilters}>reset-filters</button>
       <button type="button" onClick={onRetryMap}>retry-map</button>
       <button type="button" onClick={() => onRenderModeChange('rent')}>
         switch-to-rent
       </button>
+      <button type="button" onClick={() => onFilterChange({
+        ...createDefaultFilterState(), districts: ['海淀区'], submarkets: ['CBD'],
+      })}>narrow-stock-in-submarket</button>
       <button type="button" onClick={() => onFilterChange({
         ...createDefaultFilterState(), districts: ['海淀区'], showFutureSupply: false, futureSupplyGrades: [], futureSupplyYears: [],
       })}>close-layer-with-district-filter</button>
@@ -292,6 +299,59 @@ describe('MapClient render mode synchronization', () => {
     await waitFor(() => expect(controller.renderMarkers).toHaveBeenLastCalledWith(BUILDINGS, 'rent', expect.anything(), undefined, true, [...BUILDINGS, other]));
     open('金融街');
     await waitFor(() => expect(controller.renderMarkers).toHaveBeenLastCalledWith([other], 'rent', expect.anything(), undefined, true, [...BUILDINGS, other]));
+  });
+
+  it.each(['clear-submarket', 'narrow-stock-in-submarket', 'reset-filters', 'search-commercial'])(
+    'fits the full region after close and releases the camera after %s', async action => {
+    const shell = document.createElement('div');
+    shell.className = 'map-workbench-layout';
+    shell.innerHTML = '<main inert><div id="map-container"></div></main>';
+    document.body.append(shell);
+    const main = shell.querySelector('main')!;
+    const host = main.firstElementChild!;
+    let width = 390;
+    vi.spyOn(host, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, width, 640));
+    const other = { ...BUILDINGS[0], id: 'other', submarket: '金融街' };
+    const missing = { ...BUILDINGS[0], id: 'missing', location_lng: null };
+    controller.fetchMapData.mockResolvedValueOnce([...BUILDINGS, other, missing]);
+    let frameId = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    const flush = () => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach(callback => callback(0));
+    };
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++frameId, callback); return frameId; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    try {
+      await act(async () => { render(<MapWorkbenchPage initialIntelligenceHandoff={null} />); });
+      await act(async () => { flush(); });
+      expect(controller.renderMarkers).toHaveBeenCalled();
+      act(() => window.dispatchEvent(new CustomEvent('map-submarket-open', { detail: { name: 'CBD' } })));
+      await act(async () => { flush(); });
+      expect(controller.renderMarkers.mock.lastCall?.[0]).toEqual([...BUILDINGS, missing]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'close-submarket' }));
+      act(flush);
+      expect(controller.fitToBuildings).not.toHaveBeenCalled();
+
+      await act(async () => { main.removeAttribute('inert'); });
+      act(flush);
+      expect(controller.fitToBuildings).toHaveBeenCalledExactlyOnceWith(
+        [expect.objectContaining({ id: BUILDINGS[0].id })], true, false, false, expect.any(Number),
+      );
+      expect(controller.renderMarkers.mock.lastCall?.[0]).toEqual([...BUILDINGS, missing]);
+      fireEvent.click(screen.getByRole('button', { name: action }));
+      await act(async () => { flush(); });
+      if (action === 'clear-submarket' || action === 'reset-filters') expect(controller.resetToDefaultView).toHaveBeenCalledOnce();
+      width = 440;
+      act(() => window.dispatchEvent(new Event('resize')));
+      act(flush);
+      expect(controller.fitToBuildings).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      shell.remove();
+    }
   });
 
   it('passes the actual future supply status for the current research filters', async () => {

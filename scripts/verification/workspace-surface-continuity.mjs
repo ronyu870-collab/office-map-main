@@ -155,7 +155,8 @@ async function verifyReadingSurfacePaths(page) {
     const inset = end.clip.match(/^inset\(([^)]+)\)/)?.[1].split(/\s+/).map(parseFloat) ?? [0];
     assert.ok(inset.every(value => Math.abs(value) < 1), `${kind} final surface has no residual clipping`);
     assert.equal(await page.locator('.map-workspace-right').getAttribute('aria-hidden'), 'false');
-    if (kind !== 'fullscreen') for (const frame of frames.filter(frame => frame.open || frame.exiting)) {
+    if (kind === 'research') assert.ok(end.expanded && end.y < 1, 'reopened research fills the workbench from the top');
+    if (kind === 'project') for (const frame of frames.filter(frame => frame.open || frame.exiting)) {
       assert.ok(Math.abs(frame.x - frames[0].x) <= 24 && Math.abs(frame.y - frames[0].y) <= 24, `${kind} surface relocated during reversal: ${JSON.stringify(frame)}`);
     }
     if (kind !== 'research') assert.equal(end.project, project, 'reversal preserves current project identity');

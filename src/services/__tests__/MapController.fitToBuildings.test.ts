@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MapController } from '@/src/services/MapController';
+import { MAP_BUILDING_TIER_MIN_ZOOM } from '@/src/app/map/runtime/mapMarkerZoom';
 import { mercatorPoint } from '@/src/app/map/runtime/mapExtent';
 
 const examples = [
@@ -36,6 +37,23 @@ describe('MapController geographic extent', () => {
     expect(map.setZoomAndCenter.mock.lastCall?.[0]).toBe(16);
     expect(map.setZoomAndCenter.mock.lastCall?.[1][0]).toBeCloseTo(116.16, 8);
     controller.fitToBuildings([]); expect(map.setZoomAndCenter).toHaveBeenCalledOnce();
+  });
+  it('keeps both ends of a wide submarket in the mobile viewport while fitting close desktop projects at label zoom', () => {
+    const mobile = setup(390, 640);
+    mobile.controller.fitToBuildings(examples as never, true);
+    const [zoom, center, immediately] = mobile.map.setZoomAndCenter.mock.lastCall!;
+    expect(zoom).toBeLessThan(MAP_BUILDING_TIER_MIN_ZOOM);
+    expect(immediately).toBe(false);
+    const [cx, cy] = mercatorPoint(...center as [number, number]);
+    for (const project of examples) {
+      const [x, y] = mercatorPoint(project.location_lng, project.location_lat);
+      expect(Math.abs(x - cx) * 256 * 2 ** zoom).toBeLessThan(195);
+      expect(Math.abs(y - cy) * 256 * 2 ** zoom).toBeLessThan(320);
+    }
+
+    const desktop = setup(1440, 900);
+    desktop.controller.fitToBuildings([examples[0], { ...examples[1], location_lng: 116.18, location_lat: 39.83 }] as never, true);
+    expect(desktop.map.setZoomAndCenter.mock.lastCall?.[0]).toBeGreaterThanOrEqual(MAP_BUILDING_TIER_MIN_ZOOM);
   });
   it('honors reduced motion without a later pan or zoom', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
