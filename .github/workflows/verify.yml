@@ -297,6 +297,11 @@ jobs:
         env:
           PITCH_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
 
+      - name: Real PostgreSQL 17 audit center drill-down
+        run: node supabase/tests/audit-center/run.mjs
+        env:
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
       - name: Real PostgreSQL 17 core module audit projection
         run: node supabase/tests/core-module-audit/run.mjs
         env:

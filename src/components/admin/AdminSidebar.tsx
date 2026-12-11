@@ -59,7 +59,7 @@ export const ADMIN_SECTION_META: Record<AdminSection, { title: string; group: st
   submissions: { title: '填报管理', group: '数据' },
   schema: { title: '数据关联', group: '数据' },
   oss: { title: '资料库管理', group: '数据' },
-  logs: { title: '审计日志', group: '审计' },
+  logs: { title: '审计中心', group: '审计' },
   notice: { title: '系统公告', group: '系统' },
   memo: { title: '备忘录', group: '系统' },
   issues: { title: '需求反馈', group: '系统' },
@@ -88,7 +88,7 @@ const GROUPS: NavGroup[] = [
   {
     label: '审计',
     items: [
-      { key: 'logs', label: '审计日志', icon: <Activity size={15} /> },
+      { key: 'logs', label: '审计中心', icon: <Activity size={15} /> },
     ],
   },
   {

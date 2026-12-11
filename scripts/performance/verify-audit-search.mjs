@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const base = new URL(process.argv[2]);
@@ -18,7 +20,9 @@ const data = ['Alpha 东楼', 'Alpha 西楼', 'Alps 楼'].map((target_name, inde
 const observations = [];
 
 try {
-  for (const spec of [{ width: 1280, role: 'admin' }, { width: 390, role: 'admin' }, { width: 1280, role: 'viewer' }]) {
+  const screenshotDir = process.env.AUDIT_CENTER_SCREEN_DIR;
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  for (const spec of [...[2560, 1920, 1440, 390].map(width => ({ width, role: 'admin' })), { width: 1440, role: 'viewer' }]) {
     const { width, role } = spec;
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: width === 390, hasTouch: width === 390, serviceWorkers: 'block' });
     try {
@@ -32,13 +36,21 @@ try {
         const url = new URL(request.url());
         if (url.origin === base.origin) return url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
         if (url.origin !== 'https://example.supabase.co') return route.abort();
-        const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+        const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
           'access-control-allow-headers': '*', 'access-control-expose-headers': 'content-range' };
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         if (url.pathname === '/rest/v1/user_roles') {
           roleConfirmed = true;
           return route.fulfill({ headers, json: [{ role, user_id: user.id, session_id: user.id, full_name: 'Fixture Admin' }] });
         }
+        if (url.pathname === '/rest/v1/rpc/admin_audit_health') {
+          return route.fulfill({ headers, json: {
+            sampled_at: new Date().toISOString(), auth: { failed_logins: 12, inspected: 60 }, permission_changes: 3,
+            pending_operations: 0, retention: { ordinary_days: 90, automatic_cleanup: false },
+            summary: { inspected: 45, denied: 1, unknown_actors: 2, recent_exports: 20, recent_deletes: 0, last_write: new Date().toISOString() },
+          } });
+        }
+        if (url.pathname === '/rest/v1/rpc/admin_get_auth_audit_logs') return route.fulfill({ headers, json: [] });
         if (url.pathname === '/rest/v1/audit_logs') {
           const term = url.searchParams.get('target_name')?.slice(7, -1) ?? '';
           const method = request.method();
@@ -68,7 +80,34 @@ try {
       }
       const row = (name) => page.locator('article').filter({ hasText: name });
       await row('Alpha 东楼').waitFor();
+      assert.equal(await page.getByRole('tab').count(), 5);
+      const layout = await page.locator('[data-audit-scroll]').evaluate(region => {
+        const rect = region.getBoundingClientRect();
+        const offenders = [...region.querySelectorAll('article, input, select, button, summary')]
+          .filter(element => element.getClientRects().length && element.getBoundingClientRect().right > rect.right + 1)
+          .map(element => element.textContent?.trim().slice(0, 80) || element.getAttribute('aria-label'));
+        const innerScrollers = [...region.querySelectorAll('*')].filter(element => {
+          if (element.scrollHeight <= element.clientHeight + 1 || element.clientHeight === 0) return false;
+          return ['auto', 'scroll'].includes(getComputedStyle(element).overflowY);
+        });
+        return { workspaceWidth: region.clientWidth, horizontal: region.scrollWidth > region.clientWidth + 1,
+          documentOverflow: document.documentElement.scrollWidth > innerWidth + 1,
+          scrollMode: getComputedStyle(region).overflowY, offenders, innerScrollers: innerScrollers.length };
+      });
+      assert.equal(layout.horizontal, false, `audit workspace fits at ${width}px`);
+      assert.equal(layout.documentOverflow, false, `document fits at ${width}px`);
+      assert.equal(layout.scrollMode, 'auto');
+      assert.deepEqual(layout.offenders, []);
+      assert.equal(layout.innerScrollers, 0);
+      if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `audit-center-${width}.png`) });
       const input = page.getByPlaceholder('搜索对象 / 文件名');
+      if (width === 390) {
+        await page.getByRole('button', { name: '收起筛选' }).click();
+        assert.equal(await page.getByRole('combobox', { name: '操作人' }).isVisible(), false);
+        assert.equal(await input.isVisible(), true);
+        await page.getByRole('button', { name: '展开筛选' }).click();
+        assert.equal(await page.getByRole('combobox', { name: '操作人' }).isVisible(), true);
+      }
       await input.pressSequentially('Alpha', { delay: 25 });
       await page.getByText('2 条', { exact: true }).waitFor();
       const rapid = queries.filter(query => query.term);
@@ -90,9 +129,18 @@ try {
       await delay(80);
       assert.equal(await row('Alps 楼').count(), 0, 'an older response cannot overwrite the current search');
       await row('Alpha 东楼').getByRole('button').first().click();
-      await row('Alpha 东楼').getByText('操作对象：').waitFor();
+      await row('Alpha 东楼').getByText('原始记录').waitFor();
+      await page.getByRole('button', { name: /登录失败 12/ }).click();
+      await page.getByText('近 15 分钟登录失败').waitFor();
+      await page.getByRole('tab', { name: 'AI 使用审计' }).click();
+      await page.getByRole('searchbox', { name: '提问关键词' }).waitFor();
+      await page.goto(new URL(`/admin?section=logs&userId=${user.id}`, base).href);
+      await row('Alpha 东楼').waitFor();
+      assert.equal(await page.getByRole('combobox', { name: '操作人' }).inputValue(), user.id);
+      await page.goto(new URL('/intelligence/audit', base).href);
+      await page.getByRole('heading', { name: 'AI 提问审计' }).waitFor();
       assert.ok(queries.every(query => query.authorized));
-      observations.push({ width, role, rapidRowRequests: 1, rapidExactCountRequests: 0, lateResponse: 'discarded', focus: 'preserved' });
+      observations.push({ width, role, rapidRowRequests: 1, rapidExactCountRequests: 0, lateResponse: 'discarded', focus: 'preserved', tabs: 5, layout });
     } finally { await context.close(); }
   }
   console.log(JSON.stringify({ status: 'pass', browser: await browser.version(), environment: 'local production build with isolated REST responses', observations }));

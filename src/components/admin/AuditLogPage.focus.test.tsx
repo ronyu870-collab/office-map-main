@@ -1,14 +1,22 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AuditLogPage } from './AuditLogPage';
 
 const fixture = vi.hoisted(() => ({
-  objectQueries: [] as string[], countQueries: [] as string[],
+  objectQueries: [] as string[], countQueries: [] as string[], predicates: [] as unknown[][], rpc: vi.fn(), aiList: vi.fn(),
   holdRows: null as null | { term: string; until: Promise<void> }, rowSignals: new Map<string, AbortSignal>(),
 }));
 vi.mock('@/src/components/demo', () => ({ MaskedText: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock('./AuthAuditLogPanel', () => ({ AuthAuditLogPanel: () => null }));
-vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string) {
+vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({
+  session: { role: 'admin', sessionId: 'audit-session', user: { id: 'audit-admin' }, session: { user: { id: 'audit-admin' } } },
+  status: 'authenticated',
+}) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false, targetUserId: null }) }));
+vi.mock('@/src/services/aiAuditClient', async original => ({
+  ...await original<typeof import('@/src/services/aiAuditClient')>(),
+  aiAuditClient: { list: fixture.aiList },
+}));
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: { rpc: fixture.rpc, auth: { getSession: async () => ({ data: { session: { user: { id: 'audit-admin' }, access_token: 'fixture-token' } } }) }, from(table: string) {
   let head = false;
   let objectQuery = '';
   let signal: AbortSignal | undefined;
@@ -38,11 +46,28 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
         : { data: head ? null : rows, count: rows.length, error: null }).then(resolve);
     },
   };
-  for (const method of ['eq', 'in', 'neq', 'gte', 'order', 'range', 'or', 'limit']) query[method] = () => query;
+  for (const method of ['eq', 'in', 'neq', 'not', 'gte', 'lte', 'order', 'range', 'or', 'limit']) query[method] = (...args: unknown[]) => {
+    if (table === 'audit_logs') fixture.predicates.push([method, ...args]);
+    return query;
+  };
   return query;
 } } }));
 
-beforeEach(() => { fixture.objectQueries = []; fixture.countQueries = []; fixture.holdRows = null; fixture.rowSignals.clear(); });
+const health = {
+  sampled_at: '2026-12-11T03:00:00Z', auth: { failed_logins: 12, inspected: 14 }, permission_changes: 2, pending_operations: 1,
+  summary: { inspected: 40, unknown_actors: 2, denied: 1, recent_exports: 20, recent_deletes: 10, last_write: '2026-12-11T03:00:00Z' },
+  retention: { ordinary_days: 90, automatic_cleanup: false }, storage_bytes: 1024, estimated_rows: 40,
+};
+beforeEach(() => {
+  fixture.objectQueries = []; fixture.countQueries = []; fixture.holdRows = null; fixture.rowSignals.clear();
+  fixture.predicates = [];
+  fixture.rpc.mockReset().mockImplementation((name: string) => ({
+    abortSignal: async () => ({ data: name === 'admin_audit_health' ? health : [], error: null }),
+  }));
+  fixture.aiList.mockReset().mockResolvedValue({ items: [], scanned: 0, searchComplete: true, totalUnreadable: 0 });
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 test('coalesces rapid audit search edits and does not issue table reads during Chinese composition', async () => {
   render(<AuditLogPage />);
@@ -137,4 +162,79 @@ test('keeps the audit object filter focused while translated photo rows refresh 
   expect(input).toHaveFocus();
   expect(screen.getByPlaceholderText('搜索对象 / 文件名')).toBe(input);
   expect(screen.getAllByText('导入了楼宇图片（1 张）')).toHaveLength(3);
+});
+
+
+test('offers five audit views and loads the protected AI search within the tab panel', async () => {
+  render(<AuditLogPage />);
+  expect(screen.getAllByRole('tab').map(element => element.textContent)).toEqual([
+    '重要业务操作', '用户与权限', '文件与导出', 'AI 使用审计', '访问轨迹与系统健康',
+  ]);
+  await screen.findByText('Alpha 东楼');
+  expect(fixture.predicates).toContainEqual(['not', 'action_type', 'in', expect.stringContaining('PAGE_VIEW')]);
+  fireEvent.click(screen.getByRole('button', { name: '后台改表' }));
+  await waitFor(() => expect(fixture.predicates).toContainEqual(['eq', 'action_type', 'ADMIN_DATA_OPERATION']));
+  fireEvent.click(screen.getByRole('tab', { name: '文件与导出' }));
+  await waitFor(() => expect(fixture.predicates).toContainEqual(['in', 'action_type', expect.arrayContaining(['PPT_STUDIO_EXPORT', 'RESEARCH_REPORT_EXPORT'])]));
+  expect(screen.getByText('叠楼图导出历史')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: 'AI 使用审计' }));
+  expect(await screen.findByRole('searchbox', { name: '提问关键词' }, { timeout: 5000 })).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '返回主页' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '检索记录' }));
+  await waitFor(() => expect(fixture.aiList).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('tab', { name: '访问轨迹与系统健康' }));
+  fireEvent.click(screen.getByRole('button', { name: '系统健康与保留策略' }));
+  expect(screen.getByRole('spinbutton', { name: '普通事件建议保留天数' })).toHaveValue(90);
+});
+
+test('health alerts drill into the matching time range and server-side predicates', async () => {
+  render(<AuditLogPage />);
+  fireEvent.click(await screen.findByRole('button', { name: /登录失败 12/ }));
+  await waitFor(() => expect(fixture.rpc).toHaveBeenCalledWith('admin_get_auth_audit_logs', expect.objectContaining({
+    p_action: 'audit_failed_login', p_from: '2026-12-11T02:45:00.000Z', p_offset: 0,
+  })));
+  expect(screen.getByRole('tab', { name: '用户与权限' })).toHaveAttribute('aria-selected', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '查看全部登录记录' }));
+  fireEvent.click(screen.getByRole('button', { name: /登录失败 12/ }));
+  expect(await screen.findByText('近 15 分钟登录失败')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /关键操作未确认 1/ }));
+  expect(screen.getByRole('region', { name: '未确认关键操作' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '查看完整系统健康' }));
+  fireEvent.click(screen.getByRole('button', { name: /关键操作未确认 1/ }));
+  expect(screen.getByRole('region', { name: '未确认关键操作' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /高频导出 20/ }));
+  await waitFor(() => expect(fixture.predicates).toContainEqual(['in', 'action_type', expect.arrayContaining(['PPT_STUDIO_EXPORT'])]));
+  expect(fixture.predicates).toContainEqual(['gte', 'occurred_at', '2026-12-11T02:45:00.000Z']);
+  expect(screen.getByRole('tab', { name: '文件与导出' })).toHaveAttribute('aria-selected', 'true');
+  fireEvent.click(screen.getByRole('button', { name: /执行者待核验 2/ }));
+  await waitFor(() => expect(fixture.predicates).toContainEqual(['eq', 'actor_kind', 'unknown']));
+  expect(fixture.predicates).toContainEqual(['gte', 'occurred_at', '2026-12-10T03:00:00.000Z']);
+});
+
+test('exports the advanced filters through the protected audit export route', async () => {
+  render(<AuditLogPage />);
+  await screen.findByText('Alpha 东楼');
+  const advanced = screen.getByText('高级筛选与导出');
+  expect(advanced.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(advanced);
+  expect(advanced.closest('details')).toHaveAttribute('open');
+  fireEvent.change(screen.getByRole('textbox', { name: '设备标识' }), { target: { value: 'officer-device' } });
+  fireEvent.change(screen.getByRole('combobox', { name: '导出格式' }), { target: { value: 'json' } });
+  const button = screen.getByRole('button', { name: /导出当前筛选/ });
+  await waitFor(() => expect(button).toBeEnabled());
+  const fetchExport = vi.fn<typeof fetch>().mockResolvedValue(new Response('[]', { headers: { 'X-Audit-Row-Count': '1' } }));
+  vi.stubGlobal('fetch', fetchExport);
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL() { return 'blob:synthetic'; }
+    static revokeObjectURL() {}
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  fireEvent.click(button);
+  await screen.findByText('已生成 1 条审计摘要。');
+  const [url, options] = fetchExport.mock.calls[0];
+  expect(url).toBe('/api/admin/audit/export');
+  expect(options?.headers).toMatchObject({ Authorization: 'Bearer fixture-token' });
+  expect(JSON.parse(String(options?.body))).toMatchObject({
+    format: 'json', filters: { device: 'officer-device', view: 'important', excludeCodex: true },
+  });
 });

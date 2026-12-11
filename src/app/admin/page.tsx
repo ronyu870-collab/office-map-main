@@ -47,6 +47,8 @@ function AdminPageContent() {
   const adminEmail = operator?.email ?? '';
   const noticeStorageKey = operator?.sessionId ? noticeDraftKey(operator.userId, operator.sessionId) : null;
   const requestedSection = searchParams.get('section');
+  const auditView = searchParams.get('view');
+  const auditUser = searchParams.get('userId');
   const activeSection: AdminSection = requestedSection && requestedSection in ADMIN_SECTION_META && requestedSection !== 'display-overrides'
     ? requestedSection as AdminSection
     : 'database';
@@ -67,7 +69,7 @@ function AdminPageContent() {
           {activeSection === 'memo' && <div className="h-full min-h-0 w-full overflow-hidden"><MemoManager adminEmail={adminEmail || 'unknown'} /></div>}
           {activeSection === 'issues' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} /></div>}
           {activeSection === 'changelog' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><ChangelogManager key={adminEmail} adminEmail={adminEmail} /></div>}
-          {activeSection === 'logs' && <AuditLogPage />}
+          {activeSection === 'logs' && <AuditLogPage key={JSON.stringify([auditView, auditUser])} initialView={auditView} initialUserId={auditUser} />}
           {activeSection === 'impersonate' && <AdminImpersonationSection />}
           {activeSection === 'debug' && <DataDebugPanel />}
         </div>
