@@ -22,15 +22,15 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('next/link', () => ({
-  default: ({ href, children, prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => (
-    <a href={href} data-prefetch={prefetch} {...props}>{children}</a>
+  default: ({ href, children, prefetch: _prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => (
+    <a href={href} {...props}>{children}</a>
   ),
 }));
 
 vi.mock('next/image', () => ({
-  default: ({ alt = '', priority, unoptimized, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean; unoptimized?: boolean }) => (
+  default: ({ priority: _priority, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean }) => (
     // eslint-disable-next-line @next/next/no-img-element
-    <img alt={alt} data-priority={priority} data-unoptimized={unoptimized} {...props} />
+    <img {...props} />
   ),
 }));
 
@@ -83,19 +83,6 @@ describe('Home workspace behavior', () => {
   });
 
   afterEach(() => cleanup());
-
-  it('pairs each accessible business entrance with its own catalog artwork and keeps local backups', () => {
-    const { container } = render(<HomeWorkspace pitchStudioVisible />);
-    const entries = within(screen.getByRole('navigation', { name: '业务入口' })).getAllByRole('link');
-    const images = entries.map(entry => entry.querySelector('img')!);
-    expect(images.length).toBeGreaterThanOrEqual(6);
-    for (const image of images) expect(image).toHaveAttribute('src', expect.stringContaining('/colliers-media-library/'));
-    expect(new Set(images.map(image => image.src)).size).toBe(images.length);
-    const map = container.querySelector('a[href="/map"] img')!;
-    expect(map).toHaveAttribute('src', expect.stringContaining('/beijing-submarkets/'));
-    fireEvent.error(map);
-    expect(map).toHaveAttribute('src', '/pitch-studio/submarket-cbd-towers.webp');
-  });
 
   it.each(['admin', 'editor', 'viewer'] as const)('shows the independent Pitch pilot entrance to %s only when enabled and outside simulation', role => {
     setSession(role);
@@ -207,7 +194,7 @@ describe('Home workspace behavior', () => {
   it.each([
     ['viewer', 'viewer@colliers.com'],
     ['editor', 'tony.yan@colliers.com'],
-  ] as const)('shows the shared business entries to a %s', (role, email) => {
+  ] as const)('shows the four shared business entries to a %s', (role, email) => {
     setSession(role, email);
     render(<HomeWorkspace />);
 

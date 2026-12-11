@@ -28,7 +28,6 @@ import { HomeQueryBoundary } from './HomeQueryBoundary';
 import { queryScopeKey } from '@/src/services/trustedQueryClient';
 import { HomeQuery } from './HomeQuery';
 import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
-import type { MediaSearch } from '@/src/lib/media-library/catalog';
 import styles from './HomeWorkspace.module.css';
 import type { HomeTeamActivityProps } from './HomeTeamActivity';
 import { useAppSession, useCanStartHomeNavigation } from '@/src/components/SessionProvider';
@@ -51,57 +50,47 @@ type WorkspaceModule = {
   title: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 };
-type BusinessWorkspace = WorkspaceModule & { artwork: { query: MediaSearch; fallbackSrc: string } };
 
-const MAP_WORKSPACE: BusinessWorkspace = {
+const MAP_WORKSPACE: WorkspaceModule = {
   href: '/map',
   module: 'map',
   title: '北京办公楼市场地图',
   icon: Map,
-  artwork: { query: { module: 'map', category: 'beijing-submarkets', submarket: 'CBD' }, fallbackSrc: '/pitch-studio/submarket-cbd-towers.webp' },
 };
 
-const INTELLIGENCE_WORKSPACE: BusinessWorkspace = {
+const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
   href: '/intelligence',
   module: 'intelligence',
   title: 'AI 选址',
   icon: ChartNoAxesCombined,
-  artwork: { query: { module: 'map', category: 'urban-transit-macro', keywords: '通勤' }, fallbackSrc: '/pitch-studio/cover-headquarters-facade.webp' },
 };
 
-const PITCH_WORKSPACE: BusinessWorkspace = {
-  href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: FileText,
-  artwork: { query: { module: 'ppt-studio', category: 'corporate-business', keywords: '季度简报' }, fallbackSrc: '/pitch-studio/interior-boardroom-skyline.webp' },
-};
+const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: FileText };
 
-const BUSINESS_WORKSPACES: BusinessWorkspace[] = [
+const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {
     href: '/lease-submission',
     module: 'lease-submission',
     title: '租赁成交填报',
     icon: Handshake,
-    artwork: { query: { category: 'corporate-business', keywords: '签约', matchKeywords: true }, fallbackSrc: '/pitch-studio/interior-executive-lounge.webp' },
   },
   {
     href: '/update',
     module: 'update',
     title: '季度数据填报',
     icon: ClipboardList,
-    artwork: { query: { category: 'functional-general', keywords: '数字办公桌面' }, fallbackSrc: '/pitch-studio/cover-architectural-facade.webp' },
   },
   {
     href: '/oss',
     module: 'oss',
     title: '研究资料库',
     icon: FileSearch,
-    artwork: { query: { category: 'architecture-details', keywords: '立面' }, fallbackSrc: '/pitch-studio/cover-headquarters-facade.webp' },
   },
   {
     href: '/research',
     module: 'research',
     title: '研究报告中心',
     icon: BookOpen,
-    artwork: { query: { module: 'research', category: 'cover-hero' }, fallbackSrc: '/pitch-studio/cover-cbd-dawn.webp' },
   },
 ];
 
@@ -332,10 +321,11 @@ function HomeHeader({
   );
 }
 
-function WorkspaceCard({ workspace, role, onActivate }: { workspace: BusinessWorkspace; role: UserRole; onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void }) {
+function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceModule; role: UserRole; onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void }) {
   const { t } = useLanguage();
   const Icon = workspace.icon;
   const canAccess = canAccessModule(workspace.module, role);
+  const poster = workspace.module === 'pitch-studio' ? 'corporate-business' : workspace.module === 'research' ? 'cover-hero' : undefined;
   const accessibilityProps = getAccessibilityProps(workspace.module, t(workspace.title), role);
   if (!canAccess) accessibilityProps['aria-label'] = `${t(workspace.title)} - ${t('当前角色无权访问')}`;
 
@@ -348,8 +338,8 @@ function WorkspaceCard({ workspace, role, onActivate }: { workspace: BusinessWor
       title={canAccess ? undefined : t('当前账号无访问权限')}
       {...accessibilityProps}
     >
-      {canAccess ? <CatalogImage query={{ ...workspace.artwork.query, slideUse: 'card', aspect: '4:3' }}
-        fallbackSrc={workspace.artwork.fallbackSrc} alt="" width={72} height={54} className={styles.workspacePhoto} />
+      {poster && canAccess ? <CatalogImage query={{ module: 'home', category: poster, slideUse: 'card', aspect: '4:3' }}
+        fallbackSrc="/pitch-studio/cover-cbd-dawn.webp" alt="" width={72} height={54} className={styles.workspacePhoto} />
         : <span className={styles.workspaceIcon}><Icon size={20} strokeWidth={1.5} aria-hidden="true" /></span>}
       <div className={styles.workspaceText}>
         <h3>{t(workspace.title)}</h3>
@@ -431,6 +421,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
       try { sessionStorage.removeItem(`trusted-query:last:${previous}`); } catch { /* Storage is optional. */ }
     }
   }, [visibleQueryScope, status, activeSession, isImpersonating, targetUserId]);
+  // 季度研究与企业选址洞察报告统一收敛在研究报告中心（/research），首页不再重复占用网格位置。
   const visibleBusinessWorkspaces = activeSession ? BUSINESS_WORKSPACES : [];
 
   async function handleLogout() {
@@ -497,9 +488,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
                   aria-label={t(MAP_WORKSPACE.title)}
                   {...mapAccessibilityProps}
                 >
-                  {mapAccessibilityProps['aria-disabled'] ? <MapIcon size={28} strokeWidth={1.5} aria-hidden="true" />
-                    : <CatalogImage query={{ ...MAP_WORKSPACE.artwork.query, slideUse: 'card', aspect: '16:9' }}
-                      fallbackSrc={MAP_WORKSPACE.artwork.fallbackSrc} alt="" width={480} height={270} className={styles.mapPhoto} />}
+                  <span className={styles.mapIcon}><MapIcon size={32} strokeWidth={1.5} aria-hidden="true" /></span>
                   <div className={styles.mapTitle}>
                     <h2 id="home-heading">{t(MAP_WORKSPACE.title)}</h2>
                     <ArrowRight size={18} strokeWidth={1.5} aria-hidden="true" />
