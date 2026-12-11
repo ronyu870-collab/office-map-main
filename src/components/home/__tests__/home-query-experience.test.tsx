@@ -43,9 +43,11 @@ describe('首页 Colliers AI 工作台入口', () => {
     expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
 
     const question = '比较北京写字楼租金 & 空置率';
-    input.focus();
-    fireEvent.change(input, { target: { value: question } });
-    expect(screen.getByRole('button', { name: '发送问题' })).toBeEnabled();
+    await act(async () => {
+      input.focus();
+      fireEvent.change(input, { target: { value: question } });
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '发送问题' })).toBeEnabled());
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
