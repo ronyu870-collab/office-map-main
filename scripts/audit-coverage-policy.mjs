@@ -1,5 +1,9 @@
 const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace|writeCoreAudit)\s*\(/gi;
 export const RELIABLE_ROUTES = new Map([
+  ['src/app/api/admin/dev-plans/[[...path]]/route.ts',[
+    'handleDevPlanRequest(', "await actor.client.rpc('admin_dev_plan_action'", "'create', input.id, input",
+    "section ? 'delete_image' : 'delete'", "await adminAction(actor, 'export'",
+  ]],
   ['src/app/api/intelligence/pitch/ai/route.ts',['handleAiRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/workspace/route.ts',['handleWorkspaceRequest(', 'pitch_studio_access']],
   ['src/app/api/intelligence/pitch/business/route.ts',['handleBusinessRequest(', 'pitch_studio_access']],

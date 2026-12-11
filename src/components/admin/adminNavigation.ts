@@ -15,6 +15,10 @@ export type AdminSection = keyof typeof ADMIN_SECTION_META;
 export const ADMIN_SECTIONS = Object.keys(ADMIN_SECTION_META) as AdminSection[];
 
 const ADMIN_TABS = {
+  pm: [
+    { id: 'plans', label: '开发计划' },
+    { id: 'roadmap', label: '项目总览' },
+  ],
   users: [
     { id: 'accounts', label: '账号管理' },
     { id: 'impersonate', label: '用户模拟' },

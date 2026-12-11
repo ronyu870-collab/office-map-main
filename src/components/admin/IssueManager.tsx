@@ -1,6 +1,10 @@
 'use client';
 
+import { DEV_PLAN_MODULES, devPlanHref } from '@/src/lib/admin/dev-plans/model';
+import { convertFeedbackToDevPlan } from '@/src/services/devPlanApi';
+
 import * as React from 'react';
+import { Button } from '@/src/components/ui';
 import {
   ChevronDown,
   ImagePlus,
@@ -65,15 +69,7 @@ const CATEGORY_LABEL: Record<AdminFeedbackCategory, string> = {
   other: '其他',
 };
 
-const MODULE_OPTIONS = [
-  { value: 'general', label: '通用' },
-  { value: 'map', label: '地图系统' },
-  { value: 'update', label: '季度填报' },
-  { value: 'bi', label: 'BI 看板' },
-  { value: 'lease', label: '租赁成交' },
-  { value: 'oss', label: '研究资料库' },
-  { value: 'admin', label: '管理后台' },
-];
+const MODULE_OPTIONS = Object.entries(DEV_PLAN_MODULES).map(([value, label]) => ({ value, label }));
 
 const MODULE_LABEL = Object.fromEntries(MODULE_OPTIONS.map((item) => [item.value, item.label]));
 const BEIJING_TIME_ZONE = 'Asia/Shanghai';
@@ -220,6 +216,23 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
   const [statusFilter, setStatusFilter] = React.useState<'all' | AdminFeedbackStatus>('all');
   const [sourceFilter, setSourceFilter] = React.useState<'all' | 'user_feedback' | 'admin'>('all');
   const [selected, setSelected] = React.useState<AdminFeedbackIssue | null>(null);
+  const [conversion, setConversion] = React.useState<{ issueId: string; pending?: boolean; planId?: string; error?: string } | null>(null);
+  const converting = React.useRef(false);
+
+  async function convertToPlan(issueId: string) {
+    if (converting.current) return;
+    converting.current = true;
+    setConversion({ issueId, pending: true });
+    try {
+      const plan = await convertFeedbackToDevPlan(issueId);
+      setConversion({ issueId, planId: plan.id });
+    } catch (error) {
+      setConversion({ issueId, error: error instanceof Error ? error.message : '转入失败，请重试' });
+    } finally {
+      converting.current = false;
+    }
+  }
+
   const thread = useFeedbackThread();
   const { comments, loading: commentsLoading, error: commentsError } = thread;
   const listGeneration = React.useRef(0);
@@ -473,6 +486,14 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
 
               <section className="mt-5">
                 <p className="mb-1.5 text-[11px] font-medium text-[var(--cd-color-text-muted)]">问题描述</p>
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  {conversion?.issueId === selected.id && conversion.planId ? (
+                    <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--cd-color-brand)] underline" href={devPlanHref(conversion.planId)}>已转入开发计划，去查看</a>
+                  ) : (
+                    <Button variant="secondary" className="min-h-11" disabled={Boolean(conversion?.pending)} onClick={() => void convertToPlan(selected.id)}>转为开发计划</Button>
+                  )}
+                  {conversion?.issueId === selected.id && conversion.error && <span role="alert" className="text-sm">{conversion.error}</span>}
+                </div>
                 <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-[var(--cd-color-text-primary)]">{selected.description || '无详细描述'}</p>
                 {selected.images?.length ? <div className="mt-3 flex flex-wrap gap-2">{selected.images.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`截图 ${index + 1}`} className="h-20 w-20 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] object-cover" /></a>)}</div> : null}
               </section>

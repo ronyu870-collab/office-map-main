@@ -74,11 +74,17 @@ for (const path of allSources) {
   }
 }
 
+function auditRouteSource(path) {
+  const route = source(path);
+  return path === 'src/app/api/admin/dev-plans/[[...path]]/route.ts'
+    ? route + '\n' + source('src/lib/admin/dev-plans/server.ts')
+    : route;
+}
 const serverRoutes = allSources.filter(path => /^src\/app\/api\/.+\/route\.[jt]s$/.test(path));
 let reviewedServerMutationRoutes = 0;
 let exemptServerMutationRoutes = 0;
 for (const path of serverRoutes) {
-  const text = source(path);
+  const text = auditRouteSource(path);
   const violations = unawaitedServerAuditCalls(text);
   if (violations.length > 0) {
     errors.push(`${path}: server audit write is unawaited (${[...new Set(violations)].join(', ')}); critical/reliable writes must be awaited; ordinary events must use scheduleAuditBestEffort (Next after), never a detached promise.`);
@@ -104,7 +110,7 @@ for (const path of serverRoutes) {
 
 for(const [path,markers] of RELIABLE_ROUTES){
  if(!serverRoutes.includes(path))errors.push(`${path}: stale reliable audit contract`);
- else if(!markers.every(marker=>source(path).includes(marker)))errors.push(`${path}: critical audit source missing or changed; update the reliable contract and behavioral regression together`);
+ else if(!markers.every(marker=>auditRouteSource(path).includes(marker)))errors.push(`${path}: critical audit source missing or changed; update the reliable contract and behavioral regression together`);
 }
 
 for (const [path, markers] of CORE_AUDIT_SOURCES) {

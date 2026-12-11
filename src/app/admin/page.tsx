@@ -18,6 +18,7 @@ function AdminSectionLoading() {
   return <div className="flex min-h-0 flex-1 items-center justify-center px-6"><LoadingState label="正在加载管理栏目" rows={0} /></div>;
 }
 
+const DevPlansWorkspace = dynamic(() => import("@/src/components/admin/project-management/dev-plans/DevPlansWorkspace").then(module => module.DevPlansWorkspace), { loading: AdminSectionLoading });
 const ProjectManagementWorkspace = dynamic(() => import("@/src/components/admin/project-management/ProjectManagementWorkspace").then(module => module.ProjectManagementWorkspace), { loading: AdminSectionLoading });
 const AiManagementWorkspace = dynamic(() => import("@/src/components/admin/ai-management/AiManagementWorkspace").then(module => module.AiManagementWorkspace), { loading: AdminSectionLoading });
 const DatabaseManager = dynamic(() => import("@/src/components/admin/DatabaseManagerEntry").then(module => module.DatabaseManagerEntry), { loading: AdminSectionLoading });
@@ -130,7 +131,8 @@ function AdminPageContent() {
           role={tab ? 'tabpanel' : undefined}
           aria-labelledby={tab ? `admin-tab-${tab}` : undefined}
         >
-          {section === 'pm' && <ProjectManagementWorkspace />}
+          {tab === 'plans' && <DevPlansWorkspace />}
+          {tab === 'roadmap' && <ProjectManagementWorkspace />}
           {section === 'ai-management' && <AiManagementWorkspace key={grantsSearch ?? 'overview'} initialGrantsSearch={grantsSearch} />}
           {tab === 'tables' && <DatabaseManager />}
           {tab === 'accounts' && <UserManager key={operator ? `${operator.userId}:${operator.sessionId}` : undefined} />}

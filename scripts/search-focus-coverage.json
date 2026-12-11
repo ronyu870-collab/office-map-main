@@ -800,5 +800,15 @@
     "cases": [
       "keeps the hub search input focused with caret and IME across filtering, empty results, and clear"
     ]
+  },
+  {
+    "id": "admin-development-plan-search",
+    "roots": [
+      "src/components/admin/project-management/dev-plans/DevPlansWorkspace.tsx"
+    ],
+    "file": "src/components/admin/project-management/dev-plans/DevPlansWorkspace.focus.test.tsx",
+    "cases": [
+      "keeps the development plan search focused while results and status change"
+    ]
   }
 ]
