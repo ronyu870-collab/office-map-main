@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { STARTER_PROMPTS } from '@/src/features/colliers-ai/client/types';
 const client = vi.hoisted(() => ({ capabilities: vi.fn(), submit: vi.fn(), recover: vi.fn(), reportDelivery: vi.fn() }));
 const historyClient = vi.hoisted(() => ({ list: vi.fn() }));
 const push = vi.hoisted(() => vi.fn());
@@ -30,11 +29,12 @@ afterEach(() => { cleanup(); window.history.replaceState(null, '', '/'); });
 describe('首页 Colliers AI 工作台入口', () => {
   beforeEach(() => { client.capabilities.mockResolvedValue({ ...access, newSessionV2: true }); });
 
-  it('填入示例并聚焦，保护中文输入法，提交只带身份绑定的交接编号', async () => {
+  it('保持极简首页输入入口，保护中文输入法，提交只带身份绑定的交接编号', async () => {
     render(page('Ron Yu'));
     const input = await screen.findByRole('textbox', { name: '输入研究问题' });
     expect(screen.getByRole('heading', { name: '你好，Ron Yu。' })).toBeVisible();
-    expect(screen.getByRole('link', { name: '进入工作台' })).toHaveAttribute('href', '/ai');
+    expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: '示例问题' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '历史记录' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '使用旧版查询' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '恢复上次' })).not.toBeInTheDocument();
@@ -42,13 +42,10 @@ describe('首页 Colliers AI 工作台入口', () => {
     expect(screen.queryByRole('button', { name: '展开 Colliers AI 工作空间' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
 
-    const examples = within(screen.getByRole('region', { name: '示例问题' })).getAllByRole('button');
-    expect(examples).toHaveLength(3);
-    fireEvent.click(examples[0]);
-    await waitFor(() => expect(input).toHaveValue(STARTER_PROMPTS[0]));
-    expect(input).toHaveFocus();
     const question = '比较北京写字楼租金 & 空置率';
+    input.focus();
     fireEvent.change(input, { target: { value: question } });
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeEnabled();
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });

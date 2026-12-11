@@ -58,13 +58,12 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     server = await boot(owner.id,{});
     current = '灰度与旧历史';
     await page.goto(home);
-    await start(page).waitFor();
     await page.getByRole('textbox',{name:'输入研究问题'}).waitFor();
-    assert.equal(await start(page).getAttribute('href'),'/ai');
+    assert.equal(await start(page).count(),0);
     assert.equal(await page.getByRole('button',{name:'历史记录',exact:true}).count(),0);
     assert.equal(await page.getByRole('button',{name:'使用旧版查询',exact:true}).count(),0);
     await capture(page,'home');
-    await start(page).click();
+    await page.goto(app+'/ai');
     await v2Input(page).waitFor();
     assert.equal(new URL(page.url()).pathname,'/ai');
     await page.setViewportSize({width:390,height:844});

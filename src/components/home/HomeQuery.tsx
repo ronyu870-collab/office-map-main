@@ -19,7 +19,6 @@ import { QueryWelcome, AssistantHeading, QueryWorkingIndicator, queryStarters } 
 import { deliveryActionMessage, QueryClientError, queryFailureMessage, queryServiceMessage } from '@/src/services/queryClientErrors';
 import { newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import { createQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
-import { STARTER_PROMPTS, STARTER_PROMPT_LABELS } from '@/src/features/colliers-ai/client/types';
 import type { HistoryOpened } from '@/src/lib/intelligence/query/historyProtocol';
 import { useQueryPresentationReceipt } from './useQueryPresentationReceipt';
 import { useQueryWorkspace, useQueryScroll } from './useQueryWorkspace';
@@ -622,10 +621,9 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
       composing.current = false; clearWorkspaceComposition(); detail?.close();
       setHelpOpen(false); setHistoryOpen(false); setCompactHistoryOpen(false); setResearchOpen(false);
     }}>
-    <header className={workspaceStyles.toolbar} inert={!!modalPanel || (!!detailId && panelLayout === 'drawer')}>
+    {!(offerNewWorkspace && !expanded) && <header className={workspaceStyles.toolbar} inert={!!modalPanel || (!!detailId && panelLayout === 'drawer')}>
       <div className={workspaceStyles.identity}><strong>Colliers <span>AI</span></strong>{expanded && attempt?.question && <span className={workspaceStyles.conversationTitle} title={attempt.question}>{attempt.question}</span>}</div>
       {access.enabled && <div className={workspaceStyles.toolbarActions}>
-        {offerNewWorkspace ? <a href="/ai" className={workspaceStyles.entryLink}>进入工作台<ArrowUpRight size={16} aria-hidden="true" /></a> : <>
         {(expanded || attempt || history.length > 0) && <Button className={workspaceStyles.newConversation} variant="ghost" disabled={busy} aria-label="新对话" title="新对话" onClick={startNew}><Plus size={16} aria-hidden="true" /><span>新对话</span></Button>}
         <IconButton ref={historyToggle} variant="ghost" label="历史记录" aria-expanded={historyShown} aria-controls="query-workspace-history" onClick={toggleHistory}><History size={16} aria-hidden="true" /></IconButton>
         {latestResult && <IconButton ref={researchToggle} variant="ghost" label="研究资料" aria-expanded={researchShown} aria-controls="query-workspace-research" onClick={() => {
@@ -644,9 +642,8 @@ function HomeQuerySession({ scope, displayName }: { scope: QueryClientScope; dis
           onClick={() => expanded ? returnHome() : expandWorkspace()}>
           {expanded ? <><X size={16} aria-hidden="true" /><span>回首页</span></> : <Maximize2 size={16} aria-hidden="true" />}
         </IconButton>
-        </>}
       </div>}
-    </header>
+    </header>}
     <div id="query-workspace-body" className={workspaceStyles.body}>
     {modalPanel && modalPanel !== 'help' && <button type="button" tabIndex={-1} className={workspaceStyles.panelBackdrop} aria-label="关闭侧栏" onClick={() => historyShown ? closeHistory() : closeResearch()} />}
     <div ref={historyPanel} id="query-workspace-history" className={workspaceStyles.history} hidden={!access.enabled || !historyShown} inert={!access.enabled || !historyShown || helpOpen}
@@ -756,7 +753,12 @@ function WorkspaceEntry({ scope, draftStore, editorRef, composingRef, composerRe
   return <>
     <div ref={composerRef} className={styles.entryComposer}>
       <form onSubmit={event => { event.preventDefault(); submit(); }}>
-        <textarea ref={editorRef} id="home-query" aria-label="输入研究问题" rows={2} maxLength={6000}
+        <span className={styles.entryMark} aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+            <path d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1" />
+          </svg>
+        </span>
+        <textarea ref={editorRef} id="home-query" aria-label="输入研究问题" rows={1} maxLength={6000}
           placeholder="输入想研究的北京写字楼租金、空置率、楼宇排行或成交问题"
           value={draft} onChange={event => edit(event.target.value)}
           onCompositionStart={() => { composingRef.current = true; }}
@@ -767,20 +769,14 @@ function WorkspaceEntry({ scope, draftStore, editorRef, composingRef, composerRe
             submit();
           }} />
         <button type="submit" className={styles.entrySend} aria-label="发送问题" disabled={!draft.trim() || navigating}>
-          <ArrowUp size={20} aria-hidden="true" />
+          <ArrowUp size={16} strokeWidth={2} aria-hidden="true" />
         </button>
       </form>
     </div>
     {handoffFailed && <p className={styles.status} role="status">暂时无法带入问题，请重试。</p>}
-    <div className={styles.entryFooter}>
-      <div className={styles.entryExamples} role="region" aria-label="示例问题">
-        {STARTER_PROMPTS.slice(0, 3).map((question, index) =>
-          <button type="button" key={question} aria-label={`${STARTER_PROMPT_LABELS[index]}：${question}`}
-            onClick={() => { edit(question); editorRef.current?.focus(); }}>{STARTER_PROMPT_LABELS[index]}</button>
-        )}
-      </div>
-      {onRestore && <Button className={styles.entryRestore} variant="ghost" onClick={onRestore}>恢复上次</Button>}
-    </div>
+    {onRestore && <div className={styles.entryFooter}>
+      <Button className={styles.entryRestore} variant="ghost" onClick={onRestore}>恢复上次</Button>
+    </div>}
   </>;
 }
 
