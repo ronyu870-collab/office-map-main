@@ -467,61 +467,54 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
       {configured.error && <ReadError message={`默认季度加载失败：${configured.error}；当前使用所选季度`} retry={configured.reload} />}
       {rollout.error && <ReadError message={`季度切换状态读取失败，暂不允许切换：${rollout.error}`} retry={rollout.reload} />}
       {rollout.data?.quarter_configuration_frozen && <div role="status" className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">版本切换保护中：季度配置暂时冻结，普通草稿保存和提交不受此冻结影响。<button type="button" className="ml-2 underline" onClick={rollout.reload}>重新读取切换状态</button></div>}
-      {periodLag?.isLagging && (
-        <div role="status" aria-label="季度切换提醒" className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--cd-radius-lg)] border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
-          <span>当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍停留在 {periodLag.configuredYear} Q{periodLag.configuredQuarter}，建议先切换季度再通知填报。</span>
-          {!quarterChangesBlocked && (cfgYear !== periodLag.calendarYear || cfgQuarter !== periodLag.calendarQuarter) && (
-            <button
-              type="button"
-              onClick={() => { setCfgYear(periodLag.calendarYear); setCfgQuarter(periodLag.calendarQuarter); }}
-              className="ml-auto rounded border border-amber-300 bg-white px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100/50"
-            >
-              选为 {periodLag.calendarYear} Q{periodLag.calendarQuarter}
-            </button>
-          )}
-        </div>
-      )}
       {/* 当前填报季度设置 */}
-      <div className="mb-4 flex shrink-0 flex-col gap-2 rounded-[var(--cd-radius-lg)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] p-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-semibold text-[var(--cd-color-brand)]">
-            当前填报季度
+      <div className={`mb-3 flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--cd-radius-lg)] border px-2.5 py-2 ${periodLag?.isLagging ? 'border-amber-300 bg-amber-50' : 'border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)]'}`}>
+        <span className={`text-xs font-semibold ${periodLag?.isLagging ? 'text-amber-900' : 'text-[var(--cd-color-brand)]'}`}>
+          当前填报季度
+        </span>
+        <select
+          aria-label="配置填报年份"
+          value={cfgYear}
+          onChange={(e) => setCfgYear(Number(e.target.value))}
+          className={compactSelectClassName}
+        >
+          {[...new Set([dq.year - 1, dq.year, dq.year + 1, cfgYear])].sort().map((y) => (
+            <option key={y} value={y}>
+              {y}年
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="配置填报季度"
+          value={cfgQuarter}
+          onChange={(e) => setCfgQuarter(Number(e.target.value))}
+          className={compactSelectClassName}
+        >
+          {[1, 2, 3, 4].map((q) => (
+            <option key={q} value={q}>
+              Q{q}
+            </option>
+          ))}
+        </select>
+        <Button size="sm" onClick={handleSaveConfig} disabled={saving || configured.loading || !!configured.error || quarterChangesBlocked}>
+          {saving ? "保存中..." : "保存"}
+        </Button>
+        {periodLag?.isLagging ? (
+          <span role="status" aria-label="季度切换提醒" className="inline-flex flex-wrap items-center gap-x-2 text-[13px] text-amber-900">
+            <span>当前 {periodLag.configuredYear} Q{periodLag.configuredQuarter}，待切换至 {periodLag.calendarYear} Q{periodLag.calendarQuarter}</span>
+            {!quarterChangesBlocked && (cfgYear !== periodLag.calendarYear || cfgQuarter !== periodLag.calendarQuarter) && (
+              <button
+                type="button"
+                onClick={() => { setCfgYear(periodLag.calendarYear); setCfgQuarter(periodLag.calendarQuarter); }}
+                className="min-h-8 whitespace-nowrap font-semibold text-amber-900 underline underline-offset-2 hover:text-amber-950"
+              >
+                选为 {periodLag.calendarYear} Q{periodLag.calendarQuarter}
+              </button>
+            )}
           </span>
-          <select
-            aria-label="配置填报年份"
-            value={cfgYear}
-            onChange={(e) => setCfgYear(Number(e.target.value))}
-            className={compactSelectClassName}
-          >
-            {[...new Set([dq.year - 1, dq.year, dq.year + 1, cfgYear])].sort().map((y) => (
-              <option key={y} value={y}>
-                {y}年
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="配置填报季度"
-            value={cfgQuarter}
-            onChange={(e) => setCfgQuarter(Number(e.target.value))}
-            className={compactSelectClassName}
-          >
-            {[1, 2, 3, 4].map((q) => (
-              <option key={q} value={q}>
-                Q{q}
-              </option>
-            ))}
-          </select>
-          <Button size="sm" onClick={handleSaveConfig} disabled={saving || configured.loading || !!configured.error || quarterChangesBlocked}>
-            {saving ? "保存中..." : "保存"}
-          </Button>
-          <span className="ml-2 text-xs text-[var(--cd-color-text-secondary)]">
-            填报页面将显示此季度
-          </span>
-        </div>
+        ) : null}
         {isAdvancingPeriod && (
-          <p className="text-[13px] text-[var(--cd-color-text-secondary)]">
-            切换至 {cfgYear} Q{cfgQuarter} 后，旧季度草稿将转入历史记录；若近期已有同事提前填报，请切换后在“草稿管理”核对。
-          </p>
+          <span className="text-[13px] text-[var(--cd-color-text-secondary)]">切换至 {cfgYear} Q{cfgQuarter} 后旧草稿将转入历史，请核对近期提前填报。</span>
         )}
       </div>
 

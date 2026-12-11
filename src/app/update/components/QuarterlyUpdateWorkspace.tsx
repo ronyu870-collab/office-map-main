@@ -231,6 +231,7 @@ export function QuarterlyUpdateWorkspace() {
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [completionNotice, setCompletionNotice] = React.useState<CompletionNotice | null>(null);
+  const [showPeriodLag, setShowPeriodLag] = React.useState(false);
   const [periodReady, setPeriodReady] = React.useState(false);
   const [resolvedScope, setResolvedScope] = React.useState<string | null>(null);
   const scopeReady = resolvedScope === requestedScope;
@@ -362,6 +363,7 @@ export function QuarterlyUpdateWorkspace() {
     setFormalRows([]);
     setFormalProvenance({});
     setCompletionNotice(null);
+    setShowPeriodLag(false);
     setSubmitError(null);
     setShowRecovery(false);
     setShowIncompleteDialog(false);
@@ -785,7 +787,6 @@ export function QuarterlyUpdateWorkspace() {
     Object.values(rowState(building)).some((value) => value !== '' && value !== null && value !== undefined),
   ).length;
   const submittedCount = categoryFormalRows.length;
-  const completedCount = filteredBuildings.filter((building: any) => isQuarterlyRowComplete(rowState(building))).length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
   const incompleteBuildings = filteredBuildings.filter((building: any) => !isQuarterlyRowComplete(rowState(building)));
   const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
@@ -1023,22 +1024,28 @@ export function QuarterlyUpdateWorkspace() {
   }
 
   return (
-    <div className="flex h-dvh min-h-0 flex-col overflow-hidden bg-[#f3f5f7] text-zinc-900">
+    <div className="relative flex h-dvh min-h-0 flex-col overflow-hidden bg-[#f3f5f7] text-zinc-900">
       <header className="shrink-0 border-b border-zinc-200 bg-white">
         <AppHeader
-          title={<span className="flex items-center gap-2 max-sm:flex-wrap max-sm:gap-y-0">季度数据填报<Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>{readOnly ? <Badge tone="warning">只读</Badge> : null}</span>}
+          className="max-sm:gap-1 max-sm:px-3"
+          title={<span className="flex flex-wrap items-center gap-x-2 gap-y-0">
+            <span className="whitespace-nowrap"><span className="sm:hidden">季度填报</span><span className="hidden sm:inline">季度数据填报</span></span>
+            {periodLag.isLagging ? (
+              <button type="button" aria-haspopup="dialog" onClick={() => setShowPeriodLag(true)} className="inline-flex min-h-8 shrink-0 items-center rounded-md bg-amber-50 px-2 text-[13px] font-semibold text-amber-900 hover:bg-amber-100">
+                {submitYear} Q{submitQuarter} · 待切换
+              </button>
+            ) : <Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>}
+          </span>}
           status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
-        {periodLag.isLagging && (
-          <div role="status" aria-label="季度未切换提醒" className="flex flex-wrap items-center gap-2 border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-900">
-            <AlertTriangle size={14} aria-hidden="true" className="shrink-0 text-amber-700" />
-            <span>当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍停留在 {submitYear} Q{submitQuarter}，请先联系管理员切换季度再填报。</span>
-          </div>
-        )}
       </header>
+      <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"
+        footer={<Button onClick={() => setShowPeriodLag(false)}>知道了</Button>}>
+        <p className="text-sm leading-relaxed text-zinc-700">当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍在 {submitYear} Q{submitQuarter}。请联系管理员切换后再填报。</p>
+      </Dialog>
 
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
         initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
@@ -1062,36 +1069,36 @@ export function QuarterlyUpdateWorkspace() {
         </div>
       </Dialog>}
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3 py-2 sm:px-5">
-        {(['GradeA', 'GradeB', 'BP'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => { void switchTab(tab); }}
-            disabled={submitting}
-            className={`rounded-md border px-2.5 py-1.5 text-[13px] sm:px-3 font-semibold transition ${currentTab === tab ? 'border-[#003e7e] bg-[#003e7e] text-white' : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'}`}
-          >
-            {TAB_LABELS[tab]}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-zinc-200 bg-white px-3 py-1.5 sm:px-5">
+        <div className="flex items-center gap-1">
+          {(['GradeA', 'GradeB', 'BP'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => { void switchTab(tab); }}
+              disabled={submitting}
+              aria-pressed={currentTab === tab}
+              className={`min-h-9 whitespace-nowrap rounded-md px-2.5 text-[13px] font-semibold transition sm:px-3 ${currentTab === tab ? 'bg-slate-100 text-[#003e7e]' : 'text-zinc-600 hover:bg-zinc-50'}`}
+            >
+              {TAB_LABELS[tab]}
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {exceptionCount > 0 && <span className="mr-2 hidden whitespace-nowrap text-[13px] tabular-nums text-zinc-600 md:inline">待检查 {exceptionCount}</span>}
+          {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+            onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
+            <summary className="min-h-9 cursor-pointer rounded px-1.5 py-2 text-[13px] font-medium text-zinc-700 sm:px-2">填写工具</summary>
+            <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-20 flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
+              {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
+              <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
+            </div>
+          </details>}
+          <button type="button" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-1.5 text-[13px] text-zinc-600 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] sm:px-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
+            <History size={14} aria-hidden="true" className="hidden sm:block" />历史记录
           </button>
-        ))}
-        <div className="ml-auto hidden items-center divide-x divide-zinc-200 text-[13px] text-zinc-500 md:flex">
-          <span className="px-2">项目 <strong className="tabular-nums text-zinc-800">{filteredBuildings.length}</strong></span>
-          <span className="px-2">已提交 <strong className={`tabular-nums ${submittedCount > 0 ? 'text-emerald-700' : 'text-zinc-700'}`}>{formalLoading ? '…' : formalError ? '—' : `${submittedCount}/${filteredBuildings.length}`}</strong></span>
-          <span className="px-2">草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}</strong>{hasUnsentDraft && <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">待提交</span>}</span>
-          <span className="pl-2">待检查 <strong className="tabular-nums text-amber-700">{referencePending ? '—' : exceptionCount}</strong></span>
         </div>
-      {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
-        onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
-        <summary className="cursor-pointer rounded px-2 py-2 text-[13px] font-medium text-zinc-700">填写工具</summary>
-        <div onClick={event => { if ((event.target as Element).closest('button')) event.currentTarget.closest('details')?.removeAttribute('open'); }} className="absolute right-0 top-full z-20 flex w-max max-w-[80vw] flex-col items-stretch rounded-md border border-zinc-200 bg-white p-1.5 shadow-md">
-        {!readOnly && <Button type="button" variant="ghost" onClick={() => setBatch({ scope: mobileScope, row: mobileIndex, column: 0, text: '', projectKeys: filteredBuildings.map(projectKey) })}>批量填写 / 复制</Button>}
-        <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
-        </div>
-      </details>}
-        <button type="button" className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 text-[13px] text-zinc-500 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] md:ml-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
-          <History size={14} aria-hidden="true" />历史记录
-        </button>
       </div>
 
       {(!readOnly && pasteUndo?.scope === mobileScope || batchStatus?.scope === mobileScope) && <div className="flex shrink-0 flex-wrap items-center gap-2 bg-slate-50 px-3">
@@ -1178,45 +1185,19 @@ export function QuarterlyUpdateWorkspace() {
             </li>)}</ul>
           </div>}
           {showFormalRestoreBanner && (
-            <div role="status" aria-label="本季度已提交数据提示" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#003e7e]/20 bg-[#003e7e]/5 px-3 py-2 text-[13px] text-[#003e7e]">
-              <CheckCircle2 size={15} aria-hidden="true" className="shrink-0" />
-              <span>{submitYear} Q{submitQuarter} {TAB_LABELS[currentTab]}已有 {submittedCount} 个项目正式提交记录，当前编辑区尚未载入草稿。</span>
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {!readOnly && (
-                  <button type="button" onClick={restoreFormalRows} className="min-h-8 rounded border border-[#003e7e]/30 bg-white px-2.5 py-1 font-semibold text-[#003e7e] hover:bg-slate-50">
-                    载入已提交数据
-                  </button>
-                )}
-                <button type="button" onClick={() => setShowRecovery(true)} className="min-h-8 px-1.5 font-semibold underline underline-offset-2">
-                  查看记录
-                </button>
-              </div>
+            <div role="status" aria-label="本季度已提交数据提示" className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 border-b border-[#003e7e]/15 bg-slate-100 px-3 text-[13px] text-[#003e7e]">
+              <span className="inline-flex items-center gap-1.5 py-2 font-medium tabular-nums"><CheckCircle2 size={14} aria-hidden="true" />本季已提交 {submittedCount}/{filteredBuildings.length}</span>
+              <button type="button" onClick={readOnly ? () => setShowRecovery(true) : restoreFormalRows} className="min-h-9 font-semibold underline underline-offset-2 hover:text-[#002855]">
+                {readOnly ? '查看提交记录' : '载入已提交数据'}
+              </button>
             </div>
           )}
-          {(completionNotice || (!showRecovery && submitError)) && (
-            <div className="shrink-0 border-b border-zinc-200 p-2.5">
-              {completionNotice ? (
-                completionNotice.reused ? (
-                  <div role="status" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
-                    <AlertTriangle size={15} aria-hidden="true" className="shrink-0 text-amber-700" />
-                    <strong>未重复写入</strong>
-                    <span>当前内容与 {formatShanghaiDateTime(completionNotice.submittedAt)} 已提交的 {completionNotice.year} Q{completionNotice.quarter} 记录完全一致，未生成新提交。</span>
-                    <button type="button" onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">知道了</button>
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-800">
-                    <CheckCircle2 size={15} />
-                    <strong>提交成功</strong>
-                    <span>{completionNotice.year} Q{completionNotice.quarter} · {completionNotice.total} 条 · 普通楼宇 {completionNotice.regular} 条 / 未来供应 {completionNotice.future} 条</span>
-                    <button type="button" onClick={() => setCompletionNotice(null)} className="ml-auto font-semibold underline underline-offset-2">继续录入</button>
-                  </div>
-                )
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <ValidationMessage severity="error">{submitError}</ValidationMessage>
-                  {!hasPendingSubmission && !readOnly && <button onClick={() => { void submitData(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>}
-                </div>
-              )}
+          {!showRecovery && submitError && (
+            <div className="shrink-0 border-b border-zinc-200 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <ValidationMessage severity="error">{submitError}</ValidationMessage>
+                {!hasPendingSubmission && !readOnly && <button onClick={() => { void submitData(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>}
+              </div>
             </div>
           )}
 
@@ -1277,13 +1258,6 @@ export function QuarterlyUpdateWorkspace() {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col md:hidden">
-            {filteredBuildings.length > 0 && (
-              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[13px] text-zinc-600">
-                <span>已提交 <strong className={`tabular-nums ${submittedCount > 0 ? 'text-emerald-700' : 'text-zinc-800'}`}>{formalLoading ? '…' : formalError ? '—' : `${submittedCount}/${filteredBuildings.length}`}</strong></span>
-                <span>草稿完整 <strong className="tabular-nums text-emerald-700">{completedCount}/{filteredBuildings.length}</strong></span>
-                {hasUnsentDraft && <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800">待提交</span>}
-              </div>
-            )}
             {mobileBuilding && <nav className="shrink-0 border-b border-slate-200 bg-white px-3 pt-2" aria-label="手机项目切换">
               <div className="relative">
                 <label htmlFor="mobile-project-picker" className="sr-only">选择项目</label>
@@ -1363,25 +1337,34 @@ export function QuarterlyUpdateWorkspace() {
             </div>
           </div>
 
-          <DataEntryToolbar
-            className="shrink-0"
-            leading={
-              !formalLoading && !formalError && filteredBuildings.length > 0 ? (
-                hasUnsentDraft ? (
-                  <span className="text-[13px] font-medium text-amber-800">草稿已填 {filledDraftCount} 个项目，尚未提交</span>
-                ) : submittedCount > 0 ? (
-                  <span className={`text-[13px] font-medium ${submittedCount >= filteredBuildings.length && !draftSnapshot.dirty ? 'text-emerald-700' : 'text-zinc-600'}`}>
-                    {TAB_LABELS[currentTab]}已提交 {submittedCount}/{filteredBuildings.length}{draftSnapshot.dirty ? ' · 有新修改待提交' : ''}
-                  </span>
-                ) : null
-              ) : null
-            }
-          >
-            {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"><Save size={13} /> 保存草稿</button>}
-            {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#003e7e] px-3.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
-            {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
-            {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}
-          </DataEntryToolbar>
+          <div className="relative z-20 shrink-0">
+            {completionNotice && (
+              <div className={`absolute right-2 bottom-full left-2 mb-2 flex items-start gap-2 rounded-lg border p-3 text-[13px] leading-5 shadow-md sm:left-auto sm:max-w-96 ${completionNotice.reused ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
+                {completionNotice.reused ? <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" /> : <CheckCircle2 size={16} aria-hidden="true" className="mt-0.5 shrink-0" />}
+                <div role="status" className="min-w-0 flex-1">
+                  <strong>{completionNotice.reused ? '未重复写入' : '提交成功'}</strong>
+                  <p>{completionNotice.reused
+                    ? `${completionNotice.year} Q${completionNotice.quarter} 内容与 ${formatShanghaiDateTime(completionNotice.submittedAt)} 的提交一致。`
+                    : `${completionNotice.year} Q${completionNotice.quarter} · ${completionNotice.total} 条（普通楼宇 ${completionNotice.regular} / 未来供应 ${completionNotice.future}）`}</p>
+                </div>
+                <button type="button" onClick={() => setCompletionNotice(null)} className="min-h-9 shrink-0 px-1 font-semibold underline underline-offset-2">知道了</button>
+              </div>
+            )}
+            <DataEntryToolbar
+              leading={!showFormalRestoreBanner && filteredBuildings.length > 0 && (
+                <span className={`whitespace-nowrap text-[13px] font-medium tabular-nums ${hasUnsentDraft ? 'text-amber-800' : submittedCount > 0 && !draftSnapshot.dirty ? 'text-emerald-700' : 'text-zinc-600'}`}>
+                  {formalLoading ? '读取提交记录…' : formalError ? '提交记录暂不可用' : hasUnsentDraft
+                    ? `草稿 ${filledDraftCount}/${filteredBuildings.length} · 待提交`
+                    : `已提交 ${submittedCount}/${filteredBuildings.length}${submittedCount > 0 && draftSnapshot.dirty ? ' · 有新修改' : ''}`}
+                </span>
+              )}
+            >
+              {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:px-3"><Save size={13} aria-hidden="true" className="hidden sm:block" /> 保存草稿</button>}
+              {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#003e7e] px-2.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50 sm:px-3.5">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
+              {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
+              {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}
+            </DataEntryToolbar>
+          </div>
         </div>
       </main>
 
