@@ -94,9 +94,8 @@ it('旧成稿先读缓存，未编辑时应用云端新版，后续写入使用�
   fireEvent.click(cachedTitle);
   expect(cloud.write).not.toHaveBeenCalled();
   await act(async () => response.resolve(latest));
-  const headline = await screen.findByRole('textbox', { name: '方案标题' });
-  expect(headline).toHaveValue('另一台设备的新成稿');
-  fireEvent.change(headline, { target: { value: '基于新成稿微调' } });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '方案标题' })).toHaveValue('另一台设备的新成稿'));
+  fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: '基于新成稿微调' } });
   await waitFor(() => expect(cloud.write).toHaveBeenCalledWith(expect.objectContaining({ revision: 2,
     draft: expect.objectContaining({ title: '基于新成稿微调' }) })), { timeout: 2000 });
 });
