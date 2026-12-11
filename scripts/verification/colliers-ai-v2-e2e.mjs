@@ -668,6 +668,7 @@ async function startNext(gateway, model, env, preloadPath, allowlist, flags = {}
     ...env, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
     NEXT_PUBLIC_SUPABASE_URL: gateway, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
     PITCH_STUDIO_ENABLED: usePitchFixture ? 'true' : 'false',
+    ...(usePitchFixture && { PITCH_STUDIO_V2_ENABLED: 'false' }),
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
     AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey, AI_QUERY_HTTP_ENABLED: homeMode ? 'true' : '', COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,

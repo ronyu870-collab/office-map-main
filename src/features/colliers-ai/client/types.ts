@@ -1,3 +1,4 @@
+import type { VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
 import type { UIMessage } from 'ai';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import type { Evidence } from '@/src/lib/business-core';
@@ -14,6 +15,7 @@ export type { BrochureMatrix, ConversationSummary, KnowledgeCitation };
 export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'actor' | 'cohort' | 'global' }) & {
   model: { role: string } & ({ available: true; provider: string } | { available: false; reason: string });
   briefImageAvailable: boolean;
+  briefImageStatus?: VisionReadiness;
 };
 
 export type RestoredConversation = {

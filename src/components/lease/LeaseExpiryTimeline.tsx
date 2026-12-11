@@ -17,15 +17,16 @@ export function LeaseExpiryTimeline() {
   const { permitted, session, status } = useLeaseExpiryAccess();
   React.useEffect(() => {
     if (status === 'unauthenticated') router.replace('/login');
-    if (status === 'authenticated' && !permitted) router.replace('/lease-submission');
-  }, [router, status, permitted]);
+  }, [router, status]);
 
   if (status === 'loading') return <LoadingState label="正在校验账号" rows={0} />;
-  if (!permitted || !session) return null;
+  if (status !== 'authenticated' || !session) return null;
+  const accessMessage = !permitted ? '租约到期工作台仅向真实管理员账号开放，请核对权限或退出用户模拟。' : null;
   return <div className={styles.workspace}>
     <header className={styles.header}><AppHeader title="租约到期" actions={<Link href="/lease-submission" aria-label="返回租赁成交" className={styles.back}><ChevronLeft size={16} aria-hidden="true" />租赁成交</Link>} /></header>
     <main className={styles.main}>
-      <LeaseExpiryTimelinePanel key={session.user.id} token={session.session.access_token} />
+      {accessMessage ? <p role="alert" className={styles.error}>{accessMessage}</p>
+        : <LeaseExpiryTimelinePanel key={session.user.id} token={session.session.access_token} />}
     </main>
   </div>;
 }

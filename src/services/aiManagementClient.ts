@@ -1,3 +1,4 @@
+import { readinessSchema } from '@/src/lib/intelligence/control/readinessView';
 import { managementInputSchema, type ManagementInput } from '@/src/lib/intelligence/control/managementView';
 import { z } from 'zod';
 export type ManagementScope={actorId:string;sessionId:string};
@@ -20,4 +21,20 @@ export async function requestAiManagement(scope:ManagementScope,input:Management
   const all=new Uint8Array(bytes);let at=0;for(const c of chunks){all.set(c,at);at+=c.byteLength;}
   const value=z.object({status:z.literal('ready'),data:z.unknown(),asOf:z.string()}).parse(JSON.parse(new TextDecoder().decode(all)));
   await sessionFor(scope,signal);bounded.throwIfAborted();return value.data;
+}
+
+export async function requestAiReadiness(scope: ManagementScope, signal: AbortSignal) {
+  const session = await sessionFor(scope, signal);
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+  const response = await fetch('/api/intelligence/management/readiness', {
+    headers: { Authorization: `Bearer ${session.session.access_token}` },
+    cache: 'no-store',
+    signal: bounded,
+  });
+  if (response.status === 401 || response.status === 403) throw new ManagementError('denied');
+  if (!response.ok) throw new ManagementError('unavailable');
+  const result = readinessSchema.parse(await response.json());
+  await sessionFor(scope, signal);
+  bounded.throwIfAborted();
+  return result;
 }

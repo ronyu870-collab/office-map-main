@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Candidate, CandidatePage } from '@/src/lib/leaseExpiry/contracts';
 const state = vi.hoisted(() => ({ role: 'admin', status: 'authenticated', user: 'synthetic-admin', token: 'synthetic-token', impersonating: false, list: vi.fn(), replace: vi.fn() }));
@@ -30,20 +30,22 @@ describe('read-only expiry under leasing', () => {
     expect(screen.queryByRole('button', { name: /保存|跟进|核实/ })).toBeNull();
     expect(screen.queryByText(/AI 分析/)).toBeNull();
   });
-  it.each(['editor', 'viewer', 'broker', 'manager'])('hides both entries and returns %s to leasing without a data request', role => {
+  it.each(['editor', 'viewer', 'broker', 'manager'])('hides both entries and explains the permission requirement to %s without a data request', role => {
     state.role = role;
     render(<><LeaseExpiryLink /><LeaseExpiryLink variant="compact" /><LeaseExpiryTimeline /></>);
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
-    expect(screen.queryByRole('heading', { name: '租约到期' })).toBeNull();
-    expect(state.replace).toHaveBeenCalledWith('/lease-submission');
+    expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
-  it('hides the entry and page while impersonating, even when the operator is admin', () => {
+  it('hides the entry and explains the permission requirement while impersonating', () => {
     state.impersonating = true;
     render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
-    expect(screen.queryByRole('heading', { name: '租约到期' })).toBeNull();
-    expect(state.replace).toHaveBeenCalledWith('/lease-submission');
+    expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
   it('keeps the feature hidden while checking the session and sends signed-out users to login', () => {
@@ -112,8 +114,9 @@ describe('read-only expiry under leasing', () => {
     const view = render(<LeaseExpiryTimeline />); await screen.findByText('合成验证企业');
     state.role = 'broker'; view.rerender(<LeaseExpiryTimeline />);
     expect(screen.queryByText('合成验证企业')).toBeNull();
-    await waitFor(() => expect(state.replace).toHaveBeenCalledWith('/lease-submission'));
-    expect(screen.queryByRole('heading', { name: '租约到期' })).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(state.replace).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
   });
 });
 

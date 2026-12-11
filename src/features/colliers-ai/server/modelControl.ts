@@ -9,6 +9,7 @@ import { modelTarget, targetModelId } from '@/src/lib/shared-intelligence/models
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
 import type { routeComplexity } from './complexityRouter.mjs';
 import { ColliersError } from './errors';
+import type { VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
 
 const runtimeSchema = z.object({
   allowed: z.literal(true), version: z.uuid().nullable(), revision: z.uuid(), paused: z.boolean(),
@@ -120,14 +121,50 @@ export function modelRoleSummary(control: Control, actorId: string) {
   }
 }
 
-export function briefImageModelAvailable(control: Control, actorId: string) {
+export function briefImageModelStatus(control: Control, actorId: string): VisionReadiness {
   try {
     visionRouteInput(control, actorId, 'internal');
-    return true;
+    return 'ready';
   } catch (error) {
-    if (error instanceof ColliersError) return false;
-    throw error;
+    if (!(error instanceof ColliersError)) throw error;
+    if (error.code === 'POLICY_DENIED') return 'restricted';
+    if (error.code === 'BUDGET_EXCEEDED') return 'budget';
+    return 'not-configured';
   }
+}
+
+export function briefImageModelAvailable(control: Control, actorId: string) {
+  return briefImageModelStatus(control, actorId) === 'ready';
+}
+
+export function modelReadinessSummary(control: Control, actorId: string) {
+  function route(complexity?: Parameters<typeof routeInput>[3]) {
+    try {
+      return resolveModelRoute(routeInput(control, actorId, 'internal', complexity).route);
+    } catch (error) {
+      if (!(error instanceof ColliersError)) throw error;
+      return null;
+    }
+  }
+  const chat = route();
+  const deep = route({ mode: 'deep', reasoningEffort: 'high' });
+  const proReady = deep?.ok && deep.route.provider === 'deepseek' && deep.route.modelId === DEEPSEEK_PRO_MODEL;
+  const configuredPro = control.version
+    ? control.models?.some(model => model.id === control.config?.modes.deep.model
+      && model.provider === 'deepseek' && model.model === DEEPSEEK_PRO_MODEL && model.reasoning && model.continuation)
+    : process.env.DEEPSEEK_CHAT_MODEL_DEEP?.trim() === DEEPSEEK_PRO_MODEL;
+  return {
+    chat: {
+      tier: chat?.ok ? chat.route.provider === 'openai' ? 'openai'
+        : DEEPSEEK_FLASH_MODELS.includes(chat.route.modelId) ? 'deepseek-flash' : 'deepseek'
+        : 'disabled',
+    },
+    deep: {
+      state: proReady ? 'ready' : chat?.ok ? 'fallback' : 'unavailable',
+      reason: proReady ? null : control.paused ? 'paused' : configuredPro ? 'route-unavailable' : 'not-configured',
+    },
+    vision: briefImageModelStatus(control, actorId),
+  } as const;
 }
 
 export function estimateRequestTokens(body: string) {

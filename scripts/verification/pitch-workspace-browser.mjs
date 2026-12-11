@@ -220,7 +220,7 @@ export async function verifyPitchWorkspaceBrowser({
       ), message);
       page.on("pageerror", (error) => errors.push(error.message));
       try {
-        await page.goto(app + "/intelligence/pitch");
+        await page.goto(app + "/intelligence/pitch?classic=1");
         await page
           .getByRole("button", { name: "我的 Pitch", exact: true })
           .click();
@@ -575,7 +575,7 @@ export async function verifyPitchBuildingInspectorBrowser({ app, who, period, re
     page.setDefaultTimeout(15_000);
     const button = (name) => page.getByRole("button", { name, exact: true });
     const workspace = "/api/intelligence/pitch/workspace";
-    await page.goto(app + "/intelligence/pitch");
+    await page.goto(app + "/intelligence/pitch?classic=1");
     await button("新建空白演示文稿").click();
     await page.getByLabel("Pitch 名称").fill("隔离楼宇核对");
     await page.getByText("更多项目设置（可选）", { exact: true }).click();
@@ -761,7 +761,7 @@ export async function verifyPitchFlagshipBrowser({ app, who, period, readProject
       const result = { scenario: scenario.scenario, stage: "planning" };
       report.push(result);
       try {
-        await page.goto(app + "/intelligence/pitch");
+        await page.goto(app + "/intelligence/pitch?classic=1");
         const [planHttp] = await Promise.all([
           waitForPitchCommand(page, "/api/intelligence/pitch/ai", "proposal_plan"),
           (async () => {
@@ -1113,7 +1113,7 @@ export async function verifyPitchOutlineBrowser({ app, who, buildingName, period
     });
     const byButton = label => page.getByRole("button", { name: label, exact: true });
     try {
-      await page.goto(app + "/intelligence/pitch");
+      await page.goto(app + "/intelligence/pitch?classic=1");
       await page.getByLabel("你想制作什么？").fill("制作隔离办公选址提案，包含市场研究与一栋办公楼的正式季度数据。");
       await byButton("进入提案助手").click();
       const proposal = page.getByRole("dialog", { name: "核对提案", exact: true });

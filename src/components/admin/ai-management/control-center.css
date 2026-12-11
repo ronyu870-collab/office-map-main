@@ -44,6 +44,65 @@
 .ai-control-center .cc-tool { min-height: 44px; overflow-wrap: anywhere; }
 .ai-control-center .cc-tool small { display: block; color: var(--cd-color-text-secondary); font-size: 12px; }
 
+.ai-control-center .cc-readiness {
+  display: grid;
+  gap: 16px;
+  margin: 12px 0 20px;
+}
+.ai-control-center .cc-readiness section {
+  gap: 0;
+  margin: 0;
+}
+.ai-control-center .cc-readiness h2 {
+  font-size: 1rem;
+  margin: 0 0 8px;
+}
+.cc-readiness-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+  padding: 10px 0 12px;
+  border-block: 1px solid var(--cd-color-border);
+}
+.cc-readiness-strip dt {
+  color: var(--cd-color-text-secondary);
+}
+.cc-readiness-strip dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+}
+.cc-readiness-strip .cc-readiness-detail,
+.cc-readiness-matrix small {
+  color: var(--cd-color-text-secondary);
+  font-size: var(--cd-font-size-sm);
+  font-weight: 400;
+}
+.ai-control-center .cc-readiness-matrix {
+  min-width: 0;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  text-align: left;
+}
+.ai-control-center .cc-readiness-matrix th,
+.ai-control-center .cc-readiness-matrix td {
+  padding: 7px 8px 7px 0;
+  border-bottom: 1px solid var(--cd-color-border);
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.cc-readiness-matrix th:first-child {
+  width: 31%;
+}
+.cc-readiness-matrix small {
+  display: block;
+}
+@media (max-width: 740px) {
+  .cc-readiness-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .ai-control-center .cc-navigation { margin-block: 4px 12px; }
 .ai-control-center .cc-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .ai-control-center .cc-tabs > button, .ai-control-center .cc-subtabs > button { min-height: 44px; white-space: normal; }

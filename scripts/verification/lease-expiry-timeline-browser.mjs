@@ -81,15 +81,14 @@ async function checkAdminScope() {
             if (scenario === 'editor') await page.screenshot({ path: `${output}/scope-before-editor-direct-${width}.png`, fullPage: true });
             assert.equal(await page.getByRole('heading', { name: '租约到期', exact: true }).count(), 1, 'baseline shows the restricted feature shell');
           } else {
-            await page.waitForURL(new URL('/lease-submission', base).href);
-            await page.getByRole('heading', { name: '租赁成交填报' }).waitFor();
-            assert.equal(await page.getByRole('heading', { name: '租约到期', exact: true }).count(), 0);
+            await page.getByRole('alert').filter({ hasText: '租约到期工作台仅向真实管理员账号开放' }).waitFor();
+            assert.equal(await page.getByRole('heading', { name: '租约到期', exact: true }).count(), 1);
             assert.equal(await link.count(), 0);
             if (scenario === 'editor') await page.screenshot({ path: `${output}/scope-after-editor-direct-${width}.png`, fullPage: true });
           }
         }
         assert.equal(reads > 0, canUseExpiry);
-        results.push({ width, scenario, expiryEntry: canUseExpiry, expiryReads: reads, directAccess: canUseExpiry ? 'allowed' : scopeBefore ? 'restricted feature shell' : 'returned to leasing' });
+        results.push({ width, scenario, expiryEntry: canUseExpiry, expiryReads: reads, directAccess: canUseExpiry ? 'allowed' : scopeBefore ? 'restricted feature shell' : 'explicit permission notice' });
       } finally { await context.close(); }
     }
   }

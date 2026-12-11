@@ -1,4 +1,6 @@
 'use client';
+
+import { AiReadinessOverview } from './AiReadinessOverview';
 import * as React from 'react';
 import { z } from 'zod';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -63,6 +65,7 @@ function Usage({overview,budget,config}:{config:ManagementRead['config'];overvie
  </section>;
 }
 export function ManagementConsole({scope, initialGrantsSearch}:{scope:ManagementScope;initialGrantsSearch?:string}){
+ const [readinessRevision, refreshReadiness] = React.useReducer(value => value + 1, 0);
  const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>(initialGrantsSearch === undefined ? '运行总览' : '权限管理'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
  const [modelTab,setModelTab]=React.useState<ModelTab>('模型管理');
  const [advancedOpen,setAdvancedOpen]=React.useState(false);
@@ -113,7 +116,7 @@ export function ManagementConsole({scope, initialGrantsSearch}:{scope:Management
  },[refresh,auto,scope.actorId,clear]);
  const act:ControlAction=async input=>{
   if(running.current)throw new ManagementError('unavailable');running.current=true;setBusy(true);const c=new AbortController();controller.current=c;
-  try{const value=await call(input,c.signal);setMessage('操作已完成。');await load(c.signal);return value;}
+  try{const value=await call(input,c.signal);refreshReadiness();setMessage('操作已完成。');await load(c.signal);return value;}
   catch(error){if(!c.signal.aborted)failure(error);throw error;}finally{running.current=false;if(!c.signal.aborted)setBusy(false);}
  };
  // Child event handlers receive a rejecting promise for control flow; catch at the
@@ -130,7 +133,7 @@ export function ManagementConsole({scope, initialGrantsSearch}:{scope:Management
  }
  const caps=read?.capabilities??[],ops=caps.includes('operations:read');
  const showPeriod=ops&&['运行总览','用量与预算','任务监控'].includes(tab);
- return <div className="ai-control-center" ><header><div><h1>AI 管理</h1></div><div className="cc-row"><span>{read?read.globalControl?.enabled===false?'AI 全局停用':read.state.paused?'新增付费调用已暂停':'付费入口未暂停':'资格待核对'}</span><button disabled={busy} onClick={()=>{stopped.current=false;void refresh();}}>刷新</button>{caps.includes('emergency:write')&&<button onClick={()=>{setEmergency(!emergency);setConfirmed(false);}}>紧急控制</button>}</div></header>
+ return <div className="ai-control-center" ><header><div><h1>AI 管理</h1></div><div className="cc-row"><span>{read?read.globalControl?.enabled===false?'AI 全局停用':read.state.paused?'新增付费调用已暂停':'付费入口未暂停':'资格待核对'}</span><button disabled={busy} onClick={()=>{stopped.current=false;refreshReadiness();void refresh();}}>刷新</button>{caps.includes('emergency:write')&&<button onClick={()=>{setEmergency(!emergency);setConfirmed(false);}}>紧急控制</button>}</div></header>
   <nav className="cc-navigation" aria-label="AI 管理标签">
    <div className="cc-tabs">
     {primaryTabs.map(name=>{
@@ -148,6 +151,7 @@ export function ManagementConsole({scope, initialGrantsSearch}:{scope:Management
     {advancedTabs.map(name=><button type="button" key={name} aria-pressed={tab===name} onClick={()=>selectTab(name)}>{name}</button>)}
    </div>
   </nav>
+  <AiReadinessOverview scope={scope} revision={readinessRevision} showModules={tab==='运行总览'} />
   <div className="cc-toolbar">{showPeriod&&<><label>统计范围<select value={period} onChange={e=>setPeriod(e.target.value)}>{[['15m','最近 15 分钟'],['1h','最近 1 小时'],['24h','最近 24 小时'],['7d','最近 7 天'],['30d','最近 30 天'],['today','今日'],['yesterday','昨日'],['week','本周'],['month','本月'],['custom','自定义']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>{period==='custom'&&<><label>开始（北京时间）<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>结束（北京时间）<input type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></>}</>}<label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>自动刷新</label></div>
   {(busy||message)&&<p className="cc-status" role="status">{busy?'正在处理… ':''}{message}</p>}
   {read?.environment.invalid&&<p role="alert">付费限制配置异常，请核对部署设置。</p>}

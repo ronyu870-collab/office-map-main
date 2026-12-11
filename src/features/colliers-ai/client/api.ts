@@ -1,3 +1,4 @@
+import { visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
 import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import { Chat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
@@ -329,6 +330,7 @@ const errorMessages: Record<string, string> = {
   UNAUTHENTICATED: '登录状态已失效，请重新登录。',
   FORBIDDEN: '当前账号已无法查看此会话或执行此操作。',
   FEATURE_DISABLED: 'AI 助手暂未开放。',
+  VISION_NOT_CONFIGURED: visionSetupMessage,
   DOCUMENT_UNAVAILABLE: '权限已变更或原件已下线',
   NOT_FOUND: '会话已删除或已失效。',
   CONFLICT: '会话或来源数据已变化，请重新打开会话。',

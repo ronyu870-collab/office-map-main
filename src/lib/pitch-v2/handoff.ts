@@ -1,4 +1,4 @@
-import { readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
+import { pitchHandoffPrefix, readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { planRequestSchema } from './outline-types';
 import { pitchCopy, pitchLanguageSchema, type PitchLanguage } from './locale';
 
@@ -14,8 +14,10 @@ export function pitchEntryInput(url: URL) {
   return { handoff, projectId, language, classic };
 }
 
-export function classicPitchHref(projectId?: string) {
-  return '/intelligence/pitch?' + new URLSearchParams({ classic: '1', ...(projectId && { project: projectId }) });
+export function classicPitchHref(projectId?: string, handoff?: PitchHandoffNavigation | null) {
+  const query = new URLSearchParams({ classic: '1', ...(projectId && { project: projectId }) });
+  const hash = handoff ? pitchHandoffPrefix + encodeURIComponent(JSON.stringify(handoff)) : '';
+  return `/intelligence/pitch?${query}${hash}`;
 }
 
 export function pitchHandoffPrompt(handoff: PitchHandoffNavigation | null | undefined, projectId?: string, language?: PitchLanguage) {

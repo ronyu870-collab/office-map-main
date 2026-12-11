@@ -84,12 +84,14 @@ describe('Home workspace behavior', () => {
 
   afterEach(() => cleanup());
 
-  it.each(['admin', 'editor', 'viewer'] as const)('shows the independent Pitch pilot entrance to %s only when enabled and outside simulation', role => {
+  it.each(['admin', 'editor', 'viewer'] as const)('matches the Pitch entry gate for %s and hides it during simulation', role => {
     setSession(role);
     const { rerender } = render(<HomeWorkspace />);
     expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.getByRole('link', { name: /PPT Studio/ })).toHaveAttribute('href', '/intelligence/pitch');
+    const pitchLink = screen.queryByRole('link', { name: /PPT Studio/ });
+    if (role === 'admin') expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
+    else expect(pitchLink).not.toBeInTheDocument();
     expect(screen.queryByText('内部试点')).not.toBeInTheDocument();
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
@@ -222,7 +224,9 @@ describe('Home workspace behavior', () => {
     render(<HomeWorkspace pitchStudioVisible />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
-    expect(navigation.getByRole('link', { name: 'PPT Studio' })).toHaveAttribute('href', '/intelligence/pitch');
+    const pitchLink = navigation.queryByRole('link', { name: 'PPT Studio' });
+    if (role === 'admin') expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
+    else expect(pitchLink).not.toBeInTheDocument();
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: /北京写字楼季度研究|企业选址洞察报告/ })).not.toBeInTheDocument();
 

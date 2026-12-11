@@ -24,7 +24,7 @@ import { checkDeliveryConsistency } from './deliveryConsistency';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory, structuredWorkingState, workingScope } from './memory';
-import { briefImageModelAvailable, controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
+import { briefImageModelStatus, controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, type ToolReceipt } from './tools';
@@ -167,8 +167,9 @@ async function body(request: Request, sizeError: 'LIMIT_REACHED' | 'INVALID_INPU
 
 export const status = withAiRequest(async ({ client, request, actor, feature }) => {
   const control = await readModelControl(client, actor, request.signal);
+  const briefImageStatus = briefImageModelStatus(control, actor.actorId);
   return json({ ...feature, model: modelRoleSummary(control, actor.actorId),
-    briefImageAvailable: briefImageModelAvailable(control, actor.actorId) });
+    briefImageAvailable: briefImageStatus === 'ready', briefImageStatus });
 }, { always: true });
 
 export const listConversations = withAiRequest(async data => {
@@ -258,6 +259,7 @@ export const briefImage = withAiRequest(async data => {
     const checkAuthority = (signal: AbortSignal) => mayReadBusinessEvidence(
       context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
     const control = await readModelControl(client, actor, request.signal);
+    if (briefImageModelStatus(control, actor.actorId) === 'not-configured') throw new ColliersError('VISION_NOT_CONFIGURED');
     const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: 'internal',
       control, signal: request.signal, checkAuthority, visionOnly: true });
     const result = await recognizeBriefImage(input.image, runtime, request.signal);

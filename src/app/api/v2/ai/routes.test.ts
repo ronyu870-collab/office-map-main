@@ -460,7 +460,7 @@ describe('V2 authenticated routes', () => {
     expect((await chat(requestFor(endpoint + '/chat', {}))).status).toBe(403);
     vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', buildingId);
     const response = await status(requestFor(endpoint + '/status'));
-    expect(await response.json()).toEqual({ enabled: true, rollout: 'actor', briefImageAvailable: false,
+    expect(await response.json()).toEqual({ enabled: true, rollout: 'actor', briefImageAvailable: false, briefImageStatus: 'not-configured',
       model: { role: 'chat.agent', available: true, provider: 'deepseek' } });
     db.settings.revoke = true;
     expect((await list(requestFor(endpoint + '/conversations'))).status).toBe(403);
@@ -1906,7 +1906,7 @@ describe('截图识别导入需求', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
-    [{ model: 'deepseek-v4-pro' }, 503, 'SERVICE_UNAVAILABLE'],
+    [{ model: 'deepseek-v4-pro' }, 503, 'VISION_NOT_CONFIGURED'],
     [{ tokens: 2000 }, 429, 'BUDGET_EXCEEDED'],
   ] as const)('状态和执行都拒绝不满足识图准入的 %j', async (config, statusCode, code) => {
     await enableFlash(config);

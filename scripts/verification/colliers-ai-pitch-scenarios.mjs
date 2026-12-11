@@ -80,14 +80,29 @@ function pitchActions(app, owner, until) {
   return { call, json, waitTask, editAndExport };
 }
 
+async function openClassicHandoff(pitch) {
+  const link = pitch.getByRole('link', { name: '打开旧版工作台' });
+  const href = await link.getAttribute('href');
+  assert.ok(href, '旧版入口必须包含目标网址');
+  const target = new URL(href, pitch.url());
+  const decodeHandoff = hash => JSON.parse(decodeURIComponent(hash.slice('#add-to-pitch='.length)));
+  assert.deepEqual(decodeHandoff(target.hash), decodeHandoff(new URL(pitch.url()).hash), '明确切到旧版时保留原始提案资料');
+  await Promise.all([
+    pitch.waitForURL(url => url.searchParams.get('classic') === '1'),
+    link.click(),
+  ]);
+}
+
 export async function verifyMapPitchHandoff({ app, owner, sql, until, page, link, receipt, known, capture }) {
   const { call, json, waitTask, editAndExport } = pitchActions(app, owner, until);
   const [pitch] = await Promise.all([page.waitForEvent('popup'), link.click()]);
   try {
-    const reviewResponse = pitch.waitForResponse(response => response.request().method() === 'POST' &&
-      response.url().endsWith('/pitch/workspace') && response.request().postDataJSON()?.action === 'review_handoff');
-    await pitch.getByRole('button', { name: '核对来源' }).click();
-    const response = await reviewResponse;
+    await openClassicHandoff(pitch);
+    const [response] = await Promise.all([
+      pitch.waitForResponse(response => response.request().method() === 'POST' &&
+        response.url().endsWith('/pitch/workspace') && response.request().postDataJSON()?.action === 'review_handoff'),
+      pitch.getByRole('button', { name: '核对来源' }).click(),
+    ]);
     assert.equal(response.status(), 200);
     const review = await response.json();
     const { handoff } = response.request().postDataJSON();
@@ -155,6 +170,7 @@ export async function verifyPitchHandoff({ sql, page, answer, app, owner, other,
   const popupPromise = page.waitForEvent('popup');
   await link.click();
   const pitch = await popupPromise;
+  await openClassicHandoff(pitch);
   const button = pitch.getByRole('button', { name: '核对来源' });
   await button.click();
   await pitch.getByText('楼宇排名', { exact: true }).first().waitFor();
@@ -203,6 +219,7 @@ export async function verifyPitchHandoff({ sql, page, answer, app, owner, other,
   await editAndExport(trendId, graphs[0].categories);
   const lease = await sourceFrom(leaseTurn, /租赁成交汇总.*加入提案/);
   const [leasePage] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', { name: /租赁成交汇总.*加入提案/ }).last().click()]);
+  await openClassicHandoff(leasePage);
   await leasePage.getByRole('button', { name: '核对来源' }).click();
   await leasePage.getByText('含受限来源的提案仅可在工作区查看和编辑，无法导出文件。').waitFor();
   await capture(leasePage, leasePage.getByRole('dialog'), 'restricted');

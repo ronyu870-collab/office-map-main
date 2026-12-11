@@ -104,6 +104,7 @@ export function fixture() {
       feedback.set(key, args);
       return response(true);
     }
+    if (name === 'pitch_v2_team_has_access') return response(true);
     if (name === 'ai_query_authority' || name === 'pitch_query_authority') {
       return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,

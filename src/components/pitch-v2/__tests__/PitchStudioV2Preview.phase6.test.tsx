@@ -39,7 +39,7 @@ it('按需视觉体检可降级重试，应用修复后保留同页未修复项�
   fireEvent.click(within(screen.getByLabelText('常用改稿指令')).getByRole('button', { name: '发前检查' }));
   expect(request).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '深度视觉体检' }));
-  expect(await screen.findByText('视觉体检暂未开放。')).toBeVisible();
+  expect(await screen.findByText('当前未配置可用的视觉识图模型，请联系管理员在 AI 管理台启用。')).toBeVisible();
   expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: '深度视觉体检' }));
   const findings = await screen.findByRole('list', { name: '视觉体检结果' });

@@ -1,3 +1,4 @@
+import { buildingPhotoPreviewMode } from '@/src/config/runtimeModuleFlags';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
@@ -79,10 +80,11 @@ export async function GET(request: Request): Promise<Response> {
       if (!isBuildingPhotoPath(photo.storage_path, buildingId, photoId)) {
         return json({ error: '图片路径无效，请联系管理员核对' }, 502);
       }
-      const usePreview = !download && params.get('preview') === '1' && process.env.BUILDING_PHOTO_PREVIEWS_ENABLED !== '0'
+      const mode = buildingPhotoPreviewMode();
+      const usePreview = !download && params.get('preview') === '1' && mode !== 'original'
         && Number(photo.file_size) > PREVIEW_MIN_BYTES;
       const useInline = usePreview && request.headers.get('accept') === 'image/webp'
-        && process.env.BUILDING_PHOTO_INLINE_PREVIEWS_ENABLED !== '0';
+        && mode === 'inline';
       if (useInline) {
         const preview = await loadInlineBuildingPhoto(url, secret, photo.storage_path, photo.sha256, metadata, request.signal);
         if (preview) {

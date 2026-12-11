@@ -145,7 +145,7 @@ it('未登录不读请求体，私密和拒绝送模标记不进入模型路由'
 it('未配置视觉能力时明确降级，未产生预扣或模型调用', async () => {
   const response = await send(deck);
   expect(response.headers.get('cache-control')).toBe('private, no-store');
-  expect(await response.json()).toEqual({ status: 'unavailable', inspectedSlideIds: [], findings: [] });
+  expect(await response.json()).toEqual({ status: 'unavailable', reason: 'not-configured', inspectedSlideIds: [], findings: [] });
   expect(db.calls.some(call => call.name === 'ai_control_runtime')).toBe(true);
   expect(db.calls.some(call => call.name === 'pitch_model_budget')).toBe(false);
   expect(fetchProvider).not.toHaveBeenCalled();

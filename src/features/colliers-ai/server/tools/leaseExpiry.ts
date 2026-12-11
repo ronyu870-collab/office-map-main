@@ -1,3 +1,4 @@
+import { leaseExpiryReviewEnabled } from '@/src/config/runtimeModuleFlags';
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -145,7 +146,7 @@ function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBou
 }
 
 export async function readLeaseExpiryLeads(context: BusinessQueryContext, input: Input) {
-  if (process.env.LEASE_EXPIRY_REVIEW_ENABLED !== 'true' || context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
+  if (!leaseExpiryReviewEnabled() || context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
     throw new Error('QUERY_DENIED');
   const { actor, authority } = await requireCatalog(context);
   if (actor.actorId !== actor.effectiveUserId) throw new Error('QUERY_DENIED');

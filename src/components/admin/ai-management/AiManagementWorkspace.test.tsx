@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
-const {request}=vi.hoisted(()=>({request:vi.fn()}));
-vi.mock('@/src/services/aiManagementClient',async original=>({...await original<typeof import('@/src/services/aiManagementClient')>(),requestAiManagement:request}));
+const {request, readiness}=vi.hoisted(()=>({request:vi.fn(), readiness:vi.fn()}));
+vi.mock('@/src/services/aiManagementClient',async original=>({...await original<typeof import('@/src/services/aiManagementClient')>(),requestAiManagement:request,requestAiReadiness:readiness}));
 vi.mock('@/src/components/SessionProvider',()=>({useAppSession:()=>({session:null,status:'unauthenticated'})}));
 vi.mock('@/src/contexts/ImpersonationContext',()=>({useImpersonation:()=>({isImpersonating:false,targetUserId:null})}));
 import { ManagementConsole } from './AiManagementWorkspace';
@@ -10,12 +10,38 @@ import { ManagementError } from '@/src/services/aiManagementClient';
 const scope={actorId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sessionId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},now='2026-11-26T00:00:00Z';
 const read=()=>({allowed:true,capabilities:['operations:read'],state:{version:null,revision:crypto.randomUUID(),paused:false,disabled_providers:[],disabled_models:[],changed_at:now},models:[],config:null,drafts:[],environment:{models:[],limits:{tokens:60000,usd:.25,outputTokens:1800,timeoutMs:18000},providers:{deepseek:{credentials:false,enabled:false},openai:{credentials:false,enabled:false}},fallback:false}});
 const overview=()=>({allowed:true,asOf:now,from:now,to:now,bucket:'hour',metrics:{requests:0,completed:0,partial:0,failed:0,cancelled:0,denied:0,clarification:0,running:0,possiblyInterrupted:0,p95Ms:null,formalResults:0,fileTasks:0,fileTasksCompleted:0},usage:{calls:0,notSent:0,unknownUsage:0,inputTokens:null,outputTokens:null,cachedInputTokens:null,reasoningTokens:null,estimatedUsd:null,reservedUnknownUsd:null,actualBilledUsd:null,billingStatus:'not_reconciled'},routes:[],models:[],trend:[],coverage:{firstProjectedAt:null,projectedRequests:0,auditRequests:0,missingEvents:0}});
-beforeEach(()=>{Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
+const ready = {
+  model: {
+    chat: { tier: 'deepseek-flash' },
+    deep: { state: 'fallback', reason: 'not-configured' },
+    vision: 'not-configured',
+    knowledge: 'local',
+  },
+  modules: {
+    ai: { scope: 'limited', listedCount: 12, percent: 20, access: 'available', paidPaused: false, queryGate: 'open' },
+    pitch: { enabled: true, classicEnabled: true, access: 'available', teamAccess: 'available' },
+    leaseReview: false,
+    photoPreview: 'inline',
+  },
+};
+beforeEach(()=>{readiness.mockResolvedValue(ready);Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
 afterEach(()=>{cleanup();vi.useRealTimers();vi.clearAllMocks();Object.defineProperty(navigator,'locks',{value:undefined,configurable:true});});
 describe('AI management workspace lifecycle and safe states',()=>{
  it('shows five primary views and a separate more control, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
   render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');expect(screen.getByRole('navigation',{name:'AI 管理标签'}).querySelector('.cc-tabs')?.querySelectorAll('button')).toHaveLength(6);
   expect(request.mock.calls.map(c=>c[1].action)).toEqual(['read','overview','budget']);expect(screen.getAllByText(/未配置/).length).toBeGreaterThan(0);expect(screen.queryByText('正常')).toBeNull();
+ });
+ it('renders the read-only status and role boundaries even without an operations grant', async () => {
+  request.mockRejectedValue(new ManagementError('denied'));
+  render(<ManagementConsole scope={scope}/>);
+  expect(await screen.findByRole('heading', { name: 'AI 能力就绪体检' })).toBeVisible();
+  expect(await screen.findByText('已就绪 · DeepSeek Flash')).toBeVisible();
+  expect(screen.getByText('已回退常规档')).toBeVisible();
+  expect(screen.getByText('未配置可用模型')).toBeVisible();
+  expect(screen.getByText('本地关键词与同义词检索')).toBeVisible();
+  expect(screen.getByRole('heading', { name: '全站功能开放状态总览' })).toBeVisible();
+  expect(screen.getByText('按范围灰度（名单 12 人、20% 灰度）')).toBeVisible();
+  expect(screen.getByText('管理权限已失效。')).toBeVisible();
  });
  it('does not fetch operational statistics for a model-only operator',async()=>{
   request.mockImplementation(async()=>({...read(),capabilities:['models:write']}));render(<ManagementConsole scope={scope}/>);
@@ -81,6 +107,8 @@ it('preselects only the linked account after the grants permission is verified',
  await screen.findByRole('group',{name:'合成同事 的独立资格'});
  expect(screen.getByRole('button',{name:'权限管理'})).toHaveAttribute('aria-current','page');
  expect(screen.getByLabelText('姓名或完整用户 ID')).toHaveValue(target);
+ expect(screen.getByRole('heading', { name: 'AI 能力就绪体检' })).toBeVisible();
+ expect(screen.queryByRole('heading', { name: '全站功能开放状态总览' })).toBeNull();
  expect(screen.queryByLabelText('统计范围')).toBeNull();
  expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'},{action:'grants',search:target}]);
 });
