@@ -46,7 +46,13 @@ async function openNewDraft(userId: string) {
   return view;
 }
 
-it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens an editable document canvas from %s in one click', async format => {
+async function generateFromBlueprint() {
+  fireEvent.click(await screen.findByRole('button', { name: '查看蓝图' }));
+  expect(await screen.findByRole('heading', { name: '演示蓝图' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
+}
+
+it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens a blueprint and editable canvas from %s', async format => {
   await openNewDraft("general-markdown");
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   if (format === 'paste' || format === 'plain') fireEvent.change(field, { target: { value: format === 'plain' ? source.replace(/^#{1,6} +/gm, '') : source } });
@@ -59,14 +65,16 @@ it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens an editable document can
     const file = Object.assign(new File([bytes], `校招.${format}`), { arrayBuffer: async () => bytes });
     fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file] } });
   }
-  fireEvent.click(await screen.findByRole('button', { name: '一键生成 PPT' }));
+  if (format === 'plain') expect(screen.queryByRole('button', { name: '忠实原稿' })).not.toBeInTheDocument();
+  else expect(await screen.findByRole('button', { name: '忠实原稿' })).toBeVisible();
+  await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(screen.queryByText('再确认几个细节')).not.toBeInTheDocument();
   expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'plan', 'generate']);
   expect(JSON.stringify(api.mock.calls)).not.toMatch(/13800138000|campus_contact_abc/);
   expect(screen.queryByDisplayValue(/campus_contact_abc/)).not.toBeInTheDocument();
   for (const read of Object.values(ports)) expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
+  fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
   expect(await screen.findByRole('textbox', { name: '第 2 页标题' })).toHaveValue('岗位分配');
 });
 
@@ -74,7 +82,7 @@ it('offers three relevant questions and generates from the first round', async (
   await openNewDraft("general-guidance");
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: '做一份新员工入职培训 PPT' } });
-  fireEvent.click(screen.getByRole('button', { name: '开始引导' }));
+  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
   await screen.findByRole('heading', { name: '再确认几个细节' });
   const groups = screen.getAllByRole('group').filter(group => group.tagName === 'FIELDSET');
   expect(groups).toHaveLength(3);
@@ -83,7 +91,7 @@ it('offers three relevant questions and generates from the first round', async (
   fireEvent.click(within(groups[0]).getByRole('button', { name: '新员工' }));
   fireEvent.click(within(groups[1]).getByRole('button', { name: '核心要点' }));
   fireEvent.change(within(groups[1]).getByRole('textbox'), { target: { value: '报到流程：行政核对工牌，员工领取设备并完成安全培训。' } });
-  fireEvent.click(screen.getByRole('button', { name: '生成整套 PPT' }));
+  await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('新员工入职培训');
   expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'interview', 'plan', 'generate']);
 });
@@ -95,7 +103,7 @@ it('shows every cell on the two HR table pages and adds a generic row', async ()
   const markdown = ['# 校招表格', '---', '## 岗位汇总',
     ...[headers, headers.map(() => '---'), ...rows].map(row => '| ' + row.join(' | ') + ' |')].join('\n');
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: markdown } });
-  fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+  await generateFromBlueprint();
   const directory = within(await screen.findByRole('navigation', { name: '切换页面' }));
   for (const [i, body] of [rows.slice(0, 4), rows.slice(4)].entries()) {
     fireEvent.click(directory.getByRole('button', { name: new RegExp(`岗位汇总（${i + 1}/2）`) }));
@@ -125,11 +133,11 @@ it.each([
   try {
     await openNewDraft("general-language-switch");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: first } });
-    fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
-    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+    await generateFromBlueprint();
+    fireEvent.click(await screen.findByRole('button', { name: '蓝图' }));
     fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), { target: { value: second } });
-    fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+    await generateFromBlueprint();
     const cover = await screen.findByRole('article', { name: title });
     expect(cover).toHaveAttribute('lang', language);
     const secondRequest = api.mock.calls.filter(([path]) => path === 'interview')[1][1];
@@ -147,14 +155,14 @@ it('keeps an explicitly selected language after replacing the source', async () 
     await openNewDraft("general-language-locked");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: englishMarkdown } });
     fireEvent.change(screen.getByRole('combobox', { name: '提案语言' }), { target: { value: 'en' } });
-    fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
-    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+    await generateFromBlueprint();
+    fireEvent.click(await screen.findByRole('button', { name: '蓝图' }));
     fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), {
       target: { value: '# Onboarding briefing\n## 报到事项\nBring a badge and a laptop' },
     });
     expect(screen.getByRole('combobox', { name: '提案语言' })).toHaveValue('en');
-    fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+    await generateFromBlueprint();
     expect(await screen.findByRole('article', { name: 'Onboarding briefing' })).toHaveAttribute('lang', 'en');
     expect(api.mock.calls.filter(([path]) => path === 'interview')[1][1]).toMatchObject({ language: 'en' });
   } finally {
@@ -172,13 +180,13 @@ it('uses the newest attachment to detect the language when the brief stays the s
   await openNewDraft("general-attachment-language");
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '按高力模板生成 PPT' } });
   attach('onboarding.md', englishMarkdown);
-  fireEvent.click(await screen.findByRole('button', { name: '一键生成 PPT' }));
+  await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: 'Campus onboarding' })).toHaveAttribute('lang', 'en');
-  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
+  fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
   fireEvent.click(screen.getByRole('button', { name: '需求' }));
   fireEvent.click(screen.getByRole('button', { name: '移除资料 onboarding.md' }));
   attach('报到.md', chineseMarkdown);
-  fireEvent.click(await screen.findByRole('button', { name: '一键生成 PPT' }));
+  await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
   expect(api.mock.calls.filter(([path]) => path === 'interview')[1][1]).toMatchObject({
     language: undefined, intake: { materials: [{ name: '报到.md', text: chineseMarkdown }] },
@@ -195,7 +203,7 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   expect(screen.getByText(/已带入选择的 1 栋楼/)).toBeVisible();
   fireEvent.change(field, { target: { value: chineseMarkdown } });
   expect(screen.queryByText(/已带入选择的 1 栋楼/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+  await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
   expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'plan', 'generate']);
   expect(JSON.stringify(api.mock.calls)).not.toContain(buildingId);
@@ -207,18 +215,18 @@ it('remembers the document mode and submits the restored choice with the generat
   const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: source } });
-  expect(screen.getByRole('button', { name: 'AI 充实润色' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
   fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
   expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  expect(await screen.findByText('已自动保存')).toBeVisible();
+  expect(await screen.findByText('已存本机，待同步云端')).toBeVisible();
   first.unmount();
 
   render(<PitchWorkbench userId={userId} />);
   expect(await screen.findByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  fireEvent.click(screen.getByRole('button', { name: 'AI 充实润色' }));
-  expect(screen.getByRole('button', { name: 'AI 充实润色' })).toHaveAttribute('aria-pressed', 'true');
   fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
-  fireEvent.click(screen.getByRole('button', { name: '一键生成 PPT' }));
+  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
+  await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(api.mock.calls.find(([path]) => path === 'generate')?.[1]).toMatchObject({
     plan: { scenario: 'general-document', documentMode: 'faithful' },

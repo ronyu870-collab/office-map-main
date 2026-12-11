@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pitchInterviewRequestSchema, runPitchInterview } from '../interview';
 import { cleanPitchText } from '../intake';
+import { generateDeckFromOutline } from '../generator';
 import { planRequestSchema } from '../outline-types';
 import { planPitchOutline } from '../planner';
 import type { PitchDataPort } from '../server-data';
@@ -19,6 +20,29 @@ const ports = () => ({
 });
 
 describe('PPT Studio guided interview', () => {
+  it.each([true, false])('定制通用追问保留无冒号的原稿正文（选推荐项 %s）', async chosen => {
+    const copy = '新员工先到前台核验入职材料并领取工牌，随后由导师带领熟悉办公区域并完成安全培训。';
+    const preference = '突出导师陪同安排';
+    const request = parse({ prompt: '做一份新员工入职培训 PPT', round: 2, skip: true, askedQuestionIds: ['general-focus'],
+      answers: [{ questionId: 'general-focus', text: copy, optionIds: chosen ? ['choice-1'] : [],
+        recommendations: chosen ? [preference] : [] }] });
+
+    const { planInput } = await runPitchInterview(request);
+    const staticResult = await runPitchInterview(parse({ ...request, answers: [{ questionId: 'general-focus', text: copy }] }));
+    const data = ports();
+    const plan = await planPitchOutline(planInput, data);
+    const deck = await generateDeckFromOutline(plan, data);
+    const staticPlan = await planPitchOutline(staticResult.planInput, data);
+    expect(planInput.intake?.answers).toEqual([
+      ...(chosen ? [{ id: 'focus:general-focus', value: preference }] : []),
+      { id: 'general-focus', value: copy },
+      { id: 'general-content', value: copy },
+    ]);
+    expect(plan.slides).toEqual(staticPlan.slides);
+    expect(JSON.stringify(deck.slides)).toContain('核验入职材料并领取工牌');
+    expect(JSON.stringify(deck.slides)).not.toContain(preference);
+  });
+
   it.each([
     ['做个季度汇报', 'executive-report', 'kpi-results'],
     ['项目复盘', 'project-review', 'project-scope'],
@@ -281,6 +305,60 @@ describe('PPT Studio guided interview', () => {
     ]);
     expect(out.missing).toContain('kpi-results');
     expect(out.missing).not.toContain('blockers');
+  });
+
+  it('动态追问基于脱敏资料，推荐项作为偏好，补写保留为回答', async () => {
+    const input = { scenario: 'project-review', prompt: '请复盘库房搬迁。\n客户名称：星瀚资本',
+      intake: { materials: [{ name: '纪要.txt', text: '联系人：王小宇；星瀚资本确认试搬完成后需切换值班。' }] } };
+    const followup = { id: 'decision', prompt: '试搬结束后，听众需要决定哪项切换安排？', options: ['批准夜间切换', '留出并行值班窗口'] };
+    const write = vi.fn().mockResolvedValue({ followups: [followup] });
+    const first = await runPitchInterview(parse(input), { write });
+    expect(write.mock.calls[0][0].brief).toContain('试搬完成后需切换值班');
+    expect(write.mock.calls[0][0].brief).not.toMatch(/星瀚资本|王小宇/);
+    expect(first.engineMode).toBe('ai');
+    expect(first.questions[0]).toEqual({
+      id: 'decision', dynamic: true, prompt: followup.prompt,
+      options: [{ id: 'choice-1', label: '批准夜间切换' }, { id: 'choice-2', label: '留出并行值班窗口' }],
+    });
+    const second = await runPitchInterview(parse({ ...input, skip: true, askedQuestionIds: ['decision'],
+      answers: [{ questionId: 'decision', recommendations: ['批准夜间切换', '假报价 88 万元'], text: '委员会还需确认应急人手' }] }), { write });
+    expect(second).toMatchObject({ status: 'ready', questions: [], planInput: { intake: { answers: [
+      { id: 'focus:decision', value: '批准夜间切换' }, { id: 'decision', value: '委员会还需确认应急人手' },
+    ] } } });
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('硬性费用口径优先，拒绝模型替换和未授权送模', async () => {
+    const input = { scenario: 'site-selection', prompt: '办公选址，控制在八页',
+      briefMaterial: { markets: [], quotes: [], review: ['budget-period'] } };
+    const write = vi.fn().mockResolvedValue({ followups: [
+      { id: 'confirm-units', prompt: '是否认可已确定的报价？', options: ['批准报价', '重新报价'] },
+    ] });
+    const withheld = await runPitchInterview(parse({ ...input, modelWithheld: true }), { write });
+    expect(withheld.questions[0].id).toBe('confirm-units');
+    expect(write).not.toHaveBeenCalled();
+    const first = await runPitchInterview(parse(input), { write });
+    expect(first.questions[0]).toEqual(withheld.questions[0]);
+    expect(first.engineMode).toBe('structured');
+    const skip = await runPitchInterview(parse({ ...input, skip: true }), { write });
+    expect(skip.questions.map(({ id }) => id)).toEqual(['confirm-units']);
+    expect((await runPitchInterview(parse({ ...input, skip: true, askedQuestionIds: ['confirm-units'] }), { write })).status).toBe('ready');
+  });
+
+  it('从 Markdown 表头提取项目和客户名，并遮蔽在需求和其他附件中的重复名称', async () => {
+    const write = vi.fn().mockResolvedValue({ order: ['decision'] });
+    await runPitchInterview(parse({
+      scenario: 'project-review', prompt: '复盘星瀚资本的交接流程。',
+      intake: { materials: [
+        { name: '原表.md', text: '| **客户名称** | 事由 | 项目名称 |\n| --- | --- | --- |\n| 星瀚资本 | 分批交付 | 西塔升级 |' },
+        { name: '进度.txt', text: '西塔升级完成试运行，星瀚资本确认可按原节点复盘。' },
+      ] },
+    }), { write });
+    expect(write).toHaveBeenCalledOnce();
+    const brief = write.mock.calls[0][0].brief;
+    expect(brief).toContain('分批交付');
+    expect(brief).toContain('完成试运行');
+    expect(brief).not.toMatch(/星瀚资本|西塔升级/);
   });
 
   it('模糊通用演示采用项目复盘问法，不查询楼宇', async () => {

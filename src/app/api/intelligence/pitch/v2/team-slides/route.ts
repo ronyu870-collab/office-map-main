@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { pitchJson, withPitchTeamSession } from '@/src/lib/pitch-v2/http';
-import { isRestrictedTeamSlide, reusablePitchSlide, teamCapacityError, teamSourceError, teamSlideWriteSchema } from '@/src/lib/pitch-v2/team-slides';
+import { extractPitchReference, isRestrictedTeamSlide, pitchReferenceColumns, readPitchReference,
+  reusablePitchSlide, teamCapacityError, teamSourceError, teamSlideWriteSchema } from '@/src/lib/pitch-v2/team-slides';
+import { auditPitchDeck } from '@/src/lib/pitch-v2/visual-audit';
 
 export const runtime = 'nodejs';
 const table = 'pitch_v2_team_slides';
@@ -18,13 +20,14 @@ export const GET = withPitchTeamSession(async ({ client, userClient, request, us
   if (access.error) return failed();
   if (access.data !== true) return noAccess();
   const [visible, role] = await Promise.all([
-    userClient.from(table).select('id,slide,created_by').order('created_at', { ascending: false }).order('id').limit(60).abortSignal(request.signal),
+    userClient.from(table).select(`id,slide,created_by,${pitchReferenceColumns}`).order('created_at', { ascending: false }).order('id').limit(60).abortSignal(request.signal),
     client.from('user_roles').select('role').eq('user_id', userId).abortSignal(request.signal).maybeSingle(),
   ]);
   if (visible.error || role.error) return failed();
-  return pitchJson({ items: visible.data.flatMap(row => {
-    const slide = reusablePitchSlide(row.slide);
-    return slide ? [{ id: row.id, slide, canDelete: row.created_by === userId || role.data?.role === 'admin' }] : [];
+  return pitchJson({ items: visible.data.flatMap(({ id, slide: original, created_by, ...metadata }) => {
+    const slide = reusablePitchSlide(original);
+    return slide ? [{ id, slide, canDelete: created_by === userId || role.data?.role === 'admin',
+      referenceProfile: readPitchReference(metadata) }] : [];
   }) });
 });
 
@@ -39,8 +42,11 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   if (isRestrictedTeamSlide(input.data.slide, input.data.source)) return pitchJson({ error: teamSourceError }, 403);
   const slide = reusablePitchSlide(input.data.slide);
   if (!slide) return pitchJson({ error: '请补全页面内容' }, 400);
+  const { scenario, themeId = 'colliers-official' } = input.data;
+  const reference = scenario && !auditPitchDeck({ title: slide.title, themeId, scenario, slides: [slide] }).length
+    ? extractPitchReference(slide, scenario, 100) : undefined;
   const { error, data } = await client.rpc('pitch_v2_team_save', {
-    p_actor: userId, p_session: sessionId, p_id: input.data.id, p_slide: slide,
+    p_actor: userId, p_session: sessionId, p_id: input.data.id, p_slide: slide, ...(reference && { p_reference: reference }),
   }).abortSignal(request.signal);
   if (error?.message === 'PITCH_TEAM_SLIDES_LIMIT') return pitchJson({ error: teamCapacityError }, 409);
   if (error?.code === '23505') return pitchJson({ error: '收藏已变化' }, 409);
@@ -48,7 +54,7 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   if (error) return failed();
   const receipt = saveReceipt.safeParse(data);
   if (!receipt.success || receipt.data.id !== input.data.id) return failed();
-  return pitchJson({ id: receipt.data.id, slide, canDelete: true }, receipt.data.created ? 201 : 200);
+  return pitchJson({ id: receipt.data.id, slide, canDelete: true, referenceProfile: reference }, receipt.data.created ? 201 : 200);
 });
 
 export const DELETE = withPitchTeamSession(async ({ client, request, userId, sessionId }) => {

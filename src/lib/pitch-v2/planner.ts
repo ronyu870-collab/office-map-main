@@ -24,6 +24,7 @@ import { parsePitchBriefSpec, type PitchBriefWritingPort } from './brief-spec';
 import { directPitchEvidence, type PitchEvidenceDirector, type PitchEvidenceTool } from './planner-evidence';
 import type { PitchEvidenceReference, PitchEvidenceRequest, PitchEvidenceResult, PitchRetrievedFact } from './evidence-contract';
 import { pitchRetrievedEvidencePage } from './retrieved-evidence-page';
+import { pitchReferenceHints, type PitchReferenceReader } from './team-slides';
 
 export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource; retrievedEvidence?: PitchEvidenceReference[] };
@@ -505,6 +506,7 @@ function intakeConflictNotes(prompt: BriefMaterial, materials: BriefMaterial[], 
 export function pitchSourcePorts(ports: PitchDataPort, enabled?: boolean): PitchDataPort {
   if (enabled !== false) return ports;
   return {
+    readReferences: ports.readReferences,
     searchBuildings: async () => [],
     getMarketTrends: async () => undefined,
     searchBrochureHighlights: async () => [],
@@ -514,7 +516,7 @@ export function pitchSourcePorts(ports: PitchDataPort, enabled?: boolean): Pitch
 }
 
 async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScenario }, options: PitchEngineOptions, input: {
-  format: string; clientRequest: string; focus?: string[]; retrievedFacts?: PitchRetrievedFact[];
+  format: string; clientRequest: string; focus?: string[]; retrievedFacts?: PitchRetrievedFact[]; readReferences?: PitchReferenceReader;
 }) {
   const { write } = options;
   // Document-mode pagination follows the original sections and authenticated material.
@@ -525,6 +527,9 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
   const factLedger = buildVerifiedFactLedger({ plan, buildings: plan.candidates, market: plan.marketSnapshot,
     highlights: plan.knowledgeHighlights, sourceText, retrievedFacts: input.retrievedFacts });
   const facts = compactFactLedger(factLedger);
+  const references = !plan.privateBrief && input.readReferences
+    ? await input.readReferences(scenario, options.signal).catch(() => []) : [];
+  const styleReferences = pitchReferenceHints(references, scenario, [input.clientRequest, ...input.focus ?? []].join('\n'));
   const output = await Promise.resolve().then(() => write({ stage: 'outline', scenario, language, tone,
     brief: JSON.stringify({
       scenario, format: publicPitchModelText(input.format, office) || pitchCopy(language, '商务演示', 'Business presentation'),
@@ -532,6 +537,7 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
       clientRequest: input.clientRequest, focus: input.focus,
       pageCount: plan.pageCount, draftPageCount: plan.slides.filter(page => !isOutlineSourcePage(page)).length,
       layoutCatalog: compactCatalogForScenario(scenario), factLedger: facts,
+      ...(styleReferences.length ? { styleReferences } : {}),
       diagramSelection: '流程步骤选流程图，层层筛选选分层图，两个独立维度选四象限，治理职责选层级图，收益与代价选对照图。缺量化依据时保留定性关系。',
       marketMetrics: plan.marketSnapshot && [...new Set(plan.marketSnapshot.series.map(series => series.metric ?? 'rent'))],
       candidates: office ? plan.candidates.filter(({ id, name }) => publicPitchModelText(id, true) === id
@@ -613,7 +619,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
         ...(documentPlan?.needsTranslation ? ['Sections from the Chinese source are marked for translation until English copy is available.'] : []),
         ...(cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
       ],
-    }, options, { format: outline.title, clientRequest: publicRequest });
+    }, options, { format: outline.title, clientRequest: publicRequest, readReferences: ports.readReferences });
     return pitchOutlinePlanSchema.parse(plan);
   }
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
@@ -855,7 +861,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     slides: outline.slides, marketSnapshot, marketRequest, retrievedEvidence: retrieval.references.length ? retrieval.references : undefined, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode: 'structured',
   }, options, { format: formatLabel[scenario], clientRequest: publicRequest,
     focus: [...publicIntent.topics, ...spec.coreIssues, ...[spec.industry, spec.audience].flatMap(value => value ?? [])]
-      .map(topic => publicPitchModelText(topic, true)).filter(Boolean), retrievedFacts: retrieval.facts });
+      .map(topic => publicPitchModelText(topic, true)).filter(Boolean), retrievedFacts: retrieval.facts, readReferences: ports.readReferences });
   const sourcePages = plan.slides.length === outline.slides.length ? outline.slides.length - basePages
     : plan.slides.filter(isOutlineSourcePage).length;
   if (sourcePages > 0) plan.dataNotes.unshift(pitchCopy(language,

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchPreset, createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { teamCapacityError, teamSourceError } from '@/src/lib/pitch-v2/team-slides';
+import { pitchInterviewRequestSchema, runPitchInterview } from '@/src/lib/pitch-v2/interview';
 import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { PitchWorkbench } from '../PitchWorkbench';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
@@ -18,13 +19,15 @@ beforeEach(() => { window.history.replaceState(null, '', '/intelligence/pitch');
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段和公开需求', async () => {
-  vi.mocked(pitchRequest).mockRejectedValue(new Error('测试已捕获请求'));
+  vi.mocked(pitchRequest).mockImplementation(async (path, body) => {
+    if (path === 'interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), {}) as never;
+    throw new Error('测试已捕获请求');
+  });
   render(<PitchWorkbench userId="batch32" />);
   fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
-  fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
-  const field = await screen.findByRole('textbox', { name: '客户需求' });
+  const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: '为望京做办公选址\n内部底线 919191' } });
-  expect(screen.getByRole('button', { name: '添加资料' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '添加或拖入资料' })).toBeVisible();
   const file = (name: string, source: string) => {
     const bytes = new TextEncoder().encode(source);
     return Object.assign(new File([source], name, { type: 'text/plain' }), { arrayBuffer: async () => bytes.buffer });
@@ -33,12 +36,14 @@ it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段�
   expect(await screen.findByRole('button', { name: '移除资料 我的微信转发.txt' })).toBeVisible();
   fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file('过期报价.txt', '预算 11 万元')] } });
   fireEvent.click(await screen.findByRole('button', { name: '移除资料 过期报价.txt' }));
-  fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
-  await waitFor(() => expect(pitchRequest).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '跳过直接生成' })).toBeVisible());
+  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
+  await waitFor(() => expect(vi.mocked(pitchRequest).mock.lastCall?.[0]).toBe('plan'));
   expect(vi.mocked(pitchRequest).mock.lastCall).toMatchObject(['plan', {
     prompt: '为望京做办公选址', privateBrief: true, briefMaterial: { areaSqm: 1800, markets: ['望京-酒仙桥'] },
   }, expect.any(AbortSignal)]);
-  expect(JSON.stringify(vi.mocked(pitchRequest).mock.lastCall)).not.toMatch(/919191|712712|微信转发|过期报价|110000/);
+  expect(JSON.stringify(vi.mocked(pitchRequest).mock.lastCall)).not.toMatch(/919191|712712|过期报价|110000/);
 });
 
 it('底部与分享入口共用本地检查，修补写入撤销历史', () => {

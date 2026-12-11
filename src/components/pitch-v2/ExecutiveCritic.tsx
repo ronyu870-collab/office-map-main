@@ -1,4 +1,5 @@
 import { Sparkles } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import type { PitchSlide } from '@/src/lib/pitch-v2/types';
@@ -12,7 +13,7 @@ const dimensionNames: Record<Issue['dimension'], string> = {
   'conclusion-first': '结论', consistency: '口径', repetition: '重复', layout: '排版',
 };
 
-export function ExecutiveCritic({ review, onPreview, gaps = [], onFillGap, busy, slides, onJump, onReview, reviewing }: {
+export function ExecutiveCritic({ review, onPreview, gaps = [], onFillGap, busy, slides, onJump, onReview, reviewing, visualActions, visualResult }: {
   review: PitchCriticResult;
   onPreview: (issue: Issue) => void;
   gaps?: PitchGap[];
@@ -22,16 +23,20 @@ export function ExecutiveCritic({ review, onPreview, gaps = [], onFillGap, busy,
   onJump: (issue: Issue) => void;
   onReview?: () => void;
   reviewing?: boolean;
+  visualActions?: ReactNode;
+  visualResult?: ReactNode;
 }) {
   const { issues, aiStatus } = review;
   const reviewStatus = reviewing ? '正在复核提案…' : aiStatus === 'unavailable' ? 'AI 暂不可用' : undefined;
   return <div className={styles.criticPanel}>
-    {(onReview && aiStatus !== 'withheld' || reviewStatus) && <div className={styles.criticHeader}>
+    {(onReview && aiStatus !== 'withheld' || reviewStatus || visualActions) && <div className={styles.criticHeader}>
       {reviewStatus && <span role="status">{reviewStatus}</span>}
       {onReview && aiStatus !== 'withheld' && aiStatus !== 'complete' && <button type="button" className={styles.button}
         disabled={busy || reviewing} onClick={onReview}><Sparkles size={15} aria-hidden="true" />
         {aiStatus === 'unavailable' ? '重试 AI 复核' : 'AI 复核'}</button>}
+      {visualActions}
     </div>}
+    {visualResult}
     {issues.length || gaps.length ? <ul className={styles.criticList} aria-label="发前检查结果">
       {gaps.map(gap => <li key={gap.id}>
         <div><strong>第 {gap.slideNumber} 页 · {gap.label}</strong></div>

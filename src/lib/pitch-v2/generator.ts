@@ -971,7 +971,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const targets = business.slides.filter(draft => !onlySlideId || draft.id === onlySlideId);
     await outlineReady(business, targets);
     const [writing, insights] = await Promise.all([
-      preparePitchPageWriting({ plan: business, buildings: [], highlights: [], write: onProgress || onlySlideId ? undefined : writer }),
+      preparePitchPageWriting({ plan: business, buildings: [], highlights: [], write: onProgress || onlySlideId ? undefined : writer,
+        readReferences: ports.readReferences }),
       writer && !onlySlideId ? writeScenarioInsights(writer, scenario, business, [], factLedger) : undefined,
     ]);
     const summary = advisoryCopy(business.aiSummary, 90, { factLedger, language: business.language });
@@ -994,7 +995,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const assign = streaming ? createDeckMediaAssigner(await mediaOptions()) : undefined;
     const pages = (onProgress || onlySlideId) && writer
       ? await generatePages(targets, signal, async (draft, index) => {
-        const prepared = await preparePitchPageWriting({ plan: business, buildings: [], highlights: [], write: writer, onlySlideId: draft.id, allocationBase: writing });
+        const prepared = await preparePitchPageWriting({ plan: business, buildings: [], highlights: [], write: writer,
+          onlySlideId: draft.id, allocationBase: writing, readReferences: ports.readReferences });
         const rendered = render(draft, prepared);
         const page = assign ? assign(rendered, finish([rendered], true), index) : rendered;
         const fallback = Boolean(prepared.fallback || prepared.failedPages.has(draft.id));
@@ -1165,7 +1167,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const targets = confirmed.slides.filter(draft => !onlySlideId || draft.id === onlySlideId);
   const needsWriting = guided || missingMatch || targets.some(slide => isColliersBidKind(slide.kind) || isConsultingDiagramKind(slide.kind)
     || slide.kind === 'chart-insight' && !isOfficialPitchChart(slide) || slide.kind === 'decision-matrix' && slide.variant === 'weighted-bars');
-  const pageInput = { plan: clientWritingPlan, buildings, market, highlights, retrievedFacts };
+  const pageInput = { plan: clientWritingPlan, buildings, market, highlights, retrievedFacts, readReferences: ports.readReferences };
   const progressive = Boolean(onProgress || onlySlideId);
   const prepare = async () => {
     const [evidencePages, stackedPages, location] = await Promise.all([evidenceReads, stackingReads,

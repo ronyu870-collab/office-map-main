@@ -26,6 +26,7 @@ import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchBuilding } from './server-data';
 import { isConsultingDiagramKind, pitchSlideSchema, type PitchSlide } from './types';
 import { consultingDiagramGuidance } from './consulting-diagram';
+import { pitchReferenceHints, type PitchReferenceReader } from './team-slides';
 
 const pageCopySchema = z.strictObject({
   pageId: z.string().min(1).max(128),
@@ -69,7 +70,8 @@ const isWrittenKind = (kind: PitchSlide['kind']): kind is keyof typeof gaps => O
 const dash = '—';
 const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking', 'rent', 'availability', 'period', 'goal', 'outcome'];
 
-export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string; allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[] }): Promise<PitchPageWriting> {
+export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string;
+  allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[]; readReferences?: PitchReferenceReader }): Promise<PitchPageWriting> {
   const { plan, buildings, write } = input;
   const nonOffice = isNonOfficePitchScenario(plan.scenario);
   const facts = input.allocationBase ? [...input.allocationBase.facts] : collectPitchPageFacts(input, !nonOffice);
@@ -144,6 +146,8 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
   const groups: OutlineSlideDraft[][] = [];
   for (let index = 0; index < pending.length; index += 4) groups.push(pending.slice(index, index + 4));
   const signal = AbortSignal.timeout(55_000);
+  const references = !plan.privateBrief && pending.length && plan.scenario && input.readReferences
+    ? await input.readReferences(plan.scenario, signal).catch(() => []) : [];
   let next = 0;
   async function writeGroup() {
     while (next < groups.length && !signal.aborted) {
@@ -167,8 +171,10 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
             summary,
             pages: group.map(({ id, kind, variant, title, purpose, customTopic, coreClaim, evidenceIds, manualTitle, manualPurpose }) => {
               const layout = pitchLayoutCatalog[kind];
+              const styleReferences = pitchReferenceHints(references, plan.scenario, [title, purpose, customTopic].filter(Boolean).join('\n'), kind);
               return { pageId: id, kind, variant, title: safe(title), purpose: safe(purpose), coreClaim: coreClaim && safe(coreClaim),
                 evidenceIds, manualTitle, manualPurpose, customTopic: customTopic && safe(customTopic),
+                ...(styleReferences.length ? { styleReferences } : {}),
                 capacity: { slots: layout.slots, charsPerSlot: layout.charsPerSlot,
                   ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) } };
             }),

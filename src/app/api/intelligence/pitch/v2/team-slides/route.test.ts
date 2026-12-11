@@ -55,6 +55,29 @@ it('服务端 RPC 以核验后的会话原子保存已清洗副本', async () =>
   expect(JSON.stringify(await response.json())).not.toMatch(/speakerNotes|456789|internal-image|clientLogo/);
 });
 
+it('有场景且通过版面检查的收藏只提交固定词表构成的范例元数据', async () => {
+  mocks.service.rpc.mockReturnValue(chain({ id, created: true }));
+  const sample = { id: 'historical-project', kind: 'cover', variant: 'minimal-center',
+    title: '青屿资本的租金方案', subtitle: '栖湖中心 315 元', recommendation: '核对最新报价',
+    speakerNotes: 'example@client.invalid' };
+  const result = await POST(request('POST', { id, slide: sample, scenario: 'site-selection' }));
+  expect(result.status).toBe(201);
+  const metadata = { scenario: 'site-selection', slide_kind: 'cover', layout_variant: 'minimal-center',
+    structure_summary: 'opening', reference_tags: ['cost', 'comparison'], reference_score: 100 };
+  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_save', expect.objectContaining({ p_reference: metadata }));
+  expect(await result.json()).toMatchObject({ referenceProfile: metadata });
+  expect(JSON.stringify(metadata)).not.toMatch(/青屿资本|栖湖中心|315|example@client/);
+});
+
+it('文字溢出的页只保留团队收藏，不进入范例池', async () => {
+  mocks.service.rpc.mockReturnValue(chain({ id, created: true }));
+  const result = await POST(request('POST', { id, slide: { ...draft, title: '年度整体经营进展与重点复盘'.repeat(45) },
+    scenario: 'executive-report' }));
+  expect(result.status).toBe(201);
+  expect(mocks.service.rpc.mock.calls[0][1]).not.toHaveProperty('p_reference');
+  expect(await result.json()).not.toHaveProperty('referenceProfile');
+});
+
 it.each([
   { method: 'POST', handler: POST, rpc: 'pitch_v2_team_save', receipt: { id, created: false } },
   { method: 'DELETE', handler: DELETE, rpc: 'pitch_v2_team_remove', receipt: { id } },
@@ -93,6 +116,8 @@ it.each([
   { slide: { ...draft, sourceNote: '候选楼宇成交汇总' } },
   { slide: draft, source: { restrictedSource: true } },
   { slide: draft, source: { projectSource: true } },
+  { slide: draft, source: { privateBrief: true } },
+  { slide: draft, source: { modelWithheld: true } },
 ])('拒绝受限页面，服务端清洗不能把它变成团队素材', async body => {
   const response = await POST(request('POST', { id, ...body }));
   expect(response.status).toBe(403);

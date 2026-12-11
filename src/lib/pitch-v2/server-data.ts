@@ -32,6 +32,7 @@ import { createPitchEvidenceAudit } from './audit';
 import { signPitchEvidence, verifyPitchEvidence } from './server-evidence-receipt';
 import { cleanPitchText } from './intake';
 import { publicPitchModelText } from './model-input';
+import { pitchReferenceColumns, readPitchReference, type PitchReferenceReader } from './team-slides';
 
 export type PitchBuildingQuery = {
   keyword?: string;
@@ -59,6 +60,7 @@ export interface PitchDataPort {
   searchBrochureHighlights(buildingNames: string[], prompt: string, buildingIds?: string[]): Promise<PitchKnowledgeHighlight[]>;
   readEvidence?(request: PitchEvidenceRequest): Promise<PitchEvidenceResult>;
   replayEvidence?(reference: PitchEvidenceReference): Promise<PitchRetrievedFact[]>;
+  readReferences?: PitchReferenceReader;
 }
 
 type PitchDataContext = BusinessQueryContext & {
@@ -542,8 +544,31 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
   async function readStacking(buildingId: string, language?: PitchLanguage) {
     return readNativeStacking(visualContext, buildingId, {}, language);
   }
+  const referenceCache = new Map<Parameters<PitchReferenceReader>[0], ReturnType<PitchReferenceReader>>();
+  const readReferences: PitchReferenceReader = (scenario, operationSignal) => {
+    // Query through the signed-in client. The team RLS policy resolves the organization
+    // from the active session, and only the structural metadata is selected.
+    const found = referenceCache.get(scenario);
+    if (found) return found;
+    const read = async () => {
+      try {
+        const referenceSignal = AbortSignal.any([signal, AbortSignal.timeout(2_000), ...(operationSignal ? [operationSignal] : [])]);
+        const { data, error } = await userClient.from('pitch_v2_team_slides').select(pitchReferenceColumns)
+          .eq('scenario', scenario).gte('reference_score', 85)
+          .order('reference_score', { ascending: false }).order('created_at', { ascending: false }).order('id')
+          .limit(60).abortSignal(referenceSignal);
+        if (error) return [];
+        return (data ?? []).flatMap(row => readPitchReference(row) ?? []);
+      } catch {
+        return [];
+      }
+    };
+    const pending = read();
+    referenceCache.set(scenario, pending);
+    return pending;
+  };
   return {
-    searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking, readEvidence, replayEvidence,
+    searchBuildings, getMarketTrends, searchBrochureHighlights, readTopic, readAiReference, readHandoff, readStacking, readEvidence, replayEvidence, readReferences,
     async readBuildingPhotos(buildingIds) {
       const requested = new Set(buildingIds);
       const names = new Map((await getCatalog()).filter(row => requested.has(row.id)).map(row => [row.id, row.name]));

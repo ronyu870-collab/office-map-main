@@ -9,6 +9,11 @@ import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { PitchWorkbench } from '../PitchWorkbench';
 import { pitchStream } from '../client';
 
+vi.mock('@/src/lib/pitch-v2/draft-cloud', async original => ({
+  ...await original<typeof import('@/src/lib/pitch-v2/draft-cloud')>(),
+  createPitchDraftCloud: () => undefined,
+}));
+
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { getSession: async () => ({
   data: { session: { access_token: 'fixture' } }, error: null,
 }) } } }));
@@ -79,7 +84,7 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
     return live.response;
   }));
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '生成方案' }));
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(new Headers(requests[0].input.headers).get('accept')).toContain('text/event-stream');
   await act(async () => { requests[0].live.emit(outline); });
@@ -97,10 +102,10 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
   fireEvent.click(screen.getByRole('button', { name: '取消生成' }));
   await waitFor(() => expect(requests[0].input.signal?.aborted).toBe(true));
   expect(requests[0].live.onCancel).toHaveBeenCalled();
-  expect(await screen.findByRole('button', { name: '生成方案' })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: '生成 PPT' })).toBeInTheDocument();
   expect((await store.loadDraft('stream'))?.deck).toBeUndefined();
 
-  fireEvent.click(screen.getByRole('button', { name: '生成方案' }));
+  fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
   await waitFor(() => expect(requests).toHaveLength(2));
   await act(async () => {
     requests[1].live.emit(outline);
@@ -155,7 +160,7 @@ it('大纲调整完成前阻止提交旧版，成稿使用更新后的页序', a
     ? new Promise<Response>(resolve => { finishAdjustment = resolve; }) : Response.json({ deck }));
   vi.stubGlobal('fetch', fetcher);
   render(<PitchWorkbench userId={account} />);
-  const generate = await screen.findByRole('button', { name: '生成方案' });
+  const generate = await screen.findByRole('button', { name: '生成 PPT' });
   fireEvent.change(screen.getByRole('textbox', { name: '一句话 AI 调大纲' }), { target: { value: '第 2 页放在开头' } });
   fireEvent.click(screen.getByRole('button', { name: '调整大纲' }));
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
@@ -184,9 +189,9 @@ it('从成稿返回大纲后提交当前锁页，拒绝锁页被覆盖的响应'
     slides: [first, { ...locked, title: '被错误替换的页面' }, third] }));
   vi.stubGlobal('fetch', fetcher);
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+  fireEvent.click(await screen.findByRole('button', { name: '蓝图' }));
   fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: editedTitle } });
-  fireEvent.click(screen.getByRole('button', { name: '生成方案' }));
+  fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('当前成稿已保留');
   expect(fetcher).toHaveBeenCalledOnce();
   expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({ plan: { title: editedTitle },
@@ -292,7 +297,7 @@ it('流式画布使用事件中的实际页码渲染官方章节页', async () =
   const live = liveResponse();
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(live.response));
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '生成方案' }));
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
   await act(async () => {
     live.emit(outline);
     live.emit(ready({ title: third.title, id: third.id, kind: 'chapter-divider', variant: 'colliers-light',

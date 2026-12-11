@@ -35,6 +35,7 @@ import { DeckOverview } from './DeckOverview';
 import { createSlide, variantSlide } from './slide-templates';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { applyPitchCriticPatch, inspectPitchBeforeSend, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
+import { pitchVisualInspectionLabel, pitchVisualInspectionResultSchema, type PitchVisualInspectionFinding, type PitchVisualInspectionResult } from '@/src/lib/pitch-v2/visual-inspection-contract';
 import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
 import { ExecutiveCritic } from './ExecutiveCritic';
 import { SlideFrame } from './SlideFrame';
@@ -57,6 +58,12 @@ const slideGroups = [
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
 const isRetrievedPage = (id: string) => id.startsWith(PITCH_EVIDENCE_PAGE_ID);
+const visualStatus: Record<Exclude<PitchVisualInspectionResult['status'], 'reviewed'>, string> = {
+  unavailable: '视觉体检暂未开放。',
+  withheld: '这份稿件的资料范围不支持视觉体检。',
+  'no-eligible-slides': '当前没有可供视觉体检的页面。',
+  failed: '视觉体检未完成，可以重试。',
+};
 
 function RetrievedEvidenceView({ slide }: { slide: Extract<PitchSlide, { kind: 'freeform' }> }) {
   return <article className={styles.retrievedEvidence} aria-label={slide.title}>
@@ -778,7 +785,7 @@ export function PitchGenerationPreview({ outline, pages, navigation, onCancel, o
 
 export function PitchStudioV2Preview({
   initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
-  initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, workspaceVisible = true,
+  initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
   navigation?: ReactNode;
@@ -786,6 +793,7 @@ export function PitchStudioV2Preview({
   onActiveSlideChange?: (id: string) => void;
   workspaceVisible?: boolean;
   onDeckChange?: (deck: PitchDeck) => void;
+  onLocalWork?: () => void;
   initialRefineHistory?: PersistedRefineTurn[];
   onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
   intakeNotices?: PitchInterviewProgress['notices'];
@@ -851,6 +859,9 @@ export function PitchStudioV2Preview({
   const [modelReview, setModelReview] = useState<{ deck: PitchDeck; result: PitchCriticResult }>();
   const [reviewingDeck, setReviewingDeck] = useState<PitchDeck>();
   const reviewRequest = useRef<AbortController | null>(null);
+  const [visualInspection, setVisualInspection] = useState<{ deck: PitchDeck; result: PitchVisualInspectionResult }>();
+  const [inspectingDeck, setInspectingDeck] = useState<PitchDeck>();
+  const visualRequest = useRef<AbortController | null>(null);
   const team = useTeamSlides(teamAccount);
   const localReview = useMemo(() => checkSource ? inspectPitchBeforeSend(deck) : undefined, [checkSource, deck]);
   const review = modelReview?.deck === deck ? modelReview.result : localReview;
@@ -942,16 +953,20 @@ export function PitchStudioV2Preview({
     if (!workspaceVisible) stopRefine();
   }, [workspaceVisible, stopRefine]);
 
-  useEffect(() => () => { reviewRequest.current?.abort(); }, [deck, workspaceVisible]);
+  useEffect(() => () => {
+    reviewRequest.current?.abort();
+    visualRequest.current?.abort();
+  }, [deck, workspaceVisible]);
 
   const setActiveId = useCallback((id: string) => {
     if (id === active.id) return;
+    onLocalWork?.();
     stopRefine();
     setPendingRefine(null);
     setGapTarget(undefined);
     setRefineFeedback(undefined);
     setActivePage(page => ({ ...page, id }));
-  }, [active.id, stopRefine]);
+  }, [active.id, onLocalWork, stopRefine]);
 
   const discardRefine = useCallback(() => {
     setPendingRefine(null);
@@ -976,6 +991,7 @@ export function PitchStudioV2Preview({
   }, [presenting]);
 
   const commitDeck = useCallback((updater: PitchDeck | ((current: PitchDeck) => PitchDeck), expectedRevision?: number, turn?: RefineTurn) => {
+    onLocalWork?.();
     if (stopRefine()) setRefineFeedback({ text: '稿件已更新，请重新生成预览' });
     setHistory(current => {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) return current;
@@ -984,9 +1000,10 @@ export function PitchStudioV2Preview({
       return { ...current, deck: next, past: [...current.past.slice(-(MAX_HISTORY - 1)), current.deck], future: [], revision: current.revision + 1,
         turns: turn ? [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] : current.turns };
     });
-  }, [stopRefine]);
+  }, [onLocalWork, stopRefine]);
 
   const undo = useCallback(() => {
+    onLocalWork?.();
     stopRefine();
     setHistory(current => {
       const prior = current.past.at(-1);
@@ -994,9 +1011,10 @@ export function PitchStudioV2Preview({
         revision: current.revision + 1, turns: current.turns.map(turn => turn.refinedDeck === current.deck ? { ...turn, undone: true } : turn) } : current;
     });
     setPendingRefine(null);
-  }, [stopRefine]);
+  }, [onLocalWork, stopRefine]);
 
   const redo = useCallback(() => {
+    onLocalWork?.();
     stopRefine();
     setHistory(current => {
       const [next, ...rest] = current.future;
@@ -1004,7 +1022,7 @@ export function PitchStudioV2Preview({
         revision: current.revision + 1, turns: current.turns.map(turn => turn.refinedDeck === next ? { ...turn, undone: false } : turn) } : current;
     });
     setPendingRefine(null);
-  }, [stopRefine]);
+  }, [onLocalWork, stopRefine]);
 
   const duplicate = useCallback((source: PitchSlide) => {
     if (isRetrievedPage(source.id)) return;
@@ -1174,6 +1192,7 @@ export function PitchStudioV2Preview({
     }
     const result = healPitchDeckSync(deck);
     if (!result.fixes.length) { setNotice('没有可自动处理的排版问题。'); return; }
+    onLocalWork?.();
     setRefineFeedback(undefined);
     setPendingRefine({ deck: result.deck, sourceSlideId: active.id, revision, input: '', showPagePreview: true,
       previewPageIds: changedRefinePages(deck, result.deck), turn: {
@@ -1194,6 +1213,7 @@ export function PitchStudioV2Preview({
   async function regenerate(scope: 'slide' | 'deck') {
     const wholeDeck = scope === 'deck';
     if (busy || retryRequest.current || !(wholeDeck ? mayRegenerateDeck : mayRegeneratePage)) return;
+    onLocalWork?.();
     const controller = new AbortController();
     retryRequest.current = controller;
     const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
@@ -1250,6 +1270,7 @@ export function PitchStudioV2Preview({
 
   async function handleSyncBuildings(buildingIds: string[]) {
     if (!onSyncBuildings || busy) return;
+    onLocalWork?.();
     const { signal } = lifetime.current;
     setBusy('sync'); setMessage(''); setNotice('');
     try {
@@ -1269,6 +1290,7 @@ export function PitchStudioV2Preview({
     if (text.length < 2 || (busy && busy !== 'refine') || refineRequest.current || (!customInstruction && isGapPrefill)) return;
     const scope = options?.scope ?? refineScope;
     if (scope === 'slide' && activeProtected) { setRefineFeedback({ text: '此页受保护，可改其他页面。' }); return; }
+    onLocalWork?.();
     const controller = new AbortController();
     refineRequest.current = controller;
     const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
@@ -1356,7 +1378,7 @@ export function PitchStudioV2Preview({
     setGapTarget({ ...gap });
   }
 
-  function locateCritic(issue: ReviewIssue) {
+  function locateCritic(issue: Pick<ReviewIssue, 'slideId' | 'field'>) {
     if (!issue.slideId) return;
     stopRefine();
     setCheckSource(undefined);
@@ -1378,6 +1400,7 @@ export function PitchStudioV2Preview({
 
   async function reviewWithAi() {
     if (reviewRequest.current || reviewingDeck === deck) return;
+    onLocalWork?.();
     const controller = new AbortController();
     reviewRequest.current = controller;
     setReviewingDeck(deck);
@@ -1393,6 +1416,50 @@ export function PitchStudioV2Preview({
         if (!lifetime.current.signal.aborted) setReviewingDeck(undefined);
       }
     }
+  }
+
+  async function inspectVisuals() {
+    if (visualRequest.current) return;
+    onLocalWork?.();
+    const controller = new AbortController();
+    visualRequest.current = controller;
+    setInspectingDeck(deck);
+    const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
+    try {
+      const result = pitchVisualInspectionResultSchema.parse(await pitchRequest('visual-inspect', { deck }, signal));
+      if (!signal.aborted) setVisualInspection({ deck, result });
+    } catch {
+      if (!signal.aborted) setVisualInspection({ deck, result: { status: 'failed', findings: [], inspectedSlideIds: [] } });
+    } finally {
+      if (visualRequest.current === controller) {
+        visualRequest.current = null;
+        if (!lifetime.current.signal.aborted) setInspectingDeck(undefined);
+      }
+    }
+  }
+
+  function applyVisualFix(finding: PitchVisualInspectionFinding) {
+    if (busy || visualInspection?.deck !== deck) return;
+    const patch = finding.patch;
+    if (!patch || patch.slideId !== finding.slideId || patch.slides[0]?.id !== finding.slideId) return;
+    const index = deck.slides.findIndex(page => page.id === patch.slideId);
+    const page = deck.slides[index];
+    if (!page || page.locked || isRefineSourcePage(page) || isPinnedPitchSourcePage(page)) return;
+    const slides = [...deck.slides];
+    slides.splice(index, 1, ...patch.slides);
+    const candidate = pitchDeckSchema.safeParse({ ...deck, slides });
+    if (!candidate.success || new Set(slides.map(slide => slide.id)).size !== slides.length || hasPitchVisualRegression(deck, candidate.data)) {
+      setMessage('此项修复无法应用，稿件已保留。');
+      return;
+    }
+    setActiveId(page.id);
+    setPendingRefine(null);
+    const label = pitchVisualInspectionLabel(finding.kind, deck.language);
+    commitDeck(candidate.data, revision, { instruction: '修复视觉体检问题', summary: label, scope: 'slide',
+      slideId: page.id, affectedPages: patch.slides.length, refinedDeck: candidate.data });
+    setVisualInspection({ deck: candidate.data, result: { ...visualInspection.result,
+      findings: visualInspection.result.findings.filter(item => item !== finding) } });
+    setNotice('已修复排版。');
   }
 
   function previewRepair(issue: ReviewIssue) {
@@ -1435,9 +1502,30 @@ export function PitchStudioV2Preview({
     commitDeck(current => ({ ...current, slides: current.slides.map(page => page.id === id ? { ...page, locked: locked ? undefined : true } : page) }));
   }
 
+  const visuals = visualInspection?.deck === deck ? visualInspection.result : undefined;
   const formattedReview = review && <ExecutiveCritic review={review} onPreview={previewRepair} onJump={locateCritic}
     slides={deck.slides} gaps={gaps} onFillGap={fillGap} busy={busy !== null}
-    onReview={aiAvailable ? () => void reviewWithAi() : undefined} reviewing={reviewingDeck === deck} />;
+    onReview={aiAvailable ? () => void reviewWithAi() : undefined} reviewing={reviewingDeck === deck}
+    visualActions={!deck.privateBrief && !deck.modelWithheld && <button type="button" className={styles.button}
+      disabled={busy !== null || inspectingDeck === deck} onClick={() => void inspectVisuals()}>
+      {inspectingDeck === deck ? '正在检查代表页…' : '深度视觉体检'}
+    </button>}
+    visualResult={visuals && (visuals.status !== 'reviewed'
+      ? <p role="status" className={styles.criticClear}>{visualStatus[visuals.status]}</p>
+      : !visuals.findings.length
+        ? <p role="status" className={styles.criticClear}>已检查 {visuals.inspectedSlideIds.length} 张代表页，未发现明显排版问题。</p>
+        : <ul className={styles.criticList} aria-label="视觉体检结果">{visuals.findings.map(finding => {
+          const index = deck.slides.findIndex(page => page.id === finding.slideId);
+          if (index < 0) return null;
+          return <li key={`${finding.slideId}:${finding.kind}`}>
+            <div><strong>第 {index + 1} 页 · {plainPitchText(deck.slides[index].title)}</strong>
+              <p>{pitchVisualInspectionLabel(finding.kind, deck.language)}</p></div>
+            {finding.patch ? <button type="button" className={styles.button} disabled={busy !== null || deck.slides[index].locked}
+              onClick={() => applyVisualFix(finding)}>一键修复</button>
+              : <button type="button" className={styles.button} disabled={busy !== null}
+                onClick={() => locateCritic({ slideId: finding.slideId })}>定位页面</button>}
+          </li>;
+        })}</ul>)} />;
 
   function pageActions(index: number) {
     const protectedPage = isRetrievedPage(deck.slides[index].id);
@@ -1452,7 +1540,10 @@ export function PitchStudioV2Preview({
         <Copy size={16} aria-hidden="true" />
       </button>
       {index === activeIndex && <button type="button" aria-label="收藏到团队页" title="收藏到团队页" disabled={team.busy || protectedPage}
-        onClick={() => { void team.save(deck.slides[index], { restrictedSource: deck.restrictedSource ?? (deck.handoffFingerprint ? true : undefined), projectSource: teamProjectSource }).then(result => { if (result) setNotice(result); }); }}>
+        onClick={() => { void team.save(deck.slides[index], {
+          restrictedSource: deck.restrictedSource ?? (deck.handoffFingerprint ? true : undefined), projectSource: teamProjectSource,
+          privateBrief: deck.privateBrief, modelWithheld: deck.modelWithheld,
+        }, { scenario: deck.scenario, themeId: deck.themeId }).then(result => { if (result) setNotice(result); }); }}>
         <Star size={16} aria-hidden="true" />
       </button>}
       <button type="button" aria-label={`删除第 ${index + 1} 页`} title="删除" className={styles.danger}

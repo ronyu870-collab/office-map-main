@@ -10,6 +10,11 @@ import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { PitchWorkbench } from '../PitchWorkbench';
 
+vi.mock('@/src/lib/pitch-v2/draft-cloud', async original => ({
+  ...await original<typeof import('@/src/lib/pitch-v2/draft-cloud')>(),
+  createPitchDraftCloud: () => undefined,
+}));
+
 vi.mock('@/src/services/supabaseClient', () => ({
   supabase: { auth: { getSession: async () => ({ data: { session: { access_token: 'test-session' } } }) } },
 }));
@@ -42,16 +47,15 @@ describe('方案工作台', () => {
     window.history.replaceState(null, '', '/intelligence/pitch');
     render(<PitchWorkbench userId="timeout-test" />);
     fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
-    fireEvent.click(await screen.findByRole('button', { name: '大纲模式' }));
-    const prompt = await screen.findByLabelText('客户需求');
+    const prompt = await screen.findByLabelText('演示需求');
     vi.useFakeTimers();
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
-    fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
-    expect(screen.getByRole('button', { name: '正在查资料、拟大纲…' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
+    expect(screen.getByRole('button', { name: '正在阅读资料…' })).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
-    expect(screen.getByRole('button', { name: '生成大纲' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '查看蓝图' })).toBeEnabled();
   });
 
   it('下载响应体挂起时解除按钮锁定，并在卸载时中止后续下载', async () => {

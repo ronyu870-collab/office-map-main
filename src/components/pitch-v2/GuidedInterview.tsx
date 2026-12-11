@@ -5,7 +5,7 @@ import { interviewQuestion, isInterviewQuestionId } from '@/src/lib/pitch-v2/int
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import styles from './workbench.module.css';
 
-export type StudioRequestStage = '正在查资料、拟大纲…' | '正在阅读资料…' | '正在整理大纲…'
+export type StudioRequestStage = '正在阅读资料…' | '正在整理大纲…'
   | '正在核对资料、生成方案…' | '正在生成整套 PPT…' | 'AI 正在充实内容并排版…' | '正在按原稿排版…';
 export type InterviewAction = 'continue' | 'direct' | 'outline';
 
@@ -58,12 +58,13 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
     <form onSubmit={event => {
       event.preventDefault();
       if (reviewing) onReviewFirstRound(false);
-      else onSubmit(isFinal ? 'direct' : 'continue');
+      else onSubmit(isFinal ? 'outline' : 'continue');
     }}>
       <div className={styles.questions}>
         {questions.map(question => {
           const answer = answers.find(item => item.questionId === question.id) ?? { questionId: question.id };
           const chosen = answer.optionIds ?? [];
+          const dynamic = 'dynamic' in question && question.dynamic;
           return <fieldset key={question.id} className={styles.question} disabled={disabled}>
             <legend>{question.prompt}</legend>
             <div className={styles.optionList}>
@@ -73,21 +74,26 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
                   const optionIds = chosen.includes(option.id) ? chosen.filter(id => id !== option.id)
                     : singleChoice.has(question.id) || option.id === exclusive ? [option.id]
                     : [...chosen.filter(id => id !== exclusive), option.id];
-                  onAnswer({ ...answer, optionIds });
+                  onAnswer({ ...answer, optionIds, recommendations: dynamic
+                    ? question.options.filter(option => optionIds.includes(option.id)).map(option => option.label)
+                    : undefined });
                 }}>{option.label}</button>)}
             </div>
             <input type="text" aria-label={question.prompt + ' 补充'} value={answer.text ?? ''} maxLength={1000}
-              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：报到流程：先领取工牌，再开通账号' : '补充一句（选填）'} onChange={event => onAnswer({ ...answer, text: event.target.value })} />
+              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：报到流程：先领取工牌，再开通账号' : '补充一句（选填）'}
+              onChange={event => onAnswer({ ...answer, recommendations: dynamic ? answer.recommendations ?? [] : undefined,
+                text: event.target.value })} />
           </fieldset>;
         })}
       </div>
       {error && <p role="alert">{error}</p>}
       <div className={styles.interviewActions}>
-        {!reviewing && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('outline')}>先看大纲</button>}
-        {!reviewing && !isFinal && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('direct')}>跳过直接生成</button>}
+        {!reviewing && !isFinal && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('outline')}>查看蓝图</button>}
+        {!reviewing && <button type="button" className={styles.textAction} disabled={disabled}
+          onClick={() => onSubmit('direct')}>跳过直接生成</button>}
         {stage && onCancel && <button type="button" className={styles.textAction} onClick={onCancel}>取消生成</button>}
         <button className={styles.primary} disabled={disabled}>
-          {stage ?? (reviewing ? '返回第 2 轮' : isFinal ? '生成整套 PPT' : '继续')} <ArrowRight size={18} aria-hidden="true" />
+          {stage ?? (reviewing ? '返回第 2 轮' : isFinal ? '查看蓝图' : '继续')} <ArrowRight size={18} aria-hidden="true" />
         </button>
       </div>
     </form>

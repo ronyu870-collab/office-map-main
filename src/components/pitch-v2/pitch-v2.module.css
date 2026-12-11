@@ -1689,7 +1689,7 @@ span.itemRow { display: block; }
 .criticList li > .button { flex: none; }
 .criticClear { margin: 5px 0; }
 .criticPanel { display: grid; gap: 8px; color: var(--work-ink, var(--share-ink)); }
-.criticHeader { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.criticHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; }
 .criticHeader:empty { display: none; }
 .criticList p { margin: 0; }
 .criticList li > div { min-inline-size: 0; display: grid; gap: 2px; }

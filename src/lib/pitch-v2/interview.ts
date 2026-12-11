@@ -2,15 +2,16 @@ import { z } from 'zod';
 import { cleanPitchIntake, cleanPitchText, MAX_PITCH_BRIEF_LENGTH, pitchIntakeText } from './intake';
 import { hasBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
 import { withInterviewDeadline } from './interview-deadline';
-import { MAX_PITCH_INTERVIEW_QUESTIONS } from './interview-contract';
+import { MAX_PITCH_INTERVIEW_QUESTIONS, pitchInterviewAnswerSchema, pitchInterviewModelSchema, type PitchInterviewQuestion } from './interview-contract';
 import { filterInterviewMaterial, interviewConflictNotices, officeInterviewMaterial, readOfficeInterviewEvidence, type InterviewEvidence } from './interview-evidence';
 import { findInterviewEvidence, interviewEvidenceClauses, interviewQuestion, isInterviewQuestionId, scenarioInterviewQuestions, supportsInterviewModelEvidence, usableInterviewAnswer, type InterviewQuestionId } from './interview-questions';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
-import { documentIntakeSummary, documentLanguage, markdownSource } from './markdown-deck';
+import { documentIntakeSummary, documentLanguage, markdownSource, parseDocumentBlocks } from './markdown-deck';
+import { markdownListMarker, readMarkdown } from './markdown-structure';
 import { isNonOfficePitchScenario } from './scenarios';
-import { redactPitchForModel, withoutPitchPlaceholders, type PitchPlaceholderMap } from './model-input';
+import { publicPitchModelText, redactPitchForModel, withoutPitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import type { PitchDataPort } from './server-data';
 import type { ResolvedPitchHandoff } from './server-handoff';
 
@@ -20,20 +21,10 @@ export const pitchInterviewRequestSchema = planRequestSchema.extend({
   round: z.union([z.literal(1), z.literal(2)]).default(1),
   skip: z.boolean().default(false),
   askedQuestionIds: z.array(interviewId).max(8).default([]),
-  answers: z.array(z.strictObject({
-    questionId: interviewId,
-    optionIds: z.array(interviewId).max(4).optional(),
-    text: z.string().trim().max(1000).optional(),
-  })).max(8).default([]),
+  answers: z.array(pitchInterviewAnswerSchema).max(8).default([]),
 });
 
-const modelInterviewSchema = z.strictObject({
-  covered: z.array(z.strictObject({ id: interviewId, quote: z.string().trim().min(3).max(220) })).max(16).default([]),
-  order: z.array(interviewId).max(16).default([]),
-}).refine(result => result.covered.length > 0 || result.order.length > 0);
-
 export type PitchInterviewRequest = z.infer<typeof pitchInterviewRequestSchema>;
-type InterviewQuestion = ReturnType<typeof interviewQuestion>;
 type NoticeCode = 'private-material' | 'material-limited' | 'empty-material' | 'duplicate-material'
   | 'document-structure' | 'no-match' | 'candidate-unavailable' | 'data-unavailable' | 'source-conflict' | 'unit-review' | 'ai-fallback';
 export type PitchInterviewNotice = { code: NoticeCode; message: string };
@@ -41,7 +32,7 @@ export type PitchInterviewResult = {
   status: 'questions' | 'ready';
   prepared?: true;
   round: 1 | 2;
-  questions: InterviewQuestion[];
+  questions: PitchInterviewQuestion[];
   missing: InterviewQuestionId[];
   notices: PitchInterviewNotice[];
   planInput: PlanPitchRequest;
@@ -62,6 +53,45 @@ const preferenceFields = new Set<InterviewQuestionId>([
   'kpi-results', 'project-results', 'project-scope', 'lessons', 'search-area', 'space-size', 'budget',
   'property', 'property-strengths', 'available-space', 'leasing-barrier',
 ]);
+// These questions have fixed answer semantics used by validation and evidence selection.
+const fixedQuestions = new Set<InterviewQuestionId>([
+  'source-conflict', 'conflict-basis', 'confirm-units', 'no-match', 'no-match-scope', 'market-no-match', 'market-no-match-scope',
+  'budget', 'search-area', 'space-size', 'lease-term', 'move-date', 'property', 'reporting-period', 'market-scope', 'page-count',
+]);
+const alwaysAsk = new Set<InterviewQuestionId>(['source-conflict', 'conflict-basis', 'confirm-units']);
+
+function safeFollowupCopy(value: string, office: boolean) {
+  return !/[\p{N}\p{Sc}\r\n<>@{}]|https?:|www\./iu.test(value)
+    && publicPitchModelText(value, office).trim() === value;
+}
+
+const identityLabel = /(?:客户(?:公司|名称|名)?|租户(?:名称|名)?|机构(?:名称|名)|项目(?:名称|名)|楼(?:宇|栋)?(?:名称|名)|物业名称|(?:client|customer|tenant|company|project|building) name)/i;
+const identityHeader = new RegExp('^' + identityLabel.source + '$', 'iu');
+const interviewIdentityField = new RegExp(String.raw`(?:^|(?<=[\n；;，,。]))[ \t#>*_「【-]*` + identityLabel.source
+  + String.raw`[ *_」】]*[:：=][ \t]*([^\n,，;；。!?！？|]+)`, 'giu');
+
+function interviewNames(sources: readonly string[]) {
+  return sources.flatMap(source => {
+    const normalized = source.normalize('NFKC').replace(/\p{Cf}/gu, '');
+    const fields = [...normalized.matchAll(interviewIdentityField)]
+      .map(([, name]) => name.trim().replace(/^[*_「【"']+|[*_」】"']+$/g, ''));
+    if (!normalized.includes('|')) return fields;
+    const lines = readMarkdown(normalized).lines.map(line =>
+      line.replace(/^(?:[ \t]*>[ \t]?)+/, '').replace(markdownListMarker, ''));
+    const tableNames = parseDocumentBlocks(lines).flatMap(block => block.kind === 'table'
+      ? block.headers.flatMap((header, column) => identityHeader.test(header) ? block.rows.map(row => row[column]) : [])
+      : []);
+    return [...fields, ...tableNames];
+  });
+}
+
+function redactInterviewNames(value: string, names: readonly string[]) {
+  let clean = value.replace(interviewIdentityField, '');
+  for (const name of names) {
+    clean = clean.replaceAll(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), '〔已隐去〕');
+  }
+  return clean.trim();
+}
 
 function selectedOptions(id: InterviewQuestionId, optionIds: string[] | undefined, language: PitchLanguage) {
   const allowed = interviewQuestion(id, language).options;
@@ -70,24 +100,21 @@ function selectedOptions(id: InterviewQuestionId, optionIds: string[] | undefine
 }
 
 function guidedAnswers(answers: PitchInterviewRequest['answers'], language: PitchLanguage) {
-  return answers.flatMap(({ questionId, optionIds, text }) => {
+  return answers.flatMap(({ questionId, optionIds, text, recommendations }) => {
     if (!isInterviewQuestionId(questionId)) return [];
-    const selected = selectedOptions(questionId, optionIds, language).map(option => option.label);
-    if (questionId === 'general-focus') {
-      const details = text && (text.length >= 24 || /[:：]\s*\S/.test(text)) ? text : undefined;
-      return [
-        ...(selected.length || text ? [{ id: questionId, value: [...selected, text].filter(Boolean).join(' · ') }] : []),
-        ...(details ? [{ id: 'general-content', value: details }] : []),
-      ];
-    }
-    if (preferenceFields.has(questionId) || questionId === 'blockers' && !optionIds?.includes('none')) {
-      return [
-        ...(selected.length ? [{ id: `focus:${questionId}`, value: selected.join(' · ') }] : []),
-        ...(text ? [{ id: questionId, value: text }] : []),
-      ];
-    }
-    const value = [...selected, text].filter(Boolean).join(' · ');
-    return value ? [{ id: questionId, value }] : [];
+    const dynamic = recommendations !== undefined && !fixedQuestions.has(questionId);
+    const selected = dynamic ? [...new Set(recommendations.filter(value => safeFollowupCopy(value, false)))]
+      : selectedOptions(questionId, optionIds, language).map(option => option.label);
+    const response = dynamic ? text?.trim() : text;
+    const preference = dynamic || preferenceFields.has(questionId) || questionId === 'blockers' && !optionIds?.includes('none');
+    const value = preference ? response : [...selected, response].filter(Boolean).join(' · ');
+    const documentContent = questionId === 'general-focus' && response && (response.length >= 24 || /[:：]\s*\S/.test(response))
+      ? response : undefined;
+    return [
+      ...(preference && selected.length ? [{ id: `focus:${questionId}`, value: selected.join(' · ') }] : []),
+      ...(value ? [{ id: questionId, value }] : []),
+      ...(documentContent ? [{ id: 'general-content', value: documentContent }] : []),
+    ];
   });
 }
 
@@ -285,7 +312,14 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   if (reviewUnits) notice('unit-review', ['部分费用缺少明确单位或预算期间。', 'Some figures need a unit or a budget period.']);
 
   const sourceBrief = cleanPitchText(evidence.sourceText);
-  const modelFacts = [...modelInputText, redact(sourceBrief.text)].filter(Boolean);
+  const names = [...new Set([
+    ...interviewNames([base.prompt ?? '', base.handoffSummary ?? '', ...incoming.materials.map(({ text }) => text),
+      ...incoming.answers.map(({ value }) => value), ...answerChoices.map(({ text }) => text ?? ''), sourceBrief.text]),
+    ...officeMaterial.quotes.map(quote => quote.name),
+    ...evidence.rows.map(row => row.name),
+  ].map(name => name.normalize('NFKC').trim()).filter(name => name.length >= 2 && name.length <= 160))]
+    .sort((left, right) => right.length - left.length);
+  const modelFacts = [...modelInputText, redact(sourceBrief.text)].map(value => redactInterviewNames(value, names)).filter(Boolean);
   const facts = [safePrompt, safeSummary, ...intake?.materials.map(({ text }) => text) ?? [], sourceBrief.text].join('\n');
   const critical: InterviewQuestionId[] = [
     ...(conflicts.length ? ['source-conflict', 'conflict-basis'] as const : []),
@@ -301,32 +335,45 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const eligible = selection.filter(id => !evidenceFor(id, facts, intent, planInput, officeMaterial, evidence));
   let missing = eligible.filter(id => !answered.has(id));
   let engineMode: PitchInterviewResult['engineMode'] = 'structured';
+  const followups = new Map<InterviewQuestionId, PitchInterviewQuestion>();
 
-  const reviewIds = missing.filter(id => !critical.includes(id));
-  if (!skip && reviewIds.length && modelFacts.length && options.write && !modelWithheld) {
+  const reviewIds = missing.filter(id => !critical.includes(id) && id !== 'budget');
+  if (!skip && reviewIds.length && modelFacts.some(value => /[\p{L}\p{N}]/u.test(withoutPitchPlaceholders(value).replaceAll('〔已隐去〕', '')))
+    && options.write && !modelWithheld) {
     const write = options.write;
     const perSource = Math.floor(modelTextLimit / Math.max(modelFacts.length, 1));
     const snippets = modelFacts.map(text => sourceSnippet(text, perSource));
     try {
-      const output = modelInterviewSchema.parse(await withInterviewDeadline(signal => write({
+      const output = pitchInterviewModelSchema.parse(await withInterviewDeadline(signal => write({
         stage: 'interview', scenario, language, tone: base.tone, signal,
-        brief: JSON.stringify({ scenario, passages: snippets, questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })) }),
+        brief: JSON.stringify({ scenario, passages: snippets,
+          questions: reviewIds.map(id => ({ id, prompt: interviewQuestion(id, language).prompt })),
+          followupCandidates: reviewIds.filter(id => !fixedQuestions.has(id)
+            && !askedQuestionIds.includes(id) && !answered.has(`focus:${id}`)) }),
       }), modelLimit, options.signal));
       const provided = snippets.map(snippet => snippet.normalize('NFKC'));
       const originalClauses = modelFacts.flatMap(value => interviewEvidenceClauses(withoutPitchPlaceholders(value).normalize('NFKC')));
-      const covered = new Set(output.covered.flatMap(({ id, quote }) => {
+      const covered = new Set((output.covered ?? []).flatMap(({ id, quote }) => {
         const sanitized = cleanPitchText(quote);
         const normalized = quote.normalize('NFKC');
         return isInterviewQuestionId(id) && reviewIds.includes(id) && !sanitized.privateMaterial && !sanitized.redactedContact
-          && !placeholder.test(normalized) && withoutPitchPlaceholders(normalized) === normalized
+          && !placeholder.test(normalized) && !normalized.includes('〔已隐去〕') && withoutPitchPlaceholders(normalized) === normalized
           && provided.some(snippet => snippet.includes(normalized))
           && supportsInterviewModelEvidence(id, normalized, originalClauses) ? [id] : [];
       }));
-      const order = output.order.filter((id): id is InterviewQuestionId => isInterviewQuestionId(id) && reviewIds.includes(id));
-      if (!covered.size && !order.length) throw new Error('PITCH_INTERVIEW_INVALID_EVIDENCE');
+      const order = (output.order ?? []).filter((id): id is InterviewQuestionId => isInterviewQuestionId(id) && reviewIds.includes(id));
+      for (const { id, prompt, options } of output.followups ?? []) {
+        if (!isInterviewQuestionId(id) || !reviewIds.includes(id) || fixedQuestions.has(id)
+          || askedQuestionIds.includes(id) || answered.has(`focus:${id}`) || covered.has(id) || followups.has(id)
+          || !/[？?]$/.test(prompt) || ![prompt, ...options].every(value => safeFollowupCopy(value, office)
+            && redactInterviewNames(value, names) === value)
+          || new Set(options.map(option => option.normalize('NFKC').toLowerCase())).size !== options.length) continue;
+        followups.set(id, { id, prompt, dynamic: true, options: options.map((label, index) => ({ id: `choice-${index + 1}`, label })) });
+      }
+      if (!covered.size && !order.length && !followups.size) throw new Error('PITCH_INTERVIEW_INVALID_EVIDENCE');
       const remaining = missing.filter(id => !covered.has(id));
       const ranked = new Set(order);
-      missing = [...remaining.filter(id => !reviewIds.includes(id)), ...order.filter(id => remaining.includes(id)),
+      missing = [...remaining.filter(id => !reviewIds.includes(id)), ...followups.keys(), ...order.filter(id => remaining.includes(id)),
         ...remaining.filter(id => reviewIds.includes(id) && !ranked.has(id))];
       missing = [...new Set(missing)];
       engineMode = 'ai';
@@ -343,9 +390,10 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   ]);
   const queue = [...missing.filter(id => unresolvedAnswers.has(id)),
     ...missing.filter(id => !unresolvedAnswers.has(id) && !previouslyAsked.has(id) && !answered.has(`focus:${id}`))];
-  const ids = skip || scenario === 'general-document' && round === 2 ? [] : firstRound(queue);
+  const ids = skip ? firstRound(queue.filter(id => alwaysAsk.has(id) && !askedQuestionIds.includes(id)))
+    : scenario === 'general-document' && round === 2 ? [] : firstRound(queue);
   return {
     status: ids.length ? 'questions' : 'ready', round,
-    questions: ids.map(id => interviewQuestion(id, language)), missing, notices, planInput, engineMode,
+    questions: ids.map(id => followups.get(id) ?? interviewQuestion(id, language)), missing, notices, planInput, engineMode,
   };
 }

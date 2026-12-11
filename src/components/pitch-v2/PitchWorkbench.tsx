@@ -5,7 +5,7 @@ import { ArrowRight, CheckCircle2, House } from 'lucide-react';
 import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
 import { classicPitchHref, pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
-import { pitchLanguageLabels, pitchTones, type PitchTone, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
+import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
 import type { PitchGenerationOutline, PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
@@ -13,15 +13,15 @@ import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/r
 import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
-import { createPitchDraftStore, type PitchDraft, type PitchDraftRecovery, type PitchDraftContent, type PitchDraftStep } from '@/src/lib/pitch-v2/draft-store';
-import { mergeBriefMaterials, privatePitchPattern, splitPitchBrief } from '@/src/lib/pitch-v2/brief-material';
+import { createPitchDraftStore, type PitchDraft, type PitchDraftCloudStatus, type PitchDraftRecovery, type PitchDraftContent,
+  type PitchDraftStep, type PitchDraftSyncResult } from '@/src/lib/pitch-v2/draft-store';
+import { createPitchDraftCloud } from '@/src/lib/pitch-v2/draft-cloud';
+import { mergeBriefMaterials, privatePitchPattern } from '@/src/lib/pitch-v2/brief-material';
 import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intake';
 import { interviewQuestion, isInterviewQuestionId, usableInterviewAnswer } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchInterviewResponseSchema, type PitchInterviewAnswer, type PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
-import { BriefAttachments } from './BriefAttachments';
-import { DocumentModeChoice, GuidedBrief } from './GuidedBrief';
+import { GuidedBrief } from './GuidedBrief';
 import { defaultStudioTheme } from './TemplatePicker';
-import { ScenarioChooser } from './ScenarioChooser';
 import { GuidedInterview, InterviewNotices, type InterviewAction, type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
@@ -31,10 +31,12 @@ import { PitchGenerationPreview, PitchStudioV2Preview } from './PitchStudioV2Pre
 import { PitchStudioHome } from './PitchStudioHome';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { OutlineEditor } from './OutlineEditor';
-import { pitchRefineStream, pitchRequest } from './client';
+import { pitchHeaders, pitchRefineStream, pitchRequest } from './client';
 import styles from './workbench.module.css';
 
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
+const pendingCloudNotice = '已存本机，待同步云端';
+type LinkedDraft = { id: string; view: PitchDraftContent; updatedAt?: number };
 const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
 const clearedOfficeSource = { pinnedBuildingIds: undefined, aiEvidence: undefined, handoff: undefined, projectId: undefined };
 
@@ -61,13 +63,13 @@ function hasOfficeSource(draft: Pick<PitchDraftContent, keyof typeof clearedOffi
   return Boolean(draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
 }
 
-function briefScenario(draft: PitchDraftContent, guided = draft.mode === 'guided') {
+function briefScenario(draft: PitchDraftContent) {
   const attachments = draft.attachments ?? [];
   if (draft.selectedScenario) return draft.selectedScenario;
   const materials = attachments.flatMap(file => file.text ? [{ text: file.text, name: file.name }] : []);
-  if (guided && !hasOfficeSource(draft) && markdownSource(draft.prompt, materials)) return 'general-document';
+  if (!hasOfficeSource(draft) && markdownSource(draft.prompt, materials)) return 'general-document';
   return pitchIntent([draft.prompt, ...materials.map(file => file.text)].join('\n'), undefined, undefined,
-    guided && !hasOfficeSource(draft)).scenario;
+    !hasOfficeSource(draft)).scenario;
 }
 
 function draftScenario(draft: PitchDraftContent) {
@@ -128,17 +130,18 @@ function namedDraft(draft: PitchDraftContent): PitchDraftContent {
   };
 }
 
-function briefSource(draft: PitchDraftContent, guided: boolean) {
+function briefSource(draft: PitchDraftContent) {
   const privatePrompt = privatePitchPattern.test(draft.prompt);
-  const safe = guided ? cleanPitchText(draft.prompt) : undefined;
-  const prompt = (safe?.text ?? (privatePrompt ? splitPitchBrief(draft.prompt).text : draft.prompt.trim())).slice(0, MAX_PITCH_BRIEF_LENGTH);
+  const safe = cleanPitchText(draft.prompt);
+  const prompt = safe.text.slice(0, MAX_PITCH_BRIEF_LENGTH);
   const materials = draft.attachments ?? [];
   const facts = materials.map(file => file.material);
   const scenario = draftScenario(draft);
   const internal = isNonOfficePitchScenario(scenario);
-  const privateBrief = privatePrompt || safe?.privateMaterial || safe?.redactedContact
+  const privateBrief = privatePrompt || safe.privateMaterial || safe.redactedContact
     || facts.some(material => material.review?.includes('private-boundary'));
   if (privateBrief) facts.push({ markets: [], quotes: [], review: ['private-boundary'] });
+  const source = markdownSource(prompt, materials.flatMap(({ name, text }) => text ? [{ name, text }] : []));
   return {
     prompt,
     privateBrief: privateBrief ? true as const : undefined,
@@ -148,24 +151,24 @@ function briefSource(draft: PitchDraftContent, guided: boolean) {
     ...(internal ? clearedOfficeSource : {
       pinnedBuildingIds: draft.pinnedBuildingIds, aiEvidence: draft.aiEvidence, handoff: draft.handoff, projectId: draft.projectId,
     }),
-    language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, themeId: draft.themeId, pageCount: draft.pageCount,
-    ...(scenario === 'general-document' && { documentMode: draft.documentMode ?? 'enrich' as const }),
-    ...(guided && {
-      commercialSources: !internal && Boolean(draft.commercialSources || hasOfficeSource(draft)),
-      themeId: draft.themeId ?? (scenario === 'general-document' ? undefined : defaultStudioTheme),
-      intake: {
-        answers: [
-          ...(draft.audience?.trim() ? [{ id: scenario === 'general-document' ? 'general-audience' : 'audience', value: draft.audience.trim() }] : []),
-          ...(draft.emphasis?.trim() ? [{ id: 'general-focus', value: draft.emphasis.trim() }] : []),
-        ],
-        materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []),
-      },
-    }),
+    language: draft.language, tone: draft.tone, scenario: draft.selectedScenario, pageCount: draft.pageCount,
+    ...(scenario === 'general-document' && { documentMode: source?.documents[source.primary]?.format === 'markdown'
+      ? draft.documentMode ?? 'enrich' as const : 'enrich' as const }),
+    commercialSources: !internal && Boolean(draft.commercialSources || hasOfficeSource(draft)),
+    themeId: draft.themeId ?? (scenario === 'general-document' ? undefined : defaultStudioTheme),
+    intake: {
+      answers: [
+        ...(draft.audience?.trim() ? [{ id: scenario === 'general-document' ? 'general-audience' : 'audience', value: draft.audience.trim() }] : []),
+        ...(draft.emphasis?.trim() ? [{ id: 'general-focus', value: draft.emphasis.trim() }] : []),
+      ],
+      materials: materials.flatMap(({ name, text }) => text ? [{ name, text }] : []),
+    },
   };
 }
 
 export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: { userId: string; handoff?: PitchHandoffNavigation | null; projectId?: string; initialLanguage?: PitchLanguage }) {
-  const store = useMemo(() => createPitchDraftStore(userId), [userId]);
+  const cloud = useMemo(() => createPitchDraftCloud(userId, pitchHeaders), [userId]);
+  const store = useMemo(() => createPitchDraftStore(userId, cloud), [userId, cloud]);
   const [draft, setDraft] = useState(() => newDraft(handoff, projectId, initialLanguage));
   const draftRef = useRef(draft);
   const [recent, setRecent] = useState<PitchDraft[]>([]);
@@ -185,6 +188,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const request = useRef<AbortController | null>(null);
   const switching = useRef(false);
   const [saveStatus, setSaveStatus] = useState('');
+  const [cloudStatus, setCloudStatus] = useState<PitchDraftCloudStatus>({ conflicts: [], rejections: [], localOnly: [], pending: [] });
+  const [linkUnavailable, setLinkUnavailable] = useState(false);
+  const [retryingCloud, setRetryingCloud] = useState(false);
+  const linkedDraft = useRef<LinkedDraft | null>(null);
+  const cloudStatusRequest = useRef(0);
   const [recovered, setRecovered] = useState(false);
   const saved = useRef<PitchDraftContent | null>(null);
   const pending = useRef<PitchDraftContent | null>(null);
@@ -193,52 +201,136 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const mounted = useRef(false);
   const importedHash = useRef('');
   const entry = useRef(draft);
-  const { prompt, plan, deck, generatedFrom, step, pinnedBuildingIds: pins, aiEvidence: ai, interview } = draft;
+  const { plan, deck, generatedFrom, step, pinnedBuildingIds: pins, aiEvidence: ai, interview } = draft;
   const visibleDrafts = recent.filter(hasDraftContent);
-  const mode = draft.mode ?? 'outline';
   const busy = Boolean(stage);
   const canResumeDeck = Boolean(deck && draft.matchesPlan);
   const sourceLabel = ai ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼'
     : draft.handoff || draft.projectId ? '已带入来源与查询条件' : undefined;
+
+  const openDraft = useCallback((next: PitchDraftContent, status: string, updatedAt?: number) => {
+    const clean = clearStaleInternalSource(next);
+    const scenario = clean.generatedFrom?.scenario;
+    const view = clean.deck && !clean.deck.scenario && scenario ? { ...clean, deck: { ...clean.deck, scenario } } : clean;
+    saved.current = clean === next ? view : next;
+    draftRef.current = view;
+    linkedDraft.current = updatedAt === undefined ? null : { id: next.id, view, updatedAt };
+    setDraft(view);
+    setEdition(value => value + 1);
+    setSaveStatus(status);
+    setLinkUnavailable(false);
+    setHome(false);
+  }, []);
+
+  const invalidateCloudStatus = useCallback(() => { cloudStatusRequest.current++; }, []);
+  const recordCloudStatus = useCallback(async (task: Promise<PitchDraftSyncResult | undefined>) => {
+    const sequence = ++cloudStatusRequest.current;
+    const result = await task.catch(() => undefined);
+    if (!result || !mounted.current || cloudStatusRequest.current !== sequence) return;
+    setCloudStatus(result);
+    return result;
+  }, []);
+
+  const watchCloudWrite = useCallback((id?: string) => {
+    if (!cloud) return;
+    if (id) setCloudStatus(previous => ({
+      ...previous,
+      pending: previous.pending.includes(id) ? previous.pending : [...previous.pending, id],
+      rejections: previous.rejections.filter(rejected => rejected !== id),
+    }));
+    void recordCloudStatus(store.pushPendingCloud());
+  }, [cloud, recordCloudStatus, store]);
+
+  const syncDrafts = useCallback(async () => {
+    const target = linkedDraft.current;
+    const result = await recordCloudStatus(store.syncCloud());
+    if (!result || !mounted.current) return;
+    setRecent(result.drafts);
+    const targetStillOpen = () => target && linkedDraft.current === target && readDraftLocation() === target.id
+      && draftRef.current === target.view && !pending.current && !switching.current && !request.current;
+    if (!target || !targetStillOpen()) return;
+
+    if (target.updatedAt !== undefined) {
+      const refreshed = result.drafts.find(item => item.id === target.id);
+      if (refreshed && refreshed.updatedAt > target.updatedAt && store.acceptCloudRefresh(refreshed)) {
+        openDraft(refreshed, '已自动保存', refreshed.updatedAt);
+      }
+      return;
+    }
+
+    const lookup = await store.lookupDraft(target.id);
+    if (!mounted.current || !targetStillOpen()) return;
+    if (lookup.status === 'unavailable') {
+      setLinkUnavailable(true);
+    } else if (lookup.status === 'found') {
+      store.acceptDraftVersion(lookup.draft, lookup.revision);
+      openDraft(lookup.draft, '已自动保存', lookup.draft.updatedAt);
+    } else {
+      linkedDraft.current = null;
+      setLinkUnavailable(false);
+      writeDraftLocation(null, true);
+      setError('未找到这份草稿');
+    }
+  }, [openDraft, recordCloudStatus, store]);
+
+  async function retryCloudSync() {
+    setRetryingCloud(true);
+    try { await syncDrafts(); }
+    finally { if (mounted.current) setRetryingCloud(false); }
+  }
 
   useEffect(() => {
     mounted.current = true;
     const incoming = Boolean(handoff || projectId || initialLanguage);
     importedHash.current = handoff ? window.location.hash : '';
     let cancelled = false;
+    let restoring = true;
+
     async function restore() {
       try {
-        const { drafts: list, recovered } = await store.restoreDrafts();
+        const { drafts: list, recovered, cloudStatus } = await store.restoreDrafts();
         if (cancelled) return;
         setRecent(list);
         setRecovered(recovered);
+        if (cloudStatus) setCloudStatus(cloudStatus);
         const requestedId = readDraftLocation();
         const active = incoming ? undefined : list.find(item => item.id === requestedId);
-        const original = active ?? entry.current;
-        const opening = clearStaleInternalSource(original);
-        saved.current = incoming ? null : original;
-        draftRef.current = opening;
-        setDraft(opening);
-        setHome(!incoming && !active);
-        if (incoming) writeDraftLocation(opening.id, true);
-        else if (requestedId && !active) writeDraftLocation(null, true);
-        setSaveStatus(active ? '已自动保存' : '');
+        if (active) {
+          openDraft(active, store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存', active.updatedAt);
+        } else if (incoming) {
+          openDraft(entry.current, '');
+          saved.current = null;
+          writeDraftLocation(draftRef.current.id, true);
+        } else {
+          saved.current = entry.current;
+          if (requestedId) linkedDraft.current = { id: requestedId, view: draftRef.current };
+        }
       } catch {
         if (cancelled) return;
         saved.current = incoming ? null : entry.current;
         setHome(!incoming);
         setSaveStatus('暂时无法读取草稿');
       }
-      if (!cancelled) setReady(true);
+      if (!cancelled) {
+        restoring = false;
+        setReady(true);
+        void syncDrafts().catch(() => undefined);
+      }
     }
     void restore();
+    function syncOnResume() { if (!restoring && !cancelled) void syncDrafts().catch(() => undefined); }
+    window.addEventListener('online', syncOnResume);
+    window.addEventListener('focus', syncOnResume);
     return () => {
       mounted.current = false;
       cancelled = true;
+      invalidateCloudStatus();
       request.current?.abort();
       request.current = null;
+      window.removeEventListener('online', syncOnResume);
+      window.removeEventListener('focus', syncOnResume);
     };
-  }, [handoff, projectId, initialLanguage, store]);
+  }, [handoff, projectId, initialLanguage, invalidateCloudStatus, openDraft, store, syncDrafts]);
 
   const flush = useCallback(() => {
     const snapshot = pending.current;
@@ -247,6 +339,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       if (pending.current !== snapshot) return;
       const journal = recovery.current;
       await store.saveDraft(namedDraft(snapshot), journal);
+      if (mounted.current) watchCloudWrite(snapshot.id);
       const sessionOnly = store.hasSessionOnlyDrafts();
       if (pending.current === snapshot) {
         if (journal && !sessionOnly) store.clearRecovery(journal);
@@ -275,7 +368,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     });
     queue.current = task;
     return task;
-  }, [store]);
+  }, [store, watchCloudWrite]);
 
   useEffect(() => () => { void flush().catch(() => undefined); }, [flush]);
 
@@ -339,14 +432,25 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     edit({ deck, pageCount, plan: { ...oldPlan, title: deck.title, pageCount, slides } }, true);
   }, [edit]);
   const editActiveSlide = useCallback((activeSlideId: string) => {
-    if (draftRef.current.activeSlideId !== activeSlideId) edit({ activeSlideId });
+    const current = draftRef.current;
+    const previous = current.deck?.slides.find(slide => slide.id === current.activeSlideId) ?? current.deck?.slides[0];
+    if (previous?.id !== activeSlideId) edit({ activeSlideId });
   }, [edit]);
   const editRefineHistory = useCallback((refineHistory: PersistedRefineTurn[]) => {
     if (JSON.stringify(draftRef.current.refineHistory ?? []) !== JSON.stringify(refineHistory)) edit({ refineHistory });
   }, [edit]);
+  const protectDraftFromRefresh = useCallback(() => { linkedDraft.current = null; }, []);
+  const readDraftMaterial = useCallback((active: boolean) => {
+    if (active) linkedDraft.current = null;
+    setReading(active);
+  }, []);
+  const adjustDraftOutline = useCallback((active: boolean) => {
+    if (active) linkedDraft.current = null;
+    setAdjustingOutline(active);
+  }, []);
   function editBrief(patch: Partial<PitchDraftContent>) {
     const current = draftRef.current;
-    if (current.id !== draft.id || current.mode !== draft.mode || switching.current) return;
+    if (current.id !== draft.id || switching.current) return;
     if (Object.keys(patch).length === 1 && 'attachmentIssues' in patch) {
       edit(patch, true);
       return;
@@ -367,7 +471,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const before = draftScenario(current);
     const after = briefScenario(next);
     const promptChangedScenario = 'prompt' in patch && !next.selectedScenario && next.prompt.trim()
-      && (after !== 'site-selection' || briefScenario({ ...next, ...clearedOfficeSource }, true) === 'site-selection');
+      && (after !== 'site-selection' || briefScenario({ ...next, ...clearedOfficeSource }) === 'site-selection');
     const documentAttachmentChanged = 'attachments' in patch && (before === 'general-document' || after === 'general-document');
     if (before !== after && ('selectedScenario' in patch || promptChangedScenario || documentAttachmentChanged)) {
       edit({ ...patch, ...clearedOfficeSource, step: 'brief', interview: undefined, plan: current.generatedFrom,
@@ -389,7 +493,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (prior && patch.language) {
       const language = patch.language;
       const translate = (questions: PitchInterviewProgress['questions']) => questions.map(question =>
-        isInterviewQuestionId(question.id) ? interviewQuestion(question.id, language) : question);
+        !question.dynamic && isInterviewQuestionId(question.id) ? interviewQuestion(question.id, language) : question);
       interview = { ...prior, language, prepared: undefined, notices: [], questions: translate(prior.questions),
         firstRoundQuestions: prior.firstRoundQuestions && translate(prior.firstRoundQuestions) };
     } else if (prior && ('pageCount' in patch || 'audience' in patch)) {
@@ -400,7 +504,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         intake: 'audience' in patch ? {
           materials: prepared.intake?.materials ?? [],
           answers: [...prepared.intake?.answers.filter(answer => !audience(answer.id)) ?? [],
-            ...briefSource(next, true).intake?.answers.filter(answer => audience(answer.id)) ?? []].slice(-16),
+            ...briefSource(next).intake?.answers.filter(answer => audience(answer.id)) ?? []].slice(-16),
         } : prepared.intake,
       } };
     } else if (prior && patch.attachments && (after !== 'general-document' || !markdownSource(next.prompt,
@@ -419,28 +523,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     setError('');
   }
 
-  function switchMode(next: NonNullable<PitchDraftContent['mode']>) {
-    if (next === mode || switching.current) return;
-    cancelRequest();
-    setReading(false);
-    edit({ mode: next, step: next === 'guided' && interview?.questions.length ? 'interview' : 'brief' }, true);
-  }
-
   function openStep(next: PitchDraftStep) {
     if (draftRef.current.step === next || switching.current) return;
     cancelRequest();
     setReading(false);
     edit({ step: next }, true);
-  }
-
-  function openDraft(next: PitchDraftContent, status: string) {
-    saved.current = next;
-    const clean = clearStaleInternalSource(next);
-    draftRef.current = clean;
-    setDraft(clean);
-    setEdition(value => value + 1);
-    setSaveStatus(status);
-    setHome(false);
   }
 
   function followBrowser() {
@@ -466,28 +553,51 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (!fromHistory && action === 'continue' && !home && id === draftRef.current.id) return;
     if (request.current && (action === 'copy' || action === 'delete' && id !== draftRef.current.id)) return;
     switching.current = true;
+    if (action === 'home' || action === 'new' || action === 'continue') {
+      linkedDraft.current = null;
+      setLinkUnavailable(false);
+    }
     cancelRequest();
     if (action === 'home' || action === 'new' || action === 'continue') setReading(false);
     setChanging(true);
     try {
       await flush();
       if (queuedHistory.current) return;
-      if (action === 'copy' && id) await store.duplicateDraft(id);
-      if (action === 'delete' && id) await store.deleteDraft(id);
+      if (action === 'copy' && id) {
+        const copy = await store.duplicateDraft(id);
+        if (copy) watchCloudWrite(copy.id);
+      }
+      if (action === 'delete' && id) {
+        await store.deleteDraft(id, recent.find(item => item.id === id)?.updatedAt);
+        watchCloudWrite();
+      }
       if (action === 'new' || action === 'continue') {
-        const persisted = action === 'continue' && id ? await store.loadDraft(id) : undefined;
+        let lookup = action === 'continue' && id ? await store.lookupDraft(id) : undefined;
+        if (lookup?.status === 'unavailable' && id && id !== draftRef.current.id) {
+          await recordCloudStatus(store.syncCloud());
+          if (queuedHistory.current) return;
+          lookup = await store.lookupDraft(id);
+        }
+        const persisted = lookup?.status === 'found' ? lookup.draft : undefined;
         if (persisted) await store.setActiveDraftId(persisted.id);
         if (queuedHistory.current) return;
+        if (lookup?.status === 'found') store.acceptDraftVersion(lookup.draft, lookup.revision);
         const blank = id === draftRef.current.id && !hasDraftContent(draftRef.current) ? draftRef.current : undefined;
         const next = action === 'new' ? newDraft() : persisted ?? blank;
         if (next) {
-          openDraft(next, persisted ? '已自动保存' : '');
+          openDraft(next, persisted ? '已自动保存' : '', persisted?.updatedAt);
           if (!fromHistory) writeDraftLocation(next.id);
         } else {
           focusHome.current = true;
           setHome(true);
-          writeDraftLocation(null, true);
-          setError('未找到这份草稿');
+          if (lookup?.status === 'unavailable' && id) {
+            linkedDraft.current = { id, view: draftRef.current };
+            setLinkUnavailable(true);
+            if (!fromHistory) writeDraftLocation(id);
+          } else {
+            writeDraftLocation(null, true);
+            setError('未找到这份草稿');
+          }
         }
       } else if (action === 'home' || action === 'delete' && !home && id === draftRef.current.id) {
         focusHome.current = true;
@@ -496,8 +606,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       }
       if (store.hasSessionOnlyDrafts()) setSaveStatus(sessionOnlyStatus);
       setRecent(await store.listDrafts());
-    } catch {
-      setError('当前草稿尚未保存，请保留本页并重试。');
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message === '草稿已更新，请核对后再删除。'
+        ? failure.message : '当前草稿尚未保存，请保留本页并重试。');
     } finally {
       switching.current = false;
       setChanging(false);
@@ -518,6 +629,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const { deck, plan } = createPitchPreset(id, draft.language, draft.tone);
       const next = namedDraft({ ...newDraft(), prompt: plan.prompt, language: plan.language, tone: plan.tone, plan, generatedFrom: plan, deck, step: 'deck', matchesPlan: true });
       await store.saveDraft(next);
+      watchCloudWrite(next.id);
       if (queuedHistory.current) return;
       openDraft(next, store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存');
       writeDraftLocation(next.id);
@@ -552,8 +664,8 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const handleRefine = useCallback(async (input: RefinePitchRequest, signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => void) => {
     const current = draftRef.current;
     const origin = current.generatedFrom ?? current.plan;
-    const scenario = input.deck.scenario ?? origin?.scenario ?? briefScenario(current, true);
-    const fromDraft = briefSource(current, true);
+    const scenario = input.deck.scenario ?? origin?.scenario ?? briefScenario(current);
+    const fromDraft = briefSource(current);
     const includeOriginal = !input.gapPath && (scenario === 'general-document' || origin?.intake?.materials.length
       || fromDraft.intake?.materials.length);
     const currentAnswers = fromDraft.intake?.answers ?? [];
@@ -603,7 +715,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       : '重新生成会替换当前成稿中的手动修改。继续生成？')) return;
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
     const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
-    if (scenario === 'general-document') confirmed.documentMode = current.documentMode ?? plan.documentMode ?? 'enrich';
+    if (scenario === 'general-document') confirmed.documentMode = plan.documentMode ?? briefSource(current).documentMode ?? 'enrich';
     setStage(scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
       : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     generatedSelection.current = undefined;
@@ -630,7 +742,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   async function guide(current: PitchDraftContent, action: InterviewAction, signal: AbortSignal) {
     const prior = current.interview ?? emptyInterview;
     if (current.plan && !current.briefChanged) {
-      if (action === 'outline') { edit({ step: 'outline' }, true); return; }
+      if (action !== 'direct') { edit({ step: 'outline' }, true); return; }
       if (current.deck && current.matchesPlan) { edit({ step: 'deck' }, true); return; }
       const checked = pitchOutlinePlanSchema.safeParse(current.plan);
       if (!checked.success) {
@@ -645,14 +757,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const round = current.step === 'interview' && action === 'continue' ? 2 : prior.round;
       setStage('正在阅读资料…');
       const raw = await pitchRequest('interview', {
-        ...briefSource(current, true), scenario: current.selectedScenario
-          ?? (briefScenario(current, true) === 'general-document' ? 'general-document' : prior.scenario), round, skip: action !== 'continue',
+        ...briefSource(current), scenario: current.selectedScenario
+          ?? (briefScenario(current) === 'general-document' ? 'general-document' : prior.scenario), round, skip: action !== 'continue',
         askedQuestionIds: prior.askedQuestionIds,
         answers: prior.answers.map(answer => ({ ...answer, text: answer.text?.trim() })),
       }, signal);
       signal.throwIfAborted();
       const result = pitchInterviewResponseSchema.parse(raw);
-      if (result.round !== round || action !== 'continue' && result.status !== 'ready'
+      if (result.round !== round
         || result.questions.some(({ id }) => prior.askedQuestionIds.includes(id) && !prior.answers.some(answer =>
           answer.questionId === id && answer.text !== undefined && !usableInterviewAnswer(id, answer.text)))) {
         throw new Error('引导结果未能读取，请重试。');
@@ -674,7 +786,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     setStage('正在整理大纲…');
     const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', prepared, signal));
     signal.throwIfAborted();
-    if (action === 'outline') {
+    if (action !== 'direct') {
       edit({ plan, language: plan.language, tone: plan.tone, pageCount: current.pageCount ?? plan.pageCount,
         step: 'outline', briefChanged: undefined, matchesPlan: false }, true);
       return;
@@ -684,10 +796,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   async function submit(action: InterviewAction = 'continue') {
     if (request.current || switching.current || reading || adjustingOutline) return;
+    linkedDraft.current = null;
     const previous = draftRef.current;
     const current = clearStaleInternalSource(previous);
     if (current !== previous) edit(current, true);
-    if (current.step === 'brief' && current.mode === 'guided' && current.interview?.questions.length && !current.interview.prepared) {
+    if (current.step === 'brief' && current.interview?.questions.length && !current.interview.prepared) {
       edit({ step: 'interview' }, true);
       return;
     }
@@ -696,28 +809,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     request.current = controller;
     setError('');
     try {
-      if (current.step === 'interview' || current.step === 'brief' && current.mode === 'guided') {
+      if (current.step === 'interview' || current.step === 'brief') {
         if (!current.prompt.trim() && !current.attachments?.length) return;
         await guide(current, action, signal);
-      } else if (current.step === 'brief') {
-        if (!current.prompt.trim() && !current.attachments?.length) return;
-        if (current.interview || current.attachments?.some(file => file.text)) {
-          if (current.plan) edit({ step: 'outline' }, true);
-          else await guide(current, 'outline', signal);
-          return;
-        }
-        const source = briefSource(current, false);
-        const cleaned = source.prompt || '北京办公选址';
-        const savedPlan = current.plan;
-        const samePrompt = savedPlan && (cleaned === savedPlan.prompt || cleanPitchText(cleaned).text.normalize('NFKC') === savedPlan.prompt.normalize('NFKC'));
-        if (!samePrompt || current.language !== savedPlan.language || current.tone !== savedPlan.tone) {
-          setStage('正在查资料、拟大纲…');
-          const next = pitchOutlinePlanSchema.parse(await pitchRequest('plan', {
-            ...source, prompt: cleaned,
-          }, signal));
-          signal.throwIfAborted();
-          edit({ plan: next, language: next.language, tone: next.tone, step: 'outline', briefChanged: undefined, matchesPlan: false }, true);
-        } else edit({ step: 'outline' }, true);
       } else if (current.step === 'outline') {
         const checked = pitchOutlinePlanSchema.safeParse(current.plan);
         if (!checked.success) throw new Error('请补全方案标题、每页标题和要点，并检查测算条件。');
@@ -744,6 +838,18 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   const showingDeck = step === 'deck' || !!generatingDeck;
   const navigationLocked = changing || !!generatingDeck;
+  const conflictNotice = '草稿在另一设备已更新，本机版本已保留。可复制草稿继续编辑。';
+  const rejectionNotice = '草稿已保存在本机，修改后会再次同步。';
+  const formerTeamNotice = '原团队的草稿已保存在本机。';
+  const currentPending = cloudStatus.pending.includes(draft.id);
+  const cloudNotice = linkUnavailable ? '暂时无法读取云端草稿。'
+    : cloudStatus.conflicts.length ? conflictNotice : cloudStatus.rejections.length ? rejectionNotice
+    : cloudStatus.localOnly.length ? formerTeamNotice : cloudStatus.pending.length ? pendingCloudNotice : undefined;
+  const currentSaveStatus = saveStatus !== '已自动保存' ? saveStatus
+    : cloudStatus.conflicts.includes(draft.id) ? conflictNotice
+    : cloudStatus.rejections.includes(draft.id) ? rejectionNotice
+    : cloudStatus.localOnly.includes(draft.id) ? formerTeamNotice : currentPending ? pendingCloudNotice : saveStatus;
+  const retryLabel = retryingCloud ? '正在重试…' : '重试同步';
   const workspaceNavigation = <header className={styles.draftNavigation} data-canvas={showingDeck || undefined}>
     <button className={styles.homeLink} disabled={navigationLocked} type="button" onClick={() => void manage('home')}>
       <House size={18} aria-hidden="true" />PPT Studio 首页
@@ -752,16 +858,18 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       <button type="button" aria-current={!showingDeck && (step === 'brief' || step === 'interview') ? 'step' : undefined}
         disabled={navigationLocked} onClick={() => openStep('brief')}>需求</button>
       <button type="button" aria-current={!showingDeck && step === 'outline' ? 'step' : undefined}
-        disabled={navigationLocked || !plan} onClick={() => openStep('outline')}>大纲</button>
+        disabled={navigationLocked || !plan} onClick={() => openStep('outline')}>蓝图</button>
       <button type="button" aria-current={showingDeck ? 'step' : undefined}
         disabled={navigationLocked || !deck} onClick={() => openStep('deck')}>成稿</button>
     </nav>
     <div className={styles.workbenchActions}>
-      {(showingDeck ? error || saveStatus : saveStatus) && <small role="status" className={styles.saveStatus}
-        data-saved={saveStatus === '已自动保存' && !error || undefined}>
-        {saveStatus === '已自动保存' && !error && <CheckCircle2 size={14} aria-hidden="true" />}
-        {showingDeck ? error || saveStatus : saveStatus}
+      {(showingDeck ? error || currentSaveStatus : currentSaveStatus) && <small role="status" className={styles.saveStatus}
+        data-saved={currentSaveStatus === '已自动保存' && !error || undefined}>
+        {currentSaveStatus === '已自动保存' && !error && <CheckCircle2 size={14} aria-hidden="true" />}
+        {showingDeck ? error || currentSaveStatus : currentSaveStatus}
       </small>}
+      {currentPending && <button className={styles.textAction} disabled={retryingCloud || navigationLocked} type="button"
+        onClick={() => void retryCloudSync().catch(() => undefined)}>{retryLabel}</button>}
       <button className={styles.textAction} disabled={navigationLocked} type="button" onClick={() => void manage('new')}>新建演示</button>
     </div>
   </header>;
@@ -771,7 +879,9 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     <span role="status">已重置无法读取的本地草稿记录</span>
     <button className={styles.textAction} type="button" onClick={() => setRecovered(false)}>关闭提示</button>
   </div>}
-  {!home && deck && <div hidden={step !== 'deck' || !!generatingDeck} inert={changing}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
+  {!home && deck && <div hidden={step !== 'deck' || !!generatingDeck} inert={changing}
+    onInputCapture={protectDraftFromRefresh} onChangeCapture={protectDraftFromRefresh}
+    onDragStartCapture={protectDraftFromRefresh}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
     teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
     approvedProjectHref={internalDeck ? undefined : classicPitchHref(draft.projectId ?? draft.handoff?.caseProject)}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
@@ -781,6 +891,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     onRefineHistoryChange={editRefineHistory}
     loadBuildingPhotos={internalDeck ? undefined : loadBuildingPhotos}
     onDeckChange={editDeck}
+    onLocalWork={protectDraftFromRefresh}
     initialActiveSlideId={draft.activeSlideId}
     onActiveSlideChange={editActiveSlide}
     navigation={workspaceNavigation}
@@ -790,70 +901,33 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     targetPageCount={deck.generation?.targetPageCount ?? draft.pageCount ?? generatedFrom?.pageCount}
     downloadPlan={generatedFrom ?? null} /></div>}
   {home ? <PitchStudioHome heading={homeHeading} drafts={visibleDrafts} busy={changing} error={error}
-    saveNotice={saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined}
+    saveNotice={cloudNotice ?? (saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined)}
+    retrySync={linkUnavailable || cloudStatus.pending.length > 0
+      ? { label: retryLabel, disabled: retryingCloud, action: () => void retryCloudSync().catch(() => undefined) } : undefined}
     onNew={() => void manage('new')} onDraft={(action, id) => void manage(action, id)} />
   : generatingDeck ? <PitchGenerationPreview {...generatingDeck} navigation={workspaceNavigation} onCancel={cancelRequest}
     onSelect={id => { generatedSelection.current = id; }} />
-  : (step !== 'deck' || !deck) && <main className={styles.shell}>
+  : (step !== 'deck' || !deck) && <main className={styles.shell} onInputCapture={protectDraftFromRefresh} onChangeCapture={protectDraftFromRefresh}>
     {workspaceNavigation}
-    <section className={step === 'outline' ? styles.outline : mode === 'guided' ? styles.guidedWorkspace : styles.brief}>
+    <section className={step === 'outline' ? styles.outline : styles.guidedWorkspace}>
       {step === 'interview' && interview ? <GuidedInterview progress={interview} language={draft.language ?? interview.language ?? draft.handoff?.language ?? plan?.language}
         stage={stage} locked={changing} error={error} onReviewFirstRound={reviewFirstRound}
         onAnswer={editAnswer} onSubmit={action => void submit(action)} onCancel={cancelRequest} />
-      : step === 'brief' && mode === 'guided' ? <GuidedBrief key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
-        reading={reading} error={error} onReading={setReading} onChange={editBrief}
+      : step === 'brief' ? <GuidedBrief key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
+        reading={reading} error={error} onReading={readDraftMaterial} onChange={editBrief}
         onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => openStep('interview')}
         onPreset={id => void startPreset(id)} />
-      : step === 'brief' ? <div className={styles.composer}>
-        <h1>这次要做什么提案？</h1>
-        <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-          <label htmlFor="pitch-brief">客户需求</label>
-          {sourceLabel && <p>{sourceLabel}</p>}
-          <BriefAttachments key={draft.id} attachments={draft.attachments} disabled={busy || changing || reading}
-            onReading={setReading} onChange={attachments => editBrief({ attachments })}>
-          <textarea id="pitch-brief" rows={4} maxLength={MAX_PITCH_BRIEF_LENGTH} value={prompt} disabled={busy || changing}
-            placeholder="例如，为律所比较北京 CBD 和望京的办公楼，约 2,000 ㎡。用四页讲清成本、通勤与谈判空间。"
-            onChange={e => editBrief({ prompt: e.target.value })} />
-          </BriefAttachments>
-          {briefScenario(draft) === 'general-document' && <DocumentModeChoice value={draft.documentMode}
-            disabled={busy || changing || reading} onChange={documentMode => editBrief({ documentMode })} />}
-          <div className={styles.preferences}>
-            <label>提案语言<select value={draft.language ?? 'zh'} disabled={busy || changing}
-              onChange={event => editBrief({ language: event.target.value as PitchLanguage })}>
-              {Object.entries(pitchLanguageLabels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select></label>
-            <label>行业语气<select value={draft.tone ?? ''} disabled={busy || changing}
-              onChange={event => editBrief({ tone: (event.target.value || undefined) as PitchTone | undefined })}>
-              <option value="">按需求匹配</option>
-              {Object.entries(pitchTones).map(([id, tone]) => <option key={id} value={id}>{tone.label}</option>)}
-            </select></label>
-          </div>
-          <div className={styles.submit}>{stage && <button type="button" className={styles.textAction} onClick={cancelRequest}>取消</button>}
-            <button className={styles.primary} disabled={busy || changing || reading || (!prompt.trim() && !draft.attachments?.length)}>
-            {busy ? '正在查资料、拟大纲…' : '生成大纲'} <ArrowRight size={18} /></button></div>
-        </form>
-        <ScenarioChooser scenario={draft.selectedScenario} disabled={busy || changing || reading}
-          hasSource={Boolean(sourceLabel)} hasInput={Boolean(prompt.trim() || draft.attachments?.length)}
-          onChange={editBrief} onPreset={id => void startPreset(id)} />
-        {error && <p role="alert">{error}</p>}
-      </div> : plan && <>
+      : plan && <>
         <InterviewNotices notices={interview?.notices} />
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <fieldset className={styles.fieldset} disabled={busy || changing}>
-            <OutlineEditor plan={plan} onAdjusting={setAdjustingOutline} onChange={updated => edit({ plan: updated, matchesPlan: false,
+            <OutlineEditor plan={plan} onAdjusting={adjustDraftOutline} onChange={updated => edit({ plan: updated, matchesPlan: false,
               ...(updated.pageCount !== plan.pageCount && { pageCount: updated.pageCount }) })} />
           </fieldset>
           <div className={styles.footer}>{error && <p role="alert">{error}</p>}
             {stage && <button type="button" className={styles.textAction} onClick={cancelRequest}>取消生成</button>}
-            <button className={styles.primary} disabled={busy || changing || adjustingOutline}>{stage ?? (canResumeDeck ? '返回成稿' : '生成方案')} <ArrowRight size={18}/></button></div>
+            <button className={styles.primary} disabled={busy || changing || adjustingOutline}>{stage ?? (canResumeDeck ? '返回成稿' : '生成 PPT')} <ArrowRight size={18}/></button></div>
         </form></>}
     </section>
-    {step !== 'outline' && <div className={styles.modeWrap}>
-      <div className={styles.modeSwitcher} role="group" aria-label="制作模式">
-        <button type="button" aria-pressed={mode === 'guided'} disabled={changing} onClick={() => switchMode('guided')}>AI 引导直出</button>
-        <button type="button" aria-pressed={mode === 'outline'} disabled={changing} onClick={() => switchMode('outline')}>大纲模式</button>
-      </div>
-    </div>}
-    {step === 'brief' && mode === 'outline' && <div className={styles.photo} aria-hidden="true" />}
   </main>}</>;
 }
