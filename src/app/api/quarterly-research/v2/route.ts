@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { canReadQuarterlyResearch, isResearchEdition } from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, isResearchEdition, LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { loadQuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipAdapter';
 
@@ -51,7 +51,7 @@ async function serve(request: NextRequest, head = false) {
       return reject('此报告仅限管理员访问', 403);
     }
 
-    const edition = request.nextUrl.searchParams.get('edition') || '2026Q3';
+    const edition = request.nextUrl.searchParams.get('edition') || LATEST_RESEARCH_EDITION;
     if (!isResearchEdition(edition)) {
       return reject('该季度报告不可用', 404);
     }

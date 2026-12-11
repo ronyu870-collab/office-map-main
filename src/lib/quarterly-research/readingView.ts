@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ResearchEditionId } from '@/src/config/quarterlyResearch';
 import type { QuarterlyFlagshipPayload } from './flagshipTypes';
 import { formatVacancyChange } from './formatVacancyChange';
 
@@ -11,7 +12,7 @@ export function defaultHistoryMode(params: URLSearchParams): (typeof historyMode
   return 'reported';
 }
 
-export function reportedCityComparison(payload: QuarterlyFlagshipPayload) {
+export function reportedCityComparison(payload: QuarterlyFlagshipPayload<ResearchEditionId>) {
   const reported = payload.history.citySeries.filter(point => point.status === 'reported');
   const prior = reported.find(point => point.period === payload.previousId);
   const current = reported.find(point => point.period === payload.edition);
@@ -24,7 +25,7 @@ export function reportedCityComparison(payload: QuarterlyFlagshipPayload) {
   ];
 }
 
-export function reportedVacancyChanges(payload: QuarterlyFlagshipPayload) {
+export function reportedVacancyChanges(payload: QuarterlyFlagshipPayload<ResearchEditionId>) {
   return payload.metrics.filter(row => row.isCoreSubmarket).map(row => {
     const vacDeltaText = formatVacancyChange(row.vacancyQoqReported, 'number');
     const numeric = /^[+-]?\d+(?:\.\d+)?$/.test(vacDeltaText) ? Number(vacDeltaText) : null;

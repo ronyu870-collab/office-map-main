@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
-import { canReadQuarterlyResearch, isResearchEdition } from '@/src/config/quarterlyResearch';
+import { canReadQuarterlyResearch, isResearchEdition, LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -31,7 +31,7 @@ async function serve(request: NextRequest, head = false) {
     if (!canReadQuarterlyResearch(identity.callerRole, identity.isImpersonating)
       || !canReadQuarterlyResearch(identity.effectiveRole)
       || identity.caller.app_metadata?.must_change_password) return reject('此报告仅限管理员访问', 403);
-    const edition = request.nextUrl.searchParams.get('edition') || '2026Q3';
+    const edition = request.nextUrl.searchParams.get('edition') || LATEST_RESEARCH_EDITION;
     if (!isResearchEdition(edition)) return reject('该季度报告不可用', 404);
     if (head) return new NextResponse(null, { status: 204, headers: privateHeaders });
     const document = await readFile(join(process.cwd(), 'private', 'quarterly-research', `${edition}.html`), 'utf8');
