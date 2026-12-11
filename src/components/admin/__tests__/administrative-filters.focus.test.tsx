@@ -148,7 +148,7 @@ it('saves, edits and deletes a display override and reloads the list after each 
   fireEvent.change(add.getAllByRole('combobox')[0], { target: { value: 'a' } });
   fireEvent.change(add.getByPlaceholderText('例如：行政区、市场分类'), { target: { value: '行政区' } });
   fireEvent.change(add.getByPlaceholderText('例如：朝阳区-双井、产业园'), { target: { value: '朝阳区' } });
-  fireEvent.click(add.getByRole('button', { name: '新增', exact: true }));
+  fireEvent.click(add.getByRole('button', { name: '新增' }));
   expect(await screen.findByText('朝阳区')).toBeInTheDocument();
   expect(mocks.mutate).toHaveBeenNthCalledWith(1, table, 'insert', {
     building_id: 'a', field_name: 'submarket', display_label: '行政区', display_value: '朝阳区',
@@ -157,7 +157,7 @@ it('saves, edits and deletes a display override and reloads the list after each 
   fireEvent.click(screen.getByRole('button', { name: '编辑' }));
   const edit = within(screen.getByRole('dialog'));
   fireEvent.change(edit.getByPlaceholderText('例如：朝阳区-双井、产业园'), { target: { value: '朝阳区-双井' } });
-  fireEvent.click(edit.getByRole('button', { name: '保存', exact: true }));
+  fireEvent.click(edit.getByRole('button', { name: '保存' }));
   expect(await screen.findByText('朝阳区-双井')).toBeInTheDocument();
   expect(mocks.mutate).toHaveBeenNthCalledWith(2, table, 'update', {
     field_name: 'submarket', display_label: '行政区', display_value: '朝阳区-双井',

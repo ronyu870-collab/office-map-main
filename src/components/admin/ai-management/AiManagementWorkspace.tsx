@@ -58,8 +58,8 @@ function Usage({overview,budget,config}:{config:ManagementRead['config'];overvie
  {budget&&<><p>账本更新时间 {time(budget.asOf)} · 未完成结算 / 未知预留 {budget.unsettledAttempts} 次</p><div className="cc-table"><table><thead><tr><th>预算范围</th><th>周期开始日</th><th>周期</th><th>占用 USD</th></tr></thead><tbody>{budget.totals.map(t=><tr key={t.scope+t.period}><td>{t.scope}</td><td>{t.startsOn}</td><td>{t.period==='day'?'日':'月'}</td><td>{usd(t.occupiedUsd)}</td></tr>)}</tbody></table></div></>}
  </section>;
 }
-export function ManagementConsole({scope}:{scope:ManagementScope}){
- const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>('运行总览'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
+export function ManagementConsole({scope, initialGrantsSearch}:{scope:ManagementScope;initialGrantsSearch?:string}){
+ const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>(initialGrantsSearch === undefined ? '运行总览' : '权限管理'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
  const [usageFilters,setUsageFilters]=React.useState<Record<string,string>>({}),[usageDraft,setUsageDraft]=React.useState<Record<string,string>>({}),[period,setPeriod]=React.useState('24h'),[from,setFrom]=React.useState(()=>dateInput(Date.now()-86400000)),[to,setTo]=React.useState(()=>dateInput(Date.now())),[auto,setAuto]=React.useState(true),[busy,setBusy]=React.useState(false),[message,setMessage]=React.useState('正在检查访问权限…'),[dirty,setDirty]=React.useState(false),[filters,setFilters]=React.useState<Record<string,string>>({}),[draftFilters,setDraftFilters]=React.useState<Record<string,string>>({}),[reason,setReason]=React.useState(''),[emergency,setEmergency]=React.useState(false),[confirmed,setConfirmed]=React.useState(false),[rollback,setRollback]=React.useState('');
  const running=React.useRef(false),controller=React.useRef<AbortController|null>(null),stopped=React.useRef(false),lastFocus=React.useRef<HTMLElement|null>(null),detailRef=React.useRef<HTMLDivElement>(null);
  const {register,requestNavigation}=useAdminEditProtection();
@@ -67,6 +67,7 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
  const onDirty=React.useCallback((value:boolean)=>setDirty(value),[]);
  React.useEffect(()=>{if(!dirty)return;const off=register(Symbol('ai-control-editor'),async()=>window.confirm('存在未发布的修改。离开并放弃本地修改？'));const before=(e:BeforeUnloadEvent)=>e.preventDefault();window.addEventListener('beforeunload',before);return()=>{off();window.removeEventListener('beforeunload',before);};},[dirty,register]);
  const call=React.useCallback(async(input:ManagementInput,signal:AbortSignal)=>{const value=await requestAiManagement(scope,input,signal);signal.throwIfAborted();return value;},[scope]);
+ const readGrants=React.useCallback((search:string,signal:AbortSignal)=>call({action:'grants',search},signal),[call]);
  const failure=React.useCallback((error:unknown)=>{
   if(error instanceof ManagementError&&error.reason==='denied'){clear();stopped.current=true;setMessage('管理权限已失效。');}
   else if(error instanceof ManagementError&&error.reason==='conflict')setMessage('配置或目录已被其他操作更新。保留本地修改，请刷新并核对差异后重新编辑。');
@@ -95,7 +96,8 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
   const tick=async(active:AbortSignal)=>{if(c.signal.aborted||active.aborted||stopped.current||document.visibilityState!=='visible')return;await refresh();if(auto&&!stopped.current&&!c.signal.aborted&&!active.aborted)timer=setTimeout(()=>void tick(active),30000);};
   const stop=()=>{lease.abort();if(timer)clearTimeout(timer);controller.current?.abort();running.current=false;setBusy(false);};
   const start=()=>{if(document.visibilityState!=='visible')return;const active=new AbortController();lease=active;
-   if(auto&&navigator.locks)void navigator.locks.request(`colliers-ai-control-${scope.actorId}`,{ifAvailable:true,signal:active.signal},async lock=>{if(!lock){if(first){first=false;await refresh();}setMessage('另一标签页正在自动刷新，本页可手动刷新。');timer=setTimeout(start,30000);return;}await tick(active.signal);await new Promise<void>(resolve=>{if(active.signal.aborted)resolve();else active.signal.addEventListener('abort',()=>resolve(),{once:true});});}).catch(()=>{});
+   // Chrome rejects an AbortSignal on a non-blocking Web Locks request.
+   if(auto&&navigator.locks)void navigator.locks.request(`colliers-ai-control-${scope.actorId}`,{ifAvailable:true},async lock=>{if(active.signal.aborted||c.signal.aborted)return;if(!lock){if(first){first=false;await refresh();}setMessage('另一标签页正在自动刷新，本页可手动刷新。');timer=setTimeout(start,30000);return;}await tick(active.signal);await new Promise<void>(resolve=>{if(active.signal.aborted)resolve();else active.signal.addEventListener('abort',()=>resolve(),{once:true});});}).catch(()=>{});
    else void tick(active.signal);};
   const visibility=()=>{if(document.visibilityState!=='visible'){stop();clear();setMessage('页面已隐藏，刷新已停止，管理数据已清除。返回后重新核对权限。');}else start();};
   start();document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',stop);
@@ -127,17 +129,17 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
     {detail&&<div className="cc-detail" ref={detailRef} tabIndex={-1}><button onClick={()=>{setDetail(null);lastFocus.current?.focus();}}>关闭详情</button><h2>请求 {detail.request?.request_id??'不存在'}</h2><ol>{detail.events.map(e=><li key={e.event_id}><strong>{e.sequence} · {e.metadata.kind} · {time(e.at)}</strong><p>{e.metadata.provider} {e.metadata.model} · {e.metadata.errorCategory?`${labels[e.metadata.errorCategory]??e.metadata.errorCategory} · ${e.metadata.errorCode??''}`:e.metadata.errorCode??''}</p><details><summary>执行、预算和上下文元数据</summary><pre>{JSON.stringify(e.metadata,null,2)}</pre></details></li>)}</ol>{detail.hasMore&&<p>完整记录请在审计中查看。</p>}</div>}
    </section>:<p>需要独立运营读取资格。</p>)}
    {tab==='故障诊断'&&(ops?<DiagnosticsPanel data={diagnostics} act={safeAct} busy={busy} canEdit={caps.includes('emergency:write')}/>:<p>需要独立运营读取资格。</p>)}
-   {tab==='权限管理'&&(caps.includes('grants:write')?<GrantsPanel act={safeAct} busy={busy} actorId={scope.actorId} onDirty={onDirty}/>:<p>无权限管理 AI 授权。</p>)}
+   {tab==='权限管理'&&(caps.includes('grants:write')?<GrantsPanel act={safeAct} busy={busy} actorId={scope.actorId} onDirty={onDirty} initialSearch={initialGrantsSearch} readGrants={readGrants}/>:<p>无权限管理 AI 授权。</p>)}
    {tab==='评估测试'&&<EvaluationPanel evaluations={evaluations} registry={registry} act={safeAct} busy={busy} canTest={caps.includes('tests:run')}/>}
    {tab==='配置记录'&&<section><h2>配置版本与回滚</h2><ul className="cc-list">{history?.versions.map(v=><li key={v.version}><div><strong>{v.version}</strong><p>{time(v.created_at)} · 实际操作人 {v.actor_id} · {v.reason}</p><details><summary>查看完整运营配置</summary><pre>{JSON.stringify(v.config,null,2)}</pre></details>{caps.some(c=>c==='models:write'||c==='budgets:write')&&<button disabled={busy} onClick={()=>{setRollback(v.version);setConfirmed(false);}}>选择此版本回滚</button>}</div></li>)}</ul>{!history?.versions.length&&<p>尚无已发布动态版本。</p>}{rollback&&<fieldset><legend>回滚到 {rollback}</legend><p>回滚生成新版本，仍受当前权限和紧急控制约束。</p><label>回滚原因<input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>已核对历史配置与现行资格。</label><button disabled={busy||!confirmed||!reason.trim()} onClick={()=>{void (async()=>{await safeAct({action:'rollback',version:rollback,expectedRevision:read.state.revision,reason});setRollback('');})().catch(()=>{});}}>确认回滚</button></fieldset>}</section>}
   </div>}
  </div>;
 }
-export function AiManagementWorkspace(){
+export function AiManagementWorkspace({initialGrantsSearch}:{initialGrantsSearch?:string} = {}){
  const {session,status}=useAppSession(),{isImpersonating,targetUserId}=useImpersonation();
  const actorId=session?.session.user.id,sessionId=session?.sessionId;
  const scope=React.useMemo(()=>({actorId:actorId??'',sessionId:sessionId??''}),[actorId,sessionId]);
  if(status==='loading')return <p className="p-4" role="status">正在核对登录状态。</p>;
  if(status!=='authenticated'||session?.role!=='admin'||!actorId||!sessionId||session.user.id!==actorId||isImpersonating||targetUserId)return <p className="p-4" role="status">仅限当前真实管理员本人。请退出用户模拟并核对登录状态。</p>;
- return <ManagementConsole key={`${actorId}:${sessionId}`} scope={scope}/>;
+ return <ManagementConsole key={`${actorId}:${sessionId}`} scope={scope} initialGrantsSearch={initialGrantsSearch}/>;
 }

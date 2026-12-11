@@ -69,7 +69,7 @@ it('asks for consent before starting a read-only simulation and aborts it when l
     const { unmount } = render(<ImpersonationPanel operatorUserId="self" />);
     const entry = await screen.findByRole('button', { name: '模拟此用户' });
     fireEvent.click(entry);
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/陈明.*所有操作为只读/s));
+    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/陈明[\s\S]*所有操作为只读/));
     expect(start).not.toHaveBeenCalled();
 
     confirm.mockReturnValue(true);

@@ -77,13 +77,13 @@ it('keeps unsaved profile edits on dismiss until discard is confirmed', async ()
   const user = userEvent.setup();
   render(<UserManager />);
   await user.click(await screen.findByRole('button', { name: '管理' }));
-  const dialog = within(screen.getByRole('dialog'));
-  await user.type(dialog.getByLabelText('英文名'), ' West');
+  const profile = within(screen.getByRole('article', { name: 'Birch' }));
+  await user.type(profile.getByLabelText('英文名'), ' West');
   await user.keyboard('{Escape}');
-  expect(dialog.getByLabelText('英文名')).toHaveValue('Birch West');
-  await user.click(dialog.getByRole('button', { name: '关闭' }));
+  expect(profile.getByLabelText('英文名')).toHaveValue('Birch West');
+  await user.click(profile.getByRole('button', { name: '返回用户列表' }));
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('article', { name: 'Birch' })).toBeNull();
 });
 
 it('retains search for the same operator alone and guards an unfinished new user on Escape', async () => {

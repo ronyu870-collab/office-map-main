@@ -23,6 +23,12 @@ vi.mock('@/src/components/SessionProvider', () => ({
     session: { user: { id: 'admin-id' }, role: 'admin', session: { user: { id: 'admin-id' } } },
   }),
 }));
+vi.mock('@/src/components/admin/AuditLogPage', () => ({
+  AuditLogPage: ({ initialUserId }: { initialUserId?: string }) => <div>审计人员 {initialUserId}</div>,
+}));
+vi.mock('@/src/components/admin/ai-management/AiManagementWorkspace', () => ({
+  AiManagementWorkspace: ({ initialGrantsSearch }: { initialGrantsSearch?: string }) => <div>检索资格 {initialGrantsSearch}</div>,
+}));
 vi.mock('@/src/components/admin/DatabaseManagerEntry', () => ({ DatabaseManagerEntry: () => <div>数据表内容</div> }));
 vi.mock('@/src/components/admin/UserManager', () => ({ UserManager: () => <div>账号列表</div> }));
 vi.mock('@/src/components/admin/ImpersonationPanel', () => ({ ImpersonationPanel: () => <div>模拟用户目录</div> }));
@@ -131,4 +137,13 @@ it('keeps the actual notice draft when either tab or section navigation is cance
   } finally {
     confirm.mockRestore();
   }
+});
+
+it.each([
+  ['section=logs&userId=target-user', '审计人员 target-user'],
+  ['section=ai-management&tab=grants&q=target-user', '检索资格 target-user'],
+])('forwards personal profile navigation parameters for %s', async (query, content) => {
+  routing.query = query;
+  render(workspace());
+  expect(await screen.findByText(content)).toBeInTheDocument();
 });

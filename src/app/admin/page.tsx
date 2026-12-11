@@ -108,6 +108,8 @@ function AdminPageContent() {
   const title = ADMIN_SECTION_META[section].title;
   const auditView = searchParams.get('view');
   const auditUser = searchParams.get('userId');
+  const grantsSearch = section === 'ai-management' && searchParams.get('tab') === 'grants'
+    ? (searchParams.get('q') ?? '').trim().slice(0, 100) : undefined;
 
   useEffect(() => {
     if (legacyHref) router.replace(legacyHref, { scroll: false });
@@ -129,9 +131,9 @@ function AdminPageContent() {
           aria-labelledby={tab ? `admin-tab-${tab}` : undefined}
         >
           {section === 'pm' && <ProjectManagementWorkspace />}
-          {section === 'ai-management' && <AiManagementWorkspace />}
+          {section === 'ai-management' && <AiManagementWorkspace key={grantsSearch ?? 'overview'} initialGrantsSearch={grantsSearch} />}
           {tab === 'tables' && <DatabaseManager />}
-          {tab === 'accounts' && <UserManager key={operator?.userId} />}
+          {tab === 'accounts' && <UserManager key={operator ? `${operator.userId}:${operator.sessionId}` : undefined} />}
           {section === 'submissions' && <SubmissionManager />}
           {tab === 'schema' && <SchemaMap />}
           {section === 'oss' && <div className="h-full min-h-0 w-full overflow-hidden"><OSSManager userEmail={adminEmail || 'unknown'} /></div>}

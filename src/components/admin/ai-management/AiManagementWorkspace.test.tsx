@@ -40,7 +40,10 @@ describe('AI management workspace lifecycle and safe states',()=>{
  });
  it('a secondary tab reads once, retries only the lock, takes over polling and releases it when hidden',async()=>{
   vi.useFakeTimers();let available=false,released=false;
-  const lock=vi.fn(async(_name:string,_options:unknown,callback:(lock:object|null)=>Promise<void>)=>{await callback(available?{}:null);if(available)released=true;});
+  const lock=vi.fn(async(_name:string,options:LockOptions,callback:(lock:object|null)=>Promise<void>)=>{
+   if(options.ifAvailable&&options.signal)throw new DOMException('Incompatible lock options','NotSupportedError');
+   await callback(available?{}:null);if(available)released=true;
+  });
   Object.defineProperty(navigator,'locks',{value:{request:lock},configurable:true});
   render(<ManagementConsole scope={scope}/>);await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();});
   const initial=request.mock.calls.length;expect(initial).toBe(3);
@@ -67,4 +70,23 @@ describe('AI management workspace lifecycle and safe states',()=>{
   fireEvent.change(input,{target:{value:''}});expect(input).toHaveFocus();expect(input).toHaveValue('');
  });
 
+});
+
+it('preselects only the linked account after the grants permission is verified', async () => {
+ const target='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ request.mockImplementation(async (_scope,input) => input.action==='read' ? {...read(),capabilities:['grants:write']} : {
+  allowed:true,users:[{id:target,name:'合成同事',role:'editor',management:null,query:null,audit_read:null,audit_export:null,lease:null,business:null,knowledge:null}],
+ });
+ render(<ManagementConsole scope={scope} initialGrantsSearch={target}/>);
+ await screen.findByRole('group',{name:'合成同事 的独立资格'});
+ expect(screen.getByRole('button',{name:'权限管理'})).toHaveAttribute('aria-current','page');
+ expect(screen.getByLabelText('姓名或完整用户 ID')).toHaveValue(target);
+ expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'},{action:'grants',search:target}]);
+});
+
+it('does not send the linked-account query without grants permission', async () => {
+ request.mockResolvedValue({...read(),capabilities:['operations:read']});
+ render(<ManagementConsole scope={scope} initialGrantsSearch={scope.actorId}/>);
+ await screen.findByText('无权限管理 AI 授权。');
+ expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'}]);
 });
