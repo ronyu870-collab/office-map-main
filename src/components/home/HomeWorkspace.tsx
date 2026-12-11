@@ -17,7 +17,6 @@ import {
   Handshake,
   LogOut,
   Map,
-  Building2,
   Lock,
   ChartNoAxesCombined,
   UserRound,
@@ -103,13 +102,6 @@ const BUSINESS_WORKSPACES: BusinessWorkspace[] = [
     title: '研究报告中心',
     icon: BookOpen,
     artwork: { query: { module: 'research', category: 'cover-hero' }, fallbackSrc: '/pitch-studio/cover-cbd-dawn.webp' },
-  },
-  {
-    href: '/occupier-insights/v2',
-    module: 'occupier-insights',
-    title: '企业办公需求洞察',
-    icon: Building2,
-    artwork: { query: { module: 'occupier-insights', category: 'workplace-interior' }, fallbackSrc: '/occupier-insights/office-cover.webp' },
   },
 ];
 
