@@ -4,8 +4,24 @@ export type AuditTier = 'A' | 'B' | 'C';
 export type AuditDelivery = 'transaction' | 'server-durable' | 'managed-best-effort' | 'client-batch' | 'suppressed';
 export interface AuditDefinition { tier: AuditTier; label: string; delivery: AuditDelivery }
 const critical = (label: string, delivery: AuditDelivery = 'server-durable'): AuditDefinition => ({ tier: 'A', label, delivery });
+const serverOrdinary = (label: string, delivery: AuditDelivery = 'server-durable'): AuditDefinition => ({ tier: 'B', label, delivery });
 const ordinary = (label: string): AuditDefinition => ({ tier: 'B', label, delivery: 'client-batch' });
 export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
+  PPT_STUDIO_EXPORT: critical('导出 PPT Studio 文件'),
+  PITCH_EXPORT: critical('导出 Pitch Studio 提案'),
+  PITCH_SHARE_CREATE: critical('创建客户分享链接','transaction'),
+  PITCH_SHARE_UPDATE: critical('修改客户分享链接','transaction'),
+  PITCH_SHARE_REVOKE: critical('撤销客户分享链接','transaction'),
+  PPT_TEAM_SLIDE_MUTATION: serverOrdinary('保存团队范例','transaction'),
+  PPT_TEAM_SLIDE_DELETE: critical('删除团队范例','transaction'),
+  PITCH_WORKSPACE_MUTATION: serverOrdinary('更新提案模板或素材','transaction'),
+  PITCH_WORKSPACE_DELETE: critical('删除提案草稿或素材','transaction'),
+  RESEARCH_REPORT_EXPORT: critical('导出研究报告或底稿'),
+  RESEARCH_AI_GENERATE: serverOrdinary('生成 AI 研究报告'),
+  AI_CONFIG_UPDATE: critical('修改 AI 设置','transaction'),
+  AI_GRANT_UPDATE: critical('修改 AI 权限','transaction'),
+  AI_ARTIFACT_DOWNLOAD: critical('下载 AI 产物'),
+  AI_KNOWLEDGE_MUTATION: serverOrdinary('同步知识库索引','transaction'),
   DB_INSERT: critical('新增业务数据', 'transaction'), DB_UPDATE: critical('修改业务数据', 'transaction'), DB_DELETE: critical('删除业务数据', 'transaction'),
   ADMIN_FIELD_CHANGE: critical('关键业务字段变更', 'transaction'),
   QUARTERLY_RECORD_INSERT: critical('新增季度记录', 'transaction'), QUARTERLY_RECORD_UPDATE: critical('修正季度记录', 'transaction'), QUARTERLY_RECORD_DELETE: critical('删除季度记录', 'transaction'),

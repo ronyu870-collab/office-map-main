@@ -12,10 +12,11 @@ export function pitchDependencies(): PitchDependencies {
   return { client: createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(15000)]) }) } }), enabled: process.env.PITCH_STUDIO_ENABLED === 'true' };
 }
-export async function authorizePitch(request: Request, dependencies: PitchDependencies): Promise<PitchContext> {
+export async function authorizePitch(request: Request, dependencies: PitchDependencies, onVerified?: (identity: VerifiedQueryIdentity) => void): Promise<PitchContext> {
   // Reject all simulation headers, including self-targeting. A pilot must never
   // use a real admin token to expand an effective user's grants or private drafts.
   const identity = await verifyQueryIdentity(request, dependencies.client);
+  onVerified?.(identity);
   if (!dependencies.enabled) throw new Error('PITCH_DENIED');
   return { client: dependencies.client, identity, signal: AbortSignal.any([request.signal, AbortSignal.timeout(30000)]) };
 }

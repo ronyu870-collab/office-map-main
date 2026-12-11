@@ -40,7 +40,7 @@ export function AiReportRichVisuals({ conversationId, visuals }: { conversationI
           {primaryChart && <ColliersAiChart chart={primaryChart} charts={charts} visible={visible}
             onDownloadPng={exportReference && (async (chartIndex, signal) => {
               try {
-                await downloadEvidenceChartPng(conversationId, exportReference, chartIndex, signal);
+                await downloadEvidenceChartPng(conversationId, exportReference, chartIndex, signal, true);
               } catch (error) {
                 if (!signal.aborted) throw new Error(evidenceExportError(error));
               }
@@ -59,7 +59,7 @@ export function AiReportRichVisuals({ conversationId, visuals }: { conversationI
             }} />
           </div>}
           {exportReference && <div className={styles.screenOnly}>
-            <EvidenceDownload conversationId={conversationId} reference={exportReference} clientExportable={item.clientExportable} disabled={false} />
+            <EvidenceDownload conversationId={conversationId} reference={exportReference} clientExportable={item.clientExportable} disabled={false} fromResearchReport />
           </div>}
           {!!item.limitations?.length && <details className={styles.richMethod}>
             <summary>查看口径</summary>

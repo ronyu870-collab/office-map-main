@@ -1,13 +1,12 @@
-import { READING_FILE_ACTIONS, READING_TRAIL_ACTIONS } from '@/src/utils/auditRegistry';
+import { AUDIT_EVENT_REGISTRY, READING_FILE_ACTIONS, READING_TRAIL_ACTIONS } from '@/src/utils/auditRegistry';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 type AuditQuery=ReturnType<ReturnType<SupabaseClient['from']>['select']>;
-import { AUDIT_EVENT_REGISTRY } from '@/src/utils/auditRegistry';
 export const TRAIL_ACTIONS=[...READING_TRAIL_ACTIONS,'PAGE_VIEW','ENTER_MODULE','MAP_FILTER','SEARCH','VIEW_BUILDING','VIEW_BUILDING_CONTACT','VIEW_BUILDING_TREND','VIEW_BUILDING_SECTION','VIEW_BUILDING_MATERIALS','VIEW_MATERIAL_ORIGINAL','VIEW_BI_CHART','OPEN_LEASE_FORM','LOOKUP_LEASE_COMPANY_HISTORY','VIEW_USER_SUBMISSION','CLIENT_MUTATION_OBSERVED'];
 export const DATABASE_ACTIONS=['AI_FIELD_FILL','ADMIN_FIELD_CHANGE','QUARTERLY_RECORD_INSERT','QUARTERLY_RECORD_UPDATE','QUARTERLY_RECORD_DELETE','DB_INSERT','DB_UPDATE','DB_DELETE','LEASE_TRANSACTION_UPDATE','LEASE_TRANSACTION_INSERT','LEASE_TRANSACTION_DELETE','METRICS_INSERT','METRICS_UPDATE','METRICS_DELETE','LEASE_EXPIRY_REVIEW_SAVE','BUILDING_INSERT','BUILDING_UPDATE','BUILDING_DELETE'];
-export const FILE_ACTIONS=[...new Set([...READING_FILE_ACTIONS,'VIEW_BUILDING_MATERIALS','VIEW_MATERIAL_ORIGINAL','OSS_FILE_ACCESS','OSS_FILE_DOWNLOAD','OSS_UPLOAD','OSS_DELETE','OSS_BATCH_DELETE','OSS_CREATE_FOLDER','OSS_MOVE','EXPORT_DATA','EXPORT_LEASE_TRANSACTIONS','EXPORT_BACKUP','EXPORT_MAP_DATA','EXPORT_REPORT','EXPORT_TABLE','EXPORT_CHART','UPLOAD_FILE','DELETE_FILE','IMPORT_DATA','SALES_MATERIAL_IMPORT','SALES_MATERIAL_ACCESS','SALES_MATERIAL_DOWNLOAD','BUILDING_PHOTO_IMPORT','BUILDING_PHOTO_STORAGE_BACKFILL','BUILDING_PHOTO_STORAGE_BACKFILL_RECEIPT','BUILDING_PHOTO_STORAGE_BACKFILL_BACKUP','EXPORT_BUILDING_COMPARISON','AUDIT_EXPORT'])];
-export const PEOPLE_ACTIONS=['CREATE_USER','DELETE_USER','UPDATE_USER','USER_PERMISSION_CHANGE','CHANGE_PASSWORD','IMPERSONATE_START','IMPERSONATE_END','impersonate_start','impersonate_end','AUDIT_ACCESS_CHANGE'];
-export const HIGH_RISK_ACTIONS=[...PEOPLE_ACTIONS,'DELETE_PROJECT','DB_DELETE','BUILDING_DELETE','LEASE_TRANSACTION_DELETE','OSS_DELETE','OSS_BATCH_DELETE','ACCESS_DENIED','EXPORT_BACKUP','AUDIT_EXPORT','EXPORT_LEASE_TRANSACTIONS'];
+export const FILE_ACTIONS=[...new Set([...READING_FILE_ACTIONS,'VIEW_BUILDING_MATERIALS','VIEW_MATERIAL_ORIGINAL','OSS_FILE_ACCESS','OSS_FILE_DOWNLOAD','OSS_UPLOAD','OSS_DELETE','OSS_BATCH_DELETE','OSS_CREATE_FOLDER','OSS_MOVE','EXPORT_DATA','EXPORT_LEASE_TRANSACTIONS','EXPORT_BACKUP','EXPORT_MAP_DATA','EXPORT_REPORT','EXPORT_TABLE','EXPORT_CHART','UPLOAD_FILE','DELETE_FILE','IMPORT_DATA','SALES_MATERIAL_IMPORT','SALES_MATERIAL_ACCESS','SALES_MATERIAL_DOWNLOAD','BUILDING_PHOTO_IMPORT','BUILDING_PHOTO_STORAGE_BACKFILL','BUILDING_PHOTO_STORAGE_BACKFILL_RECEIPT','BUILDING_PHOTO_STORAGE_BACKFILL_BACKUP','EXPORT_BUILDING_COMPARISON','AUDIT_EXPORT','PPT_STUDIO_EXPORT','PITCH_EXPORT','RESEARCH_REPORT_EXPORT','AI_ARTIFACT_DOWNLOAD'])];
+export const PEOPLE_ACTIONS=['CREATE_USER','DELETE_USER','UPDATE_USER','USER_PERMISSION_CHANGE','CHANGE_PASSWORD','IMPERSONATE_START','IMPERSONATE_END','impersonate_start','impersonate_end','AUDIT_ACCESS_CHANGE','AI_GRANT_UPDATE'];
+export const HIGH_RISK_ACTIONS=[...PEOPLE_ACTIONS,'DELETE_PROJECT','DB_DELETE','BUILDING_DELETE','LEASE_TRANSACTION_DELETE','OSS_DELETE','OSS_BATCH_DELETE','ACCESS_DENIED','EXPORT_BACKUP','AUDIT_EXPORT','EXPORT_LEASE_TRANSACTIONS','PPT_STUDIO_EXPORT','PITCH_EXPORT','RESEARCH_REPORT_EXPORT','AI_ARTIFACT_DOWNLOAD','PITCH_SHARE_CREATE','PITCH_SHARE_UPDATE','PITCH_SHARE_REVOKE','PPT_TEAM_SLIDE_DELETE','PITCH_WORKSPACE_DELETE','AI_CONFIG_UPDATE'];
 export const HIGH_RISK_FILTER=`action_type.in.(${HIGH_RISK_ACTIONS.join(',')}),error_message.not.is.null,actor_kind.eq.unknown`;
 const string=z.string().max(500).default('');
 export const auditFiltersSchema=z.strictObject({
@@ -35,7 +34,9 @@ export function applyAuditFilters(query:AuditQuery,f:AuditFilters):AuditQuery {
  if(f.users)query=query.in('user_id',f.users);
  else if(f.excludedUsers)for(const id of f.excludedUsers)query=query.neq('user_id',id);
  if(f.excludeCodex&&!f.users)query=query.neq('user_id','codex');
- for(const [column,value] of [['action_type',f.action],['module',f.module],['auth_session_id',f.session],['device_type',f.deviceType]])if(value)query=query.eq(column,value);
+ if(f.module==='ai'||f.module==='intelligence')query=query.in('module',['ai','intelligence']);
+ else if(f.module)query=query.eq('module',f.module);
+ for(const [column,value] of [['action_type',f.action],['auth_session_id',f.session],['device_type',f.deviceType]])if(value)query=query.eq(column,value);
  for(const [column,value] of [['target_name',f.object],['ip_address',f.ip],['client_device_id',f.device]])if(value.trim())query=query.ilike(column,`%${value.trim().replaceAll('\\','\\\\').replaceAll('%','\\%').replaceAll('_','\\_')}%`);
  if(f.targetTable==='buildings'&&/^[0-9a-f-]{36}$/i.test(f.targetId)){query=query.or(`and(target_table.eq.buildings,target_id.eq.${f.targetId}),details->>building_id.eq.${f.targetId}`);}
  else {if(f.targetTable)query=query.eq('target_table',f.targetTable);if(f.targetId)query=query.eq('target_id',f.targetId);}

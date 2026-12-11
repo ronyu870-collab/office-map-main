@@ -1,3 +1,4 @@
+import { auditCoreResponse, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
 import { isAdministrationAction, runAdministration } from './administration';
 import { environmentControl, GOVERNABLE_TOOL_NAMES } from './environment';
@@ -13,6 +14,9 @@ import { configurationDiff, controlStateSchema, draftSchema, historySchema, mana
 
 const reply = (data: unknown, status=200) => Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',Vary:`Authorization, ${IMPERSONATION_REQUEST_HEADER}`}});
 export async function handleManagement(request: Request, dependencies: { client: SupabaseClient; digestKey: Uint8Array; keys?:AuditKeys }): Promise<Response> {
+  let event: CoreAuditEvent | undefined;
+  let mutationCommitted = false;
+  const fail = (response: Response) => event && !mutationCommitted ? auditCoreResponse(dependencies.client, event, response) : response;
   try {
     if (!isQuerySameOrigin(request) || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')??'')) return reply({status:'rejected'},400);
     const identity = await verifyQueryIdentity(request, dependencies.client).catch(()=>null);
@@ -22,6 +26,12 @@ export async function handleManagement(request: Request, dependencies: { client:
     const parsed=managementInputSchema.safeParse(JSON.parse(body.text!));
     if(!parsed.success)return reply({status:'rejected'},400);
     const input=parsed.data;
+    if (['grant', 'publish', 'rollback', 'emergency', 'global', 'alert_rule', 'catalog', 'inherit', 'approve'].includes(input.action)) {
+      const grant = input.action === 'grant';
+      event = { action: grant ? 'AI_GRANT_UPDATE' : 'AI_CONFIG_UPDATE', module: 'ai',
+        actorId: identity.actorId, sessionId: identity.sessionId,
+        target: grant ? '用户 AI 权限' : 'AI 运行配置', operation: input.action };
+    }
     const call=async(action:string,payload:unknown={})=>{
       if(identity.expiresAt<=Date.now())throw new Error('CONTROL_DENIED');
       const {data,error}=await dependencies.client.rpc('ai_control_manage',{p_actor:identity.actorId,p_session:identity.sessionId,p_action:action,p_input:payload})
@@ -34,7 +44,10 @@ export async function handleManagement(request: Request, dependencies: { client:
     const current=managementReadSchema.parse(await call('read',{admit:true}));
     let result:unknown;
     if(input.action==='read') result={...current,environment:environmentControl()};
-    else if(isAdministrationAction(input.action)) result=await runAdministration(input,current,dependencies.client,identity,request.signal,dependencies.keys);
+    else if(isAdministrationAction(input.action)) {
+      result=await runAdministration(input,current,dependencies.client,identity,request.signal,dependencies.keys);
+      mutationCommitted = Boolean(event);
+    }
     else if(input.action==='overview'||input.action==='tasks'||input.action==='detail'){
       if(input.action!=='detail'){
         const span=Date.parse(input.to)-Date.parse(input.from);
@@ -53,14 +66,14 @@ export async function handleManagement(request: Request, dependencies: { client:
     else if(input.action==='history')result=historySchema.parse(await call('history'));
     else {
       if(!('expectedRevision' in input))return reply({status:'rejected'},400);
-      if(input.expectedRevision!==current.state.revision)return reply({status:'conflict'},409);
+      if(input.expectedRevision!==current.state.revision)return fail(reply({status:'conflict'},409));
       if(input.action==='emergency') {
         if(!current.capabilities.includes('emergency:write'))throw new Error('CONTROL_DENIED');
       } else {
         if(!current.capabilities.includes('models:write')&&!current.capabilities.includes('budgets:write'))throw new Error('CONTROL_DENIED');
         const candidate=input.action==='publish' ? current.drafts.find(d=>d.id===input.draftId)?.config
           : input.action==='rollback' ? historySchema.parse(await call('history')).versions.find(v=>v.version===input.version)?.config : 'config' in input ? input.config : undefined;
-        if(!candidate)return reply({status:'conflict'},409);
+        if(!candidate)return fail(reply({status:'conflict'},409));
         const valid=validateControlConfig(candidate,current.models);
         if(valid.disabledTools.some(name=>!GOVERNABLE_TOOL_NAMES.has(name)))throw new Error('CONTROL_MODEL_CAPABILITY');
         if(!mayChangeConfiguration(current.config,valid,current.capabilities))throw new Error('CONTROL_DENIED');
@@ -73,7 +86,8 @@ export async function handleManagement(request: Request, dependencies: { client:
       }
       const {action,...payload}=input;
       const applied=await call(action,payload);
-      if(applied.conflict===true)return reply({status:'conflict'},409);
+      if(applied.conflict===true)return fail(reply({status:'conflict'},409));
+      mutationCommitted = Boolean(event);
       result=action==='draft' ? {draft:draftSchema.parse(applied.draft)} : {state:controlStateSchema.parse(applied.state)};
     }
     const final=managementReadSchema.parse(await call('read'));
@@ -84,11 +98,11 @@ export async function handleManagement(request: Request, dependencies: { client:
     if(input.action==='read')result={...final,environment:environmentControl()};
     return reply({status:'ready',data:result,asOf:new Date().toISOString()});
   } catch(error) {
-    if(error instanceof Error && error.message==='CONTROL_RATE_LIMIT')return reply({status:'rate_limited'},429);
-    if(error instanceof Error && error.message==='CONTROL_CONFLICT')return reply({status:'conflict'},409);
-    if(error instanceof Error && error.message==='CONTROL_DENIED')return reply({status:'denied'},403);
-    if(error instanceof z.ZodError || error instanceof SyntaxError)return reply({status:'rejected'},400);
-    if(error instanceof Error && /^CONTROL_(MODEL_|PROVIDER_|DEPLOYMENT_|FALLBACK_)/.test(error.message))return reply({status:'invalid_configuration',reason:error.message},422);
-    return reply({status:'unavailable'},503);
+    if(error instanceof Error && error.message==='CONTROL_RATE_LIMIT')return fail(reply({status:'rate_limited'},429));
+    if(error instanceof Error && error.message==='CONTROL_CONFLICT')return fail(reply({status:'conflict'},409));
+    if(error instanceof Error && error.message==='CONTROL_DENIED')return fail(reply({status:'denied'},403));
+    if(error instanceof z.ZodError || error instanceof SyntaxError)return fail(reply({status:'rejected'},400));
+    if(error instanceof Error && /^CONTROL_(MODEL_|PROVIDER_|DEPLOYMENT_|FALLBACK_)/.test(error.message))return fail(reply({status:'invalid_configuration',reason:error.message},422));
+    return fail(reply({status:'unavailable'},503));
   }
 }

@@ -1,4 +1,4 @@
-import { RELIABLE_ROUTES,unawaitedServerAuditCalls,reliableSourceGaps } from './audit-coverage-policy.mjs';
+import { CORE_AUDIT_SOURCES,RELIABLE_ROUTES,unawaitedServerAuditCalls,reliableSourceGaps } from './audit-coverage-policy.mjs';
 import { readdirSync, readFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
@@ -105,6 +105,13 @@ for (const path of serverRoutes) {
 for(const [path,markers] of RELIABLE_ROUTES){
  if(!serverRoutes.includes(path))errors.push(`${path}: stale reliable audit contract`);
  else if(!markers.every(marker=>source(path).includes(marker)))errors.push(`${path}: critical audit source missing or changed; update the reliable contract and behavioral regression together`);
+}
+
+for (const [path, markers] of CORE_AUDIT_SOURCES) {
+  const implementation = source(path);
+  if (markers.some(marker => !implementation.includes(marker)) || unawaitedServerAuditCalls(implementation).length) {
+    errors.push(`${path}: unified core audit source missing or changed; update the contract and behavioral regression together`);
+  }
 }
 
 for (const [path, rationale] of SERVER_MUTATION_AUDIT_EXEMPTIONS) {

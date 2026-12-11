@@ -1,6 +1,7 @@
 import 'server-only';
+import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { randomUUID } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { generateText, stepCountIs, tool } from 'ai';
 import { z } from 'zod';
 import { controlledSdkModel, readModelControl } from '@/src/features/colliers-ai/server/modelControl';
@@ -43,7 +44,9 @@ export function pitchJson(body: unknown, status = 200) {
   return Response.json(body, { status, headers: privateHeaders });
 }
 
-async function verifiedPitchSession(request: Request) {
+type PitchAuditContext = { client: SupabaseClient; actor: Awaited<ReturnType<typeof verifyQueryIdentity>> };
+
+async function verifiedPitchSession(request: Request, onVerified?: (context: PitchAuditContext) => void) {
   if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new Error('PITCH_IMPERSONATION');
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
@@ -55,6 +58,7 @@ async function verifiedPitchSession(request: Request) {
   });
   const client = createClient(url, secret, { auth, global: { fetch: noStoreFetch } });
   const actor = await verifyQueryIdentity(request, client);
+  onVerified?.({ client, actor });
   if (actor.actorId !== actor.effectiveUserId) throw new Error('PITCH_IMPERSONATION');
   if (process.env.PITCH_STUDIO_V2_ENABLED !== 'true') throw new Error('QUERY_DENIED');
   const getUserClient = () => {
@@ -65,8 +69,8 @@ async function verifiedPitchSession(request: Request) {
   return { request, client, actor, getUserClient };
 }
 
-async function authenticate(request: Request) {
-  const { client, actor, getUserClient } = await verifiedPitchSession(request);
+async function authenticate(request: Request, onVerified?: (context: PitchAuditContext) => void) {
+  const { client, actor, getUserClient } = await verifiedPitchSession(request, onVerified);
   const authority = await loadDataAuthority(client, actor, request.signal, 'pitch');
   if (!authority.grants.includes('query:catalog') || !authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
 
@@ -82,11 +86,27 @@ async function authenticate(request: Request) {
 type AuthenticatedPitchContext = Awaited<ReturnType<typeof authenticate>>;
 type PitchRequestContext = Omit<AuthenticatedPitchContext, 'getUserClient'>;
 
-export function withPitchRequest(handler: (context: AuthenticatedPitchContext) => Promise<Response>) {
+type PitchAuditSummary = Pick<CoreAuditEvent, 'title' | 'format' | 'targetId' | 'targetTable' | 'pageCount' | 'buildingCount'>;
+type PitchAuditOptions = Pick<CoreAuditEvent, 'action' | 'module' | 'target' | 'operation'> & { transactionAudited?: boolean };
+
+function finishPitchAudit(verified: PitchAuditContext | undefined, audit: PitchAuditOptions | undefined, summary: PitchAuditSummary, response: Response) {
+  if (!verified || !audit || (response.ok && audit.transactionAudited)) return response;
+  const { action, module, target, operation } = audit;
+  const { client, actor } = verified;
+  return auditCoreResponse(client, {
+    action, module, target, operation, ...summary, actorId: actor.actorId, sessionId: actor.sessionId,
+    format: summary.format ?? coreFileFormat(response),
+  }, response);
+}
+
+export function withPitchRequest(handler: (context: AuthenticatedPitchContext, summarize: (values: PitchAuditSummary) => void) => Promise<Response>, audit?: PitchAuditOptions) {
   return async (request: Request) => {
+    let verified: PitchAuditContext | undefined;
+    const summary: PitchAuditSummary = {};
+    const finish = (response: Response) => finishPitchAudit(verified, audit, summary, response);
     try {
-      const context = await authenticate(request);
-      const response = await handler(context);
+      const context = await authenticate(request, audit ? value => { verified = value; } : undefined);
+      const response = await handler(context, values => Object.assign(summary, values));
       if (response.ok) {
         try {
           await checkPitchAuthority(context, request.signal);
@@ -95,9 +115,9 @@ export function withPitchRequest(handler: (context: AuthenticatedPitchContext) =
           throw error;
         }
       }
-      return response;
+      return finish(response);
     } catch (error) {
-      return pitchFailure(error);
+      return finish(pitchFailure(error));
     }
   };
 }
@@ -121,17 +141,19 @@ export function pitchFailure(error: unknown) {
 export function withPitchTeamSession(handler: (context: {
   request: Request; userClient: ReturnType<Awaited<ReturnType<typeof verifiedPitchSession>>['getUserClient']>;
   client: Awaited<ReturnType<typeof verifiedPitchSession>>['client']; userId: string; sessionId: string;
-}) => Promise<Response>) {
+}) => Promise<Response>, audit?: PitchAuditOptions) {
   return async (request: Request) => {
+    let verified: PitchAuditContext | undefined;
+    const finish = (response: Response) => finishPitchAudit(verified, audit, {}, response);
     try {
-      const { client, actor, getUserClient } = await verifiedPitchSession(request);
-      return await handler({ request, client, userClient: getUserClient(), userId: actor.actorId, sessionId: actor.sessionId });
+      const { client, actor, getUserClient } = await verifiedPitchSession(request, audit ? value => { verified = value; } : undefined);
+      return finish(await handler({ request, client, userClient: getUserClient(), userId: actor.actorId, sessionId: actor.sessionId }));
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
-      if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再使用团队收藏。', code }, 403);
-      if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '登录已失效，请重新登录。' }, 401);
-      if (code === 'QUERY_DENIED') return pitchJson({ error: '当前账号没有使用团队收藏的权限。' }, 403);
-      return pitchJson({ error: '团队收藏暂时无法打开，请重试。' }, 503);
+      if (code === 'PITCH_IMPERSONATION') return finish(pitchJson({ error: '请退出模拟身份后再使用团队收藏。', code }, 403));
+      if (code === 'QUERY_UNAUTHENTICATED') return finish(pitchJson({ error: '登录已失效，请重新登录。' }, 401));
+      if (code === 'QUERY_DENIED') return finish(pitchJson({ error: '当前账号没有使用团队收藏的权限。' }, 403));
+      return finish(pitchJson({ error: '团队收藏暂时无法打开，请重试。' }, 503));
     }
   };
 }

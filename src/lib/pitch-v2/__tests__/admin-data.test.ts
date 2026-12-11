@@ -65,7 +65,7 @@ beforeEach(() => {
     throw new Error('Unexpected RPC ' + name);
   });
   mocks.from.mockImplementation(table => {
-    const chain = { select: () => chain, in: () => chain, eq: () => chain, is: () => chain, not: () => chain,
+    const chain = { insert: async () => ({ error: null }), select: () => chain, in: () => chain, eq: () => chain, is: () => chain, not: () => chain,
       order: () => chain, range: () => chain, abortSignal: async () => ({ data: table === 'buildings' ? [building] : [], error: null }) };
     return chain;
   });

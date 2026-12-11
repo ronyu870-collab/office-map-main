@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { randomBytes } from 'node:crypto';
 import { pitchCommandSchema, pitchReadSchema } from './contracts/api';
 import { authorizePitch, digest, pitchRpc, type PitchDependencies } from './data/store';
@@ -12,17 +13,25 @@ const headers = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-
 const reply = (body: unknown, status = 200) => Response.json(body, { status, headers });
 const queuedExport = z.object({ state: z.literal('pending'), stage: z.literal('queued') });
 export async function handlePitchRequest(request: Request, dependencies: PitchDependencies, schedule?: (task: () => Promise<void>) => void): Promise<Response> {
+  let event: CoreAuditEvent | undefined;
+  const finishFailure = (response: Response) => event ? auditCoreResponse(dependencies.client, event, response) : response;
   try {
     if (request.headers.has(IMPERSONATION_REQUEST_HEADER))
       return reply({ error: '请退出模拟身份后再打开 PPT Studio。', code: 'PITCH_IMPERSONATION' }, 403);
-    const ctx = await authorizePitch(request, dependencies);
-    if (!isQuerySameOrigin(request)) return reply({ error: '请求来源不受信任。' }, 403);
+    const isDownload = request.method === 'GET' && new URL(request.url).searchParams.get('action') === 'download';
+    const ctx = await authorizePitch(request, dependencies, identity => {
+      if (isDownload) event = { action: 'PITCH_EXPORT', module: 'pitch', actorId: identity.actorId,
+        sessionId: identity.sessionId, target: '提案文件', operation: 'download' };
+    });
+    if (!isQuerySameOrigin(request)) return finishFailure(reply({ error: '请求来源不受信任。' }, 403));
     if (request.method === 'GET') {
       const parsed = pitchReadSchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
-      if (!parsed.success) return reply({ error: '读取参数不合法。' }, 400);
+      if (!parsed.success) return finishFailure(reply({ error: '读取参数不合法。' }, 400));
       if (parsed.data.action === 'download') {
         const file = await downloadArtifact(ctx, parsed.data);
-        return new Response(Buffer.from(file.bytes), { headers: { ...headers, 'Content-Type': file.mime, 'Content-Disposition': `attachment; filename="pitch.${file.filename.split('.').pop()}"; filename*=UTF-8''${encodeURIComponent(file.filename)}` } });
+        const response = new Response(Buffer.from(file.bytes), { headers: { ...headers, 'Content-Type': file.mime, 'Content-Disposition': `attachment; filename="pitch.${file.filename.split('.').pop()}"; filename*=UTF-8''${encodeURIComponent(file.filename)}` } });
+        return auditCoreResponse(dependencies.client, { ...event!, targetId: parsed.data.projectId,
+          targetTable: 'pitch_projects', format: coreFileFormat(response) }, response);
       }
       const data = await pitchRpc(ctx, parsed.data);
       if (parsed.data.action === 'export_status' && schedule && queuedExport.safeParse(data).success) {
@@ -45,6 +54,10 @@ export async function handlePitchRequest(request: Request, dependencies: PitchDe
     const parsed = pitchCommandSchema.safeParse(raw);
     if (!parsed.success) return reply({ error: '参数不合法，请检查输入。' }, 400);
     const command = parsed.data;
+    if (command.action === 'export_start' || command.action === 'export') {
+      event = { action: 'PITCH_EXPORT', module: 'pitch', actorId: ctx.identity.actorId,
+        sessionId: ctx.identity.sessionId, target: '提案文件', operation: 'export' };
+    }
     let result: unknown;
     if (command.action === 'export_start') {
       if (!schedule) throw new Error('PITCH_WORKER_UNAVAILABLE');
@@ -64,12 +77,12 @@ export async function handlePitchRequest(request: Request, dependencies: PitchDe
     return reply(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
-    if (error instanceof LayoutError) return reply({ error: error.detail, code: error.code }, 422);
-    if (error instanceof ExportEligibilityError) return reply({ error: '所选页面未通过披露检查。', ...error.report }, 403);
-    if (message === 'QUERY_UNAUTHENTICATED') return reply({ error: '登录已失效，请重新登录。' }, 401);
-    if (['PITCH_DENIED', 'QUERY_DENIED'].includes(message)) return reply({ error: '当前账号没有使用该功能或访问所选资料的权限。' }, 403);
-    if (['PITCH_CONFLICT', 'PITCH_SOURCE_CHANGED'].includes(message)) return reply({ error: '记录已变化或重试内容不同，请重新读取。' }, 409);
-    if (['PITCH_INVALID', 'PITCH_LAYOUT_CAPACITY', 'PITCH_LANGUAGE_UNAVAILABLE', 'PITCH_IMAGE_REQUIRED', 'PITCH_PAGE_LIMIT', 'PITCH_SINGLE_PAGE_REQUIRED', 'PITCH_THEME_REPAGINATION', 'PITCH_ASYNC_REQUIRED'].includes(message)) return reply({ error: message === 'PITCH_ASYNC_REQUIRED' ? '此项目请使用后台导出任务。' : '内容超出模板容量、缺少数据或语言不匹配，请检查素材；主题分页变化时请另建项目。', code: message }, 422);
-    return reply({ error: 'Pitch Studio 暂时无法完成操作，请稍后重试。' }, 503);
+    if (error instanceof LayoutError) return finishFailure(reply({ error: error.detail, code: error.code }, 422));
+    if (error instanceof ExportEligibilityError) return finishFailure(reply({ error: '所选页面未通过披露检查。', ...error.report }, 403));
+    if (message === 'QUERY_UNAUTHENTICATED') return finishFailure(reply({ error: '登录已失效，请重新登录。' }, 401));
+    if (['PITCH_DENIED', 'QUERY_DENIED'].includes(message)) return finishFailure(reply({ error: '当前账号没有使用该功能或访问所选资料的权限。' }, 403));
+    if (['PITCH_CONFLICT', 'PITCH_SOURCE_CHANGED'].includes(message)) return finishFailure(reply({ error: '记录已变化或重试内容不同，请重新读取。' }, 409));
+    if (['PITCH_INVALID', 'PITCH_LAYOUT_CAPACITY', 'PITCH_LANGUAGE_UNAVAILABLE', 'PITCH_IMAGE_REQUIRED', 'PITCH_PAGE_LIMIT', 'PITCH_SINGLE_PAGE_REQUIRED', 'PITCH_THEME_REPAGINATION', 'PITCH_ASYNC_REQUIRED'].includes(message)) return finishFailure(reply({ error: message === 'PITCH_ASYNC_REQUIRED' ? '此项目请使用后台导出任务。' : '内容超出模板容量、缺少数据或语言不匹配，请检查素材；主题分页变化时请另建项目。', code: message }, 422));
+    return finishFailure(reply({ error: 'Pitch Studio 暂时无法完成操作，请稍后重试。' }, 503));
   }
 }

@@ -230,8 +230,12 @@ describe('PPT Studio general Markdown department stress', () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
     vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-only');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', '');
+    vi.stubGlobal('fetch', vi.fn(async input => {
+      if (String(input) !== 'https://example.invalid/rest/v1/audit_logs') throw new Error('Unexpected request');
+      return new Response(null, { status: 201 });
+    }));
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
   it('redacts HR names from the canvas, PDF, PPTX and speaker notes while preserving role labels', async () => {
     const fields = ['员工姓名', '候选人姓名', '应聘者姓名', '面试者姓名', '入职人员姓名', '员工实名', '候选人',

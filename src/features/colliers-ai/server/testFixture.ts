@@ -255,9 +255,17 @@ export function fixture() {
     }
     throw new Error(name);
   });
+  const coreAudit: Record<string, unknown>[] = [];
+  let coreAuditUnavailable = false;
   function from(table: string) {
     const where: Record<string, unknown> = {};
     const chain = {
+      insert: async (row: Record<string, unknown>) => {
+        if (table !== 'audit_logs') throw new Error('Unexpected insert into ' + table);
+        if (coreAuditUnavailable) return { error: { code: 'XX000' } };
+        coreAudit.push(row);
+        return { error: null };
+      },
       select: (columns: string) => { where.columns = columns; return chain; }, order: () => chain, limit: () => chain,
       eq: (key: string, value: string) => { where[key] = value; return chain; },
       in: (key: string, values: string[]) => { where[key] = values; return chain; },
@@ -299,5 +307,5 @@ export function fixture() {
     },
     remove: async (paths: string[]) => { paths.forEach(path => files.delete(path)); return { error: null }; },
   }) } } as unknown as SupabaseClient;
-  return { client, settings, files, storageReads, auditStates, calls, control, knowledge, catalogBuildings, stackingUnits, submarketProfiles, supplyRecords, feedback };
+  return { client, settings, files, coreAudit, disableCoreAudit: () => { coreAuditUnavailable = true; }, storageReads, auditStates, calls, control, knowledge, catalogBuildings, stackingUnits, submarketProfiles, supplyRecords, feedback };
 }

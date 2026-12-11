@@ -34,6 +34,8 @@ function chain(data: unknown, error: unknown = null) {
   return builder;
 }
 
+const auditInsert = vi.fn<(row: unknown) => Promise<{ error: null }>>();
+
 beforeEach(() => {
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.invalid');
@@ -41,6 +43,8 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-public');
   mocks.create.mockImplementation((_url, key) => key === 'test-service' ? mocks.service : mocks.user);
   mocks.verify.mockResolvedValue({ actorId: owner, effectiveUserId: owner, sessionId });
+  auditInsert.mockReset().mockResolvedValue({ error: null });
+  mocks.service.from.mockImplementation(table => table === 'audit_logs' ? { insert: auditInsert } : chain(null));
 });
 
 afterEach(() => { vi.unstubAllEnvs(); vi.resetAllMocks(); });
@@ -164,4 +168,14 @@ it('团队列表拒绝没有收藏权限的身份', async () => {
   expect((await GET(request('GET'))).status).toBe(403);
   expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_has_access', { p_actor: owner, p_session: sessionId });
   expect(mocks.user.from).not.toHaveBeenCalled();
+});
+
+
+it('记录已核验账号被拒绝删除团队范例，保留原有权限结果', async () => {
+  mocks.service.rpc.mockReturnValue(chain(null, { code: '42501' }));
+  const response = await DELETE(request('DELETE', undefined, '?id=' + id));
+  expect(response.status).toBe(403);
+  expect(auditInsert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'PPT_TEAM_SLIDE_DELETE',
+    user_id: owner, auth_session_id: sessionId, module: 'ppt-studio', target_name: '团队范例',
+    details: expect.objectContaining({ outcome: 'denied' }) }));
 });

@@ -14,7 +14,7 @@ export interface BadgeStyle {
   className: string;
 }
 
-const MODULE_LABELS: Record<string, string> = {
+export const AUDIT_MODULE_LABELS: Record<string, string> = {
   home: '首页',
   map: '楼宇地图',
   compare: '楼宇对比',
@@ -24,21 +24,26 @@ const MODULE_LABELS: Record<string, string> = {
   oss: '研究资料库',
   admin: '管理后台',
   bi: '商业分析',
-  intelligence: '业务智能',
+  pitch: 'Pitch Studio',
+  'ppt-studio': 'PPT Studio',
+  intelligence: 'Colliers AI',
+  ai: 'Colliers AI',
+  research: '研究报告中心',
+  'dev-plans': '开发计划',
   settings: '修改密码',
   login: '登录页',
 };
 
 function moduleLabel(value: unknown): string {
   const key = typeof value === 'string' ? value.trim() : '';
-  return MODULE_LABELS[key] || key || '未知模块';
+  return AUDIT_MODULE_LABELS[key] || key || '未知模块';
 }
 
 function pageLabel(value: unknown): string {
   const page = typeof value === 'string' ? value.trim() : '';
   if (!page || page === '/') return '首页';
   const moduleKey = page.split('/').filter(Boolean)[0] || 'home';
-  return MODULE_LABELS[moduleKey] || page;
+  return AUDIT_MODULE_LABELS[moduleKey] || page;
 }
 
 function periodLabel(year: unknown, quarter: unknown): string {
@@ -59,6 +64,44 @@ function exportDataLabel(payload: Record<string, any>): string {
   return byType[type] || String(payload.dataset ?? payload.export_type ?? payload.exportType ?? '数据');
 }
 
+const fileFormats: Record<string, string> = {
+  csv: 'CSV', svg: 'SVG', pptx: 'PPT', pdf: 'PDF', xlsx: 'Excel', docx: 'Word', png: 'PNG', zip: 'ZIP',
+  csv_zip: 'CSV 压缩包', svg_zip: 'SVG 压缩包', png_zip: 'PNG 压缩包',
+};
+
+function coreDescription(action: string, payload: Record<string, unknown>): string | undefined {
+  const title = typeof payload.target_name === 'string' && payload.target_name.trim() ? '《' + payload.target_name + '》' : '';
+  const format = typeof payload.format === 'string' ? fileFormats[payload.format] : '';
+  const pages = typeof payload.page_count === 'number' && payload.page_count > 0 ? '（' + payload.page_count + ' 页）' : '';
+  switch (action) {
+    case 'PPT_STUDIO_EXPORT':
+    case 'PITCH_EXPORT': {
+      const verb = payload.operation === 'download' || payload.operation === 'original' ? '下载了' : '导出了';
+      return verb + ' ' + (format || (payload.operation === 'original' ? '提案素材原件' : '提案')) + title + pages;
+    }
+    case 'PITCH_SHARE_CREATE': return '创建了客户分享链接' + title;
+    case 'PITCH_SHARE_UPDATE': return '修改了客户分享链接' + title;
+    case 'PITCH_SHARE_REVOKE': return '撤销了客户分享链接' + title;
+    case 'PPT_TEAM_SLIDE_MUTATION': return '保存了团队范例';
+    case 'PPT_TEAM_SLIDE_DELETE': return '删除了团队范例';
+    case 'PITCH_WORKSPACE_MUTATION': return '更新了提案模板或素材' + title;
+    case 'PITCH_WORKSPACE_DELETE': return (['asset_save', 'library_document_save'].includes(String(payload.operation)) ? '归档了提案素材' : '删除了提案草稿或素材') + title;
+    case 'RESEARCH_REPORT_EXPORT': return '导出了研报或底稿' + title + (format ? '（' + format + '）' : '');
+    case 'RESEARCH_AI_GENERATE': return (payload.operation === 'prepare_view' ? '生成了 AI 研究报告视图' : '生成了 AI 研究报告') + title;
+    case 'AI_CONFIG_UPDATE':
+      return payload.operation === 'rollback' ? '恢复了以前的 AI 设置'
+        : payload.operation === 'emergency' || payload.operation === 'global' ? '修改了 AI 的服务开关'
+        : '更新了 AI 的模型、路由或预算设置';
+    case 'AI_GRANT_UPDATE': {
+      const person = typeof payload.target_name === 'string' ? payload.target_name : '';
+      return payload.grant_enabled === false ? '撤销了' + (person ? person + '的' : '') + ' AI 访问权限'
+        : '修改了' + (person ? person + '的' : '') + ' AI 访问权限';
+    }
+    case 'AI_ARTIFACT_DOWNLOAD': return '下载了' + (format ? ' ' + format : '') + (payload.operation === 'original' ? ' AI 参考资料原件' : ' AI 产物') + title;
+    case 'AI_KNOWLEDGE_MUTATION': return '更新了知识库的检索内容';
+  }
+}
+
 // ─── 翻译引擎 ────────────────────────────────────────────────────────────────
 
 /**
@@ -66,6 +109,14 @@ function exportDataLabel(payload: Record<string, any>): string {
  */
 export function parseAuditLog(action: string, payload: Record<string, any> = {}): string {
   const p = payload ?? {};
+  const actionKey = action.toUpperCase();
+  const summary = coreDescription(actionKey, p);
+  if (summary) {
+    if (p.outcome === 'denied' || p.outcome === 'failed') {
+      return AUDIT_EVENT_REGISTRY[actionKey].label + (p.outcome === 'denied' ? '时被拒绝' : '失败');
+    }
+    return summary;
+  }
 
   switch (action) {
     case 'AI_FIELD_FILL': {

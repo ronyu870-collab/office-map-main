@@ -15,22 +15,29 @@ vi.mock('../recovery', () => ({
     ...(state.answerSelection ? { answerSelection: state.answerSelection } : {}), redactionTypes: [], recheck: async () => { if (state.revoked) throw new Error('QUERY_DENIED'); } }; },
 }));
 import { handleResultRecovery } from '../recoveryHttp';
-beforeEach(() => { state.result = buildListResult(fixture(), ['height']); state.answerSelection = null; state.exportAllowed = true; state.revoked = false; state.archiveReads = 0; });
+const insert = vi.fn<(row: unknown) => Promise<{ error: null }>>();
+beforeEach(() => { insert.mockReset().mockResolvedValue({ error: null }); state.result = buildListResult(fixture(), ['height']); state.answerSelection = null; state.exportAllowed = true; state.revoked = false; state.archiveReads = 0; });
 async function download(rowIndexes: number[], resultId?: string, format: 'xlsx' | 'csv_zip' = 'xlsx') {
   const result = state.result as { resultId: string };
   const rpc = vi.fn(() => ({ abortSignal: () => Promise.resolve({ data: { event_id: crypto.randomUUID(), sequence: 1, event_hash: 'a'.repeat(64), replayed: false }, error: null }) }));
   const request = new Request('http://localhost/api/intelligence/query/artifact', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer synthetic' }, body: JSON.stringify({ requestId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', resultId: resultId ?? result.resultId, action: 'export', format, selection: { kind: 'selected', rowIndexes } }) });
-  return handleResultRecovery(request, { client: { rpc } as unknown as SupabaseClient, enabled: true, keys: { keyId: 'test', encryptionKey: new Uint8Array(32).fill(1), digestKey: new Uint8Array(32).fill(2) } }, 'artifact');
+  return handleResultRecovery(request, { client: { rpc, from: (table: string) => { expect(table).toBe('audit_logs'); return { insert }; } } as unknown as SupabaseClient, enabled: true, keys: { keyId: 'test', encryptionKey: new Uint8Array(32).fill(1), digestKey: new Uint8Array(32).fill(2) } }, 'artifact');
 }
 it('delivers real XLSX selected rows through the authenticated recovery/artifact HTTP path', async () => {
   const response = await download([1]); expect(response.status).toBe(200);
   expect(response.headers.get('content-type')).toContain('spreadsheetml');
   const workbook = XLSX.read(new Uint8Array(await response.arrayBuffer()), { type: 'array' });
   const rows = XLSX.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 }) as unknown[][];
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'AI_ARTIFACT_DOWNLOAD',
+    user_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', module: 'ai', target_name: 'AI 产物文件',
+    details: expect.objectContaining({ outcome: 'success', format: 'xlsx', correlation_id: expect.any(String) }) }));
   expect(rows).toHaveLength(2); expect(rows[1]).toContain('B座'); expect(rows[1]).toContain(198);
 });
 it('denies missing export grants before reading the archive and rejects forged selections', async () => {
   state.exportAllowed = false; expect((await download([0])).status).toBe(403); expect(state.archiveReads).toBe(0);
+  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'AI_ARTIFACT_DOWNLOAD',
+    user_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', module: 'ai', target_name: 'AI 产物文件',
+    details: expect.objectContaining({ outcome: 'denied' }) }));
   state.exportAllowed = true;
   const invalid = await download([99]);
   expect(invalid.status).toBe(422);

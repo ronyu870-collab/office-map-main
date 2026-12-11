@@ -27,3 +27,29 @@ it('finds all canonical downloads, photos and content observations in files and 
  for(const action of ['BUILDING_PHOTO_ACCESS','BUILDING_PHOTO_DOWNLOAD','VIEW_BUILDING_PHOTO','VIEW_MATERIAL_CONTENT','SALES_MATERIAL_DOWNLOAD','OSS_FILE_DOWNLOAD','STACKING_PLAN_EXPORT','STACKING_PLAN_ORIGINAL_DOWNLOAD'])expect(actions).toContain(action);
  expect(requests[0].searchParams.get('or')).toContain('details->>correlation_id.eq.');
 });
+
+it('selects core module files, high-risk actions and personnel changes via the actual PostgREST query builder', async () => {
+  const requests: URL[] = [];
+  const client = createClient('https://example.supabase.co', 'synthetic', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: async input => { requests.push(new URL(String(input))); return Response.json([]); } },
+  });
+  const run = (filters: unknown) => applyAuditFilters(client.from('audit_logs').select('id'), auditFiltersSchema.parse(filters));
+  await run({ view: 'files', module: 'research', outcome: 'success' });
+  await run({ view: 'security', module: 'ppt-studio' });
+  await run({ view: 'people', module: 'ai', action: 'AI_GRANT_UPDATE' });
+  const files = requests[0].searchParams;
+  expect(files.get('module')).toBe('eq.research');
+  for (const action of ['PPT_STUDIO_EXPORT', 'PITCH_EXPORT', 'RESEARCH_REPORT_EXPORT', 'AI_ARTIFACT_DOWNLOAD'])
+    expect(files.get('action_type')).toContain(action);
+  expect(files.getAll('or').join(' ')).toContain('details->>outcome.eq.success');
+
+  const security = requests[1].searchParams;
+  expect(security.get('module')).toBe('eq.ppt-studio');
+  for (const action of ['PITCH_SHARE_CREATE', 'PITCH_SHARE_REVOKE', 'PPT_TEAM_SLIDE_DELETE', 'PITCH_WORKSPACE_DELETE', 'AI_CONFIG_UPDATE'])
+    expect(security.get('or')).toContain(action);
+
+  const people = requests[2].searchParams;
+  expect(people.get('module')).toBe('in.(ai,intelligence)');
+  expect(people.getAll('action_type')).toEqual([expect.stringContaining('AI_GRANT_UPDATE'), 'eq.AI_GRANT_UPDATE']);
+});

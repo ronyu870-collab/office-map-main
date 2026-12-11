@@ -21,6 +21,10 @@ vi.mock('@/src/lib/business-core', async original => ({
 }));
 
 const deck = createSampleSiteSelectionDeck();
+const actorId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const audit = vi.fn<typeof fetch>();
+const auditRow = () => JSON.parse(String(audit.mock.calls.at(-1)?.[1]?.body));
 const access = { grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' };
 const post = (body: unknown, authenticated = true) => POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
   method: 'POST',
@@ -29,7 +33,12 @@ const post = (body: unknown, authenticated = true) => POST(new Request('http://l
 }));
 
 beforeEach(() => {
-  mocks.verify.mockReset().mockResolvedValue({});
+  mocks.verify.mockReset().mockResolvedValue({ actorId, effectiveUserId: actorId, sessionId });
+  audit.mockReset().mockImplementation(async input => {
+    expect(String(input)).toBe('https://example.invalid/rest/v1/audit_logs');
+    return new Response(null, { status: 201 });
+  });
+  vi.stubGlobal('fetch', audit);
   mocks.authority.mockReset().mockResolvedValue(access);
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
@@ -51,6 +60,7 @@ describe('Pitch Studio V2 export security', () => {
   it('returns 401 before rendering for an anonymous caller', async () => {
     expect((await post({ deck, format: 'pptx' }, false)).status).toBe(401);
     expect(mocks.verify).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it('returns 401 when the session cannot be verified', async () => {
@@ -62,6 +72,8 @@ describe('Pitch Studio V2 export security', () => {
   it('returns 403 when Pitch V2 is disabled', async () => {
     vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
     expect((await post({ deck, format: 'pdf' })).status).toBe(403);
+    expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_EXPORT', user_id: actorId, auth_session_id: sessionId,
+      module: 'ppt-studio', target_name: '提案文件', details: { outcome: 'denied' } });
     expect(mocks.verify).toHaveBeenCalledOnce();
     expect(mocks.authority).not.toHaveBeenCalled();
   });
@@ -77,6 +89,7 @@ describe('Pitch Studio V2 export security', () => {
     expect(response.status).toBe(403);
     expect(response.headers.get('Content-Disposition')).toBeNull();
     expect(mocks.authority).toHaveBeenCalledTimes(2);
+    expect(auditRow().details.outcome).toBe('denied');
   });
 
   it.each([
@@ -106,12 +119,12 @@ describe('Pitch Studio V2 export security', () => {
         name, facts: [{ label: '位置', value: '望京' }, { label: '用途', value: '写字楼' }], image,
       })) },
     };
-    const fetchSpy = vi.fn();
+    const fetchSpy = vi.fn<typeof fetch>().mockImplementation(audit);
     vi.stubGlobal('fetch', fetchSpy);
     const response = await post({ deck: { ...deck, slides: [slides[kind as keyof typeof slides]] }, format: 'pdf' });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('图片') });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.map(call => String(call[0]))).toEqual(['https://example.invalid/rest/v1/audit_logs']);
   });
 
   it.each([{ handoffFingerprint: 'a'.repeat(64) }, { restrictedSource: true }])(
@@ -152,6 +165,9 @@ describe('Pitch Studio V2 export security', () => {
     if (format === 'pptx') expect((await JSZip.loadAsync(bytes)).file(/^ppt\/slides\/slide\d+\.xml$/)).toHaveLength(deck.slides.length + 1);
     else expect((await PDFDocument.load(bytes)).getPageCount()).toBe(deck.slides.length + 1);
     expect(mocks.authority).toHaveBeenCalledTimes(2);
+    expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_EXPORT', user_id: actorId, module: 'ppt-studio',
+      target_name: deck.title, details: { outcome: 'success', format, page_count: deck.slides.length + 1 } });
+    expect(auditRow().details).not.toHaveProperty('slides');
   });
 
   it.each([['pptx', 'PK'], ['pdf', '%PDF-']])('returns the full 19-page sample as %s', async (format, signature) => {
@@ -179,4 +195,11 @@ describe('Pitch Studio V2 export security', () => {
       await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining('方案') });
     }
   });
+});
+
+it('withholds an otherwise authorized file when the unified audit insert fails', async () => {
+  audit.mockResolvedValueOnce(Response.json({ message: 'synthetic write failure' }, { status: 500 }));
+  const { status, headers } = await post({ deck, format: 'pptx' });
+  expect(status).toBe(503);
+  expect(headers.has('Content-Disposition')).toBe(false);
 });
