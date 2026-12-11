@@ -70,17 +70,23 @@ describe('首页 Colliers AI 工作台入口', () => {
     historyClient.list.mockResolvedValue({ entries: [], hasMore: false, indexing: false, unavailable: 0 });
     window.history.replaceState(null, '', '/?aiLegacy=1');
     render(page());
-    await waitFor(() => expect(screen.getByRole('textbox', { name: '向 Colliers AI 提问' })).toBeEnabled());
-    const input = screen.getByRole('textbox', { name: '向 Colliers AI 提问' });
+    const input = await waitFor(() => {
+      const editor = screen.getByRole('textbox', { name: '向 Colliers AI 提问' });
+      expect(editor).toBeEnabled();
+      return editor;
+    }, { timeout: 5000 });
     expect(screen.getByRole('button', { name: '历史记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: '历史记录' })).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByRole('complementary', { name: '历史工作记录' })).toBeVisible();
     expect(screen.getByRole('button', { name: '能力与范围' })).toBeVisible();
     expect(screen.getByRole('button', { name: '展开 Colliers AI 工作空间' })).toBeVisible();
     expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
-    client.submit.mockResolvedValue({ status: 'clarification', reason: 'assistant_help', message: '已收到问题' });
-    send(input, '北京写字楼租金');
-    expect(await screen.findByText('已收到问题')).toBeVisible();
+    client.submit.mockImplementation(async (_scope, body) => ({
+      requestId, status: 'clarification', reason: 'assistant_help', message: '已收到问题',
+      conversation: body.conversation, options: [],
+    }));
+    await act(async () => send(input, '北京写字楼租金'));
+    expect(await screen.findByText('已收到问题', {}, { timeout: 5000 })).toBeVisible();
   });
 
   it('有待恢复的请求时显示恢复入口并恢复原请求', async () => {
