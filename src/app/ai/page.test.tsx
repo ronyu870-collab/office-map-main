@@ -673,7 +673,7 @@ describe('/ai', () => {
       controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_trend', toolCallId: 'trend', input: { metric: 'rent' } });
     }) });
     render(<AiPage />);
-    const example = await screen.findByRole('button', { name: /核查 2026Q3 的正式样本覆盖/ });
+    const example = await screen.findByRole('button', { name: /核查最新已发布季度的正式样本覆盖/ });
     fireEvent.click(example);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
     await sendQuestion();

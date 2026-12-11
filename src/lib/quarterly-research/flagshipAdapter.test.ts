@@ -1,8 +1,21 @@
 // @vitest-environment node
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient } from '@supabase/supabase-js';
 
 vi.mock('server-only', () => ({}));
+
+const fixtureFiles = vi.hoisted(() => new Map<string, string>());
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const real = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    async readFile(path: string, encoding: BufferEncoding) {
+      return fixtureFiles.get(path) ?? real.readFile(path, encoding);
+    },
+  };
+});
 
 import {
   clearQuarterlyFlagshipCacheForTests,
@@ -18,13 +31,27 @@ const actor = {
 
 beforeEach(() => {
   clearQuarterlyFlagshipCacheForTests();
+  fixtureFiles.clear();
 });
+
+function addPackFile(edition: string, name: string, content: string) {
+  fixtureFiles.set(join(process.cwd(), 'private', 'quarterly-research', 'source', edition, '季度内容包', name), content);
+}
+
+function cityMetric(period: string, rent: number, vacancy: number) {
+  return { area: '全市', period, source: `${period}:P04`, rent, vacancy };
+}
 
 describe('quarterly flagship adapter & V2 evidence packaging', () => {
   it('loads real 2026Q3 data with exact 8 core Grade A submarkets and zero altered numbers', async () => {
     const payload = await loadQuarterlyFlagshipPayload('2026Q3', actor, null);
 
     expect(payload.edition).toBe('2026Q3');
+    expect(payload.previousId).toBe('2026Q2');
+    expect(payload.sectionTitles).toEqual({
+      history: '新增供应集中释放，去化速度未能同步。',
+      spatial: '东部四区空置率超过 20%，金融街与中关村相对较低。',
+    });
     expect(payload.coreAreas).toEqual([
       'CBD',
       '东城商务区',
@@ -81,6 +108,11 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
   it('loads 2026Q2 edition cleanly from the private archive with matching history truncation', async () => {
     const payload = await loadQuarterlyFlagshipPayload('2026Q2', actor, null);
     expect(payload.edition).toBe('2026Q2');
+    expect(payload.previousId).toBe('2026Q1');
+    expect(payload.sectionTitles).toEqual({
+      history: '净吸纳量回升，空置率降至 17.5%。',
+      spatial: '燕莎空置率达 27.1%，金融街为 9.1%。',
+    });
     expect(payload.citySummary.rent).toBe(208.2);
     expect(payload.citySummary.vacancy).toBe(17.5);
     expect(payload.citySummary.priorVacancyDisplay).toBe('18.5%');
@@ -91,6 +123,75 @@ describe('quarterly flagship adapter & V2 evidence packaging', () => {
     expect(payload.history.historyEnd).toBe('2026Q2');
     expect(payload.history.citySeries.at(-1)?.period).toBe('2026Q2');
     expect(payload.evidence.verified).toBe(true);
+  });
+
+  it('loads a new Q4 pack and uses the Q3 slice for its official comparison', async () => {
+    const edition = '2026Q4';
+    const city = cityMetric(edition, 190, 20);
+    const prior = cityMetric('2026Q3', 200, 19);
+    const older = cityMetric('2026Q2', 210, 18);
+    addPackFile(edition, 'q4.json', JSON.stringify({
+      pack: { title: '合成四季度样本', metrics: [city], prior_disclosed: [older, prior] },
+      report: {
+        id: edition,
+        section_titles: { history: '四季度历史走势', spatial: '四季度市场分布' },
+        city: { supply: 3, absorption: 7 },
+      },
+    }));
+    addPackFile(edition, 'metadata.json', JSON.stringify({ section_titles: { history: '兼容标题' } }));
+    addPackFile(edition, 'maps.js', `window.REPORT_MAPS = ${JSON.stringify({
+      '2026Q3': { source: '合成旧区位图' },
+      [edition]: { source: '合成当期区位图', paths: [{ area: 'CBD', d: 'M0 0 L1 1' }] },
+    })};`);
+    addPackFile(edition, 'demo.js', `window.DEMO = ${JSON.stringify({
+      periods: ['2026Q2', '2026Q3', edition],
+      rows: [older, prior, city].map((row, index) => ({
+        ...row, stock: null, supply: null, absorption: null, status: index === 0 ? 'illustrative' : 'reported',
+      })),
+    })};`);
+
+    const payload = await loadQuarterlyFlagshipPayload(edition, actor);
+    expect(payload.previousId).toBe('2026Q3');
+    expect(payload.previousShortTitle).toBe('2026 Q3');
+    expect(payload.sectionTitles).toEqual({ history: '四季度历史走势', spatial: '四季度市场分布' });
+    expect(payload.citySummary).toMatchObject({ rent: 190, priorRent: 200, priorVacancy: 19, supply: 3 });
+    expect(payload.history).toMatchObject({
+      historyEnd: '2026Q4', reportedStartPeriod: '2026Q3',
+      provenanceNote: '2026Q2 为交互示意序列（非原件底表）；2026Q3—2026Q4 为正式披露数据。',
+    });
+    expect(payload.mapGeometry).toMatchObject({ source: '合成当期区位图', paths: [{ area: 'CBD' }] });
+  });
+
+  it('uses the previous year for Q1 and builds a disclosed series when support files are missing', async () => {
+    const edition = '2026Q1';
+    addPackFile(edition, 'q1.json', JSON.stringify({
+      pack: { metrics: [cityMetric(edition, 200, 20)], prior_disclosed: [cityMetric('2025Q4', 205, 19)] },
+      report: { id: edition, city: { supply: 0, absorption: 5 } },
+    }));
+
+    const payload = await loadQuarterlyFlagshipPayload(edition, actor);
+    expect(payload.previousId).toBe('2025Q4');
+    expect(payload.previousShortTitle).toBe('2025 Q4');
+    expect(payload.citySummary).toMatchObject({ priorRent: 205, priorVacancy: 19, supply: 0 });
+    expect(payload.history.periods).toEqual(['2025Q4', '2026Q1']);
+    expect(payload.history.citySeries[1]).toMatchObject({ status: 'reported', supply: 0, absorption: 5 });
+    expect(payload.mapGeometry.paths).toEqual([]);
+  });
+
+  it('honors the comparison edition specified by report metadata', async () => {
+    const edition = '2026Q4';
+    addPackFile(edition, 'q4.json', JSON.stringify({
+      pack: {
+        metrics: [cityMetric(edition, 190, 20)],
+        prior_disclosed: [cityMetric('2026Q2', 210, 18), cityMetric('2026Q3', 200, 19)],
+      },
+      report: { id: edition, previous_id: '2026Q2', previous_short_title: '年中对照' },
+    }));
+
+    const payload = await loadQuarterlyFlagshipPayload(edition, actor);
+    expect(payload.previousId).toBe('2026Q2');
+    expect(payload.previousShortTitle).toBe('年中对照');
+    expect(payload.citySummary.priorRent).toBe(210);
   });
 
   it('links focus projects strictly by governed exact entity resolution and rejects fuzzy near-matches', async () => {

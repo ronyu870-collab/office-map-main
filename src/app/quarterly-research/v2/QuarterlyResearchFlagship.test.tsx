@@ -5,6 +5,7 @@ import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { QuarterlyResearchCompare } from '../compare/QuarterlyResearchCompare';
 import { HistoryDualChart } from './components/HistoryDualChart';
+import { SpatialSubmarketWorkspace } from './components/SpatialSubmarketWorkspace';
 import { QuarterlyResearchFlagship } from './QuarterlyResearchFlagship';
 
 const ctx = {
@@ -32,6 +33,10 @@ function buildFixture(edition: '2026Q3' | '2026Q2'): QuarterlyFlagshipPayload {
   const isQ3 = edition === '2026Q3';
   return {
     edition,
+    sectionTitles: {
+      history: isQ3 ? '新增供应集中释放，去化速度未能同步。' : '净吸纳量回升，空置率降至 17.5%。',
+      spatial: isQ3 ? '东部四区空置率超过 20%，金融街与中关村相对较低。' : '燕莎空置率达 27.1%，金融街为 9.1%。',
+    },
     title: isQ3 ? '2026 年第三季度' : '2026 年第二季度',
     shortTitle: isQ3 ? '2026 Q3' : '2026 Q2',
     previousId: isQ3 ? '2026Q2' : '2026Q1',
@@ -361,6 +366,39 @@ describe('QuarterlyResearchFlagship v2 native prototype', () => {
     ctx.session.user.app_metadata.must_change_password = true;
     rerender(<QuarterlyResearchFlagship />);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['2026Q3', '新增供应集中释放，去化速度未能同步。', '东部四区空置率超过 20%，金融街与中关村相对较低。'],
+    ['2026Q2', '净吸纳量回升，空置率降至 17.5%。', '燕莎空置率达 27.1%，金融街为 9.1%。'],
+  ] as const)('保留 %s 市场历史和子市场分布标题', async (edition, history, spatial) => {
+    window.history.replaceState(null, '', `?edition=${edition}`);
+    render(<QuarterlyResearchFlagship />);
+    expect(await screen.findByRole('heading', { name: history, level: 2 })).toBeVisible();
+    expect(screen.getByRole('heading', { name: spatial, level: 2 })).toBeVisible();
+  });
+
+  it('模拟 Q4 数据时联动显示报告标题和上一季的对照标签', () => {
+    const payload: QuarterlyFlagshipPayload<'2026Q4'> = {
+      ...buildFixture('2026Q3'),
+      edition: '2026Q4',
+      shortTitle: '2026 Q4',
+      previousId: '2026Q3',
+      previousShortTitle: '2026 Q3',
+      sectionTitles: { history: '示例：四季度供需走势', spatial: '示例：四季度子市场分布' },
+    };
+    const areaProps = { selectedArea: 'CBD', onSelectArea: vi.fn(), onTrackControl: vi.fn() };
+    render(<>
+      <HistoryDualChart payload={payload} {...areaProps} />
+      <SpatialSubmarketWorkspace payload={payload} mediaAssets={[]} comparePrevious
+        activeMetric="vacancy" onMetricChange={vi.fn()} onReset={vi.fn()} {...areaProps} />
+    </>);
+
+    expect(screen.getByRole('heading', { name: '示例：四季度供需走势', level: 2 })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '示例：四季度子市场分布', level: 2 })).toBeVisible();
+    const chart = within(screen.getByRole('img', { name: '当期与上期全市供需正式对照柱图' }));
+    expect(chart.getAllByText('2026 Q3').length).toBeGreaterThan(0);
+    expect(chart.getAllByText('2026 Q4').length).toBeGreaterThan(0);
   });
 
   it('distinguishes unpublished supply, zero supply and negative absorption in the official comparison', () => {

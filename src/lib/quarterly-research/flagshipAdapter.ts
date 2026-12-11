@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { getPreviousResearchEdition, isResearchEditionId, researchEditions, type ResearchEditionId } from '@/src/config/quarterlyResearch';
 import type { QuarterlyEditionSummary } from '@/src/lib/research-studio/aiReportTypes';
 import {
   normalizeSubmarket,
@@ -88,6 +88,7 @@ type RawEditionBundle = {
     short_title?: string;
     previous_id?: string;
     previous_short_title?: string;
+    section_titles?: RawSectionTitles;
     source_sha256?: string;
     source_label?: string;
     report_file?: string;
@@ -159,6 +160,15 @@ type RawEditionBundle = {
   };
 };
 
+type RawSectionTitles = Partial<{ history: string; spatial: string }>;
+
+type RawEditionMetadata = {
+  supporting_data_edition?: ResearchEditionId;
+  section_titles?: RawSectionTitles;
+  history_provenance_note?: string;
+  canal_observation_period?: string;
+};
+
 type RawDemoData = {
   periods: string[];
   history_end?: string;
@@ -197,11 +207,23 @@ export type BuildingAssetLookupResult = {
 };
 
 const SOURCE_ROOT = join(process.cwd(), 'private', 'quarterly-research');
-const Q3_PACK_DIR = join(SOURCE_ROOT, 'source', '2026Q3', '季度内容包');
 
-const editionCache = new Map<string, RawEditionBundle>();
-let demoCache: RawDemoData | null = null;
-let mapsCache: RawMapsData | null = null;
+const editionCache = new Map<ResearchEditionId, RawEditionBundle & { metadata: RawEditionMetadata }>();
+const supportingDataCache = new Map<ResearchEditionId, { demo: RawDemoData | null; maps: RawMapsData }>();
+
+function packDirectory(edition: ResearchEditionId) {
+  if (!isResearchEditionId(edition)) throw new Error(`QUARTERLY_EDITION_INVALID:${edition}`);
+  return join(SOURCE_ROOT, 'source', edition, '季度内容包');
+}
+
+async function readOptionalFile(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return null;
+  }
+}
 
 function parseNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -223,44 +245,52 @@ function parseWindowJson<T>(source: string, globalName: string): T {
   return JSON.parse(stripped) as T;
 }
 
-async function loadDemoData(): Promise<RawDemoData> {
-  if (demoCache) return demoCache;
-  const raw = await readFile(join(Q3_PACK_DIR, 'demo.js'), 'utf8');
-  demoCache = parseWindowJson<RawDemoData>(raw, 'DEMO');
-  return demoCache;
+async function loadSupportingData(edition: ResearchEditionId) {
+  const cached = supportingDataCache.get(edition);
+  if (cached) return cached;
+
+  const dir = packDirectory(edition);
+  const [demoSource, mapsSource] = await Promise.all([
+    readOptionalFile(join(dir, 'demo.js')),
+    readOptionalFile(join(dir, 'maps.js')),
+  ]);
+  const supportingData = {
+    demo: demoSource === null ? null : parseWindowJson<RawDemoData>(demoSource, 'DEMO'),
+    maps: mapsSource === null ? {} : parseWindowJson<RawMapsData>(mapsSource, 'REPORT_MAPS'),
+  };
+  supportingDataCache.set(edition, supportingData);
+  return supportingData;
 }
 
-async function loadMapsData(): Promise<RawMapsData> {
-  if (mapsCache) return mapsCache;
-  const raw = await readFile(join(Q3_PACK_DIR, 'maps.js'), 'utf8');
-  mapsCache = parseWindowJson<RawMapsData>(raw, 'REPORT_MAPS');
-  return mapsCache;
-}
-
-async function loadRawEdition(edition: ResearchEdition): Promise<RawEditionBundle> {
+async function loadRawEdition(edition: ResearchEditionId) {
   const cached = editionCache.get(edition);
   if (cached) return cached;
 
-  if (edition === '2026Q3') {
-    const raw = await readFile(join(Q3_PACK_DIR, 'q3.json'), 'utf8');
-    const parsed = JSON.parse(raw) as RawEditionBundle;
-    editionCache.set(edition, parsed);
-    return parsed;
+  const dir = packDirectory(edition);
+  const [metadataSource, contentSource] = await Promise.all([
+    readOptionalFile(join(dir, 'metadata.json')),
+    readOptionalFile(join(dir, `${edition.slice(4).toLowerCase()}.json`)),
+  ]);
+  const metadata: RawEditionMetadata = metadataSource === null ? {} : JSON.parse(metadataSource);
+  let bundle: RawEditionBundle;
+  if (contentSource !== null) {
+    bundle = JSON.parse(contentSource);
+  } else {
+    const html = await readFile(join(SOURCE_ROOT, `${edition}.html`), 'utf8');
+    const match = html.match(/window\.RESEARCH_EDITIONS\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+    if (!match) throw new Error(`QUARTERLY_EDITION_PARSE_FAILED:${edition}`);
+    bundle = (JSON.parse(match[1]) as Record<string, RawEditionBundle>)[edition];
   }
 
-  const html = await readFile(join(SOURCE_ROOT, `${edition}.html`), 'utf8');
-  const match = html.match(/window\.RESEARCH_EDITIONS\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
-  if (!match) throw new Error(`QUARTERLY_EDITION_PARSE_FAILED:${edition}`);
-  const editions = JSON.parse(match[1]) as Record<string, RawEditionBundle>;
-  const target = editions[edition];
-  if (!target?.pack || !target?.report) {
+  if (!bundle?.pack || bundle.report?.id !== edition) {
     throw new Error(`QUARTERLY_EDITION_MISSING:${edition}`);
   }
-  editionCache.set(edition, target);
-  return target;
+  const loaded = { ...bundle, metadata };
+  editionCache.set(edition, loaded);
+  return loaded;
 }
 
-export async function loadClassicResearchDetails(edition:ResearchEdition) {
+export async function loadClassicResearchDetails(edition: ResearchEditionId) {
   const {pack,report}=await loadRawEdition(edition);
   return {leed:pack.leed,demand:report.demand_comparison,demandNote:report.demand_comparison_note,rail:report.rail};
 }
@@ -395,7 +425,7 @@ function evidenceSafe(value: unknown): EvidenceValue {
 }
 
 export function buildQuarterlyEvidencePackage(
-  payload: Omit<QuarterlyFlagshipPayload, 'evidence'>,
+  payload: Omit<QuarterlyFlagshipPayload<ResearchEditionId>, 'evidence'>,
   actor: FlagshipAccessActor,
 ): { bundle: EvidencePackage; summary: QuarterlyFlagshipPayload['evidence'] } {
   const permissionRevision = createHash('sha256')
@@ -725,24 +755,51 @@ export async function matchFocusProjectsToBuildings(
   }
 }
 
-export async function loadQuarterlyFlagshipPayload(
-  edition: ResearchEdition,
+function historyFromMetrics(
+  metrics: SubmarketMetricRow[],
+  currentPeriod: string,
+  current: RawEditionBundle['report']['city'],
+): RawDemoData {
+  const rows: HistoryPoint[] = metrics.map(row => ({
+    period: row.period,
+    area: row.area,
+    rent: row.rent,
+    vacancy: row.vacancy,
+    stock: row.stock10kSqm,
+    supply: row.isCitywide && row.period === currentPeriod ? current?.supply ?? null : null,
+    absorption: row.isCitywide && row.period === currentPeriod ? current?.absorption ?? null : null,
+    status: row.valueStatus.rent === 'reported' && row.valueStatus.vacancy === 'reported' ? 'reported' : 'illustrative',
+  }));
+  return { periods: [...new Set(rows.map(row => row.period))], rows };
+}
+
+function describeHistory(citySeries: HistoryPoint[]) {
+  const describe = (status: HistoryPoint['status'], label: string) => {
+    const periods = citySeries.filter(point => point.status === status).map(point => point.period);
+    if (!periods.length) return null;
+    const range = periods.length === 1 ? periods[0] : `${periods[0]}—${periods.at(-1)}`;
+    return `${range} 为${label}`;
+  };
+  const parts = [
+    describe('illustrative', '交互示意序列（非原件底表）'),
+    describe('reported', '正式披露数据'),
+  ].filter(Boolean);
+  return parts.length ? `${parts.join('；')}。` : '暂无可用的历史序列。';
+}
+
+export async function loadQuarterlyFlagshipPayload<Edition extends ResearchEditionId>(
+  edition: Edition,
   actor: FlagshipAccessActor,
   client: SupabaseClient | null = null,
-): Promise<QuarterlyFlagshipPayload> {
-  const [rawEdition, demo, maps] = await Promise.all([
-    loadRawEdition(edition),
-    loadDemoData(),
-    loadMapsData(),
-  ]);
-
-  const { pack, report } = rawEdition;
+): Promise<QuarterlyFlagshipPayload<Edition>> {
+  const { pack, report, metadata } = await loadRawEdition(edition);
+  const supportingDataPromise = loadSupportingData(metadata.supporting_data_edition || edition);
   const coreAreas = (pack.areas && pack.areas.length > 0)
     ? [...pack.areas]
     : ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽'];
   const coreSet = new Set(coreAreas);
 
-  const previousId = report.previous_id || (edition === '2026Q3' ? '2026Q2' : '2026Q1');
+  const previousId = report.previous_id || getPreviousResearchEdition(edition) || '';
   const priorRaw = pack.prior_disclosed ?? [];
   const priorByArea = new Map(priorRaw.filter(row => row.period === previousId).map(row => [row.area, row]));
 
@@ -751,10 +808,15 @@ export async function loadQuarterlyFlagshipPayload(
   const cityRow = metrics.find(row => row.isCitywide) ?? metrics[0];
   const priorCityRow = priorDisclosed.find(row => row.isCitywide && row.period === previousId) ?? null;
 
+  const { demo: supportingHistory, maps } = await supportingDataPromise;
+  const demo = supportingHistory ?? historyFromMetrics([
+    ...priorDisclosed.filter(row => row.period === previousId),
+    ...metrics.filter(row => row.period === edition),
+  ], edition, report.city);
   const editionPeriodIndex = demo.periods.indexOf(edition);
   const effectivePeriods = editionPeriodIndex >= 0
     ? demo.periods.slice(0, editionPeriodIndex + 1)
-    : [...demo.periods];
+    : demo.periods.filter(period => period <= edition);
   const periodSet = new Set(effectivePeriods);
 
   const filteredDemoRows: HistoryPoint[] = demo.rows
@@ -773,13 +835,13 @@ export async function loadQuarterlyFlagshipPayload(
   const citySeries = filteredDemoRows.filter(row => row.area === '全市');
   const currentReportedPoint = citySeries.find(row => row.period === edition && row.status === 'reported');
   const currentSupply = report.city?.supply ?? currentReportedPoint?.supply ?? null;
-  const firstReported = citySeries.find(row => row.status === 'reported')?.period || '2026Q2';
+  const firstReported = citySeries.find(row => row.status === 'reported')?.period ?? '';
   const submarketSeries: Record<string, HistoryPoint[]> = {};
   for (const area of coreAreas) {
     submarketSeries[area] = filteredDemoRows.filter(row => row.area === area);
   }
 
-  const mapEntry = maps['2026Q2'] ?? Object.values(maps)[0];
+  const mapEntry = maps[edition] ?? maps[previousId] ?? Object.values(maps)[0];
   const mapPaths = (mapEntry?.paths ?? []).map(item => ({
     area: item.area,
     d: item.d,
@@ -824,12 +886,16 @@ export async function loadQuarterlyFlagshipPayload(
     },
   ];
 
-  const basePayload: Omit<QuarterlyFlagshipPayload, 'evidence'> = {
+  const basePayload: Omit<QuarterlyFlagshipPayload<Edition>, 'evidence'> = {
     edition,
+    sectionTitles: {
+      history: report.section_titles?.history || metadata.section_titles?.history || report.copy?.history?.title?.join('') || '市场历史走势',
+      spatial: report.section_titles?.spatial || metadata.section_titles?.spatial || report.copy?.spatial?.title?.join('') || '子市场分布',
+    },
     title: pack.title || report.title || edition,
     shortTitle: report.short_title || edition.replace('Q', ' Q'),
     previousId,
-    previousShortTitle: report.previous_short_title || (edition === '2026Q3' ? '2026 Q2' : '2026 Q1'),
+    previousShortTitle: report.previous_short_title || previousId.replace('Q', ' Q'),
     scope: pack.scope || '北京甲级写字楼市场',
     sourceVersion: pack.source_version || edition,
     sourceLabel: report.source_label || `${edition}研究报告`,
@@ -881,10 +947,9 @@ export async function loadQuarterlyFlagshipPayload(
       reportedStartPeriod: firstReported,
       citySeries,
       submarketSeries,
-      provenanceNote:
-        typeof demo.provenance === 'string'
-          ? demo.provenance
-          : demo.provenance?.note || '2019Q1—2026Q1 为交互示意序列（非原件底表）；2026Q2—2026Q3 为正式披露数据。',
+      provenanceNote: metadata.history_provenance_note
+        || (typeof demo.provenance === 'string' ? demo.provenance : demo.provenance?.note)
+        || describeHistory(citySeries),
     },
     mapGeometry: {
       source: mapEntry?.source || '原报告区位示意',
@@ -911,7 +976,7 @@ export async function loadQuarterlyFlagshipPayload(
     },
     forecast: {
       unit: rawForecast?.unit || '万平方米',
-      years: rawForecast?.years ?? ['2026F', '2027F', '2028F'],
+      years: rawForecast?.years ?? [],
       seriesA,
       seriesAB,
       sharesA: (rawForecast?.shares_a ?? []).map(([area, pct]) => ({ area, pct })),
@@ -933,7 +998,7 @@ export async function loadQuarterlyFlagshipPayload(
       canal: {
         source: report.canal?.source || '',
         note: report.canal?.note || '',
-        observationPeriod: report.canal?.observation_period || '',
+        observationPeriod: report.canal?.observation_period || metadata.canal_observation_period || '',
         stock: report.canal?.stock ?? null,
         rentDaily: report.canal?.rent_daily ?? null,
         vacancy: report.canal?.vacancy ?? null,
@@ -968,6 +1033,5 @@ export async function loadQuarterlyFlagshipPayload(
 
 export function clearQuarterlyFlagshipCacheForTests(): void {
   editionCache.clear();
-  demoCache = null;
-  mapsCache = null;
+  supportingDataCache.clear();
 }

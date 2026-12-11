@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import type { ResearchEditionId } from '@/src/config/quarterlyResearch';
 import { MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
 import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
@@ -12,11 +13,11 @@ import styles from '../flagship.module.css';
 export type SpatialMetricKey = 'vacancy' | 'rent' | 'stock';
 
 type SpatialSubmarketWorkspaceProps = {
-  payload: QuarterlyFlagshipPayload;
+  payload: QuarterlyFlagshipPayload<ResearchEditionId>;
   mediaAssets: readonly MediaAsset[];
   selectedArea: string;
   activeMetric: SpatialMetricKey;
-  compareQ2: boolean;
+  comparePrevious: boolean;
   onSelectArea: (area: string) => void;
   onMetricChange: (metric: SpatialMetricKey) => void;
   onReset: () => void;
@@ -72,7 +73,7 @@ export function SpatialSubmarketWorkspace({
   mediaAssets,
   selectedArea,
   activeMetric,
-  compareQ2,
+  comparePrevious,
   onSelectArea,
   onMetricChange,
   onReset,
@@ -163,7 +164,7 @@ export function SpatialSubmarketWorkspace({
     <section id="scene-spatial" className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '东部四区空置率超过 20%，金融街与中关村相对较低。' : '燕莎空置率达 27.1%，金融街为 9.1%。'}</h2>
+          <h2 className={styles.sectionTitle}>{payload.sectionTitles.spatial}</h2>
         </div>
 
         <div className={styles.toolbar}>
@@ -369,7 +370,7 @@ export function SpatialSubmarketWorkspace({
                   alt="" width={640} height={360} loading="lazy" className="aspect-video w-full rounded-md object-cover" />
                 <figcaption className="mt-1 text-xs text-[var(--cd-color-text-secondary)]">商圈环境参考</figcaption>
               </figure>}
-              {compareQ2 && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
+              {comparePrevious && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
                 <div className={styles.kpiPrior}>
                   {payload.previousShortTitle}：租金 {selectedRow.priorRent ?? '—'} 元 · 空置率{' '}
                   {selectedRow.priorVacancy !== null ? `${selectedRow.priorVacancy}%` : '—'}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import type { ResearchEditionId } from '@/src/config/quarterlyResearch';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { HistoryPoint, QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { defaultHistoryMode, historyModes, reportedCityComparison, reportedVacancyChanges } from '@/src/lib/quarterly-research/readingView';
@@ -8,7 +9,7 @@ import { useReadingParam, useReadingSearch } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
 type HistoryDualChartProps = {
-  payload: QuarterlyFlagshipPayload;
+  payload: QuarterlyFlagshipPayload<ResearchEditionId>;
   selectedArea: string;
   onSelectArea: (area: string) => void;
   onTrackControl: (control: string) => void;
@@ -155,7 +156,7 @@ export function HistoryDualChart({
     <section id="scene-history" data-history-mode={viewMode} className={`${styles.section} ${styles.sectionDivider}`}>
       <div className={styles.sectionHeader}>
         <div className={styles.sectionHeadingGroup}>
-          <h2 className={styles.sectionTitle}>{payload.edition === '2026Q3' ? '新增供应集中释放，去化速度未能同步。' : '净吸纳量回升，空置率降至 17.5%。'}</h2>
+          <h2 className={styles.sectionTitle}>{payload.sectionTitles.history}</h2>
         </div>
 
         <div className={styles.toolbar}>
