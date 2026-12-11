@@ -102,3 +102,17 @@
 @media (max-width: 740px) {
   .cc-readiness-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.ai-control-center .cc-navigation { margin-block: 4px 12px; }
+.ai-control-center .cc-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-control-center .cc-tabs > button, .ai-control-center .cc-subtabs > button { min-height: 44px; white-space: normal; }
+.ai-control-center .cc-more { margin-inline-start: auto; }
+.ai-control-center .cc-subtabs:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 0; }
+.ai-control-center .cc-subtabs [aria-pressed="true"], .ai-control-center .cc-more[data-current] {
+  background: var(--cd-color-brand-soft);
+  color: var(--cd-color-brand);
+  border-color: var(--cd-color-brand);
+}
+@media (max-width: 639px) {
+  .ai-control-center .cc-more { margin-inline-start: 0; }
+}

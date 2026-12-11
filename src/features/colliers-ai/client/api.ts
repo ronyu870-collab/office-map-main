@@ -120,9 +120,10 @@ export async function downloadEvidenceExcel(
   { evidenceId, digest }: EvidenceReference,
   signal: AbortSignal,
   variant?: 'internal' | 'client',
+  fromResearchReport = false,
 ) {
   await download(
-    '/export',
+    fromResearchReport ? '/export/research' : '/export',
     { conversationId, evidence: { evidenceId, digest }, ...(variant === 'client' && { variant }) },
     variant === 'client' ? 'colliers-ai-client.xlsx' : 'colliers-ai-result.xlsx',
     signal,
@@ -134,9 +135,10 @@ export async function downloadEvidenceChartPng(
   { evidenceId, digest }: EvidenceReference,
   chartIndex: number,
   signal: AbortSignal,
+  fromResearchReport = false,
 ) {
   await download(
-    '/export',
+    fromResearchReport ? '/export/research' : '/export',
     { conversationId, evidence: { evidenceId, digest }, format: 'png', chartIndex },
     'colliers-ai-chart.png',
     signal,

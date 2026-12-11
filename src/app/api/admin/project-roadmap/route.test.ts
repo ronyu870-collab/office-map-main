@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProjectRoadmapPayload } from '@/src/types/projectRoadmap';
 
-import { GET } from './route';
+import { GET, PATCH } from './route';
 
 const mock = vi.hoisted(() => ({ getUser: vi.fn(), role: vi.fn(), rpc: vi.fn() }));
 
@@ -44,7 +44,9 @@ beforeEach(() => {
     ? { data: { user: null }, error: { status: 401 } }
     : { data: { user: { id: adminId, app_metadata: {} } }, error: null });
   mock.role.mockResolvedValue({ data: { user_id: adminId, role: 'admin' }, error: null });
-  mock.rpc.mockResolvedValue({ data: { scopes: [{ organizationId: 'synthetic-scope' }] }, error: null });
+  mock.rpc.mockImplementation(async name => name === 'admin_project_roadmap_read'
+    ? { data: { counts: [], overrides: [] }, error: null }
+    : { data: { scopes: [{ organizationId: 'synthetic-scope' }] }, error: null });
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -94,7 +96,11 @@ describe('管理员项目路线图', () => {
     { data: null, error: { code: '42501' } },
     { data: { scopes: [] }, error: null },
   ])('无 Pitch 资格时过滤所有提案链接，其他链接保留', async result => {
-    mock.rpc.mockResolvedValueOnce(result);
+    let pitchCalls = 0;
+    mock.rpc.mockImplementation(async name => {
+      if (name === 'admin_project_roadmap_read') return { data: { overrides: [], counts: [] }, error: null };
+      return ++pitchCalls === 1 ? result : { data: { scopes: [{ organizationId: 'synthetic-scope' }] }, error: null };
+    });
     const response = await GET(request());
     const data: ProjectRoadmapPayload = await response.json();
     expect(response.status).toBe(200);
@@ -111,6 +117,56 @@ describe('管理员项目路线图', () => {
     const data: ProjectRoadmapPayload = await response.json();
     expect(response.status).toBe(200);
     expect(data.projects['pitch-ppt'].links).toEqual([]);
-    expect(mock.rpc).not.toHaveBeenCalled();
+    expect(mock.rpc).toHaveBeenCalledExactlyOnceWith('admin_project_roadmap_read', { p_actor: adminId });
   });
+});
+
+const revision = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const updated = { project_id: 'pitch-ppt', status: '交付复核', progress: 82, focus: '复核新版演示文件' };
+
+function patch(body: object, target?: string) {
+  return new Request('https://example.test/api/admin/project-roadmap', {
+    method: 'PATCH', headers: {
+      Authorization: `Bearer ${adminToken()}`, 'Content-Type': 'application/json',
+      ...(target === undefined ? {} : { 'X-Colliers-Impersonate-User': target }),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+it('applies saved overrides and groups explicit and module-mapped plans without counting a plan twice', async () => {
+  mock.rpc.mockImplementation(async name => name === 'admin_project_roadmap_read' ? { data: {
+    overrides: [{ ...updated, revision }],
+    counts: [
+      { roadmap_project_id: 'pitch-ppt', module: 'research', ready: 2, in_progress: 0, done: 1 },
+      { roadmap_project_id: null, module: 'ppt', ready: 1, in_progress: 1, done: 0 },
+      { roadmap_project_id: 'annual-report', module: 'ppt', ready: 1, in_progress: 0, done: 0 },
+      { roadmap_project_id: null, module: 'general', ready: 4, in_progress: 0, done: 0 },
+    ],
+  } } : { data: { scopes: [] } });
+  const response = await GET(request());
+  expect(response.status).toBe(200);
+  const data: ProjectRoadmapPayload = await response.json();
+  expect(data.projects['pitch-ppt']).toMatchObject({ status: updated.status, progress: 82, phaseFocus: updated.focus, overrideRevision: revision });
+  expect(data.planCounts).toEqual({
+    'pitch-ppt': { readyCount: 3, inProgressCount: 1, doneCount: 1 },
+    'annual-report': { readyCount: 1, inProgressCount: 0, doneCount: 0 },
+  });
+});
+
+it('validates and writes through the authenticated operator, and translates a stale revision into conflict', async () => {
+  expect((await PATCH(patch({ ...updated, progress: 101, expected_revision: null }))).status).toBe(400);
+  expect((await PATCH(patch({ ...updated, project_id: 'unknown', expected_revision: null }))).status).toBe(400);
+  expect((await PATCH(patch({ ...updated, expected_revision: null }, adminId))).status).toBe(403);
+  expect(mock.rpc).not.toHaveBeenCalled();
+  mock.rpc.mockResolvedValueOnce({ data: { ...updated, revision }, error: null });
+  const response = await PATCH(patch({ ...updated, expected_revision: null }));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ ...updated, revision });
+  expect(mock.rpc).toHaveBeenCalledWith('admin_project_roadmap_save', {
+    p_actor: adminId, p_project: 'pitch-ppt', p_project_title: '核心方案 PPT', p_status: '交付复核',
+    p_progress: 82, p_focus: updated.focus, p_expected_revision: null,
+  });
+  mock.rpc.mockResolvedValueOnce({ error: { code: '40001' } });
+  expect((await PATCH(patch({ ...updated, expected_revision: revision }))).status).toBe(409);
 });

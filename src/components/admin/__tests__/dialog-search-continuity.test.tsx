@@ -2,11 +2,10 @@ import React from 'react';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import DisplayOverridesPage from '@/src/app/admin/display-overrides/page';
+import { DisplayOverridesPanel } from '@/src/components/admin/DisplayOverridesPanel';
 import { UserManager } from '../UserManager';
 
 const names = ['Aster North', 'Aster South', 'Birch'];
-vi.mock('../AdminSidebar', () => ({ AdminSidebar: () => null }));
 vi.mock('@/src/services/supabaseClient', () => ({
   supabase: {
     auth: { getSession: async () => ({ data: { session: { access_token: 'synthetic' } }, error: null }) },
@@ -56,7 +55,7 @@ async function exerciseSearch(placeholder: string) {
 
 describe('admin pages using the shared dialog', () => {
   it('retains focus and caret across display override filter results', async () => {
-    render(<DisplayOverridesPage />);
+    render(<DisplayOverridesPanel />);
     await exerciseSearch('搜索楼宇名称、字段、标签或值');
   });
 
@@ -78,13 +77,13 @@ it('keeps unsaved profile edits on dismiss until discard is confirmed', async ()
   const user = userEvent.setup();
   render(<UserManager />);
   await user.click(await screen.findByRole('button', { name: '管理' }));
-  const dialog = within(screen.getByRole('dialog'));
-  await user.type(dialog.getByLabelText('英文名'), ' West');
+  const profile = within(screen.getByRole('article', { name: 'Birch' }));
+  await user.type(profile.getByLabelText('英文名'), ' West');
   await user.keyboard('{Escape}');
-  expect(dialog.getByLabelText('英文名')).toHaveValue('Birch West');
-  await user.click(dialog.getByRole('button', { name: '关闭' }));
+  expect(profile.getByLabelText('英文名')).toHaveValue('Birch West');
+  await user.click(profile.getByRole('button', { name: '返回用户列表' }));
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('article', { name: 'Birch' })).toBeNull();
 });
 
 it('retains search for the same operator alone and guards an unfinished new user on Escape', async () => {

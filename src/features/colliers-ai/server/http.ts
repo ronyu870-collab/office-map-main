@@ -1,3 +1,4 @@
+import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -102,25 +103,42 @@ function dependencies() {
 
 type RequestContext = {
   request: Request; startedAt: number; client: SupabaseClient; actor: VerifiedQueryIdentity; authority: DataAuthority;
+  setFileAudit: (summary: Partial<Pick<CoreAuditEvent, 'action' | 'module' | 'target' | 'format' | 'targetId' | 'targetTable'>>) => void;
   keys?: AuditKeys; feature: ReturnType<typeof getColliersAiV2Status>;
 };
-export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean; rejectImpersonation?: boolean } = {}) {
+export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean; rejectImpersonation?: boolean; auditFile?: 'artifact' | 'original' | 'research' } = {}) {
   return async (request: Request) => {
     const startedAt = performance.now();
+    let fileAudit: { client: SupabaseClient; event: CoreAuditEvent } | undefined;
+    const finish = (response: Response) => fileAudit ? auditCoreResponse(fileAudit.client, {
+      ...fileAudit.event, format: fileAudit.event.format ?? coreFileFormat(response),
+    }, response) : response;
     try {
       if (!request.headers.has('authorization')) throw new ColliersError('UNAUTHENTICATED');
       if (options.rejectImpersonation && request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new ColliersError('FORBIDDEN');
       const { client, keys } = dependencies();
       const actor = await verifyQueryIdentity(request, client);
+      if (options.auditFile) {
+        const original = options.auditFile === 'original';
+        const research = options.auditFile === 'research';
+        fileAudit = { client, event: {
+          action: research ? 'RESEARCH_REPORT_EXPORT' : 'AI_ARTIFACT_DOWNLOAD', module: research ? 'research' : 'ai',
+          actorId: actor.actorId, sessionId: actor.sessionId, operation: original ? 'original' : 'export',
+          target: research ? '研究报告底稿' : original ? '知识库文档原件' : 'AI 产物文件',
+        } };
+      }
       const feature = getColliersAiV2Status(actor);
       const authority = await loadDataAuthority(client, actor, request.signal);
       if (!authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
       if (!options.always && !feature.enabled) throw new ColliersError('FEATURE_DISABLED');
-      return await handler({ request, startedAt, client, keys, actor, authority, feature });
+      const response = await handler({ request, startedAt, client, keys, actor, authority, feature,
+        setFileAudit: summary => { if (fileAudit) Object.assign(fileAudit.event, summary); },
+      });
+      return finish(response);
     } catch (error) {
       const failure = errorDetails(error);
       const retryMessageId = error instanceof ReplayedTurn ? error.retryMessageId : undefined;
-      return json({ error: { ...failure.error, ...(retryMessageId ? { retryNewAttempt: true, retryMessageId } : {}) } }, failure.status);
+      return finish(json({ error: { ...failure.error, ...(retryMessageId ? { retryNewAttempt: true, retryMessageId } : {}) } }, failure.status));
     }
   };
 }
@@ -487,6 +505,7 @@ const documentRequest = passageReadInputSchema.pick({ documentId: true, expected
 export const knowledgeDocument = withAiRequest(async data => {
   const { request, client, actor, authority } = data;
   const input = documentRequest.parse(await body(request));
+  data.setFileAudit({ targetId: input.documentId, targetTable: 'building_sales_materials' });
   const requestId = randomUUID();
   const metadata = { documentId: input.documentId, sourceSha256: input.expectedSourceSha256, chunkId: input.chunkId ?? null };
   const audit = await auditRequest(data, requestId, '', 'knowledge_document', undefined, metadata);
@@ -525,7 +544,7 @@ export const knowledgeDocument = withAiRequest(async data => {
     await audit.append(requestId, 'failed', { ...metadata, failureCode: errorDetails(error).error.code });
     throw error;
   }
-});
+}, { auditFile: 'original' });
 
 function exportFilename(toolName: string, variant: 'internal' | 'client' = 'internal', format: 'xlsx' | 'png' = 'xlsx') {
   const slug = toolName.replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'result';
@@ -535,9 +554,10 @@ function exportFilename(toolName: string, variant: 'internal' | 'client' = 'inte
   return `colliers-ai-${slug}${suffix}-${date}.xlsx`;
 }
 
-export const exportEvidence = withAiRequest(async data => {
+async function exportEvidenceFile(data: RequestContext) {
   const { request, client, actor, authority } = data;
   const input = exportSchema.parse(await body(request));
+  data.setFileAudit({ format: input.format });
   if (input.format === 'zip') return exportTurnBundle(data, input);
   const { conversationId, evidence, format, variant, chartIndex } = input;
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
@@ -613,7 +633,10 @@ export const exportEvidence = withAiRequest(async data => {
     await audit.append(requestId, 'failed', { failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;
   }
-});
+}
+
+export const exportEvidence = withAiRequest(exportEvidenceFile, { auditFile: 'artifact' });
+export const exportResearchEvidence = withAiRequest(exportEvidenceFile, { auditFile: 'research' });
 
 async function exportTurnBundle(data: RequestContext, { conversationId, messageId, variant }: z.infer<typeof turnBundleSchema>) {
   const { request, client, actor, authority } = data;

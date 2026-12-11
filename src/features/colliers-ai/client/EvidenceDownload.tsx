@@ -10,8 +10,8 @@ export function evidenceExportError(error: unknown) {
     : code === 'CONFLICT' ? '来源数据已变化，请重新查询后导出。' : friendlyError(error);
 }
 
-export function EvidenceDownload({ conversationId, reference, clientExportable, disabled, onAccessError }: {
-  conversationId: string; reference: EvidenceReference; clientExportable?: boolean; disabled: boolean; onAccessError?: (error: unknown, workspaceAccess?: boolean) => boolean;
+export function EvidenceDownload({ conversationId, reference, clientExportable, disabled, onAccessError, fromResearchReport }: {
+  conversationId: string; reference: EvidenceReference; clientExportable?: boolean; disabled: boolean; fromResearchReport?: boolean; onAccessError?: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
   const operation = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState<'internal' | 'client' | null>(null);
@@ -24,7 +24,7 @@ export function EvidenceDownload({ conversationId, reference, clientExportable, 
     setLoading(variant);
     setError('');
     try {
-      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant === 'client' ? 'client' : undefined);
+      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant === 'client' ? 'client' : undefined, fromResearchReport);
     } catch (error) {
       if (!controller.signal.aborted && !onAccessError?.(error)) {
         setError(evidenceExportError(error));

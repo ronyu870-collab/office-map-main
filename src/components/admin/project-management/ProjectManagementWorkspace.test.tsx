@@ -88,10 +88,10 @@ afterEach(() => {
 });
 
 describe('项目管理', () => {
-  it('在系统组首位提供项目管理入口，选中后标记当前栏目', async () => {
+  it('在产品与运营组首位提供项目管理入口，选中后标记当前栏目', async () => {
     const user = userEvent.setup();
-    const { rerender } = render(<AdminSidebar active="notice" />);
-    const system = screen.getByRole('heading', { name: '系统' }).closest('section')!;
+    const { rerender } = render(<AdminSidebar active="operations" />);
+    const system = screen.getByRole('heading', { name: '产品与运营' }).closest('section')!;
     const entry = within(system).getByRole('button', { name: '项目管理' });
     const headingClasses = screen.getAllByRole('heading', { level: 2 }).map(heading => heading.className);
     expect(new Set(headingClasses).size).toBe(1);
@@ -138,7 +138,7 @@ describe('项目管理', () => {
     const stations = within(timeline).getAllByRole('listitem');
 
     expect(stations).toHaveLength(4);
-    expect(screen.getByRole('heading', { name: '项目管理', level: 2 })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '项目总览', level: 2 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
     expect(within(timeline).getAllByRole('heading', { level: 3 }).map(heading => heading.textContent))
       .toEqual(['已稳固底座', '当下重心', '同步攻坚', '后续规划']);
@@ -349,4 +349,39 @@ describe('项目管理', () => {
     await user.click(screen.getByRole('dialog'));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+});
+
+it('uses the saved revision, updates the card and keeps the same project on both developer plan links', async () => {
+  const user = userEvent.setup();
+  useAppSession.mockReturnValue({
+    status: 'authenticated',
+    session: { user: { id: 'test-admin' }, role: 'admin', session: { user: { id: 'test-admin' }, access_token: 'test-token' } },
+  });
+  const previous = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const revision = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const fetchRoadmap = vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      ...initialData,
+      projects: { ...initialData.projects, 'pitch-ppt': { ...initialData.projects['pitch-ppt'], status: '已成稿', progress: 72, overrideRevision: previous } },
+      planCounts: { 'pitch-ppt': { readyCount: 2, inProgressCount: 1, doneCount: 0 } },
+    }))
+    .mockResolvedValueOnce(Response.json({ project_id: 'pitch-ppt', status: '交付检查', progress: 85, focus: '核对最终文件', revision }));
+  vi.stubGlobal('fetch', fetchRoadmap);
+  render(<ProjectManagementWorkspace />);
+  const card = await screen.findByRole('button', { name: '核心方案 PPT' });
+  const planLink = '/admin?section=pm&tab=plans&project=pitch-ppt';
+  expect(card).toHaveAccessibleDescription('已成稿 估计进度 72%');
+  expect(screen.getByRole('link', { name: /核心方案 PPT 的开发计划|核心方案 PPT的开发计划/ })).toHaveAttribute('href', planLink);
+  await user.click(card);
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByRole('link', { name: '查看关联开发计划' })).toHaveAttribute('href', planLink);
+  await user.click(dialog.getByRole('button', { name: '编辑状态' }));
+  fireEvent.change(dialog.getByLabelText('状态', { exact: true }), { target: { value: '交付检查' } });
+  fireEvent.change(dialog.getByRole('spinbutton'), { target: { value: '85' } });
+  fireEvent.change(dialog.getByLabelText('阶段重点'), { target: { value: '核对最终文件' } });
+  await user.click(dialog.getByRole('button', { name: '保存状态' }));
+  expect(await dialog.findByText('项目状态已保存')).toBeInTheDocument();
+  expect(card).toHaveAccessibleDescription('交付检查 估计进度 85%');
+  expect(fetchRoadmap.mock.calls[1][1].method).toBe('PATCH');
+  expect(JSON.parse(fetchRoadmap.mock.calls[1][1].body)).toMatchObject({ expected_revision: previous, project_id: 'pitch-ppt', progress: 85 });
 });

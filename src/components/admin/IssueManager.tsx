@@ -1,6 +1,10 @@
 'use client';
 
+import { DEV_PLAN_MODULES, devPlanHref } from '@/src/lib/admin/dev-plans/model';
+import { convertFeedbackToDevPlan } from '@/src/services/devPlanApi';
+
 import * as React from 'react';
+import { Button } from '@/src/components/ui';
 import {
   ChevronDown,
   ImagePlus,
@@ -65,15 +69,7 @@ const CATEGORY_LABEL: Record<AdminFeedbackCategory, string> = {
   other: '其他',
 };
 
-const MODULE_OPTIONS = [
-  { value: 'general', label: '通用' },
-  { value: 'map', label: '地图系统' },
-  { value: 'update', label: '季度填报' },
-  { value: 'bi', label: 'BI 看板' },
-  { value: 'lease', label: '租赁成交' },
-  { value: 'oss', label: '研究资料库' },
-  { value: 'admin', label: '管理后台' },
-];
+const MODULE_OPTIONS = Object.entries(DEV_PLAN_MODULES).map(([value, label]) => ({ value, label }));
 
 const MODULE_LABEL = Object.fromEntries(MODULE_OPTIONS.map((item) => [item.value, item.label]));
 const BEIJING_TIME_ZONE = 'Asia/Shanghai';
@@ -91,7 +87,7 @@ function formatTime(value: string | null) {
 }
 
 function StatusBadge({ status }: { status: AdminFeedbackStatus }) {
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${STATUS_CLASS[status]}`}>{STATUS_LABEL[status]}</span>;
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${STATUS_CLASS[status]}`}>{STATUS_LABEL[status]}</span>;
 }
 
 function NewIssueDialog({
@@ -148,7 +144,7 @@ function NewIssueDialog({
         <div className="flex items-center justify-between border-b border-[var(--cd-color-border)] px-5 py-4">
           <div>
             <h3 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">新建内部问题</h3>
-            <p className="mt-0.5 text-xs text-[var(--cd-color-text-muted)]">仅用于内部跟踪，不会显示在普通用户的“我的反馈”中。</p>
+            <p className="mt-0.5 text-xs text-[var(--cd-color-text-secondary)]">仅用于内部跟踪，不会显示在普通用户的“我的反馈”中。</p>
           </div>
           <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)]"><X size={16} /></button>
         </div>
@@ -162,9 +158,9 @@ function NewIssueDialog({
             <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 py-2 text-sm outline-none focus:border-[var(--cd-color-brand)]" />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div><label className="mb-1 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">分类</label><select value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
-            <div><label className="mb-1 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">优先级</label><select value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
-            <div><label className="mb-1 block text-[11px] font-medium text-[var(--cd-color-text-muted)]">模块</label><select value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">分类</label><select value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">优先级</label><select value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">模块</label><select value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
           </div>
           {error ? <p className="rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p> : null}
         </div>
@@ -184,7 +180,7 @@ function TimelineItem({ comment }: { comment: AdminFeedbackComment }) {
     return (
       <div className="relative pl-8">
         <span className="absolute left-[9px] top-2 h-2 w-2 rounded-full border-2 border-[var(--cd-color-surface)] bg-[var(--cd-color-border-strong)] ring-1 ring-[var(--cd-color-border)]" />
-        <div className="py-0.5 text-[11px] leading-5 text-[var(--cd-color-text-muted)]">
+        <div className="py-0.5 text-xs leading-5 text-[var(--cd-color-text-muted)]">
           {comment.is_admin ? '管理员' : '用户'}将状态从「{from ? STATUS_LABEL[from] : '未知'}」更新为「{to ? STATUS_LABEL[to] : '未知'}」 · {formatTime(comment.created_at)}
         </div>
       </div>
@@ -193,11 +189,11 @@ function TimelineItem({ comment }: { comment: AdminFeedbackComment }) {
 
   return (
     <div className="relative pl-8">
-      <span className={`absolute left-[4px] top-0.5 flex h-5 w-5 items-center justify-center rounded-full text-[9px] font-semibold ring-4 ring-[var(--cd-color-surface)] ${comment.is_admin ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)] ring-1 ring-[var(--cd-color-border)]'}`}>
+      <span className={`absolute left-[4px] top-0.5 flex h-5 w-5 items-center justify-center rounded-full text-xs font-semibold ring-4 ring-[var(--cd-color-surface)] ${comment.is_admin ? 'bg-[var(--cd-color-brand)] text-white' : 'bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)] ring-1 ring-[var(--cd-color-border)]'}`}>
         {comment.is_admin ? '管' : '用'}
       </span>
       <div className="pb-1">
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="flex items-center gap-2 text-xs">
           <span className={`font-medium ${comment.is_admin ? 'text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-secondary)]'}`}>{comment.is_admin ? '管理员' : comment.created_by}</span>
           <span className="text-[var(--cd-color-text-muted)]">{formatTime(comment.created_at)}</span>
         </div>
@@ -220,6 +216,23 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
   const [statusFilter, setStatusFilter] = React.useState<'all' | AdminFeedbackStatus>('all');
   const [sourceFilter, setSourceFilter] = React.useState<'all' | 'user_feedback' | 'admin'>('all');
   const [selected, setSelected] = React.useState<AdminFeedbackIssue | null>(null);
+  const [conversion, setConversion] = React.useState<{ issueId: string; pending?: boolean; planId?: string; error?: string } | null>(null);
+  const converting = React.useRef(false);
+
+  async function convertToPlan(issueId: string) {
+    if (converting.current) return;
+    converting.current = true;
+    setConversion({ issueId, pending: true });
+    try {
+      const plan = await convertFeedbackToDevPlan(issueId);
+      setConversion({ issueId, planId: plan.id });
+    } catch (error) {
+      setConversion({ issueId, error: error instanceof Error ? error.message : '转入失败，请重试' });
+    } finally {
+      converting.current = false;
+    }
+  }
+
   const thread = useFeedbackThread();
   const { comments, loading: commentsLoading, error: commentsError } = thread;
   const listGeneration = React.useRef(0);
@@ -386,10 +399,10 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
       <header className="flex flex-wrap items-center gap-3 border-b border-[var(--cd-color-border)] px-4 py-3.5 sm:px-5">
         <div className="mr-auto min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">需求反馈</h2>
-            {unreadCount > 0 ? <span className="rounded-full bg-[var(--cd-color-brand)] px-2 py-0.5 text-[10px] font-semibold text-white">{unreadCount} 条新动态</span> : null}
+            <h2 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">用户反馈</h2>
+            {unreadCount > 0 ? <span className="rounded-full bg-[var(--cd-color-brand)] px-2 py-0.5 text-xs font-semibold text-white">{unreadCount} 条新动态</span> : null}
           </div>
-          <p className="mt-0.5 text-[11px] text-[var(--cd-color-text-muted)]">集中处理用户反馈与内部问题</p>
+          <p className="mt-0.5 text-xs text-[var(--cd-color-text-secondary)]">集中处理用户反馈与内部问题</p>
         </div>
         <button type="button" onClick={() => void loadIssues()} disabled={loading} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />刷新</button>
         <button type="button" onClick={() => setNewDialogOpen(true)} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3 text-xs font-medium text-white"><Plus size={14} />新建内部问题</button>
@@ -405,7 +418,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
                 ['in_progress', '处理中', counts.in_progress],
                 ['resolved', '已解决', counts.resolved],
               ] as const).map(([value, label, count]) => (
-                <button key={value} type="button" onClick={() => setStatusFilter(value)} className={`shrink-0 rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-colors ${statusFilter === value ? 'bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)]'}`}>
+                <button key={value} type="button" onClick={() => setStatusFilter(value)} className={`shrink-0 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors ${statusFilter === value ? 'bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)]'}`}>
                   {label} <span className="opacity-70">{count}</span>
                 </button>
               ))}
@@ -415,8 +428,8 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
                 <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
                 <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索反馈" className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] pl-8 pr-3 text-xs outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
               </label>
-              <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value as 'all' | 'user_feedback' | 'admin')} className="h-9 w-[100px] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-[11px] text-[var(--cd-color-text-secondary)]"><option value="all">全部来源</option><option value="user_feedback">用户反馈</option><option value="admin">内部问题</option></select>
-              <select aria-label="其他状态筛选" value={statusFilter === 'wontfix' || statusFilter === 'duplicate' ? statusFilter : ''} onChange={(e) => { if (e.target.value) setStatusFilter(e.target.value as AdminFeedbackStatus); }} className="h-9 w-[92px] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-[11px] text-[var(--cd-color-text-secondary)]"><option value="">其他状态</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
+              <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value as 'all' | 'user_feedback' | 'admin')} className="h-9 w-[100px] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs text-[var(--cd-color-text-secondary)]"><option value="all">全部来源</option><option value="user_feedback">用户反馈</option><option value="admin">内部问题</option></select>
+              <select aria-label="其他状态筛选" value={statusFilter === 'wontfix' || statusFilter === 'duplicate' ? statusFilter : ''} onChange={(e) => { if (e.target.value) setStatusFilter(e.target.value as AdminFeedbackStatus); }} className="h-9 w-[92px] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs text-[var(--cd-color-text-secondary)]"><option value="">其他状态</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
             </div>
           </div>
 
@@ -435,7 +448,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--cd-color-text-primary)]">{issue.title}</span>
                     <StatusBadge status={issue.status} />
                   </span>
-                  <span className={`mt-1 block truncate text-[11px] ${issue.has_unread_user_activity ? 'font-medium text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)]'}`}>
+                  <span className={`mt-1 block truncate text-xs ${issue.has_unread_user_activity ? 'font-medium text-[var(--cd-color-brand)]' : 'text-[var(--cd-color-text-muted)]'}`}>
                     {issue.has_unread_user_activity ? '用户有新动态' : issue.source === 'user_feedback' ? issue.created_by : '内部问题'} · {formatTime(issue.last_activity_at ?? issue.created_at)}
                   </span>
                 </span>
@@ -444,7 +457,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
           </div>
         </aside>
 
-        <main className="min-h-0 overflow-y-auto">
+        <section aria-label="反馈详情" className="min-h-0 overflow-y-auto">
           {!selected ? (
             <div className="flex h-full min-h-[420px] flex-col items-center justify-center text-[var(--cd-color-text-muted)]">
               <MessageSquare size={26} strokeWidth={1.35} />
@@ -458,21 +471,29 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
                     <h3 className="break-words text-[18px] font-semibold leading-7 text-[var(--cd-color-text-primary)]">{selected.title}</h3>
                     <StatusBadge status={selected.status} />
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--cd-color-text-muted)]">{selected.source === 'user_feedback' ? `用户反馈 · ${selected.created_by}` : `内部问题 · ${selected.created_by}`} · {CATEGORY_LABEL[selected.category]} · {MODULE_LABEL[selected.module] ?? selected.module} · {formatTime(selected.created_at)}</p>
+                  <p className="mt-1 text-xs text-[var(--cd-color-text-secondary)]">{selected.source === 'user_feedback' ? `用户反馈 · ${selected.created_by}` : `内部问题 · ${selected.created_by}`} · {CATEGORY_LABEL[selected.category]} · {MODULE_LABEL[selected.module] ?? selected.module} · {formatTime(selected.created_at)}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--cd-color-text-muted)]">状态
-                      <select value={selected.status} onChange={(e) => void changeStatus(e.target.value as AdminFeedbackStatus)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-[11px] font-medium text-[var(--cd-color-text-secondary)]"><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cd-color-text-secondary)]">状态
+                      <select value={selected.status} onChange={(e) => void changeStatus(e.target.value as AdminFeedbackStatus)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
                     </label>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--cd-color-text-muted)]">优先级
-                      <select value={selected.priority} onChange={(e) => void changePriority(e.target.value as AdminFeedbackPriority)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-[11px] font-medium text-[var(--cd-color-text-secondary)]"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cd-color-text-secondary)]">优先级
+                      <select value={selected.priority} onChange={(e) => void changePriority(e.target.value as AdminFeedbackPriority)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select>
                     </label>
                   </div>
                 </div>
-                <button type="button" onClick={() => void removeIssue()} className="inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-sm)] px-2 text-[11px] text-[var(--cd-color-text-muted)] hover:bg-red-50 hover:text-red-600"><Trash2 size={12} />删除</button>
+                <button type="button" onClick={() => void removeIssue()} className="inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-sm)] px-2 text-xs text-[var(--cd-color-text-secondary)] hover:bg-red-50 hover:text-red-600"><Trash2 size={12} />删除</button>
               </div>
 
               <section className="mt-5">
-                <p className="mb-1.5 text-[11px] font-medium text-[var(--cd-color-text-muted)]">问题描述</p>
+                <p className="mb-1.5 text-xs font-medium text-[var(--cd-color-text-muted)]">问题描述</p>
+                <div className="mb-2 flex flex-wrap items-center gap-2">
+                  {conversion?.issueId === selected.id && conversion.planId ? (
+                    <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--cd-color-brand)] underline" href={devPlanHref(conversion.planId)}>已转入开发计划，去查看</a>
+                  ) : (
+                    <Button variant="secondary" className="min-h-11" disabled={Boolean(conversion?.pending)} onClick={() => void convertToPlan(selected.id)}>转为开发计划</Button>
+                  )}
+                  {conversion?.issueId === selected.id && conversion.error && <span role="alert" className="text-sm">{conversion.error}</span>}
+                </div>
                 <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-[var(--cd-color-text-primary)]">{selected.description || '无详细描述'}</p>
                 {selected.images?.length ? <div className="mt-3 flex flex-wrap gap-2">{selected.images.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`截图 ${index + 1}`} className="h-20 w-20 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] object-cover" /></a>)}</div> : null}
               </section>
@@ -480,7 +501,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
               <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
                 <div className="flex items-center justify-between gap-3">
                   <h4 className="text-[12px] font-semibold text-[var(--cd-color-text-secondary)]">沟通记录</h4>
-                  <span className="text-[10px] text-[var(--cd-color-text-muted)]">回复与状态变化按时间保留</span>
+                  <span className="text-xs text-[var(--cd-color-text-secondary)]">回复与状态变化按时间保留</span>
                 </div>
                 {commentsError && <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-xs text-red-700">
                   <span>{commentsError}</span><button type="button" className="min-h-9 underline" onClick={() => { const selection = thread.current(); if (selection) void loadThread(selected, selection); }}>重试沟通记录</button>
@@ -523,7 +544,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
               </section>
             </div>
           )}
-        </main>
+        </section>
       </div>
 
       <NewIssueDialog open={newDialogOpen} adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />

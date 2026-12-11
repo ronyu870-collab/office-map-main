@@ -64,7 +64,7 @@ export const createV2ClientShare = withPitchRequest(async ({ request, client, ac
     return pitchJson({ error: '分享服务暂不可用，请稍后重试。稿件仍可继续编辑。' }, 503);
   }
   return pitchJson(clientShareReceiptSchema.parse(data), 201);
-});
+}, { action: 'PITCH_SHARE_CREATE', module: 'pitch', target: '客户分享链接', transactionAudited: true });
 
 export async function readV2ClientShare(id: string) {
   const { client } = pitchDependencies();

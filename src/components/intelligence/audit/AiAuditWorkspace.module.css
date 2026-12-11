@@ -60,3 +60,7 @@
 
 .workspace button:enabled:active, .workspace a:active { background:var(--cd-color-control-active); color:var(--cd-color-text-primary); }
 .searchRow > button:enabled:active { background:var(--cd-color-brand-hover); color:var(--cd-color-surface); }
+
+.embedded { min-height: 0; background: transparent; }
+.embedded .body { width: 100%; padding: 0; }
+.embedded .filters { margin-top: 14px; }

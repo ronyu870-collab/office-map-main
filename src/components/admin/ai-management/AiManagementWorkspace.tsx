@@ -17,8 +17,12 @@ import { DiagnosticsPanel, EvaluationPanel, GrantsPanel } from './GovernancePane
 import { labels,number,time,usd, type ControlAction } from './common';
 import './control-center.css';
 const filterOptions:Record<string,string[]>={provider:['deepseek','openai'],mode:['quick','professional','deep'],route:['direct_response','deterministic_query','single_interpretation','bounded_agent','deep_research'],taskType:['social','query','artifact','analysis','research'],state:['received','running','completed','partial','incomplete','clarification','denied','cancelled','failed','unknown'],purpose:['agent','semantic_intent','synthesis'],errorCategory:['budget','configuration','security','cancelled','provider','tool','data','agent','unknown'],order:['newest','oldest']};
-const tabs=['运行总览','模型管理','路由策略','用量与预算','任务监控','故障诊断','权限管理','评估测试','配置记录'] as const;
-type Tab=typeof tabs[number];
+const primaryTabs=['运行总览','模型与路由','用量与预算','任务监控','权限管理'] as const;
+const modelTabs=['模型管理','路由策略'] as const;
+const advancedTabs=['故障诊断','评估测试','配置记录'] as const;
+type ModelTab=typeof modelTabs[number];
+type Tab=Exclude<typeof primaryTabs[number],'模型与路由'>|ModelTab|typeof advancedTabs[number];
+const isModelTab=(tab:Tab):tab is ModelTab=>tab==='模型管理'||tab==='路由策略';
 const environmentSchema=z.object({tools:z.array(z.string()).default([]),models:z.array(modelSchema),limits:z.object({tokens:z.number(),usd:z.number(),outputTokens:z.number(),timeoutMs:z.number(),deepTimeoutMs:z.number().optional()}).nullable(),invalid:z.boolean().default(false),providers:z.object({deepseek:z.object({credentials:z.boolean(),enabled:z.boolean()}),openai:z.object({credentials:z.boolean(),enabled:z.boolean()})}),fallback:z.boolean()});
 const readSchema=managementReadSchema.extend({environment:environmentSchema});
 type Read=z.infer<typeof readSchema>;
@@ -60,9 +64,13 @@ function Usage({overview,budget,config}:{config:ManagementRead['config'];overvie
  {budget&&<><p>账本更新时间 {time(budget.asOf)} · 未完成结算 / 未知预留 {budget.unsettledAttempts} 次</p><div className="cc-table"><table><thead><tr><th>预算范围</th><th>周期开始日</th><th>周期</th><th>占用 USD</th></tr></thead><tbody>{budget.totals.map(t=><tr key={t.scope+t.period}><td>{t.scope}</td><td>{t.startsOn}</td><td>{t.period==='day'?'日':'月'}</td><td>{usd(t.occupiedUsd)}</td></tr>)}</tbody></table></div></>}
  </section>;
 }
-export function ManagementConsole({scope}:{scope:ManagementScope}){
+export function ManagementConsole({scope, initialGrantsSearch}:{scope:ManagementScope;initialGrantsSearch?:string}){
  const [readinessRevision, refreshReadiness] = React.useReducer(value => value + 1, 0);
- const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>('运行总览'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
+ const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>(initialGrantsSearch === undefined ? '运行总览' : '权限管理'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
+ const [modelTab,setModelTab]=React.useState<ModelTab>('模型管理');
+ const [advancedOpen,setAdvancedOpen]=React.useState(false);
+ const advancedId=React.useId();
+ const inAdvanced=advancedTabs.some(name=>name===tab);
  const [usageFilters,setUsageFilters]=React.useState<Record<string,string>>({}),[usageDraft,setUsageDraft]=React.useState<Record<string,string>>({}),[period,setPeriod]=React.useState('24h'),[from,setFrom]=React.useState(()=>dateInput(Date.now()-86400000)),[to,setTo]=React.useState(()=>dateInput(Date.now())),[auto,setAuto]=React.useState(true),[busy,setBusy]=React.useState(false),[message,setMessage]=React.useState('正在检查访问权限…'),[dirty,setDirty]=React.useState(false),[filters,setFilters]=React.useState<Record<string,string>>({}),[draftFilters,setDraftFilters]=React.useState<Record<string,string>>({}),[reason,setReason]=React.useState(''),[emergency,setEmergency]=React.useState(false),[confirmed,setConfirmed]=React.useState(false),[rollback,setRollback]=React.useState('');
  const running=React.useRef(false),controller=React.useRef<AbortController|null>(null),stopped=React.useRef(false),lastFocus=React.useRef<HTMLElement|null>(null),detailRef=React.useRef<HTMLDivElement>(null);
  const {register,requestNavigation}=useAdminEditProtection();
@@ -70,6 +78,7 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
  const onDirty=React.useCallback((value:boolean)=>setDirty(value),[]);
  React.useEffect(()=>{if(!dirty)return;const off=register(Symbol('ai-control-editor'),async()=>window.confirm('存在未发布的修改。离开并放弃本地修改？'));const before=(e:BeforeUnloadEvent)=>e.preventDefault();window.addEventListener('beforeunload',before);return()=>{off();window.removeEventListener('beforeunload',before);};},[dirty,register]);
  const call=React.useCallback(async(input:ManagementInput,signal:AbortSignal)=>{const value=await requestAiManagement(scope,input,signal);signal.throwIfAborted();return value;},[scope]);
+ const readGrants=React.useCallback((search:string,signal:AbortSignal)=>call({action:'grants',search},signal),[call]);
  const failure=React.useCallback((error:unknown)=>{
   if(error instanceof ManagementError&&error.reason==='denied'){clear();stopped.current=true;setMessage('管理权限已失效。');}
   else if(error instanceof ManagementError&&error.reason==='conflict')setMessage('配置或目录已被其他操作更新。保留本地修改，请刷新并核对差异后重新编辑。');
@@ -87,7 +96,7 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
   if(ops&&tab==='故障诊断')setDiagnostics(diagnosticsSchema.parse(await call({action:'diagnostics'},signal)));
   if(ops&&tab==='任务监控')setTasks(operationsTaskPageSchema.parse(await call({action:'tasks',...interval(period,from,to),...Object.fromEntries(Object.entries(filters).filter(([,v])=>v))} as ManagementInput,signal)));
   if(tab==='配置记录'&&latest.capabilities.some(c=>c==='operations:read'||c==='models:write'||c==='budgets:write'))setHistory(historySchema.parse(await call({action:'history'},signal)));
-  setMessage('已从服务端重新核对权限与数据。');
+  setMessage('');
  },[call,tab,period,from,to,filters,usageFilters]);
  const refresh=React.useCallback(async()=>{
   if(running.current||document.visibilityState!=='visible')return;running.current=true;setBusy(true);const c=new AbortController();controller.current=c;
@@ -98,7 +107,8 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
   const tick=async(active:AbortSignal)=>{if(c.signal.aborted||active.aborted||stopped.current||document.visibilityState!=='visible')return;await refresh();if(auto&&!stopped.current&&!c.signal.aborted&&!active.aborted)timer=setTimeout(()=>void tick(active),30000);};
   const stop=()=>{lease.abort();if(timer)clearTimeout(timer);controller.current?.abort();running.current=false;setBusy(false);};
   const start=()=>{if(document.visibilityState!=='visible')return;const active=new AbortController();lease=active;
-   if(auto&&navigator.locks)void navigator.locks.request(`colliers-ai-control-${scope.actorId}`,{ifAvailable:true,signal:active.signal},async lock=>{if(!lock){if(first){first=false;await refresh();}setMessage('另一标签页正在自动刷新，本页可手动刷新。');timer=setTimeout(start,30000);return;}await tick(active.signal);await new Promise<void>(resolve=>{if(active.signal.aborted)resolve();else active.signal.addEventListener('abort',()=>resolve(),{once:true});});}).catch(()=>{});
+   // Chrome rejects an AbortSignal on a non-blocking Web Locks request.
+   if(auto&&navigator.locks)void navigator.locks.request(`colliers-ai-control-${scope.actorId}`,{ifAvailable:true},async lock=>{if(active.signal.aborted||c.signal.aborted)return;if(!lock){if(first){first=false;await refresh();}setMessage('另一标签页正在自动刷新，本页可手动刷新。');timer=setTimeout(start,30000);return;}await tick(active.signal);await new Promise<void>(resolve=>{if(active.signal.aborted)resolve();else active.signal.addEventListener('abort',()=>resolve(),{once:true});});}).catch(()=>{});
    else void tick(active.signal);};
   const visibility=()=>{if(document.visibilityState!=='visible'){stop();clear();setMessage('页面已隐藏，刷新已停止，管理数据已清除。返回后重新核对权限。');}else start();};
   start();document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',stop);
@@ -112,14 +122,40 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
  // Child event handlers receive a rejecting promise for control flow; catch at the
  // event boundary as well so failed actions never become unhandled rejections.
  const safeAct:ControlAction=input=>act(input);
+ function selectTab(next:Tab) {
+  if (next===tab) return;
+  void requestNavigation(()=>{
+   setDirty(false);
+   setDetail(null);
+   if (isModelTab(next)) setModelTab(next);
+   setTab(next);
+  });
+ }
  const caps=read?.capabilities??[],ops=caps.includes('operations:read');
+ const showPeriod=ops&&['运行总览','用量与预算','任务监控'].includes(tab);
  return <div className="ai-control-center" ><header><div><h1>AI 管理</h1></div><div className="cc-row"><span>{read?read.globalControl?.enabled===false?'AI 全局停用':read.state.paused?'新增付费调用已暂停':'付费入口未暂停':'资格待核对'}</span><button disabled={busy} onClick={()=>{stopped.current=false;refreshReadiness();void refresh();}}>刷新</button>{caps.includes('emergency:write')&&<button onClick={()=>{setEmergency(!emergency);setConfirmed(false);}}>紧急控制</button>}</div></header>
-  <AiReadinessOverview scope={scope} revision={readinessRevision} />
-  <div className="cc-toolbar"><label>统计范围<select value={period} onChange={e=>setPeriod(e.target.value)}>{[['15m','最近 15 分钟'],['1h','最近 1 小时'],['24h','最近 24 小时'],['7d','最近 7 天'],['30d','最近 30 天'],['today','今日'],['yesterday','昨日'],['week','本周'],['month','本月'],['custom','自定义']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>{period==='custom'&&<><label>开始（北京时间）<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>结束（北京时间）<input type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></>}<label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>可见时自动刷新（30 秒）</label><span>配置 {read?.state.version??'继承服务端环境'} · 状态更新 {time(read?.state.changed_at)}</span></div>
-  <p className="cc-status" role="status">{busy?'正在处理… ':''}{message}</p>
+  <nav className="cc-navigation" aria-label="AI 管理标签">
+   <div className="cc-tabs">
+    {primaryTabs.map(name=>{
+     const selected=name==='模型与路由'?isModelTab(tab):tab===name;
+     return <button type="button" key={name} aria-current={selected?'page':undefined}
+      onClick={()=>selectTab(name==='模型与路由'?modelTab:name)}>{name}</button>;
+    })}
+    <button type="button" className="cc-more" aria-expanded={advancedOpen} aria-controls={advancedId} data-current={inAdvanced || undefined}
+     onClick={()=>setAdvancedOpen(open=>!open)}>{inAdvanced?`更多设置 · ${tab}`:'更多设置'}</button>
+   </div>
+   {isModelTab(tab)&&<div className="cc-subtabs" role="group" aria-label="模型与路由工具">
+    {modelTabs.map(name=><button type="button" key={name} aria-pressed={tab===name} onClick={()=>selectTab(name)}>{name}</button>)}
+   </div>}
+   <div id={advancedId} className="cc-subtabs" role="group" aria-label="更多设置工具" hidden={!advancedOpen}>
+    {advancedTabs.map(name=><button type="button" key={name} aria-pressed={tab===name} onClick={()=>selectTab(name)}>{name}</button>)}
+   </div>
+  </nav>
+  <AiReadinessOverview scope={scope} revision={readinessRevision} showModules={tab==='运行总览'} />
+  <div className="cc-toolbar">{showPeriod&&<><label>统计范围<select value={period} onChange={e=>setPeriod(e.target.value)}>{[['15m','最近 15 分钟'],['1h','最近 1 小时'],['24h','最近 24 小时'],['7d','最近 7 天'],['30d','最近 30 天'],['today','今日'],['yesterday','昨日'],['week','本周'],['month','本月'],['custom','自定义']].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>{period==='custom'&&<><label>开始（北京时间）<input type="datetime-local" value={from} onChange={e=>setFrom(e.target.value)}/></label><label>结束（北京时间）<input type="datetime-local" value={to} onChange={e=>setTo(e.target.value)}/></label></>}</>}<label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)}/>自动刷新</label></div>
+  {(busy||message)&&<p className="cc-status" role="status">{busy?'正在处理… ':''}{message}</p>}
   {read?.environment.invalid&&<p role="alert">付费限制配置异常，请核对部署设置。</p>}
   {emergency&&read&&<fieldset><legend>紧急控制</legend><label>原因<input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>确认变更付费调用设置</label><div className="cc-row"><button disabled={busy||!confirmed||!reason.trim()} onClick={()=>void safeAct({action:'emergency',expectedRevision:read.state.revision,reason,paused:!read.state.paused,disabledProviders:read.state.disabled_providers,disabledModels:read.state.disabled_models}).catch(()=>{})}>{read.state.paused?'恢复付费准入':'暂停新增付费调用'}</button>{(['deepseek','openai'] as const).map(provider=><button key={provider} disabled={busy||!confirmed||!reason.trim()} onClick={()=>void safeAct({action:'emergency',expectedRevision:read.state.revision,reason,paused:read.state.paused,disabledModels:read.state.disabled_models,disabledProviders:read.state.disabled_providers.includes(provider)?read.state.disabled_providers.filter(p=>p!==provider):[...read.state.disabled_providers,provider]}).catch(()=>{})}>{read.state.disabled_providers.includes(provider)?'恢复':'暂停'} {provider}</button>)}{Array.from(new Map([...read.models,...read.environment.models].map(m=>[m.id,m])).values()).map(model=><button key={model.id} disabled={busy||!confirmed||!reason.trim()} onClick={()=>void safeAct({action:'emergency',expectedRevision:read.state.revision,reason,paused:read.state.paused,disabledProviders:read.state.disabled_providers,disabledModels:read.state.disabled_models.includes(model.id)?read.state.disabled_models.filter(id=>id!==model.id):[...read.state.disabled_models,model.id]}).catch(()=>{})}>{read.state.disabled_models.includes(model.id)?'恢复':'暂停'}模型 {model.name}</button>)}{read.globalControl&&<button disabled={busy||!confirmed||!reason.trim()} onClick={()=>void safeAct({action:'global',expectedRevision:read.globalControl!.revision,enabled:!read.globalControl!.enabled,reason}).catch(()=>{})}>{read.globalControl.enabled?'全局停用 AI':'恢复全局 AI（保留独立资格）'}</button>}</div></fieldset>}
-  <nav className="cc-tabs" aria-label="AI 管理标签">{tabs.map(name=><button key={name} aria-current={tab===name?'page':undefined} onClick={()=>void requestNavigation(()=>{setDirty(false);setDetail(null);setTab(name);})}>{name}</button>)}</nav>
   {ops&&['运行总览','用量与预算'].includes(tab)&&<details><summary>统计筛选与成本排序</summary><form onSubmit={e=>{e.preventDefault();setUsageFilters({...usageDraft});}}><div className="cc-grid">{(['provider','model','taskType','mode','route','state','purpose'] as const).map(key=><label key={key}>{{provider:'供应商',model:'实际 Model ID',taskType:'任务类型',mode:'模式',route:'执行路径',state:'请求状态',purpose:'调用职责'}[key]}{filterOptions[key]?<select value={usageDraft[key]??''} onChange={e=>setUsageDraft({...usageDraft,[key]:e.target.value})}><option value="">全部</option>{filterOptions[key].map(value=><option key={value} value={value}>{labels[value]??value}</option>)}</select>:<input value={usageDraft[key]??''} onChange={e=>setUsageDraft({...usageDraft,[key]:e.target.value})}/>}</label>)}{caps.includes('grants:write')&&<label>用户稳定 ID<input value={usageDraft.actorId??''} onChange={e=>setUsageDraft({...usageDraft,actorId:e.target.value})}/></label>}<label>请求排行<select value={usageDraft.costOrder??'estimated_usd'} onChange={e=>setUsageDraft({...usageDraft,costOrder:e.target.value})}>{[['estimated_usd','已知估算费用'],['tokens','已报告 Token'],['calls','模型调用次数'],['tools','工具调用次数'],['duration','请求耗时'],['failed','未成功任务费用']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label></div><button disabled={busy}>应用统计筛选</button></form></details>}
   {read&&<div className="cc-content">
    {tab==='运行总览'&&(ops?overview?<Observations overview={overview} read={read}/>:<p>当前时段暂无统计</p>:<p>需要独立运营读取资格。</p>)}
@@ -131,17 +167,17 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
     {detail&&<div className="cc-detail" ref={detailRef} tabIndex={-1}><button onClick={()=>{setDetail(null);lastFocus.current?.focus();}}>关闭详情</button><h2>请求 {detail.request?.request_id??'不存在'}</h2><ol>{detail.events.map(e=><li key={e.event_id}><strong>{e.sequence} · {e.metadata.kind} · {time(e.at)}</strong><p>{e.metadata.provider} {e.metadata.model} · {e.metadata.errorCategory?`${labels[e.metadata.errorCategory]??e.metadata.errorCategory} · ${e.metadata.errorCode??''}`:e.metadata.errorCode??''}</p><details><summary>执行、预算和上下文元数据</summary><pre>{JSON.stringify(e.metadata,null,2)}</pre></details></li>)}</ol>{detail.hasMore&&<p>完整记录请在审计中查看。</p>}</div>}
    </section>:<p>需要独立运营读取资格。</p>)}
    {tab==='故障诊断'&&(ops?<DiagnosticsPanel data={diagnostics} act={safeAct} busy={busy} canEdit={caps.includes('emergency:write')}/>:<p>需要独立运营读取资格。</p>)}
-   {tab==='权限管理'&&(caps.includes('grants:write')?<GrantsPanel act={safeAct} busy={busy} actorId={scope.actorId} onDirty={onDirty}/>:<p>无权限管理 AI 授权。</p>)}
+   {tab==='权限管理'&&(caps.includes('grants:write')?<GrantsPanel act={safeAct} busy={busy} actorId={scope.actorId} onDirty={onDirty} initialSearch={initialGrantsSearch} readGrants={readGrants}/>:<p>无权限管理 AI 授权。</p>)}
    {tab==='评估测试'&&<EvaluationPanel evaluations={evaluations} registry={registry} act={safeAct} busy={busy} canTest={caps.includes('tests:run')}/>}
-   {tab==='配置记录'&&<section><h2>配置版本与回滚</h2><ul className="cc-list">{history?.versions.map(v=><li key={v.version}><div><strong>{v.version}</strong><p>{time(v.created_at)} · 实际操作人 {v.actor_id} · {v.reason}</p><details><summary>查看完整运营配置</summary><pre>{JSON.stringify(v.config,null,2)}</pre></details>{caps.some(c=>c==='models:write'||c==='budgets:write')&&<button disabled={busy} onClick={()=>{setRollback(v.version);setConfirmed(false);}}>选择此版本回滚</button>}</div></li>)}</ul>{!history?.versions.length&&<p>尚无已发布动态版本。</p>}{rollback&&<fieldset><legend>回滚到 {rollback}</legend><p>回滚生成新版本，仍受当前权限和紧急控制约束。</p><label>回滚原因<input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>已核对历史配置与现行资格。</label><button disabled={busy||!confirmed||!reason.trim()} onClick={()=>{void (async()=>{await safeAct({action:'rollback',version:rollback,expectedRevision:read.state.revision,reason});setRollback('');})().catch(()=>{});}}>确认回滚</button></fieldset>}</section>}
+   {tab==='配置记录'&&<section><h2>配置版本与回滚</h2><p>当前版本 {read.state.version??'沿用部署设置'} · 最近变更 {time(read.state.changed_at)}</p><ul className="cc-list">{history?.versions.map(v=><li key={v.version}><div><strong>{v.version}</strong><p>{time(v.created_at)} · 实际操作人 {v.actor_id} · {v.reason}</p><details><summary>查看完整运营配置</summary><pre>{JSON.stringify(v.config,null,2)}</pre></details>{caps.some(c=>c==='models:write'||c==='budgets:write')&&<button disabled={busy} onClick={()=>{setRollback(v.version);setConfirmed(false);}}>选择此版本回滚</button>}</div></li>)}</ul>{!history?.versions.length&&<p>尚无已发布动态版本。</p>}{rollback&&<fieldset><legend>回滚到 {rollback}</legend><p>回滚生成新版本，仍受当前权限和紧急控制约束。</p><label>回滚原因<input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>已核对历史配置与现行资格。</label><button disabled={busy||!confirmed||!reason.trim()} onClick={()=>{void (async()=>{await safeAct({action:'rollback',version:rollback,expectedRevision:read.state.revision,reason});setRollback('');})().catch(()=>{});}}>确认回滚</button></fieldset>}</section>}
   </div>}
  </div>;
 }
-export function AiManagementWorkspace(){
+export function AiManagementWorkspace({initialGrantsSearch}:{initialGrantsSearch?:string} = {}){
  const {session,status}=useAppSession(),{isImpersonating,targetUserId}=useImpersonation();
  const actorId=session?.session.user.id,sessionId=session?.sessionId;
  const scope=React.useMemo(()=>({actorId:actorId??'',sessionId:sessionId??''}),[actorId,sessionId]);
  if(status==='loading')return <p className="p-4" role="status">正在核对登录状态。</p>;
  if(status!=='authenticated'||session?.role!=='admin'||!actorId||!sessionId||session.user.id!==actorId||isImpersonating||targetUserId)return <p className="p-4" role="status">仅限当前真实管理员本人。请退出用户模拟并核对登录状态。</p>;
- return <ManagementConsole key={`${actorId}:${sessionId}`} scope={scope}/>;
+ return <ManagementConsole key={`${actorId}:${sessionId}`} scope={scope} initialGrantsSearch={initialGrantsSearch}/>;
 }

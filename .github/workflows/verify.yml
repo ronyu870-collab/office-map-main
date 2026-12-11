@@ -297,6 +297,21 @@ jobs:
         env:
           PITCH_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
 
+      - name: Real PostgreSQL 17 audit center drill-down
+        run: node supabase/tests/audit-center/run.mjs
+        env:
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
+      - name: Real PostgreSQL 17 core module audit projection
+        run: node supabase/tests/core-module-audit/run.mjs
+        env:
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
+      - name: Real PostgreSQL 17 development plan authorization and audit regressions
+        run: node supabase/tests/admin-dev-plans/run.mjs
+        env:
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
       - name: Real PostgreSQL 17 lease edit and audit regressions
         run: npm run test:db:lease-audit
         env:
@@ -649,8 +664,9 @@ jobs:
           node scripts/performance/verify-admin-operator.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-database-discovery.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-debug-read.mjs http://127.0.0.1:3210
-          node scripts/performance/verify-admin-memo-read.mjs http://127.0.0.1:3210
-          node scripts/performance/verify-admin-changelog-read.mjs http://127.0.0.1:3210
+          node scripts/performance/verify-admin-navigation.mjs http://127.0.0.1:3210
+          node scripts/performance/verify-admin-dev-plans.mjs http://127.0.0.1:3210
+          node scripts/performance/verify-admin-overhaul.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-notice-read.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-schema-dictionary.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-submission-progress.mjs http://127.0.0.1:3210

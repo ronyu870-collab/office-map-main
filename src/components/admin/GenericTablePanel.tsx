@@ -1274,7 +1274,7 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
       {/* 工具栏 */}
       <div className="shrink-0 mb-3 flex items-center gap-3 flex-wrap">
         <input type="text" placeholder="搜索..." value={search} onChange={e => { setSearch(e.target.value); setPage(0) }}
-          className="h-8 rounded border border-zinc-300 px-3 text-sm outline-none focus:border-[#003e7e] w-56" />
+          className="h-11 w-56 max-w-full rounded-[var(--cd-radius-md)] border border-zinc-300 px-3 text-sm outline-none focus:border-[#003e7e] sm:h-8" />
         <span className="text-xs text-zinc-400">{filtered.length} 条记录</span>
 
         {config.showInactiveFilter && (
@@ -1306,44 +1306,44 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
           </div>
         )}
 
-        <div className="ml-auto flex gap-2">
+        <div className="flex w-full min-w-0 flex-wrap gap-2 sm:ml-auto sm:w-auto">
           {/* 工具栏额外按钮 */}
           {config.toolbarExtra?.map(action => (
             <button key={action.key} onClick={action.handler}
-              className="h-8 rounded border border-[#003e7e] bg-[#e8f0fb] px-3 text-xs text-[#003e7e] hover:bg-[#d0e2f7]">
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-[#003e7e] bg-[#e8f0fb] px-3 text-xs text-[#003e7e] hover:bg-[#d0e2f7]">
               {action.icon} {action.label}
             </button>
           ))}
 
-          <button onClick={exportToExcel} className="h-8 rounded border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-700 hover:bg-emerald-100">
+          <button onClick={exportToExcel} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-emerald-300 bg-emerald-50 px-3 text-xs text-emerald-700 hover:bg-emerald-100">
             导出 Excel
           </button>
-          <button onClick={() => setDiagOpen(true)} className="h-8 rounded border border-violet-300 bg-violet-50 px-3 text-xs text-violet-700 hover:bg-violet-100">
+          <button onClick={() => setDiagOpen(true)} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-violet-300 bg-violet-50 px-3 text-xs text-violet-700 hover:bg-violet-100">
             数据库说明
           </button>
           {config.uploadMatchKeys && (
-            <button onClick={() => setUploadGuideOpen(true)} className="h-8 rounded border border-amber-300 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
+            <button onClick={() => setUploadGuideOpen(true)} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-amber-300 bg-amber-50 px-3 text-xs text-amber-700 hover:bg-amber-100">
               上传说明
             </button>
           )}
-          <button onClick={fetchRows} className="h-8 rounded border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)]">
+          <button onClick={fetchRows} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)]">
             刷新
           </button>
           {!config.hideTemplate && (
-            <button onClick={downloadTemplate} className="h-8 rounded border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)]">
+            <button onClick={downloadTemplate} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)]">
               模板
             </button>
           )}
           {!config.hideUpload && (
             <>
-              <button onClick={triggerUpload} disabled={uploading} className="h-8 rounded border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)] disabled:opacity-50">
+              <button onClick={triggerUpload} disabled={uploading} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 border border-zinc-300 bg-white px-3 text-xs transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-zinc-50 active:bg-[var(--cd-color-control-active)] disabled:opacity-50">
                 {uploading ? '上传中...' : '上传'}
               </button>
               <input ref={fileInputRef} type="file" accept=".xlsx,.xls" onChange={handleFileSelect} className="hidden" />
             </>
           )}
           {!config.hideAdd && (
-            <button onClick={startAdd} className="h-8 rounded bg-[var(--cd-color-brand)] px-3 text-xs text-white transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-[var(--cd-color-brand-hover)]">
+            <button onClick={startAdd} className="min-h-11 shrink-0 whitespace-nowrap rounded-[var(--cd-radius-md)] sm:min-h-8 bg-[var(--cd-color-brand)] px-3 text-xs text-white transition-[color,background-color,border-color,opacity] motion-reduce:transition-none duration-[var(--cd-motion-fast)] hover:bg-[var(--cd-color-brand-hover)]">
               + 新增
             </button>
           )}
@@ -1371,7 +1371,7 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
           <div className="flex flex-wrap gap-3">
             {writableCols.filter(c => !c.hidden).map(c => (
               <div key={c.key} className="flex flex-col gap-1">
-                <label className="text-[10px] text-zinc-500">{c.label}{c.required && <span className="text-red-500 ml-0.5">*</span>}</label>
+                <label className="text-xs text-zinc-500">{c.label}{c.required && <span className="text-red-500 ml-0.5">*</span>}</label>
                 {renderCellContent(c, newRow, true, newRow, setNewRow)}
               </div>
             ))}
@@ -1564,7 +1564,7 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
                     <div key={record.id} className={`border rounded-lg p-4 ${index === 0 ? 'border-emerald-300 bg-emerald-50/30' : 'border-zinc-200 bg-white'}`}>
                       <div className="flex items-center justify-between mb-3">
                         <div className="flex items-center gap-2">
-                          {index === 0 && <span className="px-2 py-0.5 text-[10px] font-medium text-emerald-700 bg-emerald-100 rounded">最新版本</span>}
+                          {index === 0 && <span className="px-2 py-0.5 text-xs font-medium text-emerald-700 bg-emerald-100 rounded">最新版本</span>}
                           <span className="text-xs text-zinc-500">版本 #{historyData.length - index}</span>
                         </div>
                         <div className="text-xs text-zinc-400">

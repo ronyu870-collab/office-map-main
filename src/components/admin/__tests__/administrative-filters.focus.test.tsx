@@ -1,8 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ rows: {} as Record<string, unknown[]>, issues: vi.fn(), read: vi.fn<(table: string, signal?: AbortSignal) => Promise<{ data: unknown[] | null; error: unknown }> | undefined>() }));
-vi.mock('@/src/components/admin/AdminSidebar', () => ({ AdminSidebar: () => null }));
+const mocks = vi.hoisted(() => ({
+  rows: {} as Record<string, unknown[]>,
+  issues: vi.fn(),
+  read: vi.fn<(table: string, signal?: AbortSignal) => Promise<{ data: unknown[] | null; error: unknown }> | undefined>(),
+  mutate: vi.fn(),
+}));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/feedbackAdminApi', async (load) => ({ ...await load<object>(), getAdminFeedbackIssues: mocks.issues }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
@@ -11,6 +15,9 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     let signal: AbortSignal | undefined;
     const query = {
       select: () => query, eq: () => query, in: () => query, order: () => query, returns: () => query,
+      insert: (payload: object) => mocks.mutate(table, 'insert', payload),
+      update: (payload: object) => ({ eq: (column: string, id: string) => mocks.mutate(table, 'update', payload, column, id) }),
+      delete: () => ({ eq: (column: string, id: string) => mocks.mutate(table, 'delete', null, column, id) }),
       abortSignal: (next: AbortSignal) => { signal = next; return query; },
       then: (resolve: (result: unknown) => unknown) =>
         (mocks.read(table, signal) ?? Promise.resolve({ data: mocks.rows[table] ?? [], error: null })).then(resolve),
@@ -19,12 +26,12 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
   },
 } }));
 
-import DisplayOverridesPage from '@/src/app/admin/display-overrides/page';
+import { DisplayOverridesPanel } from '@/src/components/admin/DisplayOverridesPanel';
 import { ChangelogManager } from '@/src/components/ChangelogManager';
 import IssueManager from '../IssueManager';
 import { UserManager } from '../UserManager';
 
-afterEach(() => { cleanup(); mocks.read.mockReset(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); mocks.read.mockReset(); mocks.mutate.mockReset(); vi.unstubAllGlobals(); });
 
 function enter(input: HTMLInputElement, value: string, caret = value.length) {
   fireEvent.change(input, { target: { value, selectionStart: caret, selectionEnd: caret } });
@@ -45,7 +52,7 @@ it('keeps the display-rule search focused while filtering and correcting a term'
   // Keep the unrelated picker unresolved. The actual page and search input must
   // still show and filter rows, and opening the picker must be what starts it.
   mocks.read.mockImplementation(table => table === 'buildings' ? new Promise(() => {}) : undefined);
-  render(<DisplayOverridesPage />);
+  render(<DisplayOverridesPanel />);
   await screen.findByText('Alpha Tower');
   const input = screen.getByPlaceholderText('搜索楼宇名称、字段、标签或值') as HTMLInputElement;
   input.focus();
@@ -67,7 +74,7 @@ it('distinguishes a failed display-rule read from an empty list and retries with
     if (++reads === 1) return Promise.resolve({ data: null, error: new Error('rules unavailable') });
     return undefined;
   });
-  render(<DisplayOverridesPage />);
+  render(<DisplayOverridesPanel />);
   expect(await screen.findByText('显示覆盖规则加载失败')).toBeInTheDocument();
   expect(screen.queryByText('暂无覆盖规则')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '重试列表' }));
@@ -93,7 +100,7 @@ it('keeps the selected historical building in edit and isolates a failed or canc
     }
     return Promise.resolve({ data: [{ id: 'active', name: '当前在跟楼宇' }], error: null });
   });
-  render(<DisplayOverridesPage />);
+  render(<DisplayOverridesPanel />);
   fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
   const [building, field] = screen.getAllByRole('combobox');
   expect(building).toHaveValue('historical');
@@ -113,6 +120,52 @@ it('keeps the selected historical building in edit and isolates a failed or canc
   await act(async () => resolveOld({ data: [{ id: 'old', name: '过期结果' }], error: null }));
   expect(screen.queryByRole('option', { name: '过期结果' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /^新增$/ })).toBeDisabled();
+});
+
+it('saves, edits and deletes a display override and reloads the list after each write', async () => {
+  const table = 'building_display_overrides';
+  const building = { id: 'a', name: 'Alpha Tower' };
+  let rules: object[] = [];
+  mocks.rows = { buildings: [building] };
+  mocks.read.mockImplementation(tableName => tableName === table ? Promise.resolve({ data: rules, error: null }) : undefined);
+  mocks.mutate.mockImplementation(async (_table, operation, payload) => {
+    if (operation === 'insert') {
+      rules = [{ ...payload, id: 'rule-1', created_at: '2026-10-01', building }];
+    } else if (operation === 'update') {
+      rules = [{ ...rules[0], ...payload }];
+    } else {
+      rules = [];
+    }
+    return { error: null };
+  });
+  vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
+
+  render(<DisplayOverridesPanel />);
+  await screen.findByText('暂无覆盖规则');
+  fireEvent.click(screen.getByRole('button', { name: '新增规则' }));
+  const add = within(screen.getByRole('dialog'));
+  await add.findByRole('option', { name: 'Alpha Tower' });
+  fireEvent.change(add.getAllByRole('combobox')[0], { target: { value: 'a' } });
+  fireEvent.change(add.getByPlaceholderText('例如：行政区、市场分类'), { target: { value: '行政区' } });
+  fireEvent.change(add.getByPlaceholderText('例如：朝阳区-双井、产业园'), { target: { value: '朝阳区' } });
+  fireEvent.click(add.getByRole('button', { name: '新增' }));
+  expect(await screen.findByText('朝阳区')).toBeInTheDocument();
+  expect(mocks.mutate).toHaveBeenNthCalledWith(1, table, 'insert', {
+    building_id: 'a', field_name: 'submarket', display_label: '行政区', display_value: '朝阳区',
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+  const edit = within(screen.getByRole('dialog'));
+  fireEvent.change(edit.getByPlaceholderText('例如：朝阳区-双井、产业园'), { target: { value: '朝阳区-双井' } });
+  fireEvent.click(edit.getByRole('button', { name: '保存' }));
+  expect(await screen.findByText('朝阳区-双井')).toBeInTheDocument();
+  expect(mocks.mutate).toHaveBeenNthCalledWith(2, table, 'update', {
+    field_name: 'submarket', display_label: '行政区', display_value: '朝阳区-双井',
+  }, 'id', 'rule-1');
+
+  fireEvent.click(screen.getByRole('button', { name: '删除' }));
+  expect(await screen.findByText('暂无覆盖规则')).toBeInTheDocument();
+  expect(mocks.mutate).toHaveBeenNthCalledWith(3, table, 'delete', null, 'id', 'rule-1');
 });
 
 it('keeps the update module filter focused when switching between populated and empty results', async () => {

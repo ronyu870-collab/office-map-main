@@ -166,7 +166,7 @@ try {
         await action.click();
         await page.getByRole('alert').filter({ hasText: '无法记录模拟操作' }).waitFor();
         assert.equal(await page.evaluate(() => sessionStorage.getItem('__impersonation_state')), null);
-        assert.match(page.url(), /section=impersonate/);
+        assert.equal(page.url(), new URL('/admin?section=users&tab=impersonate', base).href);
       }
 
       await action.click();

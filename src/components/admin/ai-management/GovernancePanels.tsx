@@ -12,13 +12,33 @@ const defaults:Record<keyof typeof grantPolicies,Record<string,unknown>>={
  lease:{enabled:false,valid_until:day(),sources:[],allow_details:false,allow_financials:false,allow_export:false,min_group_size:3,all_submarkets:false,submarkets:[],all_buildings:false,building_ids:[]},
  business:{enabled:false,valid_until:day(),modules:[],profile_fields:[],allow_submissions:false,allow_export:false,all_submarkets:false,submarkets:[],all_buildings:false,building_ids:[]},knowledge:{enabled:false,valid_until:day(),document_ids:[],allow_public_search:false},
 };
-export function GrantsPanel({act,busy,actorId,onDirty}:{act:ControlAction;busy:boolean;actorId:string;onDirty:(dirty:boolean)=>void}){
- const [search,setSearch]=React.useState(''),[page,setPage]=React.useState<z.infer<typeof grantsPageSchema>|null>(null),[selected,setSelected]=React.useState<string|null>(null),[domain,setDomain]=React.useState<keyof typeof grantPolicies>('management'),[policy,setPolicy]=React.useState<Record<string,unknown>|null>(null),[reason,setReason]=React.useState(''),[confirmed,setConfirmed]=React.useState(false);
+export function GrantsPanel({act,busy,actorId,onDirty,initialSearch,readGrants}:{
+ act:ControlAction;busy:boolean;actorId:string;onDirty:(dirty:boolean)=>void;
+ initialSearch?:string;readGrants?:(search:string,signal:AbortSignal)=>Promise<unknown>;
+}){
+ const [search,setSearch]=React.useState(initialSearch??''),[page,setPage]=React.useState<z.infer<typeof grantsPageSchema>|null>(null),[selected,setSelected]=React.useState<string|null>(null),[domain,setDomain]=React.useState<keyof typeof grantPolicies>('management'),[policy,setPolicy]=React.useState<Record<string,unknown>|null>(null),[reason,setReason]=React.useState(''),[confirmed,setConfirmed]=React.useState(false);
+ const initialRequest=React.useRef<AbortController|null>(null);
+ const [initialError,setInitialError]=React.useState(false);
+ React.useEffect(()=>{
+  if(!initialSearch||!readGrants)return;
+  const request=new AbortController();
+  initialRequest.current=request;
+  void readGrants(initialSearch,request.signal).then(value=>{
+   if(request.signal.aborted)return;
+   const page=grantsPageSchema.parse(value);
+   setPage(page);
+   const exact=page.users.find(user=>user.id===initialSearch&&user.id!==actorId);
+   if(exact)setSelected(exact.id);
+  }).catch(()=>{if(!request.signal.aborted)setInitialError(true);});
+  return()=>request.abort();
+ },[initialSearch,readGrants,actorId]);
  const user=page?.users.find(u=>u.id===selected),old=user?.[domain]??null;
  React.useEffect(()=>{onDirty(policy!==null);return()=>onDirty(false);},[policy,onDirty]);
  const edit=(next:keyof typeof grantPolicies)=>{setDomain(next);setConfirmed(false);const source=user?.[next];setPolicy(Object.fromEntries(Object.keys(defaults[next]).map(k=>[k,source?.[k]??defaults[next][k]])));};
  return <section aria-label="用户资格管理"><p>此处可管理其他管理员的 AI 权限。</p>
-  <form className="cc-row" onSubmit={(e)=>{void (async()=>{e.preventDefault();setPage(grantsPageSchema.parse(await act({action:'grants',search})));setPolicy(null);setSelected(null);})().catch(()=>{});}}><label>姓名或完整用户 ID<input value={search} maxLength={100} onChange={e=>setSearch(e.target.value)} /></label><button disabled={busy}>检索账号</button></form>
+  <form className="cc-row" onSubmit={(e)=>{void (async()=>{e.preventDefault();initialRequest.current?.abort();setInitialError(false);setPage(grantsPageSchema.parse(await act({action:'grants',search})));setPolicy(null);setSelected(null);})().catch(()=>{});}}><label>姓名或完整用户 ID<input value={search} maxLength={100} onChange={e=>setSearch(e.target.value)} /></label><button disabled={busy}>检索账号</button></form>
+  {initialError&&<p role="status">暂时无法读取该账号的资格，请重新检索。</p>}
+  {page?.users.length===0&&<p>没有找到匹配的账号。</p>}
   {page&&<><ul className="cc-list">{page.users.slice(0,25).map(u=><li key={u.id}><button disabled={u.id===actorId} onClick={()=>{setSelected(u.id);setPolicy(null);}}>{u.name||'未登记姓名'} · {u.role} · {u.id}</button><span>管理资格至 {typeof u.management?.valid_until==='string'?time(u.management.valid_until):'未授予'}</span></li>)}</ul>{page.users.length>25&&<button disabled={busy} onClick={()=>void act({action:'grants',search,beforeId:page.users[24].id}).then(v=>setPage(grantsPageSchema.parse(v))).catch(()=>{})}>下一页账号</button>}</>}
   {user&&<fieldset><legend>{user.name||user.id} 的独立资格</legend><div className="cc-row">{(Object.keys(grantPolicies) as (keyof typeof grantPolicies)[]).map(d=><button key={d} disabled={busy} onClick={()=>edit(d)}>{({management:'管理中心',query:'结构化数据与导出',audit_read:'审计正文',audit_export:'审计导出',lease:'成交研究',business:'业务资料及 Stacking',knowledge:'知识检索及公开搜索'})[d]}</button>)}</div>
    {policy&&<><div className="cc-grid">{Object.entries(policy).map(([key,value])=><label key={key}>{fieldLabels[key]??key}{typeof value==='boolean'?<input type="checkbox" checked={value} onChange={e=>{setPolicy({...policy,[key]:e.target.checked});setConfirmed(false);}}/>:<input value={Array.isArray(value)?value.join(','):String(value??'')} type={typeof value==='number'?'number':'text'} onChange={e=>{setPolicy({...policy,[key]:Array.isArray(value)?e.target.value.split(',').map(v=>v.trim()).filter(Boolean):typeof value==='number'?Number(e.target.value):e.target.value});setConfirmed(false);}} />}</label>)}</div>

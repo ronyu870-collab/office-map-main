@@ -1,3 +1,4 @@
+import { auditCoreResponse, type CoreAuditEvent } from "@/src/lib/audit/coreEvents";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { runAiBatch } from "../ai/workflow";
@@ -53,6 +54,8 @@ export async function handleWorkspaceRequest(
   schedule?: (task: () => Promise<void>) => void,
   stackingPort?: StackingHandoffPort,
 ) {
+  let event: CoreAuditEvent | undefined;
+  const finish = (response: Response) => event ? auditCoreResponse(deps.client, event, response) : response;
   try {
     const ctx = await authorizePitch(request, deps);
     const dispatchQueuedTask = (projectId: string, taskId: string, receipt: unknown) => {
@@ -126,6 +129,10 @@ export async function handleWorkspaceRequest(
     const recovery = recoveryCommandSchema.safeParse(raw);
     if (recovery.success) return reply(await handleRecoveryCommand(ctx, recovery.data));
     const c = workspaceCommandSchema.parse(raw);
+    if (c.action === "share_create" || c.action === "share_revoke") {
+      event = { action: c.action === "share_create" ? "PITCH_SHARE_CREATE" : "PITCH_SHARE_REVOKE", module: "pitch",
+        actorId: ctx.identity.actorId, sessionId: ctx.identity.sessionId, target: "客户分享链接" };
+    }
     if (c.action === "get") return reply(await getWorkspace(ctx, c.projectId));
     if (c.action === "review_handoff") return reply(await reviewHandoff(ctx, c, stackingPort));
     if (c.action === "add_to_pitch") {
@@ -197,77 +204,81 @@ export async function handleWorkspaceRequest(
       return reply(await getWorkspace(ctx, c.projectId));
     return reply(result);
   } catch (error) {
-    const code = error instanceof Error ? error.message : "";
-    if (code === "QUERY_UNAUTHENTICATED")
-      return reply({ error: "登录已变化或正在模拟身份，请重新进入。" }, 401);
-    if (["PITCH_DENIED", "QUERY_DENIED"].includes(code))
-      return reply(
-        { error: "素材已撤回、过期或当前权限不足，请重新选择内容。" },
-        403,
-      );
-    if (code === "PITCH_CANVAS_REVISION_PERMISSION")
-      return reply({ code, error: "本素材没有仍有效的完整文字处理授权，未启动模型。" }, 403);
-    if (code === "PITCH_CANVAS_REVISION_UNAVAILABLE")
-      return reply({ code, error: "当前页不是原素材的未编辑单页，或无法完整预览。可以保留为私有素材草稿。" }, 422);
-    if (code === "PITCH_AI_PREVIEW_REQUIRED")
-      return reply({ code, error: "修订版本已变化，请重新确认已选文字。" }, 409);
-    if (code === "PITCH_BOUND_VALUE_EDIT")
-      return reply({ code, error: "正式数据需从已授权来源重新绑定，或另加人工说明。" }, 422);
-    if (code === "PITCH_HANDOFF_CHANGED")
-      return reply({ code, error: "转入内容或数据权限已变化，请重新核对。" }, 409);
-    if (code === "PITCH_LANGUAGE_UNAVAILABLE")
-      return reply({ code, error: "当前历史楼层资料仅可转入中文 Pitch。" }, 422);
-    if (code === "PITCH_HANDOFF_UNSUPPORTED")
-      return reply({ code, error: "该查询缺少可核验的范围或转入参数。" }, 422);
-    if (code === "PITCH_DATA_REFRESH_CHANGED")
-      return reply({ code, error: "业务数据已更新，请重新核对预览。" }, 409);
-    if (code === "PITCH_DATA_REFRESH_SCOPE")
-      return reply({ code, error: "刷新会影响其他使用同一数据的页面。请核对这些页面后重新提交。" }, 409);
-    if (code === "PITCH_DATA_REFRESH_REVIEW_REQUIRED")
-      return reply({ code, error: "请先预览并核对正式数据的变更，再应用修改。" }, 422);
-    if (code === "PITCH_DATA_REFRESH_LAYOUT" || code === "PITCH_DATA_REFRESH_UNAVAILABLE")
-      return reply({ code, error: "当前页面无法保留原版式更新数据。原稿已保留。" }, 422);
-    if (code === "PITCH_CONFLICT")
-      return reply(
-        {
-          code,
-          error:
-            "其他窗口或后台任务已更新此 Pitch。你的编辑仍保留，请重新读取或另存副本。",
-        },
-        409,
-      );
-    if (error instanceof LayoutError || error instanceof DocumentError)
-      return reply({ code: error.code, error: error.detail }, 422);
-    if (
-      error instanceof z.ZodError ||
-      (code.startsWith("PITCH_") && !code.includes("UNAVAILABLE"))
-    )
-      return reply(
-        {
-          code,
-          error:
-            code === "PITCH_OUTLINE_DATA_CHANGED"
-              ? "关联楼宇或季度已变化，请重新核对提纲里的正式数据。"
-              : code === "PITCH_PAGINATED_EDIT"
-              ? "此内容已自动分页，请修改原素材后重新生成整组页面。"
-              : code === "PITCH_OBJECT_LAYOUT_RESET_REQUIRED"
-                ? "此页已手动摆放对象。若要重新排版，请先明确恢复自动布局。"
-              : code === "PITCH_OBJECT_HISTORY_UNAVAILABLE"
-                ? "此页的原版本已不可恢复，请从项目历史核对。"
-              : code === "PITCH_OBJECT_TEXT_INVALID"
-                ? "这段文字不能直接修改，请检查是否为跨页或受保护的内容。"
-              : code === "PITCH_OBJECT_GROUP_INVALID"
-                ? "组合只能包含当前页面的可编辑对象，每个对象最多属于一个组合。"
-              : code === "PITCH_OBJECT_ORDER_INVALID"
-                ? "图层已变化，请重新打开页面后再调整顺序。"
-              : code === "PITCH_OBJECT_LAYOUT_INVALID"
-                ? "对象已变更或位置超出页面，请重试。"
-              : code === "PITCH_THEME_REPAGINATION"
-                ? "新设计改变了分页数量，请重新生成整组页面；旧页面已保留。"
-                : "配置不完整或超过页面容量，请调整后重试。",
-        },
-        422,
-      );
-    return reply({ error: "操作未完成，已保留原页面，请重试。" }, 503);
+    return finish(workspaceFailure(error));
   }
+}
+
+function workspaceFailure(error: unknown) {
+  const code = error instanceof Error ? error.message : "";
+  if (code === "QUERY_UNAUTHENTICATED")
+    return reply({ error: "登录已变化或正在模拟身份，请重新进入。" }, 401);
+  if (["PITCH_DENIED", "QUERY_DENIED"].includes(code))
+    return reply(
+      { error: "素材已撤回、过期或当前权限不足，请重新选择内容。" },
+      403,
+    );
+  if (code === "PITCH_CANVAS_REVISION_PERMISSION")
+    return reply({ code, error: "本素材没有仍有效的完整文字处理授权，未启动模型。" }, 403);
+  if (code === "PITCH_CANVAS_REVISION_UNAVAILABLE")
+    return reply({ code, error: "当前页不是原素材的未编辑单页，或无法完整预览。可以保留为私有素材草稿。" }, 422);
+  if (code === "PITCH_AI_PREVIEW_REQUIRED")
+    return reply({ code, error: "修订版本已变化，请重新确认已选文字。" }, 409);
+  if (code === "PITCH_BOUND_VALUE_EDIT")
+    return reply({ code, error: "正式数据需从已授权来源重新绑定，或另加人工说明。" }, 422);
+  if (code === "PITCH_HANDOFF_CHANGED")
+    return reply({ code, error: "转入内容或数据权限已变化，请重新核对。" }, 409);
+  if (code === "PITCH_LANGUAGE_UNAVAILABLE")
+    return reply({ code, error: "当前历史楼层资料仅可转入中文 Pitch。" }, 422);
+  if (code === "PITCH_HANDOFF_UNSUPPORTED")
+    return reply({ code, error: "该查询缺少可核验的范围或转入参数。" }, 422);
+  if (code === "PITCH_DATA_REFRESH_CHANGED")
+    return reply({ code, error: "业务数据已更新，请重新核对预览。" }, 409);
+  if (code === "PITCH_DATA_REFRESH_SCOPE")
+    return reply({ code, error: "刷新会影响其他使用同一数据的页面。请核对这些页面后重新提交。" }, 409);
+  if (code === "PITCH_DATA_REFRESH_REVIEW_REQUIRED")
+    return reply({ code, error: "请先预览并核对正式数据的变更，再应用修改。" }, 422);
+  if (code === "PITCH_DATA_REFRESH_LAYOUT" || code === "PITCH_DATA_REFRESH_UNAVAILABLE")
+    return reply({ code, error: "当前页面无法保留原版式更新数据。原稿已保留。" }, 422);
+  if (code === "PITCH_CONFLICT")
+    return reply(
+      {
+        code,
+        error:
+          "其他窗口或后台任务已更新此 Pitch。你的编辑仍保留，请重新读取或另存副本。",
+      },
+      409,
+    );
+  if (error instanceof LayoutError || error instanceof DocumentError)
+    return reply({ code: error.code, error: error.detail }, 422);
+  if (
+    error instanceof z.ZodError ||
+    (code.startsWith("PITCH_") && !code.includes("UNAVAILABLE"))
+  )
+    return reply(
+      {
+        code,
+        error:
+          code === "PITCH_OUTLINE_DATA_CHANGED"
+            ? "关联楼宇或季度已变化，请重新核对提纲里的正式数据。"
+            : code === "PITCH_PAGINATED_EDIT"
+            ? "此内容已自动分页，请修改原素材后重新生成整组页面。"
+            : code === "PITCH_OBJECT_LAYOUT_RESET_REQUIRED"
+              ? "此页已手动摆放对象。若要重新排版，请先明确恢复自动布局。"
+            : code === "PITCH_OBJECT_HISTORY_UNAVAILABLE"
+              ? "此页的原版本已不可恢复，请从项目历史核对。"
+            : code === "PITCH_OBJECT_TEXT_INVALID"
+              ? "这段文字不能直接修改，请检查是否为跨页或受保护的内容。"
+            : code === "PITCH_OBJECT_GROUP_INVALID"
+              ? "组合只能包含当前页面的可编辑对象，每个对象最多属于一个组合。"
+            : code === "PITCH_OBJECT_ORDER_INVALID"
+              ? "图层已变化，请重新打开页面后再调整顺序。"
+            : code === "PITCH_OBJECT_LAYOUT_INVALID"
+              ? "对象已变更或位置超出页面，请重试。"
+            : code === "PITCH_THEME_REPAGINATION"
+              ? "新设计改变了分页数量，请重新生成整组页面；旧页面已保留。"
+              : "配置不完整或超过页面容量，请调整后重试。",
+      },
+      422,
+    );
+  return reply({ error: "操作未完成，已保留原页面，请重试。" }, 503);
 }

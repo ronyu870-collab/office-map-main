@@ -65,7 +65,7 @@ function ModuleTable({ modules }: { modules: AiReadiness['modules'] }) {
   </table>;
 }
 
-export function AiReadinessOverview({ scope, revision }: { scope: ManagementScope; revision: number }) {
+export function AiReadinessOverview({ scope, revision, showModules }: { scope: ManagementScope; revision: number; showModules: boolean }) {
   const [data, setData] = useState<AiReadiness | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'denied' | 'unavailable'>('loading');
 
@@ -112,7 +112,7 @@ export function AiReadinessOverview({ scope, revision }: { scope: ManagementScop
             <dd className="cc-readiness-detail">含本地特征匹配</dd>}</div>
         </dl>}
     </section>
-    {data && <section aria-labelledby="cc-module-overview">
+    {data && showModules && <section aria-labelledby="cc-module-overview">
       <h2 id="cc-module-overview">全站功能开放状态总览</h2>
       <ModuleTable modules={data.modules} />
     </section>}

@@ -1,6 +1,7 @@
 import { documentMetadata,readDocumentBytes } from '../knowledge/research';
 import { isKnowledgeResult } from '../knowledge/protocol';
 import { isResearchResult } from '../research/workspace';
+import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
@@ -33,6 +34,8 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
   let audit:AuditPort|undefined,received=false,terminal=false;
   let csvAlternative = false;
   let recoverySource: string | undefined;
+  let coreEvent: CoreAuditEvent | undefined;
+  const finish = (response: Response) => coreEvent ? auditCoreResponse(client, coreEvent, response) : response;
   try {
     const body=await readQueryBody(request,keys.digestKey);
     let identity:VerifiedQueryIdentity|undefined,impersonationDenied=false,identityUnavailable=false;
@@ -57,6 +60,11 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       metadata:{rawRequest:body.text,entry:mode==='artifact'||mode==='document'?'query_result_artifact':'query_result_recovery',impersonationDenied}});received=true;
     let input:z.infer<typeof inputSchema>|ArtifactInput|z.infer<typeof buildingContextInputSchema>|z.infer<typeof documentInputSchema>;
     try{input=mode==='document'?documentInputSchema.parse(JSON.parse(body.text!)):mode==='artifact'?artifactInputSchema.parse(JSON.parse(body.text!)):mode==='buildings'?buildingContextInputSchema.parse(JSON.parse(body.text!)):inputSchema.parse(JSON.parse(body.text!));}catch{throw new Error('QUERY_DENIED');}
+    if (input.action === 'export' || input.action === 'original') {
+      coreEvent = { action: 'AI_ARTIFACT_DOWNLOAD', module: 'ai', target: input.action === 'original' ? 'AI 参考资料原件' : 'AI 产物文件',
+        actorId: identity.actorId, sessionId: identity.sessionId, attemptId, operation: input.action,
+        format: input.action === 'export' ? input.format : undefined };
+    }
     if(!dependencies.enabled || impersonationDenied || !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')??'')
       || !isQuerySameOrigin(request))throw new Error('QUERY_DENIED');
     const signal=AbortSignal.any([request.signal,AbortSignal.timeout(30000)]),verified=identity;
@@ -91,6 +99,10 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
       // Local operations choose the requested exact snapshot, never the last.
       restored.result = entry.result;
       restored.resultId = entry.result.resultId;
+    }
+    if (coreEvent && restored && isResearchResult(restored.result as { parameters: Record<string, unknown> })) {
+      coreEvent = { ...coreEvent, action: 'RESEARCH_REPORT_EXPORT', module: 'research',
+        target: mode === 'document' ? '研究资料原件' : '研究报告或底稿' };
     }
     if (mode === 'artifact' && restored && input.action === 'export' && input.format === 'xlsx') {
       const { parameters } = restored.result as { parameters: Record<string, unknown> };
@@ -156,11 +168,18 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     // the request is not an authorization failure. A restored archive must be
     // stable through delivery; changed streams require a fresh recovery attempt.
     if((restored || agentReply) && (final.head_hash!==record.head_hash || final.head_sequence!==record.head_sequence))throw new Error('QUERY_RESULT_CHANGED');
-    if(artifact?.type==='download')return new Response(new Uint8Array(artifact.bytes),{status:200,headers:{
+    if(artifact?.type==='download'){
+      const response = new Response(new Uint8Array(artifact.bytes),{status:200,headers:{
       'Content-Type':artifact.contentType,'Content-Disposition':artifactContentDisposition(artifact.filename),
       'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',Vary:`Authorization, ${IMPERSONATION_REQUEST_HEADER}`,
       'X-Query-Result-Id':input.action==='export'||input.action==='original'?input.resultId:'','X-Artifact-Sha256':artifact.sha256,'X-Audit-Attempt-Id':attemptId,...deliveryHeaders,
     }});
+      if (coreEvent) {
+        coreEvent.format ??= coreFileFormat(response);
+        coreEvent.targetId = restored?.resultId;
+      }
+      return finish(response);
+    }
     return jsonResponse!;
   }catch(error){
     const code = error instanceof Error ? error.message : '';
@@ -176,10 +195,10 @@ export async function handleResultRecovery(request:Request,dependencies:ReturnTy
     if(audit&&received){
       try{await audit.append(attemptId,terminal?'correction':denied?'denied':'failed',{delivery:'not_sent',
         ...(recoverySource?{sourceRequestId:recoverySource,recoveryState:denied?'denied':changed?'changed':'unavailable'}:{}),reason:denied?'recovery_not_granted':changed?'recovery_stream_changed':unsupported?'artifact_unsupported':'recovery_unavailable'});}
-      catch{return json({attemptId,status:'unavailable',failureCode:'unavailable',error:deliveryFailureMessages.unavailable},503);}
+      catch{return finish(json({attemptId,status:'unavailable',failureCode:'unavailable',error:deliveryFailureMessages.unavailable},503));}
     }
     const status = denied ? 'denied' : changed ? 'changed' : notReady ? 'not_ready' : limited ? 'scope_limit' : unsupported ? 'unsupported' : 'unavailable';
-    return json({attemptId,status,failureCode,error:deliveryFailureMessages[failureCode]},
-      denied ? 403 : changed || notReady ? 409 : limited ? 413 : unsupported ? 422 : 503);
+    return finish(json({attemptId,status,failureCode,error:deliveryFailureMessages[failureCode]},
+      denied ? 403 : changed || notReady ? 409 : limited ? 413 : unsupported ? 422 : 503));
   }
 }
