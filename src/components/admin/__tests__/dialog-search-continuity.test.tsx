@@ -2,11 +2,10 @@ import React from 'react';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import DisplayOverridesPage from '@/src/app/admin/display-overrides/page';
+import { DisplayOverridesPanel } from '@/src/components/admin/DisplayOverridesPanel';
 import { UserManager } from '../UserManager';
 
 const names = ['Aster North', 'Aster South', 'Birch'];
-vi.mock('../AdminSidebar', () => ({ AdminSidebar: () => null }));
 vi.mock('@/src/services/supabaseClient', () => ({
   supabase: {
     auth: { getSession: async () => ({ data: { session: { access_token: 'synthetic' } }, error: null }) },
@@ -56,7 +55,7 @@ async function exerciseSearch(placeholder: string) {
 
 describe('admin pages using the shared dialog', () => {
   it('retains focus and caret across display override filter results', async () => {
-    render(<DisplayOverridesPage />);
+    render(<DisplayOverridesPanel />);
     await exerciseSearch('搜索楼宇名称、字段、标签或值');
   });
 

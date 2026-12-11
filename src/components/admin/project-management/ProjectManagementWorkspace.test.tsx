@@ -88,10 +88,10 @@ afterEach(() => {
 });
 
 describe('项目管理', () => {
-  it('在系统组首位提供项目管理入口，选中后标记当前栏目', async () => {
+  it('在产品与运营组首位提供项目管理入口，选中后标记当前栏目', async () => {
     const user = userEvent.setup();
-    const { rerender } = render(<AdminSidebar active="notice" />);
-    const system = screen.getByRole('heading', { name: '系统' }).closest('section')!;
+    const { rerender } = render(<AdminSidebar active="operations" />);
+    const system = screen.getByRole('heading', { name: '产品与运营' }).closest('section')!;
     const entry = within(system).getByRole('button', { name: '项目管理' });
     const headingClasses = screen.getAllByRole('heading', { level: 2 }).map(heading => heading.className);
     expect(new Set(headingClasses).size).toBe(1);

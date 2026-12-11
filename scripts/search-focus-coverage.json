@@ -266,7 +266,8 @@
   {
     "id": "admin-display-rule-search",
     "roots": [
-      "src/app/admin/display-overrides/page.tsx"
+      "src/app/admin/display-overrides/page.tsx",
+      "src/components/admin/DisplayOverridesPanel.tsx"
     ],
     "file": "src/components/admin/__tests__/administrative-filters.focus.test.tsx",
     "cases": [
@@ -422,7 +423,8 @@
   {
     "id": "admin-display-overrides-focus",
     "roots": [
-      "src/app/admin/display-overrides/page.tsx"
+      "src/app/admin/display-overrides/page.tsx",
+      "src/components/admin/DisplayOverridesPanel.tsx"
     ],
     "file": "src/components/admin/__tests__/dialog-search-continuity.test.tsx",
     "cases": [

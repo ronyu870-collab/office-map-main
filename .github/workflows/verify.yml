@@ -659,8 +659,7 @@ jobs:
           node scripts/performance/verify-admin-operator.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-database-discovery.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-debug-read.mjs http://127.0.0.1:3210
-          node scripts/performance/verify-admin-memo-read.mjs http://127.0.0.1:3210
-          node scripts/performance/verify-admin-changelog-read.mjs http://127.0.0.1:3210
+          node scripts/performance/verify-admin-navigation.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-notice-read.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-schema-dictionary.mjs http://127.0.0.1:3210
           node scripts/performance/verify-admin-submission-progress.mjs http://127.0.0.1:3210

@@ -386,7 +386,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
       <header className="flex flex-wrap items-center gap-3 border-b border-[var(--cd-color-border)] px-4 py-3.5 sm:px-5">
         <div className="mr-auto min-w-0">
           <div className="flex items-center gap-2">
-            <h2 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">需求反馈</h2>
+            <h2 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">用户反馈</h2>
             {unreadCount > 0 ? <span className="rounded-full bg-[var(--cd-color-brand)] px-2 py-0.5 text-[10px] font-semibold text-white">{unreadCount} 条新动态</span> : null}
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--cd-color-text-muted)]">集中处理用户反馈与内部问题</p>
@@ -444,7 +444,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
           </div>
         </aside>
 
-        <main className="min-h-0 overflow-y-auto">
+        <section aria-label="反馈详情" className="min-h-0 overflow-y-auto">
           {!selected ? (
             <div className="flex h-full min-h-[420px] flex-col items-center justify-center text-[var(--cd-color-text-muted)]">
               <MessageSquare size={26} strokeWidth={1.35} />
@@ -523,7 +523,7 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
               </section>
             </div>
           )}
-        </main>
+        </section>
       </div>
 
       <NewIssueDialog open={newDialogOpen} adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />

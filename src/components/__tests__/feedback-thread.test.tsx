@@ -65,7 +65,7 @@ describe('反馈写入回执与沟通记录回读', () => {
     fireEvent.change(screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。'), { target: { value: '管理员回复' } });
     fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
     expect(await screen.findByText(comment.content)).toBeVisible();
-    expect(within(screen.getByRole('main')).getByLabelText('状态')).toHaveValue('in_progress');
+    expect(within(screen.getByRole('region', { name: '反馈详情' })).getByLabelText('状态')).toHaveValue('in_progress');
     expect(fixture.adminReply).toHaveBeenCalledExactlyOnceWith({ issueId: issue.id, content: '管理员回复', images: [], nextStatus: 'in_progress' });
     expect(fixture.log).toHaveBeenCalledWith('admin@example.test', 'FEEDBACK_STATUS_CHANGED', { issue_id: issue.id, old_status: 'open', new_status: 'in_progress' });
   });

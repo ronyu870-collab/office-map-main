@@ -1,10 +1,12 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect, useRef, type KeyboardEvent } from "react";
 import dynamic from "next/dynamic";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
-import { AdminSidebar, ADMIN_SECTION_META, type AdminSection } from "@/src/components/admin/AdminSidebar";
+import { AdminSidebar } from "@/src/components/admin/AdminSidebar";
+import { useAdminEditProtection } from "@/src/components/admin/AdminEditProtection";
+import { ADMIN_SECTION_META, adminHref, resolveAdminLocation, type AdminTab } from "@/src/components/admin/adminNavigation";
 import { PageErrorBoundary } from "@/src/components/ErrorBoundary/PageErrorBoundary";
 import { LoadingState } from "@/src/components/ui";
 import { useAdminOperator } from "./adminOperatorEmail";
@@ -24,12 +26,11 @@ const SubmissionManager = dynamic(() => import("@/src/components/admin/Submissio
 const SchemaMap = dynamic(() => import("@/src/components/admin/SchemaMap"), { loading: AdminSectionLoading, ssr: false });
 const OSSManager = dynamic(() => import("@/src/components/OSSManager").then(module => module.OSSManager), { loading: AdminSectionLoading });
 const NoticeManager = dynamic(() => import("@/src/components/NoticeManager").then(module => module.NoticeManager), { loading: AdminSectionLoading });
-const MemoManager = dynamic(() => import("@/src/components/admin-memo/MemoManager").then(module => module.MemoManager), { loading: AdminSectionLoading });
 const IssueManager = dynamic(() => import("@/src/components/admin/IssueManager").then(module => module.default), { loading: AdminSectionLoading });
-const ChangelogManager = dynamic(() => import("@/src/components/ChangelogManager").then(module => module.ChangelogManager), { loading: AdminSectionLoading });
 const AuditLogPage = dynamic(() => import("@/src/components/admin/AuditLogPage").then(module => module.AuditLogPage), { loading: AdminSectionLoading });
 const ImpersonationPanel = dynamic(() => import("@/src/components/admin/ImpersonationPanel").then(module => module.ImpersonationPanel), { loading: AdminSectionLoading });
 const DataDebugPanel = dynamic(() => import("@/src/components/admin/DataDebugPanel").then(module => module.DataDebugPanel), { loading: AdminSectionLoading });
+const DisplayOverridesPanel = dynamic(() => import("@/src/components/admin/DisplayOverridesPanel").then(module => module.DisplayOverridesPanel), { loading: AdminSectionLoading });
 
 function AdminImpersonationSection() {
   const operator = useAdminOperator();
@@ -41,37 +42,105 @@ function AdminImpersonationSection() {
   return <ImpersonationPanel key={operator.userId} operatorUserId={operator.userId} />;
 }
 
+function AdminSectionTabs({ title, tabs, activeTab, onSelect }: {
+  title: string;
+  tabs: readonly AdminTab[];
+  activeTab: AdminTab['id'];
+  onSelect: (tab: AdminTab['id']) => void;
+}) {
+  const selectedTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    selectedTab.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab]);
+
+  function moveFocus(event: KeyboardEvent<HTMLButtonElement>) {
+    const buttons = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+    const index = buttons.indexOf(event.currentTarget);
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowLeft': nextIndex = (index + buttons.length - 1) % buttons.length; break;
+      case 'ArrowRight': nextIndex = (index + 1) % buttons.length; break;
+      case 'Home': nextIndex = 0; break;
+      case 'End': nextIndex = buttons.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    buttons[nextIndex]?.focus();
+  }
+
+  return (
+    <div className="shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+      <h2 className="px-4 pt-3 text-base font-semibold sm:px-6">{title}</h2>
+      <div role="tablist" aria-label={title} className="flex min-w-0 gap-1 overflow-x-auto px-4 sm:px-6">
+        {tabs.map(({ id, label }) => {
+          const selected = id === activeTab;
+          return (
+            <button
+              key={id}
+              ref={selected ? selectedTab : undefined}
+              id={`admin-tab-${id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls="admin-tab-panel"
+              tabIndex={selected ? 0 : -1}
+              onKeyDown={moveFocus}
+              onClick={() => onSelect(id)}
+              className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 text-sm font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-focus)] ${selected ? 'border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]' : 'border-transparent text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]'}`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function AdminPageContent() {
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const { requestNavigation } = useAdminEditProtection();
   const operator = useAdminOperator();
   const adminEmail = operator?.email ?? '';
   const noticeStorageKey = operator?.sessionId ? noticeDraftKey(operator.userId, operator.sessionId) : null;
-  const requestedSection = searchParams.get('section');
+  const { section, tab, tabs, legacyHref } = resolveAdminLocation(searchParams.get('section'), searchParams.get('tab'));
+  const title = ADMIN_SECTION_META[section].title;
   const auditView = searchParams.get('view');
   const auditUser = searchParams.get('userId');
-  const activeSection: AdminSection = requestedSection && requestedSection in ADMIN_SECTION_META && requestedSection !== 'display-overrides'
-    ? requestedSection as AdminSection
-    : 'database';
+
+  useEffect(() => {
+    if (legacyHref) router.replace(legacyHref, { scroll: false });
+  }, [legacyHref, router]);
+
+  function selectTab(nextTab: AdminTab['id']) {
+    if (nextTab !== tab) void requestNavigation(() => router.push(adminHref(section, nextTab), { scroll: false }));
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden">
-      <AdminSidebar active={activeSection} />
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {activeSection === 'pm' && <ProjectManagementWorkspace />}
-          {activeSection === 'ai-management' && <AiManagementWorkspace />}
-          {activeSection === 'database' && <DatabaseManager />}
-          {activeSection === 'users' && <UserManager key={operator?.userId} />}
-          {activeSection === 'submissions' && <SubmissionManager />}
-          {activeSection === 'schema' && <div className="h-full min-h-0 w-full overflow-hidden"><SchemaMap /></div>}
-          {activeSection === 'oss' && <div className="h-full min-h-0 w-full overflow-hidden"><OSSManager userEmail={adminEmail || 'unknown'} /></div>}
-          {activeSection === 'notice' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><NoticeManager key={noticeStorageKey ?? adminEmail} adminEmail={adminEmail} draftStorageKey={noticeStorageKey} /></div>}
-          {activeSection === 'memo' && <div className="h-full min-h-0 w-full overflow-hidden"><MemoManager adminEmail={adminEmail || 'unknown'} /></div>}
-          {activeSection === 'issues' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} /></div>}
-          {activeSection === 'changelog' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><ChangelogManager key={adminEmail} adminEmail={adminEmail} /></div>}
-          {activeSection === 'logs' && <AuditLogPage key={JSON.stringify([auditView, auditUser])} initialView={auditView} initialUserId={auditUser} />}
-          {activeSection === 'impersonate' && <AdminImpersonationSection />}
-          {activeSection === 'debug' && <DataDebugPanel />}
+      <AdminSidebar active={section} />
+      <main aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
+        {tab && <AdminSectionTabs title={title} tabs={tabs} activeTab={tab} onSelect={selectTab} />}
+        <div
+          className="min-h-0 min-w-0 flex-1 overflow-hidden"
+          id={tab ? 'admin-tab-panel' : undefined}
+          role={tab ? 'tabpanel' : undefined}
+          aria-labelledby={tab ? `admin-tab-${tab}` : undefined}
+        >
+          {section === 'pm' && <ProjectManagementWorkspace />}
+          {section === 'ai-management' && <AiManagementWorkspace />}
+          {tab === 'tables' && <DatabaseManager />}
+          {tab === 'accounts' && <UserManager key={operator?.userId} />}
+          {section === 'submissions' && <SubmissionManager />}
+          {tab === 'schema' && <SchemaMap />}
+          {section === 'oss' && <div className="h-full min-h-0 w-full overflow-hidden"><OSSManager userEmail={adminEmail || 'unknown'} /></div>}
+          {tab === 'notice' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><NoticeManager key={noticeStorageKey ?? adminEmail} adminEmail={adminEmail} draftStorageKey={noticeStorageKey} /></div>}
+          {tab === 'feedback' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} /></div>}
+          {section === 'logs' && <AuditLogPage key={JSON.stringify([auditView, auditUser])} initialView={auditView} initialUserId={auditUser} />}
+          {tab === 'impersonate' && <AdminImpersonationSection />}
+          {tab === 'debug' && <DataDebugPanel />}
+          {tab === 'display-overrides' && <DisplayOverridesPanel />}
         </div>
       </main>
     </div>

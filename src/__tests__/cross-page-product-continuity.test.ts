@@ -74,20 +74,13 @@ describe('Cross-page product continuity', () => {
     expect(adminLayout).toContain('homeHref="/"');
   });
 
-  it('keeps Admin navigation concise and non-repetitive', () => {
+  it('keeps the Admin header and panel free of duplicate group labels', () => {
     const page = source('src/app/admin/page.tsx');
     const layout = source('src/app/admin/layout.tsx');
-    const sidebar = source('src/components/admin/AdminSidebar.tsx');
 
     expect(layout).not.toContain('数据管理后台');
     expect(page).not.toContain('meta.group');
     expect(page).not.toContain('activeMeta');
-    expect(sidebar).toContain("label: '用户'");
-    expect(sidebar).toContain("label: '用户管理'");
-    expect(sidebar).toContain("label: '开发'");
-    expect(sidebar.match(/label: '开发'/g)).toHaveLength(1);
-    expect(sidebar).not.toContain("label: '开发与维护'");
-    expect(sidebar).not.toContain("label: '用户与权限'");
   });
 
   it('uses one visible role vocabulary across Home and User Manager', () => {
