@@ -13,7 +13,7 @@ it('keeps the photo trigger bound after a same-project parent render', () => {
   const callbacks = actions();
   const view = render(<WorkspaceBuildingDetail detail={detail} {...callbacks} />);
   view.rerender(<WorkspaceBuildingDetail detail={{ ...detail }} {...callbacks} />);
-  expect(screen.queryByText('商圈氛围参考')).not.toBeInTheDocument();
+  expect(screen.queryByText('商圈环境参考')).not.toBeInTheDocument();
   const trigger = screen.getByRole('button', { name: /看图/ });
   expect(trigger).toHaveAttribute('aria-expanded', 'true');
   fireEvent.click(trigger);
@@ -27,7 +27,7 @@ it('preserves missing metrics as unknown and offers readable details without a f
   const callbacks = actions();
   render(<WorkspaceBuildingDetail detail={base} {...callbacks} />);
   expect(screen.getByRole('status')).toHaveTextContent('未提供有效坐标');
-  expect(screen.getByText('商圈氛围参考').closest('figure')?.querySelector('img')?.src).toContain('/beijing-submarkets/');
+  expect(screen.getByText('商圈环境参考').closest('figure')?.querySelector('img')?.src).toContain('/beijing-submarkets/');
   expect(screen.getAllByText('未提供').length).toBeGreaterThanOrEqual(3);
   fireEvent.click(screen.getByRole('tab', { name: '行情' }));
   expect(screen.getByRole('button', { name: '周边项目对比' })).toBeDisabled();

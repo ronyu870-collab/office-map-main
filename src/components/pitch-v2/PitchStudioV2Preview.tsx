@@ -18,6 +18,8 @@ import { isPlausiblePitchImage, pitchBrowserImageSource, pitchImageProbeKey, pit
 import { isPinnedPitchSourcePage } from '@/src/lib/pitch-v2/source-replay';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
+import type { MediaAsset } from '@/src/lib/media-library/catalog';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import { pitchMediaBlock, pitchMediaBlockPaths } from '@/src/lib/pitch-v2/deck-media';
 import { currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -32,7 +34,7 @@ import { auditPitchDeck, hasPitchVisualRegression, healPitchDeckSync, splitPitch
 import { SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
 import { CanvasIntelligence, type CanvasBlock, type CanvasBlockAction } from './CanvasIntelligence';
 import { DeckOverview } from './DeckOverview';
-import { createSlide, variantSlide } from './slide-templates';
+import { createSlide, illustrateSlideTemplates, variantSlide } from './slide-templates';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { applyPitchCriticPatch, inspectPitchBeforeSend, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
 import { pitchVisualInspectionLabel, pitchVisualInspectionResultSchema, type PitchVisualInspectionFinding, type PitchVisualInspectionResult } from '@/src/lib/pitch-v2/visual-inspection-contract';
@@ -344,21 +346,29 @@ function ThemeMenu({ themeId, onChange }: { themeId: PitchThemeId; onChange: (id
   </div></ToolbarMenu>;
 }
 
-function LayoutMenu({ slide, themeId, language, onChange }: { slide: PitchSlide; themeId: PitchThemeId; language?: PitchLanguage; onChange: (slide: PitchSlide) => void }) {
+function LayoutMenu({ slide, deck, assets, onChange }: { slide: PitchSlide; deck: PitchDeck; assets: readonly MediaAsset[]; onChange: (slide: PitchSlide) => void }) {
   const variants: readonly PitchSlide['variant'][] = pitchVariants[slide.kind];
+  const { themeId, language } = deck;
+  const select = (variant: PitchSlide['variant']) => {
+    const next = variantSlide(slide, variant);
+    return pitchSlideImageUrls(slide).length ? next : illustrateSlideTemplates({ ...deck, slides: [next] }, assets, deck.slides)[0];
+  };
   return <ToolbarMenu label={<><LayoutTemplate size={17} aria-hidden="true" />换一种排法</>}>
     <div role="group" aria-label="页面排法" className={styles.layoutOptions}>
-      {variants.map(variant => <button type="button" key={variant} aria-pressed={slide.variant === variant}
-        onClick={() => { if (variant !== slide.variant) onChange(variantSlide(slide, variant)); }}>
-        <LayoutThumbnail slide={variantSlide(slide, variant)} themeId={themeId} language={language} />
-        {pitchCopy(language, layoutNames[variant], bidLayoutEnglish[variant] ?? layoutNames[variant])}{slide.variant === variant && <Check size={16} aria-hidden="true" />}
-      </button>)}
+      {variants.map(variant => {
+        const preview = variant === slide.variant ? slide : select(variant);
+        return <button type="button" key={variant} aria-pressed={slide.variant === variant}
+          onClick={() => { if (variant !== slide.variant) onChange(preview); }}>
+          <LayoutThumbnail slide={preview} themeId={themeId} language={language} />
+          {pitchCopy(language, layoutNames[variant], bidLayoutEnglish[variant] ?? layoutNames[variant])}{slide.variant === variant && <Check size={16} aria-hidden="true" />}
+        </button>;
+      })}
     </div>
   </ToolbarMenu>;
 }
 
-function TemplateGallery({ themeId, language, business, onInsert, team, onOpen, onDelete, pending }: {
-  themeId: PitchThemeId; language?: PitchLanguage; business: boolean; onInsert: (slide: PitchSlide, fromCatalog?: boolean) => void;
+function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDelete, pending }: {
+  deck: PitchDeck; assets: readonly MediaAsset[]; business: boolean; onInsert: (slide: PitchSlide, fromCatalog?: boolean) => void;
   team: TeamSlide[]; onOpen: () => void; onDelete: (id: string) => void; pending: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -366,18 +376,28 @@ function TemplateGallery({ themeId, language, business, onInsert, team, onOpen, 
   const closeButton = useRef<HTMLButtonElement>(null);
   const labelId = useId();
   const [open, setOpen] = useState(false);
+  const { themeId, language, title, scenario, slides } = deck;
   const examples = useMemo(() => business ? [] : createSampleSiteSelectionDeck().slides, [business]);
-  const showcase = useMemo(() => examples.filter(slide => slide.kind === 'dual-showcase' || slide.kind === 'credentials-team')
-    .flatMap(slide => {
+  const { showcase, tiles } = useMemo(() => {
+    if (!open) return { showcase: [], tiles: [] };
+    const sampleSlides = examples.filter(slide => slide.kind === 'dual-showcase' || slide.kind === 'credentials-team');
+    const groups = slideGroups.map(group => ({
+      name: business && group.name === '财务与自由' ? '自由内容' : group.name,
+      slides: business ? group.kinds.flatMap(kind => isBusinessSlideKind(kind) ? [createBusinessSlide(kind, kind, themeId, language)]
+        : isConsultingDiagramKind(kind) ? [createSlide(kind, kind, examples, language)] : [])
+        : group.kinds.map(kind => createSlide(kind, kind, examples, language)),
+    })).filter(group => group.slides.length);
+    const illustrated = illustrateSlideTemplates({ title, scenario, themeId, language,
+      slides: [...sampleSlides, ...groups.flatMap(group => group.slides)],
+    }, assets, slides);
+    const showcase = illustrated.slice(0, sampleSlides.length).flatMap(slide => {
       const clean = reusablePitchSlide(slide);
       return clean ? [{ id: slide.id, slide: clean, canDelete: false }] : [];
-    }).slice(0, 2), [examples]);
-  const tiles = useMemo(() => slideGroups.map(group => ({
-    name: business && group.name === '财务与自由' ? '自由内容' : group.name,
-    slides: business ? group.kinds.flatMap(kind => isBusinessSlideKind(kind) ? [createBusinessSlide(kind, kind, themeId, language)]
-      : isConsultingDiagramKind(kind) ? [createSlide(kind, kind, examples, language)] : [])
-      : group.kinds.map(kind => createSlide(kind, kind, examples, language)),
-  })).filter(group => group.slides.length), [business, examples, language, themeId]);
+    });
+    const byId = new Map(illustrated.slice(sampleSlides.length).map(slide => [slide.id, slide]));
+    const tiles = groups.map(group => ({ ...group, slides: group.slides.map(slide => byId.get(slide.id) ?? slide) }));
+    return { showcase, tiles };
+  }, [assets, business, examples, language, open, scenario, slides, themeId, title]);
   const eligible = team.filter(({ slide }) => canInsertTeamSlide(slide, business));
   const saved = eligible.length ? eligible : showcase;
   useEffect(() => { if (open) closeButton.current?.focus(); }, [open]);
@@ -820,6 +840,7 @@ export function PitchStudioV2Preview({
     };
   });
   const business = isBusinessPitchDeck(deck);
+  const assets = useMediaCatalog(workspaceVisible);
   useEffect(() => { onDeckChange?.(deck); }, [deck, onDeckChange]);
   useEffect(() => {
     onRefineHistoryChange?.(turns.map(({ instruction, summary, scope, slideId, affectedPages, undone }) => ({
@@ -1624,7 +1645,7 @@ export function PitchStudioV2Preview({
             <VisualAuditMenu issues={auditIssues} onJump={setActiveId} onAutoFix={runAutoFix} busy={busy !== null} supportsAsync={aiAvailable}
               isProtected={id => deck.slides.some(page => page.id === id && isRefineSourcePage(page))} />
             <ThemeMenu themeId={deck.themeId} onChange={themeId => commitDeck(current => ({ ...current, themeId }))} />
-            {!retrievedPage && <LayoutMenu slide={active} themeId={deck.themeId} language={deck.language} onChange={updateSlide} />}
+            {!retrievedPage && <LayoutMenu slide={active} deck={deck} assets={assets} onChange={updateSlide} />}
             <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
             <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
@@ -1706,7 +1727,7 @@ export function PitchStudioV2Preview({
               </li>)}
             </ol>
           </nav>
-          <TemplateGallery themeId={deck.themeId} language={deck.language} business={business} onInsert={insert} team={team.items}
+          <TemplateGallery deck={deck} assets={assets} business={business} onInsert={insert} team={team.items}
             pending={team.busy} onOpen={() => void team.refresh()} onDelete={id => {
               void team.remove(id).then(result => { if (result) setNotice(result); });
             }} />

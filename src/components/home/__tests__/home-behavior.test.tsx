@@ -22,15 +22,15 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('next/link', () => ({
-  default: ({ href, children, prefetch: _prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => (
-    <a href={href} {...props}>{children}</a>
+  default: ({ href, children, prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => (
+    <a href={href} data-prefetch={prefetch} {...props}>{children}</a>
   ),
 }));
 
 vi.mock('next/image', () => ({
-  default: ({ priority: _priority, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean }) => (
+  default: ({ alt = '', priority, unoptimized, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean; unoptimized?: boolean }) => (
     // eslint-disable-next-line @next/next/no-img-element
-    <img {...props} />
+    <img alt={alt} data-priority={priority} data-unoptimized={unoptimized} {...props} />
   ),
 }));
 
@@ -83,6 +83,23 @@ describe('Home workspace behavior', () => {
   });
 
   afterEach(() => cleanup());
+
+  it('pairs each accessible business entrance with its own catalog artwork and keeps local backups', () => {
+    const { container } = render(<HomeWorkspace pitchStudioVisible />);
+    const entries = within(screen.getByRole('navigation', { name: '业务入口' })).getAllByRole('link');
+    const images = entries.map(entry => entry.querySelector('img')!);
+    expect(images.length).toBeGreaterThanOrEqual(7);
+    for (const image of images) expect(image).toHaveAttribute('src', expect.stringContaining('/colliers-media-library/'));
+    expect(new Set(images.map(image => image.src)).size).toBe(images.length);
+    const map = container.querySelector('a[href="/map"] img')!;
+    expect(map).toHaveAttribute('src', expect.stringContaining('/beijing-submarkets/'));
+    const occupier = screen.getByRole('link', { name: '企业办公需求洞察' });
+    expect(occupier).toHaveAttribute('href', '/occupier-insights/v2');
+    const photo = occupier.querySelector('img')!;
+    expect(photo).toHaveAttribute('src', expect.stringContaining('/workplace-interior/'));
+    fireEvent.error(photo);
+    expect(photo).toHaveAttribute('src', '/occupier-insights/office-cover.webp');
+  });
 
   it.each(['admin', 'editor', 'viewer'] as const)('shows the independent Pitch pilot entrance to %s only when enabled and outside simulation', role => {
     setSession(role);
@@ -194,22 +211,22 @@ describe('Home workspace behavior', () => {
   it.each([
     ['viewer', 'viewer@colliers.com'],
     ['editor', 'tony.yan@colliers.com'],
-  ] as const)('shows the four shared business entries to a %s', (role, email) => {
+  ] as const)('shows the shared business entries to a %s', (role, email) => {
     setSession(role, email);
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss', '/research',
+      '/map', '/lease-submission', '/update', '/oss', '/research', '/occupier-insights/v2',
     ]);
   });
 
-  it('places site selection next to the map and consolidates report entries into the research hub', () => {
+  it('places site selection next to the map and keeps quarterly editions in the research hub', () => {
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research',
+      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research', '/occupier-insights/v2',
     ]);
     expect(navigation.getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');

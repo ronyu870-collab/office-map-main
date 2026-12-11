@@ -228,7 +228,13 @@ it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
   expect(screen.getByRole('button', { name: '下载 PDF' })).toBeEnabled();
   const active = await store.getActiveDraftId();
   expect(active).toBeTruthy();
-  expect(await store.loadDraft(active!)).toMatchObject({ title: preset.title, scenario: preset.scenario, step: 'deck' });
+  expect(await store.loadDraft(active!)).toMatchObject({ title: preset.title, scenario: preset.scenario, step: 'deck', deck: {
+    slides: expect.arrayContaining([expect.objectContaining({ kind: 'cover', image: {
+      src: expect.stringContaining('/colliers-media-library/cover-hero/'),
+      fallbackSrc: expect.stringMatching(/^\/pitch-studio\//), illustrative: true,
+      alt: expect.any(String), focalX: expect.any(Number), focalY: expect.any(Number),
+    } })]),
+  } });
   view.unmount();
   render(<PitchWorkbench userId="owner" />);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(preset.title);

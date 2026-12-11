@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import { QuarterlyResearchCompare } from '../compare/QuarterlyResearchCompare';
 import { HistoryDualChart } from './components/HistoryDualChart';
@@ -486,6 +487,33 @@ describe('对照页内的新版季报', () => {
   const q2Headline = '去化加快，区域表现仍有差异';
   const displayed = (edition: string) => readingAudit.mock.calls.filter(([, action, details]) =>
     action === 'VIEW_RESEARCH_REPORT' && details.edition === edition && details.variant === 'v2_flagship');
+
+  it('按季度更换新版封面，按子市场匹配参考图，为老版继续使用原 HTML', async () => {
+    window.history.replaceState(null, '', '/quarterly-research/compare');
+    render(<QuarterlyResearchCompare />);
+    const getCover = () => document.querySelector<HTMLImageElement>('img[class*="heroPhoto"]')!;
+    const getReference = () => screen.getByText('商圈环境参考').closest('figure')!.querySelector('img')!;
+    await screen.findByRole('heading', { name: q3Headline });
+    const q3Cover = getCover().src;
+    expect(mediaSnapshot.find(asset => asset.publicUrl === getReference().src)?.submarkets).toContain('CBD');
+    fireEvent.change(screen.getByLabelText('选择子市场'), { target: { value: '金融街' } });
+    const q3Reference = getReference().src;
+    expect(mediaSnapshot.find(asset => asset.publicUrl === q3Cover)?.category).toBe('cover-hero');
+    expect(mediaSnapshot.find(asset => asset.publicUrl === q3Reference)?.submarkets).toContain('金融街');
+    fireEvent.change(screen.getByLabelText('选择子市场'), { target: { value: 'CBD' } });
+    expect(mediaSnapshot.find(asset => asset.publicUrl === getReference().src)?.submarkets).toContain('CBD');
+    fireEvent.error(getReference());
+    expect(new URL(getReference().src).pathname).toBe('/pitch-studio/cover-architectural-facade.webp');
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
+    await screen.findByRole('heading', { name: q2Headline });
+    expect(getCover().src).not.toBe(q3Cover);
+    fireEvent.change(screen.getByLabelText('选择子市场'), { target: { value: '金融街' } });
+    expect(mediaSnapshot.find(asset => asset.publicUrl === getReference().src)?.submarkets).toContain('金融街');
+    expect(getReference().src).not.toBe(q3Reference);
+    const old = await screen.findByTitle('2026Q2 老版本季度研究');
+    expect(old).toHaveAttribute('srcdoc', expect.stringContaining('<body>'));
+    expect(old.getAttribute('srcdoc')).not.toContain('colliers-media-library');
+  });
 
   it('只在新版可见后记录阅读，每位用户每季度只记录一次', async () => {
     window.history.replaceState(null, '', '/quarterly-research/compare');

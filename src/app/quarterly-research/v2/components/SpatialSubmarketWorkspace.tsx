@@ -1,10 +1,11 @@
 'use client';
 
-import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
-
 import { useMemo } from 'react';
+import { MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
+import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload, SubmarketMetricRow } from '@/src/lib/quarterly-research/flagshipTypes';
+import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import { useReadingParam } from '../../useReadingParam';
 import styles from '../flagship.module.css';
 
@@ -12,6 +13,7 @@ export type SpatialMetricKey = 'vacancy' | 'rent' | 'stock';
 
 type SpatialSubmarketWorkspaceProps = {
   payload: QuarterlyFlagshipPayload;
+  mediaAssets: readonly MediaAsset[];
   selectedArea: string;
   activeMetric: SpatialMetricKey;
   compareQ2: boolean;
@@ -67,6 +69,7 @@ function getTileSurface(value: number | null, metric: SpatialMetricKey): string 
 
 export function SpatialSubmarketWorkspace({
   payload,
+  mediaAssets,
   selectedArea,
   activeMetric,
   compareQ2,
@@ -90,6 +93,10 @@ export function SpatialSubmarketWorkspace({
   );
   const cityRow = payload.metrics.find(row => row.isCitywide);
   const selectedRow = rowByArea.get(selectedArea) ?? coreRows[0] ?? null;
+  const reference = selectedRow && resolveResearchCoverPhoto({
+    submarket: selectedRow.area, period: payload.edition, category: 'quarterly', stockCover: true,
+    coverImage: '/pitch-studio/cover-architectural-facade.webp', coverImageAlt: '办公建筑立面',
+  }, undefined, mediaAssets);
 
   const rankedRows = useMemo(() => {
     return [...coreRows].sort((a, b) => {
@@ -357,7 +364,11 @@ export function SpatialSubmarketWorkspace({
               <div className={styles.sectionLead}>
                 空置率 {selectedRow.vacancyDisplay}（环比 {formatVacancyChange(selectedRow.vacancyQoqReported)} / 同比 {formatVacancyChange(selectedRow.vacancyYoyReported)}）
               </div>
-              <MarketReferencePhoto submarket={selectedRow.area} module="research" compact />
+              {reference && <figure className="mt-2">
+                <MediaLibraryImage src={reference.src} fallbackSrc={reference.fallbackSrc ?? reference.src}
+                  alt="" width={640} height={360} loading="lazy" className="aspect-video w-full rounded-md object-cover" />
+                <figcaption className="mt-1 text-xs text-[var(--cd-color-text-secondary)]">商圈环境参考</figcaption>
+              </figure>}
               {compareQ2 && (selectedRow.priorRent !== null || selectedRow.priorVacancy !== null) && (
                 <div className={styles.kpiPrior}>
                   {payload.previousShortTitle}：租金 {selectedRow.priorRent ?? '—'} 元 · 空置率{' '}

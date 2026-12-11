@@ -2,6 +2,7 @@
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fixture, requestFor } from '@/src/features/colliers-ai/server/testFixture';
+import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { selectPitchVisualInspectionSlides, renderPitchVisualInspectionSvg, buildPitchVisualInspectionMosaic } from '@/src/lib/pitch-v2/visual-inspection-render';
 import { pitchVisualInspectionFindings } from '@/src/lib/pitch-v2/visual-inspection';
@@ -88,6 +89,31 @@ it('受限原件和锁页不取样，脱敏渲染不会读取图像地址或发�
     ? { ...slide, chart: { ...slide.chart, series: [{ ...slide.chart.series[0], values: [2000000, -3000000] }] } } : slide) });
   expect((await renderPitchVisualInspectionSvg(next, selectPitchVisualInspectionSlides(next)[1])).svg).toBe(chart.svg);
   expect(fetchProvider).not.toHaveBeenCalled();
+});
+
+it('preserves the color crop for catalog art and masks even same-bucket images missing from the manifest', async () => {
+  const asset = mediaSnapshot.find(asset => asset.category === 'cover-hero')!;
+  const width = 160, height = 24;
+  const pixels = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < width * height; i++) pixels[3 * i + (i % width < width / 2 ? 0 : 2)] = 255;
+  const fixture = await sharp(pixels, { raw: { width, height, channels: 3 } }).webp({ lossless: true }).toBuffer();
+  fetchProvider.mockResolvedValueOnce(new Response(new Uint8Array(fixture), { headers: { 'content-type': 'image/webp' } }));
+  const withCover = (src: string) => pitchDeckSchema.parse({ ...deck, slides: [{
+    ...deck.slides[0], variant: 'full-bleed-hero', image: { src, alt: 'Reference', focalX: 100, fallbackSrc: '/photos/private.webp' },
+  }] });
+  const publicDeck = withCover(asset.publicUrl);
+  const visible = await renderPitchVisualInspectionSvg(publicDeck, selectPitchVisualInspectionSlides(publicDeck)[0]);
+  expect(visible.maskedPhoto).toBe(false);
+  const jpeg = visible.svg.match(/data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/)?.[1];
+  expect(jpeg).toBeDefined();
+  const { data } = await sharp(Buffer.from(jpeg!, 'base64')).extract({ left: 20, top: 20, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+  expect(data[2]).toBeGreaterThan(data[0] + 30);
+  const unlisted = withCover(asset.publicUrl.replace(/[^/]+$/, 'unlisted-building.webp'));
+  const hidden = await renderPitchVisualInspectionSvg(unlisted, selectPitchVisualInspectionSlides(unlisted)[0]);
+  expect(hidden.maskedPhoto).toBe(true);
+  expect(hidden.svg).not.toMatch(/data:image\/jpeg|unlisted-building|private.webp/);
+  expect(fetchProvider).toHaveBeenCalledTimes(1);
+  expect(fetchProvider).toHaveBeenCalledWith(asset.publicUrl, expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
 });
 
 it('只为实际样页提供已校验的建议，移除重复发现并保持比较数据', () => {

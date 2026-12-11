@@ -69,7 +69,8 @@ export function parseMediaManifest(input: unknown, prefix = configuredMediaPrefi
 }
 
 export const mediaSnapshot: readonly MediaAsset[] = parseMediaManifest(snapshot, snapshotMediaPrefix) ?? [];
-const ttlMs = 5 * 60 * 1000;
+const successTtlMs = 5 * 60 * 1000;
+const failureTtlMs = 30 * 1000;
 let cached: { prefix: string; expires: number; assets: readonly MediaAsset[] } | undefined;
 let pending: { prefix: string; result: Promise<readonly MediaAsset[]> } | undefined;
 
@@ -79,25 +80,25 @@ export async function loadMediaCatalog(): Promise<readonly MediaAsset[]> {
   if (cached?.prefix === prefix && Date.now() < cached.expires) return cached.assets;
   if (pending?.prefix === prefix) return pending.result;
   const result = (async () => {
-    let assets = mediaSnapshot;
     try {
       const response = await fetch(prefix + 'manifest.json', {
         signal: AbortSignal.timeout(2500), redirect: 'error', credentials: 'omit', cache: 'no-store',
       });
       if (response.ok && !response.redirected) {
         const bytes = await readBoundedBody(response, 2 * 1024 * 1024);
-        assets = parseMediaManifest(JSON.parse(new TextDecoder().decode(bytes)), prefix) ?? mediaSnapshot;
+        return parseMediaManifest(JSON.parse(new TextDecoder().decode(bytes)), prefix);
       } else await response.body?.cancel();
     } catch {
       // The public snapshot works while Storage is offline or the manifest is being published.
     }
-    return assets;
+    return undefined;
   })().then(assets => {
+    const resolved = assets ?? mediaSnapshot;
     if (pending?.result === result) {
-      cached = { prefix, assets, expires: Date.now() + ttlMs };
+      cached = { prefix, assets: resolved, expires: Date.now() + (assets ? successTtlMs : failureTtlMs) };
       pending = undefined;
     }
-    return assets;
+    return resolved;
   });
   pending = { prefix, result };
   return result;

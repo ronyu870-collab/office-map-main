@@ -5,13 +5,14 @@ import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { snapshotMediaPrefix } from '@/src/lib/media-library/urls';
+import { createSlide, illustrateSlideTemplates } from '@/src/components/pitch-v2/slide-templates';
 import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
 import { assignDeckMedia, recommendPitchBlockMedia } from '../deck-media';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx, preparePitchImageMark, readPitchImage } from '../export-pptx';
 import { generateDeckFromOutline } from '../generator';
 import { isPitchExportImageSource, isPlausiblePitchImage, maxPitchImageBytes, pitchSlideImages } from '../image-source';
-import { pitchPhotos } from '../media-catalog';
+import { pitchMediaCatalog, pitchPhotos } from '../media-catalog';
 import { planPitchOutline } from '../planner';
 import type { PitchDataPort } from '../server-data';
 import { reusablePitchSlide } from '../team-slides';
@@ -27,9 +28,46 @@ const remote = (name: string) => snapshotMediaPrefix + 'cover-hero/' + name + '.
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('Phase 4 pitch media', () => {
+  it('embeds all three template backups in PPTX and PDF even when the deck already uses every local photo', async () => {
+    const existing = pitchMediaCatalog.map((image, i) => ({ ...cover(`existing-${i}`), image }));
+    const gallery = createSlide('property-gallery', 'inserted', []);
+    const deck: PitchDeck = { title: 'Gallery fallback', themeId: 'warm-atelier', language: 'en', slides: [gallery] };
+    deck.slides = illustrateSlideTemplates(deck, mediaSnapshot, existing);
+    const images = pitchSlideImages(deck.slides[0]);
+    const approved = new Set(pitchMediaCatalog.map(photo => photo.src));
+    expect(images).toHaveLength(3);
+    for (const image of images) {
+      expect(image?.src).toContain(snapshotMediaPrefix);
+      expect(approved.has(image!.fallbackSrc!)).toBe(true);
+    }
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Storage offline')));
+    const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);
+    const zip = await JSZip.loadAsync(pptx);
+    const slide = await zip.file('ppt/slides/slide1.xml')!.async('string');
+    expect(slide.match(/<p:pic>/g)).toHaveLength(3);
+    const page = (await PDFDocument.load(pdf)).getPage(0);
+    expect(page.node.Resources()?.lookup(PDFName.of('XObject'), PDFDict).keys()).toHaveLength(3);
+  });
+  it('re-reads a redrawn WebP at the same address when the ten-minute export cache expires', async () => {
+    const webp = (background: string) => sharp({ create: { width: 16, height: 16, channels: 3, background } }).webp().toBuffer();
+    const [oldImage, newImage] = await Promise.all([webp('#143456'), webp('#efbf84')]);
+    const response = (buffer: Buffer) => new Response(new Uint8Array(buffer), { headers: { 'content-type': 'image/webp' } });
+    const fetch = vi.fn().mockResolvedValueOnce(response(oldImage)).mockResolvedValueOnce(response(newImage));
+    vi.stubGlobal('fetch', fetch);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const src = remote('ttl-fixture');
+    expect((await readPitchImage(src)).buffer).toEqual(oldImage);
+    clock.mockReturnValue(600_999);
+    expect((await readPitchImage(src)).buffer).toEqual(oldImage);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(601_000);
+    expect((await readPitchImage(src)).buffer).toEqual(newImage);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
   it('recommends only the selected image, prefers alternate approved building photography and labels references', () => {
     const real = { src: '/photos/checked.webp', alt: '本楼实景' };
     const slide: PitchSlide = { id: 'property', kind: 'spotlight', title: '环贸中心展示面适合客户接待', variant: 'photo-left',

@@ -126,7 +126,9 @@ export function resolveResearchCoverPhoto(
             ? 'workplace-interior' : ['cover-hero', 'workplace-interior', 'architecture-details'];
   const query = { module: 'research', slideUse: 'cover', submarket, keywords, aspect: '16:9' as const, excludeUrls: usedSrcs };
   const ranked = searchMediaCatalog(marketAssets, { ...query, category: input.submarket ? 'beijing-submarkets' : undefined });
-  const covers = ranked.length ? ranked : searchMediaCatalog(assets, { ...query, category });
+  const covers = ranked.length ? ranked : searchMediaCatalog(assets, {
+    ...query, category: input.submarket ? 'architecture-details' : category,
+  });
   const quarter = input.period?.match(/(20\d{2}).*?[Qq]([1-4])/);
   const index = quarter ? (+quarter[1] * 4 + +quarter[2]) % Math.min(4, covers.length || 1) : 0;
   const asset = covers[index];

@@ -44,7 +44,7 @@ it('falls back to local illustration files for an unavailable insights or submar
   fireEvent.error(insights);
   expect(insights.getAttribute('src')).toContain('/occupier-insights/office-green-panorama.webp');
   const reference = container.querySelector('figure img')!;
-  expect(screen.getByText('商圈氛围参考')).toBeVisible();
+  expect(screen.getByText('商圈环境参考')).toBeVisible();
   expect(reference.getAttribute('src')).toContain('/beijing-submarkets/');
   fireEvent.error(reference);
   expect(reference.getAttribute('src')).toContain('/pitch-studio/cover-architectural-facade.webp');

@@ -134,7 +134,9 @@ describe('SubmarketRepresentativeProjects', () => {
     expect(original).toHaveAttribute('src', 'https://example.com/original.jpg');
     fireEvent.error(original);
     expect(screen.queryByRole('img', { name: '规模项目实景' })).not.toBeInTheDocument();
-    expect(container.querySelectorAll('.submarket-project-photo')).toHaveLength(1);
+    const refs = screen.getAllByText('商圈环境参考');
+    expect(refs).toHaveLength(2);
+    for (const caption of refs) expect(caption.closest('figure')?.querySelector('img')?.src).toMatch(/beijing-submarkets\/.*wangjing/);
     expect(screen.queryByRole('button', { name: '收起图片' })).not.toBeInTheDocument();
     expect(loadPhoto).toHaveBeenCalledTimes(2);
   });

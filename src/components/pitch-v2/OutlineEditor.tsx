@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
 import {
   isNonOfficePitchScenario, isOutlineSourcePage, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
@@ -16,7 +16,8 @@ import { isConsultingDiagramKind, MAX_LEASE_TERM_MONTHS, pitchVariants, type Pit
 import { scenarioNames, slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
 import { LayoutThumbnail } from './LayoutThumbnail';
-import { createSlide, variantSlide } from './slide-templates';
+import { createSlide, illustrateSlideTemplates, variantSlide } from './slide-templates';
+import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import styles from './workbench.module.css';
 
 type Props = { plan: PitchOutlinePlan; onChange: (value: PitchOutlinePlan) => void };
@@ -96,6 +97,21 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
     }
   }, [onAdjusting]);
   const examples = useMemo(() => createSampleSiteSelectionDeck().slides, []);
+  const assets = useMediaCatalog();
+  const [previewPlan, setPreviewPlan] = useState(plan);
+  const [composingPageText, setComposingPageText] = useState(false);
+  useEffect(() => {
+    if (composingPageText || previewPlan === plan) return;
+    const timer = setTimeout(() => startTransition(() => setPreviewPlan(plan)), 300);
+    return () => clearTimeout(timer);
+  }, [composingPageText, plan, previewPlan]);
+  const templates = useMemo(() => {
+    const { title, themeId, language, scenario, slides } = previewPlan;
+    const illustrated = illustrateSlideTemplates({ title, themeId, language, scenario,
+      slides: slides.map(slide => variantSlide(createSlide(slide.kind, slide.id, examples, language), slide.variant as PitchSlide['variant'])),
+    }, assets, [], new Map(slides.map(slide => [slide.id, `${slide.title} ${slide.purpose}`])));
+    return new Map(illustrated.map(slide => [slide.id, slide]));
+  }, [assets, examples, previewPlan]);
   const currentBodyCount = plan.slides.filter(slide => !isOutlineSourcePage(slide)).length;
   const canAdd = plan.slides.length < MAX_PITCH_OUTLINE_PAGES
     && (document || currentBodyCount < MAX_PITCH_OUTLINE_BODY_PAGES);
@@ -193,6 +209,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
       {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
     </dl>}
     <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
+      onCompositionStart={() => setComposingPageText(true)} onCompositionEnd={() => setComposingPageText(false)}
       onChange={e => onChange({ ...plan, title: e.target.value, manualTitle: true })}/></label>
     <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>
       <div className={styles.outlineAdjustment}>
@@ -212,9 +229,11 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
         </div>
         {adjustment && <p role={adjustment.error ? 'alert' : 'status'}>{adjustment.message}</p>}
       </div>
-      <ol>{plan.slides.map((slide, i) => {
+      <ol onCompositionStart={() => setComposingPageText(true)} onCompositionEnd={() => setComposingPageText(false)}>{plan.slides.map((slide, i) => {
         const source = isOutlineSourcePage(slide);
-        const template = variantSlide(createSlide(slide.kind, slide.id, examples, plan.language), slide.variant as PitchSlide['variant']);
+        const illustrated = templates.get(slide.id);
+        const template = illustrated?.kind === slide.kind && illustrated.variant === slide.variant ? illustrated
+          : variantSlide(createSlide(slide.kind, slide.id, examples, plan.language), slide.variant as PitchSlide['variant']);
         return <li key={slide.id}>
           <div className={styles.pageThumbnail} role="img" aria-label={`第 ${i + 1} 页版式预览`}>
             <LayoutThumbnail slide={template} themeId={plan.themeId} language={plan.language} />

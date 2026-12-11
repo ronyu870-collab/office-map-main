@@ -6,6 +6,8 @@ import { pitchOutlinePlanSchema, type PitchScenario } from './outline-types';
 import { computeLeaseCostModel } from './cost-model';
 import { pitchPhotos } from './media-catalog';
 import { createCommercialTemplate } from './commercial-templates';
+import type { MediaAsset } from '@/src/lib/media-library/catalog';
+import { assignDeckMedia } from './deck-media';
 
 // Lease terms are illustrative scenario inputs. The market series comes from the
 // Q4 2025 to Q2 2026 Beijing reports (market table, printed p. 9).
@@ -364,7 +366,7 @@ const presetSpeakerNotes: Record<PitchPresetId, Record<string, string>> = {
 const firstPages = ['cover', 'executive-summary', 'dual-showcase', 'cost-waterfall', 'positioning-matrix', 'location-schematic',
   'stacking-plan', 'credentials-team', 'closing-contact'] as const;
 
-export function createPitchPreset(id: PitchPresetId, language?: PitchLanguage, tone?: PitchTone) {
+export function createPitchPreset(id: PitchPresetId, language?: PitchLanguage, tone?: PitchTone, assets?: readonly MediaAsset[]) {
   const defaultTone: Record<PitchPresetId, PitchTone> = { 'law-firm': 'professional-services', 'tech-relocation': 'technology', 'leasing-agency': 'owner-capital', 'quarterly-brief': 'corporate-finance' };
   tone ??= defaultTone[id];
   const meta = pitchPresets.find(preset => preset.id === id)!;
@@ -459,6 +461,7 @@ export function createPitchPreset(id: PitchPresetId, language?: PitchLanguage, t
     return speakerNotes ? { ...page, speakerNotes } : page;
   }) };
   deck = localizePitchDeck({ ...deck, ...(tone && { tone }) }, language);
+  if (assets) deck = assignDeckMedia({ ...deck, scenario: meta.scenario }, { assets, title: meta.title });
   const plan = pitchOutlinePlanSchema.parse({
     title: deck.title, prompt: deck.title, language, tone, clientSummary: meta.description, scenario: meta.scenario, themeId: deck.themeId,
     assumptions: id === 'tech-relocation' ? { ...costAssumptions, areaSqm: 2400, fitOutPerSqm: 3200 } : costAssumptions,

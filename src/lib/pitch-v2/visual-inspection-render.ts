@@ -1,5 +1,7 @@
 import 'server-only';
 import sharp from 'sharp';
+import { loadMediaCatalog, mediaSnapshot } from '@/src/lib/media-library/catalog';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { COLLIERS_LOGO_PATH } from '@/src/lib/presentation/colliers-brand';
 import { isAdvancedChart, layoutChartGraphic, pitchChartPointColor } from './commercial-graphics';
 import { pitchPhotos } from './media-catalog';
@@ -25,6 +27,7 @@ const inspectionKinds = [
 ] as const satisfies readonly PitchSlide['kind'][];
 const eligibleKinds = new Set<PitchSlide['kind']>(inspectionKinds);
 const trustedImages = new Set([COLLIERS_LOGO_PATH, ...Object.values(pitchPhotos).map(({ src }) => src)]);
+const trustedPublicPhotos = new Set(mediaSnapshot.map(({ publicUrl }) => publicUrl));
 
 type Sample = { slide: PitchSlide; index: number };
 type InspectionSlide = Extract<PitchSlide, { kind: typeof inspectionKinds[number] }>;
@@ -250,7 +253,7 @@ function graphicGeometry(mark: Exclude<PitchMark, { kind: 'image' }>, page: Pitc
   }
 }
 
-export async function renderPitchVisualInspectionSvg(deck: PitchDeck, { slide, index }: Sample) {
+export async function renderPitchVisualInspectionSvg(deck: PitchDeck, { slide, index }: Sample, remoteDeadline = Date.now() + 5_000) {
   if (deck.modelWithheld || deck.privateBrief || !eligibleSlide(slide)) throw new Error('PITCH_VISUAL_INSPECT_WITHHELD');
   const projected = inspectionLayoutSlide(slide);
   const { language, scenario, themeId, clientLogo, generation } = deck;
@@ -261,9 +264,12 @@ export async function renderPitchVisualInspectionSvg(deck: PitchDeck, { slide, i
   let maskedPhoto = false;
   const geometries = await Promise.all(page.marks.map(async (mark, index) => {
     if (mark.kind !== 'image') return graphicGeometry(mark, page);
-    if (trustedImages.has(mark.media.src)) {
+    const { src } = mark.media;
+    const publicPhoto = !mark.logo && isMediaImageUrl(src) && (trustedPublicPhotos.has(src)
+      || (await loadMediaCatalog()).some(asset => asset.publicUrl === src));
+    if (trustedImages.has(src) || publicPhoto) {
       const { preparePitchImageMark } = await import('./export-pptx');
-      const image = await preparePitchImageMark({ ...mark, media: { ...mark.media, fallbackSrc: undefined } }, page);
+      const image = await preparePitchImageMark({ ...mark, media: { ...mark.media, fallbackSrc: undefined } }, page, remoteDeadline);
       if (image) return `<image ${bounds(image.box)} href="data:image/${mark.logo ? 'png' : 'jpeg'};base64,${image.data.toString('base64')}"/>`;
     }
     if (!mark.logo) maskedPhoto = true;
@@ -274,8 +280,9 @@ export async function renderPitchVisualInspectionSvg(deck: PitchDeck, { slide, i
 }
 
 export async function buildPitchVisualInspectionMosaic(deck: PitchDeck, samples: readonly Sample[]) {
+  const remoteDeadline = Date.now() + 5_000;
   const tiles = await Promise.all(samples.slice(0, 4).map(async (sample, index) => {
-    const { svg, maskedPhoto } = await renderPitchVisualInspectionSvg(deck, sample);
+    const { svg, maskedPhoto } = await renderPitchVisualInspectionSvg(deck, sample, remoteDeadline);
     const photo = await sharp(Buffer.from(svg)).resize(tileWidth, tileHeight).png().toBuffer();
     const caption = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${tileWidth}" height="${tileCaption}">`
       + `<text x="4" y="20" fill="#172033" font-family="sans-serif" font-size="17" font-weight="bold">${index + 1}</text></svg>`);

@@ -2,9 +2,12 @@ import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from 
 import { createBidPage, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { consultingDiagramPreview } from '@/src/lib/pitch-v2/consulting-diagram';
+import type { MediaAsset } from '@/src/lib/media-library/catalog';
+import { assignDeckMedia } from '@/src/lib/pitch-v2/deck-media';
+import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchMediaCatalog, pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
-import { isConsultingDiagramKind, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
+import { isConsultingDiagramKind, type PitchDeck, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { slideNames } from './labels';
 
 type DecisionSlide = Extract<PitchSlide, { kind: 'decision-matrix' }>;
@@ -13,6 +16,13 @@ const decisionScores = () => ({
   dimensions: [{ label: '空间适配', weight: 60 }, { label: '租赁成本', weight: 40 }],
   options: ['方案一', '方案二'].map(name => ({ name, scores: [0, 0] })),
 });
+
+export function illustrateSlideTemplates(deck: PitchDeck, assets: readonly MediaAsset[], existing: readonly PitchSlide[] = [],
+  topics?: ReadonlyMap<string, string>) {
+  return assignDeckMedia(deck, { assets, title: deck.title, topics, templateFallbacks: true,
+    excludeUrls: existing.flatMap(pitchSlideImageUrls) }).slides;
+}
+
 export function createSlide(kind: SlideKind, id: string, examples: PitchSlide[], language?: PitchLanguage): PitchSlide {
   if (isConsultingDiagramKind(kind)) return { ...consultingDiagramPreview(kind, language), id };
   if (isBidKind(kind)) return createBidPage(kind, id, language);
