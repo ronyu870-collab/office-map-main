@@ -38,6 +38,7 @@ const post = (path: string, body: unknown) => new Request('https://test.invalid/
 const response = (data: unknown) => ({ abortSignal: async () => ({ data, error: null }) });
 
 beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.invalid');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'fixture-public');

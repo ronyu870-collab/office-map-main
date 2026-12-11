@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { slideContentSchema, type SlideContent } from "../contracts/content";
 import { type LayoutId } from "../contracts/scene";
-import { pitchRpc, digest, mediaRowSchema, type PitchContext } from "../data/store";
+import { pitchRpc, digest, mediaRowSchema, type PitchContext } from "../../pitch-shared/data/store";
 import { loadMedia, studioRegistry } from "../data/renderWorkflow";
 import { sceneMediaReferences } from "../render/media";
 import { fitResolvedVisualImages, getVisualPageReceipts, resolveReferencedVisualMedia } from "../visual-data/resolve";
@@ -440,7 +440,7 @@ async function buildCanvasRevision(ctx: PitchContext, c: CanvasRevision) {
   const theme = (await studioRegistry(ctx, page.scene.themeId, page.scene.themeVersion)).theme.definition;
   const scenes = await layoutSlides(content, theme, page.scene.layoutId, page.scene.variant);
   if (scenes.length !== 1) throw new Error("PITCH_CANVAS_REVISION_UNAVAILABLE");
-  const { mediaRowSchema } = await import("../data/store");
+  const { mediaRowSchema } = await import("../../pitch-shared/data/store");
   const { media: rows } = z.object({ media: z.array(mediaRowSchema) }).parse(await pitchRpc(ctx, {
     action: "preview_context", projectId: c.projectId,
   }));
@@ -632,7 +632,7 @@ export async function customWorkspace(
   // Media context is resolved by ID through the existing permission-controlled library RPC.
   const rows = [];
   if (c.image) {
-    const media = (await import("../data/store")).mediaRowSchema.parse(
+    const media = (await import("../../pitch-shared/data/store")).mediaRowSchema.parse(
       await pitchRpc(ctx, {
         action: "library_media_file",
         mediaId: c.image.id,

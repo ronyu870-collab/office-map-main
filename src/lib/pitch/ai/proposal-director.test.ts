@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import JSZip from "jszip";
 import { describe, expect, it, vi } from "vitest";
-import type { PitchContext, PitchDependencies } from "../data/store";
+import type { PitchContext, PitchDependencies } from "../../pitch-shared/data/store";
 import { STUDIO_THEME } from "../design/theme";
 import { layoutSlides } from "../layout/engine";
 import { renderPitchPptx } from "../render/pptx";
@@ -16,7 +16,7 @@ import { proposalRevisionRequestSchema } from "./proposal-edit-intent";
 import { previewProposalRevision, submitConfirmedProposal, type ProposalRevisionPort, type ReviewedProposal } from "./proposal-workflow";
 
 const modelAuthorization = vi.hoisted(() => vi.fn<() => Promise<ProposalModel | undefined>>());
-vi.mock("../data/store", async original => ({ ...await original<typeof import("../data/store")>(),
+vi.mock("../../pitch-shared/data/store", async original => ({ ...await original<typeof import("../../pitch-shared/data/store")>(),
   authorizePitch: async (incoming: Request) => ({ signal: incoming.signal, identity: {
     actorId: projectId, effectiveUserId: projectId, sessionId: incoming.headers.get("x-test-session") ?? taskId,
     expiresAt: Date.now() + 60 * 60_000,
@@ -166,7 +166,7 @@ describe("Proposal Director review and generation", () => {
     const call = (payload: object, session = taskId) => handleAiRequest(new Request("https://pitch.test/api/intelligence/pitch/ai", {
       method: "POST", headers: { "content-type": "application/json", origin: "https://pitch.test", "x-test-session": session },
       body: JSON.stringify(payload),
-    }), { enabled: true } as PitchDependencies, work => queue.push(work), undefined, () => ({ director, lease }));
+    }), { enabled: true } as PitchDependencies, work => queue.push(work), () => ({ director, lease }));
     const input = request("请按北京最新正式季度综合权衡市场走势，准备投资委员会决策材料");
     const reviewed = await (await call({ action: "proposal_plan", input: { ...input, projectId: initialProject } })).json();
     expect(reviewed).toMatchObject({ status: "ready", modelCalls: 1, interpretationReceipt: expect.any(String) });
@@ -217,7 +217,7 @@ describe("Proposal Director review and generation", () => {
     };
     const call = (payload: object) => handleAiRequest(new Request("https://pitch.test/api/intelligence/pitch/ai", {
       method: "POST", headers: { "content-type": "application/json", origin: "https://pitch.test" }, body: JSON.stringify(payload),
-    }), { enabled: true } as PitchDependencies, undefined, undefined, () => ({ director, workflow }));
+    }), { enabled: true } as PitchDependencies, undefined, () => ({ director, workflow }));
     const input = request(question);
     const response = await call({ action: "proposal_plan", input });
     const review = await response.json();

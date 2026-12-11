@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvedClientInteractions } from '@/src/lib/pitch/workspace/client-share-interactions';
+import { approvedClientInteractions } from '@/src/lib/pitch-shared/workspace/client-share-interactions';
 import { type SlideContent } from '@/src/lib/pitch/contracts/content';
 import { type SceneElement, type SlideScene } from '@/src/lib/pitch/contracts/scene';
 import { calculateClientTrial, clientInteractionSchema, priceClientLease, type CostInteraction } from '../client-interactions';

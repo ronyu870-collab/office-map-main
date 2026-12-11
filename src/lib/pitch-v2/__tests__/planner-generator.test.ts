@@ -264,7 +264,8 @@ describe('Pitch Studio API 鉴权和载荷', () => {
   ] as const;
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+    vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
     vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-secret');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'fixture-publishable');

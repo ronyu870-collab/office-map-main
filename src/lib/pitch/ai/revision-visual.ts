@@ -1,6 +1,6 @@
 import type { SlideContent } from "../contracts/content";
 import type { DesignTheme } from "../design/theme";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { studioRegistry } from "../data/renderWorkflow";
 import { layoutSlides } from "../layout/engine";
 import { normalizationPlan } from "../library/normalize";

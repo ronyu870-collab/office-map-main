@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { BROKER_ID, brokerReturn } from '@/src/lib/broker/links';
 import { MAX_COMPARE_COMPETITORS } from '@/src/lib/compareReadContract';
 import { AI_CONVERSATION_PREFIX, aiConversationId } from '@/src/features/colliers-ai/conversation-link';
-import type { PitchHandoffNavigation } from '@/src/components/pitch/PitchHandoffLink';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import type { PitchHandoffNavigation } from '@/src/components/pitch-shared/PitchHandoffLink';
+import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 
 function safeReturn(value?: string | null) {
   if (value === '/ai' || (value?.startsWith(AI_CONVERSATION_PREFIX) && aiConversationId(value.slice(AI_CONVERSATION_PREFIX.length)))) return value;

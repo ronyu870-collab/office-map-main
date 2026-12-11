@@ -11,7 +11,7 @@ import {
   RefreshCw, Search, X,
 } from 'lucide-react';
 import { useAppSession } from '@/src/components/SessionProvider';
-import { PitchHandoffLink } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { isUserAdmin } from '@/src/utils/accessControl';
 import { getSessionFast } from '@/src/services/Auth';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';

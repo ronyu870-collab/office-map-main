@@ -5,7 +5,7 @@ import { parseQueryPlan } from '@/src/lib/intelligence/query/plan';
 import type { DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
 import { normalizeSnapshot } from '@/src/lib/intelligence/query/snapshotReader';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
-import { pitchRpc, type PitchContext } from '../data/store';
+import { pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 
 const researchSnapshotSchema = z.union([
   z.object({ limit: z.literal(true) }),

@@ -1,4 +1,4 @@
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { templateExample } from "../fixtures/business";
 import { DYNAMIC_CAPABILITIES } from "../business/recipes";
 import { recipeSchema } from "../business/protocol";

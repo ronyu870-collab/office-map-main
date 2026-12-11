@@ -13,7 +13,7 @@ import { shiftQuarter } from '@/src/lib/intelligence/query/relativeQuarter';
 import { buildAggregateResult, buildCompareResult, buildGroupedResult, buildListResult, buildTrendResult, type QueryResult } from '@/src/lib/intelligence/query/result';
 import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
 import { loadDataAuthority, type DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import { aliases, comparableGradeA, filterPitchCandidates, readPitchCatalogMetadata, resolvePitchBuilding, shortlistPitchPeers, type Metadata } from './unified-catalog';
 import { buildingAge, catalogValue, evidenceHash, missingValue, projectValue, quarterEnd, resultDataVersion } from './unified-evidence';
 import { publishedResearch, readPitchTowerIdentities } from './unified-related';

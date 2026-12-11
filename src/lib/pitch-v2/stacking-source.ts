@@ -1,8 +1,8 @@
 import 'server-only';
-import { readPitchStackingPlan } from '@/src/lib/pitch/visual-data/derived-assets';
-import type { PitchContext } from '@/src/lib/pitch/data/store';
-import type { StackingSelection } from '@/src/lib/pitch/visual-data/stacking';
-import { pinnedVisualInput } from '@/src/lib/pitch/contracts/visual-reference';
+import { readPitchStackingPlan } from '@/src/lib/pitch-shared/visual-data/derived-assets';
+import type { PitchContext } from '@/src/lib/pitch-shared/data/store';
+import type { StackingSelection } from '@/src/lib/pitch-shared/visual-data/stacking';
+import { pinnedVisualInput } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { createCommercialTemplate } from './commercial-templates';
 import { pitchCopy, type PitchLanguage } from './locale';
 

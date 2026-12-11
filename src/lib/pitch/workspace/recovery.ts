@@ -2,7 +2,7 @@ import { z } from "zod";
 import { slideContentSchema } from "../contracts/content";
 import { slideSceneSchema } from "../contracts/scene";
 import { loadMedia } from "../data/renderWorkflow";
-import { mediaRowSchema, pitchRpc, type PitchContext } from "../data/store";
+import { mediaRowSchema, pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { designThemeSchema } from "../design/theme";
 import { LAYOUTS, layoutSlides } from "../layout/engine";
 import { LayoutError } from "../layout/metrics";

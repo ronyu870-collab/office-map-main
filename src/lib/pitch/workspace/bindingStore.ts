@@ -1,10 +1,10 @@
 import { resultAuditSummarySchema } from '@/src/lib/intelligence/query/presentation';
 import { z } from 'zod';
-import { documentResultSchema } from '../business/document-version';
+import { documentResultSchema } from '../../pitch-shared/business/document-version';
 import { dynamicParametersSchema } from '../business/protocol';
 import { disclosureSchema, scopeSchema, slideContentSchema, type SlideContent } from '../contracts/content';
 import { workspaceChartTypeSchema } from "./presentation-edits";
-import { pitchRpc, type PitchContext } from '../data/store';
+import { pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 
 const captureSchema = z.object({
   asset_id: z.uuid(), asset_version: z.number().int().positive(), generation_id: z.uuid(),

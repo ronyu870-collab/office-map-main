@@ -27,6 +27,16 @@ import {
 } from '../reportContent';
 import styles from './editorial.module.css';
 
+const bookmarkSections = new Map([
+  ['report-top', 'oi-opening'], ['factors', 'oi-demand'], ['sample', 'oi-demand'],
+  ['stages', 'oi-demand'], ['priorities', 'oi-demand'], ['industry', 'oi-location'],
+  ['location', 'oi-location'], ['ecosystem', 'oi-location'], ['portfolio', 'oi-location'],
+  ['checklist', 'oi-risk'], ['workplace', 'oi-risk'], ['sustainability', 'oi-risk'],
+  ['readiness', 'oi-playbook'], ['advisors', 'oi-playbook'], ['evolution', 'oi-playbook'],
+  ['options', 'oi-playbook'], ['cost', 'oi-risk'], ['visits', 'oi-playbook'],
+  ['sources', 'scene-appendix'],
+]);
+
 const OCCUPIER_SCENES = [
   { id: 'oi-opening', shortLabel: '01 核心发现', fullLabel: '01 开篇判断：优化与整合成为主流' },
   { id: 'oi-demand', shortLabel: '02 需求重心', fullLabel: '02 为什么企业重心转向效率与整合？' },
@@ -130,6 +140,16 @@ export function OccupierInsightsEditorial() {
     if (copyState === 'manual') manualCopyRef.current?.focus();
   }, [copyState]);
 
+  useEffect(() => {
+    function followBookmark() {
+      const id = bookmarkSections.get(window.location.hash.slice(1));
+      if (id) document.getElementById(id)?.scrollIntoView?.({ block: 'start' });
+    }
+    followBookmark();
+    window.addEventListener('hashchange', followBookmark);
+    return () => window.removeEventListener('hashchange', followBookmark);
+  }, []);
+
   const loggedAuthRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAuthenticated || !session?.user?.id) return;
@@ -214,11 +234,6 @@ export function OccupierInsightsEditorial() {
         onJumpScene={jumpToScene}
         drawerOpen={drawerOpen}
         onOpenDrawer={() => setDrawerOpen(true)}
-        actions={
-          <Link href="/occupier-insights" className={`${styles.subtleLink} ${styles.desktopOnly}`}>
-            返回旧版
-          </Link>
-        }
       />
 
       <ReportTocDrawer
@@ -230,9 +245,6 @@ export function OccupierInsightsEditorial() {
         onClose={() => setDrawerOpen(false)}
         footerLinks={
           <>
-            <Link href="/occupier-insights" className={styles.subtleLink} style={{ padding: 0 }}>
-              返回旧版企业选址洞察
-            </Link>
             {isAuthenticated && (
               <>
                 <Link href="/research" className={styles.subtleLink} style={{ padding: 0 }}>

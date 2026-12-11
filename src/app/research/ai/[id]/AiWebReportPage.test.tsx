@@ -14,7 +14,7 @@ vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({
   status: 'authenticated', session: { user: { id: 'user' }, role: 'admin', sessionId: 'session', session: { access_token: 'fixture' } },
 }) }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({}) }));
-vi.mock('@/src/components/pitch/PitchHandoffLink', () => ({ usePitchHandoffEnabled: () => false }));
+vi.mock('@/src/components/pitch-shared/PitchHandoffLink', () => ({ usePitchHandoffEnabled: () => false }));
 vi.mock('@/src/lib/research-studio/contract', () => ({ trackReportDisplayed: vi.fn(), trackReportInteraction: vi.fn() }));
 vi.mock('@/src/features/colliers-ai/client/ColliersAiChart', () => ({
   ColliersAiChart: ({ onDownloadPng }: { onDownloadPng?: (index: number, signal: AbortSignal) => Promise<void> }) =>

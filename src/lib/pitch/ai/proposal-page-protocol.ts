@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { visualReferenceReceiptSchema } from "../contracts/visual-reference";
+import { visualReferenceReceiptSchema } from "../../pitch-shared/contracts/visual-reference";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const pageKey = z.string().regex(/^page-(?:0[1-9]|[1-4][0-9]|50)$/);

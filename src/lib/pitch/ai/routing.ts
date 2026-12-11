@@ -5,7 +5,7 @@ import { readAvailablePeriods } from "@/src/lib/intelligence/query/availablePeri
 import { resolveSemanticQuestion } from "@/src/lib/intelligence/query/semanticPlanner";
 import { QUESTION_SUBMARKETS } from "@/src/lib/intelligence/query/question";
 import { parseQueryPlan } from "@/src/lib/intelligence/query/plan";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import {
   recipeSchema,
   generationPartSchema,

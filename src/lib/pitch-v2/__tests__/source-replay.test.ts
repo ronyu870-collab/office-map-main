@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { POST } from '@/src/app/api/intelligence/pitch/v2/download/route';
 import { POST as sync } from '@/src/app/api/intelligence/pitch/v2/sync/route';
-import { createStackingVisual } from '@/src/lib/pitch/visual-data/stacking';
+import { createStackingVisual } from '@/src/lib/pitch-shared/visual-data/stacking';
 import { nativeHistoricalFloors } from '../stacking-source';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { generateDeckFromOutline } from '../generator';
@@ -22,7 +22,7 @@ vi.mock('@/src/lib/pitch-v2/http', () => ({
   withPitchRequest: (handler: (context: unknown, summarize: () => void) => Promise<Response>) => (request: Request) =>
     handler({ request, client: {}, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
 }));
-vi.mock('@/src/lib/pitch/visual-data/stacking-delivery', () => ({ withAuditedStackingDelivery: mock.audit }));
+vi.mock('@/src/lib/pitch-shared/visual-data/stacking-delivery', () => ({ withAuditedStackingDelivery: mock.audit }));
 vi.mock('../download', () => ({ renderDownload: mock.render }));
 
 const buildingId = '11111111-1111-4111-8111-111111111111';

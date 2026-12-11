@@ -1,6 +1,6 @@
 import type { SlideContent } from '../contracts/content';
 import type { SlideScene } from '../contracts/scene';
-import { digest, type PitchContext } from '../data/store';
+import { digest, type PitchContext } from '../../pitch-shared/data/store';
 import type { DesignTheme } from '../design/theme';
 import type { StackingHandoffSource } from './protocol';
 

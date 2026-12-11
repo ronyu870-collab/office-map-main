@@ -37,6 +37,7 @@ function chain(data: unknown, error: unknown = null) {
 const auditInsert = vi.fn<(row: unknown) => Promise<{ error: null }>>();
 
 beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://test.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-service');

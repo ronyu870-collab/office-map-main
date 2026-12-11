@@ -6,7 +6,7 @@ import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy } from '@/src/lib/pitch-v2/locale';
 import { presenterDeckSchema, type PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { presenterChannel } from '@/src/lib/pitch-v2/presenter-sync';
-import { pitchSharePath } from '@/src/lib/pitch/workspace/shareLink';
+import { pitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 import { SlideFrame } from './SlideFrame';
 import styles from './presentation.module.css';
 

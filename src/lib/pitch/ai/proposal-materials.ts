@@ -2,7 +2,7 @@ import { z } from "zod";
 import { caseDisplay } from "../business/content";
 import { businessProfileSchema } from "../business/protocol";
 import { slideContentSchema, type PitchScope } from "../contracts/content";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import type { ProposalBrief } from "../integration-contracts";
 import { stableId } from "../library/extract";
 import type { ProposalMaterials } from "../proposals/unified-projection";

@@ -1,9 +1,9 @@
 import type { SlideContent } from '../contracts/content';
 import type { SlideScene } from '../contracts/scene';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { ProposalAudience } from '../integration-contracts';
 import { sceneMediaReferences, type SceneMedia } from '../render/media';
-import { readPitchLocation, readPitchStackingPlan } from './derived-assets';
+import { readPitchLocation, readPitchStackingPlan } from '../../pitch-shared/visual-data/derived-assets';
 import { loadBuildingPhotoMedia } from './photos';
 import { assertVisualVersion, pinnedVisualInput, stableVisualId, type PinnedVisualReference } from './reference';
 

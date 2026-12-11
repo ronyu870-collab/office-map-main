@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
-import { authorizePitch, pitchRpc, type PitchDependencies } from '../data/store';
+import { authorizePitch, pitchRpc, type PitchDependencies } from '../../pitch-shared/data/store';
 import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';

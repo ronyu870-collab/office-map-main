@@ -1,4 +1,4 @@
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { stableId } from "../library/extract";
 import { confirmedProposalSchema, type ConfirmedProposal, type ProposalRequest } from "./proposal-brief";
 import type { ProposalDirectorPorts } from "./proposal-director";

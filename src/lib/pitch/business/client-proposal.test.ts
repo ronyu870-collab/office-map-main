@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL, slideContentSchema } from "../contracts/content";
 import { studioRegistry } from "../data/renderWorkflow";
-import { pitchRpc, type PitchContext } from "../data/store";
+import { pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { normalizationPlan } from "../library/normalize";
 import { generateClientProposal, readClientProposalPlan } from "./client-proposal";
 import { prepareBusinessPages } from "./workflow";
 
-vi.mock("../data/store", async original => ({ ...await original<typeof import("../data/store")>(), pitchRpc: vi.fn() }));
+vi.mock("../../pitch-shared/data/store", async original => ({ ...await original<typeof import("../../pitch-shared/data/store")>(), pitchRpc: vi.fn() }));
 vi.mock("../data/renderWorkflow", () => ({ studioRegistry: vi.fn() }));
 vi.mock("../library/normalize", () => ({ normalizationPlan: vi.fn() }));
 vi.mock("./workflow", () => ({ prepareBusinessPages: vi.fn(), checkGenerationSize: vi.fn() }));

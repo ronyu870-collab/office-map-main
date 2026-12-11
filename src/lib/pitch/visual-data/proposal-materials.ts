@@ -1,13 +1,13 @@
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { ProposalBrief } from '../integration-contracts';
 import { proposalMapImage, proposalPhoto, proposalStackingImage } from '../proposals/authorized-data';
 import type { Photo } from '../proposals/projection';
 import type { ProposalMaterials, UnifiedProposalContext } from '../proposals/unified-projection';
-import { readPitchLocation, readPitchStackingPlan } from './derived-assets';
+import { readPitchLocation, readPitchStackingPlan } from '../../pitch-shared/visual-data/derived-assets';
 import type { PhotoCategory } from './photo-selection';
 import { getBuildingPhotoChoices } from './photos';
 import type { PinnedVisualReference } from './reference';
-import type { StackingSelection } from './stacking';
+import type { StackingSelection } from '../../pitch-shared/visual-data/stacking';
 
 const proposalPhotoKinds: Record<PhotoCategory, Photo['kind']> = {
   exterior: 'exterior', lobby: 'lobby', interior: 'office', amenity: 'amenity',

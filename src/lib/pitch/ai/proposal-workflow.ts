@@ -1,7 +1,7 @@
 import { stableId } from "../library/extract";
 import type { DocumentModificationPlan } from "../integration-contracts";
 import type { WorkspaceSave } from "../workspace/protocol";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import type { ConfirmedProposal } from "./proposal-brief";
 import type { ProposalGenerationLease } from "./proposal-generation-lease";
 import { directProposal, type ProposalDirectorPorts, type ProposalPlanningResult } from "./proposal-director";

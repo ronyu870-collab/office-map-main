@@ -226,7 +226,8 @@ async function verifyExports(name: string, plan: PitchOutlinePlan, deck: PitchDe
 describe('PPT Studio general Markdown department stress', () => {
   // Authentication is stubbed at the identity boundary. The route and both renderers run unchanged.
   beforeEach(() => {
-    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+    vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.invalid');
     vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-only');
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', '');

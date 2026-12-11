@@ -806,7 +806,7 @@ export function PitchGenerationPreview({ outline, pages, navigation, onCancel, o
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, approvedProjectHref, teamAccount, teamProjectSource,
+  initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, teamAccount, teamProjectSource,
   initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
@@ -819,7 +819,7 @@ export function PitchStudioV2Preview({
   initialRefineHistory?: PersistedRefineTurn[];
   onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
   intakeNotices?: PitchInterviewProgress['notices'];
-  approvedProjectHref?: string;
+  onOpenApprovedProjects?: () => void;
   teamAccount?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
@@ -1657,7 +1657,7 @@ export function PitchStudioV2Preview({
             {!retrievedPage && <LayoutMenu slide={active} deck={deck} assets={assets} onChange={updateSlide} />}
             <button ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
-            <ClientShareMenu projectHref={approvedProjectHref} onCheck={() => setCheckSource('share')}
+            <ClientShareMenu onPickProject={onOpenApprovedProjects} onCheck={() => setCheckSource('share')}
               checkResult={checkSource === 'share' && formattedReview} />
             <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
               {busy === 'pptx' ? '生成中…' : '下载 PPT'}

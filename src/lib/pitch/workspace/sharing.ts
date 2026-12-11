@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { slideSceneSchema } from "../contracts/scene";
 import { loadMedia } from "../data/renderWorkflow";
-import { mediaRowSchema, pitchRpc, type PitchContext } from "../data/store";
+import { mediaRowSchema, pitchRpc, type PitchContext } from "../../pitch-shared/data/store";
 import { designThemeSchema } from "../design/theme";
 
 const sharedSlideSchema = z.object({

@@ -3,7 +3,7 @@ import { matchesRetrievedEvidencePage, pitchRetrievedEvidencePage } from '@/src/
 import { assertHandoffReplay, hasPitchMarketEvidence, pitchBuildingEvidenceNames, pitchDisplayedEvidenceTopics } from '@/src/lib/pitch-v2/source-replay';
 import { briefNameKey } from '@/src/lib/pitch-v2/brief-material';
 import { localizedTerm } from '@/src/lib/pitch-v2/localized-copy';
-import { withAuditedStackingDelivery } from '@/src/lib/pitch/visual-data/stacking-delivery';
+import { withAuditedStackingDelivery } from '@/src/lib/pitch-shared/visual-data/stacking-delivery';
 import { readPitchCandidates } from '@/src/lib/pitch-v2/planner';
 import { readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
 import { matchesPitchMarketSource } from '@/src/lib/pitch-v2/market-request';

@@ -1,10 +1,10 @@
 import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
-import { PitchHandoffProvider } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { HomeWorkspace } from '@/src/components/home/HomeWorkspace';
 import { anonymousHomeBootstrap } from '@/src/components/home/anonymousHomeBootstrap';
 
 export default function LobbyPage() {
-  const pitchEnabled = process.env.PITCH_STUDIO_ENABLED === 'true';
+  const pitchEnabled = pitchStudioEnabled();
   return (
     <>
       <PitchHandoffProvider enabled={pitchEnabled} analysisReplay={pitchEnabled}>

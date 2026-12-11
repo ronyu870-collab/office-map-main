@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { handleAiRequest } from "@/src/lib/pitch/ai/http";
-import { pitchDependencies } from "@/src/lib/pitch/data/store";
+import { pitchDependencies } from "@/src/lib/pitch-shared/data/store";
 /** Source-version policy, lease, budget and audit checks are enforced atomically by pitch_studio_access. */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

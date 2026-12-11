@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { PitchContext, PitchDependencies } from "../data/store";
+import type { PitchContext, PitchDependencies } from "../../pitch-shared/data/store";
 import { stableId } from "../library/extract";
 import { confirmedProposalSchema } from "./proposal-brief";
 import type { ProposalDirectorPorts } from "./proposal-director";
@@ -13,7 +13,7 @@ const fixtures = vi.hoisted(() => ({
   identity: vi.fn(), rpc: vi.fn(), direct: vi.fn(), model: vi.fn(), runStoredProposalTask: vi.fn(),
   verifyProposalCompletion: vi.fn(),
 }));
-vi.mock("../data/store", async original => ({ ...await original<typeof import("../data/store")>(),
+vi.mock("../../pitch-shared/data/store", async original => ({ ...await original<typeof import("../../pitch-shared/data/store")>(),
   authorizePitch: fixtures.identity, pitchRpc: fixtures.rpc }));
 vi.mock("./proposal-director", async original => ({ ...await original<typeof import("./proposal-director")>(), directProposal: fixtures.direct }));
 vi.mock("./proposal-model", () => ({ authorizedProposalModel: fixtures.model }));
@@ -64,7 +64,7 @@ function taskSetup() {
     new Request("https://pitch.test/api/intelligence/pitch/ai", { method: "POST",
       headers: { "content-type": "application/json", origin: "https://pitch.test" },
       body: JSON.stringify({ action: "proposal_generate", confirmation: value }) }),
-    dependencies, schedule ? work => callbacks.push(work) : undefined, undefined, () => ({ director, lease }),
+    dependencies, schedule ? work => callbacks.push(work) : undefined, () => ({ director, lease }),
   );
   return { request, generatedId, lease, assemble, command, setState: (receipt: ProposalGenerationReceipt) => { state = receipt; },
     drain: async () => { const queue = callbacks; callbacks = []; await Promise.all(queue.map(work => work())); } };

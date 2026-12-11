@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { BUILDING_PHOTO_TABLE } from '@/src/lib/building-photos/model';
 import { scheduleAuditBestEffort } from '@/src/lib/serverAudit';
-import { visualBuildingIds } from '../contracts/visual-reference';
-import type { PitchContext } from '../data/store';
+import { visualBuildingIds } from '../../pitch-shared/contracts/visual-reference';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { SceneMedia } from '../render/media';
 import { authorizeVisualBuildings, recheckVisualBuildings } from './buildings';
 import { photoSceneBytes, readPhotoFile } from './photo-file';

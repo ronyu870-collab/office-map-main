@@ -1,6 +1,6 @@
 import { reviewHandoff } from '../workspace/handoff';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import { describe, expect, it, vi } from 'vitest';
 import { loadPitchDemoContext, loadUnifiedPitchContext } from './adapter';
 import { createProposalDirectorPorts } from '../ai/proposal-runtime';

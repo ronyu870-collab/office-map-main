@@ -1,8 +1,8 @@
 import { briefMaterialSchema } from './brief-material';
-import { visualSha256 } from '@/src/lib/pitch/contracts/visual-reference';
+import { visualSha256 } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
-import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
-import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
+import { pitchHandoffNavigationSchema } from '@/src/lib/pitch-shared/handoff-navigation';
+import { aiEvidenceSourceSchema } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { z } from 'zod';
 import { isConsultingDiagramKind, latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 import { pitchScenarioSchema } from './scenarios';

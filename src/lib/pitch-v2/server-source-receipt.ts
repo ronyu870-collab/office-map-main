@@ -1,8 +1,8 @@
 import 'server-only';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { aiEvidenceSourceSchema } from '@/src/lib/pitch/contracts/ai-evidence';
-import { pitchHandoffNavigationSchema } from '@/src/lib/pitch/handoff-navigation';
+import { aiEvidenceSourceSchema } from '@/src/lib/pitch-shared/contracts/ai-evidence';
+import { pitchHandoffNavigationSchema } from '@/src/lib/pitch-shared/handoff-navigation';
 import { pitchLanguageSchema } from './locale';
 import type { PitchOutlinePlan } from './outline-types';
 import { pitchMarketSourceSchema, type PitchMarketSource } from './market-request';

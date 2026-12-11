@@ -1,4 +1,4 @@
-import { pitchHandoffPrefix, readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch/handoff-navigation';
+import { readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { planRequestSchema } from './outline-types';
 import { pitchCopy, pitchLanguageSchema, type PitchLanguage } from './locale';
 
@@ -8,16 +8,7 @@ export function pitchEntryInput(url: URL) {
   const fromProject = planRequestSchema.shape.projectId.safeParse(url.searchParams.get('fromProject') ?? undefined).data;
   const projectId = fromProject ?? handoff?.caseProject ?? legacyProject;
   const language = handoff?.language ?? pitchLanguageSchema.safeParse(url.searchParams.get('language')).data;
-  const classic = url.searchParams.get('classic') === '1' || url.searchParams.get('panel') === 'admin'
-    || Boolean(legacyProject && !fromProject && !handoff)
-    || (url.hash.startsWith('#add-to-pitch=') && !handoff);
-  return { handoff, projectId, language, classic };
-}
-
-export function classicPitchHref(projectId?: string, handoff?: PitchHandoffNavigation | null) {
-  const query = new URLSearchParams({ classic: '1', ...(projectId && { project: projectId }) });
-  const hash = handoff ? pitchHandoffPrefix + encodeURIComponent(JSON.stringify(handoff)) : '';
-  return `/intelligence/pitch?${query}${hash}`;
+  return { handoff, projectId, language };
 }
 
 export function pitchHandoffPrompt(handoff: PitchHandoffNavigation | null | undefined, projectId?: string, language?: PitchLanguage) {

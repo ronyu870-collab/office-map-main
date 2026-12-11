@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import type { PitchContext, PitchDependencies } from '../data/store';
+import type { PitchContext, PitchDependencies } from '../../pitch-shared/data/store';
 import { STUDIO_THEME } from '../design/theme';
 import { STUDIO_TEMPLATE } from '../templates/registry';
 import { id, period } from '../proposals/__tests__/fixture';
@@ -9,7 +9,7 @@ import { createProposalTaskFixture } from './proposal-task-fixture';
 import { proposalPageReviewSchema, proposalPageSelectionText } from './proposal-page-protocol';
 
 const fixture = vi.hoisted(() => ({ rpc: vi.fn(), context: vi.fn(), authorize: vi.fn() }));
-vi.mock('../data/store', async original => ({ ...await original<typeof import('../data/store')>(),
+vi.mock('../../pitch-shared/data/store', async original => ({ ...await original<typeof import('../../pitch-shared/data/store')>(),
   pitchRpc: fixture.rpc, authorizePitch: fixture.authorize }));
 vi.mock('../business/adapter', async original => ({ ...await original<typeof import('../business/adapter')>(), loadUnifiedPitchContext: fixture.context }));
 vi.mock('@/src/lib/intelligence/query/serverAuthority', async original => ({ ...await original<typeof import('@/src/lib/intelligence/query/serverAuthority')>(),
@@ -19,7 +19,7 @@ vi.mock('@/src/lib/intelligence/query/snapshotReader', async original => ({ ...a
   readQuerySnapshots: async () => [{ rows: [{ id: id(41), name: '隔离商务大厦', dimensions: { submarket: { value: '燕莎' }, grade: { value: 'A' } } }] }] }));
 vi.mock('@/src/lib/intelligence/query/availablePeriods', () => ({ readAvailablePeriodGroups: async () => ({ periods: [{ year: 2026, quarter: 2 }] }) }));
 vi.mock('../visual-data/photos', () => ({ getBuildingPhotoChoices: async () => [] }));
-vi.mock('../visual-data/derived-assets', () => ({ readPitchLocation: async () => null }));
+vi.mock('../../pitch-shared/visual-data/derived-assets', () => ({ readPitchLocation: async () => null }));
 
 it('uses the normal AI HTTP actions to review and persist the exact unified pages once', async () => {
   const parentId = id(42), taskId = id(43), date = '2026-06-30';

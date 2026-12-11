@@ -12,7 +12,7 @@ import {
   type ResearchView,
 } from '@/src/lib/quarterly-research/readingView';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
-import { digest, type PitchContext } from '../data/store';
+import { digest, type PitchContext } from '../../pitch-shared/data/store';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 
 type Table = { columns: string[]; rows: (string | number | null)[][]; source: string; note?: string };

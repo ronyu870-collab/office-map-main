@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { sourceReferenceSchema } from '../contracts/content';
-import type { VisualReferenceReceipt } from '../contracts/visual-reference';
-import type { PitchContext } from '../data/store';
+import type { VisualReferenceReceipt } from '../../pitch-shared/contracts/visual-reference';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { SceneMedia } from '../render/media';
 import { resolveReferencedVisualMedia, type ResolvedVisualMedia } from './resolve';
-import { withAuditedStackingDelivery } from './stacking-delivery';
+import { withAuditedStackingDelivery } from '../../pitch-shared/visual-data/stacking-delivery';
 
 export const artifactVisualSourcesSchema = z.array(sourceReferenceSchema).default([]);
 

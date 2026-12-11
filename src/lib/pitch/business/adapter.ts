@@ -1,5 +1,5 @@
 import { TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
-import { pitchEvidenceSourceKind, type AiEvidenceSource } from '../contracts/ai-evidence';
+import { pitchEvidenceSourceKind, type AiEvidenceSource } from '../../pitch-shared/contracts/ai-evidence';
 import { dynamicParametersSchema } from './protocol';
 import { randomUUID } from 'node:crypto';
 import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
@@ -13,9 +13,9 @@ import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { loadLeaseSnapshot, buildLeaseResult, authorizeLeasePlan } from '@/src/lib/intelligence/lease/research';
 import { leasePlanSchema } from '@/src/lib/intelligence/lease/protocol';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
-import { digest, pitchRpc, type PitchContext } from '../data/store';
+import { digest, pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
-import { comparisonResultKey } from '../comparison';
+import { comparisonResultKey } from '../../pitch-shared/comparison';
 import { FIELD_MAP } from '@/src/lib/comparisonFields';
 import { readQuarterlyResearchSnapshot } from './quarterly-research';
 import { analysisPlanAtPeriod, readAnalysisPlan } from './analysis-source';

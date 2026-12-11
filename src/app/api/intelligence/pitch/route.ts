@@ -1,5 +1,5 @@
 import { handlePitchRequest } from '@/src/lib/pitch/http';
-import { pitchDependencies } from '@/src/lib/pitch/data/store';
+import { pitchDependencies } from '@/src/lib/pitch-shared/data/store';
 import { after } from 'next/server';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

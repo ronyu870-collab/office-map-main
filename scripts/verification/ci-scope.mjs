@@ -47,7 +47,7 @@ export function isHighRiskChange({ path, oldMode, newMode }, git, base, head) {
   if (isDoc(path)) return false;
   if (!/^src\/[\w./()[\]-]+\.(?:[cm]?[jt]sx?|css|json)$/.test(path) &&
       !/^public\/[\w./-]+\.(?:png|jpe?g|webp|svg|ico|woff2?)$/i.test(path)) return true;
-  if (/^src\/(?:config\/|contexts\/|services\/|app\/(?:api|login|admin|settings)\/|lib\/(?:server|audit|leaseExpiry|quarterly-research|sales-materials|communication|building-photos|pitch)\/|components\/(?:data-entry|admin|layout|ui)\/)/i.test(path)) return true;
+  if (/^src\/(?:config\/|contexts\/|services\/|app\/(?:api|login|admin|settings)\/|lib\/(?:server|audit|leaseExpiry|quarterly-research|sales-materials|communication|building-photos|pitch(?:-shared|-v2)?)\/|components\/(?:data-entry|admin|layout|ui)\/)/i.test(path)) return true;
   if (/^src\/app\/(?:layout\.tsx|globals\.css)$|^src\/styles\/|^src\/components\/(?:SessionProvider|ImpersonationBanner|PageViewTracker)/i.test(path)) return true;
   if (/(?:auth|permission|authorize|credential|security|policy|audit|supabase|database|migration|mutation|persist|storage|server|verifiedData|dataSource|trustedQuery|budget)/i.test(path)) return true;
   if (!/\.[cm]?[jt]sx?$/.test(path) || /(?:\.test\.|\.spec\.|\/__tests__\/)/.test(path)) return false;
@@ -64,7 +64,7 @@ export function browserScopes(changes) {
   const aiV2Browser = paths.some(path => knowledgeMigration.test(path)) || paths.some(path => /^(?:src\/(?:app\/(?:ai\/|api\/v2\/ai\/)|features\/colliers-ai\/|lib\/(?:business-core\/|shared-intelligence\/|intelligence\/query\/(?:charts|presentation)\.ts$))|scripts\/verification\/colliers-ai-v2-(?:browser|e2e|knowledge-e2e)\.mjs$|scripts\/sales-materials\/sync-knowledge-index\.mjs$)/.test(path));
   const aiV2Scenarios = [
     ['home', /^(?:src\/(?:app\/(?:page\.tsx$|map\/|api\/intelligence\/query\/)|components\/home\/|lib\/intelligence\/query\/capabilities\.ts$|services\/trustedQueryClient\.ts$)|scripts\/verification\/colliers-ai-(?:home|pitch)-scenarios\.mjs$|supabase\/migrations\/\d+_ai_query_own_history\.sql$)/],
-    ['pitch', /^(?:src\/(?:app\/(?:api\/)?intelligence\/pitch\/|(?:lib|components|features)\/pitch\/)|scripts\/verification\/colliers-ai-pitch-scenarios\.mjs$|supabase\/(?:tests\/pitch-studio\/|migrations\/\d+_pitch_))/],
+    ['pitch', /^(?:src\/(?:app\/(?:api\/)?intelligence\/pitch\/|(?:lib|components|features)\/pitch(?:-shared|-v2)?\/)|scripts\/verification\/colliers-ai-pitch-scenarios\.mjs$|supabase\/(?:tests\/pitch-studio\/|migrations\/\d+_pitch_))/],
     ['operations', /^(?:trigger\/ai-operations\.ts$|scripts\/(?:operations\/|verification\/operations\/)|supabase\/migrations\/\d+_ai_operations_)/],
   ].filter(([, pattern]) => aiV2Browser || paths.some(path => pattern.test(path))).map(([scenario]) => scenario);
   return {

@@ -1,14 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import SharedPitchPage from '@/src/app/intelligence/pitch/shared/[shareId]/page';
-import { readV2ClientShare } from '@/src/lib/pitch/workspace/sharing-v2';
+import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 import { createPitchPreset } from '@/src/lib/pitch-v2/sample-deck';
 import { presentationFromDeck } from '@/src/lib/pitch-v2/presentation';
 
-vi.mock('@/src/lib/pitch/workspace/sharing-v2', () => ({ readV2ClientShare: vi.fn() }));
-vi.mock('@/src/components/pitch/workspace/SharedPresentation', () => ({
-  SharedPresentation: ({ shareId }: { shareId: string }) => <p data-testid="classic-share">{shareId}</p>,
-}));
+vi.mock('@/src/lib/pitch-shared/workspace/sharing-v2', () => ({ readV2ClientShare: vi.fn() }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
 const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -26,20 +23,18 @@ it('同一路径打开 V2 快照并能逐页浏览', async () => {
   expect(screen.getByText('02 / 09')).toBeVisible();
   expect(screen.queryByText('讲稿备注')).toBeNull();
   expect(screen.queryByText('分享链接')).toBeNull();
-  expect(screen.queryByTestId('classic-share')).toBeNull();
 });
 
-it('Classic 标识和 V2 存储失效时仍沿用原 Classic 查看组件', async () => {
-  vi.mocked(readV2ClientShare).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('V2 storage unavailable'));
+it('没有记录和服务异常分别显示失效及暂时无法打开', async () => {
+  vi.mocked(readV2ClientShare).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('storage unavailable'));
   const view = render(await SharedPitchPage({ params }));
-  expect(screen.getByTestId('classic-share')).toHaveTextContent(id);
+  expect(screen.getByRole('heading', { name: '此分享链接已失效' })).toBeVisible();
   view.rerender(await SharedPitchPage({ params }));
-  expect(screen.getByTestId('classic-share')).toHaveTextContent(id);
+  expect(screen.getByRole('heading', { name: /暂时无法/ })).toBeVisible();
 });
 
 it('新链接已过期时直接显示失效', async () => {
   vi.mocked(readV2ClientShare).mockResolvedValue({ status: 'unavailable' });
-  render(await SharedPitchPage({ params, searchParams: Promise.resolve({ view: 'client' }) }));
+  render(await SharedPitchPage({ params }));
   expect(screen.getByRole('heading', { name: '此分享链接已失效' })).toBeVisible();
-  expect(screen.queryByTestId('classic-share')).toBeNull();
 });

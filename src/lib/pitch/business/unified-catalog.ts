@@ -4,7 +4,7 @@ import { normalizeMapSubmarket, officeGrade } from '@/src/app/map/model/marketId
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import type { BuildingFacts } from '@/src/lib/intelligence/query/contracts';
 import type { ResultCell } from '@/src/lib/intelligence/query/result';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import type { PitchCandidate, UnifiedPitchRequest } from './unified-context-protocol';
 
 const metadataRow = z.object({

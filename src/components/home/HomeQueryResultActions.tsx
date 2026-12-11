@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { BookOpen, Check, Copy, FileText, MoreHorizontal } from 'lucide-react';
 import { HomeQueryMenu, queryActionFocus } from './HomeQueryMenu';
-import { PitchHandoffLink, readPitchAnalysisPeriods, usePitchAnalysisReplay, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, readPitchAnalysisPeriods, usePitchAnalysisReplay, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { Button } from '@/src/components/ui/Button';
 import { trustedQueryClient, type QueryClientScope } from '@/src/services/trustedQueryClient';
 import { renderResultCopy, type ResultCopyFormat } from '@/src/lib/intelligence/query/resultOutput';

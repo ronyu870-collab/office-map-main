@@ -1,8 +1,8 @@
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { studioRegistry } from "../data/renderWorkflow";
 import type { ProposalBrief, VisualAssetReference } from "../integration-contracts";
 import type { DesignTheme } from "../design/theme";
-import type { readStackingAppendix } from "../visual-data/stacking-delivery";
+import type { readStackingAppendix } from "../visual-data/stacking-appendix";
 import { stableId } from "../library/extract";
 import { proposalMapImage, proposalPhoto, proposalStackingImage, type ProposalOptions } from "../proposals";
 import type { ProposalMaterials, UnifiedProposalContext } from "../proposals/unified-projection";

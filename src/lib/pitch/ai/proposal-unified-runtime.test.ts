@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PitchContext } from "../data/store";
+import type { PitchContext } from "../../pitch-shared/data/store";
 import { STUDIO_THEME } from "../design/theme";
 import type { VisualAssetReference } from "../integration-contracts";
 import { id, period } from "../proposals/__tests__/fixture";
@@ -13,7 +13,7 @@ import { createUnifiedProposalComposer, type UnifiedProposalReaders } from "./pr
 import { submitConfirmedProposal } from "./proposal-workflow";
 
 const rpc = vi.hoisted(() => vi.fn());
-vi.mock("../data/store", async original => ({ ...await original<typeof import("../data/store")>(), pitchRpc: rpc }));
+vi.mock("../../pitch-shared/data/store", async original => ({ ...await original<typeof import("../../pitch-shared/data/store")>(), pitchRpc: rpc }));
 beforeEach(() => { rpc.mockReset(); });
 
 const scope = { organizationId: "test", region: "华北", city: "北京", businessLine: "office" };

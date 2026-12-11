@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import type { PitchContext } from '../data/store';
+import type { PitchContext } from '../../pitch-shared/data/store';
 import { BUSINESS_RECIPES } from '../business/recipes';
 import { ecosystemFixture } from '../fixtures/ecosystem';
 import { PATTERN_BY_ID } from '../layout/patterns/catalog';
 import { matchContent } from './understanding';
 import { preparePitch } from './routing';
 const rpc = vi.hoisted(() => vi.fn());
-vi.mock('../data/store', () => ({ pitchRpc: rpc }));
+vi.mock('../../pitch-shared/data/store', () => ({ pitchRpc: rpc }));
 const ctx = {} as PitchContext;
 const recipes = BUSINESS_RECIPES.map(r => ({ ...r, revision: 1, enabled: true, categoryId: '55555555-5555-4555-8555-555555555555' }));
 beforeEach(() => { rpc.mockImplementation(async (_ctx, input) => input.action === 'business_catalog' ? { recipes } : {}); });

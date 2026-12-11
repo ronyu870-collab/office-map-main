@@ -35,7 +35,7 @@ const require = createRequire(import.meta.url),
   library = require("../../../src/lib/pitch/library/workflow.ts"),
   render = require("../../../src/lib/pitch/data/renderWorkflow.ts"),
   workspace = require("../../../src/lib/pitch/workspace/workflow.ts"),
-  { digest } = require("../../../src/lib/pitch/data/store.ts"),
+  { digest } = require("../../../src/lib/pitch-shared/data/store.ts"),
   {
     ModelProviderError,
   } = require("../../../src/lib/intelligence/agent/modelProvider.ts");

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import { randomBytes } from 'node:crypto';
 import { pitchCommandSchema, pitchReadSchema } from './contracts/api';
-import { authorizePitch, digest, pitchRpc, type PitchDependencies } from './data/store';
+import { authorizePitch, digest, pitchRpc, type PitchDependencies } from '../pitch-shared/data/store';
 import { createProject, createSample, exportProject, upgradeProjectTheme } from './data/workflow';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';

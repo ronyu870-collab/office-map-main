@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { readPitchHandoff } from '@/src/components/pitch/PitchHandoffLink';
+import { readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { parseIntelligenceMapHandoff } from '@/src/app/map/model/intelligenceMapHandoff';
 import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { createUIMessageStreamResponse, type UIMessageChunk } from 'ai';
@@ -1380,6 +1380,7 @@ describe('/ai', () => {
       }],
     }] }) });
     vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
     render(<AiPage />);
     await openHistory();
     expect(await screen.findByRole('table', { name: '地图所选楼宇' })).toBeVisible();
@@ -1587,6 +1588,7 @@ describe('/ai', () => {
 
   it('渲染楼书条款对比矩阵、折叠原件卡片、支持导出/提案与网页研报入口，撤权后隐藏矩阵', async () => {
     vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
     const b1 = '11111111-1111-4111-8111-111111111111';
     const b2 = '22222222-2222-4222-8222-222222222222';
     const docId = '33333333-3333-4333-8333-333333333333';
@@ -2029,6 +2031,7 @@ it('shows restricted expiry aggregates without collapsing sibling tables and app
 
 it.each([true, false])('keeps vacant units visible and hands selected buildings to Pitch when authorized (%s)', async allowed => {
   vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   const first = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
   const second = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000002';
   const textCell = (value: string) => ({ kind: 'text', value, sourceIds: [] });

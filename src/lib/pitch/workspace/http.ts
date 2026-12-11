@@ -6,7 +6,7 @@ import {
   authorizePitch,
   pitchRpc,
   type PitchDependencies,
-} from "../data/store";
+} from "../../pitch-shared/data/store";
 import { readQueryBody } from "@/src/lib/intelligence/query/httpBody";
 import { isQuerySameOrigin } from "@/src/lib/intelligence/query/sameOrigin";
 import { LayoutError } from "../layout/metrics";

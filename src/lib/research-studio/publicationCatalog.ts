@@ -83,10 +83,6 @@ export function buildResearchPublications(options: {
       { label: '办公整合', value: '25.9%' },
       { label: '行业看楼清单', value: '3 类行业' },
     ],
-    secondaryLink: {
-      label: '旧版对照',
-      href: '/occupier-insights',
-    },
   });
 
   return items;

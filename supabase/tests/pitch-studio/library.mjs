@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import pg from 'pg';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {materialFixtures,NOTE_SECRET,HIDDEN_SECRET} from './library-fixtures.mjs';
-const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/library/workflow.ts'),{digest}=require('../../../src/lib/pitch/data/store.ts'),{CHUNK_SIZE,formats}=require('../../../src/lib/pitch/library/protocol.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts');
+const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/library/workflow.ts'),{digest}=require('../../../src/lib/pitch-shared/data/store.ts'),{CHUNK_SIZE,formats}=require('../../../src/lib/pitch/library/protocol.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts');
 const {handleLibraryRequest}=require('../../../src/lib/pitch/library/http.ts');
 const db=await createPitchDatabase(),fixtures=await materialFixtures(),files=new Map(),scope={organizationId:'synthetic-org',region:'test-region',city:'test-city',businessLine:'test-line'};let n=0;
 const check=async(name,fn)=>{await fn();n++;console.log('PASS '+name);};

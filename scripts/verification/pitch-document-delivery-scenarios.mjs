@@ -186,13 +186,7 @@ export async function verifyPitchDocumentDelivery({ app, db, owner, other, viewe
 
     const revoke = { action: "share_revoke", projectId, shareId };
     assert.equal((await workspace(viewer, revoke)).status, 403);
-    const revokeShare = async () => assert.equal((await workspace(owner, revoke)).status, 200);
-    if (process.env.PITCH_WORKSPACE_BROWSER === "true") {
-      const { verifyPitchSharedPresentationBrowser } = await import("./pitch-workspace-browser.mjs");
-      await verifyPitchSharedPresentationBrowser({ app, viewer, other, shareId, revoke: revokeShare });
-    } else {
-      await revokeShare();
-    }
+    assert.equal((await workspace(owner, revoke)).status, 200);
     assert.equal((await workspace(viewer, render, false)).status, 403);
   });
 }

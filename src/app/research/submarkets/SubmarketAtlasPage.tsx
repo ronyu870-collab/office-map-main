@@ -7,7 +7,7 @@ import { CatalogImage } from '@/src/components/ui/MediaLibraryImage';
 import { useSearchParams } from 'next/navigation';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
-import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch/PitchHandoffLink';
+import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import {
   ReportProvenanceAppendix,
   ReportTocDrawer,
