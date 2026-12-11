@@ -24,7 +24,7 @@ export const briefMaterialSchema = z.object({
 export type BriefMaterial = z.infer<typeof briefMaterialSchema>;
 type Quote = z.infer<typeof quoteSchema>;
 
-export const privatePitchPattern = /(?:私密(?!性|空间|需求|要求|设计|动线|座位)|底线|不外传|不对外|不对客|仅(?:供)?内部|内部机密|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线|规则|制度|培训|规范)|经理备注|内部备注|内部使用|绝密|机密|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
+export const privatePitchPattern = /(?:私密(?!性|空间|需求|要求|设计|动线|座位)|(?<!授权谈判|专业|合规|安全|法律|质量|道德)底线|授权谈判底线[*_`\s:：=]*(?:(?:每[年月日天]|不超过|最低|最高|为|是|[¥￥$])\s*)*(?:\d|[一二两三四五六七八九十百千万亿]+\s*(?:万|亿|元))|不外传|不对外|不对客|仅(?:供)?内部|内部机密|内部价|心理价|底价|内部信息|内部条款|保密(?!会谈|会议|空间|要求|需求|隔音|设计|协议|措施|动线|规则|制度|培训|规范)|经理备注|内部备注|内部使用|绝密|机密|演讲备注|私下|confidential|walk.away|reservation price|bottom line|internal only|speaker notes|(?:客户(?:实名|真实姓名|联系人|电话)|client (?:legal name|contact)|customer full name)\s*[:：])/i;
 
 const budgetLabel = /预算(?:上限)?|总包(?:预算|金额|价)?|上限|不超过|最高可接受|封顶|控制在|budget|price cap|ceiling/i;
 const currency = /(?:人民币|港币|美元|欧元|[¥$€£]|\b(?:RMB|CNY|USD|HKD|EUR)\b)/i;
@@ -156,7 +156,8 @@ export function splitPitchBrief(input: string, redact?: () => string) {
     const label = labels[index].trim().replace(/^(?:#{1,6}\s+|[-•]\s*)/, '').replace(/^(?:\[([^\]]+)\]|【([^】]+)】)\s*:?$/, '$1$2').trim();
     const privateHeading = /^(?:内部备注|内部信息|内部条款|(?:绝密|机密|内部机密)(?:数据|原件|文件|资料|材料)?|仅内部使用|演讲备注|仅(?:供)?内部|私密|底价|客户底线|客户实名|客户真实姓名|客户联系人|客户电话|保密|internal notes|confidential|client legal name|client contact|customer full name)\s*(?::.*)?$/i.test(label);
     const publicBoundary = /^(?:对外(?:信息|报价|备选|口径|资料)?|公开(?:信息|报价|资料)?|可对客(?:资料|内容)?)\s*(?::\s*(.*))?$/.exec(label);
-    if (privateHeading || heading && privatePitchPattern.test(trimmed)) {
+    const privatePriceSection = depth !== undefined && /^授权谈判底线\s*:?\s*$/u.test(label);
+    if (privateHeading || privatePriceSection || heading && privatePitchPattern.test(trimmed)) {
       if (!privateSection) {
         privateDepth = sectionDepth;
         if (redact) publicLines.push(redact());

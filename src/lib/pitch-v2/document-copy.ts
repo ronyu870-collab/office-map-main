@@ -39,6 +39,12 @@ export function distinctPitchSections(titles: readonly string[]) {
   return [...sections.values()];
 }
 
+export function documentSectionTopics(title: string, sections: readonly string[]) {
+  const topics = distinctPitchSections(sections);
+  const body = topics.filter(topic => pitchSectionKey(topic) !== pitchSectionKey(title));
+  return body.length >= 2 ? body : topics;
+}
+
 export const pitchSectionKey = (title: string) => pitchSectionTitle(title).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 
 export const pitchTimelineHeading = /排期|时间|流程|步骤|阶段|里程碑|timeline|schedule|process|steps|phases|milestones/i;

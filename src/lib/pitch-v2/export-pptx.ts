@@ -1,4 +1,4 @@
-import { estimatePitchTextWidth, fitCompletePitchText, keepPitchAmountsTogether, wrapPitchTextRuns } from './text-layout';
+import { estimatePitchTextWidth, fitCompletePitchText, keepPitchAmountsTogether, wrapPitchParagraph, wrapPitchTextRuns } from './text-layout';
 import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { readFile, realpath, stat } from 'node:fs/promises';
@@ -276,7 +276,10 @@ function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind
   const span = (index: number, sign: 1 | -1) => sign === 1
     ? Math.max(0, upper[index]) - Math.max(0, lower[index])
     : Math.min(0, lower[index]) - Math.min(0, upper[index]);
-  const data = [{ name: invisibleWaterfallBase, labels: chart.categories, values: base }];
+  const labelWidth = (box.w - 70) / chart.categories.length;
+  const labels = chart.categories.map(label => wrapPitchParagraph(label, labelWidth,
+    line => estimatePitchTextWidth(line, pitchTypography.caption)).join('\n'));
+  const data = [{ name: invisibleWaterfallBase, labels, values: base }];
   for (const [name, matches] of [
     [tr('起值与终值', 'Opening and closing'), (index: number) => steps[index].boundary],
     [tr('增加', 'Increase'), (index: number) => !steps[index].boundary && steps[index].amount >= 0],
@@ -284,7 +287,7 @@ function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind
   ] as const) {
     for (const sign of [1, -1] as const) {
       const values = steps.map((_, index) => matches(index) ? span(index, sign) : 0);
-      if (values.some(Boolean)) data.push({ name: name + (sign < 0 ? ' (−)' : ''), labels: chart.categories, values });
+      if (values.some(Boolean)) data.push({ name: name + (sign < 0 ? ' (−)' : ''), labels, values });
     }
   }
   const colors = [hex(palette.canvas), ...data.slice(1).map(({ name }) => name.startsWith(tr('起值与终值', 'Opening and closing'))
@@ -305,7 +308,7 @@ function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind
   const name = waterfallBudgetName(page.language);
   slide.addChart([
     { type: 'bar', data, options },
-    { type: 'line', data: [{ name, labels: chart.categories, values: steps.map(() => budget) }],
+    { type: 'line', data: [{ name, labels, values: steps.map(() => budget) }],
       options: { chartColors: [hex(palette.accent)], lineSize: 1, lineDataSymbol: 'none' } },
   ], options as unknown as PptxGenJS.OptsChartData[]);
   const label = waterfallBudgetLabel(name, budget, chart.unit);
@@ -491,7 +494,8 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
     const slide = pptx.addSlide();
     slide.background = { color: hex(page.palette.canvas) };
     if (data.speakerNotes?.trim()) slide.addNotes(plainPitchText(data.speakerNotes).trim());
-    const newWaterfall = data.sourcePageIds?.length || model.generation?.pageSources?.[data.id] === 'ai';
+    const newWaterfall = data.sourcePageIds?.length || model.generation?.pageSources?.[data.id] === 'ai'
+      || model.scenario === 'general-document' && data.kind === 'chart-insight';
     const marks = newWaterfall ? page.marks : page.marks.flatMap(mark => mark.kind === 'chart' && mark.chart.type === 'waterfall'
       ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
     const groupedMarks = new Map<PitchMark, number>(page.diagram?.marks.map((mark, index) => [mark, index]));

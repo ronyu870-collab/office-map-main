@@ -519,7 +519,7 @@ describe('对照页内的新版季报', () => {
     window.history.replaceState(null, '', '/quarterly-research/compare');
     render(<QuarterlyResearchCompare />);
     expect(await screen.findByRole('heading', { name: q3Headline })).toBeVisible();
-    expect(displayed('2026Q3')).toHaveLength(1);
+    await waitFor(() => expect(displayed('2026Q3')).toHaveLength(1));
 
     fireEvent.click(screen.getByRole('button', { name: '仅看老版本' }));
     fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
@@ -529,7 +529,7 @@ describe('对照页内的新版季报', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '仅看新版' }));
     expect(await screen.findByRole('heading', { name: q2Headline })).toBeVisible();
-    expect(displayed('2026Q2')).toHaveLength(1);
+    await waitFor(() => expect(displayed('2026Q2')).toHaveLength(1));
     fireEvent.click(screen.getByRole('button', { name: '2026 Q3' }));
     expect(await screen.findByRole('heading', { name: q3Headline })).toBeVisible();
     expect(displayed('2026Q3')).toHaveLength(1);

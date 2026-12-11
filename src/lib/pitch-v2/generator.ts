@@ -922,7 +922,8 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const formatted = fitGeneratedPitchDeck(documentDeck, originalFormatting, { sourceFormattingOnly: true,
       allowPagination: !onlySlideId && allowVisualSplit });
     const documentIds = new Set(document.slides.map(({ id }) => id));
-    const sourceFormattingIds = formatted.slides.flatMap(({ id }) => documentIds.has(id) || /-cont(?:-2)*$/.test(id) ? [id] : []);
+    const sourceFormattingIds = formatted.slides.flatMap(({ id }) => (confirmed.documentMode !== 'enrich' && documentIds.has(id))
+      || /-cont(?:-2)*$/.test(id) ? [id] : []);
     const fitted = await healGenerated({ ...formatted, slides: balancePitchRhythm(formatted.slides) }, {
       protectedPageIds: new Set([...sourceFormattingIds, ...locked]),
       ledger: buildVerifiedFactLedger({ plan: confirmed, sourceText: document.source }),

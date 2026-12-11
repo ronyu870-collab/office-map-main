@@ -73,6 +73,25 @@ function tableObservations({ headers, rows }: Table): Observation[] {
   }));
 }
 
+export function documentTrendCharts(table: Table): PitchChart[] {
+  const categories = table.rows.map(row => row[0]);
+  if (categories.length < 3 || categories.length > 8 || !unique(categories)
+    || !categories.every(value => /^(?:\d{4}\s*(?:Q[1-4]|年(?:第?[一二三四1-4]季(?:度)?|\d{1,2}月))|\d{4}-\d{2})$/i.test(value))) return [];
+  const measures = table.headers.slice(1).map((raw, index) => {
+    const { label: name, unit: displayUnit } = header(raw);
+    const observations = table.rows.map(row => measure(row[index + 1], displayUnit));
+    const unit = observations[0]?.unit;
+    if (!unit || observations.some(item => !item || item.unit !== unit)) return;
+    return { unit, displayUnit: displayUnit || unit, name, values: observations.map(item => item!.value) };
+  });
+  if (measures.some(item => !item) || !unique(table.headers)) return [];
+  return [...Map.groupBy(measures.filter(item => item !== undefined), item => item.unit).values()]
+    .flatMap((items): PitchChart[] => Array.from({ length: Math.ceil(items.length / 4) }, (_, index) => ({
+      type: 'line', categories, unit: items[0].displayUnit,
+      series: items.slice(index * 4, index * 4 + 4).map(({ name, values }) => ({ name, values })),
+    })));
+}
+
 export function pitchTableFacts(tables: readonly Table[]): VerifiedPitchFact[] {
   return tables.flatMap(tableObservations).map(({ category, series, value, unit }, index) => ({
     id: `table-${index + 1}`, source: 'brief', label: series, subject: category, value: [value, unit].filter(part => part !== '').join(' '),

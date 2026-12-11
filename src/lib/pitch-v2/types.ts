@@ -4,6 +4,7 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
 import { pitchScenarioSchema } from './scenarios';
 
+export const MAX_PITCH_AGENDA_ITEMS = 12;
 export const MAX_PITCH_COMPARISON_COLUMNS = 10;
 export const PITCH_COMPARISON_HORIZONTAL_LIMIT = 6;
 
@@ -184,23 +185,24 @@ const diagramNodes = z.strictObject({
 });
 const diagramFocus = ({ nodes, focusIndex }: z.infer<typeof diagramNodes>) =>
   focusIndex === undefined || focusIndex < nodes.length;
+const diagramSteps = diagramNodes.extend({ nodes: z.array(diagramNode).min(2).max(5) });
 const matrixAxes = z.strictObject({ x: diagramLabel, y: diagramLabel });
 const funnelMeasure = z.strictObject({
-  label: diagramLabel, unit: text.max(20), values: z.array(z.number().min(0).max(Number.MAX_SAFE_INTEGER)).min(2).max(4),
+  label: diagramLabel, unit: text.max(20), values: z.array(z.number().min(0).max(Number.MAX_SAFE_INTEGER)).min(2).max(5),
 });
-const diagramSides = diagramNodes.extend({ nodes: diagramNodes.shape.nodes.length(2) }).refine(diagramFocus);
+const diagramSides = diagramNodes.extend({ nodes: z.array(diagramNode.extend({ body: text.max(240) })).length(2) }).refine(diagramFocus);
 const diagramMatrix = diagramNodes.extend({ nodes: diagramNodes.shape.nodes.length(4), axes: matrixAxes }).refine(diagramFocus);
-const diagramFunnel = diagramNodes.extend({ measure: funnelMeasure.optional() }).refine(diagramFocus).refine(({ nodes, measure }) =>
+const diagramFunnel = diagramSteps.extend({ measure: funnelMeasure.optional() }).refine(diagramFocus).refine(({ nodes, measure }) =>
   !measure || measure.values.length === nodes.length && measure.values[0] > 0
   && measure.values.every((value, index) => !index || value <= measure.values[index - 1]),
 { path: ['measure'], message: '各阶段须有同口径且逐层递减或持平的数值' });
 export const consultingDiagramInputSchema = z.union([
-  diagramFunnel, diagramMatrix, diagramNodes.refine(diagramFocus),
+  diagramFunnel, diagramMatrix, diagramSides, diagramSteps.refine(diagramFocus),
 ]);
 
 export const pitchSlideSchema = z.discriminatedUnion('kind', [
   baseSlide.extend({
-    kind: z.literal('process-flow'), variant: z.literal('stage-sequence'), diagram: diagramNodes.refine(diagramFocus),
+    kind: z.literal('process-flow'), variant: z.literal('stage-sequence'), diagram: diagramSteps.refine(diagramFocus),
   }),
   baseSlide.extend({
     kind: z.literal('funnel-stages'), variant: z.literal('stage-taper'), diagram: diagramFunnel,
@@ -224,8 +226,8 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   baseSlide.extend({
     kind: z.literal('agenda'),
     variant: z.enum(pitchVariants.agenda),
-    items: z.array(z.object({ title: text, summary: text.optional() })).min(2).max(6),
-    activeIndex: z.number().int().min(0).max(5).optional(),
+    items: z.array(z.object({ title: text, summary: text.optional() })).min(2).max(MAX_PITCH_AGENDA_ITEMS),
+    activeIndex: z.number().int().min(0).max(MAX_PITCH_AGENDA_ITEMS - 1).optional(),
     startAt: z.number().int().min(1).max(99).optional(),
     image: pitchMediaSchema.optional(),
   }),

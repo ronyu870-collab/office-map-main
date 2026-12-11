@@ -6,8 +6,11 @@ const currency = '(?:[￥¥$€£]|人民币|美元|港元|欧元|RMB|CNY|USD|EU
 const amountNumber = '(?:[0-9]{1,3}(?:[,，\\u00a0 ][0-9]{3})+|[0-9]+)(?:[.．][0-9]+)?';
 const amountUnits = '(?:万元人民币|亿元人民币|千元人民币|人民币|万元|亿元|千元|美元|欧元|港元|元)(?:\\s*[/／]\\s*(?:㎡|m²|平方米|月|天|年))*';
 const amountPattern = `(?:${currency}[ \\t]*[+−-]?${amountNumber}(?:[ \\t]*${amountUnits})?|[+−-]?${amountNumber}[ \\t\\u00a0]*(?:${amountUnits}|\\b(?:RMB|CNY|USD|EUR|GBP|HKD)\\b))`;
-const amounts = new RegExp(amountPattern, 'giu');
-const wordOrGlyph = new RegExp(`${amountPattern}|[\\p{Script=Latin}\\d]+(?:[.\\-/'’][\\p{Script=Latin}\\d]+)*|[\\p{Script=Han}]+|[^\\S\\n]+|.`, 'giu');
+const quantityUnits = '(?:平方米|平方英尺|个月|季度|个月份|工作日|㎡|m²|m2|sq\\s*ft\\b|sq\\s*m\\b|%|％|‰|年|月|周|天|人|栋|项|分|倍)';
+const quantityPattern = `[+−-]?${amountNumber}(?:[ \\t]*[–—~至][ \\t]*${amountNumber})?[ \\t\\u00a0]*${quantityUnits}`;
+const measurements = `${amountPattern}|${quantityPattern}`;
+const amounts = new RegExp(measurements, 'giu');
+const wordOrGlyph = new RegExp(`${measurements}|[\\p{Script=Latin}\\d]+(?:[.\\-/'’][\\p{Script=Latin}\\d]+)*|[\\p{Script=Han}]+|[^\\S\\n]+|.`, 'giu');
 const wordBoundaries = new Intl.Segmenter('zh', { granularity: 'word' });
 const onlyHan = /^\p{Script=Han}+$/u;
 

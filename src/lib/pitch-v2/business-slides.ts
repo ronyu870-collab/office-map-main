@@ -1,9 +1,9 @@
-import { colliersDefaultMedia, type ColliersAssetRole } from '@/src/lib/presentation/colliers-brand';
+import { colliersDefaultMedia, isColliersShellVariant, type ColliersAssetRole } from '@/src/lib/presentation/colliers-brand';
 import type { MarkdownPage, parseMarkdownDeck } from './markdown-deck';
-import { compactDocumentText, distinctPitchSections, markdownBlockText, pitchSectionKey, pitchSectionTitle, pitchTimelineKey, visiblePitchCopy } from './document-copy';
+import { compactDocumentText, documentSectionTopics, markdownBlockText, pitchSectionKey, pitchSectionTitle, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
-import { pitchVariants, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind } from './types';
+import { MAX_PITCH_AGENDA_ITEMS, pitchVariants, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind } from './types';
 
 const shellArtwork = {
   cover: 'brand-3d-blue', agenda: 'agenda', 'chapter-divider': 'brand-rings', 'closing-contact': 'closing-signature',
@@ -11,6 +11,22 @@ const shellArtwork = {
 
 export function businessShellMedia(kind: keyof typeof shellArtwork, language?: PitchLanguage) {
   return colliersDefaultMedia(shellArtwork[kind], language);
+}
+
+const blueShellImages = new Set((['brand-3d-blue', 'brand-rings', 'closing-signature'] as const).map(role => colliersDefaultMedia(role).src));
+
+export function themedPitchShellImage(slide: PitchSlide, theme: PitchThemeId, language?: PitchLanguage) {
+  const { kind } = slide;
+  if (kind !== 'cover' && kind !== 'agenda' && kind !== 'chapter-divider' && kind !== 'closing-contact') return;
+  const { image } = slide;
+  if (theme === 'colliers-official' || image && !blueShellImages.has(image.src)
+    || !image && !isColliersShellVariant(slide.variant)) return image;
+  const warm = ['warm-atelier', 'warm-editorial', 'obsidian-bronze', 'architectural-stone'].includes(theme);
+  const role: ColliersAssetRole = kind === 'cover' ? warm ? 'case-landmark' : 'cover-editorial'
+    : kind === 'chapter-divider' ? 'divider-light'
+      : kind === 'closing-contact' ? warm ? 'arch-wood-metal' : 'closing-advisory'
+        : 'agenda';
+  return colliersDefaultMedia(role, language);
 }
 
 export const pitchTeamLeadRole = /(?:^|[ /·])(?:团队负责人|本?项目负责人|总负责人|项目总监|团队主管|team lead|project lead|project director|engagement lead)(?=$|[ /·])/i;
@@ -120,12 +136,12 @@ export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, 
   const cover = createBusinessSlide('cover', 'document-cover', theme, language, deck.title) as Extract<PitchSlide, { kind: 'cover' }>;
   const introduction = deck.intro.map(markdownBlockText).filter(visiblePitchCopy).join('\n');
   const content = body.filter(slide => slide.kind !== 'chapter-divider');
-  const topics = distinctPitchSections(deck.pages.map(page => page.sectionTitle ?? page.title));
+  const topics = documentSectionTopics(deck.title, deck.pages.map(page => page.sectionTitle ?? page.title));
   const slides: PitchSlide[] = [{ ...cover, subtitle: introduction ? compactDocumentText(introduction, 130) : undefined,
     speakerNotes: introduction || undefined }];
   if (content.length >= 4 && topics.length >= 2) {
     // Keep agenda numbering continuous even when the list needs a second page.
-    const agendaPages = Math.ceil(topics.length / 6);
+    const agendaPages = Math.ceil(topics.length / MAX_PITCH_AGENDA_ITEMS);
     for (let i = 0; i < agendaPages; i++) {
       const start = Math.floor(i * topics.length / agendaPages);
       const end = Math.floor((i + 1) * topics.length / agendaPages);
@@ -159,8 +175,7 @@ export function orderDocumentNavigation(slides: PitchSlide[], sectionTitles: Rea
   const chapters = slides.filter(slide => slide.kind === 'chapter-divider');
   const chapterSections = new Set(chapters.map(slide => pitchSectionKey(sectionTitles.get(slide.id) ?? slide.title)));
   const groupSections = sectionTitles.size > 0;
-  const sections = new Map<string, number>();
-  const positions = new Map<string, number>();
+  const sections = new Set<string>();
   const items: { title: string }[] = [];
   for (const slide of slides) {
     if (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'closing-contact') continue;
@@ -169,31 +184,33 @@ export function orderDocumentNavigation(slides: PitchSlide[], sectionTitles: Rea
     const chapter = slide.kind === 'chapter-divider';
     if (!sections.has(key) && (chapter || !chapterSections.has(key))) {
       items.push({ title: chapter ? slide.title : pitchSectionTitle(groupSections ? section : slide.title) });
-      sections.set(key, items.length);
+      sections.add(key);
     }
-    if (chapter) positions.set(slide.id, sections.get(key)!);
   }
 
   const agendaPages = slides.filter(slide => slide.kind === 'agenda');
-  const count = items.length >= 2 ? Math.ceil(items.length / 6) : 0;
+  const coverTitle = slides.find(slide => slide.kind === 'cover')?.title;
+  const topics = coverTitle ? documentSectionTopics(coverTitle, items.map(item => item.title)) : items.map(item => item.title);
+  const count = topics.length >= 2 ? Math.ceil(topics.length / MAX_PITCH_AGENDA_ITEMS) : 0;
+  const positions = new Map(topics.map((topic, index) => [pitchSectionKey(topic), index + 1]));
   const ids = new Set(slides.map(slide => slide.id));
   let agendaIndex = 0;
   return slides.flatMap((slide): PitchSlide[] => {
-    if (slide.kind === 'chapter-divider') return [{ ...slide, chapter: positions.get(slide.id) ?? slide.chapter }];
+    if (slide.kind === 'chapter-divider') return [{ ...slide, chapter: positions.get(pitchSectionKey(sectionTitles.get(slide.id) ?? slide.title)) ?? slide.chapter }];
     if (slide.kind !== 'agenda') return [slide];
     const index = agendaIndex++;
     if (index >= count) return [];
     const end = index === agendaPages.length - 1 ? count : index + 1;
     return Array.from({ length: end - index }, (_, offset) => {
-      const start = Math.floor((index + offset) * items.length / count);
-      const finish = Math.floor((index + offset + 1) * items.length / count);
+      const start = Math.floor((index + offset) * topics.length / count);
+      const finish = Math.floor((index + offset + 1) * topics.length / count);
       let id = slide.id;
       if (offset) {
         id = `${id}-${start + 1}`;
         while (ids.has(id)) id += '-2';
         ids.add(id);
       }
-      const pageItems = items.slice(start, finish);
+      const pageItems = topics.slice(start, finish).map(title => ({ title }));
       return { ...slide, id, items: pageItems, startAt: start + 1,
         activeIndex: slide.activeIndex !== undefined && slide.activeIndex < pageItems.length ? slide.activeIndex : undefined };
     });
