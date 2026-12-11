@@ -12,8 +12,11 @@ import { createAuditAwareFetch } from './supabaseAuditFetch';
  * - 所有浏览器端 PostgREST 写入都经过轻量审计兜底；原请求先完成，审计异步处理
  */
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://example.supabase.co';
-export const authStorageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+const getSupabaseUrl = () => process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://example.supabase.co';
+
+export function getAuthStorageKey(): string {
+  return `sb-${new URL(getSupabaseUrl()).hostname.split('.')[0]}-auth-token`;
+}
 
 let _supabase: SupabaseClient | null = null;
 
@@ -25,13 +28,13 @@ export function getSupabaseClient(): SupabaseClient {
 
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_not_configured';
 
-  _supabase = createClient(supabaseUrl, supabaseKey, {
+  _supabase = createClient(getSupabaseUrl(), supabaseKey, {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
       detectSessionInUrl: true,
       storage: deviceAwareAuthStorage,
-      storageKey: authStorageKey,
+      storageKey: getAuthStorageKey(),
     },
     global: {
       fetch: createAuditAwareFetch(),

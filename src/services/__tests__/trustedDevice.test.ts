@@ -41,3 +41,25 @@ it('moves an active legacy trust deadline only to the stored session owner, then
   expect(deviceAwareAuthStorage.getItem(key)).toBeNull();
   expect(localStorage.getItem(key)).toBeNull();
 });
+
+it('uses the configured endpoint and matching storage namespace when the SDK is first used', async () => {
+  vi.resetModules();
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://import-time.invalid');
+  const { getAuthStorageKey, getSupabaseClient } = await import('../supabaseClient');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://runtime-fixture.invalid');
+  const fetchMock = vi.fn(async () => Response.json([]));
+  vi.stubGlobal('fetch', fetchMock);
+
+  try {
+    expect(getAuthStorageKey()).toBe('sb-runtime-fixture-auth-token');
+    const { error } = await getSupabaseClient().from('buildings').select('id');
+    expect(error).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith('https://runtime-fixture.invalid/rest/v1/buildings?select=id', expect.anything());
+  } finally {
+    const auth = getSupabaseClient().auth;
+    await auth.stopAutoRefresh();
+    (auth as unknown as { broadcastChannel?: BroadcastChannel }).broadcastChannel?.close();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});

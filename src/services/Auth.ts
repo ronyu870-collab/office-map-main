@@ -1,5 +1,5 @@
 import type { Session, User } from '@supabase/supabase-js';
-import { authStorageKey, supabase } from './supabaseClient';
+import { getAuthStorageKey, supabase } from './supabaseClient';
 import { deviceAwareAuthStorage, setTrustedDevice } from './trustedDevice';
 import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { clearMapReadCache } from './mapReadCache';
@@ -105,7 +105,7 @@ function readSessionCache(): AuthSessionResult | null {
       typeof parsed.data?.session?.access_token === 'string';
 
     if (isValid && parsed.data) {
-      const persisted: unknown = JSON.parse(deviceAwareAuthStorage.getItem(authStorageKey) ?? 'null');
+      const persisted: unknown = JSON.parse(deviceAwareAuthStorage.getItem(getAuthStorageKey()) ?? 'null');
       const current = persisted as Partial<Session> | null;
       if (current?.user?.id === parsed.data.user.id &&
         current.access_token === parsed.data.session.access_token &&
@@ -236,7 +236,7 @@ async function verifyPasswordSignIn(email: string, password: string, phone: stri
     throw new Error('登录状态已变化，请重新登录');
   }
   if (trustDevice !== undefined) {
-    try { setTrustedDevice(userId, trustDevice, authStorageKey); } catch { /* Device persistence is optional. */ }
+    try { setTrustedDevice(userId, trustDevice, getAuthStorageKey()); } catch { /* Device persistence is optional. */ }
   }
   const result = { user: current.session.user, session: current.session, role, displayName, sessionId };
 

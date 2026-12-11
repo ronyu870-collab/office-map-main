@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ getSession: vi.fn(), profile: vi.fn() }));
 const sdkKey = 'sb-test-auth-token';
-vi.mock('../supabaseClient', () => ({ authStorageKey: 'sb-test-auth-token', supabase: {
+vi.mock('../supabaseClient', () => ({ getAuthStorageKey: () => 'sb-test-auth-token', supabase: {
   auth: { getSession: mocks.getSession },
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.profile }) }) }),
 } }));
