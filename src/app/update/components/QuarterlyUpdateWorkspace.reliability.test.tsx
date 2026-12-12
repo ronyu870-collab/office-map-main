@@ -49,7 +49,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       if (table === 'building_assignments') data = [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
       if (table === 'app_settings') data = [{ key: 'current_submission_year', value: String(state.year) }, { key: 'current_submission_quarter', value: String(state.quarter) }];
       if (table === 'quarterly_submissions') data = state.formal;
-      if (table === 'building_metrics') data = state.metrics.filter(row => (filters.building_id as string[]).includes(String(row.building_id)));
+      if (table === 'building_metrics') data = state.metrics.filter(row => (filters.building_id as string[]).includes(String(row.building_id))).map(row => ({ is_locked: true, is_draft: false, ...row }));
       if (range && Array.isArray(data)) data = data.slice(range[0], range[1] + 1);
       return { data, error: null };
     };
@@ -929,6 +929,7 @@ describe('desktop reference periods', () => {
   it.each([
     { title: 'all rows reference the previous quarter', metrics: [current, secondBuilding], heading: '历史参考 · 2026 Q3', labels: [null, null], rents: ['444', '222'] },
     { title: 'one building only has data from an older quarter', metrics: [fallback, secondBuilding], heading: '历史参考', labels: ['无上季数据', '参考 2026 Q3'], rents: ['—', '222'] },
+    { title: 'the immediately preceding row is an unlocked draft', metrics: [{ ...current, is_draft: true, is_locked: false }, secondBuilding], heading: '历史参考', labels: ['无上季数据', '参考 2026 Q3'], rents: ['—', '222'] },
     { title: 'all buildings only have data from an older quarter', metrics: [fallback, { ...secondBuilding, record_quarter: 2 }], heading: '历史参考', labels: ['无上季数据', '无上季数据'], rents: ['—', '—'] },
     { title: 'one building has no history', metrics: [current], heading: '历史参考', labels: ['参考 2026 Q3', '无上季数据'], rents: ['444', '—'] },
   ])('labels the history correctly when $title', async ({ metrics, heading, labels, rents }) => {

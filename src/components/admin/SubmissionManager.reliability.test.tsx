@@ -1,6 +1,6 @@
 vi.mock('@/src/utils/criticalExport', () => ({ authorizeCriticalExport: vi.fn().mockResolvedValue(undefined) }));
 import * as React from 'react';
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ read: vi.fn(), export: vi.fn(), save: vi.fn(), report: vi.fn(), queries: [] as any[], assignmentConfig: null as any }));
 vi.mock('@/src/services/supabaseClient', () => {
@@ -9,11 +9,11 @@ vi.mock('@/src/services/supabaseClient', () => {
     const q: any = { select: (columns?: string) => { state.columns = columns; return q; }, abortSignal: (signal: AbortSignal) => { state.signal = signal; return q; }, order: () => q, eq: (field: string, value: any) => { state.filters.push([field, value]); return q; }, lte: (field: string, value: unknown) => { state.filters.push([field, value, 'lte']); return q; }, neq: () => q, in: () => q, range: (from: number, to: number) => { state.from = from; state.to = to; return q; }, then: (resolve: any, reject: any) => { mock.queries.push({ ...state }); return Promise.resolve(mock.read(state)).then(resolve, reject); } };
     return q;
   }
-  return { supabase: { from: query, rpc: query } };
+  return { supabase: { from: query, rpc: query, auth: { getSession: async () => ({ data: { session: { access_token: 'synthetic-token' } } }) } } };
 });
 vi.mock('xlsx', () => ({ utils: { json_to_sheet: (rows: unknown) => rows, book_new: () => ({}), book_append_sheet: vi.fn() }, writeFile: (...args: any[]) => mock.export(...args) }));
 vi.mock('./quarterly-report/workbook', () => ({ reportBytes: (...args: unknown[]) => mock.report(...args) }));
-vi.mock('file-saver', () => ({ default: (...args: unknown[]) => mock.save(...args) }));
+vi.mock('file-saver', () => ({ default: (...args: unknown[]) => mock.save(...args), saveAs: (...args: unknown[]) => mock.save(...args) }));
 vi.mock('./GenericTablePanel', () => ({ GenericTablePanel: ({ config }: any) => { mock.assignmentConfig = config; return <div>Assignments</div>; } }));
 vi.mock('./BuildingSortManager', () => ({ BuildingSortManager: () => null }));
 vi.mock('./SubmissionGrid', () => ({ SubmissionGrid: ({ data, loading, emptyMessage }: any) => <div data-testid="grid">{loading ? 'Loading' : data.length ? JSON.stringify(data) : emptyMessage}</div>, ProgressRenderer: () => null, DateRenderer: () => null }));
@@ -22,7 +22,6 @@ vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 import { SubmissionManager } from './SubmissionManager';
 const settings = [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '3' }];
 function base(state: any) {
-  if (state.table === 'get_quarterly_rollout_status') return { data: { quarter_configuration_frozen: false }, error: null };
   if (state.table === 'app_settings') return { data: settings, error: null };
   if (state.from > 0) return { data: [], error: null };
   if (state.table === 'user_roles') return { data: [{ user_id: 'synthetic-user', chinese_name: 'Synthetic User' }], error: null };
@@ -31,7 +30,7 @@ function base(state: any) {
   return { data: [], error: null };
 }
 beforeEach(() => { mock.read.mockImplementation(base); mock.export.mockClear(); mock.save.mockClear(); mock.report.mockReset().mockResolvedValue(new Uint8Array([80, 75])); mock.queries.length = 0; });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('admin submission UI regressions', () => {
   it('loads the configured quarter, exports all pages, and disables export during a new-filter request', async () => {
@@ -142,9 +141,9 @@ it('discards a late expanded-user history response after changing quarters', asy
     return base(state);
   });
   render(<SubmissionManager />); fireEvent.click(screen.getByText('填报进度'));
-  await waitFor(() => { expect((screen.getAllByRole('combobox')[3] as HTMLSelectElement).value).toBe('3'); expect(screen.getByRole('button', { name: '查看 Synthetic User 的上传记录' })).toBeTruthy(); });
+  await waitFor(() => { expect((screen.getByRole('combobox', { name: '查看填报季度' }) as HTMLSelectElement).value).toBe('3'); expect(screen.getByRole('button', { name: '查看 Synthetic User 的上传记录' })).toBeTruthy(); });
   fireEvent.click(screen.getByRole('button', { name: '查看 Synthetic User 的上传记录' }));
-  fireEvent.change(screen.getAllByRole('combobox')[3], { target: { value: '2' } });
+  fireEvent.change(screen.getByRole('combobox', { name: '查看填报季度' }), { target: { value: '2' } });
   await act(async () => release({ data: [{ building_id: 'synthetic-building', created_at: '2026-09-10T00:00:00Z' }], error: null }));
   expect(screen.queryByText('上传记录（点击下载）')).toBeNull(); expect(mock.export).not.toHaveBeenCalled();
 });
@@ -156,24 +155,61 @@ it('preserves an explicit viewed quarter when moving between admin tabs', async 
   fireEvent.click(screen.getByText('草稿管理')); fireEvent.click(screen.getByText('填报数据'));
   expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('1');
   fireEvent.click(screen.getByText('填报进度'));
-  expect((screen.getAllByRole('combobox')[3] as HTMLSelectElement).value).toBe('1');
+  expect((screen.getByRole('combobox', { name: '查看填报季度' }) as HTMLSelectElement).value).toBe('1');
 });
 
-it('refreshes configured period after saving and keeps it correct across tab remounts', async () => {
+it('reviews, exports, publishes and opens the next quarter through the real wizard', async () => {
   let currentQuarter = '3';
-  mock.read.mockImplementation((state: any) => {
-    if (state.table === 'set_current_submission_period_v2') { currentQuarter = '4'; return { data: null, error: null }; }
-    if (state.table === 'app_settings') return { data: [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: currentQuarter }], error: null };
-    return base(state);
+  mock.read.mockImplementation((state: { table: string }) => state.table === 'app_settings'
+    ? { data: [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: currentQuarter }], error: null }
+    : base(state));
+  const id = '11111111-1111-4111-8111-111111111111';
+  const plan = {
+    year: 2026, quarter: 3, nextYear: 2026, nextQuarter: 4, assigned: 2, submitted: 1, locked: 0,
+    readyToOpen: false, version: 'a'.repeat(32), inserts: 1, updates: 0,
+    gaps: [{ buildingId: id, buildingName: '合成缺口楼', owners: ['合成负责人'], hasComparison: false }],
+    samples: [{ buildingId: id, buildingName: '合成提交楼', operation: 'insert', metrics: { total_area: 150, vacancy_rate: null }, previous: null }],
+  };
+  const fetch = vi.fn(async (_url, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json(plan);
+    const body = JSON.parse(String(init.body));
+    if (body.action === 'publish') return Response.json({ ...plan, version: 'b'.repeat(32), locked: 1, inserts: 0, readyToOpen: true, samples: [] });
+    currentQuarter = '4';
+    return Response.json({ year: 2026, quarter: 4, futureAssignmentsCreated: 2 });
   });
-  render(<SubmissionManager />); fireEvent.click(screen.getByText('填报进度'));
-  await waitFor(() => expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('3'));
-  fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: '4' } });
-  fireEvent.click(screen.getByText('保存'));
-  await waitFor(() => expect(mock.queries.filter(q => q.table === 'app_settings').length).toBe(2));
-  fireEvent.click(screen.getByText('草稿管理')); fireEvent.click(screen.getByText('填报进度'));
-  await waitFor(() => expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('4'));
-  expect((screen.getAllByRole('combobox')[3] as HTMLSelectElement).value).toBe('4');
+  vi.stubGlobal('fetch', fetch);
+  render(<SubmissionManager />);
+  fireEvent.click(screen.getByText('填报进度'));
+  fireEvent.click(await screen.findByRole('button', { name: '打开季度结转向导' }));
+  expect(await screen.findByRole('heading', { name: '本季收数体检' })).toBeVisible();
+  fireEvent.click(screen.getByText('尚未提交的楼宇（1 栋）'));
+  expect(screen.getByText('合成负责人')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '导出缺口清单' }));
+  await waitFor(() => expect(mock.save).toHaveBeenCalledWith(expect.any(Blob), '2026Q3-收数缺口.csv'));
+
+  fireEvent.click(screen.getByRole('button', { name: '查看待写入指标' }));
+  expect(screen.getByText('合成提交楼 · 新增')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '核定写入并锁定' }));
+  const commit = within(await screen.findByRole('dialog', { name: '确认结转本季指标' }));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(commit.getByRole('button', { name: '确认写入' }));
+
+  expect(await screen.findByRole('heading', { name: '开启下一季度' })).toBeVisible();
+  expect(screen.getByText('1 / 2')).toBeVisible();
+  const start = screen.getByRole('button', { name: '开启 2026 Q4' });
+  expect(start).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /确认继续切季/ }));
+  fireEvent.click(start);
+  fireEvent.click(within(await screen.findByRole('dialog', { name: '确认开启下一季度' }))
+    .getByRole('button', { name: '确认开启' }));
+  expect(await screen.findByRole('heading', { name: '已开启2026 年第 4 季度' })).toBeVisible();
+  expect(fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { action: 'publish', year: 2026, quarter: 3, version: 'a'.repeat(32) },
+    { action: 'open', year: 2026, quarter: 3, version: 'b'.repeat(32), confirmGaps: true },
+  ]);
+  fireEvent.click(screen.getByText('填报进度'));
+  expect(await screen.findByText('当前填报季度 · 2026 Q4')).toBeVisible();
+  expect(screen.getByRole('combobox', { name: '查看填报季度' })).toHaveValue('4');
 });
 
 it('excludes inactive/unassigned projects and distinguishes global coverage from reassigned owner coverage', async () => {
@@ -194,37 +230,13 @@ it('excludes inactive/unassigned projects and distinguishes global coverage from
 });
 
 
-describe('quarter configuration rollout guard', () => {
-  it.each([
-    { name: 'frozen', response: { data: { quarter_configuration_frozen: true }, error: null }, message: /版本切换保护中/ },
-    { name: 'read error', response: { data: null, error: { message: 'synthetic rollout status unavailable' } }, message: /季度切换状态读取失败/ },
-    { name: 'unknown status', response: { data: {}, error: null }, message: /季度切换状态读取失败/ },
-  ])('blocks configuration save and setter RPC when rollout status is $name', async ({ response, message }) => {
-    mock.read.mockImplementation((state: { table: string }) => state.table === 'get_quarterly_rollout_status' ? response : base(state));
-    render(<SubmissionManager />); fireEvent.click(screen.getByText('填报进度'));
-    await screen.findByText(message);
-    const save = screen.getByRole('button', { name: '保存' });
-    expect(save).toBeDisabled();
-    fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: '4' } });
-    fireEvent.click(save);
-    expect(mock.queries.some(query => query.table === 'set_current_submission_period_v2')).toBe(false);
-    if (response.data && 'quarter_configuration_frozen' in response.data) {
-      expect(screen.getByText(message)).toHaveTextContent('普通草稿保存和提交不受此冻结影响');
-    }
-  });
-
-  it('keeps configuration save blocked while status is loading and enables it only after explicit false', async () => {
-    let release!: (value: unknown) => void;
-    const pending = new Promise(resolve => { release = resolve; });
-    mock.read.mockImplementation((state: { table: string }) => state.table === 'get_quarterly_rollout_status' ? pending : base(state));
-    render(<SubmissionManager />); fireEvent.click(screen.getByText('填报进度'));
-    const save = screen.getByRole('button', { name: '保存' });
-    expect(save).toBeDisabled(); fireEvent.click(save);
-    expect(mock.queries.some(query => query.table === 'set_current_submission_period_v2')).toBe(false);
-    await act(async () => release({ data: { quarter_configuration_frozen: false }, error: null }));
-    await waitFor(() => expect(save).toBeEnabled());
-    expect(mock.queries.some(query => query.table === 'set_current_submission_period_v2')).toBe(false);
-  });
+it('keeps the rollover entry available without consulting the old freeze flag', async () => {
+  mock.read.mockImplementation((state: { table: string }) => state.table === 'get_quarterly_rollout_status'
+    ? { data: { quarter_configuration_frozen: true }, error: null } : base(state));
+  render(<SubmissionManager />);
+  fireEvent.click(screen.getByText('填报进度'));
+  expect(await screen.findByRole('button', { name: '打开季度结转向导' })).toBeEnabled();
+  expect(mock.queries.some(query => query.table === 'get_quarterly_rollout_status')).toBe(false);
 });
 
 it('waits for the configured quarter and renders one complete coverage snapshot independently of names', async () => {
@@ -292,17 +304,15 @@ it('opens upload history before the building directory and exports once the real
   expect(mock.export.mock.calls[0][1]).toMatch(/^2026Q3_.*_Synthetic User_.*_含甲级\.xlsx$/);
 });
 
-it('warns admins when configured quarter lags behind the calendar window and offers quick selection plus draft reminder', async () => {
+it('warns admins when the configured quarter lags and links the rollover wizard', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     vi.setSystemTime(new Date('2026-12-10T05:00:00Z'));
     render(<SubmissionManager />);
     fireEvent.click(screen.getByText('填报进度'));
     const lagBanner = await screen.findByRole('status', { name: '季度切换提醒' });
-    expect(lagBanner).toHaveTextContent('当前 2026 Q3，待切换至 2026 Q4');
-    fireEvent.click(await screen.findByRole('button', { name: '选为 2026 Q4' }));
-    expect((screen.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('4');
-    expect(screen.getByText(/切换至 2026 Q4 后旧草稿将转入历史/)).toBeInTheDocument();
+    expect(lagBanner).toHaveTextContent('日历已进入 2026 Q4');
+    expect(screen.getByRole('button', { name: '打开季度结转向导' })).toBeEnabled();
   } finally {
     vi.useRealTimers();
   }
