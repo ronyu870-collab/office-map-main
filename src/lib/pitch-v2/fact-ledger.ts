@@ -1,3 +1,4 @@
+import { reconcilePitchAttachments } from './attachment-facts';
 import type { PitchRetrievedFact } from './evidence-contract';
 import { leaseCostQuote } from './brief-material';
 import { computeLeaseCostModel, hasConfirmedLeaseCostAssumptions } from './cost-model';
@@ -207,10 +208,13 @@ export function buildVerifiedFactLedger({ plan, buildings = [], market, highligh
   }
 
   if (plan) {
-    for (const fact of collectPublicPitchPageFacts({ plan, buildings: office ? buildings : [], market: office ? market : undefined, highlights }, office)) {
-      // The public page fact extractor still serves local cost pages, where
-      // typed budget fields are displayable; those values never join model facts.
-      if (office && fact.field === 'budget' || fact.field === 'focus' || fact.field === 'trend' && fact.marketUse) continue;
+    const merged = plan.documentMode !== 'faithful' && (plan.scenario === 'general-document' || plan.directorProfile || plan.documentMode === 'enrich')
+      ? reconcilePitchAttachments(plan.prompt, plan.intake?.materials ?? [], language, office) : undefined;
+    for (const fact of merged?.facts ?? []) add(fact);
+    const sourcePlan = merged ? { ...plan, prompt: merged.prompt,
+      intake: plan.intake && { ...plan.intake, materials: merged.materials } } : plan;
+    for (const fact of collectPublicPitchPageFacts({ plan: sourcePlan, buildings: office ? buildings : [], market: office ? market : undefined, highlights }, office)) {
+      if (fact.field === 'focus' || fact.field === 'trend' && fact.marketUse) continue;
       if (fact.field === 'project' && clean(fact.value) === fact.value) names.add(fact.value);
       const source = fact.marketUse ? 'market' : fact.source.kind === 'building' || fact.source.kind === 'knowledge' ? 'building' : 'brief';
       add({ source, label: fact.label ?? pageFieldLabel(fact.field, language), value: fact.value,

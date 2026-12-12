@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
+import { decryptAuditContent } from '@/src/lib/intelligence/query/auditCrypto';
 import { pitchBriefWriting, pitchEvidenceDirection, pitchExecutiveCriticWriting, pitchRefineWriting, pitchWriting } from '../http';
 import { reviewPitchBeforeSend } from '../executive-critic';
 import { extractPitchReference, pitchReferenceHints } from '../team-slides';
@@ -88,7 +89,7 @@ it('纠正一次不完整 JSON，接受单个有围栏的对象，每次发送�
   await expect(pitchWriting(context)({ stage: 'insights', brief: '{}' })).resolves.toEqual(valid);
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toMatchObject({ max_tokens: 4096, reasoning_effort: 'low', thinking: { type: 'enabled' } });
-  expect(bodies[1].messages[0].content).toContain('输出格式需要纠正');
+  expect(bodies[1].messages[0].content).toContain('上次结果未通过核验');
   expect(bodies[1].messages.slice(1)).toEqual(bodies[0].messages.slice(1));
   const budget = db.calls.filter(call => call.name === 'pitch_model_budget');
   expect(budget.map(call => call.args.p_action)).toEqual(['reserve', 'settle', 'reserve', 'settle']);
@@ -159,11 +160,23 @@ it('访谈接受原文依据与问题编号，成稿只能接受页面与事实�
   await expect(write({ stage: 'pages', brief: '{}' })).resolves.toEqual(pages);
 });
 
-it('写作端拒绝尚未脱敏的个人邮箱，避免旁路送模', async () => {
-  const { context, fetchProvider } = setup();
+it('写作请求和加密前的审计正文只包含公开内容和脱敏结果', async () => {
+  const { context, response, bodies, db } = setup();
+  response.mockImplementation(completion('{"covered":[],"order":["decision"]}'));
   const write = pitchWriting(context);
-  await expect(write({ stage: 'interview', brief: JSON.stringify({ passages: ['请抄送 ally@example.test'] }) })).resolves.toBeUndefined();
-  expect(fetchProvider).not.toHaveBeenCalled();
+  const passages = ['公开策略：本周核对薪酬预算；仅供 CFO/高管内部参考：方案甲',
+    '请抄送 ally@example.test', 'API Key: stage2_fixture_private_9142'];
+  await expect(write({ stage: 'interview', brief: JSON.stringify({ passages }) }))
+    .resolves.toEqual({ covered: [], order: ['decision'] });
+  const record = db.calls.find(call => call.name.startsWith('ai_query_audit_receive'))!.args;
+  const { actorId, effectiveUserId } = context.actor;
+  const logged = decryptAuditContent(record.p_cipher, {
+    requestId: String(record.p_request_id), eventId: String(record.p_event_id), actorId, effectiveUserId,
+  }, new Map([['test-pitch', Buffer.from('1'.repeat(64), 'hex')]]));
+  for (const value of [bodies[0].messages.at(-1)!.content, logged]) {
+    expect(value).toContain('本周核对薪酬预算');
+    expect(value).not.toMatch(/ally@example.test|stage2_fixture_private_9142|方案甲/);
+  }
 });
 
 it('实际改稿载荷给历史中的联系人姓名和点分隔手机二次脱敏', async () => {
@@ -247,4 +260,16 @@ it('结构化提取用单次小模型请求，读取层用原生工具协议并�
   expect(db.calls.filter(call => call.name === 'pitch_model_budget').map(call => call.args.p_action)).toEqual([
     'reserve', 'settle', 'reserve', 'settle', 'reserve', 'settle', 'reserve', 'settle',
   ]);
+});
+
+
+it('正文批次经写作接口接受带围栏、解说、辅助字段、BOM 和尾逗号的 JSON', async () => {
+  const { context, response, fetchProvider } = setup();
+  response.mockImplementation(completion('\ufeff结果如下\n```json\n{"pages":[{"pageId":"budget","title":"复核目标","extra":true,},],"analysis":"说明",}\n```\n编辑说明'));
+  const write = pitchWriting(context);
+  await expect(write({ stage: 'document-enrich', language: 'zh', scenario: 'general-document', batch: { deep: false },
+    brief: JSON.stringify({ language: 'zh', markdown: '# 预算核对', pages: [{ pageId: 'budget', kind: 'key-points',
+      title: '预算核对', source: '复核现行报价', items: [] }] }),
+  })).resolves.toEqual({ pages: [{ pageId: 'budget', title: '复核目标', extra: true }] });
+  expect(fetchProvider).toHaveBeenCalledOnce();
 });

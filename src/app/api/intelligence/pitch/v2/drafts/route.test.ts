@@ -111,3 +111,41 @@ it('草稿身份不匹配、超大正文、版本冲突和越权分别失败', a
   expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(409);
   expect((await DELETE(request('DELETE', { ...mutation, revision: 1 }))).status).toBe(403);
 });
+
+it('两台设备通过实际 PUT/GET 无损交换超过 4MB 的重复照片草稿，拒绝损坏与身份错配', async () => {
+  const { createPitchDraftCloud, draftSaveSchema } = await import('@/src/lib/pitch-v2/draft-cloud');
+  const { createPitchPreset } = await import('@/src/lib/pitch-v2/sample-deck');
+  const deck = createPitchPreset('law-firm').deck;
+  const image = { src: 'data:image/jpeg;base64,' + 'A'.repeat(280000), alt: '现场照片' };
+  const slides = Array.from({ length: 18 }, (_, i) => ({ ...deck.slides[0], id: 'cover-' + i, image }));
+  const input = draftSaveSchema.parse({ ...mutation, draft: { ...draft, deck: { ...deck, slides }, slideCount: 18 } });
+  expect(JSON.stringify(input).length).toBeGreaterThan(4_000_000);
+  let saved: Record<string, unknown> = {};
+  mocks.service.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_v2_draft_scope') return query(organizationId);
+    saved = args.p_payload;
+    return query({ id, revision: 1 });
+  });
+  mocks.user.from.mockImplementation(() => query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(), payload: saved }));
+  const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const req = new Request(new URL(String(url), 'https://example.invalid'), init);
+    if (init?.method === 'PUT') {
+      const body = await req.clone().text();
+      expect(body.length).toBeLessThan(50_000);
+      expect(body).not.toContain('data:image');
+      return PUT(req);
+    }
+    return GET(req);
+  });
+  const device = () => createPitchDraftCloud(actorId, async () => ({ Authorization: 'Bearer verified-session' }));
+  try {
+    expect(await device().write(input)).toEqual({ id, revision: 1 });
+    expect(saved.format).toBe('pitch-draft/gzip-1');
+    expect(JSON.stringify(saved)).not.toContain('data:image');
+    expect((await device().read(id, organizationId))?.payload.deck?.slides).toEqual(slides);
+    for (const change of [{ bytes: 'not-gzip' }, { id: 'different' }]) {
+      expect((await PUT(request('PUT', { ...mutation, draft: { ...saved, ...change } }))).status).toBe(400);
+    }
+    expect(mocks.service.rpc.mock.calls.filter(([name]) => name === 'pitch_v2_draft_save')).toHaveLength(1);
+  } finally { transport.mockRestore(); }
+});

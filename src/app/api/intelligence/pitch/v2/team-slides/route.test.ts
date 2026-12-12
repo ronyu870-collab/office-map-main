@@ -11,9 +11,10 @@ vi.mock('@/src/lib/business-core', async original => ({
   verifyQueryIdentity: mocks.verify,
 }));
 
-const owner = randomUUID();
-const sessionId = randomUUID();
-const id = randomUUID();
+// Keep fixture UUIDs stable: the whole RPC is checked for the source price, including identifiers.
+const owner = '2136abb0-7640-43ca-819e-461a149d26a2';
+const sessionId = '11c7c795-1979-4007-a78d-519a130f112f';
+const id = '94d700ff-d9b6-438d-9c42-a47547b8d09d';
 const draft = {
   kind: 'cover', variant: 'minimal-center', id: 'previous-proposal', title: '可复用封面', recommendation: '客户私密底线 456789',
   speakerNotes: '口播内容', clientLogo: { src: '/internal-logo.webp' }, image: { src: '/internal-image.webp', alt: '实景图' },
@@ -56,7 +57,7 @@ it('服务端 RPC 以核验后的会话原子保存已清洗副本', async () =>
   expect(response.status).toBe(201);
   expect(mocks.user.from).not.toHaveBeenCalled();
   expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_save', { p_actor: owner, p_session: sessionId, p_id: id,
-    p_slide: { id: 'team-template', kind: 'cover', variant: 'minimal-center', title: '可复用封面', recommendation: '—' } });
+    p_slide: { id: 'team-template', kind: 'cover', variant: 'minimal-center', title: '方案封面', recommendation: '填写本次提案的核心建议。' } });
   expect(JSON.stringify(await response.json())).not.toMatch(/speakerNotes|456789|internal-image|clientLogo/);
 });
 
@@ -69,9 +70,12 @@ it('有场景且通过版面检查的收藏只提交固定词表构成的范例�
   expect(result.status).toBe(201);
   const metadata = { scenario: 'site-selection', slide_kind: 'cover', layout_variant: 'minimal-center',
     structure_summary: 'opening', reference_tags: ['cost', 'comparison'], reference_score: 100 };
-  expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_team_save', expect.objectContaining({ p_reference: metadata }));
+  expect(mocks.service.rpc.mock.calls).toEqual([['pitch_v2_team_save', {
+    p_actor: owner, p_session: sessionId, p_id: id, p_reference: metadata,
+    p_slide: { id: 'team-template', kind: 'cover', variant: 'minimal-center', title: '方案封面', recommendation: '填写本次提案的核心建议。' },
+  }]]);
   expect(await result.json()).toMatchObject({ referenceProfile: metadata });
-  expect(JSON.stringify(metadata)).not.toMatch(/青屿资本|栖湖中心|315|example@client/);
+  expect(JSON.stringify(mocks.service.rpc.mock.calls)).not.toMatch(/青屿资本|栖湖中心|315|example@client/);
 });
 
 it('文字溢出的页只保留团队收藏，不进入范例池', async () => {
@@ -141,7 +145,7 @@ it('旧团队记录中的来源标记在清洗前拦截，普通收藏照常加�
   mocks.service.from.mockReturnValue(chain({ role: 'editor' }));
   const response = await GET(request('GET'));
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ items: [{ id, canDelete: true, slide: { title: draft.title } }] });
+  expect(await response.json()).toMatchObject({ items: [{ id, canDelete: true, slide: { title: '方案封面' } }] });
 });
 
 it('将团队容量冲突映射为明确的中文错误', async () => {

@@ -85,7 +85,6 @@ describe('interview provider boundary', () => {
     ['truncated JSON', () => completion('{"order":["project-results"', 'length'), 2],
     ['valid-looking truncated JSON', () => completion('{"order":["project-results"]}', 'length'), 2],
     ['illegal JSON', () => completion('{"order": bogus}'), 2],
-    ['Markdown-wrapped JSON', () => completion('```json\n{"order":["project-results"]}\n```'), 2],
     ['invalid field types', () => completion('{"order":[42],"covered":"project-results"}'), 2],
     ['429', () => Response.json({ error: { message: 'Rate limited' } }, { status: 429 }), 1],
     ['500', () => Response.json({ error: { message: 'Internal error' } }, { status: 500 }), 1],
@@ -375,7 +374,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
     expect(JSON.stringify(deck)).not.toMatch(/\p{Script=Han}|77\.7|66\.6|51337|999%|Phantom Tower/u);
     expect(JSON.stringify(deck)).toContain('8,450');
     expect(JSON.stringify(deck)).toContain('94.6%');
-    expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true });
+    expect(deck.generation).toMatchObject({ fallback: true, fallbackPageIds: expect.arrayContaining(['summary']) });
     const first = deck.slides.find(page => page.kind === 'freeform' || page.kind === 'key-points')!;
     const edited = await refinePitchDeck({ deck, activeSlideId: first.id, scope: 'slide', instruction: 'Rewrite the copy' },
       { write: async () => ({ title: '中文泄漏' }) });

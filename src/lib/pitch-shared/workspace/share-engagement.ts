@@ -4,6 +4,7 @@ import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 import { shareTelemetrySchema, tourRequestSchema } from '@/src/lib/pitch-v2/client-share';
 import { pitchDependencies } from '../data/store';
+import { accessShare } from './share-access';
 import { pitchSharePath } from './shareLink';
 
 const noStore = { 'Cache-Control': 'private, no-store' };
@@ -23,6 +24,8 @@ export async function postShareEngagement(request: Request, shareId: string, kin
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(4500)]);
     const data = kind === 'telemetry' ? shareTelemetrySchema.safeParse(raw) : tourRequestSchema.safeParse(raw);
     if (!data.success) return empty(400);
+    const access = await accessShare(common.p_share, request);
+    if (access?.status !== 'ready') return empty(403);
     const { client } = pitchDependencies();
     const rpc = 'visitId' in data.data
       ? client.rpc('pitch_v2_share_telemetry', {

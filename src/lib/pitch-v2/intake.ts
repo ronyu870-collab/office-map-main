@@ -1,15 +1,19 @@
+import { redactConfidentialPitchText, redactedPitchFragment, pitchRedactionLocations, pitchRedactionSummary, pitchRedactionSummarySchema, type PitchRedactionLocation } from './redaction';
 import { z } from 'zod';
-import { privatePitchPattern, splitPitchBrief } from './brief-material';
 
 export const MAX_PITCH_BRIEF_LENGTH = 16_000;
+export const MAX_PITCH_MATERIAL_LENGTH = 120_000;
 export const pitchIntakeSchema = z.strictObject({
+  uploadedPhotoCount: z.number().int().min(1).max(6).optional(),
   answers: z.array(z.strictObject({
     id: z.string().trim().min(1).max(64),
     value: z.string().trim().max(1000),
   })).max(16).default([]),
   materials: z.array(z.strictObject({
     name: z.string().trim().min(1).max(160),
-    text: z.string().max(MAX_PITCH_BRIEF_LENGTH),
+    text: z.string().max(MAX_PITCH_MATERIAL_LENGTH),
+    redaction: pitchRedactionSummarySchema.optional(),
+    updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
   })).max(6).default([]),
 });
 export type PitchIntake = z.infer<typeof pitchIntakeSchema>;
@@ -263,9 +267,39 @@ function stripMarkdownContactColumns(input: string) {
   return safe.join('\n');
 }
 
+function contactLocations(source: string, positions: ReturnType<typeof pitchRedactionLocations>): PitchRedactionLocation[] {
+  const lines = source.split('\n');
+  const result: PitchRedactionLocation[] = [];
+  let privateColumns: number[] = [];
+  for (const [index, line] of lines.entries()) {
+    const text = line.normalize('NFKC');
+    const spans: [number, number][] = [];
+    const business = [...text.matchAll(businessNumbers)].map(match => [match.index, match.index + match[0].length]);
+    for (const pattern of [labeledPhone, labeledIdentifier, emailAddress, internationalPhone, phoneNumber, longIdentifier, contactName, inlineContactName]) {
+      for (const match of text.matchAll(pattern)) {
+        const start = match.index;
+        const end = start + match[0].length;
+        if (spans.some(([from, to]) => start < to && end > from)) continue;
+        if ([phoneNumber, longIdentifier].includes(pattern) && business.some(([from, to]) => start < to && end > from)) continue;
+        if (pattern === longIdentifier && redactNumbers(match[0]) === match[0]) continue;
+        spans.push([start, end]);
+      }
+    }
+    const cells = markdownCells(text, 'mixed');
+    let fields = 0;
+    if (!cells) privateColumns = [];
+    else if (cells.some(isPitchContactHeader)) privateColumns = cells.flatMap((cell, i) => isPitchContactHeader(cell) ? [i] : []);
+    else if (!markdownDivider(cells, cells.length)) fields = privateColumns.filter(i => Boolean(cells[i])).length;
+    for (let hit = 0; hit < Math.max(fields, spans.length); hit++) result.push({ ...positions[index], kind: 'contact' });
+  }
+  return result;
+}
+
 export function cleanPitchText(input: string, relatedText = '', placeholders?: { contact: () => string; private: () => string }) {
   const controlled = cleanControls(input);
-  const original = matchingPitchText(controlled).replace(maskedContact);
+  const confidential = redactConfidentialPitchText(controlled, placeholders?.private);
+  const original = matchingPitchText(confidential.text).replace(maskedContact);
+  const maskedContactRemoved = original !== confidential.text;
   const originalMatch = matchingPitchText(original);
   const withoutContactColumns = stripMarkdownContactColumns(original);
   const nameText = cleanControls(relatedText).normalize('NFKC');
@@ -297,12 +331,15 @@ export function cleanPitchText(input: string, relatedText = '', placeholders?: {
   const originals = new Set(withoutContactColumns.split('\n'));
   safe = cleanContactResidues(safe, originals);
   const redactedContact = safe !== original;
-  const publicText = splitPitchBrief(safe, placeholders?.private).text;
+  const contacts = redactedContact ? contactLocations(confidential.text, pitchRedactionLocations(controlled.split('\n'))) : [];
+  if (redactedContact && !contacts.length) contacts.push({ kind: 'contact', line: Math.max(1,
+    original.split('\n').findIndex(line => redactIdentifiers(line) !== line || isPitchContactResidue(line)) + 1) });
   return {
-    text: placeholders && (redactedContact || controlled !== original)
-      ? [publicText, placeholders.contact()].filter(Boolean).join('\n') : publicText,
-    privateMaterial: privatePitchPattern.test(originalMatch.normalized) || privatePitchPattern.test(safe.normalize('NFKC')),
+    text: placeholders && (redactedContact || maskedContactRemoved) ? [safe.trim(), placeholders.contact()].filter(Boolean).join('\n')
+      : !placeholders && confidential.review && !/[\p{L}\p{N}]/u.test(safe.replaceAll(redactedPitchFragment, '')) ? '' : safe.trim(),
+    privateMaterial: confidential.review,
     redactedContact,
+    redaction: pitchRedactionSummary([...confidential.locations, ...contacts].sort((a, b) => a.line - b.line)),
   };
 }
 
@@ -326,13 +363,22 @@ export function cleanPitchIntake(intake?: PitchIntake, relatedText = '') {
   const materials = new Map<string, PitchIntake['materials'][number]>();
   for (const material of intake.materials) {
     const label = clean(material.name);
-    const usable = clean(material.text).text;
+    const body = clean(material.text);
+    const usable = body.text;
     const key = usable.normalize('NFKC');
     if (label.privateMaterial) continue;
-    if (usable && !materials.has(key)) materials.set(key, { ...material, name: label.text || '—', text: usable });
+    const prior = materials.get(key);
+    const spreadsheet = /\.(?:xlsx?|csv)$/i;
+    const preferred = spreadsheet.test(material.name) && (!prior || !spreadsheet.test(prior.name)
+      || (material.updatedAt ?? 0) > (prior.updatedAt ?? 0));
+    if (usable && (!prior || preferred)) materials.set(key, {
+      ...material, name: label.text || '—', text: usable,
+      ...(body.redaction.count && { redaction: body.redaction }),
+    });
   }
   return {
-    intake: { answers: [...answers.values()], materials: [...materials.values()] },
+    intake: { answers: [...answers.values()], materials: [...materials.values()],
+      ...(intake.uploadedPhotoCount && { uploadedPhotoCount: intake.uploadedPhotoCount }) },
     privateMaterial, redactedContact, removedMaterial: materials.size < intake.materials.length,
   };
 }

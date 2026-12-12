@@ -75,6 +75,16 @@ async function checkWorkspaceLayout(page, width) {
 
   await check('lease header', async () => {
     await goto('/lease-submission');
+    if (!layoutOnly) {
+      // The full journey left a local draft before visiting the map.
+      const restored = page.getByPlaceholder('请输入企业名称');
+      await restored.waitFor();
+      await page.waitForFunction(expected => document.querySelector('#industry')?.value === expected, industry);
+      assert.equal(await restored.inputValue(), company, 'the previous entry must be restored');
+      await page.getByRole('button', { name: '取消', exact: true }).click();
+      await page.getByRole('button', { name: '放弃修改并关闭', exact: true }).click();
+      await restored.waitFor({ state: 'hidden' });
+    }
     const title = page.getByRole('heading', { name: /^租赁成交填报/ });
     const progress = title.getByText('本周进行中', { exact: true });
     await progress.waitFor();

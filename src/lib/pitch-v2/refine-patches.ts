@@ -53,7 +53,7 @@ function existingData(slide: PitchSlide) {
   if (slide.kind === 'chart-insight') {
     const { chart } = slide;
     const columns = chart.series.map(({ name }, index) => {
-      const unit = chart.type === 'combo' && index === 1 ? chart.secondaryUnit : chart.unit;
+      const unit = chart.type === 'combo' && index === chart.series.length - 1 ? chart.secondaryUnit : chart.unit;
       return unit ? `${name} (${unit})` : name;
     });
     return [tableLine(['项目', ...columns]), ...chart.categories.map((category, index) =>

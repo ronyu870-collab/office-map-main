@@ -4,7 +4,6 @@ import { pitchSlideImages } from './image-source';
 import { assignDeckMedia, pitchMediaBlock } from './deck-media';
 import { colliersDefaultMedia, createColliersBidSlide, isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from './business-slides';
-import { stripPitchOfficeBudgets } from './brief-material';
 import { publicPitchModelText } from './model-input';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
@@ -452,23 +451,24 @@ export async function refinePitchDeck(
   const privateNotes = deck.slides.flatMap(slide => slide.speakerNotes?.trim().normalize('NFKC') || []);
   const safeText = (value: string, allowNotes = false) => {
     const safe = cleanPitchText(value);
-    return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text) && !stripPitchOfficeBudgets(safe.text, !nonOffice).removed
+    return !safe.privateMaterial && !safe.redactedContact && !isRefineContactLabel(safe.text)
       && (!nonOffice || !officePitchContent.test(safe.text)) && (allowNotes || !privateNotes.some(note => value.normalize('NFKC').includes(note)));
   };
   const visual = async () => {
+    if (documentSource?.documentMode === 'faithful') return reject(tr('忠实原稿受保护，已保留原页。', 'The faithful source is protected.'));
     const hasFixedPosition = deck.slides.some(slide => slide.locked);
     const eligible = scope === 'slide' ? new Set([active.id]) : undefined;
     const needsWriter = options.writeVisualCompression && !deck.modelWithheld && !deck.privateBrief
-      && auditPitchDeck(deck).some(issue => issue.kind === 'text-overflow' && (!eligible || eligible.has(issue.slideId)));
+      && auditPitchDeck(deck).some(issue => (issue.kind === 'text-overflow' || issue.kind === 'text-wall') && (!eligible || eligible.has(issue.slideId)));
     const result = await healPitchDeck(deck, {
-      eligible,
+      eligible, delivery: visualRepair,
       allowSplit: scope === 'deck' && !hasFixedPosition,
       write: options.writeVisualCompression, split: options.splitVisualPage,
       ledger: needsWriter ? await options.loadFactLedger?.() : undefined, signal,
     });
     return finish(result.deck, result.fixes.length
-      ? tr('已优化排版，保留原有事实与数字。', 'Improved the layout and preserved source facts and figures.')
-      : tr('当前页面没有可自动调整的排版问题。', 'There are no layout issues that can be fixed automatically.'));
+      ? result.fixes.join(' · ')
+      : tr('当前页面没有可自动调整的排版问题。', 'There are no layout issues that can be fixed automatically.'), active.id, 'structured', scope, true);
   };
   if (visualRepair) return visual();
 

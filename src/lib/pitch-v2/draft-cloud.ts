@@ -1,3 +1,4 @@
+import { packDraft, unpackDraft } from './draft-packing';
 import { z } from 'zod';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchDraftSchema } from './draft-store';
@@ -58,12 +59,26 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     async read(id, organizationId) {
       const response = await request('GET', '?' + new URLSearchParams({ id, organizationId }));
       if (!response.ok) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
-      const detail = draftDetailSchema.parse(await response.json());
+      const raw = await response.json();
+      if (raw?.item) raw.item.payload = await unpackDraft(raw.item.payload);
+      const detail = draftDetailSchema.parse(raw);
       if (detail.organizationId !== organizationId || detail.item && detail.item.draft_id !== id) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
       return detail.item;
     },
     async write(input) {
-      const response = await request(input.draft ? 'PUT' : 'DELETE', '', input);
+      let body: unknown = input;
+      if (input.draft) {
+        try {
+          const draft = await packDraft({ ...input.draft, editStamp: undefined });
+          const payload = { ...input, draft };
+          if (new TextEncoder().encode(JSON.stringify(payload)).length > maxCloudDraftBytes) return 'rejected';
+          body = payload;
+        } catch (error) {
+          if (error instanceof RangeError) return 'rejected';
+          throw error;
+        }
+      }
+      const response = await request(input.draft ? 'PUT' : 'DELETE', '', body);
       if (response.status === 409) return 'conflict';
       if ([400, 413, 422].includes(response.status)) return 'rejected';
       if (!response.ok) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');

@@ -1,4 +1,6 @@
 import 'server-only';
+import { accessShare, sharePolicy, verifySharePolicy } from './share-access';
+import { unsafeClientCopy, hasRestrictedPublishedPitchCopy } from '@/src/lib/pitch-v2/published-copy';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
@@ -11,6 +13,8 @@ import { authorizePitch, pitchDependencies } from '../data/store';
 
 const shareInput = z.strictObject({
   expiresInDays: z.literal(clientShareDays).default(7),
+  allowPdf: z.boolean().default(false),
+  password: z.string().min(8).max(128).refine(value => value.trim().length >= 8).optional(),
   clientApproved: z.literal(true),
   requestId: z.uuid(),
   allowTourBooking: z.boolean().default(false),
@@ -55,30 +59,37 @@ export const createV2ClientShare = withPitchRequest(async ({ request, client, ac
     return pitchJson({ error: '请在已审核的稿件中加入封底联系页和候选楼宇，再开启预约。' }, 422);
   }
   if (!allowTourBooking) delete scene.tourBuildings;
+  if (unsafeClientCopy(scene) || hasRestrictedPublishedPitchCopy(scene)) return pitchJson({ error: '请先清除对客稿中的保密信息。' }, 403);
+  const access = await sharePolicy(input.data.allowPdf, input.data.password);
   const { data, error } = await client.rpc('pitch_workspace_v2_share_create', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_days: expiresInDays,
-    p_request: requestId, p_project: sourceProject.projectId, p_revision: sourceProject.revision, p_snapshot: scene, p_allow_tour_booking: allowTourBooking,
+    p_request: requestId, p_project: sourceProject.projectId, p_revision: sourceProject.revision, p_snapshot: { ...scene, access }, p_allow_tour_booking: allowTourBooking,
   }).abortSignal(request.signal);
   if (error?.code === '23505') return pitchJson({ error: '请求条件已变更，请重新创建链接。' }, 409);
   if (error?.code === '42501') return pitchJson({ error: '当前账号没有对客分享权限。' }, 403);
   if (error || !clientShareReceiptSchema.safeParse(data).success) {
     return pitchJson({ error: '分享服务暂不可用，请稍后重试。稿件仍可继续编辑。' }, 503);
   }
-  return pitchJson(clientShareReceiptSchema.parse(data), 201);
+  const receipt = clientShareReceiptSchema.parse(data);
+  if (!await verifySharePolicy(receipt.id, input.data.allowPdf, input.data.password)) {
+    return pitchJson({ error: '链接权限与本次设置不一致，请重新创建链接。' }, 409);
+  }
+  return pitchJson(receipt, 201);
 }, { action: 'PITCH_SHARE_CREATE', module: 'pitch', target: '客户分享链接', transactionAudited: true });
 
-export async function readV2ClientShare(id: string) {
-  const { client } = pitchDependencies();
-  const { data, error } = await client.rpc('pitch_workspace_v2_share_read', { p_share: id })
-    .abortSignal(AbortSignal.timeout(3_500));
-  if (error) throw new Error('PITCH_SHARE_UNAVAILABLE');
-  if (data === null) return null;
-  const result = shareOutput.parse(data);
-  if (result.status === 'ready' && result.deck.slides.some(page => page.marks.length !== 1 ||
-    page.marks[0].kind !== 'image' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(page.marks[0].media.src))) {
-    throw new Error('PITCH_SHARE_UNAVAILABLE');
+export async function readV2ClientShare(id: string, request?: Request) {
+  const access = await accessShare(id, request);
+  if (!access) return null;
+  if (access.status === 'locked') return { status: 'locked' } as const;
+  if (access.status !== 'ready') return { status: 'unavailable' } as const;
+  const result = shareOutput.parse(access.data);
+  if (result.status !== 'ready') return result;
+  if (unsafeClientCopy(result.deck) || hasRestrictedPublishedPitchCopy(result.deck) ||
+    result.deck.slides.some(page => page.marks.length !== 1 || page.marks[0].kind !== 'image' ||
+      !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(page.marks[0].media.src) || page.marks[0].media.fallbackSrc)) {
+    return { status: 'unavailable' } as const;
   }
-  return result;
+  return { ...result, ...(access.allowPdf && { allowPdf: true }) };
 }
 
 const insightsQuery = z.object({

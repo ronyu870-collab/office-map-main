@@ -65,8 +65,7 @@ it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens a blueprint and editable
     const file = Object.assign(new File([bytes], `校招.${format}`), { arrayBuffer: async () => bytes });
     fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file] } });
   }
-  if (format === 'plain') expect(screen.queryByRole('button', { name: '忠实原稿' })).not.toBeInTheDocument();
-  else expect(await screen.findByRole('button', { name: '忠实原稿' })).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeVisible();
   await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(screen.queryByText('再确认几个细节')).not.toBeInTheDocument();
@@ -215,17 +214,17 @@ it('remembers the document mode and submits the restored choice with the generat
   const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: source } });
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  expect(await screen.findByText('已存本机，待同步云端')).toBeVisible();
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  expect(await screen.findByText('云端暂不可用，已存本机')).toBeVisible();
   first.unmount();
 
   render(<PitchWorkbench userId={userId} />);
-  expect(await screen.findByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
+  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /AI 深度策划与润色/ }));
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
   await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(api.mock.calls.find(([path]) => path === 'generate')?.[1]).toMatchObject({

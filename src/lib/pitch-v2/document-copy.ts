@@ -29,6 +29,12 @@ export function pitchSectionTitle(title: string) {
   return stripped || title;
 }
 
+export function directorHeading(value: string) {
+  return pitchSectionTitle(value)
+    .replace(/[（(][^()（）]*(?:压力测试|待确认草稿|测试括注|占位测试|draft only|stress test)[^()（）]*[）)]/gi, '')
+    .trim();
+}
+
 export function distinctPitchSections(titles: readonly string[]) {
   const sections = new Map<string, string>();
   for (const raw of titles) {

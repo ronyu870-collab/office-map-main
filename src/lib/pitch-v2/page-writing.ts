@@ -1,3 +1,6 @@
+import { documentVisuals } from './document-visuals';
+import { reconcilePitchAttachments } from './attachment-facts';
+import { directorDocuments, directorSourceSections, publicDirectorSection } from './director-source';
 import type { PitchRetrievedFact } from './evidence-contract';
 import { buildVerifiedFactLedger, compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
@@ -13,7 +16,7 @@ import { cleanPitchText } from './intake';
 import { isOfficialPitchChart } from './outline-copy';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
 import { hasDocumentRule, officePitchContent, safeRefinedText } from './copy-guard';
-import { briefNameKey, officeBudgetContext, stripPitchOfficeBudgets } from './brief-material';
+import { briefNameKey, pitchBudgetText } from './brief-material';
 import { publicPitchModelText, redactPitchForModel, withoutPitchPlaceholders } from './model-input';
 import type { MarkdownTranslationSource } from './markdown-deck';
 import type { RecordPitchMarketUse } from './market-request';
@@ -25,16 +28,19 @@ import type { PitchEngineOptions } from './planner';
 import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchBuilding } from './server-data';
 import { isConsultingDiagramKind, pitchSlideSchema, type PitchSlide } from './types';
+import { isPitchFallbackBody } from './generation-stream';
 import { consultingDiagramGuidance } from './consulting-diagram';
+import { deckStorylineContext, deepPitchPage, pitchPageBatches, runPitchWritingBatches, type PitchWriteFailureCode } from './writing-batches';
 import { pitchReferenceHints, type PitchReferenceReader } from './team-slides';
 
-const pageCopySchema = z.strictObject({
+const pageCopySchema = z.object({
   pageId: z.string().min(1).max(128),
+  body: z.never().optional(),
   factIds: z.array(z.string().regex(/^(?:f\d{1,4}|fact-[a-z0-9]{6}-[a-z0-9]{7})$/)).max(12).optional(),
   ...structuredPageFields,
 });
 
-export const pitchPageSelectionSchema = z.strictObject({ pages: z.array(z.unknown()).max(30) });
+export const pitchPageSelectionSchema = z.object({ pages: z.array(z.unknown()).max(30) });
 
 export const pitchDocumentTranslationSchema = z.strictObject({
   pages: z.array(z.strictObject({
@@ -57,6 +63,7 @@ export type PitchPageWriting = {
   structured: Map<string, NonNullable<ReturnType<typeof buildStructuredPage>>>;
   chartFallbacks: Map<string, PitchSlide>;
   failedPages: Set<string>;
+  failureReasons: Map<string, PitchWriteFailureCode>;
   fallback?: true;
 };
 
@@ -71,19 +78,34 @@ const dash = '—';
 const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking', 'rent', 'availability', 'period', 'goal', 'outcome'];
 
 export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string;
-  allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[]; readReferences?: PitchReferenceReader }): Promise<PitchPageWriting> {
-  const { plan, buildings, write } = input;
+  allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[]; readReferences?: PitchReferenceReader;
+  signal?: AbortSignal; onStart?: (id: string) => void | Promise<void>; onRetry?: (id: string) => void | Promise<void>; onPageReady?: (page: OutlineSlideDraft, writing: PitchPageWriting) => void | Promise<void> }): Promise<PitchPageWriting> {
+  const { buildings, write } = input;
+  let plan = input.plan;
+  const directed = plan.scenario === 'general-document' && plan.documentMode !== 'faithful' && Boolean(plan.directorProfile);
+  const merged = directed ? reconcilePitchAttachments(plan.prompt, plan.intake?.materials ?? [], plan.language) : undefined;
+  const profile = plan.directorProfile;
+  const sections = merged && profile ? new Map(directorSourceSections(directorDocuments(merged.prompt, merged.materials))
+    .map(section => [section.id, publicDirectorSection(section)])) : undefined;
+  if (merged) {
+    plan = { ...plan, prompt: merged.prompt, intake: plan.intake && { ...plan.intake, materials: merged.materials } };
+    input = { ...input, plan };
+  }
   const nonOffice = isNonOfficePitchScenario(plan.scenario);
   const facts = input.allocationBase ? [...input.allocationBase.facts] : collectPitchPageFacts(input, !nonOffice);
   const selection: PitchPageWriting['selection'] = new Map();
   const writing: PitchPageWriting = {
     evidence: { plan, buildings: nonOffice ? [] : buildings, market: nonOffice ? undefined : input.market }, facts, selection,
-    engineMode: 'structured', allocations: input.allocationBase?.allocations ?? new Map(), structured: new Map(), chartFallbacks: new Map(), failedPages: new Set(),
+    engineMode: 'structured', allocations: input.allocationBase?.allocations ?? new Map(), structured: new Map(), chartFallbacks: new Map(), failedPages: new Set(), failureReasons: new Map(),
   };
-  const slides = plan.slides.filter(draft => (!input.onlySlideId || draft.id === input.onlySlideId) && !draft.handoffEvidence && !draft.aiEvidence
+  const slides = plan.slides.filter(draft => (!input.onlySlideId || draft.id === input.onlySlideId) && !draft.handoffEvidence && !draft.aiEvidence && !draft.locked
     && (isWrittenKind(draft.kind) || acceptsStructuredPage(draft.kind)));
   const office = !nonOffice;
   const sources = sourceTexts(plan, office);
+  const pageSources = (page: OutlineSlideDraft) => page.sectionIds?.flatMap(id => {
+    const section = sections?.get(id);
+    return section ? [publicPitchModelText(section, false).slice(0, 1800)] : [];
+  }).slice(0, 3) ?? [];
   const ledger = buildVerifiedFactLedger({ ...input, sourceText: sources.join('\n') });
   const officialChart = (page: OutlineSlideDraft) => office && isOfficialPitchChart(page);
   const aiCharts = (page: OutlineSlideDraft) => page.kind === 'chart-insight' && !officialChart(page)
@@ -124,8 +146,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
   let length = 0;
   const covered = distinct(usable, fact => `${fact.field}:${fact.source.id ?? fact.source.name}`);
   for (const fact of [...covered, ...usable]) {
-    if (!nonOffice && (fact.field === 'budget' || fact.focusOn === 'budget') || fact.value.length > 180
-      || modeled.has(fact.id) || stripPitchOfficeBudgets([fact.label, fact.value].filter(Boolean).join(': '), !nonOffice).removed) continue;
+    if (fact.value.length > 180 || modeled.has(fact.id)) continue;
     const proposed = {
       id: fact.id, field: fact.field, label: fact.label, text: fact.value, source: fact.source.name, record: fact.record,
     };
@@ -138,115 +159,124 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
   const provided = new Map(usable.filter(fact => modeled.has(fact.id)).map(fact => [fact.id, fact]));
   const summary = safe(plan.aiSummary ?? plan.clientSummary).split('\n')
     .filter(line => office || !officePitchContent.test(line)).join('\n').slice(0, 400);
-  const reject = (...pages: OutlineSlideDraft[]) => {
-    writing.fallback = true;
-    pages.forEach(page => writing.failedPages.add(page.id));
-  };
   const pending = slides.filter(page => canWrite(page) && safe(page.id) === page.id);
-  const groups: OutlineSlideDraft[][] = [];
-  for (let index = 0; index < pending.length; index += 4) groups.push(pending.slice(index, index + 4));
-  const signal = AbortSignal.timeout(55_000);
+  const referenceSignal = AbortSignal.any([AbortSignal.timeout(3_000), ...(input.signal ? [input.signal] : [])]);
   const references = !plan.privateBrief && pending.length && plan.scenario && input.readReferences
-    ? await input.readReferences(plan.scenario, signal).catch(() => []) : [];
-  let next = 0;
-  async function writeGroup() {
-    while (next < groups.length && !signal.aborted) {
-      const group = groups[next++];
-      try {
-        const batchFacts = modelFacts.filter(fact => group.some(page => {
-          const original = provided.get(fact.id);
-          return preferredPageFields(page).includes(fact.field)
-            && (!page.buildingId || !original?.buildingId || page.buildingId === original.buildingId);
-        }));
-        const boundLedger = (page: OutlineSlideDraft) => {
-          const building = input.buildings.find(row => row.id === page.buildingId);
-          const authorizedIds = page.evidenceIds?.length ? new Set(page.evidenceIds) : undefined;
-          return { ...ledger, facts: ledger.facts.filter(fact => fact.modelAllowed !== false && (!authorizedIds || authorizedIds.has(fact.id))
-            && (!building || fact.source === 'brief' || fact.source === 'document' || fact.subject === building.name)) };
-        };
-        const authorized = new Set(group.flatMap(page => boundLedger(page).facts.map(fact => fact.id)));
-        const output = await write!({
-          stage: 'pages', scenario: plan.scenario, language: plan.language, tone: plan.tone, signal,
-          brief: JSON.stringify({
-            summary,
-            pages: group.map(({ id, kind, variant, title, purpose, customTopic, coreClaim, evidenceIds, manualTitle, manualPurpose }) => {
-              const layout = pitchLayoutCatalog[kind];
-              const styleReferences = pitchReferenceHints(references, plan.scenario, [title, purpose, customTopic].filter(Boolean).join('\n'), kind);
-              return { pageId: id, kind, variant, title: safe(title), purpose: safe(purpose), coreClaim: coreClaim && safe(coreClaim),
-                evidenceIds, manualTitle, manualPurpose, customTopic: customTopic && safe(customTopic),
-                ...(styleReferences.length ? { styleReferences } : {}),
-                capacity: { slots: layout.slots, charsPerSlot: layout.charsPerSlot,
-                  ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) } };
-            }),
-            facts: batchFacts,
-            factLedger: compactFactLedger({ ...ledger, facts: ledger.facts.filter(fact => authorized.has(fact.id)) }),
-            sources,
+    ? await input.readReferences(plan.scenario, referenceSignal).catch(() => []) : [];
+  const kinds = new Map(pending.map(page => [page.id, deepPitchPage(page.kind, page.purpose)]));
+  const positions = new Map(plan.slides.map((page, index) => [page.id, index]));
+  const related = (previous: OutlineSlideDraft, next: OutlineSlideDraft) => positions.get(next.id)! === positions.get(previous.id)! + 1
+    && kinds.get(previous.id) === kinds.get(next.id);
+  await runPitchWritingBatches(pitchPageBatches(pending, related), {
+    signal: input.signal,
+    retryable: isPitchFallbackBody,
+    onStart: page => input.onStart?.(page.id),
+    onRetry: page => input.onRetry?.(page.id),
+    deep: page => kinds.get(page.id) ?? false,
+    async attempt(group, signal, deep, retry) {
+      const failures = new Map<OutlineSlideDraft, PitchWriteFailureCode>();
+      const reject = (page: OutlineSlideDraft, reason: PitchWriteFailureCode = 'fact_guard_rejected') => {
+        if (isPitchFallbackBody(page)) failures.set(page, reason);
+      };
+      const batchFacts = modelFacts.filter(fact => group.some(page => {
+        const original = provided.get(fact.id);
+        return preferredPageFields(page).includes(fact.field)
+          && (!page.buildingId || !original?.buildingId || page.buildingId === original.buildingId);
+      }));
+      const boundLedger = (page: OutlineSlideDraft) => {
+        const building = input.buildings.find(row => row.id === page.buildingId);
+        const authorizedIds = page.evidenceIds?.length ? new Set(page.evidenceIds) : undefined;
+        return { ...ledger, facts: ledger.facts.filter(fact => fact.modelAllowed !== false && (!authorizedIds || authorizedIds.has(fact.id))
+          && (!building || fact.source === 'brief' || fact.source === 'document' || fact.subject === building.name)) };
+      };
+      const authorized = new Set(group.flatMap(page => boundLedger(page).facts.map(fact => fact.id)));
+      const output = await write!({
+        stage: 'pages', scenario: plan.scenario, language: plan.language, tone: plan.tone, signal, batch: { deep, retry },
+        brief: JSON.stringify({
+          summary, storyline: deckStorylineContext(plan, group.map(page => page.id)),
+          pages: group.map(page => {
+            const { id, kind, variant, title, purpose, customTopic, coreClaim, evidenceIds, manualTitle, manualPurpose } = page;
+            const excerpt = pageSources(page);
+            const layout = pitchLayoutCatalog[kind];
+            const styleReferences = pitchReferenceHints(references, plan.scenario, [title, purpose, customTopic].filter(Boolean).join('\n'), kind);
+            return { pageId: id, kind, variant, title: safe(title), purpose: safe(purpose), coreClaim: coreClaim && safe(coreClaim),
+              evidenceIds, manualTitle, manualPurpose, customTopic: customTopic && safe(customTopic),
+              ...(excerpt.length && { sourceExcerpts: excerpt }),
+              ...(styleReferences.length ? { styleReferences } : {}),
+              capacity: { slots: layout.slots, charsPerSlot: layout.charsPerSlot,
+                ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) } };
           }),
-        });
-        const parsed = pitchPageSelectionSchema.safeParse(output);
-        if (!parsed.success) {
-          reject(...group);
+          facts: batchFacts,
+          factLedger: compactFactLedger({ ...ledger, facts: ledger.facts.filter(fact => authorized.has(fact.id)) }),
+          sources,
+        }),
+      });
+      signal.throwIfAborted();
+      const parsed = pitchPageSelectionSchema.safeParse(output);
+      if (!parsed.success) return new Map(group.filter(isPitchFallbackBody).map(page => [page, output === undefined ? 'model_unavailable' : 'schema_invalid']));
+      for (const page of group) {
+        const results = parsed.data.pages.filter(item => item && typeof item === 'object' && 'pageId' in item && item.pageId === page.id);
+        if (!results.length) {
+          reject(page, 'schema_invalid');
           continue;
         }
-        for (const page of group) {
-          const results = parsed.data.pages.filter(item => item && typeof item === 'object' && 'pageId' in item && item.pageId === page.id);
-          if (!results.length) {
-            if (input.onlySlideId) reject(page);
-            continue;
-          }
-          const item = pageCopySchema.safeParse(results[0]);
-          if (!item.success || results.length > 1) {
+        const item = pageCopySchema.safeParse(results[0]);
+        if (!item.success || results.length > 1) {
+          reject(page, 'schema_invalid');
+          continue;
+        }
+        const { factIds = [], pageId, ...copy } = item.data;
+        const allowed = preferredPageFields(page);
+        const matching = factIds.filter(id => {
+          const fact = provided.get(id);
+          return fact && allowed.includes(fact.field) && (!page.buildingId || !fact.buildingId || page.buildingId === fact.buildingId);
+        });
+        if (Object.keys(copy).length) {
+          const bound = boundLedger(page);
+          const ids = new Set(factIds.filter(id => id.startsWith('fact-')));
+          const scoped = ids.size ? { ...bound, facts: bound.facts.filter(fact => ids.has(fact.id)) } : bound;
+          if (factIds.length !== matching.length + scoped.facts.filter(fact => ids.has(fact.id)).length) {
             reject(page);
             continue;
           }
-          const { factIds = [], pageId, ...copy } = item.data;
-          const allowed = preferredPageFields(page);
-          const matching = factIds.filter(id => {
-            const fact = provided.get(id);
-            return fact && allowed.includes(fact.field) && (!page.buildingId || !fact.buildingId || page.buildingId === fact.buildingId);
-          });
-          if (Object.keys(copy).length) {
-            const bound = boundLedger(page);
-            const ids = new Set(factIds.filter(id => id.startsWith('fact-')));
-            const scoped = ids.size ? { ...bound, facts: bound.facts.filter(fact => ids.has(fact.id)) } : bound;
-            if (factIds.length !== matching.length + scoped.facts.filter(fact => ids.has(fact.id)).length) {
-              reject(page);
-              continue;
-            }
-            const local = [...scoped.facts.filter(fact => fact.source !== 'document').map(fact => [fact.subject, fact.label, fact.value].filter(Boolean).join('：')),
-              ...matching.flatMap(id => {
-                const fact = provided.get(id)!;
-                return [fact.label ? `${fact.label}：${fact.value}` : fact.value];
-              })];
-            const originals = !page.evidenceIds?.length ? sources : sources.filter(source => scoped.facts.some(fact =>
-              source.includes(fact.value) || fact.subject && source.includes(fact.subject) && source.includes(fact.label)));
-            const evidence = [...originals, ...local];
-            const protectedPage = hasDocumentRule([page.title, page.purpose, page.coreClaim, ...local].filter(Boolean).join('\n'));
-            if (page.manualTitle) delete copy.title;
-            if (page.manualPurpose) delete copy.subtitle;
-            const written = !protectedPage && acceptsStructuredPage(page.kind) && buildStructuredPage(copy, {
-              id: pageId, kind: page.kind, variant: page.variant, title: page.title, subtitle: page.manualPurpose ? page.purpose : undefined,
-            }, { ledger: scoped, sources: evidence, language: plan.language, internal: nonOffice });
-            if (written) {
-              writing.structured.set(pageId, written);
-              writing.engineMode = 'ai';
-            } else {
-              reject(page);
-            }
-            continue;
-          }
-          if (matching.length) {
-            selection.set(pageId, new Set(matching));
+          const local = [...scoped.facts.filter(fact => fact.source !== 'document').map(fact => [fact.subject, fact.label, fact.value].filter(Boolean).join('：')),
+            ...matching.flatMap(id => {
+              const fact = provided.get(id)!;
+              return [fact.label ? `${fact.label}：${fact.value}` : fact.value];
+            })];
+          const originals = !page.evidenceIds?.length ? sources : sources.filter(source => scoped.facts.some(fact =>
+            source.includes(fact.value) || fact.subject && source.includes(fact.subject) && source.includes(fact.label)));
+          const evidence = [...pageSources(page), ...originals, ...local];
+          if (page.manualTitle) delete copy.title;
+          if (page.manualPurpose) delete copy.subtitle;
+          const written = acceptsStructuredPage(page.kind) && buildStructuredPage(copy, {
+            id: pageId, kind: page.kind, variant: page.variant, title: page.title, subtitle: page.manualPurpose ? page.purpose : undefined,
+          }, { ledger: scoped, sources: evidence, language: plan.language, internal: nonOffice, allowOfficeTerms: directed });
+          if (written) {
+            writing.structured.set(pageId, written);
             writing.engineMode = 'ai';
-          } else if (factIds.length) reject(page);
+          } else {
+            reject(page);
+          }
+          continue;
         }
-      } catch {
-        reject(...group);
+        if (matching.length) {
+          selection.set(pageId, new Set(matching));
+          writing.engineMode = 'ai';
+        } else if (factIds.length) reject(page);
       }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(3, groups.length) }, () => writeGroup()));
-  if (signal.aborted || pending.some(page => aiCharts(page) && !writing.structured.has(page.id))) writing.fallback = true;
+      return failures;
+    },
+    async complete(page, failure) {
+      if (failure) {
+        writing.failedPages.add(page.id);
+        writing.failureReasons.set(page.id, failure);
+        writing.fallback = true;
+      }
+      await input.onPageReady?.(page, writing);
+    },
+  });
+  for (const page of slides) if (!pending.includes(page)) await input.onPageReady?.(page, writing);
   return finalize();
 }
 
@@ -257,7 +287,12 @@ function sourceTexts(plan: PitchOutlinePlan, office: boolean) {
   }).map(material => material.text)];
   const related = originals.join('\n');
   return originals.map(text => publicPitchModelText(text, office, related))
-    .map(text => (office ? text : nonOfficePitchTableSource(text)).trim())
+    .map(text => {
+      if (office || plan.directorProfile) return text;
+      const tables = nonOfficePitchTableSource(text);
+      const budgets = text.split('\n').filter(line => pitchBudgetText.test(line) && !tables.includes(line));
+      return [tables, ...budgets].join('\n').trim();
+    })
     .map(text => text.length <= 7000 ? text : text.slice(0, Math.max(0, text.lastIndexOf('\n', 7000))))
     .filter(text => /[\p{L}\p{N}]/u.test(text)).slice(0, 3);
 }
@@ -277,6 +312,11 @@ function chartFallback(draft: OutlineSlideDraft, plan: PitchOutlinePlan, tables:
     });
   });
   const [table] = matches;
+  if (table && matches.length === 1) {
+    const visual = documentVisuals(table.section || draft.title, [{ ...table, kind: 'table' }], plan.language ?? 'zh')
+      .find(page => page.kind === draft.kind);
+    if (visual) return { ...visual, id: draft.id, title: draft.manualTitle ? draft.title : visual.title };
+  }
   if (matches.length === 1 && table.rows.length <= 4 && table.headers.length <= 6) {
     const columns = table.headers.slice(1).map((label, index) => ({ key: `value-${index}`, label }));
     return { id: draft.id, title: draft.title, kind: 'comparison', variant: 'matrix-table',
@@ -929,12 +969,10 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
   let size = 0;
   for (const slide of slides) {
     const source = sources.get(slide.id);
-    if (!source || !translatable(slide)) continue;
+    if (!source || slide.locked || !translatable(slide)) continue;
     if (bilingual && hasDocumentRule(source.title + '\n' + source.body)) continue;
-    const office = officeBudgetContext.test(source.title.normalize('NFKC'));
-    if (stripPitchOfficeBudgets(`${source.title}\n${source.body}`, office).removed && !stripPitchOfficeBudgets(source.body, office).removed) continue;
-    const { text: title, placeholders } = redactPitchForModel(source.title, office, source.body);
-    const body = redactPitchForModel(source.body, office, source.title, placeholders).text;
+    const { text: title, placeholders } = redactPitchForModel(source.title, false, source.body);
+    const body = redactPitchForModel(source.body, false, source.title, placeholders).text;
     if (!withoutPitchPlaceholders(title).trim() || !withoutPitchPlaceholders(body).trim()) continue;
     const page = { pageId: slide.id, title, body, target: source.target };
     const length = JSON.stringify(page).length;

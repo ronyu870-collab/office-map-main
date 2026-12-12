@@ -29,7 +29,7 @@ const guidance = {
   comparison: ['comparison', 'office', 'dense', '2–4 楼宇 · 共享比较轴 · 最多 4 取舍', 28],
   'cost-model': ['comparison', 'office', 'dense', '统一租期/面积 · 1–6 候选成本', 28],
   timeline: ['action', 'all', 'medium', '1–6 里程碑 · 每项时间/动作', 37],
-  freeform: ['evidence', 'all', 'light', '1–4 段短文 · 最多 3 照片', 55],
+  freeform: ['evidence', 'all', 'light', '1–4 段短文 · 最多 4 张照片', 55],
   'kpi-showcase': ['evidence', 'all', 'light', '1–4 指标 · 1 结论', 30],
   'property-gallery': ['evidence', 'office', 'medium', '2–4 楼宇照片 · 每栋 2–3 事实', 24],
   'decision-matrix': ['comparison', 'all', 'medium', '1 判断 · 3 决策依据或 2–4 加权方案', 38],
@@ -41,19 +41,19 @@ const guidance = {
   'project-highlights': ['evidence', 'office', 'medium', '1 项目 · 3–4 规格 · 3–4 亮点', 34],
   'team-roster': ['action', 'all', 'medium', '1–4 团队职责与对接分工', 35],
   'value-proposition': ['answer', 'office', 'medium', '3–4 需求/响应 · 3 服务依据 · 1 承诺', 36],
-  'process-flow': ['action', 'all', 'light', '2–5 个有先后顺序的步骤 · 每步一项行动', 24],
+  'process-flow': ['action', 'all', 'light', '2–6 个步骤，闭环方法可回到首步 · 每步一项行动', 24],
   'funnel-stages': ['evidence', 'all', 'medium', '2–5 层 · 从总体到子集 · 有数据时用同口径原值', 22],
   'matrix-2x2': ['comparison', 'all', 'medium', '两个独立判断维度 · 每象限一项建议', 30],
-  'layered-architecture': ['action', 'all', 'medium', '2–4 层 · 按决策到执行排列 · 每层一项职责', 30],
+  'layered-architecture': ['action', 'all', 'medium', '2–5 层 · 角色、权责与机制 · 每层一项职责', 30],
   'pros-cons-split': ['comparison', 'all', 'light', '两面取舍 · 每侧一项主张和简短依据', 35],
 } as const satisfies Record<SlideKind, LayoutGuide>;
 
 const featuredVariants: Partial<Record<SlideKind, readonly string[]>> = {
   cover: ['colliers-editorial', 'colliers-horizon', 'atelier-editorial', 'minimal-center'],
   'closing-contact': ['colliers-signature', 'colliers-advisory'],
-  'chapter-divider': ['colliers-light', 'colliers-midnight', 'dark-split'],
+  'chapter-divider': ['chapter-progress', 'colliers-light', 'colliers-midnight', 'dark-split'],
   'key-points': ['structured-grid', 'anchor-split', 'numbered-brief'],
-  freeform: ['two-column-story', 'open-story', 'dark-quote-split'],
+  freeform: ['two-column-story', 'open-story', 'dark-quote-split', 'decision-hero', 'photo-essay', 'photo-comparison'],
 };
 
 export const pitchLayoutCatalog = Object.fromEntries((Object.keys(guidance) as SlideKind[]).map(kind => {

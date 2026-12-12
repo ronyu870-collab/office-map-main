@@ -186,8 +186,35 @@ it('流式实稿分拆页插在原页后，目录与预览采用相同页码', (
   render(<PitchGenerationPreview outline={outline} pages={pages} navigation={null} onCancel={() => undefined} />);
   const buttons = within(screen.getByRole('navigation', { name: '生成进度' })).getAllByRole('button');
   expect(buttons.map(button => button.textContent)).toEqual([
-    `1${points.title}已生成`, `2${continuation.title}已生成`, `3${chart.title}已生成`,
+    `1${points.title}已就绪`, `2${continuation.title}已就绪`, `3${chart.title}已就绪`,
   ]);
   fireEvent.click(buttons[1]);
   expect(within(screen.getByRole('region', { name: '页面预览' })).getByRole('article', { name: continuation.title })).toBeVisible();
+});
+
+it('五维体检按维度筛选，定位缺图页并预览、应用及撤销单页修复', async () => {
+  const missing: PitchSlide = { id: 'spot', title: '复核楼宇现场', kind: 'spotlight', variant: 'photo-left', buildingName: '样例大厦',
+    facts: [{ label: '可租面积', value: '601 ㎡' }], highlights: [{ heading: '核验', body: '按交付标准逐项复核' }] };
+  const onDeckChange = vi.fn();
+  render(<PitchStudioV2Preview initialDeck={{ ...deck, slides: [points, missing] }} onDeckChange={onDeckChange} />);
+  const inspect = () => fireEvent.click(within(screen.getByLabelText('常用改稿指令')).getByRole('button', { name: '发前检查' }));
+  inspect();
+  expect(screen.getByText('综合交付分')).toBeVisible();
+  const dimensions = within(screen.getByLabelText('五维交付检查'));
+  expect(dimensions.getAllByRole('button')).toHaveLength(5);
+  fireEvent.click(dimensions.getByRole('button', { name: /导出兼容性/ }));
+  const issues = () => within(screen.getByRole('list', { name: '发前检查结果' }));
+  fireEvent.click(issues().getByRole('button', { name: /第 2 页 · 复核楼宇现场/ }));
+  const active = () => screen.getByRole('textbox', { name: '页面标题' }).closest('article');
+  expect(active()).toHaveAttribute('data-variant', 'photo-left');
+  if (!screen.queryByLabelText('五维交付检查')) inspect();
+  const filter = screen.getByRole('button', { name: /导出兼容性/ });
+  if (filter.getAttribute('aria-pressed') !== 'true') fireEvent.click(filter);
+  fireEvent.click(issues().getByRole('button', { name: '一键修复' }));
+  const preview = await screen.findByRole('region', { name: '改稿预览' });
+  expect(active()).toHaveAttribute('data-variant', 'photo-left');
+  fireEvent.click(within(preview).getByRole('button', { name: '应用改动' }));
+  expect(onDeckChange.mock.lastCall?.[0].slides).toEqual([points, { ...missing, variant: 'data-only' }]);
+  fireEvent.click(screen.getByRole('button', { name: '撤销' }));
+  expect(onDeckChange.mock.lastCall?.[0].slides).toEqual([points, missing]);
 });

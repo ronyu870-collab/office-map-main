@@ -26,6 +26,18 @@ describe('F6 route authorization and validation',()=>{
     mocks.rpc.mockResolvedValue({ error: { code: '42501', message: 'private' } });
     expect((await read()).status).toBe(403);
   });
+  it('closes a disabled workspace before reading credentials or contacting Auth', async () => {
+    vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', undefined);
+    vi.stubEnv('SUPABASE_SECRET_KEY', undefined);
+    const response = await GET(new Request('http://localhost/api/intelligence/lease-expiry'));
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect((await POST(request('POST'))).status).toBe(403);
+    vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
+    expect((await GET(request())).status).toBe(503);
+    expect(mocks.getUser).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
   it('is closed by default and denies anonymous, viewer and simulated access before data reads',async()=>{
     vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED','');expect((await GET(request())).status).toBe(403);vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED','true');
     expect((await GET(request('GET',null,{Authorization:''}))).status).toBe(401);

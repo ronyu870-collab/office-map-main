@@ -1,5 +1,7 @@
+import { COLLIERS_LOGO_PATH, colliersIconIds, colliersIconPath } from '@/src/lib/presentation/colliers-brand';
 import { clientInteractionSchema } from './client-interactions';
 import { tourBuildingSchema } from './client-share';
+import { fitCompletePitchText, estimatePitchTextWidth } from './text-layout';
 import { plainPitchText } from './emphasis';
 import { pitchMediaSchema, pitchClientLogoSchema } from './types';
 import { pitchLanguageSchema } from './locale';
@@ -8,12 +10,14 @@ import { isAdvancedChart, layoutChartGraphic } from './commercial-graphics';
 import { layoutPitchPage, pitchChartScale, type PitchBox, type PitchMark, type PitchPage } from './themes';
 import type { PitchDeck } from './types';
 
+const officialArtwork = new Set([COLLIERS_LOGO_PATH,
+  ...colliersIconIds.flatMap(id => [colliersIconPath(id, 'cobalt'), colliersIconPath(id, 'ink')])]);
 const color = z.string().regex(/^#[\da-f]{6}$/i);
 const number = z.number();
 const box = z.object({ x: number, y: number, w: number, h: number });
 const mark = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), box, text: z.string(), size: number, color,
-    align: z.enum(['left', 'center', 'right']), bold: z.boolean(), serif: z.boolean().optional(), emphasisColor: color.optional() }),
+    align: z.enum(['left', 'center', 'right']), balanced: z.boolean().optional(), fixedLines: z.boolean().optional(), bold: z.boolean(), serif: z.boolean().optional(), emphasisColor: color.optional() }),
   z.object({ kind: z.literal('surface'), box, color, shape: z.enum(['rectangle', 'circle']).optional(), opacity: number.optional(), stroke: color.optional() }),
   z.object({ kind: z.literal('line'), x1: number, y1: number, x2: number, y2: number, color, thickness: number.optional(), dashed: z.boolean().optional() }),
   z.object({ kind: z.literal('polygon'), color, points: z.array(z.object({ x: number, y: number })).max(240) }),
@@ -23,7 +27,8 @@ const mark = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('table'), box, columns: z.array(z.object({ label: z.string(), width: number, numeric: z.boolean().optional() })),
     rows: z.array(z.array(z.string())), rowHeight: number, showHeader: z.boolean().optional(), highlightRows: z.array(number).optional() }),
 ]).superRefine((value, ctx) => {
-  if (value.kind === 'image' && value.logo && !pitchClientLogoSchema.shape.src.safeParse(value.media.src).success) {
+  if (value.kind === 'image' && value.logo && !officialArtwork.has(value.media.src)
+    && !pitchClientLogoSchema.shape.src.safeParse(value.media.src).success) {
     ctx.addIssue({ code: 'custom', path: ['media', 'src'], message: '客户标志无效' });
   }
 });
@@ -101,6 +106,11 @@ function legacyChartMarks({ chart, box }: Extract<PitchMark, { kind: 'chart' }>,
 export function presentationPageFromSlide(deck: PitchDeck, index: number, slide = deck.slides[index]) {
   const page = layoutPitchPage(deck, slide, index);
   return { id: slide.id, title: plainPitchText(slide.title), palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
+    if (item.kind === 'text' && item.complete) {
+      const { size } = fitCompletePitchText(item.text, item.box.w - (item.bold ? .5 : .1), item.box.h,
+        item.size, estimatePitchTextWidth, item.balanced, item.minSize ?? Math.min(12, item.size));
+      return [{ ...item, size }];
+    }
     if (item.kind !== 'chart') return [item];
     return isAdvancedChart(item.chart) ? layoutChartGraphic(item.chart, item.box, page, item.showLegend) : legacyChartMarks(item, page);
   }) };

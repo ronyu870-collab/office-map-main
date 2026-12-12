@@ -1,3 +1,4 @@
+import { pitchDirectorProfileSchema } from './director-profile';
 import { briefMaterialSchema } from './brief-material';
 import { visualSha256 } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
@@ -61,6 +62,7 @@ const outlineSlideContent = z.object({
   purpose: text(300),
   coreClaim: text(180).optional(),
   evidenceIds: z.array(id).max(12).optional(),
+  sectionIds: z.array(id).max(8).optional(),
   visualIntent: outlineVisualIntentSchema.optional(),
   marketMetric: outlineMarketMetricSchema.optional(),
   customTopic: text(300).optional(),
@@ -68,6 +70,7 @@ const outlineSlideContent = z.object({
 });
 
 export const outlineSlideDraftSchema = outlineSlideContent.extend({
+  locked: z.literal(true).optional(),
   manualPurpose: z.literal(true).optional(),
   manualTitle: z.literal(true).optional(),
   aiEvidence: aiEvidenceSourceSchema.optional(),
@@ -84,6 +87,7 @@ export const outlineCopySchema = z.union([
     slides: z.array(outlineSlideContent.partial({ id: true, purpose: true }).extend({
       visualIntent: outlineVisualIntentSchema.optional().catch(undefined),
     })).min(1).max(MAX_PITCH_OUTLINE_BODY_PAGES),
+    directorProfile: pitchDirectorProfileSchema.optional(),
     titles: z.never().optional(),
   }),
 ]);
@@ -114,6 +118,7 @@ export const pitchKnowledgeHighlightSchema = z.object({
 
 export const pitchOutlinePlanSchema = z.object({
   ...intakeFields,
+  directorProfile: pitchDirectorProfileSchema.optional(),
   handoffFingerprint: visualSha256.optional(),
   language: pitchLanguageSchema.optional(),
   tone: pitchToneSchema.optional(),

@@ -1,3 +1,7 @@
+import { directorHeading } from './document-copy';
+import { reconcilePitchAttachments } from './attachment-facts';
+import { directorDocuments, directorSourceDigest, directorSourceSections, publicDirectorSection } from './director-source';
+import { inferDirectorProfile } from './director-profile';
 import { briefNameKey, extractBriefMaterial, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, splitPitchBrief, withoutPerPersonArea, type BriefMaterial } from './brief-material';
 import { inferPitchTone, pitchCopy, pitchTones, type PitchLanguage, type PitchTone } from './locale';
 import { applyOutlineCopy, isSingleBuildingOutlineKind, outlineCopy } from './outline-copy';
@@ -10,7 +14,7 @@ import { MAX_PITCH_CANDIDATES, isOutlineSourcePage, pitchOutlinePlanSchema,
 } from './outline-types';
 import type { PitchThemeId, SlideKind } from './types';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
-import { advisoryCopy, officePitchContent } from './copy-guard';
+import { advisoryCopy, groundedDocumentCopy, officePitchContent } from './copy-guard';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import { buildDocumentOutline, buildGuidedOutline } from './guided-outline';
 import { cleanPitchIntake, cleanPitchText, pitchIntakeText } from './intake';
@@ -26,7 +30,9 @@ import type { PitchEvidenceReference, PitchEvidenceRequest, PitchEvidenceResult,
 import { pitchRetrievedEvidencePage } from './retrieved-evidence-page';
 import { pitchReferenceHints, type PitchReferenceReader } from './team-slides';
 
-export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario }) => Promise<unknown>;
+import type { PitchWriteFailureCode } from './writing-batches';
+
+export type PitchWritingPort = (input: { stage: 'outline' | 'insights' | 'interview' | 'pages' | 'document-translation' | 'document-enrich'; brief: string; language?: PitchLanguage; tone?: PitchTone; signal?: AbortSignal; scenario?: PitchScenario; batch?: { deep: boolean; retry?: PitchWriteFailureCode } }) => Promise<unknown>;
 export type PitchGeneratedSources = { buildingIds: string[]; topics: ('transactions' | 'floors')[]; market?: PitchMarketSource; retrievedEvidence?: PitchEvidenceReference[] };
 export type PitchEngineOptions = { write?: PitchWritingPort; parseBrief?: PitchBriefWritingPort; directEvidence?: PitchEvidenceDirector;
   signal?: AbortSignal; captureSources?: (sources: PitchGeneratedSources) => void };
@@ -519,44 +525,70 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
   format: string; clientRequest: string; focus?: string[]; retrievedFacts?: PitchRetrievedFact[]; readReferences?: PitchReferenceReader;
 }) {
   const { write } = options;
-  // Document-mode pagination follows the original sections and authenticated material.
-  if (!write || plan.modelWithheld || plan.scenario === 'general-document') return plan;
+  if (!write || plan.modelWithheld || plan.documentMode === 'faithful') return plan;
+  const directedDocument = plan.scenario === 'general-document';
   const { scenario, language, tone } = plan;
   const office = !isNonOfficePitchScenario(scenario);
-  const sourceText = office ? withoutPitchPlaceholders(input.clientRequest) : undefined;
+  const reconciled = directedDocument
+    ? reconcilePitchAttachments(plan.prompt, plan.intake?.materials ?? [], plan.language) : undefined;
+  const directorProfile = inferDirectorProfile(plan.prompt, input.clientRequest);
+  const sections = reconciled ? directorSourceSections(directorDocuments(reconciled.prompt, reconciled.materials)).flatMap(section => {
+    const text = publicDirectorSection(section);
+    const title = publicPitchModelText(section.title, false);
+    return text ? [{ ...section, title, text }] : [];
+  }) : [];
+  const sectionDigest = directorSourceDigest(sections);
+  const sourceText = office ? withoutPitchPlaceholders(input.clientRequest)
+    : sectionDigest.map(({ excerpt }) => excerpt).join('\n');
   const factLedger = buildVerifiedFactLedger({ plan, buildings: plan.candidates, market: plan.marketSnapshot,
     highlights: plan.knowledgeHighlights, sourceText, retrievedFacts: input.retrievedFacts });
-  const facts = compactFactLedger(factLedger);
+  const facts = compactFactLedger(factLedger).filter(fact => fact.value.length <= 300).slice(0, 96);
   const references = !plan.privateBrief && input.readReferences
     ? await input.readReferences(scenario, options.signal).catch(() => []) : [];
   const styleReferences = pitchReferenceHints(references, scenario, [input.clientRequest, ...input.focus ?? []].join('\n'));
   const output = await Promise.resolve().then(() => write({ stage: 'outline', scenario, language, tone,
     brief: JSON.stringify({
-      scenario, format: publicPitchModelText(input.format, office) || pitchCopy(language, '商务演示', 'Business presentation'),
+      scenario, directorProfile, uploadedPhotoCount: plan.intake?.uploadedPhotoCount,
+      ...(directedDocument && { documentSections: sectionDigest, documentPlanning: true }),
+      format: publicPitchModelText(input.format, office) || pitchCopy(language, '商务演示', 'Business presentation'),
       guidance: office ? commercialAdvisory[scenario] : undefined,
-      clientRequest: input.clientRequest, focus: input.focus,
-      pageCount: plan.pageCount, draftPageCount: plan.slides.filter(page => !isOutlineSourcePage(page)).length,
+      clientRequest: directedDocument ? publicPitchModelText(markdownSource(plan.prompt, plan.intake?.materials)?.instructions
+        ?? plan.prompt, false).slice(0, 1500) : input.clientRequest, focus: input.focus,
+      ...(directedDocument && { preferences: plan.intake?.answers.map(({ value }) => publicPitchModelText(value, false)) }),
+      pageCount: plan.pageCount, draftPageCount: Math.min(30, plan.slides.filter(page => !isOutlineSourcePage(page)).length),
       layoutCatalog: compactCatalogForScenario(scenario), factLedger: facts,
       ...(styleReferences.length ? { styleReferences } : {}),
       diagramSelection: '流程步骤选流程图，层层筛选选分层图，两个独立维度选四象限，治理职责选层级图，收益与代价选对照图。缺量化依据时保留定性关系。',
       marketMetrics: plan.marketSnapshot && [...new Set(plan.marketSnapshot.series.map(series => series.metric ?? 'rent'))],
       candidates: office ? plan.candidates.filter(({ id, name }) => publicPitchModelText(id, true) === id
         && publicPitchModelText(name, true) === name).map(({ id, name }) => ({ id, name })) : undefined,
-      slides: plan.slides.map(slide => isOutlineSourcePage(slide) ? { kind: slide.kind }
+      slides: plan.slides.slice(0, 30).map(slide => directedDocument || isOutlineSourcePage(slide) ? { kind: slide.kind }
         : { kind: slide.kind, role: publicPitchModelText(slide.purpose, office), defaultTitle: publicPitchModelText(slide.title, office) }),
     }),
   })).catch(() => undefined);
+  options.signal?.throwIfAborted();
+  const backing = sections.map(section => section.text).join('\n');
   const boundary = { language, factLedger,
     propertyEvidence: office ? [sourceText, ...plan.candidates.map(row => row.name)].join('\n') : undefined };
   const copy = (value: unknown, limit: number) => {
     if (typeof value !== 'string' || /[\r\n]/.test(value)) return;
     // The outline is reused by later model stages, so it only carries public copy.
-    const checked = advisoryCopy(restorePitchPlaceholders(value), limit, boundary);
+    const restored = restorePitchPlaceholders(value);
+    if (directedDocument) {
+      const text = directorHeading(restored);
+      return text.length <= limit && /[\p{L}]/u.test(text) && groundedDocumentCopy(text, backing, language, {
+        factLedger, allowOfficeTerms: true,
+      }) ? text : undefined;
+    }
+    const checked = advisoryCopy(restored, limit, boundary);
     return checked && (office || !officePitchContent.test(checked)) ? checked : undefined;
   };
-  const applied = applyOutlineCopy(plan, output, copy, new Set(facts.map(fact => fact.id)));
+  const applied = applyOutlineCopy(plan, output, copy, new Set(facts.map(fact => fact.id)),
+    directedDocument ? new Set(sectionDigest.map(section => section.id)) : undefined);
   if (!applied) return { ...plan, generationFallback: true as const };
   return { ...plan, title: applied.title, slides: applied.slides, engineMode: 'ai' as const,
+    directorProfile: applied.directorProfile ?? directorProfile,
+    ...(directedDocument && { documentMode: 'enrich' as const }),
     aiSummary: applied.summary,
     clientSummary: applied.summary ? office ? `${plan.clientSummary}\n${applied.summary}` : applied.summary : plan.clientSummary };
 }
@@ -571,7 +603,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const scenarioText = [input.prompt, ...cleaned.intake?.materials.map(material => material.text) ?? []].join('\n');
   const document = markdownSource(cleanPitchText(input.prompt).text, cleaned.intake?.materials);
   const explicitSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId);
-  const scenario = input.scenario ?? (useGuidance && document && input.commercialSources === false && !explicitSource ? 'general-document'
+  const scenario = input.documentMode === 'faithful' ? 'general-document' : input.scenario ?? (useGuidance && document && input.commercialSources === false && !explicitSource ? 'general-document'
     : pitchIntent(scenarioText, undefined, undefined, useGuidance && !hasOfficeSource).scenario);
   const internal = isNonOfficePitchScenario(scenario);
   const guided = internal || useGuidance;
@@ -600,7 +632,25 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     ?? (scenario === 'general-document' ? documentTheme(documentBrief?.instructions ?? input.prompt) : undefined)
     ?? 'colliers-official';
   if (internal) {
-    const documentPlan = scenario === 'general-document' ? buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count }) : undefined;
+    const documentMode = scenario === 'general-document' ? input.documentMode ?? 'enrich' : input.documentMode;
+    if (scenario === 'general-document' && !documentBrief && (modelWithheld || /^#{1,6}\s+[^\n]+\s*$/.test(prompt.text)))
+      throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
+    const mergedSources = documentMode === 'enrich'
+      ? reconcilePitchAttachments(input.prompt, input.intake?.materials ?? [], input.language) : undefined;
+    let documentPlan: ReturnType<typeof buildDocumentOutline> | undefined;
+    if (scenario === 'general-document' && (documentBrief || documentMode === 'faithful'
+      || input.intake?.answers.some(answer => answer.id === 'general-content'))) {
+      try {
+        documentPlan = buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count,
+          ...(mergedSources?.notes.length && {
+            prompt: mergedSources.prompt, intake: input.intake && { ...input.intake, materials: mergedSources.materials },
+          }) });
+      } catch (error) {
+        if (documentMode !== 'enrich' || !options.write || !(error instanceof Error)
+          || error.message !== 'PITCH_DOCUMENT_TOO_MANY_PAGES') throw error;
+      }
+    }
+    const differences = mergedSources?.notes ?? [];
     const outline = documentPlan?.outline
       ?? buildGuidedOutline(scenario, guidedTheme, input.language, count, { prompt: input.prompt, material: intakeText });
     const coverage = documentIntakeSummary(documentBrief);
@@ -610,9 +660,13 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     const plan = await writePitchOutline({
       ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
       intake: input.intake, commercialSources: input.commercialSources, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
+      ...(!documentPlan && scenario === 'general-document' && {
+        documentMode, directorProfile: inferDirectorProfile(input.prompt, intakeText),
+      }),
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
       candidates: [], engineMode: 'structured', modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
       dataNotes: [
+        ...differences,
         ...(coverage ? [pitchCopy(input.language, `使用 ${coverage.sections.length} 份原始资料${coverage.chapterCount ? `，共 ${coverage.chapterCount} 章` : ''}。`,
           `Uses ${coverage.sections.length} original documents${coverage.chapterCount ? ` with ${coverage.chapterCount} sections` : ''}.`)] : []),
         ...(pageNote ? [pageNote] : []),
@@ -620,6 +674,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
         ...(cleaned.removedMaterial ? [pitchCopy(input.language, '已略过重复或无有效文字的资料。', 'Duplicate or unreadable material was skipped.')] : []),
       ],
     }, options, { format: outline.title, clientRequest: publicRequest, readReferences: ports.readReferences });
+    if (plan.engineMode === 'ai' && pageNote) plan.dataNotes = plan.dataNotes.filter(note => note !== pageNote);
     return pitchOutlinePlanSchema.parse(plan);
   }
   const referral = input.handoff || input.projectId ? await ports.readHandoff?.(input) : undefined;
@@ -853,7 +908,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
     privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
     scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
-    authoring, commercialSources: input.commercialSources, intake: input.intake, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
+    authoring, commercialSources: input.commercialSources, intake: input.intake, documentMode: input.documentMode, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     ...(areaFromHeadcount && spec.headcount && { areaEstimate: { headcount: spec.headcount, sqmPerPerson: spec.areaPerPerson } }),
     assumptions: { areaSqm: guided ? material?.areaSqm ?? (areaFromHeadcount || 1) : intent.areaForCost,

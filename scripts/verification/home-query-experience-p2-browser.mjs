@@ -581,8 +581,12 @@ try {
       await send(session, 'CBD 最新正式季度的净有效租金是多少？', 'grounded');
       const answer = page.getByRole('article', { name: '本次问答', exact: true });
       const evidence = answer.getByRole('button', { name: '查看结论依据', exact: true });
-      const lead = await answer.getByText(groundedConclusion, { exact: true }).boundingBox();
-      const button = await evidence.boundingBox();
+      // The response can still be scrolling. Measure both edges in one layout frame.
+      const paragraph = answer.getByText(groundedConclusion, { exact: true });
+      await paragraph.waitFor();
+      await evidence.waitFor();
+      const [lead, button] = await evidence.evaluate((trigger, text) =>
+        [text, trigger].map(node => node.getBoundingClientRect().toJSON()), await paragraph.elementHandle());
       assert.ok(lead && button && Math.abs(lead.x - button.x) <= 2, 'conclusion evidence shares the paragraph left edge');
       assert.ok(button.y >= lead.y + lead.height - 2 && button.y - lead.y - lead.height < 20, 'conclusion evidence sits just below the paragraph');
       await evidence.click();

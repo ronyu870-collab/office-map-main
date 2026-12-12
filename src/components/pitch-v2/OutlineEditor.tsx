@@ -1,7 +1,7 @@
 'use client';
 
 import { startTransition, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, LockKeyhole, Sparkles, Trash2, X } from 'lucide-react';
 import {
   isNonOfficePitchScenario, isOutlineSourcePage, MAX_PITCH_CANDIDATES, MAX_PITCH_OUTLINE_BODY_PAGES, MAX_PITCH_OUTLINE_PAGES,
   pitchOutlinePlanSchema,
@@ -10,6 +10,7 @@ import {
 import type { OutlineEditResult } from '@/src/lib/pitch-v2/outline-edit';
 import { isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
 import { UNCONFIRMED_GUIDED_COST_INPUT } from '@/src/lib/pitch-v2/cost-model';
+import { inferDirectorProfile } from '@/src/lib/pitch-v2/director-profile';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import { isConsultingDiagramKind, MAX_LEASE_TERM_MONTHS, pitchVariants, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
@@ -61,24 +62,27 @@ function BuildingPicker({ plan, onChange }: Props) {
   </section>;
 }
 
-const visualNames = { chart: '数据图表', table: '对照表', diagram: '咨询图示', photo: '配图', metrics: '关键指标',
-  cards: '要点', timeline: '时间轴', text: '图文' } as const;
+const visualNames = { chart: '数据图表', table: '方案比选', diagram: '咨询图示', photo: '配图', metrics: '关键指标',
+  cards: '策略要点', timeline: '时间轴', text: '结论与论据' } as const;
 
 function outlineVisualLabel(slide: OutlineSlideDraft, template: PitchSlide) {
   if (isOutlineSourcePage(slide)) return '引用来源';
   if (isConsultingDiagramKind(slide.kind)) return slideNames[slide.kind];
-  if (slide.visualIntent) return visualNames[slide.visualIntent];
-  if (['chart-insight', 'cost-waterfall', 'renewal-relocation'].includes(slide.kind)) return visualNames.chart;
-  if (['comparison', 'cost-model', 'mep-esg'].includes(slide.kind)) return visualNames.table;
-  if (['timeline', 'workstream-roadmap'].includes(slide.kind)) return visualNames.timeline;
-  if (['location-schematic', 'stacking-plan', 'positioning-matrix', 'decision-matrix'].includes(slide.kind)) return visualNames.diagram;
-  if (['property-gallery', 'dual-showcase', 'monograph-spread'].includes(slide.kind) || ('image' in template && template.image)) return visualNames.photo;
+  if (slide.kind === 'executive-summary') return '董事会摘要';
+  if (slide.kind === 'cost-waterfall') return '财务瀑布图';
+  if (slide.kind === 'decision-matrix') return '加权评分矩阵';
+  if (slide.kind === 'kpi-showcase') return '核心指标速览';
+  if (slide.kind === 'freeform' || slide.kind === 'key-points') {
+    if (slide.visualIntent === 'photo' || 'image' in template && template.image) return '实景图文';
+    return slide.visualIntent ? visualNames[slide.visualIntent] : '结论与论据';
+  }
   return slideNames[slide.kind];
 }
 
-export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjusting?: (adjusting: boolean) => void }) {
+export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props & { lockedIds?: string[]; onAdjusting?: (adjusting: boolean) => void }) {
   const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
   const internal = isNonOfficePitchScenario(scenario);
+  const profile = plan.directorProfile ?? inferDirectorProfile(plan.prompt, plan.title);
   const document = scenario === 'general-document';
   const [kind, setKind] = useState<SlideKind>('freeform');
   const [after, setAfter] = useState('');
@@ -144,7 +148,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
     setAdjustment({ pending: true, message: '正在调整大纲…' });
     try {
       const { slides } = await pitchRequest<OutlineEditResult>('outline-edit', {
-        instruction: text, scenario, language: plan.language, modelWithheld: plan.modelWithheld, slides: plan.slides,
+        instruction: text, scenario, language: plan.language, modelWithheld: plan.modelWithheld, slides: plan.slides, ...(lockedIds?.length && { lockedIds }),
       }, controller.signal);
       if (controller.signal.aborted) return;
       if (latestPlan.current !== plan) {
@@ -152,7 +156,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
         return;
       }
       const bodyCount = slides.filter(slide => !isOutlineSourcePage(slide)).length;
-      const resized = slides.length !== plan.slides.length && !document;
+      const resized = slides.length !== plan.slides.length && (!document || Boolean(plan.directorProfile));
       const updated = pitchOutlinePlanSchema.parse({ ...plan, slides, pageCount: resized ? bodyCount : plan.pageCount });
       onChange(updated);
       setInstruction(value => value.trim() === text ? '' : value);
@@ -203,15 +207,6 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
 
   return <>
     <h1>演示蓝图</h1>
-    {plan.pageCount !== undefined && plan.pageCount !== currentBodyCount
-      && <p role="status">目标 {plan.pageCount} 页</p>}
-    {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
-      {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
-    </dl>}
-    <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
-      onCompositionStart={() => setComposingPageText(true)} onCompositionEnd={() => setComposingPageText(false)}
-      onChange={e => onChange({ ...plan, title: e.target.value, manualTitle: true })}/></label>
-    <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>
       <div className={styles.outlineAdjustment}>
         <label htmlFor={instructionId}>一句话 AI 调大纲</label>
         <div className={styles.outlineAdjustmentRow}>
@@ -229,8 +224,18 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
         </div>
         {adjustment && <p role={adjustment.error ? 'alert' : 'status'}>{adjustment.message}</p>}
       </div>
+    {plan.pageCount !== undefined && plan.pageCount !== currentBodyCount
+      && <p role="status">目标 {plan.pageCount} 页</p>}
+    {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
+      {criteria.map(item => <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
+    </dl>}
+    <label className={styles.titleLabel}>方案标题<input required maxLength={160} value={plan.title}
+      onCompositionStart={() => setComposingPageText(true)} onCompositionEnd={() => setComposingPageText(false)}
+      onChange={e => onChange({ ...plan, title: e.target.value, manualTitle: true })}/></label>
+    <div className={styles.columns}><section className={styles.pages}><h2>页面顺序 <span>{plan.slides.length} 页</span></h2>
       <ol onCompositionStart={() => setComposingPageText(true)} onCompositionEnd={() => setComposingPageText(false)}>{plan.slides.map((slide, i) => {
-        const source = isOutlineSourcePage(slide);
+        const locked = lockedIds?.includes(slide.id);
+        const source = isOutlineSourcePage(slide) || locked;
         const illustrated = templates.get(slide.id);
         const template = illustrated?.kind === slide.kind && illustrated.variant === slide.variant ? illustrated
           : variantSlide(createSlide(slide.kind, slide.id, examples, plan.language), slide.variant as PitchSlide['variant']);
@@ -240,7 +245,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
           </div>
           <div className={styles.pageFields}>
             <div className={styles.pageLabel}><span className={styles.number}>{String(i + 1).padStart(2, '0')}</span>
-              <span>{outlineVisualLabel(slide, template)}</span></div>
+              <span>{outlineVisualLabel(slide, template)}</span>{locked && <span><LockKeyhole size={14}/>已锁定</span>}</div>
             <textarea rows={1} required readOnly={source} aria-label={'第 ' + (i + 1) + ' 页标题'} value={slide.title} maxLength={160}
             ref={el => { if (el) inputRefs.current.set(slide.id, el); else inputRefs.current.delete(slide.id); }}
             onChange={e => updateSlide(slide.id, { title: e.target.value, manualTitle: true,
@@ -249,8 +254,8 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
             <textarea rows={2} required readOnly={source} aria-label={'第 ' + (i + 1) + ' 页要点'} value={slide.purpose} placeholder="这一页希望回答什么问题？" maxLength={300}
               onChange={e => updateSlide(slide.id, { purpose: e.target.value, manualPurpose: true })} /></div>
           <div className={styles.actions}>
-            <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={source || !i} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
-            <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={source || i === plan.slides.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
+            <button type="button" aria-label={'上移第 ' + (i + 1) + ' 页'} disabled={source || !i || lockedIds?.includes(plan.slides[i - 1]?.id)} onClick={() => move(i, -1)}><ArrowUp size={16}/></button>
+            <button type="button" aria-label={'下移第 ' + (i + 1) + ' 页'} disabled={source || i === plan.slides.length - 1 || lockedIds?.includes(plan.slides[i + 1]?.id)} onClick={() => move(i, 1)}><ArrowDown size={16}/></button>
             <button type="button" aria-label={'删除第 ' + (i + 1) + ' 页'} disabled={source || currentBodyCount <= 1}
               onClick={() => onChange({ ...plan, slides: plan.slides.filter(s => s.id !== slide.id) })}><Trash2 size={16}/></button>
           </div>
@@ -262,7 +267,16 @@ export function OutlineEditor({ plan, onChange, onAdjusting }: Props & { onAdjus
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
         <button type="button" onClick={add} disabled={!canAdd}>＋ 加一页</button></div>
-    </section><aside>{!internal && <BuildingPicker plan={plan} onChange={onChange}/>}
+    </section><aside><h2>AI 导演编排摘要</h2>
+      <dl className={styles.directorSummary}>
+        <div><dt>叙事主线</dt><dd>{plan.title}</dd></div>
+        <div><dt>叙事框架</dt><dd>{{SCQA:'情境、挑战与解答',PREP:'结论、依据与建议',STAR:'情境、任务、行动与成果',AIDA:'需求、价值与行动'}[profile.framework]}</dd></div>
+        <div><dt>视觉风格</dt><dd>{themeNames[plan.themeId]}</dd></div>
+      </dl>
+      <h3>全套视觉节奏</h3><div className={styles.rhythmStrip} aria-label="各页视觉节奏">
+        {plan.slides.map((slide, i) => <button type="button" key={slide.id} title={slide.title} aria-label={`定位第 ${i+1} 页`}
+          data-intent={slide.visualIntent ?? slide.kind} onClick={() => { const field=inputRefs.current.get(slide.id); field?.focus(); field?.scrollIntoView?.({block:'center'}); }} />)}
+      </div>{!internal && <BuildingPicker plan={plan} onChange={onChange}/>}
       <details><summary>{internal ? '方案配色' : '配色与测算条件'}</summary>
         <label>方案配色<select value={plan.themeId} onChange={e => onChange({ ...plan, themeId: e.target.value as PitchOutlinePlan['themeId'] })}>
           {Object.entries(themeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>

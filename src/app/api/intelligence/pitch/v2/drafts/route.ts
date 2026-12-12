@@ -1,3 +1,4 @@
+import { packDraft, unpackDraft } from '@/src/lib/pitch-v2/draft-packing';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import {
   cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
@@ -40,10 +41,12 @@ async function readInput<T>(request: Request, schema: z.ZodType<T>, maxBytes: nu
       }
       text += decoder.decode(value, { stream: true });
     }
-    const input = schema.safeParse(JSON.parse(text + decoder.decode()));
+    const raw = JSON.parse(text + decoder.decode());
+    if (raw?.draft) raw.draft = await unpackDraft(raw.draft);
+    const input = schema.safeParse(raw);
     return input.success ? { input: input.data } : { failure: invalid() };
-  } catch {
-    return { failure: invalid() };
+  } catch (error) {
+    return { failure: error instanceof RangeError ? tooLarge() : invalid() };
   } finally {
     reader.releaseLock();
   }
@@ -63,8 +66,13 @@ export const GET = withPitchRequest(async ({ client, getUserClient, actor, reque
     const { data, error } = await visible.select(metadata + ',payload')
       .eq('owner_id', actor.actorId).eq('organization_id', organizationId).eq('draft_id', id.data).abortSignal(request.signal).maybeSingle();
     if (error) return unavailable();
-    const item = cloudDraftPayloadSchema.nullable().safeParse(data);
-    return item.success ? pitchJson({ organizationId, item: item.data }) : unavailable();
+    if (data === null) return pitchJson({ organizationId, item: null });
+    const row = cloudDraftRowSchema.extend({ payload: z.unknown() }).safeParse(data);
+    if (!row.success) return unavailable();
+    const payload = await unpackDraft(row.data.payload).catch(() => null);
+    const item = cloudDraftPayloadSchema.safeParse({ ...row.data, payload });
+    if (!item.success || item.data.draft_id !== id.data) return unavailable();
+    return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(item.data.payload) } });
   }
   const { data, error } = await visible.select(metadata).eq('owner_id', actor.actorId).eq('organization_id', organizationId)
     .order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
@@ -77,10 +85,12 @@ export const PUT = withPitchRequest(async ({ client, actor, request }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
+  const payload = await packDraft({ ...input.draft, editStamp: undefined });
+  if (Buffer.byteLength(JSON.stringify(payload)) > maxCloudDraftBytes) return tooLarge();
   const { error, data } = await client.rpc('pitch_v2_draft_save', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,
     p_id: input.id, p_operation: input.operationId, p_expected: input.revision,
-    p_payload: { ...input.draft, editStamp: undefined },
+    p_payload: payload,
   }).abortSignal(request.signal);
   if (error) return draftFailure(error);
   const receipt = draftReceiptSchema.safeParse(data);

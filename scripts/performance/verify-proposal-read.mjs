@@ -72,7 +72,11 @@ try {
           return url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
         }
         if (url.origin === 'https://webapi.amap.com' && url.pathname === '/maps') {
-          return route.fulfill({ contentType: 'application/javascript', body: `(${installSyntheticMap.toString()})();` });
+          return route.fulfill({ contentType: 'application/javascript', body: `(${installSyntheticMap.toString()})();
+            // This fixture has no tile projection. Place its markers within the map, away from the camera controls.
+            const markerLayout = document.createElement('style');
+            markerLayout.textContent = '#map-container .amap-layer { position: absolute; top: 35%; left: 40%; }';
+            document.head.append(markerLayout);` });
         }
         if (url.origin !== 'https://example.supabase.co') return route.abort();
         const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, HEAD, OPTIONS, POST', 'access-control-allow-headers': '*' };

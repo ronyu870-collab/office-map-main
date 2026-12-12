@@ -11,3 +11,8 @@ PDF 使用 `NotoSansSC-PdfRegular.ttf`，来自 Google Fonts 的 Noto Sans SC Tr
 原始来源：https://github.com/google/fonts/blob/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf
 
 使用 FontTools 4.62.1：`instantiateVariableFont(font, {'wght': 400}, inplace=True, updateFontNames=True)` 后保存；产物 SHA-256 为 `c047e310a7bc5f52fcd27e4fe4ffc4e0ef7e386cddeb390e3c713a79f69b4825`。字体只用于服务端 PDF 子集嵌入，不在运行时联网下载，也不修改既有 PNG 字体。
+
+PPT Studio 的 PDF 衬线标题使用 `../pitch-fonts/NotoSerifSC-Pitch.ttf`，字体版权为 Adobe 2017–2024，随附 Google Fonts 的 SIL OFL 1.1 许可见 PITCH-SERIF-LICENSE。仅在标题需要时读取，导出时只嵌入使用到的字形。整段超出覆盖范围时回退到 Noto Sans SC。网页不下载此文件。
+
+- 上游 [Google Fonts Noto Serif SC](https://github.com/google/fonts/blob/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf) 的 SHA-256 为 `050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9`。
+- 使用 FontTools 4.62.1，加载时设置 `recalcTimestamp=False`。先用 `subset.Subsetter` 关闭 hinting，保留 GB2312 可解码字符及 U+0020–00FF、U+2000–206F、U+3000–303F、U+FF01–FFEE。再执行 `instantiateVariableFont(font, {'wght': 400}, inplace=True, updateFontNames=True)`。产物覆盖 7,812 个码位，SHA-256 为 `e2d8be7fbb085599c4edc5825ca590889f048ef77846d13a29cec164bb9aded3`。

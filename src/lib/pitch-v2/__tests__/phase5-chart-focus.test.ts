@@ -89,7 +89,10 @@ describe('native chart category highlights', () => {
     }
     const first = await accentOffset(0);
     const second = await accentOffset(1);
-    expect(await accentOffset()).toEqual([]);
+    // Without a category selection the primary series and its legend use the theme accent.
+    const primarySeries = await accentOffset();
+    expect(primarySeries).toHaveLength(3);
+    expect(primarySeries).toEqual(expect.arrayContaining([...first, ...second]));
     expect(first).toHaveLength(1);
     expect(second).toHaveLength(1);
     expect(first[0]).toBeLessThan(second[0]);

@@ -77,38 +77,62 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-it('先发大纲，以三页并发完成即推送，带回有签名的完整成稿', async () => {
-  const releases = new Map<string, () => void>();
-  let active = 0, peak = 0;
-  write.mockImplementation(async ({ stage, brief }) => {
+it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送其余成稿', async () => {
+  const ids = Array.from({ length: 15 }, (_, i) => `page-${i + 1}`);
+  const input = { ...plan, slides: ids.map((id, i) => ({ ...plan.slides[0], id,
+    ...(i === 8 && { locked: true as const, title: '已确认的原始交付安排' }),
+  })) };
+  const gate = Promise.withResolvers<void>();
+  const calls: string[][] = [];
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  let active = 0, peak = 0, fastPages = 0;
+  write.mockImplementation(async ({ stage, brief, batch }) => {
     if (stage !== 'pages') return { insights: {} };
-    const [id, ...extra] = requestedPages(brief);
-    expect(extra).toEqual([]);
+    const pages = requestedPages(brief);
+    calls.push(pages);
+    expect(pages.length).toBeLessThanOrEqual(3);
+    expect(JSON.parse(brief).storyline).toMatchObject({ sequence: expect.arrayContaining([{ id: 'page-9', title: '已确认的原始交付安排' }]) });
     peak = Math.max(peak, ++active);
-    await new Promise<void>(resolve => releases.set(id, resolve));
-    active--;
-    return { pages: id === 'third' ? [{ pageId: id, points: 'invalid' }] : [contents(id)] };
+    try {
+      if (pages.includes('page-6')) {
+        await gate.promise;
+        if (batch?.retry) expect(pages).toEqual(['page-6']);
+        throw new DOMException('provider timed out', 'TimeoutError');
+      }
+      await new Promise(resolve => setTimeout(resolve, 6));
+      return { pages: pages.map(contents) };
+    } finally { active--; }
   });
-  const response = await send({ plan });
-  expect(response.headers.get('content-type')).toContain('text/event-stream');
-  const reader = readEvents(response);
-  expect((await reader.next())?.type).toBe('stage');
-  expect((await reader.next())?.type).toBe('evidence_ready');
-  expect(await reader.next()).toMatchObject({ type: 'outline_ready', outline: { slides: plan.slides.map(({ id, title }) => ({ id, title })) } });
-  await vi.waitFor(() => expect([...releases.keys()]).toEqual(['first', 'second', 'third']));
-  for (const id of ['second', 'third', 'fourth', 'fifth', 'first']) {
-    await vi.waitFor(() => expect(releases.has(id)).toBe(true));
-    releases.get(id)!();
-    expect(await reader.next()).toMatchObject({ type: 'slide_ready', slideId: id, index: plan.slides.findIndex(page => page.id === id),
-      total: 5, source: id === 'third' ? 'structured' : 'ai', fallback: id === 'third' });
-  }
-  const done = await reader.next();
-  expect(done).toMatchObject({ type: 'done', deck: { generation: { fallbackPageIds: ['third'] } } });
-  if (done?.type !== 'done') throw new Error('Expected a final deck');
-  expect(done.deck.slides.map(({ id }) => id)).toEqual(plan.slides.map(({ id }) => id));
-  expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
-  expect(await reader.next()).toBeUndefined();
-  expect(peak).toBe(3);
+  const reader = readEvents(await send({ plan: input }));
+  try {
+    for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
+    const events: PitchGenerationEvent[] = [];
+    for (let event = await reader.next(); event; event = await reader.next()) {
+      events.push(event);
+      if (event.type === 'slide_ready' && event.source === 'ai' && ++fastPages === 3) gate.resolve();
+    }
+    const ready = events.flatMap(event => event.type === 'slide_ready' ? [event] : []);
+    expect(ready).toHaveLength(15);
+    expect(ready.filter(event => event.source === 'ai')).toHaveLength(13);
+    expect(ready.find(event => event.slideId === 'page-9')).toMatchObject({ source: 'structured', fallback: false,
+      slide: { locked: true, title: '已确认的原始交付安排' } });
+    expect(ready.filter(event => event.fallback).map(event => event.slideId)).toEqual(['page-6']);
+    expect(events.filter(event => event.type === 'slide_retrying').map(event => event.slideId)).toEqual(['page-4', 'page-5', 'page-6']);
+    expect(calls.filter(batch => batch.includes('page-6'))).toEqual([['page-4', 'page-5', 'page-6'], ['page-6']]);
+    expect(calls.flat()).not.toContain('page-9');
+    expect(peak).toBe(3);
+    const done = events.at(-1);
+    if (done?.type !== 'done') throw new Error('Expected a final deck');
+    expect(done.deck.slides.map(({ id }) => id)).toEqual(ids);
+    expect(done.deck.generation).toMatchObject({ fallback: true, fallbackPageIds: ['page-6'] });
+    expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'pitch_page_fallback', pageId: 'page-6', reason: 'timeout' }));
+  } finally { gate.resolve(); await reader.cancel(); log.mockRestore(); }
+});
+
+it('正文全部通过时明确返回 fallback false', async () => {
+  const events = await collect(await send({ plan }));
+  expect(events.at(-1)).toMatchObject({ type: 'done', deck: { generation: { fallback: false, fallbackPageIds: [] } } });
 });
 
 it('保留原 JSON 形状，重试只写目标页且重签来源回执', async () => {
@@ -208,8 +232,10 @@ it.each(['request', 'reader'])('客户端中止 %s 时取消在途写作且不�
     signals.push(signal!);
     return new Promise(resolve => signal!.addEventListener('abort', () => resolve(undefined), { once: true }));
   });
-  const reader = readEvents(await send({ plan }, true, controller.signal));
+  const reader = readEvents(await send({ plan: { ...plan, slides: [...plan.slides, ...plan.slides.map(page => ({ ...page, id: page.id + '-next' }))] } }, true, controller.signal));
   for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
+  // A backpressured SSE stream only starts a batch after the client reads its progress.
+  for (let i = 0; i < 9; i++) expect((await reader.next())?.type).toBe('slide_writing');
   await vi.waitFor(() => expect(signals).toHaveLength(3));
   if (method === 'request') controller.abort();
   else await reader.cancel();
@@ -237,10 +263,10 @@ it('直接从 brief 生成时，默认 JSON 与 SSE 保留 plan 和 deck', async
   expect(events.at(-1)).toMatchObject({ type: 'done', plan: { scenario: 'project-review' }, deck: { scenario: 'project-review' } });
 });
 
-it('首次重试旧稿时保留其他规则页的重试入口，再次回退时保留手改页和回执', async () => {
+it('重试时仅保留有明确记录的其他失败页入口，再次回退时保留手改页和回执', async () => {
   const original = pitchDeckSchema.parse(await (await send({ plan }, false)).json());
   const deck = { ...original, slides: original.slides.map(page => page.id === 'second' ? { ...page, title: '手改交接标题' } : page),
-    generation: { engineMode: 'ai', fallback: true, pageSources: { first: 'ai', second: 'structured', third: 'structured', fourth: 'ai', fifth: 'ai' } } };
+    generation: { engineMode: 'ai', fallback: true, fallbackPageIds: ['second', 'third'], pageSources: { first: 'ai', second: 'structured', third: 'structured', fourth: 'ai', fifth: 'ai' } } };
   const success = pitchDeckSchema.parse(await (await send({ plan, deck, retrySlideId: 'second' }, false)).json());
   expect(success.generation).toMatchObject({ fallback: true, fallbackPageIds: ['third'] });
   expect(success.slides[2]).toEqual(deck.slides[2]);
@@ -262,16 +288,18 @@ it('办公洞察慢响应不阻塞后续逐页写作，依赖洞察的页仍可�
   const writing = vi.fn();
   write.mockImplementation(async ({ stage, brief }) => {
     if (stage === 'insights') return insights.promise;
-    const [id] = requestedPages(brief);
-    writing(id);
-    return ['requirements', 'compare', 'cost'].includes(id) ? undefined : { pages: [contents(id)] };
+    const ids = requestedPages(brief);
+    ids.forEach(id => writing(id));
+    return { pages: ids.filter(id => !['requirements', 'compare', 'cost'].includes(id)).map(contents) };
   });
   const reader = readEvents(await send({ plan: input }));
   try {
     for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
     // Even pages already waiting to be delivered cannot hold a model-writing slot.
+    let next = await reader.next();
+    while (next?.type === 'slide_retrying' || next?.type === 'slide_writing') next = await reader.next();
     await vi.waitFor(() => expect(writing).toHaveBeenCalledWith('fifth'));
-    expect(await reader.next()).toMatchObject({ type: 'slide_ready', slideId: expect.not.stringMatching(/^opening$/) });
+    expect(next).toMatchObject({ type: 'slide_ready', slideId: expect.not.stringMatching(/^opening$/) });
     insights.resolve({ insights: { 'opening.summary': '先按交付条件筛选候选楼宇' } });
     const delivered = [];
     for (let event = await reader.next(); event; event = await reader.next()) delivered.push(event);

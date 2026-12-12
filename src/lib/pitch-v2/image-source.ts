@@ -19,7 +19,14 @@ export function localPitchImagePath(src: string) {
 }
 
 export function pitchMediaIdentity(src: string) {
-  if (isMediaImageUrl(src)) return 'media:' + src.split('/colliers-media-library/')[1].toLowerCase();
+  // A theme photo is an offline copy of the same numbered catalog asset.
+  const local = src.match(/^\/?pitch-studio\/theme-photography\/([a-z\d-]+-\d{3})\.webp$/i);
+  if (local) return 'asset:' + local[1].toLowerCase();
+  if (isMediaImageUrl(src)) {
+    const path = src.split('/colliers-media-library/')[1].toLowerCase();
+    const asset = path.match(/^([a-z\d-]+)\/\1-(\d{3})(?:-|\.)/);
+    return asset ? 'asset:' + asset[1] + '-' + asset[2] : 'media:' + path;
+  }
   if (/^data:/i.test(src)) return src;
   try { return decodeURIComponent(src).replace(/^\//, ''); } catch { return src; }
 }

@@ -1,3 +1,4 @@
+import { publicPitchComparison, publicPitchDeckText, pitchSlideHasRestrictedData } from './published-copy';
 import { normalizePitchChart } from './chart-safety';
 import { distinctDocumentTimelines } from './business-slides';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
@@ -36,14 +37,26 @@ function prepareChart(chart: PitchChart) {
 }
 
 export function preparePitchExportDeck(deck: PitchDeck) {
-  const safe = cleanTextFields(deck) as PitchDeck;
+  const safe = cleanTextFields(publicPitchDeckText(deck)) as PitchDeck;
   const defaultTitle = pitchCopy(safe.language, '演示页面', 'Slide');
   const title = (value: string) => {
     const cleaned = cleanPitchXmlText(value).trim();
     return /[^\s\p{Cf}]/u.test(cleaned) ? cleaned : defaultTitle;
   };
   const slides = safe.slides.map((page, index) => {
-    const slide = { ...page, title: title(deck.slides[index].title) };
+    const slide = { ...page, title: title(page.title) };
+    const original = deck.slides[index];
+    if (slide.kind === 'comparison' && original.kind === 'comparison' && !pitchSlideHasRestrictedData(original)) {
+      const publicTable = publicPitchComparison(original);
+      if (publicTable) {
+        const { columns, options } = publicPitchDeckText(publicTable) as typeof publicTable;
+        return { ...slide, columns, options };
+      }
+    }
+    if (pitchSlideHasRestrictedData(original) || slide.kind === 'comparison') return {
+      id: slide.id, kind: 'freeform' as const, variant: 'two-column-story' as const, title: slide.title,
+      sections: [{ heading: pitchCopy(safe.language, '敏感数据已遮蔽', 'Sensitive data removed'), body: '—' }],
+    };
     if (slide.kind === 'spotlight' && slide.image && /^data:/i.test(slide.image.src) && !isPlausiblePitchImage(slide.image.src)) {
       return { ...slide, variant: 'data-only' as const, image: undefined };
     }
@@ -65,5 +78,5 @@ export function preparePitchExportDeck(deck: PitchDeck) {
     return slide;
   });
   const pages = safe.scenario === 'general-document' ? distinctDocumentTimelines(slides) : slides;
-  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(deck.title), slides: pages }));
+  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(safe.title), slides: pages }));
 }

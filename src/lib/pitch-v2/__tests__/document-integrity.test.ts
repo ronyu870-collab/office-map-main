@@ -84,8 +84,8 @@ describe('document integrity through guided generation and export', () => {
     const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
     const deck = await generateDeckFromOutline(plan, ports, { write });
 
-    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'document-enrich', batch: expect.objectContaining({ retry: 'fact_guard_rejected' }) }));
+    expect(deck.generation).toMatchObject({ engineMode: 'ai', enriched: true, fallback: true, fallbackPageIds: [rule.id] });
     const protectedOriginal = original.slides.find(page => page.id === rule.id)!;
     const protectedAfter = deck.slides.find(page => page.id === rule.id)!;
     expect({ ...protectedAfter, speakerNotes: undefined }).toEqual({ ...protectedOriginal, speakerNotes: undefined });
@@ -120,7 +120,7 @@ describe('document integrity through guided generation and export', () => {
       items: [{ sourceIndex: 0, heading: changes[0], body: changes[1] }, { heading: 'Reminder', body: changes[2] }],
     }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: [pageId] });
     expect(deck.slides).toEqual(original.slides);
   });
 
@@ -179,7 +179,7 @@ describe('document integrity through guided generation and export', () => {
     expect(notes.match(/北区冷机停机/g)).toHaveLength(1);
     expect(notes).not.toContain('Internal machine example');
     expect(deck.slides.filter(page => page.kind === 'timeline')).toHaveLength(2);
-    const packet = write.mock.calls[0][0].brief;
+    const packet = write.mock.calls.map(([call]) => call.brief).join('\n');
     for (const term of terms) expect(packet).toContain(term);
     expect(packet).not.toContain('Internal machine example');
     expect(new Set(deck.slides.map(page => page.id)).size).toBe(deck.slides.length);
@@ -216,14 +216,14 @@ describe('remaining document audit cases', () => {
   it.each([
     ['行政活动预算', '## 会务采购\n- 会务场地租赁预算：人民币 18,500 元。\n- 茶歇预算：人民币 2,500 元。\n\n## 筹备安排\n签到台在二层大厅。', ['18,500', '2,500', '签到台']],
     ['校招培训经费', '## 校招活动场地租金\n- 校招活动场地租赁金额：人民币 48,500 元。\n- 校招活动场地需要无障碍通道。\n\n## 宣讲流程\n- 人事组先检查投影机。', ['48,500', '无障碍通道', '检查投影机']],
-  ])('admits event venue budgets and requirements from %s while excluding tenant rents', async (title, chapters, expected) => {
+  ])('admits event venue budgets and requirements from %s alongside authored tenant rents', async (title, chapters, expected) => {
     const plan = await outline({ prompt: `# ${title}\n${chapters}\n\n## 写字楼方案\n- 办公选址租金预算：人民币 96,400 元。\n` });
     const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [] });
     await generateDeckFromOutline(plan, ports, { write });
-    expect(write).toHaveBeenCalledOnce();
-    const { brief } = write.mock.calls[0][0];
+    expect(write).toHaveBeenCalled();
+    const brief = write.mock.calls.map(([call]) => call.brief).join('\n');
     for (const word of expected) expect(brief).toContain(word);
-    expect(brief).not.toContain('96,400');
+    expect(brief).toContain('96,400');
   });
 
   it.each([
@@ -292,7 +292,8 @@ describe('remaining document audit cases', () => {
       expect(copy).toContain('north parking area');
     }
     const offline = await generateDeckFromOutline(plan, ports);
-    expect(offline.generation).toMatchObject({ fallback: true });
+    expect(offline.generation?.fallbackPageIds ?? []).toEqual([]);
+    expect(offline.generation?.fallback).not.toBe(true);
     expect(JSON.stringify(offline.slides)).toContain('从北门楼梯有序撤离');
   });
 

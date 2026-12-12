@@ -196,3 +196,31 @@ it('确认的链接到期后用同样条件重签也会换请求 ID', async () =
     expect(posts[0].requestId).not.toBe(posts[1].requestId);
   } finally { vi.mocked(Date.now).mockRestore(); }
 });
+
+it.each([
+  { projectVersion: 0, audienceAllowed: true, pages: [{ reasons: [] }] },
+  { projectVersion: 7, audienceAllowed: true, pages: [] },
+  { projectVersion: 7, audienceAllowed: true, pages: [{ reasons: ['internal'] }] },
+  { projectVersion: 7, audienceAllowed: false, pages: [{ reasons: [] }] },
+])('快捷核验拒绝不合规的已保存版本 %j', async report => {
+  const read = vi.fn(async () => Response.json(report));
+  vi.stubGlobal('fetch', read);
+  render(<ClientShareMenu projectIdToCheck={shareId} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name: '核验已保存的对客稿' }));
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.queryByRole('button', { name: publish })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('快捷核验使用已审核版本，同时允许改选对客项目', async () => {
+  const pick = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ projectVersion: 7, audienceAllowed: true, pages: [{ reasons: [] }] })));
+  render(<ClientShareMenu projectIdToCheck={shareId} onPickProject={pick} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(screen.getByRole('button', { name: '选择对客项目' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '核验已保存的对客稿' }));
+  expect(await screen.findByText(/分享项目第 7 版/)).toBeVisible();
+  expect(screen.getByRole('button', { name: publish })).toBeDisabled();
+  expect(copied).not.toHaveBeenCalled();
+});

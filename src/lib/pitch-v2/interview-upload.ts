@@ -1,14 +1,15 @@
+import { briefTableText } from './brief-table';
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { openSafeArchive, paragraphText } from '@/src/lib/intelligence/knowledge/safeArchive';
+import { children, first, openSafeArchive, paragraphText } from '@/src/lib/intelligence/knowledge/safeArchive';
 import { readPitchBriefDocument } from './brief-files';
 import { extractBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
-import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from './intake';
+import { cleanPitchText, MAX_PITCH_MATERIAL_LENGTH } from './intake';
 import { withInterviewDeadline } from './interview-deadline';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchInterviewRequestSchema, type PitchInterviewNotice, type PitchInterviewRequest } from './interview';
 
-const jsonLimit = 512 * 1024;
+const jsonLimit = 3 * 1024 * 1024;
 const uploadLimit = 4 * 1024 * 1024;
 const uploadsMax = 6;
 const readDuration = 9_000;
@@ -59,11 +60,15 @@ async function readDocument(file: File, signal: AbortSignal) {
     const archive = await openSafeArchive(bytes);
     signal.throwIfAborted();
     if (/\.docx$/i.test(file.name)) {
-      const { text, privateMaterial, redactedContact } = cleanPitchText(paragraphText(archive.xml('word/document.xml')));
+      const document = first(archive.xml('word/document.xml'), 'body');
+      const content = document?.children.map(block => block.name === 'tbl'
+        ? briefTableText(children(block, 'tr').map(row => children(row, 'tc').map(paragraphText)))
+        : paragraphText({ name: 'body', attrs: {}, value: '', children: [block] })).join('\n\n') ?? '';
+      const { text, privateMaterial, redactedContact, redaction } = cleanPitchText(content);
       const material = mergeBriefMaterials([extractBriefMaterial(text), {
         markets: [], quotes: [], review: privateMaterial ? ['private-boundary'] : undefined,
       }]);
-      return { text, material, redactedContact };
+      return { text, material, redactedContact, redaction };
     }
     for (const name of archive.names) archive.read(name);
   }
@@ -108,7 +113,7 @@ async function addDocuments(input: PitchInterviewRequest, files: File[], signal:
     }
     const text = document?.text ?? '';
     const redactedContact = label.redactedContact || document?.redactedContact;
-    if (text.length > MAX_PITCH_BRIEF_LENGTH) {
+    if (text.length > MAX_PITCH_MATERIAL_LENGTH) {
       notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'material-limited'));
       continue;
     }
@@ -119,7 +124,7 @@ async function addDocuments(input: PitchInterviewRequest, files: File[], signal:
       notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'empty-material'));
       continue;
     }
-    intake.materials.push({ name, text });
+    intake.materials.push({ name, text, ...(document?.redaction.count && { redaction: document.redaction }) });
   }
   return { input: { ...input, intake }, notices, materials: retained };
 }

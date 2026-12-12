@@ -1,3 +1,4 @@
+import { createSlide, variantSlide } from '@/src/components/pitch-v2/slide-templates';
 import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { z } from 'zod';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
@@ -223,6 +224,36 @@ export function reusablePitchSlide(input: unknown): PitchSlide | undefined {
   if (result.success) return result.data;
 }
 
+// Build a fresh, editable template. No arbitrary string, coordinate, media URL,
+// customer identifier or measure is projected from the source, including legacy rows.
+export function teamSlideSkeleton(input: unknown): PitchSlide | undefined {
+  if (isRestrictedTeamSlide(input)) return;
+  const parsed = pitchSlideSchema.safeParse(input);
+  if (!parsed.success) return;
+  const source = parsed.data;
+  const page = variantSlide(createSlide(source.kind, 'team-template', []), source.variant);
+  const point = (_: unknown, i: number) => ({ heading: '论点' + (i + 1), body: '填写支撑依据' });
+  if (page.kind === 'cover') {
+    return { id: page.id, kind: page.kind, variant: page.variant, title: page.title, recommendation: '填写本次提案的核心建议。' };
+  }
+  if (page.kind === 'key-points' && source.kind === page.kind) page.points = source.points.map(point);
+  if (page.kind === 'freeform' && source.kind === page.kind) page.sections = source.sections.map(point);
+  if (page.kind === 'chart-insight' && source.kind === page.kind) {
+    const { type, changes } = source.chart;
+    const axis = { name: '指标', unit: '示例', values: [3, 2, 1] };
+    const multiple = type === 'combo' || type === 'stacked-bar';
+    page.chart = {
+      type, categories: ['甲', '乙', '丙'], unit: '示例',
+      series: [{ name: '示例指标', values: [1, 2, 3] }, ...(multiple ? [{ name: '对照指标', values: axis.values }] : [])],
+      ...(type === 'combo' && { secondaryUnit: '%' }),
+      ...((type === 'bubble' || type === 'scatter') && { xAxis: axis }),
+      ...(type === 'bubble' && { size: axis }),
+      ...(type === 'horizontal-bar' && changes && { changes: axis }),
+    };
+  }
+  return reusablePitchSlide(page);
+}
+
 export const teamSlideSchema = z.object({
   id: z.uuid(),
   slide: pitchSlideSchema,
@@ -233,12 +264,14 @@ export type TeamSlide = z.infer<typeof teamSlideSchema>;
 export function readTeamSlide(input: unknown): TeamSlide | undefined {
   if (isRestrictedTeamSlide(input)) return;
   const parsed = teamSlideSchema.safeParse(input);
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success) return;
+  const slide = teamSlideSkeleton(parsed.data.slide);
+  if (slide) return { ...parsed.data, slide };
 }
 export const teamSlidesSchema = z.object({
   items: z.array(z.unknown()).max(60).transform(items => items.flatMap(item => readTeamSlide(item) ?? [])),
 });
 export const teamSlideWriteSchema = z.strictObject({
-  id: z.uuid(), slide: z.unknown(), source: sourceSchema.optional(),
+  id: z.uuid(), slide: z.unknown(), tags: z.array(referenceTagSchema).max(8).optional(), source: sourceSchema.optional(),
   scenario: pitchScenarioSchema.optional(), themeId: pitchThemeIdSchema.optional(),
 });

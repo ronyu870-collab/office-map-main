@@ -345,11 +345,11 @@ describe('PPT Studio general Markdown department stress', () => {
       ],
     });
     const { deck } = await generate(chineseOnboarding, { write });
-    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls.map(([request]) => request.stage)).toEqual(['outline', 'document-translation']);
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'document-translation', language: 'en',
       brief: expect.stringContaining('请携带报到材料') }));
-    expect(write.mock.calls[0][0].brief).not.toContain('李小花');
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', fallback: true });
+    for (const [request] of write.mock.calls) expect(request.brief).not.toContain('李小花');
+    expect(deck.generation).toMatchObject({ engineMode: 'ai', fallback: true, fallbackPageIds: expect.any(Array) });
     expect(deck.slides.slice(1, -1).map(page => [page.title, page.speakerNotes])).toEqual([
       ['Joining arrangements', expect.stringContaining('Bring the onboarding documents.')], ['Section 2', placeholder], ['Section 3', placeholder],
     ]);
@@ -361,7 +361,7 @@ describe('PPT Studio general Markdown department stress', () => {
     expect(rejected.deck.slides[1]).toMatchObject({ title: 'Section 1', speakerNotes: placeholder });
     const unavailable = vi.fn<PitchWritingPort>().mockRejectedValue(new Error('writer unavailable'));
     const degraded = await generate(chineseOnboarding, { write: unavailable });
-    expect(degraded.deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    expect(degraded.deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: expect.any(Array) });
     expect(degraded.deck.slides.slice(1, -1).map(page => page.title)).toEqual(sectionTitles);
   });
 
@@ -458,8 +458,8 @@ describe('PPT Studio general Markdown department stress', () => {
       pages: [{ pageId: 'markdown-1', factIds: ['f9999'], title: '99.9% ROI', body: 'Harvard endorsed Phantom Tower' }],
     });
     const { deck, outline } = await generate({ prompt }, { write });
-    expect(write).toHaveBeenCalledOnce();
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    expect(new Set(write.mock.calls.map(([request]) => request.stage))).toEqual(new Set(['outline', 'document-enrich']));
+    expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: expect.arrayContaining(['markdown-1']) });
     expect(deck.slides.slice(1, -1).map(page => page.title)).toEqual(['受众与渠道', '活动发布', '内容复盘']);
     let current = deck;
     const activeSlideId = deck.slides[1].id;

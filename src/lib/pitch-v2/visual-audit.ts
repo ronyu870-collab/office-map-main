@@ -3,8 +3,8 @@ import { monographImageSlots } from './bid-pages';
 import { layoutProjectedLocation } from './location-projection';
 import { editPlainPitchText, encodePitchRuns, pitchTextRuns, plainPitchText, simplifyPitchSelection, slicePitchRuns } from './emphasis';
 import { pitchCopy } from './locale';
-import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph } from './text-layout';
-import { layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
+import { pitchProtectedRanges, estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph } from './text-layout';
+import { pitchCanvas, layoutPitchPage, pitchLocationGraphic, pitchStackingGraphicHeight, pitchTypography, type PitchMark } from './themes';
 import { contiguousFloors, isAdvancedChart, layoutChartGraphic, stackingRowHeight, stackingSplitIndex } from './commercial-graphics';
 import { isConsultingDiagramKind, pitchDeckSchema, pitchSlideSchema, pitchVariants, type PitchDeck, type PitchSlide } from './types';
 import type { PitchLanguage } from './locale';
@@ -22,7 +22,7 @@ export interface VisualAuditIssue {
   id: string;
   slideId: string;
   slideIndex: number;
-  kind: 'missing-photo' | 'text-overflow' | 'crowded-comparison' | 'long-decimal' | 'sparse-body';
+  kind: 'text-wall' | 'missing-photo' | 'text-overflow' | 'crowded-comparison' | 'long-decimal' | 'sparse-body';
   message: string;
   suggestion: string;
   autoFixable: boolean;
@@ -491,6 +491,10 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
     }
 
     const overflowCount = pageOverflow(deck, slide, slideIndex);
+    if (!overflowCount && wallItems(slide)) {
+      issues.push({ id: slide.id + ':wall', slideId: slide.id, slideIndex, kind: 'text-wall',
+        message: `第 ${pageNum} 页正文过长，投屏时难以扫读。`, suggestion: '先精炼要点，必要时拆成总览和细项。', autoFixable: !protectedVisualPage(slide) });
+    }
     if (overflowCount > 0) {
       const fixable = !protectedVisualPage(slide) && (roomierPage(deck, slide, slideIndex) !== slide
         || measuredFields(deck, slide, slideIndex).some(({ path, original }) => path !== 'title' || removeVisualRepetition(original) !== original)
@@ -528,7 +532,7 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
 export function hasPitchVisualRegression(before: PitchDeck, after: PitchDeck) {
   const knownIssues = new Set(auditPitchDeck(before).map(issue => issue.id));
   const issues = auditPitchDeck(after);
-  if (issues.some(issue => issue.kind !== 'sparse-body' && !knownIssues.has(issue.id))) return true;
+  if (issues.some(issue => issue.kind !== 'sparse-body' && issue.kind !== 'text-wall' && !knownIssues.has(issue.id))) return true;
   const overflowing = new Set(issues.filter(issue => issue.kind === 'text-overflow').map(issue => issue.slideId));
   const originalPages = new Map(before.slides.map((slide, index) => [slide.id, { slide, index }]));
   return after.slides.some((slide, index) => {
@@ -848,7 +852,7 @@ export type PitchVisualSplitWriter = (input: {
   title: string; items: (VisualItem & { index: number })[]; language?: PitchLanguage; signal?: AbortSignal;
 }) => Promise<unknown>;
 
-type VisualScope = { eligible?: ReadonlySet<string>; protectedPageIds?: ReadonlySet<string> };
+type VisualScope = { delivery?: boolean; eligible?: ReadonlySet<string>; protectedPageIds?: ReadonlySet<string> };
 type VisualHealingOptions = VisualScope & {
   allowSplit?: boolean; write?: PitchVisualCompressionWriter; split?: PitchVisualSplitWriter; ledger?: VerifiedFactLedger;
   resolveLedger?: (slide: PitchSlide) => VerifiedFactLedger | undefined; signal?: AbortSignal;
@@ -940,11 +944,16 @@ function editVisualField(slide: PitchSlide, path: string, text: string) {
   return copy;
 }
 
-function measuredFields(deck: PitchDeck, slide: PitchSlide, index: number): MeasuredField[] {
+function measuredFields(deck: PitchDeck, slide: PitchSlide, index: number, delivery = false): MeasuredField[] {
   const marks = layoutPitchPage(deck, slide, index).marks;
   const overflowing = marks.flatMap((mark, index) => mark.kind === 'text' && textMarkOverflow(mark) > 0 ? [{ index, mark }] : []);
-  if (!overflowing.length) return [];
   const results: MeasuredField[] = [];
+  if (delivery) wallItems(slide)?.forEach((item, i) => {
+    const original = plainPitchText(item.body);
+    if (original.length >= 260) results.push({ path: (slide.kind === 'freeform' ? 'sections.' : 'points.') + i + '.body',
+      value: item.body, original, maxCharacters: 158, maxLines: 5, contact: contactVisualHeading(item.heading) });
+  });
+  if (!overflowing.length) return results;
   const probe = '视觉排版核对字段';
   function visit(node: unknown, path: string[], contact = false) {
     const key = path.at(-1);
@@ -1077,7 +1086,7 @@ function applyVisualCompression(deck: PitchDeck, slide: PitchSlide, index: numbe
   const after = new Map<string, number>();
   const original = pageOverflow(deck, slide, index, before);
   const measured = pageOverflow(deck, checked.data, index, after);
-  return measured < original && [...after].every(([slot, overflow]) => overflow <= (before.get(slot) ?? 0)) ? checked.data : slide;
+  return (measured < original || !measured && wallItems(slide) && !wallItems(checked.data)) && [...after].every(([slot, overflow]) => overflow <= (before.get(slot) ?? 0)) ? checked.data : slide;
 }
 
 function splitItems(slide: PitchSlide) {
@@ -1178,17 +1187,141 @@ function acceptedVisualPage(deck: PitchDeck, original: PitchSlide, candidate: Pi
   return candidate.variant !== original.variant && pageOverflow(deck, candidate, index) ? original : candidate;
 }
 
+// A paragraph can technically fit at minimum size and still be unreadable in a meeting.
+function wallItems(slide: PitchSlide) {
+  const items = visualBodyItems(slide);
+  return items?.some(item => plainPitchText(item.body).length >= 260) ? items : undefined;
+}
+
+function retainOriginal(original: PitchSlide, slide: PitchSlide, fields: MeasuredField[]) {
+  if (slide === original || !fields.length) return slide;
+  const copy = fields.map(field => field.original).join('\n');
+  if (slide.speakerNotes?.includes(copy)) return slide;
+  return { ...slide, speakerNotes: [original.speakerNotes, copy].filter(Boolean).join('\n\n') };
+}
+
+function deliveryParts(text: string) {
+  const plain = plainPitchText(text);
+  const protectedRanges = [...visibleFigures(plain), ...pitchProtectedRanges(plain)];
+  const runs = pitchTextRuns(text);
+  const parts: string[] = [];
+  let start = 0;
+  while (start < plain.length) {
+    let end = plain.length;
+    if (end - start > 168) {
+      const window = plain.slice(start, start + 155);
+      const boundary = [...window.matchAll(/[。；！？!?;]|[.](?=\s)/gu)].at(-1)
+        ?? [...window.matchAll(/[，、,\s]/gu)].at(-1);
+      end = start + (boundary && boundary.index > 55 ? boundary.index + 1 : window.length);
+      const range = protectedRanges.find(r => r.start < end && end < r.end);
+      if (range) end = range.start > start ? range.start : range.end;
+      if (/[\uDC00-\uDFFF]/.test(plain[end] ?? '')) end--;
+    }
+    if (end <= start) return [];
+    parts.push(encodePitchRuns(slicePitchRuns(runs, start, end)));
+    start = end;
+    if (parts.length > 120) return [];
+  }
+  return parts;
+}
+
+// Isolate pagination to explicit delivery repair. Generation has its own page-count contract.
+function deliverySplit(deck: PitchDeck, slide: PitchSlide, original: PitchSlide, index: number, used: Set<string>) {
+  const items = visualBodyItems(slide);
+  if (!items || (!wallItems(slide) && !pageOverflow(deck, slide, index))) return;
+  if (slide.kind === 'key-points' && slide.image) return;
+  const pieces = items.flatMap(item => deliveryParts(item.body).map((body, i) => ({
+    ...item, heading: i ? pitchCopy(deck.language, '细项', 'Details') : item.heading, body,
+  })));
+  if (pieces.length < 2 || pieces.length > 120) return;
+  const before = items.map(item => plainPitchText(item.body)).join('');
+  if (pieces.map(item => plainPitchText(item.body)).join('') !== before ||
+    !preservesPitchFigures(before, pieces.map(item => plainPitchText(item.body)).join('\n'))) return;
+  const backup = visualBodyItems(original)?.map(item => [item.heading, item.body].join('\n')).join('\n');
+  const result: PitchSlide[] = [];
+  for (let at = 0; at < pieces.length;) {
+    const first = !at;
+    const id = first ? original.id : uniqueContinuationId(original.id + '-detail', used);
+    const title = first ? slide.title : slide.title + pitchCopy(deck.language, ' · 细项', ' · Details');
+    let count = Math.min(first ? 1 : 3, pieces.length - at);
+    let chosen: PitchSlide | undefined;
+    for (; count; count--) {
+      const group = pieces.slice(at, at + count);
+      const parsed = pitchSlideSchema.safeParse({ ...slide, id, title, subtitle: first ? slide.subtitle : undefined,
+        speakerNotes: first ? [original.speakerNotes, backup].filter(Boolean).join('\n\n') : undefined,
+        ...(slide.kind === 'freeform' ? { sections: group, variant: 'open-story' } : { points: group, variant: 'numbered-brief' }) });
+      if (parsed.success && !pageOverflow(deck, parsed.data, index + result.length)) { chosen = parsed.data; break; }
+    }
+    if (!chosen) return;
+    result.push(chosen);
+    used.add(id);
+    at += count;
+  }
+  return result;
+}
+
+// Only promote headings explicitly supplied by the author. Never infer a KPI from an unrelated number.
+function deliveryColumns(deck: PitchDeck, slide: PitchSlide, original: PitchSlide, index: number) {
+  const source = wallItems(original);
+  const items = visualBodyItems(slide);
+  if (source?.length !== 1 || items?.length !== 1 || (slide.kind === 'key-points' && slide.image)) return;
+  const [{ body, heading }] = items;
+  if (slide.subtitle && heading !== slide.title && heading !== slide.subtitle) return;
+  const parts = body.split(/(?<=[。；！？])\s*|\n+/u).filter(Boolean);
+  if (parts.length !== 3) return;
+  const points = parts.flatMap(part => {
+    const match = /^([^：:\n]{1,18})[：:]\s*(.+)$/u.exec(part);
+    return match ? [{ heading: match[1], body: match[2] }] : [];
+  });
+  if (points.length !== 3 || !preservesPitchFigures(source[0].body, points.map(p => p.heading + '：' + p.body).join('\n'))) return;
+  const backup = [source[0].heading, source[0].body].join('\n');
+  const parsed = pitchSlideSchema.safeParse({ ...slide, kind: 'key-points', variant: 'open-columns',
+    subtitle: slide.subtitle ?? (heading === slide.title ? undefined : heading), points,
+    speakerNotes: [original.speakerNotes, backup].filter(Boolean).join('\n\n') });
+  if (parsed.success && !pageOverflow(deck, parsed.data, index) && !pitchGeometryRisks(deck, parsed.data, index).length) return parsed.data;
+}
+
+function finishDelivery(deck: PitchDeck, pages: PitchSlide[], fixes: string[], options: VisualScope) {
+  if (!options.delivery || deck.privateBrief || deck.modelWithheld) return { deck: fixes.length ? { ...deck, slides: pages } : deck, fixes };
+  const used = new Set(pages.map(page => page.id));
+  const slides: PitchSlide[] = [];
+  const deferred: PitchSlide[] = [];
+  const fixed = deck.slides.findLastIndex(page => protectedVisualPage(page, options.protectedPageIds));
+  const originals = new Map(deck.slides.map((page, index) => [page.id, { page, index }]));
+  let total = pages.length;
+  for (const slide of pages) {
+    const source = originals.get(slide.id);
+    const eligible = source && scopedVisualSlide(slide, options);
+    const columns = eligible && deliveryColumns(deck, slide, source.page, source.index);
+    const parts = eligible && !columns && deliverySplit(deck, slide, source.page, source.index, used);
+    if (source && columns) {
+      slides.push(columns);
+      fixes.push(pitchCopy(deck.language, `第 ${source.index + 1} 页按原有标题整理为三列，原文已存入备注`,
+        `Slide ${source.index + 1} organized into three columns. Original saved in notes.`));
+    } else if (source && parts && total + parts.length - 1 <= 120) {
+      total += parts.length - 1;
+      slides.push(parts[0]);
+      (source.index < fixed ? deferred : slides).push(...parts.slice(1));
+      fixes.push(pitchCopy(deck.language, `第 ${source.index + 1} 页拆为总览和 ${parts.length - 1} 页细项，原文已存入备注`,
+        `Slide ${source.index + 1} split into an overview and ${parts.length - 1} detail slides. Original saved in notes.`));
+    } else slides.push(slide);
+    if (source?.index === fixed) slides.push(...deferred);
+  }
+  return { deck: fixes.length ? { ...deck, slides } : deck, fixes };
+}
+
 export function healPitchDeckSync(deck: PitchDeck, options: VisualScope = {}): { deck: PitchDeck; fixes: string[] } {
   const fixes: string[] = [];
   const slides = deck.slides.map((original, index) => {
     if (!scopedVisualSlide(original, options)) return original;
     const reflowed = reflowVisualSlide(deck, original, index);
-    const compressed = fallbackVisualCompression(deck, reflowed, index, measuredFields(deck, reflowed, index));
+    const fields = measuredFields(deck, reflowed, index, options.delivery);
+    const compressed = fallbackVisualCompression(deck, reflowed, index, fields);
     const slide = acceptedVisualPage(deck, original, compressed, index);
     if (slide !== original) fixes.push(pitchCopy(deck.language, `第 ${index + 1} 页已调整排版`, `Adjusted layout on page ${index + 1}`));
-    return slide;
+    return slide === compressed && compressed !== reflowed ? retainOriginal(reflowed, slide, fields) : slide;
   });
-  return { deck: fixes.length ? { ...deck, slides } : deck, fixes };
+  return finishDelivery(deck, slides, fixes, options);
 }
 
 export async function healPitchDeck(deck: PitchDeck, options: VisualHealingOptions = {}): Promise<{ deck: PitchDeck; fixes: string[] }> {
@@ -1208,12 +1341,12 @@ export async function healPitchDeck(deck: PitchDeck, options: VisualHealingOptio
     const position = slides.length;
     const reflowed = reflowVisualSlide(deck, original, position);
     const layoutFix = pitchCopy(deck.language, `第 ${index + 1} 页已调整排版`, `Adjusted layout on page ${index + 1}`);
-    if (!pageOverflow(deck, reflowed, position)) {
+    if (!pageOverflow(deck, reflowed, position) && !(options.delivery && wallItems(reflowed))) {
       if (reflowed !== original) fixes.push(layoutFix);
       slides.push(reflowed);
       continue;
     }
-    const fields = measuredFields(deck, reflowed, position);
+    const fields = measuredFields(deck, reflowed, position, options.delivery);
     const ledger = write || split ? options.resolveLedger?.(reflowed) ?? options.ledger : undefined;
     const office = ledger?.office ?? !isNonOfficePitchScenario(deck.scenario);
     const publicFields = write ? fields.filter(field => !field.contact && visualCopyIsPublic(field.original, office)).slice(0, 24) : [];
@@ -1230,7 +1363,8 @@ export async function healPitchDeck(deck: PitchDeck, options: VisualHealingOptio
       }
     }
     if (slide === reflowed) slide = fallbackVisualCompression(deck, reflowed, position, fields);
-    const items = split && options.allowSplit !== false && deck.slides.length + slides.length - index < 120
+    if (slide !== reflowed) slide = retainOriginal(reflowed, slide, fields);
+    const items = split && !options.delivery && options.allowSplit !== false && deck.slides.length + slides.length - index < 120
       && pageOverflow(deck, slide, position) > 0 && splitItems(slide);
     if (split && items && visualCopyIsPublic(slide.title, office)
       && items.every(({ heading, body }) => !contactVisualHeading(heading) && visualCopyIsPublic(heading, office) && visualCopyIsPublic(body, office))) {
@@ -1259,7 +1393,7 @@ export async function healPitchDeck(deck: PitchDeck, options: VisualHealingOptio
     slides.push(accepted);
   }
   signal?.throwIfAborted();
-  return { deck: fixes.length ? { ...deck, slides } : deck, fixes };
+  return finishDelivery(deck, slides, fixes, options);
 }
 
 function fittingCopy(value: string, text: string, fits: (text: string) => boolean): string | undefined {
@@ -1392,4 +1526,40 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
     return { ...slide, speakerNotes: [slide.speakerNotes, pitchCopy(deck.language, '完整表述', 'Full wording'), ...excerpts].filter(Boolean).join('\n\n') };
   });
   return pitchDeckSchema.parse({ ...deck, slides });
+}
+
+/** Compare occupied lines rather than decorative layers or overlapping text-box padding. */
+export function pitchGeometryRisks(deck: PitchDeck, slide: PitchSlide, index: number) {
+  const page = layoutPitchPage(deck, slide, index);
+  const marks = page.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
+    ? layoutChartGraphic(mark.chart, mark.box, page, mark.showLegend) : [mark]);
+  const risks = new Set<string>();
+  const lines: { x: number; y: number; w: number; h: number }[] = [];
+  const outside = (x: number, y: number) => !Number.isFinite(x + y) || x < -0.5 || y < -0.5 ||
+    x > pitchCanvas.width + .5 || y > pitchCanvas.height + .5;
+  for (const mark of marks) {
+    if (mark.kind === 'polygon' || mark.kind === 'line') {
+      const points = mark.kind === 'polygon' ? mark.points : [{ x: mark.x1, y: mark.y1 }, { x: mark.x2, y: mark.y2 }];
+      if (points.some(point => outside(point.x, point.y))) risks.add('图形超出页面');
+      continue;
+    }
+    const { box } = mark;
+    if (box.w <= 0 || box.h <= 0 || outside(box.x, box.y) || outside(box.x + box.w, box.y + box.h)) risks.add('元素超出页面或尺寸为空');
+    if (mark.kind === 'table' && tableTextMarks(mark).some(cell => tableTextOverflow(cell.mark))) risks.add('表格单元格过窄');
+    if (mark.kind !== 'text' || !mark.text.trim()) continue;
+    const fit = fitCompletePitchText(mark.text, box.w - (mark.bold ? .5 : .1), box.h, mark.size,
+      estimatePitchTextWidth, mark.balanced, mark.complete ? mark.minSize ?? 12 : mark.size);
+    if (!fit.fits) risks.add('文字可能截断');
+    if (fit.lines.length > 1 && /^\p{Script=Han}$/u.test(fit.lines.at(-1)!.trim()) && !mark.text.includes('\n')) risks.add('末行仅有一个汉字');
+    fit.lines.forEach((value, row) => {
+      const w = estimatePitchTextWidth(value, fit.size);
+      const x = box.x + (mark.align === 'center' ? (box.w - w) / 2 : mark.align === 'right' ? box.w - w : 0);
+      const y = box.y + row * fit.size * pitchTextLeading;
+      const h = fit.size;
+      if (lines.some(b => Math.min(x + w, b.x + b.w) - Math.max(x, b.x) > 2 &&
+        Math.min(y + h, b.y + b.h) - Math.max(y, b.y) > 2)) risks.add('文字行重叠');
+      lines.push({ x, y, w, h });
+    });
+  }
+  return [...risks];
 }

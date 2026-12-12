@@ -89,12 +89,16 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
   expect(new Headers(requests[0].input.headers).get('accept')).toContain('text/event-stream');
   await act(async () => { requests[0].live.emit(outline); });
   const directory = await screen.findByRole('navigation', { name: '生成进度' });
-  expect(within(directory).getByRole('button', { name: /整理项目交接.*生成中/ })).toBeInTheDocument();
+  expect(within(directory).getByRole('button', { name: /整理项目交接.*待生成/ })).toBeInTheDocument();
   if (width === 390) {
     fireEvent.click(screen.getByRole('button', { name: '方案目录' }));
     expect(screen.getByRole('button', { name: '方案目录' })).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(screen.getByRole('button', { name: '方案目录' }));
   }
+  await act(async () => { requests[0].live.emit({ type: 'slide_writing', slideId: 'second' }); });
+  expect(within(directory).getByRole('button', { name: /整理项目交接.*并发撰写中/ })).toBeVisible();
+  await act(async () => { requests[0].live.emit({ type: 'slide_retrying', slideId: 'second' }); });
+  expect(within(directory).getByRole('button', { name: /整理项目交接.*局部自愈中/ })).toBeInTheDocument();
   await act(async () => { requests[0].live.emit(ready(second, 1, true)); });
   expect(await screen.findByText('已生成 1/3 页')).toBeInTheDocument();
   expect(within(directory).getByRole('button', { name: /整理项目交接.*可重试/ })).toHaveAttribute('aria-current', 'page');
@@ -113,6 +117,7 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
     requests[1].live.emit({ type: 'done', deck });
     requests[1].live.close();
   });
+  expect(await screen.findByText('第 2 页已保留原稿，可单独重试。')).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '重试本页' }));
   await waitFor(() => expect(requests).toHaveLength(3));
   expect(JSON.parse(String(requests[2].input.body))).toMatchObject({ retrySlideId: 'second' });
@@ -121,6 +126,7 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
     requests[2].live.close();
   });
   await screen.findByText('此页已重新生成。');
+  expect(screen.queryByText(/页已保留原稿/)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '重试本页' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '撤销' }));
   expect(screen.getByRole('button', { name: '重试本页' })).toBeInTheDocument();
@@ -306,4 +312,33 @@ it('流式画布使用事件中的实际页码渲染官方章节页', async () =
   const canvas = await screen.findByRole('region', { name: '页面预览' });
   expect(within(canvas).getByText('03')).toBeInTheDocument();
   expect(within(canvas).queryByText('01')).not.toBeInTheDocument();
+});
+
+it('流式预览跟随最近成稿，并只重试用户点选的失败页', async () => {
+  await createPitchDraftStore(account).saveDraft({ id: 'stream', title: plan.title, step: 'outline',
+    prompt: plan.prompt, plan, scenario: 'project-review' });
+  const live = liveResponse();
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    if (request.retrySlideId) {
+      expect(request.retrySlideId).toBe(second.id);
+      expect(request.deck.slides).toHaveLength(3);
+      return Response.json(retried);
+    }
+    return live.response;
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await act(async () => { live.emit(outline); live.emit(ready(first, 0)); live.emit(ready(second, 1, true)); });
+  expect(screen.getByRole('region', { name: '页面预览' })).toHaveTextContent(second.title);
+  fireEvent.click(screen.getByRole('button', { name: '重试第 2 页' }));
+  expect(screen.getByRole('button', { name: '已安排重试' })).toBeDisabled();
+  await act(async () => { live.emit(ready(third, 2)); live.emit({ type: 'done', deck }); live.close(); });
+  const directory = await screen.findByRole('navigation', { name: '切换页面' });
+  expect(within(directory).getByText(retried.slides[1].title)).toBeVisible();
+  expect(within(directory).getByText(first.title)).toBeVisible();
+  expect(within(directory).getByText(third.title)).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

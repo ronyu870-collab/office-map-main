@@ -169,10 +169,10 @@ describe('PPT Studio source-grounded generation', () => {
     const write = vi.fn<PitchWritingPort>(input => input.stage === 'pages' ? pages(input) : Promise.resolve({ insights: {} }));
     const baseline = await generateDeckFromOutline(plan, book);
     await expect(generateDeckFromOutline(plan, book, { write })).resolves.toEqual({
-      ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true },
+      ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true, fallbackPageIds: expect.arrayContaining(['summary']) },
     });
     await expect(generateDeckFromOutline(plan, book, { write })).resolves.toEqual({
-      ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true },
+      ...baseline, generation: { pageSources: expect.any(Object), engineMode: 'structured', fallback: true, fallbackPageIds: expect.arrayContaining(['summary']) },
     });
     const requests = write.mock.calls.map(([request]) => request);
     expect(requests.filter(request => request.stage === 'insights')).toHaveLength(2);

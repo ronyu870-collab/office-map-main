@@ -1,5 +1,7 @@
 import { computeLeaseCostModel, currentLeaseCostAssumptions } from './cost-model';
-import { pitchSlideSchema } from './types';
+import { unsafeClientCopy, hasRestrictedPublishedPitchCopy, pitchSlideHasRestrictedData } from './published-copy';
+import { pitchSlideImages } from './image-source';
+import { pitchSlideSchema, pitchChartSchema } from './types';
 import { plainPitchText } from './emphasis';
 import { pitchCopy } from './locale';
 import { visiblePitchCopy } from './document-copy';
@@ -7,7 +9,7 @@ import { isDocumentBodyPage } from './document-speaker-notes';
 import { isBusinessPitchDeck } from './business-slides';
 import { z } from 'zod';
 import { pitchDeckSchema } from './types';
-import { auditPitchDeck, hasPitchVisualRegression } from './visual-audit';
+import { pitchGeometryRisks, auditPitchDeck, hasPitchVisualRegression } from './visual-audit';
 import { isPinnedPitchSourcePage } from './source-replay';
 import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
 import { resolvePitchScenario } from './scenarios';
@@ -302,8 +304,11 @@ export type PitchCriticIssue = {
   slideId?: string;
   field?: 'title' | 'notes' | 'body';
   patch?: PitchCriticPatch;
+  delivery?: DeliveryDimension;
+  repair?: boolean;
 };
 export type PitchCriticResult = {
+  sourceChecked?: boolean;
   version: string;
   issues: PitchCriticIssue[];
   aiStatus: 'not-requested' | 'complete' | 'unavailable' | 'withheld';
@@ -857,4 +862,92 @@ export async function reviewPitchBeforeSend(deck: PitchDeck, write: (brief: stri
     }
   }
   return { ...local, issues, aiStatus: 'complete' };
+}
+
+export const deliveryDimensions = {
+  layout: '排版与溢出', numbers: '数字与口径', privacy: '保密与脱敏', rhythm: '跨页视觉节奏', compatibility: '导出兼容性',
+};
+type DeliveryDimension = keyof typeof deliveryDimensions;
+
+export function deliveryDimension(issue: PitchCriticIssue): DeliveryDimension {
+  if (issue.delivery) return issue.delivery;
+  if (issue.dimension === 'consistency') return 'numbers';
+  return issue.dimension === 'layout' && !issue.id.includes(':monotony:') ? 'layout' : 'rhythm';
+}
+
+export function deliveryScore(issues: PitchCriticIssue[]) {
+  const groups = (Object.keys(deliveryDimensions) as DeliveryDimension[]).map(key => {
+    const findings = issues.filter(issue => deliveryDimension(issue) === key);
+    const penalty = findings.reduce((sum, item) => sum + ({ blocker: 20, warning: 6, suggestion: 3 })[item.severity], 0);
+    return { key, label: deliveryDimensions[key], count: findings.length, points: Math.max(0, 20 - penalty) };
+  });
+  return { groups, score: groups.reduce((sum, item) => sum + item.points, 0) };
+}
+
+function numericClaims(text: string) {
+  return plainPitchText(text).normalize('NFKC').replace(/(?<=\d),(?=\d{3}\b)/g, '').match(
+    /[+−-]?\d+(?:\.\d+)?\s*(?:个百分点|%|[亿万千]?元(?:\/m2(?:\/[天月年])?)?|平方米|m2|个月|公里|人|件|套|万元|年|天|倍|万|亿)/gu
+  )?.map(value => value.replace(/\s/g, '')) ?? [];
+}
+
+/** Retain editorial/AI findings and merge only evidence available in this editor session. */
+export function inspectPitchDelivery(deck: PitchDeck, review: PitchCriticResult, audit = auditPitchDeck(deck), source?: string): PitchCriticResult {
+  const issues = [...review.issues];
+  const body = deck.slides.filter(isBody);
+  const illustrated = body.filter(page => pitchSlideImages(page).some(Boolean) || !['freeform', 'key-points'].includes(page.kind));
+  const claims = new Set(numericClaims(source ?? ''));
+  deck.slides.forEach((page, index) => {
+    function add(delivery: DeliveryDimension, key: string, message: string, severity: PitchCriticIssue['severity'] = 'warning', repair = false) {
+      issues.push({ id: `delivery:${key}:${page.id}`, slideId: page.id, origin: 'rule', dimension: delivery === 'numbers' ? 'consistency' : 'layout',
+        delivery, message, severity, repair: repair && !protectedPage(page, deck) });
+    }
+    const { speakerNotes, ...visible } = page;
+    void speakerNotes;
+    if (unsafeClientCopy(visible) || hasRestrictedPublishedPitchCopy(visible) || pitchSlideHasRestrictedData(page) ||
+      !index && (unsafeClientCopy(deck.title) || hasRestrictedPublishedPitchCopy(deck.title))) {
+      add('privacy', 'restricted', '对外内容含保密字段、联系方式或未清理的占位，请核对后再分享。', 'blocker');
+    }
+    if (page.kind === 'decision-matrix' && page.matrix) {
+      const sum = page.matrix.dimensions.reduce((total, row) => total + row.weight, 0);
+      if (Math.abs(sum - 100) > 1e-6) add('numbers', 'weights', `权重合计 ${Number(sum.toFixed(6))}%，须核对至 100%。`, 'blocker');
+    }
+    if (page.kind === 'chart-insight') {
+      const chart = page.chart;
+      if (chart.type === 'waterfall') {
+        const values = chart.series[0]?.values ?? [];
+        const expected = values.slice(0, -1).reduce((sum, n) => sum + n, 0);
+        if (values.length < 3 || Math.abs(expected - values.at(-1)!) > 1e-6) add('numbers', 'bridge', '瀑布图起点和变动之和不等于终值。', 'blocker');
+      }
+      if (!pitchChartSchema.safeParse(chart).success) {
+        add('compatibility', 'chart', '图表缺少有效的分类、数值或轴信息。', 'blocker');
+        return;
+      }
+    }
+    if (claims.size && isBody(page)) {
+      const fields = [page.title, page.subtitle ?? '', ...bodyFields(page).map(f => f.value), ...metricFields(page).map(f => f.value)];
+      if (fields.flatMap(numericClaims).some(claim => !claims.has(claim))) add('numbers', 'source', '本页数值或单位在原稿中未找到对应项，请核实。');
+    }
+    if (isBody(page) && (page.kind === 'comparison' && !page.options.length ||
+      ['freeform','key-points'].includes(page.kind) && !bodyFields(page).some(f => visiblePitchCopy(f.value)) && !pitchSlideImages(page).some(Boolean))) {
+      add('rhythm', 'empty', '正文为空，请补充内容或移除此页。');
+    }
+    if (page === body[0] && body.length >= 4 && illustrated.length / body.length < .5) {
+      add('rhythm', 'coverage', `正文 ${body.length} 页中，仅 ${illustrated.length} 页有配图、图表或结构化图示。建议用图表承接关键证据。`, 'suggestion');
+    }
+    if (index >= 2 && deck.slides.slice(index - 2, index).every(prev => prev.variant === page.variant && prev.kind === page.kind)
+      && !issues.some(item => item.id === 'layout:monotony:' + page.id)) {
+      add('rhythm', 'repeat', '连续三页使用相同版式。', 'suggestion');
+    }
+    const risks = pitchGeometryRisks(deck, page, index);
+    const density = issues.some(issue => issue.id === 'layout:density:' + page.id);
+    if (risks.length && !(density && risks.length === 1 && risks[0] === '文字可能截断')) add('layout', 'geometry', risks.join('、') + '。', 'warning', true);
+    for (const finding of audit.filter(item => item.slideId === page.id)) {
+      if (finding.kind === 'missing-photo') add('compatibility', 'photo', finding.message, 'warning', finding.autoFixable);
+      if (finding.kind === 'text-wall' || !density && ['text-overflow', 'crowded-comparison'].includes(finding.kind)) {
+        add('layout', finding.kind, finding.message, 'warning', true);
+      }
+    }
+  });
+  return { ...review, issues: issues.map(item => ({ ...item, slideId: item.slideId ?? deck.slides[0]?.id })),
+    sourceChecked: claims.size > 0 };
 }

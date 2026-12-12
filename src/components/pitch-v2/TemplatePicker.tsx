@@ -1,5 +1,6 @@
 import { Check, ChevronDown, PanelsTopLeft } from 'lucide-react';
 import Image from 'next/image';
+import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import type { PitchThemeId } from '@/src/lib/pitch-v2/types';
 import { themeNames } from './labels';
 import styles from './workbench.module.css';
@@ -16,7 +17,7 @@ export function TemplatePageImage({ theme, page, alt = '', sizes = '320px', eage
   eager?: boolean;
 }) {
   return <Image src={`/pitch-studio/template-previews/${theme}-${page}.webp`}
-    width={640} height={360} alt={alt} sizes={sizes} loading={eager ? 'eager' : 'lazy'} unoptimized />;
+    width={1440} height={810} alt={alt} sizes={sizes} loading={eager ? 'eager' : 'lazy'} unoptimized />;
 }
 
 export function TemplatePicker({ theme, disabled, onChange }: {
@@ -26,11 +27,15 @@ export function TemplatePicker({ theme, disabled, onChange }: {
 }) {
   function option(id: PitchThemeId) {
     const selected = id === theme;
+    const palette = pitchThemes[id];
     return <button key={id} type="button" aria-pressed={selected} disabled={disabled} className={styles.templateOption}
       onClick={() => onChange(id)}>
       <span className={styles.templateMiniature} aria-hidden="true">
         <TemplatePageImage theme={id} page="cover" />
-        <TemplatePageImage theme={id} page="body" />
+
+      </span>
+      <span aria-hidden="true" className={styles.templateSwatches}>
+        {[palette.soft, palette.darkSurface, palette.accent].map(color => <i key={color} style={{ background: color }} />)}
       </span>
       <span className={styles.templateOptionTitle}>{themeNames[id]}
         {selected && <Check size={15} aria-hidden="true" />}
@@ -54,10 +59,10 @@ export function TemplatePicker({ theme, disabled, onChange }: {
         </div>
       </details>
       <div className={styles.templateDetail} aria-label={`${themeNames[theme]}模板预览`}>
-        <figure><TemplatePageImage theme={theme} page="cover" alt={`${themeNames[theme]}封面：北京客户团队办公点方案评审`} sizes="(max-width: 680px) 90vw, 45vw" />
+        <figure><TemplatePageImage theme={theme} page="cover" alt={`${themeNames[theme]}摄影封面`} sizes="(max-width: 680px) 90vw, 45vw" />
           <figcaption>封面</figcaption>
         </figure>
-        <figure><TemplatePageImage theme={theme} page="body" alt={`${themeNames[theme]}正文：三个地点按相同口径比较`} sizes="(max-width: 680px) 90vw, 45vw" />
+        <figure><TemplatePageImage theme={theme} page="body" alt={`${themeNames[theme]}正文对比表`} sizes="(max-width: 680px) 90vw, 45vw" />
           <figcaption>正文 · 对比表</figcaption>
         </figure>
       </div>

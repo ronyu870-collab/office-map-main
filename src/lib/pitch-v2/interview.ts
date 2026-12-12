@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { cleanPitchIntake, cleanPitchText, MAX_PITCH_BRIEF_LENGTH, pitchIntakeText } from './intake';
+import { cleanPitchIntake, cleanPitchText, MAX_PITCH_BRIEF_LENGTH, MAX_PITCH_MATERIAL_LENGTH, pitchIntakeText } from './intake';
 import { hasBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
 import { withInterviewDeadline } from './interview-deadline';
 import { MAX_PITCH_INTERVIEW_QUESTIONS, pitchInterviewAnswerSchema, pitchInterviewModelSchema, type PitchInterviewQuestion } from './interview-contract';
@@ -174,11 +174,13 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const handoffSummary = cleanPitchText(base.handoffSummary ?? '', related);
   const sanitize = (language: PitchLanguage) => {
     const cleaned = cleanPitchIntake({
+      ...incoming,
       answers: [...incoming.answers, ...guidedAnswers(answerChoices, language)], materials: incoming.materials,
     }, related);
     return { ...cleaned, intake: cleaned.intake && {
+      ...cleaned.intake,
       answers: cleaned.intake.answers.slice(-16).map(answer => ({ ...answer, value: answer.value.slice(0, 1000) })),
-      materials: cleaned.intake.materials.map(material => ({ name: material.name.slice(0, 160), text: material.text.slice(0, MAX_PITCH_BRIEF_LENGTH) })),
+      materials: cleaned.intake.materials.map(material => ({ ...material, name: material.name.slice(0, 160), text: material.text.slice(0, MAX_PITCH_MATERIAL_LENGTH) })),
     } };
   };
   const safePrompt = prompt.text.slice(0, MAX_PITCH_BRIEF_LENGTH);

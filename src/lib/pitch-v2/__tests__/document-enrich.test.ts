@@ -136,8 +136,9 @@ describe('Markdown authoring and export layout', () => {
       }) };
     });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stage: 'document-enrich' }));
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true });
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ stage: 'document-enrich' }));
+    expect(write.mock.calls.every(([request]) => JSON.parse(request.brief).pages.length <= 3)).toBe(true);
+    expect(deck.generation).toMatchObject({ engineMode: 'ai', enriched: true, fallback: false, fallbackPageIds: [] });
     expect(deck.slides.map(({ id }) => id)).toEqual(authored.slides.map(({ id }) => id));
     expect(deck.slides.find(({ id }) => id === source.id)).toMatchObject({ title, speakerNotes: expect.stringContaining(speakerNotes),
       points: [expect.objectContaining({ heading: prompt === training ? 'Prepare the demonstration' : '确认交付依据' }), ...expectRest(authored, source.id)] });
@@ -149,12 +150,17 @@ describe('Markdown authoring and export layout', () => {
     const plan = await planFor();
     const faithful = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
     const body = faithful.slides.find(slide => slide.kind === 'key-points')!;
-    const kept = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: body.id }] });
+    const kept = vi.fn<PitchWritingPort>().mockImplementation(async ({ brief }) => ({
+      pages: (JSON.parse(brief).pages as { pageId: string }[]).map(({ pageId }) => ({ pageId })),
+    }));
     const onProgress = vi.fn();
     const unchanged = await generateDeckFromOutline(plan, ports, { write: kept, onProgress });
-    expect(unchanged.slides).toEqual(faithful.slides);
+    const structured = await generateDeckFromOutline(plan, ports);
+    expect(unchanged.slides).toEqual(structured.slides);
+    expect(unchanged.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
+      .toEqual(faithful.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     expect(unchanged.generation).toMatchObject({ engineMode: 'structured', fallbackPageIds: [] });
-    expect(unchanged.generation?.fallback).toBeUndefined();
+    expect(unchanged.generation?.fallback).toBe(false);
     expect(onProgress.mock.calls.filter(([event]) => event.type === 'slide_ready').every(([event]) => !event.fallback)).toBe(true);
     const failed = await generateDeckFromOutline(plan, ports, { write: async () => undefined, onProgress: () => undefined });
     expect(failed.generation?.fallbackPageIds).toContain(body.id);
@@ -173,7 +179,7 @@ describe('Markdown authoring and export layout', () => {
       )),
     }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
+    expect(deck.generation).toMatchObject({ engineMode: 'ai', enriched: true, fallback: true });
     expect(JSON.stringify(deck)).not.toMatch(/92%|五十所高校|哈佛|国贸三期|13800138000|人民币 42 万元/);
     const slide = deck.slides.find(page => page.id === pageId);
     expect(slide?.title).toContain('面试评估体系');
@@ -188,9 +194,11 @@ describe('Markdown authoring and export layout', () => {
       const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId, speakerNotes: unsupported, insight: unsupported }] });
       const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
       const deck = await generateDeckFromOutline(plan, ports, { write });
-      expect(write).toHaveBeenCalledOnce();
-      expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
-      expect(deck.slides).toEqual(original.slides);
+      expect(write.mock.calls.filter(([call]) => call.batch?.retry)).toHaveLength(1);
+      expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: [pageId] });
+      expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+      expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
+        .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     },
   );
 
@@ -214,7 +222,9 @@ describe('Markdown authoring and export layout', () => {
       { pageId: 'markdown-2', title: 'Review files', body: 'Check the 归档 files.' },
     ] });
     const fallback = await generateDeckFromOutline(plan, ports, { write });
-    expect(fallback.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    if (documentMode === 'faithful') {
+      expect(fallback.generation?.fallbackPageIds ?? []).toEqual([]);
+    } else expect(fallback.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: ['markdown-1', 'markdown-2'] });
     expect(fallback.slides[1].speakerNotes).toBe('To translate from Chinese source');
   });
 
@@ -238,21 +248,23 @@ function expectRest(deck: Awaited<ReturnType<typeof generateDeckFromOutline>>, p
 }
 
 describe('admitted DeepSeek writing', () => {
-  it('sends ordinary budgets to Pro after stripping office sections and personal names', async () => {
+  it('sends authored budgets across batches while shielding personnel data', async () => {
     const result = { pages: [{ pageId: 'document-cover', insight: '让招聘资源、面试评估与入职培养按流程衔接。' }] };
     const { requests, write } = provider(() => completion(JSON.stringify(result)));
     const plan = await planFor(hr.replace('## 一、核心目标与预算',
       '## 办公选址\n总预算：人民币 201 万元\n### 写字楼方案\n备选控制在人民币 145 万元\n\n## 一、核心目标与预算')
       + '\n候选人李明远通过面试，应聘者王小华\n员工陈晓负责复核。\n候选人体验与员工福利\n业务对接手机：13900139000');
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ model: 'deepseek-v4-pro', reasoning_effort: 'high', thinking: { type: 'enabled' } });
-    const prompt = requests[0].messages.at(-1)?.content;
+    expect(requests.length).toBeGreaterThan(1);
+    expect(requests.every(request => JSON.parse(request.messages.at(-1)!.content).pages.length <= 3)).toBe(true);
+    const prompt = requests.map(request => request.messages.at(-1)?.content).join('\n');
     expect(prompt).toContain('人民币 128 万元');
     expect(prompt).toContain('保密规则与面试纪律');
     expect(prompt).toContain('候选人体验与员工福利');
-    expect(prompt).not.toMatch(/李明远|王小华|陈晓|13900139000|201 万元|145 万元/);
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'ai', enriched: true, fallback: true });
+    expect(prompt).toContain('201 万元');
+    expect(prompt).toContain('145 万元');
+    expect(prompt).not.toMatch(/李明远|王小华|陈晓|13900139000/);
+    expect(deck.generation).toMatchObject({ engineMode: 'ai', enriched: true, fallback: true });
   });
 
   it('redacts adjacent role and name mentions while keeping role and department labels', () => {
@@ -268,7 +280,9 @@ describe('admitted DeepSeek writing', () => {
     const writer = vi.fn(write);
     const deck = await generateDeckFromOutline(plan, ports, { write: writer });
     const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
-    expect(deck.slides).toEqual(original.slides);
+    expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
+      .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     expect(deck.privateBrief).toBe(true);
     await enrichPitchDocument(deck.slides, { source: admin, slides: deck.slides }, plan, writer);
     expect(writer).not.toHaveBeenCalled();
@@ -276,7 +290,11 @@ describe('admitted DeepSeek writing', () => {
     const marked = await planFor(admin + '\n## 内部备注\n只用于团队复核的文字');
     expect(marked.privateBrief).toBe(true);
     await generateDeckFromOutline(marked, ports, { write: writer });
-    expect(writer).toHaveBeenCalledOnce();
+    const retried = writer.mock.calls.filter(([call]) => call.batch?.retry).flatMap(([call]) =>
+      (JSON.parse(call.brief).pages as { pageId: string }[]).map(page => page.pageId));
+    expect(retried.length).toBeGreaterThan(0);
+    expect(retried).not.toContain('document-cover');
+    expect(new Set(retried).size).toBe(retried.length);
     expect(writer.mock.calls[0][0].brief).toContain('工牌管理');
     expect(writer.mock.calls[0][0].brief).not.toContain('只用于团队复核');
   });
@@ -292,7 +310,9 @@ describe('admitted DeepSeek writing', () => {
     expect(fetchModel).not.toHaveBeenCalled();
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(fetchModel).toHaveBeenCalled();
-    expect(deck.slides).toEqual(original.slides);
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
+      .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
+    expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: expect.arrayContaining(['markdown-1']) });
   });
 });

@@ -1,4 +1,4 @@
-import { GripVertical } from 'lucide-react';
+import { GripVertical, LockKeyhole } from 'lucide-react';
 import { useRef, useState, type PointerEvent } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { SlideFrame } from './SlideFrame';
@@ -6,8 +6,9 @@ import styles from './pitch-v2.module.css';
 
 type Drop = { id: string; after: boolean };
 
-export function DeckOverview({ slides, activeId, onOpen, onMove, onCopy, onRemove, isSelectable }: {
+export function DeckOverview({ slides, lockedIds, activeId, onOpen, onMove, onCopy, onRemove, isSelectable }: {
   slides: PresentationDeck['slides'];
+  lockedIds?: ReadonlySet<string>;
   activeId: string;
   onOpen: (id: string) => void;
   onMove: (source: string, target: string, after: boolean) => void;
@@ -79,6 +80,8 @@ export function DeckOverview({ slides, activeId, onOpen, onMove, onCopy, onRemov
           finish(target(event.currentTarget, event.clientX));
         }}>
         <SlideFrame page={page} thumbnail />
+        <div className={styles.overviewCaption}><span>{String(index+1).padStart(2,'0')}</span><strong>{page.title}</strong>
+          {lockedIds?.has(page.id) && <LockKeyhole size={15} aria-label="已锁定" />}</div>
         <button type="button" className={styles.overviewPage} draggable aria-label={`第 ${index + 1} 页 ${page.title}`}
           aria-current={page.id === activeId ? 'page' : undefined}
           onClick={() => onOpen(page.id)} onDragStart={event => {

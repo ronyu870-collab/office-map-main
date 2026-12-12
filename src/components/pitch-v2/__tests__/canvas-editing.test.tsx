@@ -26,11 +26,13 @@ const disclosure = (name: string) => {
 const active = () => within(screen.getByRole('navigation', { name: '切换页面' })).getByRole('button', { current: 'page' });
 
 describe('画布实时编辑', () => {
-  const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
+  const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall', 'area', 'radar', 'bubble', 'scatter'] as const;
   it.each(chartTypes)('%s 实时提交维度、数据与分类增删', type => {
     const chart: PitchChart = {
       type, categories: ['方案甲', '方案乙', '方案丙'], unit: '万元', focusIndex: 2,
       series: [{ name: '成本', values: type === 'waterfall' ? [120, -20, 100] : [120, 100, 88] }],
+      ...((type === 'scatter' || type === 'bubble') && { xAxis: { name: '增速', unit: '%', values: [5, 7, 4] } }),
+      ...(type === 'bubble' && { size: { name: '资产', unit: '万元', values: [30, 40, 55] } }),
       ...(type === 'combo' && { secondaryUnit: '%', series: [{ name: '成本', values: [120, 100, 88] }, { name: '比率', values: [5, 8, 12] }] }),
     };
     const slides = open([{ ...getSlide('chart-insight'), variant: 'dual-split', chart }]);
@@ -45,6 +47,14 @@ describe('画布实时编辑', () => {
       change('右轴单位', '百分点');
       change('新方案甲 · 比率', '7');
       expect(currentChart()).toMatchObject({ secondaryUnit: '百分点', series: [{}, { values: [7, 8, 12] }] });
+    }
+    if (type === 'bubble' || type === 'scatter') {
+      change('新方案甲 · 增速', '12');
+      expect(currentChart().xAxis?.values).toEqual([12, 7, 4]);
+      if (type === 'bubble') {
+        change('新方案甲 · 资产', '33');
+        expect(currentChart().size?.values).toEqual([33, 40, 55]);
+      }
     }
     if (type === 'waterfall') {
       expect(currentChart().series[0].values[2]).toBe(130);

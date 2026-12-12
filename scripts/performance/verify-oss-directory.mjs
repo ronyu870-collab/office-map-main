@@ -78,7 +78,10 @@ try {
       await initial.waitFor();
       assert.equal(await page.getByRole('button', { name: '上传文件' }).count(), 0);
       const search = page.getByRole('textbox', { name: '搜索当前目录资料' });
-      const fileType = page.locator('select').filter({ has: page.getByRole('option', { name: 'PDF 文档' }) });
+      const filters = page.getByRole('button', { name: /^筛选与排序/ });
+      const fileType = page.getByRole('combobox', { name: '资料类型', exact: true });
+      if (width === 390) await filters.click();
+      assert.equal(await fileType.locator('option[value="pdf"]').textContent(), 'PDF 文档');
       await search.fill('Initial');
       await fileType.selectOption('pdf');
       await page.locator('header a[href="/"]').click();
@@ -87,6 +90,7 @@ try {
       await initial.waitFor();
       assert.deepEqual(reads, [null], 'a reader returning immediately must not list the same directory twice');
       assert.equal(await search.inputValue(), 'Initial');
+      if (width === 390 && await filters.getAttribute('aria-expanded') === 'false') await filters.click();
       assert.equal(await fileType.inputValue(), 'pdf');
       await search.fill('');
       await fileType.selectOption('all');

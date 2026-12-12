@@ -35,8 +35,9 @@ describe('需求资料入稿', () => {
     expect(material).toMatchObject({ areaSqm: 1500, monthlyBudget: 320000, termMonths: 36, markets: ['望京-酒仙桥'],
       quotes: [{ name: '望京大厦', dailyRent: 5.8, managementFee: 30, rentFreeMonths: 3 }, { name: '商务中心' }] });
     expect(material.quotes[1].dailyRent).toBeUndefined();
-    expect(modelPitchBrief(input)).not.toMatch(/32|77|内部底线|报价 2 元/);
-    expect(modelPitchBrief('预算 1,200 万，望京')).toBe('望京');
+    expect(modelPitchBrief(input)).toContain('预算 32 万元/月');
+    expect(modelPitchBrief(input)).not.toMatch(/77|内部底线|报价 2 元/);
+    expect(modelPitchBrief('预算 1,200 万，望京')).toBe('预算 1,200 万，望京');
   });
 
   it.each(['xlsx', 'xls', 'csv'] as const)('%s 读取真实报价文件，从有单位的公开列带入条款', async ext => {
@@ -65,7 +66,7 @@ describe('需求资料入稿', () => {
     await expect(readPitchBriefFile(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])], 'shot.png', { type: 'image/png' }))).rejects.toThrow('截图请粘贴关键文字');
   });
 
-  it('附件结构进入大纲和测算，原文、客户底线和备注不会提交外部写作', async () => {
+  it('附件结构进入大纲和测算，公开原文可写作，私密口径和备注不送模', async () => {
     const ports = candidatePort();
     const write = vi.fn();
     const briefMaterial = extractBriefMaterial('望京面积 1800 ㎡\n租期 4 年\n月预算 25 万元\n望京大厦 报价 5.8 元/㎡/天 免租 4 个月');
@@ -76,8 +77,10 @@ describe('需求资料入稿', () => {
       { id: 'cash', kind: 'cost-model', variant: 'executive-ledger', title: '租赁成本', purpose: '统一口径' }] }, ports, { write });
     expect(deck.slides[1]).toMatchObject({ budget: 12000000, candidates: expect.arrayContaining([expect.objectContaining({ buildingName: '望京大厦', quoteRentPerSqmDay: 5.8, rentFreeMonths: 4 })]) });
     expect(JSON.stringify(deck)).not.toContain('123456');
-    expect(write).not.toHaveBeenCalled();
-    expect(ports.searchBrochureHighlights).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalled();
+    expect(JSON.stringify(write.mock.calls)).not.toContain('123456');
+    write.mockClear();
+    expect(ports.searchBrochureHighlights).toHaveBeenCalled();
 
     const plain = makeDeck({ ...page, speakerNotes: '512947 仅供口播' });
     await refinePitchDeck({ deck: plain, activeSlideId: page.id, scope: 'slide', instruction: '重写 512947 仅供口播' }, { write });

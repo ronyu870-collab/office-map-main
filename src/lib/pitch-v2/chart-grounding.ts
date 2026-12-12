@@ -1,6 +1,7 @@
 import type { VerifiedFactLedger, VerifiedPitchFact } from './fact-ledger';
 import { publicPitchModelText } from './model-input';
 import type { PitchChart, PitchSlide } from './types';
+import { budgetLabel, header, measure, waterfallTable, weightedMatrix } from './commercial-table';
 
 type Table = { headers: string[]; rows: string[][]; section?: string };
 type Observation = { category: string; series: string; value: number; unit: string; fact?: VerifiedPitchFact };
@@ -14,23 +15,6 @@ const separator = (line: string) => line.includes('|') || line.includes('\t');
 const cells = (line: string) => (line.includes('\t') ? line.trim().split('\t')
   : line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/u))
   .map(cell => cell.trim().replace(/^(?:\*\*|__|`)|(?:\*\*|__|`)$/g, '').replace(/\\\|/g, '|'));
-
-function header(text: string) {
-  const match = /^(.+?)\s*[（(]([^()（）]+)[)）]$/u.exec(text);
-  return match ? { label: match[1], unit: match[2] } : { label: text, unit: '' };
-}
-
-function measure(text: string, columnUnit = '') {
-  const match = /^([¥$€£])?\s*([+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([^\d\s].*)?$/u.exec(key(text));
-  if (!match || match[1] && match[3]) return;
-  const raw = match[2].replace(/,/g, '').replace('−', '-');
-  const value = Number(raw);
-  const unit = unitKey(match[1] || match[3] || columnUnit);
-  const digits = raw.replace(/[^0-9]/g, '').replace(/^0+|0+$/g, '');
-  if (!Number.isFinite(value) || digits.length > 15 || columnUnit && unit !== unitKey(columnUnit)
-    || /^(?:e[+-]?\d+|[–—-]|\.)/i.test(unit) || /[^\p{L}\p{N}¥$€£%‰㎡²³./·^-]/u.test(unit)) return;
-  return { value, unit };
-}
 
 /** Each source is scanned independently so adjacent tables never share a header. */
 export function pitchGroundingTables(sources: readonly string[], office = false): Table[] {
@@ -73,23 +57,15 @@ function tableObservations({ headers, rows }: Table): Observation[] {
   }));
 }
 
-export function documentTrendCharts(table: Table): PitchChart[] {
+export function documentComparisonChart(table: Pick<Table, 'headers' | 'rows'>): PitchChart | undefined {
   const categories = table.rows.map(row => row[0]);
-  if (categories.length < 3 || categories.length > 8 || !unique(categories)
-    || !categories.every(value => /^(?:\d{4}\s*(?:Q[1-4]|年(?:第?[一二三四1-4]季(?:度)?|\d{1,2}月))|\d{4}-\d{2})$/i.test(value))) return [];
-  const measures = table.headers.slice(1).map((raw, index) => {
-    const { label: name, unit: displayUnit } = header(raw);
-    const observations = table.rows.map(row => measure(row[index + 1], displayUnit));
-    const unit = observations[0]?.unit;
-    if (!unit || observations.some(item => !item || item.unit !== unit)) return;
-    return { unit, displayUnit: displayUnit || unit, name, values: observations.map(item => item!.value) };
-  });
-  if (measures.some(item => !item) || !unique(table.headers)) return [];
-  return [...Map.groupBy(measures.filter(item => item !== undefined), item => item.unit).values()]
-    .flatMap((items): PitchChart[] => Array.from({ length: Math.ceil(items.length / 4) }, (_, index) => ({
-      type: 'line', categories, unit: items[0].displayUnit,
-      series: items.slice(index * 4, index * 4 + 4).map(({ name, values }) => ({ name, values })),
-    })));
+  if (table.headers.length !== 2 || categories.length < 2 || categories.length > 8 || !unique(categories)) return;
+  const { label: name, unit } = header(table.headers[1]);
+  const values = table.rows.map(row => measure(row[1], unit));
+  const observedUnit = values[0]?.unit;
+  if (values.some(value => !value || value.unit !== observedUnit)) return;
+  return { type: 'horizontal-bar', categories, unit: unit || observedUnit || '无单位',
+    series: [{ name, values: values.map(value => value!.value) }] };
 }
 
 export function pitchTableFacts(tables: readonly Table[]): VerifiedPitchFact[] {
@@ -123,13 +99,29 @@ function pointMatches(records: Observation[], category: string, series: string, 
 export function groundPitchChart(chart: PitchChart, ledger: VerifiedFactLedger, tables: readonly Table[] = []) {
   if (!unique(chart.categories) || !unique(chart.series.map(series => series.name))
     || chart.secondaryUnit && chart.type !== 'combo') return;
+  if (chart.type === 'waterfall') {
+    const bridges = tables.map(table => waterfallTable(table, table.section ?? '')).filter(bridge => bridge
+      && same(bridge.end, chart.categories.at(-1) ?? ''));
+    if (bridges.length) {
+      const eq = (items: readonly string[], other: readonly string[]) => items.length === other.length && items.every((item, i) => same(item, other[i]));
+      return bridges.some(bridge => {
+        const source = bridge?.chart;
+        return source && eq(source.categories, chart.categories) && same(source.unit, chart.unit)
+          && same(source.series[0].name, chart.series[0].name) && source.series[0].values.every((value, i) => value === chart.series[0].values[i])
+          && (chart.budget === undefined || chart.budget === source.budget)
+          && (!chart.budgetLabel || chart.budgetLabel === source.budgetLabel);
+      }) ? [] : undefined;
+    }
+  }
   const matchingDataset = (records: Observation[]) => {
     const used: VerifiedPitchFact[] = [];
     const snapshotPeriods = new Set<string>();
-    for (const [seriesIndex, series] of chart.series.entries()) {
-      const unit = seriesIndex === 1 && chart.type === 'combo' ? chart.secondaryUnit! : chart.unit;
+    const measures = chart.series.map((series, index) => ({
+      ...series, unit: chart.type === 'combo' && index === chart.series.length - 1 ? chart.secondaryUnit! : chart.unit,
+    })).concat([chart.xAxis, chart.size, chart.changes].filter(item => item !== undefined));
+    for (const { name, unit, values } of measures) {
       for (const [index, category] of chart.categories.entries()) {
-        const matches = pointMatches(records, category, series.name, unit, series.values[index]);
+        const matches = pointMatches(records, category, name, unit, values[index]);
         if (!matches.length) return;
         for (const { fact } of matches) if (fact) {
           used.push(fact);
@@ -139,7 +131,7 @@ export function groundPitchChart(chart: PitchChart, ledger: VerifiedFactLedger, 
     }
     if (snapshotPeriods.size > 1) return;
     if (chart.budget !== undefined) {
-      const matches = records.filter(item => budgetLabel.test(item.category) && same(item.series, chart.series[0].name)
+      const matches = records.filter(item => budgetLabel.test(item.category) && (!chart.budgetLabel || same(chart.budgetLabel, item.category)) && same(item.series, chart.series[0].name)
         && item.unit === unitKey(chart.unit));
       if (!matches.length || matches.some(item => item.value !== chart.budget)) return;
       used.push(...matches.flatMap(item => item.fact ?? []));
@@ -151,12 +143,22 @@ export function groundPitchChart(chart: PitchChart, ledger: VerifiedFactLedger, 
     ?? numericDatasets(tables).map(matchingDataset).find(Boolean);
 }
 
-const budgetLabel = /^(?:预算|预算上限|budget|budget cap)$/i;
 const weightLabel = /^(?:权重|维度权重|weight|criterion weight)$/i;
 
 export function groundPitchMatrix(matrix: Matrix, tables: readonly Table[], ledger: VerifiedFactLedger) {
   if (!unique(matrix.dimensions.map(dimension => dimension.label)) || !unique(matrix.options.map(option => option.name))
     || Math.abs(matrix.dimensions.reduce((sum, dimension) => sum + dimension.weight, 0) - 100) > 1e-9) return false;
+  const matrixTables = tables.filter(table => table.headers.some(label => weightLabel.test(header(label).label))
+    || table.rows.some(row => /[（(]\s*\d+(?:\.\d+)?\s*[%％]\s*[)）]$/u.test(row[0])));
+  if (matrixTables.length) return matrixTables.some(table => {
+    const authored = weightedMatrix(table);
+    return authored && matrix.dimensions.length === authored.dimensions.length && matrix.options.length === authored.options.length
+      && matrix.dimensions.every(({ label, weight }, i) => {
+        const row = authored.dimensions.findIndex(item => same(item.label, label) && Math.abs(item.weight - weight) < 1e-9);
+        return row >= 0 && matrix.options.every(option => authored.options.some(item =>
+          same(item.name, option.name) && item.scores[row] === option.scores[i]));
+      });
+  });
   const matches = (records: Observation[], transpose: boolean) => matrix.dimensions.every(({ label, weight }, index) => {
     function find(category: string, series: string, value: number, units: string[]) {
       const points = records.filter(record => same(record.category, category) && same(record.series, series));

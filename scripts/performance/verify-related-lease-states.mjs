@@ -59,8 +59,15 @@ try {
       const verifyCompareReturn = async () => {
         const search = page.getByRole('searchbox', { name: '搜索楼宇、子市场、业主或物业' });
         await search.fill('隔离楼宇');
-        await page.getByRole('group', { name: '已生效筛选条件' }).getByText(/隔离楼宇/).waitFor();
+        const activeSearch = page.getByRole('group', { name: '已生效筛选条件' }).getByText(/隔离楼宇/);
+        if (width === 1280) await activeSearch.waitFor();
         await page.getByRole('region', { name: '项目搜索候选' }).locator('[data-map-search-choice]').first().click();
+        if (width === 390) {
+          // Compact toolbars show the active summary inside the filter drawer.
+          await page.getByRole('button', { name: '筛选', exact: true }).click();
+          await activeSearch.waitFor();
+          await page.getByRole('button', { name: '关闭筛选', exact: true }).click();
+        }
         await detail.waitFor();
         for (const browserBack of [false, true]) {
           await page.getByRole('tab', { name: '行情', exact: true }).click();

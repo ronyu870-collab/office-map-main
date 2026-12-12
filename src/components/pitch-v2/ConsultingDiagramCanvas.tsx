@@ -19,7 +19,7 @@ export function ConsultingDiagramCanvas({ slide, layout, onChange, language }: {
 
   function fieldLabel(field: DiagramField) {
     if ('axis' in field) return field.axis === 'x' ? tr('横轴', 'Horizontal axis') : tr('纵轴', 'Vertical axis');
-    const part = field.field === 'heading' ? tr('标题', 'heading') : tr('说明', 'description');
+    const part = { heading: tr('标题', 'heading'), body: tr('说明', 'description'), period: tr('周期', 'period'), output: tr('交付与机制', 'output') }[field.field];
     return tr(`第 ${field.index + 1} 项${part}`, `Item ${field.index + 1} ${part}`);
   }
 
@@ -27,9 +27,9 @@ export function ConsultingDiagramCanvas({ slide, layout, onChange, language }: {
     if (!value.trim()) return;
     if ('axis' in field) {
       if (slide.kind !== 'matrix-2x2' || value.length > 62) return;
-      onChange({ ...slide, diagram: { ...slide.diagram, axes: { ...slide.diagram.axes, [field.axis]: value } } });
+      onChange({ ...slide, diagram: { ...slide.diagram, axes: { ...slide.diagram.axes, [field.axis]: value.replaceAll('\n', '') } } });
     } else {
-      if (value.length > (field.field === 'heading' ? 62 : slide.kind === 'pros-cons-split' ? 240 : 132)) return;
+      if (value.length > (field.field === 'heading' || field.field === 'period' ? 62 : field.field === 'output' ? 90 : slide.kind === 'pros-cons-split' ? 240 : 132)) return;
       const next = nodes.map((node, index) => index === field.index ? { ...node, [field.field]: value } : node);
       onChange({ ...slide, diagram: { ...slide.diagram, nodes: next } } as ConsultingDiagramSlide);
     }
@@ -56,7 +56,7 @@ export function ConsultingDiagramCanvas({ slide, layout, onChange, language }: {
         style={{
           left: `${(mark.box.x - box.x) / box.w * 100}%`, top: `${(mark.box.y - box.y) / box.h * 100}%`,
           width: `${mark.box.w / box.w * 100}%`, fontSize: `${mark.size / box.w * 100}cqw`,
-          textAlign: mark.align, color: mark.color, fontWeight: mark.bold ? 600 : 400,
+          whiteSpace: 'pre-line', WebkitTextStroke: mark.outline ? `0.025em ${mark.outline}` : undefined, textAlign: mark.align, color: mark.color, fontWeight: mark.bold ? 600 : 400,
         }}>
         {copy(mark.text, mark.field)}
       </div>)}
@@ -75,7 +75,10 @@ export function ConsultingDiagramCanvas({ slide, layout, onChange, language }: {
           {slide.kind === 'funnel-stages' && <div className={styles.diagramTaper} aria-hidden="true" style={{
             '--diagram-stage-width': measure ? `${measure.values[index] / measure.values[0] * 100}%` : `${100 - index * 17}%`,
           } as CSSProperties} />}
+          {node.period && <div>{copy(node.period, { index, field: 'period' })}</div>}
           <div>{copy(node.body, { index, field: 'body' })}</div>
+          {node.output && <strong>{copy(node.output, { index, field: 'output' })}</strong>}
+          {measure && index > 0 && measure.values[index - 1] > 0 && <span>{tr('较上阶段', 'Stage conversion')} {Number((measure.values[index] / measure.values[index - 1] * 100).toFixed(1))}%</span>}
         </li>)}
       </ol>
     </div>

@@ -93,3 +93,45 @@ it.each([{ privateBrief: true as const }, { modelWithheld: true as const }])(
     await generateDeckFromOutline(plan, service, { write });
     expect(readReferences).not.toHaveBeenCalled();
   });
+
+it('逐一核对可收藏版式，旧记录和新记录都只留下可重复生成的模板', async () => {
+  const { createSlide, variantSlide } = await import('@/src/components/pitch-v2/slide-templates');
+  const { pitchVariants, slideKindSchema, pitchSlideSchema } = await import('../types');
+  const { teamSlideSkeleton, readTeamSlide } = await import('../team-slides');
+  const failures: string[] = [];
+  for (const kind of slideKindSchema.options) {
+    for (const variant of pitchVariants[kind]) {
+      const page = variantSlide(createSlide(kind, 'historical-project', []), variant);
+      const source = { ...page, title: historicSlide.title, speakerNotes: historicSlide.speakerNotes };
+      const skeleton = teamSlideSkeleton(source);
+      if (kind === 'stacking-plan') {
+        expect(skeleton).toBeUndefined();
+        continue;
+      }
+      if (!skeleton || !pitchSlideSchema.safeParse(skeleton).success) {
+        failures.push(kind + '/' + variant);
+        continue;
+      }
+      expect(skeleton).toMatchObject({ kind, variant, id: 'team-template' });
+      expect(teamSlideSkeleton(skeleton)).toEqual(skeleton);
+      // A random UUID can contain the private figure 7401 and invalidate the whole-record check.
+      const id = '11111111-1111-4111-8111-111111111111';
+      const legacy = readTeamSlide({ id, slide: source, canDelete: true });
+      expect(legacy?.id).toBe(id);
+      expect(legacy?.slide).toEqual(skeleton);
+      expect(JSON.stringify(legacy)).not.toMatch(privateData);
+    }
+  }
+  expect(failures).toEqual([]);
+  expect(JSON.stringify(teamSlideSkeleton(historicSlide))).not.toMatch(privateData);
+});
+
+it('同版图表的所有项目数值和标签都替换成相同的演示数据', async () => {
+  const { teamSlideSkeleton } = await import('../team-slides');
+  const source = { id: 'historical-project', title: '青屿资本', kind: 'chart-insight', variant: 'wide-chart',
+    chart: { type: 'waterfall', unit: '元', categories: ['栖湖中心', '装修费', '结算'],
+      series: [{ name: '内部价', values: [7401, 100, 7501] }] }, insights: [{ heading: '联系人', body: '13800000000' }] };
+  const result = teamSlideSkeleton(source);
+  expect(result).toMatchObject({ chart: { type: 'waterfall', series: [{ values: [1, 2, 3] }] } });
+  expect(JSON.stringify(result)).not.toMatch(privateData);
+});

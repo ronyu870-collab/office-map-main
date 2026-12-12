@@ -5,6 +5,7 @@ import { POST as booking } from '@/src/app/api/intelligence/pitch/shared/[shareI
 import { GET as insights } from '@/src/app/api/intelligence/pitch/workspace/route';
 
 const mock = vi.hoisted(() => ({ rpc: vi.fn(), verify: vi.fn() }));
+vi.mock('@/src/lib/pitch-shared/workspace/share-access', () => ({ accessShare: async () => ({ status: 'ready' }) }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/src/lib/pitch-shared/data/store', async importOriginal => ({
   ...await importOriginal<typeof import('@/src/lib/pitch-shared/data/store')>(),
@@ -14,7 +15,7 @@ vi.mock('@/src/lib/pitch-shared/data/store', async importOriginal => ({
     return { client: { rpc: mock.rpc }, identity: { actorId: id, sessionId: visitId }, signal: request.signal };
   },
 }));
-vi.mock('@/src/lib/pitch/workspace/http', () => ({}));
+vi.mock('@/src/lib/pitch-shared/workspace/http', () => ({}));
 vi.mock('../http', () => ({
   pitchJson: (data: unknown, status = 200) => Response.json(data, { status }),
   withPitchRequest: vi.fn(),

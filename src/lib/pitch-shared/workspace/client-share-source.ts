@@ -6,6 +6,7 @@ import { slideSceneSchema } from '../../pitch/contracts/scene';
 import { designThemeSchema } from '../../pitch/design/theme';
 import { loadMedia } from '../data/slide-media';
 import { mediaRowSchema, pitchRpc, type PitchContext } from '../data/store';
+import { hasRestrictedPublishedPitchCopy, unsafeClientCopy } from '@/src/lib/pitch-v2/published-copy';
 import { pitchCanvas } from '@/src/lib/pitch-v2/themes';
 import { approvedClientInteractions } from './client-share-interactions';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
@@ -31,9 +32,10 @@ export function validateApprovedSharePages(report: z.infer<typeof eligibility>, 
 
 export function assertBoundSharePages(pages: z.infer<typeof preview>['slides'], approved: string[]) {
   if (JSON.stringify(pages.map(page => page.id)) !== JSON.stringify(approved)) throw new Error('PITCH_CONFLICT');
-  if (pages.some(({ content }) => content.disclosure !== 'client_approved' || content.isTestData || !content.sources.length
+  if (pages.some(({ content, scene }) => content.disclosure !== 'client_approved' || content.isTestData || !content.sources.length
     || content.sources.some(source => source.kind === 'synthetic' || source.visual)
-    || content.blocks.some(block => block.kind === 'map'))) throw new Error('PITCH_DENIED');
+    || content.blocks.some(block => block.kind === 'map') || hasRestrictedPublishedPitchCopy(content) || hasRestrictedPublishedPitchCopy(scene)
+    || unsafeClientCopy(content) || unsafeClientCopy(scene))) throw new Error('PITCH_DENIED');
 }
 
 /** Draw only a saved, unchanged approved client copy. Browser-authored scenes never enter this path. */

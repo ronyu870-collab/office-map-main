@@ -1,8 +1,10 @@
+import { pitchRedactionSummarySchema } from './redaction';
 import { briefMaterialSchema } from './brief-material';
 import { z } from 'zod';
 import { pitchOutlinePlanSchema, pitchScenarioSchema, planRequestSchema } from './outline-types';
 import { pitchDeckSchema } from './types';
-import { MAX_PITCH_BRIEF_LENGTH } from './intake';
+import { MAX_PITCH_BRIEF_LENGTH, MAX_PITCH_MATERIAL_LENGTH } from './intake';
+import { pitchUploadedPhotoSchema } from './uploaded-photos';
 import { pitchInterviewProgressSchema } from './interview-contract';
 import { persistedRefineHistorySchema } from './refine-history';
 import type { PitchDraftCloud } from './draft-cloud';
@@ -51,7 +53,11 @@ const draftContentSchema = planRequestSchema.pick({
   attachmentIssues: z.array(z.string().max(300)).max(12).optional(),
   attachments: z.array(z.object({
     id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema,
-    text: z.string().max(MAX_PITCH_BRIEF_LENGTH).optional(),
+    text: z.string().max(MAX_PITCH_MATERIAL_LENGTH).optional(),
+    updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+    photo: pitchUploadedPhotoSchema.optional(),
+    photoTone: z.enum(['light', 'warm', 'dark', 'neutral']).optional(),
+    redaction: pitchRedactionSummarySchema.optional(),
   })).max(6).optional(),
 });
 const editStampSchema = z.object({ editor: z.string(), change: z.number().int().positive() });
@@ -81,7 +87,7 @@ const cloudEntrySchema = z.object({
   operation: z.object({ id: z.uuid(), draft: pitchDraftSchema.optional() }).optional(),
 });
 type CloudEntry = z.infer<typeof cloudEntrySchema>;
-export type PitchDraftCloudStatus = { conflicts: string[]; rejections: string[]; localOnly: string[]; pending: string[] };
+export type PitchDraftCloudStatus = { conflicts: string[]; rejections: string[]; localOnly: string[]; pending: string[]; confirmed?: string[] };
 export type PitchDraftSyncResult = PitchDraftCloudStatus & { drafts: PitchDraft[] };
 type DraftLookup = { status: 'found'; draft: PitchDraft; revision: number } | { status: 'missing' | 'unavailable' };
 interface AccountDrafts {
@@ -445,7 +451,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
   }
 
   function runCloud(pull: boolean): Promise<PitchDraftSyncResult | undefined> {
-    if (!cloud) return Promise.resolve(undefined);
+    if (!cloud || (typeof navigator !== "undefined" && navigator.onLine === false)) return Promise.resolve(undefined);
     pullRequested ||= pull || !acceptedOrganization;
     pushRequested = true;
     if (cloudTask) return cloudTask;
@@ -461,7 +467,16 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
             await pullCloud(cloud).catch(() => undefined);
           }
           await pushCloud(cloud);
-          const result = await transact(current => ({ result: { drafts: current.drafts, ...draftCloudStatus(current) } }));
+          const result = await transact(current => {
+            const status = draftCloudStatus(current);
+            const confirmed = acceptedOrganization && current.organizationId === acceptedOrganization
+              ? current.drafts.filter(draft => {
+                const state = tracked(current, draft.id);
+                return state && state.revision > 0 && state.cleanAt === draft.updatedAt && !state.operation
+                  && !state.conflict && draftOrganization(current, draft.id) === acceptedOrganization;
+              }).map(draft => draft.id) : [];
+            return { result: { drafts: current.drafts, ...status, confirmed } };
+          });
           if (!pullRequested && !pushRequested) return result;
         }
       } catch {
