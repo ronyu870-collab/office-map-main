@@ -25,6 +25,17 @@ async function mutate(connection, sql, values) {
 
 export async function verifyCloudDrafts(db, check) {
   const id = randomUUID();
+  await check('source-bound and legacy packed drafts require current enterprise authority even via direct authenticated reads', async () => {
+    for (const scope of [{ draftAccessRevision: 'old' }, { format: 'pitch-draft/gzip-1', bytes: 'opaque' }]) {
+      const guarded = randomUUID();
+      const identity = [OWNER, sessionFor(OWNER), org, guarded];
+      const save = [...identity, randomUUID(), 0, { ...payload(guarded, '来源凭证'), ...scope }];
+      await mutate(db.setup, saveRpc, save);
+      assert.equal((await db.asUser(OWNER, 'select payload from public.pitch_v2_drafts where draft_id=$1', [guarded])).rowCount, 0);
+      assert.equal((await db.asUser(OWNER, 'select * from public.pitch_v2_visible_drafts() where draft_id=$1', [guarded])).rowCount, 0);
+      await mutate(db.setup, removeRpc, [...identity, randomUUID(), 1]);
+    }
+  });
   const firstOperation = randomUUID();
   const identity = (actor = OWNER, organization = org) => [actor, sessionFor(actor), organization, id];
   const first = [...identity(), firstOperation, 0, payload(id, '首稿')];
@@ -38,6 +49,7 @@ export async function verifyCloudDrafts(db, check) {
     assert.deepEqual(await mutate(db.setup, saveRpc, first), result);
     assert.deepEqual(await mutate(db.setup, saveRpc, first), result);
     assert.deepEqual((await db.asUser(OWNER, 'select payload from public.pitch_v2_drafts where draft_id=$1', [id])).rows[0].payload, first[6]);
+    assert.equal((await db.asUser(OWNER, 'select * from public.pitch_v2_visible_drafts() where draft_id=$1', [id])).rowCount, 1);
     for (const user of [OTHER, ADMIN]) {
       assert.equal((await db.asUser(user, 'select * from public.pitch_v2_drafts where draft_id=$1', [id])).rowCount, 0);
     }

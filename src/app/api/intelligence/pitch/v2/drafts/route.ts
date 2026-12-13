@@ -1,5 +1,5 @@
 import { packDraft, unpackDraft } from '@/src/lib/pitch-v2/draft-packing';
-import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchJson, withPitchDraftSession } from '@/src/lib/pitch-v2/http';
 import {
   cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
   draftReceiptSchema, draftSaveSchema, maxCloudDraftBytes, maxCloudDrafts,
@@ -8,7 +8,6 @@ import { z } from 'zod';
 
 export const runtime = 'nodejs';
 
-const table = 'pitch_v2_drafts';
 const denied = () => pitchJson({ error: '当前账号无法访问这份草稿。' }, 403);
 const unavailable = () => pitchJson({ error: '暂时无法同步草稿。' }, 503);
 const invalid = () => pitchJson({ error: '草稿内容无效。' }, 400);
@@ -52,7 +51,18 @@ async function readInput<T>(request: Request, schema: z.ZodType<T>, maxBytes: nu
   }
 }
 
-export const GET = withPitchRequest(async ({ client, getUserClient, actor, request }) => {
+// Inspect the validated, expanded document, including undo and outline snapshots.
+// A client-provided flag on the transport envelope is never an authority signal.
+const sourceKeys = new Set(['pinnedBuildingIds', 'aiEvidence', 'handoff', 'projectId', 'commercialSources',
+  'sourceReceipt', 'sourceRecordId', 'retrievedEvidence', 'marketSnapshot', 'knowledgeHighlights', 'handoffFingerprint', 'handoffEvidence',
+  'restrictedSource', 'stackingReference', 'catalogGenerated', 'sourceProject', 'sourceReference', 'buildingId']);
+function hasSource(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  return Object.entries(value).some(([key, child]) =>
+    (sourceKeys.has(key) && (Array.isArray(child) ? child.length > 0 : Boolean(child))) || hasSource(child));
+}
+
+export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, request, sourceRevision }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const query = new URL(request.url).searchParams;
   const id = draftIdSchema.optional().safeParse(query.get('id') ?? undefined);
@@ -61,7 +71,7 @@ export const GET = withPitchRequest(async ({ client, getUserClient, actor, reque
   if (scope.error) return unavailable();
   if (typeof scope.data !== 'string' || !scope.data || id.data && query.get('organizationId') !== scope.data) return denied();
   const organizationId = scope.data;
-  const visible = getUserClient().from(table);
+  const visible = getUserClient().rpc('pitch_v2_visible_drafts');
   if (id.data) {
     const { data, error } = await visible.select(metadata + ',payload')
       .eq('owner_id', actor.actorId).eq('organization_id', organizationId).eq('draft_id', id.data).abortSignal(request.signal).maybeSingle();
@@ -69,9 +79,16 @@ export const GET = withPitchRequest(async ({ client, getUserClient, actor, reque
     if (data === null) return pitchJson({ organizationId, item: null });
     const row = cloudDraftRowSchema.extend({ payload: z.unknown() }).safeParse(data);
     if (!row.success) return unavailable();
-    const payload = await unpackDraft(row.data.payload).catch(() => null);
+    const stored = z.record(z.string(), z.unknown()).safeParse(row.data.payload);
+    if (!stored.success) return unavailable();
+    const { draftAccessRevision, ...document } = stored.data;
+    const payload = await unpackDraft(document).catch(() => null);
     const item = cloudDraftPayloadSchema.safeParse({ ...row.data, payload });
     if (!item.success || item.data.draft_id !== id.data) return unavailable();
+    if (hasSource(item.data.payload)) {
+      const current = await sourceRevision();
+      if (draftAccessRevision !== undefined && current !== draftAccessRevision) return denied();
+    }
     return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(item.data.payload) } });
   }
   const { data, error } = await visible.select(metadata).eq('owner_id', actor.actorId).eq('organization_id', organizationId)
@@ -81,11 +98,15 @@ export const GET = withPitchRequest(async ({ client, getUserClient, actor, reque
   return rows.success ? pitchJson({ organizationId, items: rows.data }) : unavailable();
 });
 
-export const PUT = withPitchRequest(async ({ client, actor, request }) => {
+export const PUT = withPitchDraftSession(async ({ client, actor, request, sourceRevision }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
-  const payload = await packDraft({ ...input.draft, editStamp: undefined });
+  const revision = hasSource(input.draft) ? await sourceRevision() : undefined;
+  const packed = await packDraft({ ...input.draft, editStamp: undefined });
+  // Empty optional source fields are common on personal decks. Never leave
+  // classification of a new save to the conservative legacy SQL fallback.
+  const payload = { ...packed, draftAccessRevision: revision ?? 'personal' };
   if (Buffer.byteLength(JSON.stringify(payload)) > maxCloudDraftBytes) return tooLarge();
   const { error, data } = await client.rpc('pitch_v2_draft_save', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,
@@ -98,7 +119,7 @@ export const PUT = withPitchRequest(async ({ client, actor, request }) => {
     ? pitchJson(receipt.data) : unavailable();
 });
 
-export const DELETE = withPitchRequest(async ({ client, actor, request }) => {
+export const DELETE = withPitchDraftSession(async ({ client, actor, request }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftMutationSchema, 4096);
   if (failure) return failure;

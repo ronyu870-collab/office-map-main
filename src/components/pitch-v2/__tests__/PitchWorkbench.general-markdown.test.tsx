@@ -7,9 +7,12 @@ import { generateRequestSchema, planRequestSchema } from '@/src/lib/pitch-v2/out
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
 import { PitchWorkbench } from '../PitchWorkbench';
-import { pitchRequest } from '../client';
+import { pitchHeaders, pitchRequest } from '../client';
 
-vi.mock('../client', async original => ({ ...await original<typeof import('../client')>(), pitchRequest: vi.fn() }));
+vi.mock('../client', async original => {
+  const client = await original<typeof import('../client')>();
+  return { ...client, pitchHeaders: vi.fn(client.pitchHeaders), pitchRequest: vi.fn() };
+});
 
 const api = vi.mocked(pitchRequest);
 const source = [
@@ -27,6 +30,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', undefined);
+  vi.mocked(pitchHeaders).mockReset();
   api.mockReset();
   api.mockImplementation(async (path, body) => {
     if (path === 'interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), { ports: () => ports }) as never;
@@ -209,7 +213,13 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   expect(api.mock.calls[1][1]).toMatchObject({ scenario: 'general-document', language: 'zh' });
 });
 
-it('remembers the document mode and submits the restored choice with the generation request', async () => {
+it.each([
+  [503, '云端暂不可用，已存本机'],
+  [401, '登录已过期，重新登录后可继续同步'],
+] as const)('remembers the document mode and submits the restored choice with the generation request after HTTP %i', async (status, notice) => {
+  vi.mocked(pitchHeaders).mockResolvedValue({ Authorization: 'Bearer synthetic-session' });
+  const transport = vi.fn(async () => new Response(null, { status }));
+  vi.stubGlobal('fetch', transport);
   const userId = 'document-mode-draft';
   const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
@@ -217,7 +227,8 @@ it('remembers the document mode and submits the restored choice with the generat
   expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
   fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
   expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
-  expect(await screen.findByText('云端暂不可用，已存本机')).toBeVisible();
+  expect(await screen.findByText(notice)).toBeVisible();
+  expect(transport).toHaveBeenCalledWith('/api/intelligence/pitch/v2/drafts', expect.objectContaining({ method: 'GET' }));
   first.unmount();
 
   render(<PitchWorkbench userId={userId} />);

@@ -48,6 +48,18 @@ function subscribeNetwork(notify: () => void) {
 }
 
 const syncedNotice = '已同步云端草稿（刚刚）';
+
+function ConfirmedSyncTime() {
+  const [minutes, setMinutes] = useState(0);
+  useEffect(() => {
+    const checked = Date.now();
+    const timer = window.setInterval(() => setMinutes(Math.floor((Date.now() - checked) / 60_000)), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (minutes < 1) return syncedNotice;
+  const age = minutes < 60 ? minutes + '分钟前' : Math.floor(minutes / 60) + '小时前';
+  return '已同步云端草稿（' + age + '）';
+}
 type LinkedDraft = { id: string; view: PitchDraftContent; updatedAt?: number };
 const emptyInterview: PitchInterviewProgress = { round: 1, questions: [], notices: [], askedQuestionIds: [], answers: [] };
 const clearedOfficeSource = { pinnedBuildingIds: undefined, aiEvidence: undefined, handoff: undefined, projectId: undefined };
@@ -251,7 +263,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const result = await task.catch(() => undefined);
     if (mounted.current && cloudStatusRequest.current === sequence) setSyncing(false);
     if (!result || !mounted.current || cloudStatusRequest.current !== sequence) return;
-    setCloudStatus({ conflicts: result.conflicts, localOnly: result.localOnly, rejections: result.rejections,
+    setCloudStatus({ failure: result.failure, reasons: result.reasons, conflicts: result.conflicts, localOnly: result.localOnly, rejections: result.rejections,
       pending: result.pending, confirmed: result.confirmed });
     return result;
   }, []);
@@ -299,6 +311,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   }, [openDraft, recordCloudStatus, store]);
 
   async function retryCloudSync() {
+    backoff.current = 0;
     setRetryingCloud(true);
     try { await syncDrafts(); }
     finally { if (mounted.current) setRetryingCloud(false); }
@@ -361,13 +374,14 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
 
   useEffect(() => {
     if (!cloudStatus.pending.length) backoff.current = 0;
-    if (!cloud || offline || syncing || !cloudStatus.pending.length) return;
+    if (!cloud || offline || syncing || !cloudStatus.pending.length || backoff.current >= 3
+      || cloudStatus.failure === 'expired' || cloudStatus.failure === 'denied') return;
     const timer = window.setTimeout(() => {
-      backoff.current = Math.min(backoff.current + 1, 2);
+      backoff.current++;
       void syncDrafts().catch(() => undefined);
     }, [10_000, 30_000, 60_000][backoff.current]);
     return () => window.clearTimeout(timer);
-  }, [cloud, cloudStatus.pending, offline, syncing, syncDrafts]);
+  }, [cloud, cloudStatus.pending, cloudStatus.failure, offline, syncing, syncDrafts]);
 
   const flush = useCallback(() => {
     const snapshot = pending.current;
@@ -914,12 +928,22 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   const showingDeck = step === 'deck' || !!generatingDeck;
   const navigationLocked = changing || !!generatingDeck;
   const conflictNotice = '草稿在另一设备已更新，本机版本已保留。可复制草稿继续编辑。';
-  const rejectionNotice = '草稿已保存在本机，修改后会再次同步。';
+  const rejectionNotice = cloudStatus.reasons?.[draft.id] === 'size' ? '草稿超出同步大小，请减少图片或附件。'
+    : cloudStatus.reasons?.[draft.id] === 'quota' ? '云端草稿已满，请先整理旧草稿。'
+    : cloudStatus.reasons?.[draft.id] === 'invalid' ? '草稿内容校验未通过，请检查后重试。'
+    : '草稿已保存在本机，修改后会再次同步。';
   const formerTeamNotice = '原团队的草稿已保存在本机。';
   const pendingCloudNotice = offline ? '离线暂存本机，联网后自动同步'
-    : syncing ? '正在同步云端草稿…' : '云端暂不可用，已存本机';
+    : syncing ? '正在同步云端草稿…'
+    : cloudStatus.failure === 'expired' ? '登录已过期，重新登录后可继续同步'
+    : cloudStatus.failure === 'denied' ? '当前账号暂无云端草稿权限，内容已保存在本机'
+    : cloudStatus.failure === 'timeout' ? '同步超时，已存本机，可重试'
+    : '云端暂不可用，已存本机';
   const currentPending = cloudStatus.pending.includes(draft.id);
-  const cloudNotice = linkUnavailable ? '暂时无法读取云端草稿。'
+  const cloudNotice = store.hasSessionOnlyDrafts() ? sessionOnlyStatus
+    : cloudStatus.failure === 'denied' ? '当前账号暂无云端草稿权限'
+    : cloudStatus.failure === 'expired' ? '登录已过期，重新登录后可继续同步'
+    : linkUnavailable ? '暂时无法读取云端草稿。'
     : cloudStatus.conflicts.length ? conflictNotice : cloudStatus.rejections.length ? rejectionNotice
     : cloudStatus.localOnly.length ? formerTeamNotice : cloudStatus.pending.length ? pendingCloudNotice : undefined;
   const currentSaveStatus = saveStatus !== '已自动保存' ? saveStatus
@@ -945,7 +969,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       {(showingDeck ? error || currentSaveStatus : currentSaveStatus) && <small role="status" className={styles.saveStatus}
         data-saved={savedSuccessfully && !error || undefined}>
         {savedSuccessfully && !error && <CheckCircle2 size={14} aria-hidden="true" />}
-        {showingDeck ? error || currentSaveStatus : currentSaveStatus}
+        {showingDeck && error ? error : currentSaveStatus === syncedNotice ? <ConfirmedSyncTime key={draft.id} /> : currentSaveStatus}
       </small>}
       {currentPending && !offline && !syncing && <button className={styles.textAction} disabled={retryingCloud || navigationLocked} type="button"
         onClick={() => void retryCloudSync().catch(() => undefined)}>{retryLabel}</button>}

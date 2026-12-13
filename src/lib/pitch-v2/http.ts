@@ -101,6 +101,25 @@ function finishPitchAudit(verified: PitchAuditContext | undefined, audit: PitchA
   }, response);
 }
 
+// Drafts use the verified actor and the owner-scoped RLS session. Enterprise
+// data authority is a separate capability, checked only for source-bound data.
+export function withPitchDraftSession(handler: (context: Awaited<ReturnType<typeof verifiedPitchSession>>
+  & { sourceRevision: () => Promise<string> }) => Promise<Response>) {
+  return async (request: Request) => {
+    try {
+      const session = await verifiedPitchSession(request);
+      return await handler({ ...session, sourceRevision: async () => {
+        const access = await loadDataAuthority(session.client, session.actor, request.signal, 'pitch');
+        if (!access.grants.includes('query:catalog') || !access.grants.includes('export:internal')
+          || !access.permissionRevision) throw new Error('QUERY_DENIED');
+        return access.permissionRevision;
+      } });
+    } catch (error) {
+      return pitchFailure(error);
+    }
+  };
+}
+
 export function withPitchRequest(handler: (context: AuthenticatedPitchContext, summarize: (values: PitchAuditSummary) => void) => Promise<Response>, audit?: PitchAuditOptions) {
   return async (request: Request) => {
     let verified: PitchAuditContext | undefined;

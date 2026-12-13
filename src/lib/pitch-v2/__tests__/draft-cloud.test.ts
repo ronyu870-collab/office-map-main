@@ -257,3 +257,24 @@ it('同步期间列表版本变化后，拒绝从旧列表删除更新过的草�
   await expect(store.deleteDraft(brief.id, first.updatedAt)).rejects.toThrow('草稿已更新');
   expect((await store.loadDraft(brief.id))?.title).toBe('另一端更新');
 });
+
+it.each([[401, 'expired'], [403, 'denied'], [503, 'unavailable']] as const)('云端列表返回 %s 时保留本地修改并区分错误', async (status, failure) => {
+  const request = vi.fn(async () => new Response(null, { status }));
+  vi.stubGlobal('fetch', request);
+  const store = createPitchDraftStore(owner, createPitchDraftCloud(owner, async () => ({})));
+  await store.saveDraft(brief);
+  expect(await store.syncCloud()).toMatchObject({ failure, pending: [brief.id], confirmed: [] });
+  expect((await store.loadDraft(brief.id))?.title).toBe(brief.title);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返回 %s 保留草稿级拒绝原因且未修改不重发', async (status, reason) => {
+  const { cloud } = fakeCloud();
+  const request = vi.fn(async () => new Response(null, { status }));
+  vi.stubGlobal('fetch', request);
+  cloud.write.mockImplementation(createPitchDraftCloud(owner, async () => ({})).write);
+  const store = createPitchDraftStore(owner, cloud);
+  await store.saveDraft(brief);
+  for (let i = 0; i < 2; i++) expect(await store.syncCloud()).toMatchObject({ rejections: [brief.id], reasons: { [brief.id]: reason } });
+  expect(request).toHaveBeenCalledTimes(1);
+});
