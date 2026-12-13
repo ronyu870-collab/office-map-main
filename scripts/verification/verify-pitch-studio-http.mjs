@@ -51,7 +51,7 @@ try {
  await ensurePitchExecutionMigrations(db);
  await db.query("notify pgrst,'reload schema'");
  const owner=await person('editor'),other=await person('editor'),viewer=await person('viewer'),admin=await person('admin');
- const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:settings.API_URL,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:settings.ANON_KEY,SUPABASE_SECRET_KEY:settings.SERVICE_ROLE_KEY,PITCH_STUDIO_ENABLED:'true',DEEPSEEK_API_KEY:'',OPENAI_API_KEY:'',NEXT_PUBLIC_AMAP_KEY:'syntheticfixture'};
+ const env={...process.env,NEXT_PUBLIC_SUPABASE_URL:settings.API_URL,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:settings.ANON_KEY,SUPABASE_SECRET_KEY:settings.SERVICE_ROLE_KEY,PITCH_STUDIO_ENABLED:'true',PITCH_STUDIO_V2_ENABLED:'true',DEEPSEEK_API_KEY:'',OPENAI_API_KEY:'',NEXT_PUBLIC_AMAP_KEY:'syntheticfixture'};
  if(process.env.PITCH_TEST_REUSE_BUILD!=='true'){
    const build=spawn('npm',['run','build'],{env,stdio:['ignore',log.fd,log.fd]});assert.equal((await once(build,'exit'))[0],0,'Production build');
  }
@@ -72,6 +72,28 @@ try {
  });
  for(const who of [owner,other,viewer,admin])await db.query(`insert into private.pitch_grants(user_id,organization_id,region,city,business_line,can_generate,maintainer,valid_until,granted_by)
    values($1,'synthetic-org',$2,'test-city','test-line',true,false,now()+interval '1 day',$3)`,[who.id,who===other?'other-region':'test-region',admin.id]);
+ await check('editor private draft CRUD, RLS, source separation, replay, conflict, revocation',async()=>{
+   const id=randomUUID(),organizationId='synthetic-org';
+   const draft={id,title:'本人的演示',scenario:'site-selection',step:'brief',prompt:'预算 72 万元',updatedAt:Date.now(),slideCount:0};
+   const body={id,organizationId,draft,operationId:randomUUID(),revision:0};
+   const route=(user,method='GET',input,header=user.id,query='')=>fetch(app+'/api/intelligence/pitch/v2/drafts'+query,{
+     method,headers:{Authorization:'Bearer '+user.token,'Content-Type':'application/json','x-pitch-draft-owner':header},body:JSON.stringify(input)});
+   const detail='?id='+id+'&organizationId='+organizationId;
+   assert.equal((await route(owner,'GET',undefined,other.id)).status,403);
+   assert.equal((await route(viewer,'PUT',body)).status,403);
+   assert.equal((await route(owner,'PUT',{...body,draft:{...draft,projectId:randomUUID()}})).status,403);
+   for(let i=0;i<2;i++)assert.deepEqual(await (await route(owner,'PUT',body)).json(),{id,revision:1});
+   assert.equal((await (await route(owner)).json()).items[0].draft_id,id);
+   assert.equal((await (await route(owner,'GET',undefined,owner.id,detail)).json()).item.payload.prompt,draft.prompt);
+   assert.equal((await (await route(other,'GET',undefined,other.id,detail)).json()).item,null);
+   assert.equal((await route(owner,'PUT',{...body,operationId:randomUUID()})).status,409);
+   await db.query('update private.pitch_grants set enabled=false where user_id=$1',[owner.id]);
+   try {assert.equal((await route(owner)).status,403);}
+   finally {await db.query('update private.pitch_grants set enabled=true where user_id=$1',[owner.id]);}
+   assert.deepEqual(await (await route(owner,'PUT',{...body,operationId:randomUUID(),revision:1,draft:{...draft,title:'新版本'}})).json(),{id,revision:2});
+   assert.equal((await route(owner,'DELETE',{id,organizationId,revision:2,operationId:randomUUID()})).status,200);
+   assert.equal((await (await route(owner)).json()).items.length,0);
+ });
  await check('real PostgREST permissions/RLS hide raw writes and private storage',async()=>{
    const catalog=await call(owner,{action:'catalog'});assert.equal(catalog.status,200,JSON.stringify(catalog.body));
    const mutation=await owner.client.from('pitch_content_assets').insert({});assert.ok(mutation.error);

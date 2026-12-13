@@ -109,6 +109,18 @@ try {
   const explicitPitch = await authority();
   assert.equal(explicitPitch.allowed, true);
   assert.notEqual(explicitPitch.permission_revision, revision);
+  const draftOrg = await service('pitch_v2_draft_scope', [ADMIN, session]);
+  assert.ok(draftOrg);
+  for (const [stamp, expected] of [[explicitPitch.permission_revision, 1], [revision, 0]]) {
+    const id = randomUUID();
+    const owner = [ADMIN, session, draftOrg, id];
+    await service('pitch_v2_draft_save', [...owner, randomUUID(), 0,
+      { id, title: '来源权限核验', draftAccessRevision: stamp, projectId: randomUUID() }]);
+    const query = 'select draft_id from public.pitch_v2_visible_drafts() where draft_id=$1';
+    assert.equal((await db.asUser(ADMIN, query, [id])).rowCount, expected);
+    assert.equal((await db.asUser(OTHER, query, [id])).rowCount, 0);
+    await service('pitch_v2_draft_remove', [...owner, randomUUID(), 1]);
+  }
   // Use the current authority and a new attempt to isolate the AI disclosure check.
   assert.equal((await service('pitch_model_budget', reservation.with(4, {
     ...reservation[4], attempt: 2, permissionRevision: explicitPitch.permission_revision,

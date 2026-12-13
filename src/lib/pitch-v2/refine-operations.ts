@@ -9,7 +9,7 @@ import type { DeckPatch } from './refine-patches';
 import { preservesRefineData } from './refine-data';
 import { hasPitchVisualRegression, splitPitchDeckPage } from './visual-audit';
 
-const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)[ ]*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
+const pageCountIntent = /(?:压(?:缩)?[至到为]?|控(?:制)?[制]?[至为到在]?|调整[至到为]|精简[至到为]|缩[至到为]|减[至到为]|改[为成到]|扩(?:充|展)?[至到为]|增[至到为]|做成|保持|保留|页数[至到为：:=]?)\s*([0-9]{1,4}|[零〇一二两三四五六七八九十百]+)\s*页/;
 const englishPageCount = /\b(?:cut|condense|shorten|reduce|compress|trim|limit|resize|expand|extend|set|keep)(?:\s+\w+){0,5}\s+(?:(?:to|at)\s+)?([0-9]{1,4})\s+(?:pages?|slides?)\b/i;
 
 export function readRefinePageCount(instruction: string) {

@@ -19,6 +19,14 @@ import { layoutPitchPage } from '../themes';
 import { pitchVariants, type PitchChart, type PitchDeck, type PitchSlide } from '../types';
 import { auditPitchDeck, fitGeneratedPitchDeck } from '../visual-audit';
 
+async function singleSlideChart(zip: JSZip) {
+  const charts = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
+  expect(charts).toHaveLength(1);
+  const rels = await zip.file('ppt/slides/_rels/slide1.xml.rels')!.async('string');
+  expect(rels).toContain(`/chart" Target="/${charts[0].name}"`);
+  return charts[0].async('string');
+}
+
 const points = [{ heading: '交付复核', body: '核对交付凭证' }];
 const outline = (id: string, kind: PitchSlide['kind'], title: string, variant: string = pitchVariants[kind][0]): OutlineSlideDraft =>
   ({ id, kind, variant, title, purpose: title });
@@ -101,7 +109,7 @@ describe('Phase 2 independent review regressions', () => {
     expect(buildStructuredPage(roadmap(0, 1), base, prose)).toBeDefined();
   });
 
-  it('falls back only to a table bound to the page topic or evidence', async () => {
+  it('grounds the fallback chart only in a table bound to the page topic or evidence', async () => {
     const unrelated = outline('training', 'chart-insight', '培训完成情况', 'wide-chart');
     const relevant = { ...chartBase, title: '交付量变化' };
     const source = `## 交付进度\n${deliveryTable}`;
@@ -114,7 +122,7 @@ describe('Phase 2 independent review regressions', () => {
     const writing = await preparePitchPageWriting({ plan, buildings: [], highlights: [], write: async () => ({ pages: [] }) });
     expect(writePitchPage(unrelated, writing)).toMatchObject({ kind: 'key-points', points: [{ heading: '数据待核验' }] });
     for (const page of [relevant, bound, topicOnly]) expect(writePitchPage(page, writing)).toMatchObject({
-      kind: 'comparison', columns: [{ label: '交付量（件）' }], options: [{ name: '第一季' }, { name: '第二季' }],
+      kind: 'chart-insight', chart: { type: 'line', unit: '件', categories: ['第一季', '第二季'], series: [{ name: '交付量', values: [28, 37] }] },
     });
     const unrelatedBinding = { ...bound, evidenceIds: ['fact-xxxxxx-xxxxxxx'] };
     const stale = await preparePitchPageWriting({ plan: { ...plan, slides: [unrelatedBinding] }, buildings: [], highlights: [] });
@@ -210,6 +218,19 @@ describe('Phase 2 independent review regressions', () => {
     }
   });
 
+  it('keeps signed amounts on the upper edges of stacks crossing zero', async () => {
+    const slide: PitchSlide = { id: 'bridge', kind: 'chart-insight', variant: 'wide-chart', title: '净额', insights: points,
+      chart: { type: 'waterfall', unit: '万元', categories: ['起点', '转负', '转正', '持平', '终点'],
+        series: [{ name: '合计', values: [12, -20, 11, 0, 3] }] } };
+    const zip = await JSZip.loadAsync(await exportPitchV2Pptx(deckOf(slide)));
+    const chart = await singleSlideChart(zip);
+    const line = chart.match(/<c:lineChart>[\s\S]*?<\/c:lineChart>/)?.[0];
+    expect(Array.from(line!.matchAll(/<a:t>([^<]*)<\/a:t>/g), m => m[1])).toEqual(['12', '-20', '+11', '0', '3']);
+    const values = line!.match(/<c:val>[\s\S]*?<\/c:val>/)![0];
+    expect(Array.from(values.matchAll(/<c:v>([^<]*)<\/c:v>/g), m => Number(m[1]))).toEqual([12, 12, 3, 3, 3]);
+    expect(await zip.file('ppt/slides/slide1.xml')!.async('string')).not.toContain('纵轴从');
+  });
+
   it('puts the budget amount on the exported slide while keeping its native line and workbook editable', async () => {
     const budget = 115.375;
     const slide: PitchSlide = { id: 'waterfall', kind: 'chart-insight', variant: 'wide-chart', title: '核对成本变动', insights: points,
@@ -223,7 +244,7 @@ describe('Phase 2 independent review regressions', () => {
       await writeFile(`${process.env.PITCH_PHASE2_RENDER_DIR}/waterfall-budget.pdf`, await exportPitchV2Pdf(deck));
     }
     const page = await zip.file('ppt/slides/slide1.xml')!.async('string');
-    const chart = await zip.file('ppt/charts/chart1.xml')!.async('string');
+    const chart = await singleSlideChart(zip);
     const workbook = zip.file(/^ppt\/embeddings\/.+\.xlsx$/);
     expect(page).toContain('<c:chart');
     expect(page).toContain('预算上限 115.375 万元');

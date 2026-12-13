@@ -12,9 +12,14 @@ function scaleSeries(series: PitchChart['series'], unit: string, extras: number[
 
 export function normalizePitchChart(chart: PitchChart): PitchChart {
   if (chart.type === 'combo' && chart.secondaryUnit) {
-    const primary = scaleSeries(chart.series.slice(0, 1), chart.unit);
-    const secondary = scaleSeries(chart.series.slice(1), chart.secondaryUnit);
+    const primary = scaleSeries(chart.series.slice(0, -1), chart.unit);
+    const secondary = scaleSeries(chart.series.slice(-1), chart.secondaryUnit);
     return { ...chart, series: [...primary.series, ...secondary.series], unit: primary.unit, secondaryUnit: secondary.unit };
+  }
+  if (chart.xAxis) {
+    const axis = scaleSeries([chart.xAxis], chart.xAxis.unit);
+    const vertical = scaleSeries(chart.series, chart.unit);
+    return { ...chart, unit: vertical.unit, series: vertical.series, xAxis: { ...axis.series[0], unit: axis.unit } };
   }
   const scale = scaleSeries(chart.series, chart.unit, chart.budget === undefined ? [] : [chart.budget]);
   return scale.divisor === 1 ? chart : {

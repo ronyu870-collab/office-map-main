@@ -12,7 +12,7 @@ vi.mock('server-only', () => ({}));
 
 const publicBudget = '全年校招预算：人民币 128 万元';
 const instruction = '把预算放第一点，突出 128 万校招预算';
-const sensitive = /13800138000|13900139000|wx_hidden_example|110101199001011234|赵私例|201 万元|216 万元|214 万元|88888 元|仅作谈判准备/;
+const sensitive = /13800138000|13900139000|wx_hidden_example|110101199001011234|赵私例|88888 元|仅作谈判准备/;
 const mixed = `# 公开校招安排
 ## 办公选址
 总预算：
@@ -94,8 +94,13 @@ function expectPro(request: ReturnType<typeof setup>['requests'][number] | undef
   expect(request!.prompt).not.toMatch(sensitive);
 }
 
+function expectFastBatch(request: ReturnType<typeof setup>['requests'][number] | undefined) {
+  expect(request?.body).toMatchObject({ model: 'deepseek-v4-flash', thinking: { type: 'disabled' } });
+  expect(request!.prompt).not.toMatch(sensitive);
+}
+
 describe('PPT Studio real model dispatch', () => {
-  it('runs the guided interview, office outline, pages and insights through Pro', async () => {
+  it('uses Pro for planning and advice, and Flash for routine page groups', async () => {
     const { write, requests, port } = setup();
     await runPitchInterview(pitchInterviewRequestSchema.parse({ prompt: ordinaryPrompt, scenario: 'executive-report' }), { write });
     const interview = requests.find(row => row.stage === 'interview');
@@ -107,22 +112,45 @@ describe('PPT Studio real model dispatch', () => {
     const insights = requests.find(row => row.stage === 'insights');
     expectPro(outline, 'high');
     expectPro(insights, 'high');
-    expectPro(requests.find(row => row.stage === 'pages'), 'high');
+    expectFastBatch(requests.find(row => row.stage === 'pages'));
     expect(outline?.prompt).toContain('私密性');
+    expect(outline?.prompt).toContain('216 万元');
     expect(outline?.prompt).toContain('把预算放第一点');
     expect(outline?.body.messages.map(({ content }) => content).join('\n')).toContain('chart、table、diagram、photo、metrics、cards、timeline、text');
     expect(insights?.prompt).toContain('底价');
+  });
+
+  it('sends an enriched Markdown blueprint through the controlled director endpoint', async () => {
+    const { write, requests, port } = setup(data => {
+      const sections = data.documentSections as { id: string }[];
+      return {
+        title: '校招工作安排', summary: '先核对范围，再安排执行',
+        slides: [
+          { kind: 'cover', variant: 'colliers-editorial', title: '校招工作安排', purpose: '交代本次范围' },
+          { kind: 'key-points', variant: 'structured-grid', title: '先核对招聘范围', purpose: '确定招聘需求', sectionIds: [sections[0].id] },
+          { kind: 'freeform', variant: 'two-column-story', title: '确定交付安排', purpose: '落实执行顺序' },
+        ],
+      };
+    });
+    const plan = await planPitchOutline({ ...zhDocument, documentMode: 'enrich', pageCount: 3 }, port, { write });
+    expect(requests).toHaveLength(1);
+    expectPro(requests[0], 'high');
+    expect(requests[0].stage).toBe('outline');
+    expect(plan).toMatchObject({ engineMode: 'ai', documentMode: 'enrich' });
+    expect(plan.slides).toHaveLength(3);
   });
 
   it('preserves public document sections and budgets in both document stages', async () => {
     const { write, requests, port } = setup();
     const plan = await planPitchOutline(zhDocument, port);
     await generateDeckFromOutline(plan, port, { write });
-    const enrich = requests.find(row => row.stage === 'document-enrich');
-    expectPro(enrich, 'high');
-    for (const title of ['执行预算', '招聘范围', '流程安排', '评估标准', '交付计划']) expect(enrich?.prompt).toContain(title);
-    expect(enrich?.prompt).toContain(publicBudget);
-    const pages = JSON.parse(enrich!.prompt).pages as { source: string }[];
+    const enrich = requests.filter(row => row.stage === 'document-enrich');
+    expect(enrich.length).toBeGreaterThan(0);
+    const publicText = enrich.map(row => row.prompt).join('\n');
+    for (const title of ['执行预算', '招聘范围', '流程安排', '评估标准', '交付计划']) expect(publicText).toContain(title);
+    expect(publicText).toContain(publicBudget);
+    expect(publicText).toContain('201 万元');
+    const pages = enrich.flatMap(row => JSON.parse(row.prompt).pages as { source: string }[]);
     expect(pages.some(page => page.source.includes(publicBudget))).toBe(true);
 
     const english = await planPitchOutline({ ...zhDocument, language: 'en' }, port);
@@ -155,7 +183,10 @@ describe('PPT Studio real model dispatch', () => {
       'interview', 'outline', 'pages', 'insights', 'document-enrich', 'document-translation', 'refine',
     ]));
     for (const row of requests) {
-      expectPro(row, row.stage === 'interview' || row.stage === 'refine' ? 'low' : 'high');
+      if (row.stage === 'pages' || row.stage === 'document-enrich') {
+        if (row.body.model === 'deepseek-v4-pro') expectPro(row, 'high');
+        else expectFastBatch(row);
+      } else expectPro(row, row.stage === 'interview' || row.stage === 'refine' ? 'low' : 'high');
       expect(row.prompt).not.toMatch(/隐藏正文第\d组|88888/);
     }
     expect(requests.find(row => row.stage === 'outline')?.prompt).toContain('按周复核交付条件');
@@ -164,16 +195,14 @@ describe('PPT Studio real model dispatch', () => {
 
   it.each([
     {
-      field: 'multiline tenant rent budgets',
-      material: `租户租金预算：
-每年 216 万元
-客户租金预算：
-每月 214 万元
+      field: 'explicitly internal price clauses',
+      material: `底价保密：每年 216 万元
+暗补返现：每月 214 万元
 校招预算：
 每年 128 万元
 行政预算：
 每月 15 万元`,
-      hidden: /租户租金预算|客户租金预算|216 万元|214 万元/,
+      hidden: /216 万元|214 万元/,
       retained: ['校招预算：', '每年 128 万元', '行政预算：', '每月 15 万元'],
     },
     {
@@ -194,7 +223,8 @@ describe('PPT Studio real model dispatch', () => {
     await generateDeckFromOutline(plan, port, { write });
     for (const stage of ['interview', 'outline', 'pages', 'insights'] as const) {
       const row = requests.find(request => request.stage === stage);
-      expectPro(row, stage === 'interview' ? 'low' : 'high');
+      if (stage === 'pages') expectFastBatch(row);
+      else expectPro(row, stage === 'interview' ? 'low' : 'high');
       expect(row?.prompt).not.toMatch(hidden);
     }
     for (const stage of ['interview', 'outline', 'insights'] as const) {
@@ -205,7 +235,7 @@ describe('PPT Studio real model dispatch', () => {
     }
   });
 
-  it('sends public procurement content under an incidental office-related H1 to Pro', async () => {
+  it('sends public procurement and commercial terms in bounded page batches', async () => {
     const { write, requests, port } = setup();
     const prompt = `# 行政支持办公选址
 公开采购预算：人民币 96 万元
@@ -221,13 +251,17 @@ describe('PPT Studio real model dispatch', () => {
 按月核对采购进度。`;
     const plan = await planPitchOutline({ ...zhDocument, prompt }, port);
     await generateDeckFromOutline(plan, port, { write });
-    const enrich = requests.find(row => row.stage === 'document-enrich');
-    expectPro(enrich, 'high');
-    expect(enrich?.prompt).toContain('行政支持办公选址');
-    expect(enrich?.prompt).toContain('公开采购预算：人民币 96 万元');
-    expect(enrich?.prompt).toContain('采购审批后由行政团队统一验收');
-    expect(enrich?.prompt).toContain('按月核对采购进度');
-    expect(enrich?.prompt).not.toMatch(/租户租金预算|写字楼租赁|专属租赁条款|319 万元|138\*{4}8000/);
+    const enrich = requests.filter(row => row.stage === 'document-enrich');
+    expect(enrich.length).toBeGreaterThan(0);
+    const publicText = enrich.map(row => row.prompt).join('\n');
+    expect(publicText).toContain('行政支持办公选址');
+    expect(publicText).toContain('公开采购预算：人民币 96 万元');
+    expect(publicText).toContain('采购审批后由行政团队统一验收');
+    expect(publicText).toContain('按月核对采购进度');
+    for (const term of ['租户租金预算', '216 万元', '写字楼租赁', '专属租赁条款', '319 万元']) {
+      expect(publicText).toContain(term);
+    }
+    expect(publicText).not.toMatch(/138\*{4}8000/);
   });
 
   it('runs non-office outline and page writing on sanitized content, then reports provider failure', async () => {
@@ -238,14 +272,14 @@ describe('PPT Studio real model dispatch', () => {
     expect(plan.engineMode).toBe('ai');
     await generateDeckFromOutline(plan, port, { write });
     const page = requests.find(row => row.stage === 'pages');
-    expectPro(page, 'high');
+    expectFastBatch(page);
     expect(page?.prompt).toContain('128 万元');
     expectPro(requests.find(row => row.stage === 'insights'), 'high');
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 429 })));
     const fallback = await planPitchOutline({ prompt: ordinaryPrompt, scenario: 'executive-report' }, port, { write });
     const deck = await generateDeckFromOutline(fallback, port, { write });
-    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true,
+    expect(deck.generation).toEqual({ engineMode: 'structured', fallback: true, fallbackPageIds: expect.any(Array),
       pageSources: Object.fromEntries(deck.slides.map(({ id }) => [id, 'structured'])) });
   });
 
@@ -271,18 +305,25 @@ describe('PPT Studio real model dispatch', () => {
   });
 
   it.each([
-    '商办底价：88888 元', '# 内部机密\n仅作谈判准备', '手机：13800138000', '微信：wx_hidden_example',
-    '身份证：110101199001011234', '员工姓名：赵私例', '## 办公选址\n总预算：\n人民币 201 万元',
-    '租户最高可接受上限：216 万元', '办公租赁预算金额人民币 214 万元',
-  ])('rejects an unsanitized user field: %s', async raw => {
+    ['商办底价：88888 元', '88888 元'],
+    ['# 内部机密\n仅作谈判准备', '仅作谈判准备'],
+    ['手机：13800138000', '13800138000'],
+    ['微信：wx_hidden_example', 'wx_hidden_example'],
+    ['身份证：110101199001011234', '110101199001011234'],
+    ['员工姓名：赵私例', '赵私例'],
+    ['API Key: stage2_fixture_private_key', 'stage2_fixture_private_key'],
+  ])('locally masks an unsanitized field beside public content: %s', async (raw, secret) => {
     const { write, refine, requests } = setup();
     await expect(write({ stage: 'interview', scenario: 'general-document', brief: JSON.stringify({
       passages: ['公开资料', raw], questions: [{ id: 'decision', prompt: '要做什么决定？' }],
-    }) })).resolves.toBeUndefined();
-    await expect(refine({ scope: 'slide', scenario: 'general-document', instruction, slots: [
+    }) })).resolves.toEqual(results.interview);
+    await refine({ scope: 'slide', scenario: 'general-document', instruction, slots: [
       { path: 'subtitle', text: raw, maxLength: 100 },
-    ] })).resolves.toBeUndefined();
-    expect(requests).toHaveLength(0);
+    ] });
+    expect(requests).toHaveLength(2);
+    expect(requests[0].prompt).toContain('公开资料');
+    expect(requests[1].prompt).toContain(instruction);
+    for (const request of requests) expect(request.prompt).not.toContain(secret);
   });
 
   it('admits masked contact text and does not combine adjacent JSON fields into a budget', async () => {

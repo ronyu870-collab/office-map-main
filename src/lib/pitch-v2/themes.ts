@@ -1,3 +1,4 @@
+import { comparisonBuilding, editorialPhotos, monetaryLine, recommendedColumn, restoreStrategyLayout } from './editorial-visuals';
 import { pitchPropertyReferenceLabel } from './image-source';
 import { pitchPointLayout, pitchRosterColumns, pitchSectionTitle, usesCompactPitchStory, usesVerticalPitchTimeline, visiblePitchCopy } from './document-copy';
 import {
@@ -11,10 +12,10 @@ import { isPitchClientLogo } from './client-logo';
 import { encodePitchRuns, plainPitchText } from './emphasis';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario } from './scenarios';
-import { horizontalChartShowsValues, layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
+import { layoutCommercialGraphic, signedChartNumber, stackedLegendColors, waterfallChart } from './commercial-graphics';
 import { normalizePitchChart } from './chart-safety';
 import { computeLeaseCostModel, currentLeaseCostAssumptions, YUAN_PER_WAN } from './cost-model';
-import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchTextRuns } from './text-layout';
+import { bilingualBodyLines, bilingualPitchPair, estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchTextRuns } from './text-layout';
 import { PITCH_COMPARISON_HORIZONTAL_LIMIT, type PitchChart, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId } from './types';
 import { layoutConsultingDiagram } from './consulting-diagram';
 import { themedPitchShellImage } from './business-slides';
@@ -30,6 +31,8 @@ interface PitchPalette {
 }
 
 interface PitchTheme extends PitchPalette {
+  positive: string;
+  negative: string;
   darkSurface: string;
   darkInk: string;
   darkMuted: string;
@@ -40,71 +43,83 @@ interface PitchTheme extends PitchPalette {
 }
 
 export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
-  'colliers-official': colliersThemeTokens,
+  'colliers-official': { ...colliersThemeTokens, positive: '#286653', negative: '#9A4E48',
+    chart: [colliersThemeTokens.accent, '#314665', '#71869E', '#A3B2C1'] },
   'warm-atelier': {
+    positive: '#396952', negative: '#975549',
     canvas: '#F7F5F0', surface: '#FFFFFF', soft: '#EFECE5', ink: '#151618',
     secondary: '#575550', accent: '#9A713C', line: '#DCD7CD',
     darkSurface: '#141517', darkInk: '#FAF8F4', darkMuted: '#D6D1C8', darkAccent: '#D7B57E', highlightSoft: '#F2E8D9',
-    chart: ['#141517', '#9A713C', '#7C776F', '#255947'],
+    chart: ['#9A713C', '#4C4439', '#90877C', '#C1B8AB'],
   },
   'pine-editorial': {
+    positive: '#21674F', negative: '#955349',
     canvas: '#FAFAF8', surface: '#FFFFFF', soft: '#F1F2EE', ink: '#131B18',
     secondary: '#4D5954', accent: '#1B5E4A', line: '#D8DDD9',
     darkSurface: '#122923', darkInk: '#F7FAF8', darkMuted: '#C9D7D1', darkAccent: '#9FD4BF', highlightSoft: '#E5F0EC',
-    chart: ['#122923', '#2D7A63', '#8B9A94', '#9A713C'],
+    chart: ['#1B5E4A', '#434F48', '#819087', '#B0BDB4'],
   },
   'obsidian-bronze': {
-    canvas: '#F3F3F1', surface: '#FFFFFF', soft: '#E8E7E3', ink: '#14171D',
+    positive: '#38664F', negative: '#984B37',
+    cover: { canvas: '#211E1B', surface: '#2C2723', soft: '#342B26', ink: '#F8F3EB',
+      secondary: '#D4C9BE', accent: '#DDA984', line: '#594E45' },
+    canvas: '#F6F3EE', surface: '#FFFFFF', soft: '#E8E7E3', ink: '#14171D',
     secondary: '#4F5561', accent: '#8F4F32', line: '#D5D6D2',
     darkSurface: '#111318', darkInk: '#F6F5F2', darkMuted: '#C9CDD6', darkAccent: '#E0A888', highlightSoft: '#F2E6DF',
-    chart: ['#111318', '#8F4F32', '#6D7482', '#255447'],
+    chart: ['#8F4F32', '#423E3A', '#928479', '#B8A99D'],
   },
   'swiss-slate': {
-    canvas: '#F5F6F4', surface: '#FAFAF8', soft: '#E8ECEC', ink: '#242E34',
-    secondary: '#4F5D64', accent: '#38666C', line: '#D3DCDD',
-    darkSurface: '#233035', darkInk: '#F4F6F5', darkMuted: '#CAD4D5', darkAccent: '#A8D0CF', highlightSoft: '#E1EDEC',
-    chart: ['#242E34', '#38666C', '#79898C', '#ACB8B9'],
+    positive: '#456847', negative: '#9E5039',
+    canvas: '#F1F0EC', surface: '#FAFAF8', soft: '#E8ECEC', ink: '#242E34',
+    secondary: '#4F5D64', accent: '#9B573E', line: '#D3DCDD',
+    darkSurface: '#233035', darkInk: '#F4F6F5', darkMuted: '#CAD4D5', darkAccent: '#DEAA8C', highlightSoft: '#EFE2D9',
+    chart: ['#9B573E', '#354046', '#869096', '#B8BFC0'],
   },
   'warm-editorial': {
-    canvas: '#F6F4EE', surface: '#FCFBF8', soft: '#EDE9DF', ink: '#1C2028',
-    secondary: '#575E6B', accent: '#003E7E', line: '#DFD9CC',
-    darkSurface: '#192A40', darkInk: '#FCFBF8', darkMuted: '#D9E3EF', darkAccent: '#E3C793', highlightSoft: '#E7EEF6',
-    chart: ['#003E7E', '#3A6EA5', '#7B8FA6', '#B38B59'],
+    positive: '#4F6B4F', negative: '#9A4D41',
+    canvas: '#F8F1E9', surface: '#FCFBF8', soft: '#EDE0D4', ink: '#312922',
+    secondary: '#645851', accent: '#9A5837', line: '#DFD9CC',
+    darkSurface: '#392F2B', darkInk: '#FCFBF8', darkMuted: '#E2D6CB', darkAccent: '#E3C793', highlightSoft: '#F0DFCF',
+    chart: ['#9A5837', '#665548', '#A8907F', '#CBBBAD'],
   },
   'modern-slate': {
+    positive: '#326D61', negative: '#9B514E',
     canvas: '#F2F5F9', surface: '#FFFFFF', soft: '#E9EEF4', ink: '#172033',
     secondary: '#566174', accent: '#0B4F8A', line: '#D8E0EA',
     darkSurface: '#17263A', darkInk: '#FFFFFF', darkMuted: '#DCE6F0', darkAccent: '#A8D1F1', highlightSoft: '#E1EDF8',
-    chart: ['#0B4F8A', '#3B7EA1', '#6E859E', '#3D8B7A'],
+    chart: ['#0B4F8A', '#314C61', '#829AAA', '#B2C2CC'],
   },
   'executive-navy': {
+    positive: '#3B6A60', negative: '#975344',
     canvas: '#F7F6F2', surface: '#FCFCFA', soft: '#EDECE7', ink: '#172033',
     secondary: '#535E6D', accent: '#003E7E', line: '#DCDAD3',
     darkSurface: '#152336', darkInk: '#FCFAF5', darkMuted: '#DCE1E7', darkAccent: '#C8B48A', highlightSoft: '#EFE6D4',
-    chart: ['#003E7E', '#4D708D', '#74838F', '#A38C64'],
+    chart: ['#003E7E', '#53687A', '#899BA8', '#B9C5CD'],
     cover: {
       canvas: '#152336', surface: '#202E40', soft: '#27364A', ink: '#F5F3EE',
       secondary: '#DADED9', accent: '#C8B48A', line: '#465465',
     },
   },
   'architectural-stone': {
+    positive: '#42614D', negative: '#934F47',
     canvas: '#F4F1EC', surface: '#FCFBF9', soft: '#EAE3DA', ink: '#231F1C',
     secondary: '#62564A', accent: '#8C6A3D', line: '#DCD1C3',
     darkSurface: '#2C2621', darkInk: '#FCFAF6', darkMuted: '#E3D8CA', darkAccent: '#DFC298', highlightSoft: '#EFE2CE',
-    chart: ['#8C6A3D', '#4E6D67', '#807369', '#B58D70'],
+    chart: ['#8C6A3D', '#444542', '#877F75', '#BDB7AB'],
   },
   'colliers-ink': {
-    canvas: '#F1F4F8', surface: '#FFFFFF', soft: '#E8EEF6', ink: '#002F61',
-    secondary: '#445970', accent: '#1A6FB3', line: '#CCD9E7',
-    darkSurface: '#0C213D', darkInk: '#F8FBFF', darkMuted: '#D5E6F6', darkAccent: '#A7D7FF', highlightSoft: '#E0EDF9',
-    chart: ['#002F61', '#1A6FB3', '#5187A8', '#A58058'],
+    positive: '#316A55', negative: '#9B5950',
+    canvas: '#F1F6F2', surface: '#FFFFFF', soft: '#E4EEE7', ink: '#213B30',
+    secondary: '#52665A', accent: '#337259', line: '#CADACF',
+    darkSurface: '#1D352A', darkInk: '#F3F8F3', darkMuted: '#D6E5D9', darkAccent: '#A8D7B9', highlightSoft: '#E1EEE4',
+    chart: ['#337259', '#354D40', '#7B9587', '#B0C4B5'],
   },
 };
 
 export const pitchTypography = {
   fonts: {
-    web: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif', zh: 'DengXian', latin: 'Arial',
-    serifWeb: '"Songti SC", "STSong", "Noto Serif SC", Georgia, serif', serifZh: 'SimSun', serifLatin: 'Georgia',
+    web: 'Arial, DengXian, "PingFang SC", "Microsoft YaHei", sans-serif', zh: 'DengXian', latin: 'Arial',
+    serifWeb: 'Georgia, SimSun, "Songti SC", "STSong", "Noto Serif SC", serif', serifZh: 'SimSun', serifLatin: 'Georgia',
   },
   title: 25, section: 14, body: 14, table: 14, caption: 14, footer: 14,
 } as const;
@@ -125,11 +140,11 @@ const contentTop = 135;
 export type PitchBox = { x: number; y: number; w: number; h: number };
 type Alignment = 'left' | 'center' | 'right';
 export type PitchMark =
-  | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean; serif?: boolean; emphasisColor?: string; complete?: true; balanced?: true; minSize?: number }
+  | { kind: 'text'; box: PitchBox; text: string; size: number; color: string; align: Alignment; bold: boolean; serif?: boolean; emphasisColor?: string; outline?: string; complete?: true; fixedLines?: true; balanced?: true; minSize?: number }
   | { kind: 'surface'; box: PitchBox; color: string; shape?: 'rectangle' | 'circle'; opacity?: number; stroke?: string }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; thickness?: number; dashed?: boolean }
-  | { kind: 'polygon'; points: { x: number; y: number }[]; color: string }
-  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal'; shadeStops?: readonly (readonly [number, number])[]; logo?: true | 'outlined' }
+  | { kind: 'polygon'; points: { x: number; y: number }[]; color: string; preset?: 'chevron' | 'trapezoid' | 'diamond'; inset?: number; flipH?: boolean; flipV?: boolean }
+  | { kind: 'image'; box: PitchBox; media: PitchMedia; background?: string; shade?: string; shadeDirection?: 'horizontal'; shadeStops?: readonly (readonly [number, number])[]; iconColor?: string; logo?: true | 'outlined' }
   | { kind: 'table'; box: PitchBox; columns: PitchTableColumn[]; rows: string[][]; rowHeight: number; showHeader: boolean; highlightRows?: number[] }
   | { kind: 'chart'; box: PitchBox; chart: PitchChart; showLegend?: boolean };
 
@@ -225,16 +240,20 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
 
 /** Builds one layout in points for both native export formats. */
 export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: number): PitchPage {
+  slide = restoreStrategyLayout(slide);
   const { language } = deck;
   const shellImage = themedPitchShellImage(slide, deck.themeId, language);
   const document = deck.scenario === 'general-document';
   const nonOffice = isNonOfficePitchScenario(deck.scenario);
   const bilingual = language === 'bilingual';
   const international = bilingual || language === 'en';
+  const metricSummary = slide.kind === 'freeform' && slide.variant === 'two-column-story'
+    && !slide.sourcePageIds?.length && slide.sections.length === 1 && /\d/.test(slide.sections[0].body);
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[deck.themeId];
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
-  const palette = slide.kind === 'cover' && !atelierCover ? theme.cover ?? theme : theme;
+  const darkDivider = slide.kind === 'chapter-divider' && Boolean(theme.cover);
+  const palette = (slide.kind === 'cover' && !atelierCover || darkDivider) ? theme.cover ?? theme : theme;
   const { ink, secondary, accent, line, soft, surface } = palette;
   const { darkSurface, darkInk, darkMuted, darkAccent, highlightSoft } = theme;
   const darkLine = deck.themeId === 'colliers-official' ? colliersBrandColors.darkLine : darkMuted;
@@ -244,10 +263,35 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
 
   function write(text: string, box: PitchBox, size: number = type.body, color = ink, bold = false, align: Alignment = 'left', serif = false, complete = false, minSize?: number) {
     if (!visiblePitchCopy(text)) return;
-    const balanced = bold && (text === slide.title || slide.kind === 'chapter-divider' && text === pitchSectionTitle(slide.title));
+    const balanced = (bold || slide.kind === 'cover') && (text === slide.title || slide.kind === 'chapter-divider' && text === pitchSectionTitle(slide.title));
     const emphasisColor = [darkInk, darkMuted, darkAccent].includes(color) && ![ink, secondary, accent].includes(color) ? darkAccent : accent;
+    const pair = bilingual && text === slide.title && bilingualPitchPair(text);
+    if (pair) {
+      const primaryHeight = Math.floor(box.h * .54);
+      const secondaryColor = [darkInk, darkMuted, darkAccent].includes(color) ? darkMuted : secondary;
+      marks.push({ kind: 'text', text: pair.primary, box: { ...box, h: primaryHeight }, size,
+        color, bold, align, serif, balanced: true, complete: true, emphasisColor },
+      { kind: 'text', text: pair.secondary, box: { ...box, y: box.y + primaryHeight + 1, h: box.h - primaryHeight - 1 },
+        size: slide.kind === 'cover' ? Math.max(type.body, size * .74) : type.body, color: secondaryColor, bold: false, align, complete: true, emphasisColor });
+      return;
+    }
+    const translation = bilingual && !bold && !balanced && bilingualBodyLines(text, box.w - .1, box.h, size);
+    if (translation) {
+      text = translation;
+      complete = true;
+    }
+    if (international && !complete) {
+      const fit = fitCompletePitchText(text, box.w - (bold ? .5 : .1), box.h, size, estimatePitchTextWidth, balanced, minSize ?? Math.min(12, size));
+      if (fit.fits && fit.size < size) {
+        complete = true;
+        minSize ??= Math.min(12, size);
+      }
+    }
     marks.push({ kind: 'text', text, box, size, color, bold, align, ...(serif && { serif }), ...(balanced && { balanced: true }),
-      ...(complete && { complete: true }), ...(minSize !== undefined && { minSize }), emphasisColor });
+      ...(complete && { complete: true }),
+      // Preserve editable paragraph flow elsewhere, including timelines and faithful source text.
+      ...(complete && (translation || slide.variant === 'open-columns' || metricSummary) && { fixedLines: true }),
+      ...(minSize !== undefined && { minSize }), emphasisColor });
   }
   function centeredText(text: string, box: PitchBox, size: number, color: string, bold = false, minSize: number = type.body) {
     if (!visiblePitchCopy(text)) return;
@@ -285,7 +329,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   function brandIcon(id: ColliersIconId, x: number, y: number, size = 20, tone: ColliersIconTone = 'cobalt') {
     marks.push({
       kind: 'image', logo: true, box: { x, y, w: size, h: size },
-      media: colliersIconMedia(id, tone),
+      media: colliersIconMedia(id, tone), ...(deck.themeId !== 'colliers-official' && { iconColor: tone === 'cobalt' ? accent : ink }),
     });
   }
   function coverBrand(x: number, y: number, color: string, divider: string, backdrop = false, forceOfficial = false) {
@@ -387,7 +431,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const fullBleed = slide.kind === 'cover' && (slide.variant === 'full-bleed-hero' || slide.variant === 'colliers-horizon');
   const serifTitle = usesSerifTitle(deck.themeId);
   const stackingPurpose = slide.kind === 'stacking-plan' && slide.stackingReference ? slide.subtitle : undefined;
-  const customHeader = isBidKind(slide.kind) || isColliersBidKind(slide.kind)
+  const customHeader = slide.variant === 'decision-hero' || isBidKind(slide.kind) || isColliersBidKind(slide.kind)
     || slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider'
     || slide.kind === 'executive-summary' || slide.kind === 'dual-showcase' || slide.kind === 'credentials-team' || slide.kind === 'closing-contact';
   if (!customHeader) {
@@ -406,7 +450,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     case 'matrix-2x2':
     case 'layered-architecture':
     case 'pros-cons-split': {
-      diagram = layoutConsultingDiagram(slide, { palette, highlightSoft });
+      diagram = layoutConsultingDiagram(slide, { palette, highlightSoft, language });
       marks.push(...diagram.marks);
       break;
     }
@@ -535,16 +579,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'agenda': {
-      const hasPhoto = slide.variant === 'colliers-agenda';
-      const dense = slide.items.length > 6;
-      const split = hasPhoto ? dense ? 222 : 300 : 0;
+      const narrative = slide.variant === 'narrative-index' || slide.items.some(item => !!item.summary);
+      const hasPhoto = narrative || slide.variant === 'colliers-agenda';
+      const dense = slide.items.length > (narrative ? 9 : 6);
+      const split = hasPhoto ? narrative && slide.items.length > 5 ? 184 : dense ? 222 : 300 : 0;
       const rightX = hasPhoto ? split + 38 : margin;
       const rightW = width - rightX - margin;
       fill({ x: 0, y: 0, w: width, h: pitchCanvas.height }, palette.canvas, { shape: 'rectangle' });
       if (hasPhoto) {
         const mediaBox = { x: 0, y: 0, w: split, h: pitchCanvas.height };
         photo(shellImage ?? colliersDefaultMedia('agenda'), mediaBox, darkSurface);
-        officialBadge(36, 36, 31);
+        if (!narrative) officialBadge(36, 36, 31);
       } else {
         officialBadge(margin, 32, 26);
       }
@@ -569,6 +614,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         write(String((slide.startAt ?? 1) + i).padStart(2, '0'), { x: x + 4, y: y + 6, w: dense ? 25 : 42, h: 29 },
           dense ? 15 : 21, activeRow ? accent : secondary, activeRow);
         const available = column - (titleX - x) - 5;
+        if (narrative && !dense && slide.items.length > 5) {
+          const titleWidth = item.summary ? available * .51 : available;
+          write(pitchSectionTitle(item.title), { x: titleX, y: y + 1, w: titleWidth, h: step - 4 }, 16, ink, true, 'left', false, true, 13);
+          if (item.summary) write(item.summary, { x: titleX + titleWidth + 12, y: y + 1, w: available - titleWidth - 12, h: step - 4 }, 14, secondary, false, 'left', false, true, 13);
+          return;
+        }
+        if (narrative) {
+          write(pitchSectionTitle(item.title), { x: titleX, y: y + 4, w: available, h: item.summary ? step * .46 : step - 10 }, 17, ink, true, 'left', false, true, 14);
+          if (item.summary) write(item.summary, { x: titleX, y: y + step * .48, w: available, h: step * .45 }, 14, secondary, false, 'left', false, true, 13);
+          return;
+        }
         const titleW = !dense && visiblePitchCopy(item.summary) ? Math.min(200, available * .44) : available;
         write(pitchSectionTitle(item.title), { x: titleX, y: y + 6, w: titleW, h: dense && item.summary ? step - 23 : step - 13 },
           15, ink, true, 'left', false, true, 12);
@@ -579,7 +635,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       rule(rightX, 482, rightW, line, .75);
       const brand = tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN);
       const agendaFooter = deck.themeId === 'colliers-official' && hasPhoto ? `${brand} · ${COLLIERS_TAGLINE}` : brand;
-      write(agendaFooter, { x: rightX, y: 492, w: rightW - 60, h: 22 }, 14, secondary);
+      const badgeWidth = narrative && deck.themeId === 'colliers-official' ? officialBadge(rightX, 490, 22) + 9 : 0;
+      write(agendaFooter, { x: rightX + badgeWidth, y: 492, w: rightW - badgeWidth - 60, h: 22 }, 14, secondary);
       write(String(pageIndex + 1).padStart(2, '0'), { x: rightX + rightW - 44, y: 492, w: 44, h: 22 }, 14, secondary, false, 'right');
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
@@ -809,14 +866,14 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       } else {
         stackFacts(slide.specs, 47);
         if (stackingPurpose) {
-          const end = graphic.y + graphic.h - (slide.delivery ? 36 : 0);
+          const end = graphic.y + graphic.h - (slide.delivery ? (bilingual ? 54 : 36) : 0);
           rule(railX, y, railW);
           write(tr('验收与核对事项', 'Acceptance checks'), { x: railX, y: y + 11, w: railW, h: 21 }, 14, ink, true);
           write(stackingPurpose, { x: railX, y: y + 35, w: railW, h: end - y - 35 }, 14, secondary);
         }
         if (slide.delivery) {
-          y = graphic.y + graphic.h - 28;
-          stackFacts([slide.delivery], 28, true);
+          y = graphic.y + graphic.h - (bilingual ? 46 : 28);
+          stackFacts([slide.delivery], bilingual ? 46 : 28, true);
         }
       }
       break;
@@ -839,22 +896,25 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       });
       write(tr('顾问团队', 'Advisory team'), { x: right, y: 40, w: railW, h: 24 }, 14, ink, true);
       rule(right, 68, railW);
+      const teamSpace = (bilingual && slide.commitment ? 324 : 344) - Math.ceil((slide.trackRecord?.length ?? 0) / 2) * 32;
+      const teamStep = bilingual ? Math.min(100, teamSpace / Math.max(slide.team.length, 1)) : 69;
       slide.team.forEach((item, i) => {
-        const y = 88 + i * 69;
+        const y = 88 + i * teamStep;
         write(`${item.name} · ${item.role}`, { x: right, y, w: railW, h: bilingual ? 36 : 22 }, 14, ink, true);
-        write(item.experience, { x: right, y: y + (bilingual ? 37 : 24), w: railW, h: 41 }, 14, secondary);
+        write(item.experience, { x: right, y: y + (bilingual ? 37 : 24), w: railW, h: bilingual ? teamStep - 40 : 41 }, 14, secondary);
       });
       slide.trackRecord?.forEach((item, i) => {
         const span = railW / 2 - 8;
         const x = right + (i % 2) * (span + 16);
-        const y = 91 + slide.team.length * 69 + Math.floor(i / 2) * 32;
+        const y = 91 + slide.team.length * teamStep + Math.floor(i / 2) * 32;
         rule(x, y, span);
         write(`${item.label}  ${item.value}`, { x, y: y + 5, w: span, h: 22 }, 14, secondary);
       });
       if (slide.commitment) {
-        rule(right, 438, railW, accent);
-        write(slide.commitment.label, { x: right, y: 454, w: 90, h: bilingual ? 36 : 22 }, 14, ink, true);
-        write(slide.commitment.value, { x: right + 94, y: 454, w: railW - 94, h: bilingual ? 58 : 38 }, 14, accent, true, 'right');
+        const commitmentY = bilingual ? 434 : 454;
+        rule(right, commitmentY - 16, railW, accent);
+        write(slide.commitment.label, { x: right, y: commitmentY, w: 90, h: bilingual ? 36 : 22 }, 14, ink, true);
+        write(slide.commitment.value, { x: right + 94, y: commitmentY, w: railW - 94, h: bilingual ? 58 : 38 }, 14, accent, true, 'right');
       }
       break;
     }
@@ -910,6 +970,21 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
     case 'key-points': {
+      if (slide.variant === 'open-columns') {
+        const gap = 26, w = (contentWidth - gap * (slide.points.length - 1)) / slide.points.length;
+        slide.points.forEach((point, i) => {
+          const x = margin + i * (w + gap);
+          rule(x, 152, w, i ? line : accent, 1.5);
+          write(point.heading, { x, y: 171, w, h: 68 }, 38, i ? ink : accent, true, 'left', false, true, 17);
+          write(point.body, { x, y: 255, w, h: 180 }, 20, secondary, false, 'left', false, true, 15);
+        });
+        break;
+      }
+      if (slide.variant === 'photo-points' && slide.image) {
+        photo(slide.image, { x: margin, y: 130, w: 373, h: 316 });
+        notes(slide.points, { x: 451, y: 135, w: 459, h: 316 });
+        break;
+      }
       const layout = pitchPointLayout(slide.points.length, slide.variant);
       const gap = 32;
       const top = slide.points.length >= 4 ? 144 : 161;
@@ -1029,7 +1104,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const { columns, rows, rowHeight, top } = pitchGenericMatrix(slide, slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building')));
         const preferred = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
         if (slide.variant === 'matrix-transposed') preferred.forEach(index => { columns[index + 1].label += ` · ${tr('首选', 'Preferred')}`; });
-        else preferred.forEach(index => { rows[index][0] += ` · ${tr('首选', 'Preferred')}`; });
+        else preferred.forEach(index => { if (!/首选|推荐|目标|期末|终值|终点|净支出|净成本|净利润|preferred|ending|closing|target/i.test(rows[index][0])) rows[index][0] += ` · ${tr('首选', 'Preferred')}`; });
         table({ x: margin, y: top, w: contentWidth, h: (rows.length + 1) * rowHeight }, columns, rows, rowHeight, true,
           slide.variant === 'matrix-transposed' ? undefined : preferred);
         break;
@@ -1204,6 +1279,39 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     }
     case 'freeform': {
       const photos = slide.images ?? [];
+      if (slide.variant === 'decision-hero') {
+        fill({ x: 0, y: 0, w: 960, h: 540 }, darkSurface, { shape: 'rectangle' });
+        photo(photos[0] ?? editorialPhotos(1)[0], { x: 531, y: 0, w: 429, h: 540 });
+        const lead = slide.sections[0];
+        const figure = visiblePitchCopy(lead.heading);
+        rule(42, 77, 46, darkAccent, 2);
+        if (figure) write(figure, { x: 42, y: 105, w: 444, h: 95 }, 63, darkAccent, false, 'left', false, true, 24);
+        write(slide.title, { x: 42, y: figure ? 225 : 121, w: 447, h: 112 }, 34, darkInk, true, 'left', false, true, 22);
+        if (lead.body !== slide.title) write(lead.body, { x: 42, y: figure ? 351 : 264, w: 445, h: 139 }, 20, darkMuted, false, 'left', false, true, 15);
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
+      if (slide.variant === 'photo-essay' || slide.variant === 'photo-comparison') {
+        const compare = slide.variant === 'photo-comparison';
+        const gap = 14, w = (contentWidth - (slide.sections.length - 1) * gap) / slide.sections.length;
+        const backups = editorialPhotos(slide.sections.length);
+        slide.sections.forEach((section, i) => {
+          const x = margin + i * (w + gap);
+          const focus = compare && i === recommendedColumn(slide.sections);
+          if (focus) rule(x, 122, w, accent, 3);
+          const place = compare && comparisonBuilding(section.heading) ? propertyPhoto : photo;
+          place(photos[i] ?? backups[i], { x, y: 129, w, h: compare ? 145 : 197 });
+          const y = compare ? 289 : 340;
+          write(compare ? section.heading : String(i + 1).padStart(2, '0') + '  ' + section.heading,
+            { x, y, w, h: 46 }, 18, focus ? accent : ink, true, 'left', false, true, 14);
+          const lines = compare ? section.body.split('\n') : [section.body];
+          const height = (475 - y - 42) / lines.length;
+          lines.forEach((text, row) => {
+            const price = focus && monetaryLine.test(text);
+            write(text, { x, y: y + 42 + row * height, w, h: height }, 16, price ? accent : secondary, price, 'left', false, true, 13);
+          });
+        });
+        break;
+      }
       if (slide.variant === 'gallery-strip') {
         const gap = 14;
         const photoWidth = (contentWidth - (photos.length - 1) * gap) / photos.length;
@@ -1292,6 +1400,23 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         write(title, { x, y, w, h }, size, foreground, true, 'left', false, true);
         return y + h + 12;
       }
+      if (slide.progress?.length) {
+        const split = 420;
+        fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, darkSurface, { shape: 'rectangle' });
+        write(String(slide.chapter).padStart(2, '0'), { x: 42, y: 150, w: 280, h: 95 }, 66, darkAccent);
+        const next = dividerTitle(42, 257, split - 84, 28, darkInk);
+        if (visiblePitchCopy(slide.verdict) && slide.verdict !== title)
+          write(slide.verdict, { x: 42, y: next, w: split - 84, h: 487 - next }, 16, darkMuted, false, 'left', false, true, 14);
+        const step = Math.min(58, 393 / slide.progress.length);
+        const start = (pitchCanvas.height - step * slide.progress.length) / 2;
+        slide.progress.forEach((topic, i) => {
+          const top = start + i * step, active = i + 1 === slide.chapter;
+          write(String(i + 1).padStart(2, '0'), { x: split + 32, y: top + 4, w: 42, h: 30 }, 18, active ? accent : secondary, active);
+          write(topic, { x: split + 84, y: top + 4, w: 418, h: step - 7 }, 17, active ? ink : secondary, active, 'left', false, true, 14);
+          rule(split + 32, top + step - 2, 466, active ? accent : line, active ? 1.8 : .65);
+        });
+        return { language, palette, chartColors: theme.chart, highlightSoft, marks };
+      }
       if (slide.variant === 'colliers-midnight' || slide.variant === 'colliers-light') {
         const dark = slide.variant === 'colliers-midnight';
         const split = dark ? 538 : 428;
@@ -1352,8 +1477,14 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const valueSize = featured && index === 0 ? 50 : 36;
         write(item.label, { x: left, y: top + 14, w, h: 42 }, type.body, secondary, true, 'left', false, true, 12);
         centeredText(item.value, { x: left, y: top + 57, w, h: 85 }, valueSize, accent, true, 22);
-        const detail = [item.detail, item.delta].filter(visiblePitchCopy).join(' · ');
-        if (detail) write(detail, { x: left, y: top + 149, w, h: 58 }, type.body, secondary, false, 'left', false, true, 11);
+        if (visiblePitchCopy(item.delta)) {
+          const changes = item.delta!.split(' · ');
+          changes.slice(0, 2).forEach((change, i) => write(change, { x: left, y: top + 138 + i * 18, w, h: 20 },
+            type.caption, /[-−]\s*\d/.test(change) ? theme.negative : /\+\s*\d/.test(change) ? theme.positive : secondary, true,
+            'left', false, true, 11));
+        }
+        if (visiblePitchCopy(item.detail)) write(item.detail!, { x: left, y: top + (item.delta ? 175 : 145), w, h: item.delta ? 48 : 69 },
+          type.body, secondary, false, 'left', false, true, 11);
         x += column;
       });
       if (showConclusion) {
@@ -1400,58 +1531,46 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(item.heading, { x: x + 20, y: 165, w: w - 40, h: 46 }, 22, i === 0 ? darkAccent : accent, true);
           write(item.body, { x: x + 20, y: 221, w: w - 40, h: 139 }, 16, i === 0 ? darkInk : ink);
         });
-      } else if (slide.matrix && (slide.sourcePageIds?.length || deck.generation?.pageSources?.[slide.id] === 'ai')) {
-        const { dimensions, options } = slide.matrix;
-        const { weights, totals } = pitchDecisionScores(slide.matrix);
-        write(slide.conclusion, { x: margin, y: 123, w: contentWidth, h: 39 }, type.body, ink, true);
-        const plot = { x: margin, y: 169, w: contentWidth, h: 298 };
-        if (!horizontalChartShowsValues(plot.h - chartUnitInset, dimensions.length, options.length)) {
-          const dimensionsWidth = 158;
-          const weightWidth = 88;
-          const scoreWidth = (contentWidth - dimensionsWidth - weightWidth) / options.length;
-          const columns = [
-            { label: tr('评估维度', 'Criteria'), width: dimensionsWidth },
-            { label: tr('权重', 'Weight'), width: weightWidth, numeric: true },
-            ...options.map(({ name }) => ({ label: name, width: scoreWidth, numeric: true })),
-          ];
-          const rows = dimensions.map(({ label }, i) =>
-            [label, `${decimal(weights[i] * 100, 3)}%`, ...options.map(option => String(option.scores[i]))]);
-          rows.push([tr('综合得分', 'Weighted score'), '', ...totals.map(score => decimal(score, 2))]);
-          table({ ...plot, h: 36 * (rows.length + 1) }, columns, rows, 36, true, [rows.length - 1]);
-          break;
-        }
-        chart({
-          type: 'horizontal-bar', unit: tr('维度（权重） · 得分', 'Criteria (weight) · points'),
-          categories: dimensions.map(({ label }, index) => `${label} (${decimal(weights[index] * 100)}%)`),
-          series: options.map(({ name, scores }, index) => ({
-            name: `${name} · ${tr('综合', 'Weighted score')} ${decimal(totals[index])}`, values: scores,
-          })),
-        }, plot);
-        break;
       } else if (slide.matrix) {
         const { dimensions, options } = slide.matrix;
         const { weights, totals } = pitchDecisionScores(slide.matrix);
-        const w = (contentWidth - 155) / options.length;
-        const step = Math.min(54, 206 / dimensions.length);
-        fill({ x: margin, y: 128, w: contentWidth, h: 49 }, soft);
-        write(tr('维度 / 权重', 'Criteria / weight'), { x: margin + 12, y: 145, w: 129, h: 23 }, type.caption, secondary, true);
-        options.forEach(({ name }, i) => {
-          const x = margin + 155 + i * w;
-          write(name, { x: x + 7, y: 134, w: w - 14, h: 21 }, type.section, ink, true);
-          write(`${tr('综合', 'Score')} ${decimal(totals[i])}`, { x: x + 7, y: 156, w: w - 14, h: 18 }, type.caption, accent, true);
+        const order = options.map((_, i) => i).sort((a, b) => totals[b] - totals[a]);
+        const winner = Math.abs(totals[order[0]] - totals[order[1]]) > 1e-9 ? order[0] : -1;
+        const left = 524, criteria = 145, weightCol = 72;
+        const column = (left - criteria - weightCol) / options.length;
+        const row = Math.min(42, 251 / (dimensions.length + 1));
+        const top = 132;
+        const right = margin + left + 29;
+        const plotWidth = contentWidth - left - 29;
+        if (winner >= 0) fill({ x: margin + criteria + weightCol + winner * column, y: top, w: column,
+          h: 46 + row * (dimensions.length + 1) }, highlightSoft, { shape: 'rectangle' });
+        write(tr('评估维度', 'Criteria'), { x: margin + 3, y: top + 11, w: criteria - 6, h: 31 }, type.caption, secondary, true);
+        write(tr('权重', 'Weight'), { x: margin + criteria, y: top + 11, w: weightCol - 12, h: 31 }, type.caption, secondary, true, 'right');
+        options.forEach(({ name }, i) => write(name,
+          { x: margin + criteria + weightCol + i * column + 4, y: top + 4, w: column - 8, h: 40 },
+          type.caption, i === winner ? accent : ink, true, 'center', false, true, 11));
+        rule(margin, top + 43, left, secondary);
+        dimensions.forEach(({ label }, i) => {
+          const y = top + 46 + i * row;
+          write(label, { x: margin + 3, y: y + 3, w: criteria - 5, h: row - 4 }, type.body, ink, false, 'left', false, true, 11);
+          write(`${decimal(weights[i] * 100, 3)}%`, { x: margin + criteria, y: y + 3, w: weightCol - 12, h: row - 4 }, type.body, secondary, false, 'right');
+          options.forEach(({ scores }, j) => write(String(scores[i]),
+            { x: margin + criteria + weightCol + j * column + 4, y: y + 3, w: column - 14, h: row - 4 },
+            type.body, j === winner ? accent : ink, false, 'right'));
+          rule(margin, y + row, left);
         });
-        dimensions.forEach(({ label }, j) => {
-          const y = 180 + j * step;
-          if (j % 2 === 0) fill({ x: margin, y, w: contentWidth, h: step }, surface, { shape: 'rectangle' });
-          write(label, { x: margin + 12, y: y + 4, w: 130, h: 20 }, type.body, ink, true);
-          write(`${decimal(weights[j] * 100)}%`, { x: margin + 12, y: y + 22, w: 130, h: 18 }, type.caption, secondary);
-          options.forEach(({ scores }, i) => {
-            const x = margin + 155 + i * w + 7;
-            const value = scores[j];
-            scoreBar(value, { x, y: y + 17, w: w - 62, h: 7 }, theme.chart[i]);
-            write(decimal(value), { x: x + w - 58, y: y + 10, w: 41, h: 21 }, type.body, ink, true, 'right');
-          });
-        });
+        const finish = top + 46 + dimensions.length * row;
+        write(tr('加权综合得分', 'Weighted score'), { x: margin + 3, y: finish + 5, w: criteria - 5, h: row - 4 }, type.body, ink, true);
+        write('100%', { x: margin + criteria, y: finish + 5, w: weightCol - 12, h: row - 4 }, type.body, ink, true, 'right');
+        options.forEach((_, j) => write(decimal(totals[j], 4),
+          { x: margin + criteria + weightCol + j * column + 4, y: finish + 5, w: column - 14, h: row - 4 },
+          type.body, j === winner ? accent : ink, true, 'right'));
+        write(tr('综合得分排名', 'Weighted score ranking'), { x: right, y: top + 5, w: plotWidth, h: 25 }, type.section, ink, true);
+        rule(right, top + 34, plotWidth, secondary);
+        chart({ type: 'horizontal-bar', unit: tr('得分', 'Points'),
+          focusIndex: winner < 0 ? undefined : 0,
+          categories: order.map(i => options[i].name), series: [{ name: tr('加权得分', 'Weighted score'), values: order.map(i => totals[i]) }],
+        }, { x: right, y: top + 44, w: plotWidth, h: 212 });
       }
       band(slide.conclusion);
       break;
@@ -1602,7 +1721,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const fy = photoH + 22 + Math.floor(i / 2) * 76;
         rule(fx, fy, 152, line, .75);
         write(item.label, { x: fx, y: fy + 8, w: 152, h: 20 }, 14, secondary);
-        write(item.value, { x: fx, y: fy + 30, w: 152, h: 38 }, 14, ink, true);
+        write(item.value, { x: fx, y: fy + 30, w: 152, h: 38 }, 24, i ? ink : accent, true, 'left', false, true, 14);
       });
       const rx = split + 40;
       const rw = width - rx - 40;
@@ -1610,9 +1729,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       write(slide.title, { x: rx, y: 62, w: rw, h: 74 }, 22, ink, true, 'left', serifTitle);
       rule(rx, 144, rw, line, .75);
       const blocks = [
-        { num: '01', icon: 'checklist' as ColliersIconId, heading: tr('核心挑战', 'Challenge'), body: slide.challenge, focus: false },
-        { num: '02', icon: 'strategy-play' as ColliersIconId, heading: tr('高力策略', 'Strategy'), body: slide.strategy, focus: false },
-        { num: '03', icon: 'trophy' as ColliersIconId, heading: tr('交付成果', 'Outcome'), body: slide.outcome, focus: true },
+        { num: '01', icon: 'checklist' as ColliersIconId, heading: tr('背景与挑战', 'Situation'), body: slide.challenge, focus: false },
+        { num: '02', icon: 'strategy-play' as ColliersIconId, heading: tr('关键行动', 'Action'), body: slide.strategy, focus: false },
+        { num: '03', icon: 'trophy' as ColliersIconId, heading: tr('交付成果', 'Result'), body: slide.outcome, focus: true },
       ];
       blocks.forEach((b, i) => {
         const by = 160 + i * 102;
@@ -1696,7 +1815,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           trackEnds[lane] = start + span;
           return { ...task, start, span, lane };
         });
-        return { name: stream.name, tasks, lanes: trackEnds.length };
+        return { name: stream.name, owner: stream.owner, tasks, lanes: trackEnds.length };
       });
       const laneCount = rows.reduce((sum, row) => sum + row.lanes, 0);
       const laneH = Math.min(86, 268 / laneCount);
@@ -1714,7 +1833,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         if (si) rule(margin, sy, contentWidth, line, .75);
         const midY = sy + Math.round((rowH - 22) / 2);
         brandIcon(streamIcons[si % streamIcons.length], margin, midY, 18, si === 0 ? 'cobalt' : 'ink');
-        write(stream.name, { x: margin + 24, y: midY, w: labelW - 34, h: 26 }, 14, ink, true);
+        write(stream.name, { x: margin + 24, y: midY - (stream.owner ? 10 : 0), w: labelW - 34, h: 26 }, 14, ink, true);
+        if (stream.owner) write(stream.owner, { x: margin + 24, y: midY + 12, w: labelW - 34, h: 23 }, 14, secondary);
         stream.tasks.forEach((task) => {
           const bx = gridX + task.start * colW + 4;
           const bw = task.span * colW - 8;
@@ -1735,7 +1855,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
             const barColor = isFocus ? accent : si === 0 ? darkSurface : soft;
             const barInk = isFocus || si === 0 ? darkInk : ink;
             fill({ x: bx, y: barY, w: bw, h: barH }, barColor, { shape: 'rectangle' });
-            write(task.label, { x: bx + 4, y: barY + padding, w: bw - 8, h: barH - 2 * padding }, 13, barInk, isFocus || si === 0, 'center');
+            if (isFocus) {
+              const dx = bx + bw - 9, dy = barY + barH / 2;
+              marks.push({ kind: 'polygon', preset: 'diamond', color: darkInk, points: [{ x: dx, y: dy - 5 }, { x: dx + 5, y: dy }, { x: dx, y: dy + 5 }, { x: dx - 5, y: dy }] });
+            }
+            write(task.label, { x: bx + 4, y: barY + padding, w: bw - (isFocus ? 23 : 8), h: barH - 2 * padding }, 13, barInk, isFocus || si === 0, 'center');
           }
         });
         sy += rowH;
@@ -1791,7 +1915,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           if (ti) rule(rx, ty, 226, line, .75);
           write(String(ti + 1).padStart(2, '0'), { x: rx, y: ty + 10, w: 32, h: 28 }, 20, accent, true);
           write(item.trend, { x: rx + 36, y: ty + 12, w: 188, h: tStep - 16 }, 14, ink, true);
-          fill({ x: rx + 236, y: ty + 6, w: rw - 236, h: tStep - 12 }, '#F6F9FE', { shape: 'rectangle' });
+          fill({ x: rx + 236, y: ty + 6, w: rw - 236, h: tStep - 12 }, soft, { shape: 'rectangle' });
           fill({ x: rx + 236, y: ty + 6, w: 2, h: tStep - 12 }, accent, { shape: 'rectangle' });
           write(item.impact, { x: rx + 248, y: ty + 12, w: rw - 260, h: tStep - 18 }, 13.5, ink);
         });
@@ -1829,7 +1953,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const maxVac = Math.max(30, ...rows.map(r => parsePct(r.vacancy) ?? 0));
         rows.forEach((row, ri) => {
           const ry = tY + 34 + ri * rowH;
-          if (ri % 2 === 1) fill({ x: margin, y: ry, w: contentWidth, h: rowH }, '#F8FAFE', { shape: 'rectangle' });
+          if (ri % 2 === 1) fill({ x: margin, y: ry, w: contentWidth, h: rowH }, soft, { shape: 'rectangle' });
           if (ri) rule(margin, ry, contentWidth, line, .75);
           const pct = parsePct(row.vacancy);
           if (pct !== null && pct >= 24) fill({ x: margin, y: ry + 8, w: 2.5, h: rowH - 16 }, accent, { shape: 'rectangle' });
@@ -1838,7 +1962,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           write(row.vacancy, { x: cols[2][1], y: ry + 7, w: cols[2][2], h: 20 }, 14, accent, true);
           if (pct !== null) {
             const trackW = 74;
-            fill({ x: cols[2][1], y: ry + 29, w: trackW, h: 3.5 }, '#DCE6FA', { shape: 'rectangle' });
+            fill({ x: cols[2][1], y: ry + 29, w: trackW, h: 3.5 }, line, { shape: 'rectangle' });
             fill({ x: cols[2][1], y: ry + 29, w: Math.max(8, Math.round(trackW * pct / maxVac)), h: 3.5 }, accent, { shape: 'rectangle' });
           }
           write(row.supply, { x: cols[3][1], y: ry + 11, w: cols[3][2], h: rowH - 14 }, 13.5, secondary);
@@ -1872,7 +1996,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         write(slide.positioning, { x: margin, y: 112, w: 514, h: 24 }, 14, accent, true);
         const photoW = 318;
         const photoX = width - margin - photoW;
-        propertyPhoto(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: photoW, h: 114 }, surface);
+        photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: photoX, y: 32, w: photoW, h: 114 }, surface);
         marks.push({ kind: 'line', x1: photoX, y1: 32, x2: photoX, y2: 146, color: accent, thickness: 2.5 });
         const gapX = 22;
         const gapY = 14;
@@ -1882,7 +2006,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const cx = margin + (i % 2) * (colW + gapX);
           const cy = 162 + Math.floor(i / 2) * (cardH + gapY);
           const isLead = i === 0;
-          fill({ x: cx, y: cy, w: colW, h: cardH }, isLead ? '#F4F8FF' : '#F9FBFE', { shape: 'rectangle' });
+          fill({ x: cx, y: cy, w: colW, h: cardH }, isLead ? highlightSoft : surface, { shape: 'rectangle' });
           fill({ x: cx, y: cy, w: colW, h: isLead ? 2 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
           fill({ x: cx + 14, y: cy + 14, w: 30, h: 30 }, isLead ? '#FFFFFF' : highlightSoft, { shape: 'rectangle' });
           brandIcon(hlIcons[i % hlIcons.length], cx + 20, cy + 20, 18, 'cobalt');
@@ -1905,7 +2029,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         return { language, palette, chartColors: theme.chart, highlightSoft, marks };
       }
       const splitX = 382;
-      propertyPhoto(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 316 }, surface);
+      photo(slide.image ?? colliersDefaultMedia('arch-curved-sky'), { x: 0, y: 0, w: splitX, h: 316 }, surface);
       fill({ x: 0, y: 316, w: splitX, h: pitchCanvas.height - 316 }, soft, { shape: 'rectangle' });
       marks.push({ kind: 'line', x1: splitX, y1: 0, x2: splitX, y2: pitchCanvas.height, color: accent, thickness: 2 });
       fill({ x: 34, y: 332, w: 30, h: 2.5 }, accent, { shape: 'rectangle' });
@@ -1927,7 +2051,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const py = 134 + i * step;
         const isLead = i === 0;
         if (isLead) {
-          fill({ x: rx, y: py, w: rw, h: step - 6 }, '#F4F8FF', { shape: 'rectangle' });
+          fill({ x: rx, y: py, w: rw, h: step - 6 }, highlightSoft, { shape: 'rectangle' });
           fill({ x: rx, y: py, w: 2.5, h: step - 6 }, accent, { shape: 'rectangle' });
         } else if (i > 1) {
           rule(rx, py - 3, rw, line, .75);
@@ -2003,7 +2127,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const rStep = Math.min(108, 309 / Math.max(others.length, 1));
         others.forEach((m, oi) => {
           const ry = 112 + oi * rStep;
-          if (oi % 2 === 1) fill({ x: rx, y: ry, w: rw, h: rStep }, '#F8FAFE', { shape: 'rectangle' });
+          if (oi % 2 === 1) fill({ x: rx, y: ry, w: rw, h: rStep }, soft, { shape: 'rectangle' });
           rule(rx, ry, rw, oi === 0 ? ink : line, oi === 0 ? 1 : .75);
           fill({ x: rx + 6, y: ry + 16, w: 36, h: 36 }, darkSurface, { shape: 'circle' });
           write(monogram(m.name), { x: rx + 6, y: ry + 24, w: 36, h: 22 }, 15, darkInk, true, 'center');
@@ -2026,7 +2150,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         members.forEach((m, i) => {
           const cx = margin + i * (colW + gap);
           const isLead = Boolean(m.lead);
-          if (!document) fill({ x: cx, y: 112, w: colW, h: 300 }, isLead ? highlightSoft : '#F9FBFE', { shape: 'rectangle' });
+          if (!document) fill({ x: cx, y: 112, w: colW, h: 300 }, isLead ? highlightSoft : surface, { shape: 'rectangle' });
           fill({ x: cx, y: 112, w: colW, h: isLead ? 2.5 : 1 }, isLead ? accent : line, { shape: 'rectangle' });
           const pad = 12;
           const innerW = colW - pad * 2;
@@ -2073,13 +2197,13 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         pillars.forEach((p, i) => {
           const cx = margin + i * (colW + gap);
           const isLead = i === 0;
-          fill({ x: cx, y: 170, w: colW, h: 242 }, isLead ? highlightSoft : '#F8FAFE', { shape: 'rectangle' });
+          fill({ x: cx, y: 170, w: colW, h: 242 }, isLead ? highlightSoft : soft, { shape: 'rectangle' });
           fill({ x: cx, y: 170, w: colW, h: isLead ? 2.5 : 1.5 }, isLead ? accent : ink, { shape: 'rectangle' });
           const pad = 18;
           const innerW = colW - pad * 2;
           fill({ x: cx + pad, y: 186, w: 36, h: 36 }, isLead ? '#FFFFFF' : highlightSoft, { shape: 'rectangle' });
           brandIcon(diffIcons[i % diffIcons.length], cx + pad + 7, 193, 22, 'cobalt');
-          write(String(i + 1).padStart(2, '0'), { x: cx + colW - pad - 44, y: 192, w: 44, h: 28 }, 20, isLead ? '#A8C4FB' : '#CBD8F5', true, 'right');
+          write(String(i + 1).padStart(2, '0'), { x: cx + colW - pad - 44, y: 192, w: 44, h: 28 }, 20, isLead ? accent : secondary, true, 'right');
           write(p.stat, { x: cx + pad, y: 236, w: innerW, h: 38 }, 26, accent, true);
           write(p.heading, { x: cx + pad, y: 278, w: innerW, h: 26 }, 15.5, ink, true);
           rule(cx + pad, 308, innerW, line, .75);
@@ -2105,7 +2229,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           const arrowY = ry + 12;
           fill({ x: margin + 393, y: arrowY, w: 20, h: 20 }, highlightSoft, { shape: 'circle' });
           write('→', { x: margin + 393, y: arrowY + 1, w: 20, h: 18 }, 13, accent, true, 'center');
-          fill({ x: rightX, y: ry + 5, w: rightW, h: step - 10 }, '#F4F8FF', { shape: 'rectangle' });
+          fill({ x: rightX, y: ry + 5, w: rightW, h: step - 10 }, highlightSoft, { shape: 'rectangle' });
           fill({ x: rightX, y: ry + 5, w: 2.5, h: step - 10 }, accent, { shape: 'rectangle' });
           write(d.response, { x: rightX + 14, y: ry + 10, w: rightW - 24, h: step - 14 }, 13.5, ink, true);
         });

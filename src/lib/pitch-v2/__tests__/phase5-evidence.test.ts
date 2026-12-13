@@ -72,7 +72,7 @@ it('只采用逐字摘录，并以原始人数和期间核算面积及总预算'
   const packagePrompt = '办公租赁全期总包控制在 360 万元。租期 3 年。';
   expect(parsePitchBriefSpec(packagePrompt, publicPitchModelText(packagePrompt, true)).budget.total)
     .toEqual({ amount: 3_600_000, period: 'term' });
-  expect(publicPitchModelText(packagePrompt, true)).not.toContain('360');
+  expect(publicPitchModelText(packagePrompt, true)).toContain('360 万元');
 });
 
 it('真实取数拒绝越权与撤权，工具审计记录状态及事实编号', async () => {

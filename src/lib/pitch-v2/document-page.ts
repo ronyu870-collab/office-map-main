@@ -1,3 +1,4 @@
+import { isBuildingProfile } from './editorial-visuals';
 import {
   compactDocumentText, markdownBlockText, pitchDatePrefix as datePrefix, pitchDocumentPair as detailPair,
   pitchMetricHeading, pitchNoteCopy, pitchRosterHeading, pitchTimelineCopy, pitchTimelineHeading, visiblePitchCopy,
@@ -178,7 +179,7 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
       name, headline: body, metric: '—', benefits: ['—'], considerations: ['—'],
     })),
   };
-  if (named.length >= 3 && named.length <= 4 && is(/亮点|支柱|原则|pillars|principles|highlights/i)) return {
+  if (named.length >= 3 && named.length <= 4 && isBuildingProfile(title, page.sectionTitle ?? title) && is(/亮点|支柱|原则|pillars|principles|highlights/i)) return {
     ...base, kind: 'project-highlights', variant: 'hero-pillars', projectName: base.title, positioning: '—',
     specs: named.map(item => ({ label: compactDocumentText(item.name, 36), value: '—' })),
     highlights: named.map(item => documentNote(item)),

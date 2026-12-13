@@ -10,10 +10,20 @@ type GraphicMark = Extract<PitchMark, { kind: 'text' | 'line' | 'surface' | 'pol
 export type CommercialColors = Pick<PitchPage, 'palette' | 'chartColors' | 'highlightSoft' | 'language'>;
 export type CommercialGraphicSlide = Extract<PitchSlide, { kind: 'cost-waterfall' | 'positioning-matrix' | 'location-schematic' | 'stacking-plan' }>;
 export const commercialBody = 14;
-const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+
+function barLabelColor(fill: string) {
+  const [r, g, b] = [1, 3, 5].map(start => {
+    const value = parseInt(fill.slice(start, start + 2), 16) / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  });
+  return .2126 * r + .7152 * g + .0722 * b > .179 ? '#000000' : '#FFFFFF';
+}
+const format = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 });
 export const chartNumber = (amount: number) => format.format(amount);
 export const signedChartNumber = (amount: number) => amount > 0 ? '+' + chartNumber(amount) : chartNumber(amount);
-export const isAdvancedChart = (chart: PitchChart) => chart.type !== 'line' && chart.type !== 'bar';
+export const isNativeVectorChart = (chart: PitchChart) =>
+  ['area', 'radar', 'bubble', 'scatter'].includes(chart.type) || Boolean(chart.changes || chart.budgetLabel || chart.labelStyle);
+export const isAdvancedChart = (chart: PitchChart) => isNativeVectorChart(chart) || chart.type !== 'line' && chart.type !== 'bar';
 
 export const pitchChartFocusTypes: readonly PitchChart['type'][] = ['bar', 'horizontal-bar', 'stacked-bar', 'combo', 'donut'];
 export const supportsPitchChartFocus = (type: PitchChart['type']) => pitchChartFocusTypes.includes(type);
@@ -52,8 +62,13 @@ export function horizontalChartShowsValues(height: number, categories: number, s
   return horizontalLane(horizontalRowHeight(height, categories), series) >= horizontalValueMinLane;
 }
 
+export function waterfallAxisCaption(language: PitchLanguage | undefined, floor: number, unit: string) {
+  const start = chartNumber(floor);
+  return pitchCopy(language, `纵轴从 ${start} ${unit} 起算`, `Axis starts at ${start} ${unit}`);
+}
+
 export function waterfallBudgetLabel(label: string, amount: number, unit: string) {
-  return `${label} ${amount} ${unit}`;
+  return `${label} ${chartNumber(amount)} ${unit}`;
 }
 
 export function waterfallBudgetName(language?: PitchLanguage) {
@@ -89,9 +104,9 @@ export function waterfallScale(chart: PitchChart) {
   // Leave a continuous baseline under the shortest total bar and expose the actual起算值.
   const interval = 10 ** Math.floor(Math.log10(spread));
   const padding = Math.max(spread * .34, low * Number.EPSILON);
-  const floor = low / spread > 3 ? Math.max(0, Math.floor((low - padding) / interval) * interval) : Math.min(low, 0);
+  const floor = low / spread > 2.5 ? Math.max(0, Math.floor((low - padding) / interval) * interval) : Math.min(low, 0);
   const ceiling = Math.min(Number.MAX_VALUE, Math.max(high + spread * .21, floor + 1));
-  return { steps, floor, ceiling, broken: floor > 0 };
+  return { steps, floor, ceiling, broken: floor > 0, majorUnit: niceStep(ceiling / 4 - floor / 4) };
 }
 
 function painter(colors: CommercialColors) {
@@ -120,11 +135,13 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   chart = normalizePitchChart(chart);
   const { palette, chartColors } = colors;
   const { x, y, w, h } = box;
+  if (chart.type === 'radar') return layoutRadar(chart, box, colors);
+  if (chart.xAxis) return layoutPositionChart(chart, box, colors);
   const p = painter(colors);
   const axisWidth = 54;
   const left = x + axisWidth + 6;
   const right = x + w - (chart.type === 'combo' ? axisWidth + 5 : 10);
-  const top = y + (showLegend ? 42 : 24);
+  const top = y + (showLegend ? 48 : 24);
   const waterfallLabelWidth = (right - left) / chart.categories.length;
   const longWaterfallLabels = chart.type === 'waterfall'
     && chart.categories.some(label => estimatePitchTextWidth(label, commercialBody) > waterfallLabelWidth - 2);
@@ -167,10 +184,10 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     if (!showLegend) return;
     const segment = w / names.length;
     names.forEach((name, i) => {
-      const color = i === 0 ? palette.ink : chart.type === 'combo' ? palette.accent
+      const color = chart.type === 'combo' && i === names.length - 1 ? palette.accent : i === 0 ? palette.ink
         : chart.type === 'horizontal-bar' ? pitchBarSeriesColor(chart, colors, i) : chartColors[i];
-      p.box(x + i * segment + 4, y + h - 12, 8, 8, color);
-      p.text(name, x + i * segment + 17, y + h - 18, segment - 17);
+      p.box(x + i * segment + 4, y + 6, 8, 8, color);
+      p.text(name, x + i * segment + 17, y, segment - 17);
     });
   };
 
@@ -184,20 +201,20 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     ticks(map, floor, ceiling);
     if (broken) {
       [0, 5].forEach(offset => p.line(left - 5, bottom - 6 + offset, left + 5, bottom - 13 + offset, palette.ink, 1.3));
-      p.text(pitchCopy(colors.language, `纵轴从 ${chartNumber(floor)} ${chart.unit} 起算`, `Axis starts at ${chartNumber(floor)} ${chart.unit}`), x + 3, y + h - 22, w - 6, 'left', false, palette.secondary);
+      p.text(waterfallAxisCaption(colors.language, floor, chart.unit), x + 3, y + h - 22, w - 6, 'left', false, palette.secondary);
     }
     if (chart.budget !== undefined && Number.isFinite(chart.budget)) {
       const at = map(chart.budget);
       p.line(left, at, right, at, palette.accent, 1, true);
       const labelWidth = w * .65;
-      p.text(waterfallBudgetLabel(waterfallBudgetName(colors.language), chart.budget, chart.unit),
+      p.text(waterfallBudgetLabel(chart.budgetLabel ?? waterfallBudgetName(colors.language), chart.budget, chart.unit),
         x + w - labelWidth - 6, y, labelWidth, 'right', true, palette.accent);
     }
     steps.forEach((item, i) => {
       const cx = center(i);
       const hi = map(Math.max(floor, item.start, item.end));
       const lo = map(Math.max(floor, Math.min(item.start, item.end)));
-      p.box(cx - bar / 2, hi, bar, lo - hi, item.boundary ? palette.ink : item.amount < 0 ? palette.accent : chartColors[2]);
+      p.box(cx - bar / 2, hi, bar, lo - hi, item.boundary ? (i === steps.length - 1 ? palette.accent : palette.ink) : item.amount < 0 ? palette.accent : chartColors[2]);
       p.text(item.boundary ? chartNumber(item.amount) : signedChartNumber(item.amount), cx - step / 2, hi - 19, step, 'center', true);
       if (i < steps.length - 1) p.line(cx + bar / 2, map(item.end), center(i + 1) - bar / 2, map(item.end), palette.secondary, .75, true);
     });
@@ -235,14 +252,15 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     const values = chart.series.flatMap(series => series.values);
     const min = Math.min(0, ...values);
     const max = Math.max(0, ...values);
-    const from = x + w * .29;
-    const to = x + w - 51;
+    const from = x + w * .32;
+    const to = x + w - (chart.changes ? 138 : 68);
     const px = (value: number) => from + (value - min) / (max - min || 1) * (to - from);
     const rowHeight = horizontalRowHeight(h, chart.categories.length);
     p.line(px(0), y + 12, px(0), y + h - 27, palette.line);
     chart.categories.forEach((name, i) => {
       const row = y + 10 + i * rowHeight;
-      p.text(name, x, row + rowHeight / 2 - 10, from - x - 6);
+      const labelHeight = estimatePitchTextWidth(name, commercialBody) > from - x - 8 ? Math.min(rowHeight, 42) : 20;
+      p.text(name, x, row + (rowHeight - labelHeight) / 2, from - x - 6, 'left', false, palette.ink, labelHeight);
       const lane = horizontalLane(rowHeight, chart.series.length);
       chart.series.forEach((series, j) => {
         const value = series.values[i];
@@ -250,20 +268,64 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
         const barY = row + (rowHeight - lane * chart.series.length) / 2 + j * lane;
         p.box(Math.min(px(0), end), barY + 1, Math.abs(px(0) - end), Math.max(2, lane - 3),
           pitchChartPointColor(chart, colors, i, j));
-        if (lane >= horizontalValueMinLane) p.text(chartNumber(value), to + 4, barY - 3, 44, 'right', true);
+        if (lane >= horizontalValueMinLane) {
+          p.text(chartNumber(value) + (chart.unit === '%' ? '%' : ''), to + 4, barY - 3, 61, 'right', true);
+          if (chart.changes) {
+            const change = chart.changes.values[i];
+            p.text(signedChartNumber(change) + (chart.changes.unit === 'pct' || chart.changes.unit === '百分点' ? ' pp'
+              : chart.changes.unit === '%' ? '%' : ''), to + 69, barY - 3, 69, 'right', false, change > 0 ? palette.accent : chartColors[2]);
+          }
+        }
       });
     });
+    if (chart.changes) p.text(chart.changes.name, to + 69, y - 9, 69, 'right', false, palette.secondary);
     p.text(chartNumber(min), from - 14, y + h - 25, 53);
     if (max !== min) p.text(chartNumber(max), to - 18, y + h - 25, 46, 'right');
     if (chart.series.length > 1) legend(chart.series.map(series => series.name));
     return p.marks;
   }
 
+  if (chart.type === 'area' || chart.type === 'line') {
+    const values = chart.series.flatMap(series => series.values);
+    const low = Math.min(0, ...values);
+    const high = Math.max(1, ...values) * 1.1;
+    const map = scale(low, high);
+    ticks(map, low, high);
+    labels();
+    chart.series.forEach((series, index) => {
+      const color = index === 0 ? palette.accent : chartColors[index];
+      const points = series.values.map((value, i) => ({ x: center(i), y: map(value) }));
+      if (chart.type === 'area' && index === 0 && points.length > 1) {
+        p.marks.push({ kind: 'polygon', color: index === 0 ? colors.highlightSoft : palette.soft,
+          points: [...points, { x: points.at(-1)!.x, y: map(0) }, { x: points[0].x, y: map(0) }] });
+      }
+      points.forEach(({ x, y }, i) => {
+        if (i) p.line(points[i - 1].x, points[i - 1].y, x, y, color, 2);
+        p.dot(x, y, 3, color);
+      });
+    });
+    const ends = chart.series.map((series, i) => ({ i, y: map(series.values.at(-1)!) })).sort((a, b) => a.y - b.y);
+    const finalX = center(chart.categories.length - 1);
+    const labelWidth = Math.max(...chart.series.map(series =>
+      estimatePitchTextWidth(chartNumber(series.values.at(-1)!), commercialBody))) + 8;
+    const side = ends.length > 1 && finalX + 7 + labelWidth <= x + w;
+    ends.forEach((item, index) => {
+      item.y = Math.max(top - 15 + index * 18, item.y - (side ? 9 : 21), index === 0 ? -Infinity : ends[index - 1].y + 18);
+      p.text(chartNumber(chart.series[item.i].values.at(-1)!), side ? finalX + 7 : finalX - step / 2,
+        Math.min(bottom - (ends.length - index) * 19, item.y), side ? labelWidth : step, side ? 'left' : 'center', true, item.i === 0 ? palette.accent : chartColors[item.i]);
+    });
+    legend(chart.series.map(series => series.name));
+    return p.marks;
+  }
+
   const isCombo = chart.type === 'combo';
-  const groups = isCombo ? chart.series.slice(0, 1) : chart.series;
+  const groups = isCombo ? chart.series.slice(0, -1) : chart.series;
+  const grouped = isCombo || chart.type === 'bar' && !chart.stacked;
+  const lowValue = (values: number[]) => grouped ? Math.min(...values) : total(values);
+  const highValue = (values: number[]) => grouped ? Math.max(...values) : total(values);
   const limits = chart.categories.flatMap((_, i) => [
-    total(groups.map(series => Math.min(series.values[i], 0))),
-    total(groups.map(series => Math.max(series.values[i], 0))),
+    lowValue(groups.map(series => Math.min(series.values[i], 0))),
+    highValue(groups.map(series => Math.max(series.values[i], 0))),
   ]);
   const minimum = Math.min(...limits, 0);
   const maximum = Math.max(...limits, 1);
@@ -273,7 +335,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   const map = scale(low, high);
   ticks(map, low, high);
   labels();
-  const trend = isCombo ? chart.series[1].values : undefined;
+  const trend = isCombo ? chart.series.at(-1)!.values : undefined;
   const trendLow = trend ? Math.min(0, ...trend) : 0;
   const trendHigh = trend ? Math.max(...trend, trendLow + .001) : 0;
   const trendCeiling = trendHigh + (trendHigh - trendLow) * .21;
@@ -281,24 +343,42 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   chart.categories.forEach((_, i) => {
     let positive = 0;
     let negative = 0;
+    const groupWidth = step * .76;
+    const width = grouped ? groupWidth / groups.length : step * .52;
+    let previousOutsideLabel = Infinity;
     groups.forEach((series, j) => {
       const value = series.values[i];
-      const from = value < 0 ? negative : positive;
+      const from = grouped ? 0 : value < 0 ? negative : positive;
       const to = from + value;
-      p.box(center(i) - step * .26, Math.min(map(from), map(to)), step * .52, Math.abs(map(to) - map(from)),
-        pitchChartPointColor(chart, colors, i, j));
+      const barX = grouped ? center(i) - groupWidth / 2 + j * width : center(i) - width / 2;
+      const barTop = Math.min(map(from), map(to));
+      const barHeight = Math.abs(map(to) - map(from));
+      const color = pitchChartPointColor(chart, colors, i, j);
+      p.box(barX + (grouped ? 1 : 0), barTop, width - (grouped ? 2 : 0), barHeight, color);
+      if (!grouped && barHeight >= 24 && estimatePitchTextWidth(chartNumber(value), commercialBody) < width - 4) {
+        p.text(chartNumber(value), barX, barTop + barHeight / 2 - 10, width, 'center', true, barLabelColor(color));
+      }
+      if (!grouped && chart.labelStyle && value !== 0 && barHeight < 24 && groups.length <= 4) {
+        const labelY = Math.min(previousOutsideLabel - 19, Math.max(top - 11, barTop + barHeight / 2 - 10));
+        previousOutsideLabel = labelY;
+        p.text(chartNumber(value), barX + width + 2, labelY, step * .24 + 2, 'left', false, palette.secondary);
+      }
+      if (grouped && groups.length > 1 && i === chart.categories.length - 1 && barHeight > 26) {
+        p.text(chartNumber(value), barX, barTop + 5, width, 'center', true, barLabelColor(color));
+      }
       if (value < 0) negative = to;
       else positive = to;
     });
-    const mainValue = isCombo ? positive + negative : positive || negative;
-    let labelY = positive === 0 && negative < 0 ? map(negative) - 18 : map(positive) - 19;
-    if (trend && Math.abs(labelY + 9 - trendY(trend[i])) < 17) labelY = trendY(trend[i]) - 24;
-    p.text(chartNumber(/万元|RMB 10k/.test(chart.unit) ? Math.round(mainValue) : mainValue), center(i) - step / 2,
-      labelY, step, 'center', true);
+    if (!grouped || groups.length === 1) {
+      const mainValue = positive || negative;
+      let labelY = positive === 0 && negative < 0 ? map(negative) - 18 : map(positive) - 19;
+      if (trend && Math.abs(labelY + 9 - trendY(trend[i])) < 17) labelY = trendY(trend[i]) - 24;
+      p.text(chartNumber(mainValue), center(i) - step / 2, labelY, step, 'center', true);
+    }
   });
   if (trend) {
     ticks(trendY, trendLow, trendCeiling, true);
-    p.text(chart.secondaryUnit ?? '', x + w - 125, y, 118, 'right', false, palette.secondary);
+    p.text(chart.secondaryUnit ?? '', x + w * .57, y + 22, w * .42, 'right', false, palette.secondary);
     trend.forEach((value, i) => {
       if (i) p.line(center(i - 1), trendY(trend[i - 1]), center(i), trendY(value), palette.accent, 2);
     });
@@ -315,14 +395,108 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
   return p.marks;
 }
 
+function layoutRadar(chart: PitchChart, { x, y, w, h }: PitchBox, colors: CommercialColors): GraphicMark[] {
+  const { palette, chartColors } = colors;
+  const p = painter(colors);
+  const maximum = Math.max(...chart.series.flatMap(series => series.values), 1);
+  const cap = Math.ceil(maximum / niceStep(maximum / 4)) * niceStep(maximum / 4);
+  const cx = x + w / 2, cy = y + h / 2 + 15;
+  const radius = Math.min(w * .29, (h - 79) / 2);
+  const point = (i: number, value: number) => {
+    const angle = 2 * Math.PI * i / chart.categories.length - Math.PI / 2;
+    return { x: cx + Math.cos(angle) * radius * value / cap, y: cy + Math.sin(angle) * radius * value / cap };
+  };
+  function ring(points: { x: number; y: number }[], color: string, thickness: number, dashed = false) {
+    points.forEach((item, i) => {
+      const next = points[(i + 1) % points.length];
+      p.line(item.x, item.y, next.x, next.y, color, thickness, dashed);
+    });
+  }
+  const outlines = chart.series.map(series => series.values.map((value, i) => point(i, value)));
+  p.marks.push({ kind: 'polygon', points: outlines[0], color: colors.highlightSoft });
+  [1, .75, .5, .25].forEach(ratio => ring(chart.categories.map((_, i) => point(i, cap * ratio)), palette.line, .75));
+  chart.categories.forEach((label, i) => {
+    const edge = point(i, cap);
+    p.line(cx, cy, edge.x, edge.y);
+    const at = point(i, cap * 1.19);
+    const width = Math.min(149, w * .28);
+    const left = Math.max(x + 1, Math.min(x + w - width, at.x - width / 2));
+    p.text(label, left, at.y - 9, width, 'center', true, palette.ink, 27);
+  });
+  outlines.forEach((points, i) => {
+    const color = i === 0 ? palette.accent : chartColors[i];
+    ring(points, color, i === 0 ? 2 : 1.4, i > 0);
+    points.forEach(point => p.dot(point.x, point.y, 2.7, color));
+    const available = w / chart.series.length;
+    p.line(x + i * available, y + 8, x + i * available + 10, y + 8, color, 2, i > 0);
+    p.text(chart.series[i].name, x + i * available + 15, y, available - 19);
+  });
+  const bound = point(0, cap);
+  p.text(chartNumber(cap), bound.x + 8, bound.y + 3, 50, 'left', false, palette.secondary);
+  return p.marks;
+}
+
+function layoutPositionChart(chart: PitchChart, { x, y, w, h }: PitchBox, colors: CommercialColors): GraphicMark[] {
+  const { palette, chartColors } = colors;
+  const p = painter(colors);
+  const horizontal = chart.xAxis!;
+  const vertical = chart.series[0];
+  const xValues = horizontal.values, yValues = vertical.values;
+  const labelsWidth = Math.min(136, w * .23);
+  const left = x + 55, right = x + w - labelsWidth - 16;
+  const top = y + 34, bottom = y + h - 54;
+  const range = (values: number[]) => {
+    const a = Math.min(...values), b = Math.max(...values);
+    const padding = (b - a || Math.max(1, Math.abs(a) * .2)) * .23;
+    return [a - padding, b + padding] as const;
+  };
+  const [xmin, xmax] = range(xValues), [ymin, ymax] = range(yValues);
+  const px = (value: number) => left + (value - xmin) / (xmax - xmin) * (right - left);
+  const py = (value: number) => bottom - (value - ymin) / (ymax - ymin) * (bottom - top);
+  p.line(left, top, left, bottom, palette.secondary);
+  p.line(left, bottom, right, bottom, palette.secondary);
+  for (let i = 0; i <= 3; i++) {
+    const vx = xmin + (xmax - xmin) * i / 3, vy = ymin + (ymax - ymin) * i / 3;
+    p.line(px(vx), bottom, px(vx), bottom + 4, palette.secondary);
+    p.text(Number(vx.toPrecision(3)).toLocaleString('en-US'), px(vx) - 30, bottom + 5, 60, 'center', false, palette.secondary);
+    p.line(left - 4, py(vy), left, py(vy), palette.secondary);
+    p.text(Number(vy.toPrecision(3)).toLocaleString('en-US'), x, py(vy) - 8, 47, 'right', false, palette.secondary);
+  }
+  p.text(`${vertical.name} · ${chart.unit}`, left, y, right - left, 'left', true);
+  p.text(`${horizontal.name} · ${horizontal.unit}`, left, bottom + 28, right - left, 'center', true);
+  if (chart.size) p.text(`${chart.size.name} · ${chart.size.unit}`, right + 15, y, labelsWidth, 'left', true);
+  const sizes = chart.size?.values;
+  const largest = sizes ? Math.max(...sizes, 1e-12) : 1;
+  const step = Math.min(27, (h - 48) / chart.categories.length);
+  const locations = chart.categories.map((_, i) => ({
+    i, x: px(xValues[i]), y: py(yValues[i]), r: sizes ? Math.sqrt(sizes[i] / largest) * Math.min(24, (right - left) * .085) : 5,
+  }));
+  const drawn = locations.toSorted((a, b) => b.r - a.r);
+  for (const item of drawn) {
+    const color = item.i === 0 ? palette.accent : chartColors[(item.i - 1) % chartColors.length];
+    if (item.r > 0) p.dot(item.x, item.y, item.r, color);
+    const labelY = top + item.i * step;
+    p.text(`${item.i + 1}  ${chart.categories[item.i]}`, right + 15, labelY, labelsWidth, 'left', item.i === 0, color, step);
+  }
+  const annotation = new Map<string, number>();
+  for (const item of drawn) {
+    const cell = `${Math.round(item.x / 22)}-${Math.round(item.y / 20)}`;
+    const index = annotation.get(cell) ?? 0;
+    annotation.set(cell, index + 1);
+    const labelY = Math.max(y + 20, Math.min(bottom - 18, item.y - (item.r > 11 ? 10 : 20) - index * 19));
+    p.text(String(item.i + 1), item.x - 13, labelY, 26, 'center', true, item.r > 11 && !index ? palette.canvas : palette.ink);
+  }
+  return p.marks;
+}
+
 export const floorLabel = {
   available: '可租', negotiation: '在谈', target: '目标整层', leased: '已租', unconfirmed: '待核验',
 } as const;
 
 type DiagramPoint = { x: number; y: number };
 type RouteSegment = readonly [DiagramPoint, DiagramPoint];
-const labelWidth = (name: string) => commercialBody * Math.max(3,
-  Math.ceil(Array.from(plainPitchText(name)).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1)));
+const labelWidth = (name: string) => Math.max(estimatePitchTextWidth(plainPitchText(name), commercialBody) + 2, commercialBody * Math.max(3,
+  Math.ceil(Array.from(plainPitchText(name)).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? .6 : 1), .1))));
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 const overlaps = (a: PitchBox, b: PitchBox) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 

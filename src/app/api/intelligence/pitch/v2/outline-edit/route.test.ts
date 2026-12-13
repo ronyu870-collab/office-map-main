@@ -57,4 +57,34 @@ describe('one-line outline editing', () => {
     expect((await post('请重排大纲', { modelWithheld: true })).status).toBe(422);
     expect(write.mock.calls).toHaveLength(count);
   });
+  it('splits and merges in one request, preserves a manual title and keeps a locked page at its original index', async () => {
+    const locked = { ...source, locked: true };
+    const manual = { ...details, title: '我确认的交付结论', manualTitle: true, sectionIds: ['source-1-2'] };
+    write.mockResolvedValueOnce({ pages: [
+      { page: 1 },
+      { page: 3 },
+      { page: 2, kind: 'freeform', variant: 'photo-notes', visualIntent: 'photo', title: '模型重写标题', from: [4] },
+      { kind: 'process-flow', variant: 'stage-sequence', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
+    ] });
+    const response = await post('拆出流程页并合并补充说明，把第 2 页改成实景页，压到 4 页', {
+      scenario: 'general-document', slides: [intro, manual, locked, chapter], lockedIds: [locked.id],
+    });
+    // Moving the locked page would change its absolute position.
+    expect(response.status).toBe(422);
+    write.mockResolvedValueOnce({ pages: [
+      { page: 1 },
+      { page: 2, kind: 'freeform', variant: 'photo-notes', visualIntent: 'photo', title: '模型重写标题', from: [4] },
+      { page: 3 },
+      { kind: 'process-flow', variant: 'stage-sequence', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
+    ] });
+    const good = await post('拆出流程页并合并补充说明，把第 2 页改成实景页，压到 4 页', {
+      scenario: 'general-document', slides: [intro, manual, locked, chapter], lockedIds: [locked.id],
+    });
+    expect(good.status).toBe(200);
+    const { slides } = await good.json();
+    expect(slides[1]).toMatchObject({ id: manual.id, title: manual.title, manualTitle: true, visualIntent: 'photo' });
+    expect(slides[2]).toEqual(locked);
+    expect(slides[3]).toMatchObject({ kind: 'process-flow', sectionIds: ['source-1-2'] });
+  });
+
 });

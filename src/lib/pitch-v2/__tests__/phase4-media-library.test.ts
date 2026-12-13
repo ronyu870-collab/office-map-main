@@ -311,7 +311,7 @@ it.each(['pptx', 'pdf'] as const)('applies one 14-second cloud-read budget per %
       }
     }
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(timeout.mock.calls).toEqual([[8000], [6000]]);
+    expect(timeout.mock.calls).toEqual([[2666], [2000]]);
   } finally {
     now.mockRestore();
     timeout.mockRestore();
@@ -355,4 +355,25 @@ it('keeps a public cloud illustration in team slides and strips private images a
   const cleaned = reusablePitchSlide({ ...cover('saved'), image: { ...asset, fallbackSrc: '/buildings/private.webp' } });
   expect(pitchSlideImages(cleaned!)[0]).toMatchObject({ src: asset.src, illustrative: true });
   expect(pitchSlideImages(cleaned!)[0]?.fallbackSrc).toBeUndefined();
+});
+
+it('第三次取图成功才缓存，三次网络失败时两个出口仍嵌入安全占位', async () => {
+  const bytes = await sharp({ create: { width: 16, height: 9, channels: 3, background: '#234567' } }).webp().toBuffer();
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: { 'content-type': 'image/webp' } }))
+    .mockRejectedValue(new TypeError('offline'));
+  vi.stubGlobal('fetch', fetch);
+  expect((await readPitchImage(remote('third-attempt'))).buffer).toEqual(bytes);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  const deck: PitchDeck = { title: '交付', themeId: 'colliers-official',
+    slides: [{ ...cover('cloud'), image: { src: remote('offline-s9'), alt: '区域示意' } }] };
+  const pptx = await JSZip.loadAsync(await exportPitchV2Pptx(deck));
+  expect(await pptx.file('ppt/slides/slide1.xml')!.async('string')).toContain('<p:pic>');
+  const pdf = await PDFDocument.load(await exportPitchV2Pdf(deck));
+  const resources = pdf.getPage(0).node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+  expect(resources.keys().some(key => {
+    const image = resources.lookup(key);
+    return image instanceof PDFRawStream && image.dict.lookup(PDFName.of('Width'), PDFNumber).asNumber() === 640;
+  })).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(9);
 });

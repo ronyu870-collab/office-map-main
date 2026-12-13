@@ -52,8 +52,9 @@ it('统一需求入口无需选场景，资料齐备时查看蓝图并一键生�
   api.mockResolvedValueOnce(ready(input)).mockResolvedValueOnce(plan).mockResolvedValueOnce(deck);
   await renderStudio();
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toBeVisible();
-  expect(screen.queryByRole('group', { name: '制作模式' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: '忠实原稿' })).not.toBeInTheDocument();
+  expect(screen.getByRole('group', { name: '制作模式' })).toBeVisible();
+  expect(screen.getByRole('radio', { name: /AI 深度策划与润色/ })).toBeChecked();
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).toBeDisabled();
   expect(screen.getByText('场景与示例').closest('details')).not.toHaveAttribute('open');
   fireEvent.click(screen.getByText('场景与示例'));
   expect(screen.getByRole('combobox', { name: '场景' }).querySelectorAll('option')).toHaveLength(8);
@@ -90,7 +91,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   click('填入示例需求');
   fireEvent.click(screen.getByText('预览与更换模板'));
   fireEvent.click(screen.getByText('更多模板', { selector: 'summary' }));
-  click('建筑暖石');
+  click('律所大理石');
   click('查看蓝图');
   expect(await screen.findByText('第 1 轮 · 最多 2 轮')).toBeVisible();
   expect(screen.getByText(noMatch.message)).toBeVisible();
@@ -118,7 +119,7 @@ it('恢复两轮选择和补充，换风格保留答案并在最后一轮一步�
   click('4 页精简版');
   click('需求');
   fireEvent.click(screen.getByText('预览与更换模板'));
-  expect(await screen.findByRole('button', { name: '建筑暖石', pressed: true })).toBeVisible();
+  expect(await screen.findByRole('button', { name: '律所大理石', pressed: true })).toBeVisible();
   click('高力官方');
   click('查看蓝图');
   expect(screen.getByRole('button', { name: '4 页精简版', pressed: true })).toBeVisible();
@@ -478,4 +479,20 @@ it('只拖入 Word 汇报资料也能进入蓝图，并保留经过脱敏的正�
   click('查看蓝图');
   expect(screen.getByRole('textbox', { name: '方案标题' })).toHaveValue('手工调整的季报大纲');
   expect(calls()).toHaveLength(2);
+});
+
+it('从首页保留已输入的简报并为校招带入叙事、主题与可撤销编辑', async () => {
+  render(<PitchWorkbench userId={account} />);
+  const quick = await screen.findByRole('textbox', { name: '快速开始' });
+  fireEvent.change(quick, { target: { value: '策划技术团队秋季校招' } });
+  fireEvent.click(screen.getByRole('button', { name: /HR 组织校招/ }));
+  const field = await screen.findByRole('textbox', { name: '演示需求' });
+  expect(field).toHaveValue('策划技术团队秋季校招');
+  expect(screen.getByRole('combobox', { name: '场景', hidden: true })).toHaveValue('general-document');
+  expect(screen.getByDisplayValue('从岗位需求、招聘转化讲到培养路径')).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: '增加研发导师培养计划' } });
+  fireEvent.click(screen.getByRole('button', { name: '撤销修改' }));
+  expect(field).toHaveValue('策划技术团队秋季校招');
+  fireEvent.click(screen.getByRole('button', { name: '重做修改' }));
+  expect(field).toHaveValue('增加研发导师培养计划');
 });

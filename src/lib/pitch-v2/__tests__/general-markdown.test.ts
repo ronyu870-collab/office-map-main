@@ -312,8 +312,8 @@ describe('general Markdown decks', () => {
     const plan = await planPitchOutline({ prompt: '# 入职培训\n## 准备事项\n- 账号：检查权限\n- 资料：阅读课程说明\n- 课程：完成 4 场练习\n- 反馈：记录疑问' }, ports);
     const write = vi.fn<PitchWritingPort>().mockResolvedValue({ pages: [{ pageId: 'markdown-1', factIds: ['f9999'] }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
-    expect(write).toHaveBeenCalledOnce();
-    expect(deck.generation).toEqual({ pageSources: expect.any(Object), engineMode: 'structured', fallback: true });
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: ['markdown-1'] });
     expect(JSON.stringify(deck)).toContain('4 场练习');
     expect(JSON.stringify(deck)).not.toContain('9999');
   });

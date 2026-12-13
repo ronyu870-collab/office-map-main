@@ -1,6 +1,7 @@
 import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
 import { pitchRetrievedEvidencePageId } from '@/src/lib/pitch-v2/retrieved-evidence-page';
 import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
+import { cleanPitchText } from '@/src/lib/pitch-v2/intake';
 import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { pitchFallbackPageIds, type PitchGenerationEvent, type PitchGenerationProgress } from '@/src/lib/pitch-v2/generation-stream';
 import { pitchFailure, pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
@@ -12,6 +13,7 @@ import { refinePitchDeck } from '@/src/lib/pitch-v2/refine';
 import { checkPitchAuthority } from '@/src/lib/pitch-v2/server-data';
 import { isPinnedPitchSourcePage } from '@/src/lib/pitch-v2/source-replay';
 import { pitchDeckSchema, type PitchDeck } from '@/src/lib/pitch-v2/types';
+import { PitchWriteError } from '@/src/lib/pitch-v2/writing-batches';
 import { hasPitchVisualRegression } from '@/src/lib/pitch-v2/visual-audit';
 
 export const runtime = 'nodejs';
@@ -54,11 +56,11 @@ export const POST = withPitchRequest(async context => {
     const ports = context.ports(signal);
     const writer = pitchWriting(context);
     // Leave time to finish verified fallbacks and send the signed deck if model writing runs long.
-    const modelDeadline = acceptsStream ? AbortSignal.timeout(85_000) : undefined;
+    const modelDeadline = AbortSignal.timeout(85_000);
     const immutable = new Set(existing?.deck.slides.filter(page => !canRegeneratePitchSlide(page)
       || previous?.handoffPageIds.includes(page.id)).map(page => page.id));
     const write: typeof writer = input => {
-      if (modelDeadline?.aborted) return Promise.resolve(undefined);
+      if (modelDeadline?.aborted) return input.batch ? Promise.reject(new PitchWriteError('timeout')) : Promise.resolve(undefined);
       if (immutable.size && input.stage === 'pages') {
         const payload = JSON.parse(input.brief) as { pages?: { pageId: string }[] };
         if (payload.pages) {
@@ -118,6 +120,10 @@ export const POST = withPitchRequest(async context => {
     const visual = protectedPlan.modelWithheld ? undefined : pitchVisualWriting(context, protectedPlan.scenario, modelDeadline);
     const generated = await generateDeckFromOutline(protectedPlan, ports, {
       write, signal, onProgress: existing ? undefined : reportProgress, onlySlideId: retry?.retrySlideId,
+      onPageFallback: (id, reason) => {
+        const pageId = cleanPitchText(id).text || 'redacted';
+        console.warn(JSON.stringify({ event: 'pitch_page_fallback', pageId, reason }));
+      },
       writeVisualCompression: visual?.compress, splitVisualPage: visual?.split, allowVisualSplit: !existing,
       excludeMediaUrls: existing?.deck.slides.filter(slide => retry ? slide.id !== retry.retrySlideId : immutable.has(slide.id) || !planIds.has(slide.id))
         .flatMap(pitchSlideImageUrls),
@@ -152,7 +158,7 @@ export const POST = withPitchRequest(async context => {
       restrictedSource: retry.deck.restrictedSource ?? generated.restrictedSource,
       privateBrief: retry.deck.privateBrief ?? generated.privateBrief,
       generation: { ...generation, fallbackPageIds,
-        fallback: fallbackPageIds.length > 0 ? true : undefined,
+        fallback: fallbackPageIds.length > 0,
         engineMode: 'ai', pageSources: { ...generation.pageSources, [id]: source } },
     });
     if (hasPitchVisualRegression(retry.deck, deck)) throw new Error('PITCH_RETRY_UNAVAILABLE');
@@ -186,7 +192,7 @@ export const POST = withPitchRequest(async context => {
       await send({ type: 'stage', stage: 'evidence' });
       // The first write waits for a reader. Recheck before releasing material and the final receipt.
       const { deck, plan } = await run(signal, async event => {
-        if (event.type === 'slide_ready' || event.type === 'outline_ready') await checkPitchAuthority(context, signal);
+        if (event.type === 'slide_ready' || event.type === 'outline_ready' || event.type === 'slide_retrying') await checkPitchAuthority(context, signal);
         signal.throwIfAborted();
         await send(event);
       });

@@ -108,7 +108,7 @@ try {
       await historicalPeriod.waitFor();
       assert.equal(writes, 0);
       if (!baseline) {
-        const quoteRow = page.getByRole('row').filter({ has: quote });
+        const quoteRow = mixedReferencePeriods ? buildingRow(building.name) : page.getByRole('row').filter({ has: quote });
         const historicalQuote = width === 390
           ? quoteRow.getByLabel('报价历史参考：444', { exact: true })
           : quoteRow.getByRole('cell', { name: '444', exact: true });
@@ -116,9 +116,12 @@ try {
         if (mixedReferencePeriods) {
           await quoteRow.getByText('参考 2026 Q3', { exact: true }).waitFor();
           const fallbackRow = buildingRow(fallbackBuilding.name);
-          await fallbackRow.getByText('参考 2026 Q2', { exact: true }).waitFor();
-          await fallbackRow.getByRole('cell', { name: '333', exact: true }).waitFor();
+          // A Q4 report can only use Q3. Older quotes must never be shown as last quarter.
+          await fallbackRow.getByText('无上季数据', { exact: true }).waitFor();
+          assert.equal((await fallbackRow.locator('td').nth(5).innerText()).trim(), '—');
+          assert.doesNotMatch(await fallbackRow.innerText(), /2026 Q2|333/);
         }
+        await page.getByText('填写工具', { exact: true }).click();
         await page.getByRole('button', { name: '批量填写 / 复制' }).click();
         const pasted = page.getByLabel('粘贴表格内容');
         await pasted.fill('120\t30\t110\t2\t0\t合成行备注');
@@ -127,6 +130,7 @@ try {
         if (process.env.BROKER_EVIDENCE_DIR) await page.screenshot({ path: join(process.env.BROKER_EVIDENCE_DIR, `quarterly-${width}.png`) });
         await page.getByRole('button', { name: '写入草稿' }).click();
         assert.equal(await quote.inputValue(), '120');
+        await page.getByText('填写工具', { exact: true }).click();
         await page.getByRole('button', { name: '单元格备注' }).click();
         await page.getByLabel('备注内容').fill('合成单元格备注');
         await page.getByRole('button', { name: '完成' }).click();

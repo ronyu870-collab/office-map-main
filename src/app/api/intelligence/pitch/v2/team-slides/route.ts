@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { pitchJson, withPitchTeamSession } from '@/src/lib/pitch-v2/http';
 import { extractPitchReference, isRestrictedTeamSlide, pitchReferenceColumns, readPitchReference,
-  reusablePitchSlide, teamCapacityError, teamSourceError, teamSlideWriteSchema } from '@/src/lib/pitch-v2/team-slides';
+  teamSlideSkeleton, reusablePitchSlide, teamCapacityError, teamSourceError, teamSlideWriteSchema } from '@/src/lib/pitch-v2/team-slides';
 import { auditPitchDeck } from '@/src/lib/pitch-v2/visual-audit';
 
 export const runtime = 'nodejs';
@@ -25,7 +25,7 @@ export const GET = withPitchTeamSession(async ({ client, userClient, request, us
   ]);
   if (visible.error || role.error) return failed();
   return pitchJson({ items: visible.data.flatMap(({ id, slide: original, created_by, ...metadata }) => {
-    const slide = reusablePitchSlide(original);
+    const slide = teamSlideSkeleton(original);
     return slide ? [{ id, slide, canDelete: created_by === userId || role.data?.role === 'admin',
       referenceProfile: readPitchReference(metadata) }] : [];
   }) });
@@ -40,11 +40,13 @@ export const POST = withPitchTeamSession(async ({ client, request, userId, sessi
   const input = teamSlideWriteSchema.safeParse(body);
   if (!input.success) return pitchJson({ error: '页面内容无效' }, 400);
   if (isRestrictedTeamSlide(input.data.slide, input.data.source)) return pitchJson({ error: teamSourceError }, 403);
-  const slide = reusablePitchSlide(input.data.slide);
-  if (!slide) return pitchJson({ error: '请补全页面内容' }, 400);
+  const original = reusablePitchSlide(input.data.slide);
+  const slide = teamSlideSkeleton(input.data.slide);
+  if (!slide || !original) return pitchJson({ error: '请补全页面内容' }, 400);
   const { scenario, themeId = 'colliers-official' } = input.data;
-  const reference = scenario && !auditPitchDeck({ title: slide.title, themeId, scenario, slides: [slide] }).length
-    ? extractPitchReference(slide, scenario, 100) : undefined;
+  const reference = scenario && !auditPitchDeck({ title: original.title, themeId, scenario, slides: [original] }).length
+    ? extractPitchReference(original, scenario, 100) : undefined;
+  if (reference && input.data.tags) reference.reference_tags = [...new Set(input.data.tags)];
   const { error, data } = await client.rpc('pitch_v2_team_save', {
     p_actor: userId, p_session: sessionId, p_id: input.data.id, p_slide: slide, ...(reference && { p_reference: reference }),
   }).abortSignal(request.signal);

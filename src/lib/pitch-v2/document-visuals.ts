@@ -2,7 +2,10 @@ import { markdownBlockText, pitchDocumentPair, pitchNoteCopy, pitchSectionTitle 
 import type { MarkdownBlock } from './markdown-deck';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchSlideSchema, type PitchChart, type PitchSlide } from './types';
-import { documentTrendCharts } from './chart-grounding';
+import { balancedTableRows, commercialTableCharts, kpiTable, waterfallTable, weightedMatrix, weightLabel } from './commercial-table';
+import { hasConsultingDiagramOverflow } from './visual-audit';
+import { consultingNarrative, consultingTable } from './consulting-source';
+import { chartNumber, signedChartNumber } from './commercial-graphics';
 
 type Table = Extract<MarkdownBlock, { kind: 'table' }>;
 const number = (value: string) => {
@@ -10,26 +13,6 @@ const number = (value: string) => {
   return /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(normalized)
     ? Number(normalized.replaceAll(',', '')) : NaN;
 };
-
-function weightedMatrix(table: Table) {
-  if (table.headers.length < 3 || !/权重|weight/i.test(table.headers[0])) return;
-  const total = table.rows.find(row => /^(?:加权总分|综合总分|weighted (?:total|score))$/i.test(row[0]));
-  const rows = table.rows.filter(row => row !== total);
-  const dimensions = rows.flatMap(([label]) => {
-    const weight = /^(.+?)\s*[（(]\s*(\d+(?:\.\d+)?)\s*[%％]\s*[)）]$/.exec(label);
-    return weight ? [{ label: weight[1], weight: Number(weight[2]) }] : [];
-  });
-  if (!dimensions.length || dimensions.length !== rows.length
-    || Math.abs(dimensions.reduce((sum, dimension) => sum + dimension.weight, 0) - 100) > 1e-9) return;
-  const options = table.headers.slice(1).map((name, index) => ({
-    name, scores: rows.map(row => number(row[index + 1])),
-  }));
-  if (options.some(option => option.scores.some(score => !Number.isFinite(score) || score < 0 || score > 100))) return;
-  const totals = options.map(option => dimensions.reduce((sum, { weight }, index) => sum + weight * option.scores[index] / 100, 0));
-  if (total && totals.some((value, index) => Math.abs(value - number(total[index + 1])) > .050000001
-    || !Number.isFinite(number(total[index + 1])))) return;
-  return { dimensions, options, totals, total };
-}
 
 function waterfall(blocks: MarkdownBlock[]): PitchChart | undefined {
   const rows = blocks.flatMap(block => {
@@ -55,19 +38,6 @@ function itemPairs(blocks: MarkdownBlock[]) {
   });
 }
 
-function quadrants(title: string, nodes: ReturnType<typeof itemPairs>) {
-  const axes = /(?:横轴|X\s*轴)\s*[：:]\s*([^；;，,）)]+)[；;，,]\s*(?:纵轴|Y\s*轴)\s*[：:]\s*([^；;）)]+)/iu.exec(title);
-  if (!axes || nodes.length !== 4) return;
-  const positions = nodes.map(item => {
-    const literal = /^(左上|右上|左下|右下)/u.exec(item.heading);
-    if (literal) return ['左上', '右上', '左下', '右下'].indexOf(literal[1]);
-    const direction = /^(高|中|低)[^×]+×\s*(超高|高|中低|低)/u.exec(item.heading);
-    return direction ? (direction[2].includes('高') ? 0 : 2) + Number(direction[1] !== '低') : -1;
-  });
-  if (positions.includes(-1) || new Set(positions).size !== 4) return;
-  return { axes: { x: axes[1].trim(), y: axes[2].trim() }, nodes: positions.map((_, index) => nodes[positions.indexOf(index)]) };
-}
-
 /** Use authored labels and exact values when a section has a complete visual structure. */
 export function documentVisuals(title: string, blocks: MarkdownBlock[], language: PitchLanguage): PitchSlide[] {
   const heading = pitchSectionTitle(title);
@@ -78,95 +48,167 @@ export function documentVisuals(title: string, blocks: MarkdownBlock[], language
   const statements = blocks.flatMap(block => block.kind === 'text' ? [block.text.replace(/。$/u, '')] : []);
   const lead = statements[0];
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
-  const checked = (proposal: object) => {
+  const checked = (proposal: object): PitchSlide[] => {
     const parsed = pitchSlideSchema.safeParse({ ...base, ...proposal });
-    return parsed.success ? [parsed.data] : [];
+    if (!parsed.success) return [];
+    const page = parsed.data;
+    if (!('diagram' in page) || !hasConsultingDiagramOverflow(page, language)) return [page];
+    // A dense ordered sequence can retain every sentence in wider columns on two slides.
+    const { nodes, focusIndex } = page.diagram;
+    if (nodes.length >= 4 && (page.kind === 'layered-architecture' || page.variant === 'stage-sequence')) {
+      const half = Math.ceil(nodes.length / 2);
+      const parts = [0, half].map(start => {
+        const group = nodes.slice(start, start ? nodes.length : half);
+        const focus = focusIndex !== undefined && focusIndex >= start && focusIndex < start + group.length
+          ? focusIndex - start : undefined;
+        return { ...page, title: page.title + ' · ' + group[0].heading,
+          diagram: { ...page.diagram, nodes: group, focusIndex: focus,
+            ...(page.kind === 'process-flow' && { startAt: start + 1 }) } };
+      });
+      if (parts.every(part => !hasConsultingDiagramOverflow(part, language))) return parts;
+    }
+    // Retain complete clauses on the graphic and the complete source in the speaker notes.
+    page.diagram.nodes = nodes.map(node => ({
+      ...node, body: node.body.split(/[。；;]|(?<=\.)\s+/u).find(clause => clause.trim())?.trim() || node.body,
+    }));
+    return hasConsultingDiagramOverflow(page, language) ? [] : [page];
   };
-  const chart = (data: PitchChart, title: string, insight?: string) => checked({
-    title, kind: 'chart-insight', variant: 'wide-chart', chart: data,
-    insights: [insight ? pitchNoteCopy(insight) : { heading: '—', body: '—' }],
+  const amount = (value: number, unit: string) => chartNumber(value) + (unit === '无单位' ? '' : unit === '%' ? '%' : ' ' + unit);
+  const delta = (value: number, unit: string) => signedChartNumber(value) + (unit === '%' ? tr(' 个百分点', ' pp') : unit === '无单位' ? '' : ' ' + unit);
+  const chart = (data: PitchChart, title: string, insights: { heading: string; body: string }[], variant = 'dual-split') => checked({
+    title, kind: 'chart-insight', variant, chart: variant === 'dual-split' || data.type !== 'waterfall' ? { ...data, labelStyle: 'direct' } : data, insights,
   });
+  function comparisonTable(table: Table, focus?: string, subtitle?: string, transpose = false) {
+    const groups = balancedTableRows(table.rows);
+    return groups.flatMap((rows, index) => {
+      const labels = transpose ? rows.map(row => row[0]) : table.headers.slice(1);
+      const columns = labels.map((label, i) => ({ key: `cell-${i}`, label }));
+      const options = transpose ? table.headers.slice(1).map((name, col) => ({
+        name, values: Object.fromEntries(columns.map(({ key }, row) => [key, rows[row][col + 1] || '—'])),
+      })) : rows.map(([name, ...values]) => ({
+        name, values: Object.fromEntries(columns.map(({ key }, i) => [key, values[i] || '—'])),
+        recommended: focus ? name === focus : /首选|推荐|preferred/i.test(name),
+      }));
+      return checked({ title: groups.length === 1 ? heading : transpose ? `${heading} · ${rows[0][0]}`
+          : heading + tr(`（${index + 1}/${groups.length}）`, ` (${index + 1}/${groups.length})`), kind: 'comparison',
+        variant: transpose ? 'matrix-transposed' : 'matrix-table', rowHeading: table.headers[0], columns, options,
+        subtitle: index === 0 ? subtitle : undefined });
+    });
+  }
   if (table) {
     if (blocks.some(block => block.kind === 'heading')) return [];
+    const diagram = consultingTable(heading, table, language);
+    if (diagram) {
+      const slides = checked(diagram);
+      if (slides.length) return slides;
+    }
     const matrix = weightedMatrix(table);
     if (matrix) {
-      const { dimensions, options, totals, total } = matrix;
+      const { dimensions, options, totals } = matrix;
       const best = totals.indexOf(Math.max(...totals));
-      const score = total?.[best + 1] ?? String(Number(totals[best].toFixed(2)));
+      const score = chartNumber(totals[best]);
       const verdict = tr(`${options[best].name}加权得分 ${score}，位列首位`, `${options[best].name} ranks first with a weighted score of ${score}`);
-      return checked({ title: totals.filter(value => value === totals[best]).length === 1 ? verdict : heading,
-        kind: 'decision-matrix', variant: 'weighted-bars', matrix: { dimensions, options }, conclusion: '—' });
+      const tied = totals.filter(value => Math.abs(value - totals[best]) < 1e-9).length > 1;
+      return checked({ title: tied ? heading : verdict,
+        kind: 'decision-matrix', variant: 'weighted-bars', matrix: { dimensions, options },
+        conclusion: lead ?? (tied ? tr(`最高加权得分 ${score}，多个方案并列`, `Joint highest weighted score: ${score}`)
+          : tr(`权重合计 100%，${options[best].name}综合得分领先`, `Weights total 100%; ${options[best].name} leads on the weighted criteria`)) });
     }
-    const charts = documentTrendCharts(table);
+    if (table.headers.slice(1).some(label => weightLabel.test(label))
+      || table.rows.some(row => /[（(]\s*\d+(?:\.\d+)?\s*[%％]\s*[)）]$/u.test(row[0]))) {
+      return comparisonTable(table, undefined, tr('请核对权重与加权分数', 'Review the weights and weighted scores'));
+    }
+    const bridge = waterfallTable(table, heading);
+    if (bridge?.chart) {
+      const data = bridge.chart;
+      const values = data.series[0].values;
+      const start = values[0], end = values.at(-1)!;
+      const move = end - start;
+      const largest = values.slice(1, -1).reduce((a, _, index) => Math.abs(values[a]) >= Math.abs(values[index + 1]) ? a : index + 1, 1);
+      return chart(data, tr(`${bridge.end}为 ${amount(end, data.unit)}，较基准 ${delta(move, data.unit)}`,
+        `${bridge.end} reaches ${amount(end, data.unit)} (${delta(move, data.unit)})`), [
+        { heading: tr('最大调整项', 'Largest adjustment'), body: `${data.categories[largest]} ${delta(values[largest], data.unit)}` },
+        { heading: tr('起终核对', 'Opening and closing'), body: `${amount(start, data.unit)} → ${amount(end, data.unit)}` },
+        ...(data.budget !== undefined ? [{ heading: data.budgetLabel ?? tr('预算上限', 'Budget cap'),
+          body: tr(`终值与参考线相差 ${delta(end - data.budget, data.unit)}`, `Closing value vs. reference: ${delta(end - data.budget, data.unit)}`) }]
+          : lead ? [pitchNoteCopy(lead)] : []),
+      ]);
+    }
+    if (bridge) return comparisonTable(table, bridge.end, tr('拆解合计与终值待核对', 'Reconcile the bridge against the closing value'));
+    const metrics = kpiTable(table);
+    if (metrics) return checked({
+      title: lead && lead.length <= 55 ? lead : heading, kind: 'kpi-showcase', variant: metrics.length >= 3 ? 'hero-four-up' : 'featured-metric', metrics,
+      conclusion: (lead && statements[1]) || metrics.find(metric => metric.detail)?.detail || `${metrics[0].label} ${metrics[0].value}`,
+    });
+    const charts = commercialTableCharts(table, heading);
     if (charts.length) {
       const slides = charts.flatMap(data => {
-        const vacancies = data.series.every(series => /空置率|vacancy/i.test(series.name));
-        const rents = data.series.every(series => /租金|rent/i.test(series.name));
-        const effective = data.series.every(series => /净有效|net effective/i.test(series.name));
-        const falls = data.series.every(({ values }) => values.slice(1).every((value, index) => value < values[index]));
-        const rises = data.series.every(({ values }) => values.slice(1).every((value, index) => value > values[index]));
-        const chartTitle = vacancies && rises ? tr('空置率持续上升', 'Vacancy rose')
-          : rents && falls ? tr(effective ? '净有效租金持续回调' : '租金持续回调', effective ? 'Net effective rents declined' : 'Rents declined')
-            : data.series.length > 1 && charts.length > 1 ? data.series.map(({ name }) => name).join(' · ') : heading;
-        return chart(data, chartTitle, rents ? statements.at(-1) : undefined);
+        const first = data.categories[0], last = data.categories.at(-1)!;
+        const isTrend = ['line', 'area', 'combo'].includes(data.type);
+        const findings = data.series.map(({ name, values }, i) => {
+          const unit = data.type === 'combo' && i === data.series.length - 1 ? data.secondaryUnit! : data.unit;
+          return { heading: name, body: `${first} ${amount(values[0], unit)} → ${last} ${amount(values.at(-1)!, unit)}（${delta(values.at(-1)! - values[0], unit)}）` };
+        });
+        if (isTrend) {
+          const series = data.series[0];
+          const change = series.values.at(-1)! - series.values[0];
+          const end = amount(series.values.at(-1)!, data.unit);
+          const direction = change < 0 ? tr('降至', ' falls to ') : change > 0 ? tr('升至', ' rises to ') : tr('持平于', ' holds at ');
+          return chart(data, `${series.name}${direction} ${end}（${delta(change, data.unit)}）`, [
+            findings[0], ...findings.slice(1, data.type === 'combo' ? 2 : 3),
+            ...(findings.length === 1 ? [{ heading: tr('区间峰值', 'Period high'),
+              body: `${data.categories[series.values.indexOf(Math.max(...series.values))]} · ${amount(Math.max(...series.values), data.unit)}` }] : []),
+            ...(data.type === 'combo' ? (findings.length > 2 ? findings.slice(-1) : lead ? [pitchNoteCopy(lead)] : [])
+              : findings.length === 1 && lead ? [pitchNoteCopy(lead)] : []),
+          ]);
+        }
+        if (data.type === 'stacked-bar') {
+          const sums = data.categories.map((_, i) => data.series.reduce((sum, item) => sum + item.values[i], 0));
+          const index = sums.indexOf(Math.max(...sums));
+          return chart(data, tr(`${data.categories[index]}合计 ${amount(sums[index], data.unit)}，为表中峰值`,
+            `${data.categories[index]} leads with a total of ${amount(sums[index], data.unit)}`), [
+            ...data.series.slice(0, 2).map(item => ({ heading: item.name, body: `${data.categories[index]} · ${amount(item.values[index], data.unit)}` })),
+            ...(lead ? [pitchNoteCopy(lead)] : []),
+          ]);
+        }
+        if (data.type === 'horizontal-bar' || data.type === 'donut') {
+          const [series] = data.series;
+          return chart(data, tr(`${first}以 ${amount(series.values[0], data.unit)}居首`, `${first} leads at ${amount(series.values[0], data.unit)}`),
+            data.categories.slice(0, 3).map((name, index) => ({ heading: name, body: [
+              `${series.name} ${amount(series.values[index], data.unit)}`,
+              data.changes && `${data.changes.name} ${delta(data.changes.values[index], data.changes.unit)}`,
+            ].filter(Boolean).join(' · ') })), 'wide-chart');
+        }
+        return chart(data, lead ?? heading, data.xAxis ? [
+          { heading: tr('横轴', 'Horizontal axis'), body: `${data.xAxis.name} · ${data.xAxis.unit}` },
+          { heading: tr('纵轴', 'Vertical axis'), body: `${data.series[0].name} · ${data.unit}` },
+          ...(data.size ? [{ heading: tr('气泡大小', 'Bubble size'), body: `${data.size.name} · ${data.size.unit}` }] : []),
+        ] : data.series.slice(0, 3).map(series => {
+          const peak = Math.max(...series.values);
+          return { heading: series.name, body: `${data.categories[series.values.indexOf(peak)]} · ${amount(peak, data.unit)}` };
+        }));
       });
       if (slides.length === charts.length) return slides;
     }
     if (table.rows.length >= 5 && table.headers.length >= 3 && table.headers.length <= 5
       && /对比|比选|compar/i.test(heading)) {
-      const groups = Math.ceil(table.rows.length / 8);
-      return Array.from({ length: groups }, (_, index) => {
-        const rows = table.rows.slice(Math.floor(index * table.rows.length / groups), Math.floor((index + 1) * table.rows.length / groups));
-        const columns = rows.map(([label], rowIndex) => ({ key: `criterion-${rowIndex}`, label }));
-        const options = table.headers.slice(1).map((name, column) => ({
-          name, values: Object.fromEntries(columns.map(({ key }, row) => [key, rows[row][column + 1] || '—'])),
-        }));
-        const costTitle = /候选|短名单/u.test(heading) && /全口径成本/u.test(heading);
-        const title = groups === 1 ? heading : costTitle && rows.some(([label]) => /全口径总成本/u.test(label)) ? '候选楼宇全口径总成本与交付条件'
-          : costTitle && rows.some(([label]) => /报价租金/u.test(label)) ? '候选楼宇租赁报价与免租条件' : `${heading} · ${rows[0][0]}`;
-        return checked({ title, kind: 'comparison', variant: 'matrix-transposed',
-          rowHeading: table.headers[0], columns, options,
-          ...(index === 0 && lead && { subtitle: lead }),
-        });
-      }).flat();
+      return comparisonTable(table, undefined, lead, true);
     }
+    if (table.rows.length > 6 || table.rows.some(row => /首选|推荐|preferred/i.test(row[0]))) return comparisonTable(table);
     return [];
   }
   if (/降本桥|成本桥|瀑布|waterfall/i.test(heading)) {
     const data = waterfall(blocks);
     if (data) return chart(data, tr(
       `目标净成本 ${data.series[0].values.at(-1)?.toLocaleString('en-US')} ${data.unit}`, heading,
-    ), lead);
+    ), lead ? [pitchNoteCopy(lead)] : [{ heading: data.series[0].name, body: heading }], 'wide-chart');
   }
-  if (/漏斗|funnel/i.test(heading)) {
-    const stages = pairs.map(({ heading, body }) => {
-      const count = /^(.*?)\s*[（(]\s*([\d,]+)\s*(栋|家|个|项|人|sites?|buildings?)\s*[)）]$/iu.exec(heading);
-      return { heading: count?.[1] ?? heading, body, unit: count?.[3], value: count && number(count[2]) };
-    });
-    const unit = stages[0]?.unit;
-    if (unit && stages.length >= 2 && stages.every(stage => stage.unit === unit && typeof stage.value === 'number')) {
-      const values = stages.map(stage => Number(stage.value));
-      return checked({ title: tr(`候选由 ${values[0]} ${unit}收敛至 ${values.at(-1)} ${unit}`, heading),
-        kind: 'funnel-stages', variant: 'stage-taper',
-        diagram: { nodes: stages.map(({ heading, body }) => ({ heading, body })), measure: { label: tr('候选数量', 'Candidates'), unit, values }, focusIndex: stages.length - 1 },
-      });
+  if (!blocks.some(block => block.kind === 'heading') && pairs.length) {
+    const diagram = consultingNarrative(heading, pairs, language);
+    if (diagram) {
+      const slides = checked(diagram);
+      if (slides.length) return slides;
     }
-  }
-  if (/四象限|quadrants?/i.test(heading)) {
-    const diagram = quadrants(heading, pairs);
-    if (diagram) return checked({ title: heading.replace(/\s*[（(].*$/u, ''),
-      kind: 'matrix-2x2', variant: 'strategy-quadrants', diagram });
-  }
-  if (/架构|治理|governance|architecture/i.test(heading) && pairs.length === blocks.length
-    && pairs.every(node => /层|tier|level/i.test(node.heading))) {
-    return checked({ kind: 'layered-architecture', variant: 'layer-stack', diagram: { nodes: pairs } });
-  }
-  if (/流程|process|steps/i.test(heading) && pairs.length === blocks.length && blocks.every(block => block.kind === 'bullet')) {
-    const nodes = pairs.map(({ heading, body }) => {
-      const action = pitchDocumentPair.exec(body);
-      return { heading: action ? `${heading} · ${action[1]}` : heading, body: action?.[3] ?? body };
-    });
-    return checked({ kind: 'process-flow', variant: 'stage-sequence', diagram: { nodes } });
   }
   if (/权衡|优劣|利弊|trade.off|pros and cons/i.test(heading)) {
     const sides: { heading: string; body: string }[] = [];

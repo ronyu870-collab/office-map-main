@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchPreset, createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { teamCapacityError, teamSourceError } from '@/src/lib/pitch-v2/team-slides';
+import { teamCapacityError, teamSourceError, teamSlideSkeleton } from '@/src/lib/pitch-v2/team-slides';
 import { pitchInterviewRequestSchema, runPitchInterview } from '@/src/lib/pitch-v2/interview';
 import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { PitchWorkbench } from '../PitchWorkbench';
@@ -28,6 +28,10 @@ it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段�
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: '为望京做办公选址\n内部底线 919191' } });
   expect(screen.getByRole('button', { name: '添加或拖入资料' })).toBeVisible();
+  const receipt = screen.getByText('已遮蔽 1 处敏感信息').closest('details')!;
+  fireEvent.click(within(receipt).getByText('已遮蔽 1 处敏感信息'));
+  expect(receipt).toHaveTextContent('第 2 行');
+  expect(receipt).not.toHaveTextContent('919191');
   const file = (name: string, source: string) => {
     const bytes = new TextEncoder().encode(source);
     return Object.assign(new File([source], name, { type: 'text/plain' }), { arrayBuffer: async () => bytes.buffer });
@@ -41,7 +45,7 @@ it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段�
   fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
   await waitFor(() => expect(vi.mocked(pitchRequest).mock.lastCall?.[0]).toBe('plan'));
   expect(vi.mocked(pitchRequest).mock.lastCall).toMatchObject(['plan', {
-    prompt: '为望京做办公选址', privateBrief: true, briefMaterial: { areaSqm: 1800, markets: ['望京-酒仙桥'] },
+    prompt: '为望京做办公选址\n〔已遮蔽〕', privateBrief: true, briefMaterial: { areaSqm: 1800, markets: ['望京-酒仙桥'] },
   }, expect.any(AbortSignal)]);
   expect(JSON.stringify(vi.mocked(pitchRequest).mock.lastCall)).not.toMatch(/919191|712712|过期报价|110000/);
 });
@@ -74,6 +78,19 @@ it('底部与分享入口共用本地检查，修补写入撤销历史', () => {
   expect(pitchRequest).not.toHaveBeenCalled();
 });
 
+it('通用稿可选无讲稿副本，绑定来源的稿件不能通过该入口导出', () => {
+  const source = createSampleSiteSelectionDeck();
+  const deck = { ...source, title: '商务汇报', scenario: 'general-document' as const, slides: [source.slides[0]] };
+  const { rerender } = render(<PitchStudioV2Preview initialDeck={deck} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(screen.getByRole('button', { name: '对客 PPT' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '对客 PDF' })).toBeVisible();
+  rerender(<PitchStudioV2Preview key="bound" initialDeck={{ ...deck, restrictedSource: true }} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(screen.queryByText('对客 PPT')).not.toBeInTheDocument();
+  expect(screen.queryByText('对客 PDF')).not.toBeInTheDocument();
+});
+
 it('离线团队收藏可重新打开、插入和删除，原备注不随副本流出', async () => {
   const sample = createSampleSiteSelectionDeck();
   const source = sample.slides.find(slide => slide.kind === 'cover')!;
@@ -87,19 +104,23 @@ it('离线团队收藏可重新打开、插入和删除，原备注不随副本�
   fireEvent.click(screen.getByRole('button', { name: '关闭模板画廊' }));
   fireEvent.click(screen.getAllByRole('button', { name: '收藏到团队页' })[0]);
   await screen.findByText('已存本机');
-  expect(localStorage.getItem('pitch-v2-team-slides:preview')).not.toContain('SECRET-NOTES-901');
+  expect(localStorage.getItem('pitch-v2-team-slides:preview')).not.toMatch(/SECRET-NOTES-901|客户稿首页/);
 
   view.unmount();
   render(<PitchStudioV2Preview initialDeck={deck} onDeckChange={changed} />);
   add();
-  const insertion = team().getByRole('button', { name: '客户稿首页' });
+  const search = team().getByRole('searchbox', { name: '搜索团队收藏' });
+  fireEvent.change(search, { target: { value: '没有这种版式' } });
+  expect(team().queryByRole('button', { name: '方案封面' })).toBeNull();
+  fireEvent.click(team().getByRole('button', { name: '无匹配，清除筛选' }));
+  const insertion = team().getByRole('button', { name: '方案封面' });
   expect(insertion.querySelector('[data-thumbnail]')).not.toBeNull();
   fireEvent.click(insertion);
   expect(changed.mock.lastCall![0].slides).toHaveLength(2);
   expect(changed.mock.lastCall![0].slides[1].speakerNotes).toBeUndefined();
   add();
-  fireEvent.click(team().getByRole('button', { name: '删除收藏 客户稿首页' }));
-  expect(team().queryByRole('button', { name: '客户稿首页' })).toBeNull();
+  fireEvent.click(team().getByRole('button', { name: '删除收藏 方案封面' }));
+  expect(team().queryByRole('button', { name: '方案封面' })).toBeNull();
   expect(team().getAllByRole('button')).toHaveLength(2);
 });
 
@@ -158,7 +179,7 @@ it('团队收藏超时后解除等待，重试沿用同一请求编号', async (
   expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
 });
 
-it('团队区位页插入有其他候选坐标的提案后仍保留收藏的完整地图', async () => {
+it('旧区位页只复用地图版式，不带入坐标与原文', async () => {
   const sample = createSampleSiteSelectionDeck();
   const map: PitchSlide = { id: 'team-template', kind: 'location-schematic', variant: 'transit', title: '原版通勤图',
     properties: [{ name: '收藏楼宇', lat: 39.92, lng: 116.46, x: 50, y: 50 }],
@@ -169,9 +190,9 @@ it('团队区位页插入有其他候选坐标的提案后仍保留收藏的完�
   render(<PitchStudioV2Preview initialDeck={{ ...sample, slides: sample.slides.slice(0, 1) }} onDeckChange={changed}
     candidates={[{ id: 'new', name: '本轮新楼', submarket: '海淀', lat: 39.98, lng: 116.31, matchStatus: 'matched', matchReason: '本轮候选' }]} />);
   fireEvent.click(screen.getByRole('button', { name: '加一页' }));
-  fireEvent.click(await screen.findByRole('button', { name: '原版通勤图' }));
-  expect(await screen.findByText(map.sourceNote!)).toBeVisible();
-  expect(changed.mock.lastCall?.[0].slides[1]).toEqual({ ...map, id: expect.not.stringMatching(/^team-template$/) });
+  fireEvent.click(await within(screen.getByText('团队收藏').closest('section')!).findByRole('button', { name: '区位交通核验' }));
+  expect(JSON.stringify(changed.mock.lastCall?.[0].slides[1])).not.toMatch(/原版通勤图|收藏楼宇|39.92|116.46|收藏线路|25 分钟|从东门出发|公开轨道图/);
+  expect(changed.mock.lastCall?.[0].slides[1]).toEqual({ ...teamSlideSkeleton(map), id: expect.not.stringMatching(/^team-template$/) });
 });
 
 it('内部稿只允许插入中性团队页，下载请求不带旧来源', async () => {
@@ -202,7 +223,7 @@ it('内部稿只允许插入中性团队页，下载请求不带旧来源', asyn
   try {
     render(<PitchStudioV2Preview initialDeck={deck} downloadPlan={plan} onDeckChange={changed} teamAccount="owner" />);
     fireEvent.click(screen.getByRole('button', { name: '加一页' }));
-    const safe = await screen.findByRole('button', { name: '交付核对清单' });
+    const safe = await screen.findByRole('button', { name: '自由图文' });
     const team = within(screen.getByText('团队收藏').closest('section')!);
     for (const title of [oldMarket.title, oldRecord.title, olderRaw.title, commercialCopy.title, comparison.title]) {
       expect(team.queryByRole('button', { name: title })).toBeNull();
@@ -210,9 +231,42 @@ it('内部稿只允许插入中性团队页，下载请求不带旧来源', asyn
     fireEvent.click(safe);
     const saved = changed.mock.lastCall![0] as PitchDeck;
     expect(saved.slides).toHaveLength(2);
-    expect(saved.slides[1]).toEqual({ ...source, id: expect.not.stringMatching(/^team-template$/) });
+    expect(JSON.stringify(saved.slides[1])).not.toMatch(/交付核对清单|独立业主报价|签收记录/);
+    expect(saved.slides[1]).toEqual({ ...teamSlideSkeleton(source), id: expect.not.stringMatching(/^team-template$/) });
     fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
     await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
     expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal));
   } finally { clicked.mockRestore(); }
+});
+
+it('离线收藏可主动同步，网络请求和本机缓存都没有原稿私有数据', async () => {
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const sample = createSampleSiteSelectionDeck();
+  const deck = { ...sample, scenario: 'site-selection' as const, slides: [{ ...sample.slides[0],
+    title: '海燕集团财务决策', recommendation: '签约金额712345万元', speakerNotes: '绝不共享原稿' }] };
+  const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+    const { id, slide } = JSON.parse(String(init.body));
+    return Response.json({ id, slide, canDelete: true });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.mocked(pitchHeaders).mockResolvedValue({ Authorization: 'Bearer fixture' });
+  try {
+    render(<PitchStudioV2Preview initialDeck={deck} teamAccount="owner" />);
+    fireEvent.click(screen.getAllByRole('button', { name: '收藏到团队页' })[0]);
+    await screen.findByText('已存本机');
+    const cached = localStorage.getItem('pitch-v2-team-slides:owner')!;
+    expect(cached).not.toMatch(/海燕集团|712345|绝不共享原稿/);
+    fireEvent.click(screen.getByRole('button', { name: '加一页' }));
+    const sync = await screen.findByRole('button', { name: '同步到团队' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    fireEvent.click(sync);
+    await waitFor(() => expect(localStorage.getItem('pitch-v2-team-slides:owner')).toBe('[]'));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const body = String(fetchMock.mock.calls[0][1].body);
+    expect(body).not.toMatch(/海燕集团|712345|绝不共享原稿/);
+    expect(JSON.parse(body)).toMatchObject({ id: JSON.parse(cached)[0].id, slide: { title: '方案封面' },
+      scenario: 'site-selection', tags: expect.arrayContaining(['cost', 'decision']) });
+    expect(screen.queryByRole('button', { name: '同步到团队' })).toBeNull();
+  } finally { online.mockRestore(); }
 });

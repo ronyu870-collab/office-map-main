@@ -110,7 +110,7 @@ describe('Phase 5 consulting diagrams', () => {
       expect(group).toContain('txBox="1"');
       expect(group).toContain((model.slides[index] as ConsultingDiagramSlide).diagram.nodes[0].heading);
       expect(group).toMatch(/<a:(?:prstGeom|custGeom)\b/);
-      if (kind === 'funnel-stages') expect(group?.match(/<a:custGeom>/g)).toHaveLength(3);
+      if (kind === 'funnel-stages') expect(group?.match(/<a:prstGeom prst="trapezoid">/g)).toHaveLength(3);
       const page = document.getPage(index);
       const contents = page.node.Contents();
       const content = (contents instanceof PDFArray ? contents.asArray() : contents ? [contents] : []).map(ref => {

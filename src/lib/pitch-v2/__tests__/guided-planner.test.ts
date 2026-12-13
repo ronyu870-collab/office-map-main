@@ -54,7 +54,7 @@ describe('引导式开场与大纲', () => {
     expect(plan).toMatchObject({ candidates: [], themeId: 'swiss-slate' });
     expect(plan).not.toHaveProperty('briefMaterial');
     expect(plan).not.toHaveProperty('projectId');
-    expect(plan.slides.map(slide => [slide.kind, slide.variant])).toContainEqual(['cover', 'atelier-editorial']);
+    expect(plan.slides.map(slide => [slide.kind, slide.variant])).toContainEqual(['cover', 'editorial-split']);
     expect(JSON.stringify(plan.slides)).not.toMatch(/国贸|租金|租期|写字楼|CBD/);
   });
 

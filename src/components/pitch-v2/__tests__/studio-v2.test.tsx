@@ -95,7 +95,7 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['高力官方', '国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '现代清爽灰', '沉稳商务蓝灰', '建筑暖石', '高力墨蓝', '暖纸咨询风', '暖石金画册'];
+    const choices = ['高力官方', '国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '科技浅银蓝', '城市暮色深蓝', '律所大理石', '洁净生命绿', '现代人才暖杏', '暖石金画册'];
     let current = '暖石金画册';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));

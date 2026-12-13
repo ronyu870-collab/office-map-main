@@ -12,4 +12,5 @@ export async function loadPitchMigrations(client) {
 
 export async function reapplyPitchCloudMigration(client) {
   await client.query(await readFile(new URL(cloudMigration, directory), "utf8"));
+  await client.query(await readFile(new URL("20261213055000_pitch_private_draft_sources.sql", directory), "utf8"));
 }

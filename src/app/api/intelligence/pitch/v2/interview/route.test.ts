@@ -78,13 +78,13 @@ it('读取 Word 与会议纪要文本，合并重复附件并提示空表', asyn
 });
 
 it('拒绝超限与畸形请求，保留同批未超限的完整附件', async () => {
-  const tooLarge = await POST(new Request(url, { method: 'POST', headers: auth, body: '0'.repeat(512 * 1024 + 1) }));
+  const tooLarge = await POST(new Request(url, { method: 'POST', headers: auth, body: '0'.repeat(3 * 1024 * 1024 + 1) }));
   expect(tooLarge.status).toBe(413);
   const malformed = await POST(new Request(url, { method: 'POST', headers: auth, body: '{"round":3}' }));
   expect(malformed.status).toBe(400);
   const form = new FormData();
   form.set('input', JSON.stringify({ prompt: '项目复盘', skip: true }));
-  form.append('files', new Blob(['开头：项目成果。\n', '内容。'.repeat(10_000), '\n末尾：改进计划。']), '长纪要.txt');
+  form.append('files', new Blob(['开头：项目成果。\n', '内容。'.repeat(40_001), '\n末尾：改进计划。']), '长纪要.txt');
   form.append('files', new Blob(['现场记录：已对齐验收条件。']), '现场.txt');
   const response = await POST(new Request(url, { method: 'POST', headers: auth, body: form }));
   expect(response.status).toBe(200);

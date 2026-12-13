@@ -104,6 +104,7 @@ describe('V2 对客分享', () => {
     const receipts = new Map<string, { id: string; expiresAt: string }>();
     mock.rpc.mockImplementation((name, args) => {
       if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
+      if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
       expect(args).toMatchObject({ p_request: requestId, p_project: uuid, p_revision: 4, p_days: 7 });
       const saved = receipts.get(args.p_request) ?? receipt;
       receipts.set(args.p_request, saved);
@@ -167,6 +168,7 @@ it('签发从审核稿的可见条款与联系封底生成试算和预约能力�
     if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility'
       ? { ...report, pages: slides.map(({ id }) => ({ id, reasons: [] })) }
       : { ...stored, slides });
+    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
     expect(name).toBe('pitch_workspace_v2_share_create');
     expect(args.p_allow_tour_booking).toBe(true);
     expect(args.p_snapshot.tourBuildings).toEqual(['正大中心']);
@@ -178,4 +180,59 @@ it('签发从审核稿的可见条款与联系封底生成试算和预约能力�
   expect((await POST(request({ allowTourBooking: true }))).status).toBe(422);
   slides = [savedCost, closing as typeof savedCost];
   expect((await POST(request({ allowTourBooking: true }))).status).toBe(201);
+});
+
+it('密码不进入页面，客户 PDF 只取授权快照，关下载、过期及跨链接票据都不能读取', async () => {
+  const { POST: unlock } = await import('@/src/app/api/intelligence/pitch/shared/[shareId]/unlock/route');
+  const { GET: pdf } = await import('@/src/app/api/intelligence/pitch/shared/[shareId]/pdf/route');
+  const { PDFDocument } = await import('pdf-lib');
+  let snapshot = { ...frozen, access: { allowPdf: true } };
+  const password = 'testing-7208';
+  mock.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
+    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: snapshot });
+    snapshot = args.p_snapshot;
+    return ok({ id: uuid, expiresAt });
+  });
+  const receipt = await POST(request({ password, allowPdf: true }));
+  expect(receipt.status).toBe(201);
+  expect(JSON.stringify(snapshot)).not.toContain(password);
+  const context = { params: Promise.resolve({ shareId: uuid }) };
+  expect(await readV2ClientShare(uuid, request())).toEqual({ status: 'locked' });
+  expect((await unlock(request({ password: 'incorrect' }), context)).status).toBe(403);
+  expect((await pdf(request(), context)).status).toBe(403);
+  const response = await unlock(request({ password }), context);
+  expect(response.status).toBe(204);
+  const cookie = response.headers.get('set-cookie')!;
+  expect(cookie).toContain('HttpOnly');
+  const reader = new Request('https://studio.example/', { headers: { cookie: cookie.split(';')[0] } });
+  const ready = await readV2ClientShare(uuid, reader);
+  expect(ready?.status).toBe('ready');
+  expect(JSON.stringify(ready)).not.toMatch(/speakerNotes|access|password|digest|salt/);
+  expect((await readV2ClientShare(second, reader))?.status).toBe('locked');
+  const file = await pdf(reader, context);
+  expect(file.status).toBe(200);
+  expect((await PDFDocument.load(await file.arrayBuffer())).getPageCount()).toBe(1);
+  snapshot.access.allowPdf = false;
+  expect((await pdf(reader, context)).status).toBe(403);
+  mock.rpc.mockReturnValueOnce(ok({ status: 'ready', expiresAt: new Date(0).toISOString(), deck: snapshot }));
+  expect(await readV2ClientShare(uuid, reader)).toEqual({ status: 'unavailable' });
+});
+
+it.each(['保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}', '内部口播 356 万'])('拒绝出现在可见图层的 %s', async text => {
+  const contaminated = { ...scene, elements: [{ ...scene.elements[0], text }] };
+  mock.rpc.mockReturnValueOnce(ok(report)).mockReturnValueOnce(ok({ ...stored, slides: [{ ...stored.slides[0], scene: contaminated }] }));
+  expect((await POST(request())).status).toBe(403);
+  expect(mock.rpc).toHaveBeenCalledTimes(2);
+});
+
+
+it('重复请求返回旧快照时拒绝降级访问密码或 PDF 权限', async () => {
+  mock.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
+    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
+    return ok({ id: uuid, expiresAt });
+  });
+  expect((await POST(request({ password: 'testing-7208' }))).status).toBe(409);
+  expect((await POST(request({ allowPdf: true }))).status).toBe(409);
 });

@@ -1,11 +1,13 @@
+import { pitchRedactionSummarySchema } from './redaction';
 import { briefMaterialSchema } from './brief-material';
 import { z } from 'zod';
 import { pitchOutlinePlanSchema, pitchScenarioSchema, planRequestSchema } from './outline-types';
 import { pitchDeckSchema } from './types';
-import { MAX_PITCH_BRIEF_LENGTH } from './intake';
+import { MAX_PITCH_BRIEF_LENGTH, MAX_PITCH_MATERIAL_LENGTH } from './intake';
+import { pitchUploadedPhotoSchema } from './uploaded-photos';
 import { pitchInterviewProgressSchema } from './interview-contract';
 import { persistedRefineHistorySchema } from './refine-history';
-import type { PitchDraftCloud } from './draft-cloud';
+import type { DraftFailure, DraftRejection, PitchDraftCloud } from './draft-cloud';
 
 export const MAX_PITCH_DRAFTS = 20;
 const databaseName = 'colliers-pitch-drafts';
@@ -51,7 +53,11 @@ const draftContentSchema = planRequestSchema.pick({
   attachmentIssues: z.array(z.string().max(300)).max(12).optional(),
   attachments: z.array(z.object({
     id: z.string().min(1).max(128), name: z.string().min(1).max(160), material: briefMaterialSchema,
-    text: z.string().max(MAX_PITCH_BRIEF_LENGTH).optional(),
+    text: z.string().max(MAX_PITCH_MATERIAL_LENGTH).optional(),
+    updatedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+    photo: pitchUploadedPhotoSchema.optional(),
+    photoTone: z.enum(['light', 'warm', 'dark', 'neutral']).optional(),
+    redaction: pitchRedactionSummarySchema.optional(),
   })).max(6).optional(),
 });
 const editStampSchema = z.object({ editor: z.string(), change: z.number().int().positive() });
@@ -77,11 +83,19 @@ const cloudEntrySchema = z.object({
   cleanAt: z.number().int().nonnegative().optional(),
   deleted: z.literal(true).optional(),
   conflict: z.literal(true).optional(),
+  reason: z.enum(['size', 'quota', 'invalid', 'rejected']).optional(),
   rejectedAt: z.number().int().nonnegative().optional(),
   operation: z.object({ id: z.uuid(), draft: pitchDraftSchema.optional() }).optional(),
 });
 type CloudEntry = z.infer<typeof cloudEntrySchema>;
-export type PitchDraftCloudStatus = { conflicts: string[]; rejections: string[]; localOnly: string[]; pending: string[] };
+function failureReason(error: unknown): DraftFailure {
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+  if (status === 401) return 'expired';
+  if (status === 403) return 'denied';
+  return error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unavailable';
+}
+
+export type PitchDraftCloudStatus = { failure?: DraftFailure; reasons?: Record<string, DraftRejection>; conflicts: string[]; rejections: string[]; localOnly: string[]; pending: string[]; confirmed?: string[] };
 export type PitchDraftSyncResult = PitchDraftCloudStatus & { drafts: PitchDraft[] };
 type DraftLookup = { status: 'found'; draft: PitchDraft; revision: number } | { status: 'missing' | 'unavailable' };
 interface AccountDrafts {
@@ -107,7 +121,10 @@ function draftCloudStatus(account: AccountDrafts): PitchDraftCloudStatus {
     const state = tracked(account, draft.id);
     if (state?.conflict) status.conflicts.push(draft.id);
     else if (draftOrganization(account, draft.id) !== account.organizationId) status.localOnly.push(draft.id);
-    else if (state?.rejectedAt === draft.updatedAt) status.rejections.push(draft.id);
+    else if (state?.rejectedAt === draft.updatedAt) {
+      status.rejections.push(draft.id);
+      if (state.reason) status.reasons = { ...status.reasons, [draft.id]: state.reason };
+    }
     else if (state?.operation || state?.cleanAt !== draft.updatedAt) status.pending.push(draft.id);
   }
   for (const [key, state] of Object.entries(account.cloud ?? {})) {
@@ -163,6 +180,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
   let cloudTask: Promise<PitchDraftSyncResult | undefined> | undefined;
   let pushRequested = false;
   let pullRequested = false;
+  let pulling = false;
   let acceptedOrganization: string | undefined;
   const openRevisions = new Map<string, number>();
 
@@ -311,6 +329,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
     return true;
   }
 
+  let failure: DraftFailure | undefined;
   async function pullCloud(remote: PitchDraftCloud) {
     const before = await transact(current => ({ result: current }));
     const index = await remote.list();
@@ -345,6 +364,10 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
       const batch = await Promise.allSettled(needed.slice(start, start + 4).map(row => remote.read(row.draft_id, index.organizationId)));
       for (const row of batch) {
         if (row.status === 'fulfilled' && row.value) payloads.push(row.value);
+        if (row.status === 'rejected') {
+          failure = failureReason(row.reason);
+          if (failure === 'expired' || failure === 'denied') throw row.reason;
+        }
       }
     }
     await transact(current => {
@@ -424,19 +447,24 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
           if (receipt === 'conflict') return {
             result: Boolean(state.deleted), next: updateCloud(current, work.id, { ...state, operation: undefined, conflict: true }),
           };
-          if (receipt === 'rejected') return {
+          if (typeof receipt === 'string') return {
             result: false, next: updateCloud(current, work.id, {
-              ...state, operation: undefined, rejectedAt: work.draft?.updatedAt ?? 0,
+              ...state, operation: undefined, reason: receipt, rejectedAt: work.draft?.updatedAt ?? 0,
             }),
           };
           if (openRevisions.get(work.id) === state.revision) openRevisions.set(work.id, receipt.revision);
           const next = work.draft ? {
-            ...state, operation: undefined, revision: receipt.revision, cleanAt: work.draft.updatedAt, rejectedAt: undefined,
+            ...state, operation: undefined, revision: receipt.revision, cleanAt: work.draft.updatedAt, rejectedAt: undefined, reason: undefined,
           } : undefined;
           return { result: false, next: updateCloud(current, work.id, next) };
         }, true);
         if (restoreDeleted) pullRequested = true;
-      } catch {
+      } catch (error) {
+        failure = failureReason(error);
+        if (failure === 'expired' || failure === 'denied') {
+          acceptedOrganization = undefined;
+          return;
+        }
         // Keep the exact operation for an idempotent retry. Other drafts can
         // still sync if a single draft fails (for example, exceeds the quota).
         failed.add(work.id);
@@ -445,23 +473,37 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
   }
 
   function runCloud(pull: boolean): Promise<PitchDraftSyncResult | undefined> {
-    if (!cloud) return Promise.resolve(undefined);
-    pullRequested ||= pull || !acceptedOrganization;
+    if (!cloud || (typeof navigator !== "undefined" && navigator.onLine === false)) return Promise.resolve(undefined);
+    if (pull && cloudTask && (pulling || pullRequested)) return cloudTask;
+    pullRequested ||= !pulling && (pull || !acceptedOrganization);
     pushRequested = true;
     if (cloudTask) return cloudTask;
     cloudTask = Promise.resolve().then(async () => {
       try {
         for (;;) {
+          failure = undefined;
           pushRequested = false;
           if (pullRequested) {
             pullRequested = false;
             acceptedOrganization = undefined;
             // A failed index read leaves both the queued operations and their
             // local status intact. Writes wait for a verified organization.
-            await pullCloud(cloud).catch(() => undefined);
+            pulling = true;
+            try { await pullCloud(cloud); }
+            catch (error) { failure = failureReason(error); }
+            finally { pulling = false; }
           }
           await pushCloud(cloud);
-          const result = await transact(current => ({ result: { drafts: current.drafts, ...draftCloudStatus(current) } }));
+          const result = await transact(current => {
+            const status = draftCloudStatus(current);
+            const confirmed = acceptedOrganization && current.organizationId === acceptedOrganization
+              ? current.drafts.filter(draft => {
+                const state = tracked(current, draft.id);
+                return state && state.revision > 0 && state.cleanAt === draft.updatedAt && !state.operation
+                  && !state.conflict && draftOrganization(current, draft.id) === acceptedOrganization;
+              }).map(draft => draft.id) : [];
+            return { result: { drafts: current.drafts, ...status, confirmed, failure } };
+          });
           if (!pullRequested && !pushRequested) return result;
         }
       } catch {

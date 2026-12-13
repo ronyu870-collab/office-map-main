@@ -5,7 +5,7 @@ import { DELETE, GET, PUT } from './route';
 
 const mocks = vi.hoisted(() => ({
   service: { rpc: vi.fn() },
-  user: { from: vi.fn() },
+  user: { rpc: vi.fn(), from: vi.fn() },
   verify: vi.fn(), authority: vi.fn(), create: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
@@ -60,10 +60,11 @@ it('云端列表和明细通过本人 RLS 客户端读取，响应禁用缓存',
   const list = query([row]);
   const detail = query({ ...row, payload: draft });
   mocks.service.rpc.mockReturnValue(query(organizationId));
-  mocks.user.from.mockReturnValueOnce(list).mockReturnValueOnce(detail);
+  mocks.user.rpc.mockReturnValueOnce(list).mockReturnValueOnce(detail);
   const response = await GET(request('GET'));
   expect(response.headers.get('cache-control')).toContain('no-store');
   expect(await response.json()).toEqual({ organizationId, items: [row] });
+  expect(mocks.user.rpc).toHaveBeenCalledWith('pitch_v2_visible_drafts');
   expect(list.select).toHaveBeenCalledWith('draft_id,revision,updated_at');
   expect(list.eq).toHaveBeenCalledWith('owner_id', actorId);
   expect(list.eq).toHaveBeenCalledWith('organization_id', organizationId);
@@ -79,7 +80,7 @@ it('拒绝缺少登录与旧浏览器账号，并在读取前校验组织', asyn
   mocks.service.rpc.mockReturnValue(query(organizationId));
   const foreign = await GET(request('GET', undefined, { query: '?id=' + id + '&organizationId=foreign' }));
   expect(foreign.status).toBe(403);
-  expect(mocks.user.from).not.toHaveBeenCalled();
+  expect(mocks.user.rpc).not.toHaveBeenCalled();
 });
 
 it('服务端使用核验后的会话与预期版本，只在审计事务返回匹配回执后提交成功', async () => {
@@ -92,7 +93,7 @@ it('服务端使用核验后的会话与预期版本，只在审计事务返回�
   });
   await vi.waitFor(() => expect(mocks.service.rpc).toHaveBeenCalledWith('pitch_v2_draft_save', {
     p_actor: actorId, p_session: sessionId, p_id: id, p_expected: 0,
-    p_operation: mutation.operationId, p_org: organizationId, p_payload: { ...draft, editStamp: undefined },
+    p_operation: mutation.operationId, p_org: organizationId, p_payload: { ...draft, editStamp: undefined, draftAccessRevision: 'personal' },
   }));
   expect(settled).not.toHaveBeenCalled();
   pending.resolve({ data: { id, revision: 1 }, error: null });
@@ -110,4 +111,111 @@ it('草稿身份不匹配、超大正文、版本冲突和越权分别失败', a
     .mockReturnValueOnce(query(null, { code: '42501', message: 'PITCH_DENIED' }));
   expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(409);
   expect((await DELETE(request('DELETE', { ...mutation, revision: 1 }))).status).toBe(403);
+});
+
+it('两台设备通过实际 PUT/GET 无损交换超过 4MB 的重复照片草稿，拒绝损坏与身份错配', async () => {
+  const { createPitchDraftCloud, draftSaveSchema } = await import('@/src/lib/pitch-v2/draft-cloud');
+  const { createPitchPreset } = await import('@/src/lib/pitch-v2/sample-deck');
+  const deck = createPitchPreset('law-firm').deck;
+  const image = { src: 'data:image/jpeg;base64,' + 'A'.repeat(280000), alt: '现场照片' };
+  const slides = Array.from({ length: 18 }, (_, i) => ({ ...deck.slides[0], id: 'cover-' + i, image }));
+  const input = draftSaveSchema.parse({ ...mutation, draft: { ...draft, deck: { ...deck, slides }, slideCount: 18 } });
+  expect(JSON.stringify(input).length).toBeGreaterThan(4_000_000);
+  let saved: Record<string, unknown> = {};
+  mocks.service.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_v2_draft_scope') return query(organizationId);
+    saved = args.p_payload;
+    return query({ id, revision: 1 });
+  });
+  mocks.user.rpc.mockImplementation(() => query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(), payload: saved }));
+  const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const req = new Request(new URL(String(url), 'https://example.invalid'), init);
+    if (init?.method === 'PUT') {
+      const body = await req.clone().text();
+      expect(body.length).toBeLessThan(50_000);
+      expect(body).not.toContain('data:image');
+      return PUT(req);
+    }
+    return GET(req);
+  });
+  const device = () => createPitchDraftCloud(actorId, async () => ({ Authorization: 'Bearer verified-session' }));
+  try {
+    expect(await device().write(input)).toEqual({ id, revision: 1 });
+    expect(saved.format).toBe('pitch-draft/gzip-1');
+    expect(JSON.stringify(saved)).not.toContain('data:image');
+    expect((await device().read(id, organizationId))?.payload.deck?.slides).toEqual(slides);
+    for (const change of [{ bytes: 'not-gzip' }, { id: 'different' }]) {
+      expect((await PUT(request('PUT', { ...mutation, draft: { ...saved, ...change } }))).status).toBe(400);
+    }
+    expect(mocks.service.rpc.mock.calls.filter(([name]) => name === 'pitch_v2_draft_save')).toHaveLength(1);
+  } finally { transport.mockRestore(); }
+});
+
+it('本人普通草稿不请求企业查询权限，带来源草稿必须重新检查，模拟身份不得保存', async () => {
+  mocks.authority.mockRejectedValue(new Error('QUERY_DENIED'));
+  mocks.service.rpc.mockReturnValue(query({ id, revision: 1 }));
+  expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(200);
+  expect(mocks.authority).not.toHaveBeenCalled();
+  const bound = { ...draft, projectId: randomUUID() };
+  expect((await PUT(request('PUT', { ...mutation, draft: bound }))).status).toBe(403);
+  expect(mocks.service.rpc).toHaveBeenCalledTimes(1);
+  mocks.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'new' });
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(),
+    payload: { ...bound, draftAccessRevision: 'revoked' } }));
+  const response = await GET(request('GET', undefined, { query: '?id=' + id + '&organizationId=' + organizationId }));
+  expect(response.status).toBe(403);
+  expect(await response.text()).not.toContain(bound.projectId);
+  mocks.verify.mockResolvedValue({ actorId, effectiveUserId: randomUUID(), sessionId });
+  expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(403);
+});
+
+it('个人拆页标记不授予或要求企业权限，检索证据和知识摘要必须核验', async () => {
+  const { createPitchPreset } = await import('@/src/lib/pitch-v2/sample-deck');
+  const { plan, deck } = createPitchPreset('law-firm');
+  mocks.authority.mockRejectedValue(new Error('QUERY_DENIED'));
+  mocks.service.rpc.mockReturnValue(query({ id, revision: 1 }));
+  const personal = { ...draft, deck: { ...deck, slides: [{ ...deck.slides[0], sourcePageIds: ['markdown-1'] }] }, slideCount: 1 };
+  expect((await PUT(request('PUT', { ...mutation, draft: personal }))).status).toBe(200);
+  expect(mocks.authority).not.toHaveBeenCalled();
+  expect(mocks.service.rpc.mock.calls[0][1].p_payload.draftAccessRevision).toBe('personal');
+  const hash = 'a'.repeat(64);
+  for (const binding of [
+    { retrievedEvidence: [{ request: { tool: 'quarterly_market' }, version: hash, permissionRevision: hash, signature: hash }] },
+    { knowledgeHighlights: [{ buildingName: '甲楼', title: '租约', excerpt: '测试', source: '资料库' }] },
+  ]) {
+    expect((await PUT(request('PUT', { ...mutation, draft: { ...personal, plan: { ...plan, ...binding } } }))).status).toBe(403);
+  }
+  expect(mocks.authority).toHaveBeenCalledTimes(2);
+  expect(mocks.service.rpc).toHaveBeenCalledTimes(1);
+});
+
+it('迁移前仅在 RPC 未注册时使用本人 RLS，列表无正文，来源稿仍复核权限', async () => {
+  const row = { draft_id: id, revision: 2, updated_at: new Date().toISOString() };
+  const list = query([row]);
+  const detail = query({ ...row, payload: { ...draft, draftAccessRevision: 'personal' } });
+  const bound = query({ ...row, payload: { ...draft, projectId: randomUUID(), draftAccessRevision: 'old' } });
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query(null, { code: 'PGRST202' }));
+  mocks.user.from.mockReturnValueOnce(list).mockReturnValueOnce(detail).mockReturnValueOnce(bound);
+  expect(await (await GET(request('GET'))).json()).toEqual({ organizationId, items: [row] });
+  expect(list.select).toHaveBeenCalledWith('draft_id,revision,updated_at');
+  const read = () => GET(request('GET', undefined, { query: '?' + new URLSearchParams({ id, organizationId }) }));
+  expect(await (await read()).json()).toMatchObject({ item: { payload: { id, title: draft.title } } });
+  expect(mocks.authority).not.toHaveBeenCalled();
+  expect((await read()).status).toBe(403);
+  expect(mocks.authority).toHaveBeenCalledOnce();
+  expect(mocks.user.from).toHaveBeenCalledWith('pitch_v2_drafts');
+  for (const builder of [list, detail, bound]) {
+    expect(builder.eq).toHaveBeenCalledWith('owner_id', actorId);
+    expect(builder.eq).toHaveBeenCalledWith('organization_id', organizationId);
+  }
+  expect(detail.eq).toHaveBeenCalledWith('draft_id', id);
+});
+
+it.each(['42501', 'PGRST301', '57014', ''])('权限或服务故障 %s 不回退到表读取', async code => {
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query(null, { code }));
+  expect((await GET(request('GET'))).status).toBe(503);
+  expect(mocks.user.from).not.toHaveBeenCalled();
 });

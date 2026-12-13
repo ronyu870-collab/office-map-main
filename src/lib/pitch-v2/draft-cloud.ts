@@ -1,3 +1,4 @@
+import { packDraft, unpackDraft } from './draft-packing';
 import { z } from 'zod';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { pitchDraftSchema } from './draft-store';
@@ -29,10 +30,17 @@ export const cloudDraftPayloadSchema = cloudDraftRowSchema.extend({ payload: pit
 const draftIndexSchema = z.object({ organizationId: organizationSchema, items: z.array(cloudDraftRowSchema).max(maxCloudDrafts) });
 const draftDetailSchema = z.object({ organizationId: organizationSchema, item: cloudDraftPayloadSchema.nullable() });
 
+export type DraftRejection = 'rejected' | 'size' | 'quota' | 'invalid';
+export type DraftFailure = 'expired' | 'denied' | 'timeout' | 'unavailable';
+
+function requestError(status: number) {
+  return Object.assign(new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE'), { status });
+}
+
 export interface PitchDraftCloud {
   list(): Promise<z.infer<typeof draftIndexSchema>>;
   read(id: string, organizationId: string): Promise<z.infer<typeof cloudDraftPayloadSchema> | null>;
-  write(input: z.infer<typeof draftMutationSchema> & { draft?: z.infer<typeof pitchDraftSchema> }): Promise<'conflict' | 'rejected' | z.infer<typeof draftReceiptSchema>>;
+  write(input: z.infer<typeof draftMutationSchema> & { draft?: z.infer<typeof pitchDraftSchema> }): Promise<'conflict' | DraftRejection | z.infer<typeof draftReceiptSchema>>;
 }
 
 const path = '/api/intelligence/pitch/v2/drafts';
@@ -52,21 +60,37 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
   return {
     async list() {
       const response = await request('GET');
-      if (!response.ok) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
+      if (!response.ok) throw requestError(response.status);
       return draftIndexSchema.parse(await response.json());
     },
     async read(id, organizationId) {
       const response = await request('GET', '?' + new URLSearchParams({ id, organizationId }));
-      if (!response.ok) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
-      const detail = draftDetailSchema.parse(await response.json());
+      if (!response.ok) throw requestError(response.status);
+      const raw = await response.json();
+      if (raw?.item) raw.item.payload = await unpackDraft(raw.item.payload);
+      const detail = draftDetailSchema.parse(raw);
       if (detail.organizationId !== organizationId || detail.item && detail.item.draft_id !== id) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
       return detail.item;
     },
     async write(input) {
-      const response = await request(input.draft ? 'PUT' : 'DELETE', '', input);
+      let body: unknown = input;
+      if (input.draft) {
+        try {
+          const draft = await packDraft({ ...input.draft, editStamp: undefined });
+          const payload = { ...input, draft };
+          if (new TextEncoder().encode(JSON.stringify(payload)).length > maxCloudDraftBytes) return 'size';
+          body = payload;
+        } catch (error) {
+          if (error instanceof RangeError) return 'size';
+          throw error;
+        }
+      }
+      const response = await request(input.draft ? 'PUT' : 'DELETE', '', body);
       if (response.status === 409) return 'conflict';
-      if ([400, 413, 422].includes(response.status)) return 'rejected';
-      if (!response.ok) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
+      if (response.status === 413) return 'size';
+      if (response.status === 422) return 'quota';
+      if (response.status === 400) return 'invalid';
+      if (!response.ok) throw requestError(response.status);
       const receipt = draftReceiptSchema.parse(await response.json());
       if (receipt.id !== input.id || receipt.revision !== input.revision + 1) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
       return receipt;

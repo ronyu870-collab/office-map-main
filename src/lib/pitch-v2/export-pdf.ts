@@ -12,7 +12,7 @@ import { createPitchRemoteImageBudget, preparePitchImageMark } from './export-pp
 import { preparePitchExportDeck } from './export-content';
 import { isAdvancedChart, layoutChartGraphic, pitchBarSeriesColor, pitchChartPointColor } from './commercial-graphics';
 import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
-import { fitCompletePitchText, pitchTextLeading, wrapPitchParagraph, wrapPitchTitle } from './text-layout';
+import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph, wrapPitchTitle } from './text-layout';
 import type { PitchDeck } from './types';
 import { pitchCopy } from './locale';
 import { paginatePitchTimelines } from './visual-audit';
@@ -76,7 +76,13 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
   function text(mark: TextMark) {
     const { box, bold, align } = mark;
     const available = box.w - (bold ? .5 : .1);
-    const complete = mark.complete && fitCompletePitchText(mark.text, available, box.h, mark.size, measure, mark.balanced, mark.minSize);
+    // Match the presentation line breaks unless the embedded font needs more room.
+    const shared = mark.fixedLines || mark.balanced
+      ? fitCompletePitchText(mark.text, available, box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize ?? Math.min(12, mark.size))
+      : undefined;
+    const fit = shared?.fits && shared.lines.every(line => measure(line, shared.size) <= available)
+      ? shared : fitCompletePitchText(mark.text, available, box.h, mark.size, measure, mark.balanced, mark.minSize ?? Math.min(12, mark.size));
+    const complete = fit.fits ? fit : undefined;
     const size = complete ? complete.size : mark.size;
     const leading = size * pitchTextLeading;
     const baseline = size * 1.02;
@@ -106,7 +112,8 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       for (const run of segments) {
         const fill = color(run.emphasis ? mark.emphasisColor ?? accent : mark.color);
         page.pushOperators(pushGraphicsState());
-        if (bold || run.emphasis) page.pushOperators(setStrokingColor(fill), setLineWidth(.23), setTextRenderingMode(TextRenderingMode.FillAndOutline));
+        if (mark.outline) page.pushOperators(setStrokingColor(color(mark.outline)), setLineWidth(.8), setTextRenderingMode(TextRenderingMode.Outline));
+        else if (bold || run.emphasis) page.pushOperators(setStrokingColor(fill), setLineWidth(Math.min(.85, size * .025)), setTextRenderingMode(TextRenderingMode.FillAndOutline));
         page.drawText(run.text, { font, size, color: fill, x, y: height - box.y - baseline - i * leading });
         page.pushOperators(popGraphicsState());
         x += lineWidth(run.text);
@@ -137,7 +144,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
     page.drawSvgPath(shape, { x, y: height - y, color: color(shade), opacity, borderWidth: 0 });
   }
 
-  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette }: PitchPage) {
+  function table(mark: Extract<PitchMark, { kind: 'table' }>, { palette, highlightSoft }: PitchPage) {
     const { box, columns, rows, rowHeight, showHeader, highlightRows } = mark;
     const grid = showHeader ? [columns.map(({ label }) => label), ...rows] : rows;
     const size = showHeader ? pitchTypography.table : pitchTypography.caption;
@@ -146,6 +153,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       const top = box.y + i * rowHeight;
       const header = showHeader && !i;
       const highlighted = highlightRows?.includes(i - Number(showHeader));
+      if (highlighted) fill({ x: box.x, y: top, w: box.w, h: rowHeight }, highlightSoft);
       let x = box.x;
       row.forEach((cell, j) => {
         const { width, numeric } = columns[j];
@@ -247,6 +255,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
     subset: true, customName: `${prefix}+NotoSansSC-Regular`,
   });
   const paged = paginatePitchTimelines(model, undefined, (text, size) => font.widthOfTextAtSize(text, size));
+  let serif: { font: PDFFont; supported: Set<number> } | undefined;
   const remoteDeadline = createPitchRemoteImageBudget();
   for (const [index, slide] of paged.slides.entries()) {
     const layout = layoutPitchPage(model, slide, index);
@@ -255,9 +264,28 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
     draw.fill({ x: 0, y: 0, w: width, h: height }, layout.palette.canvas);
     const marks = layout.marks.flatMap(mark => mark.kind === 'chart' && isAdvancedChart(mark.chart)
       ? layoutChartGraphic(mark.chart, mark.box, layout, mark.showLegend) : [mark]);
+    let serifDraw: ReturnType<typeof pdfPainter> | undefined;
     for (const mark of marks) {
       switch (mark.kind) {
-        case 'text': draw.text(mark); break;
+        case 'text': {
+          if (!mark.serif) {
+            draw.text(mark);
+            break;
+          }
+          if (!serif) {
+            const face = await document.embedFont(await readFile(path.join(process.cwd(), 'private/pitch-fonts/NotoSerifSC-Pitch.ttf')), {
+              subset: true, customName: `${prefix}+NotoSerifSC-Regular`,
+            });
+            serif = { font: face, supported: new Set(face.getCharacterSet()) };
+          }
+          // Keep a whole title in one face and measure it with that same font.
+          const { supported } = serif;
+          if (Array.from(plainPitchText(mark.text)).every(c => /[\r\n]/.test(c) || supported.has(c.codePointAt(0)!))) {
+            serifDraw ??= pdfPainter(page, serif.font, layout.palette.accent);
+            serifDraw.text(mark);
+          } else draw.text(mark);
+          break;
+        }
         case 'line': draw.line(mark.x1, mark.y1, mark.x2, mark.y2, mark.color, mark.thickness, mark.dashed); break;
         case 'surface': draw.surface(mark); break;
         case 'polygon': {

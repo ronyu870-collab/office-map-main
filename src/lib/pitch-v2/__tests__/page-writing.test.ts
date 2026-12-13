@@ -266,7 +266,7 @@ describe('source-grounded page boundaries', () => {
     const writing = await preparePitchPageWriting(input);
     const rejected = writePitchPage(slide, writing);
     expect(writing).toMatchObject({ engineMode: 'structured', fallback: true });
-    expect(write).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(rejected)).not.toContain('200,000');
     expect(rejected).toMatchObject({ sections: [{ heading: '成果', body: '订单通过财务核验' }] });
     const timedOut = await preparePitchPageWriting({ ...input, write: vi.fn().mockRejectedValue(new Error('timeout')) });

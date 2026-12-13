@@ -184,15 +184,15 @@ it('本机保存后在写入途中和失败后提示待同步，重试使用同�
   render(<PitchWorkbench userId="owner" />);
   fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '需要同步的本机草稿' } });
-  expect(await screen.findByText('已存本机，待同步云端', undefined, { timeout: 2000 })).toBeVisible();
+  expect(await screen.findByText('正在同步云端草稿…', undefined, { timeout: 2000 })).toBeVisible();
   expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
   await waitFor(() => expect(cloud.write).toHaveBeenCalledTimes(1));
   await act(async () => response.reject(Object.assign(new Error('503'), { status: 503 })));
   const id = new URLSearchParams(location.search).get('draft')!;
   expect((await createPitchDraftStore('owner').loadDraft(id))?.prompt).toBe('需要同步的本机草稿');
-  expect(await screen.findByText('已存本机，待同步云端')).toBeVisible();
+  expect(await screen.findByText('云端暂不可用，已存本机')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重试同步' }));
-  expect(await screen.findByText('已自动保存')).toBeVisible();
+  expect(await screen.findByText('已同步云端草稿（刚刚）')).toBeVisible();
   expect(screen.queryByRole('button', { name: '重试同步' })).not.toBeInTheDocument();
   expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
 });
@@ -211,11 +211,11 @@ it('刷新后即使云端列表未返回，仍显示上次未确认的本机草�
   window.history.replaceState(null, '', '/intelligence/pitch?draft=' + cloudDraft.draft_id);
   render(<PitchWorkbench userId="owner" />);
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue(cloudDraft.payload.prompt);
-  expect(screen.getByText('已存本机，待同步云端')).toBeVisible();
+  expect(screen.getByText('正在同步云端草稿…')).toBeVisible();
   expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
   expect(cloud.write).toHaveBeenCalledTimes(1);
   await act(async () => delayedIndex.resolve({ organizationId: cloudOrg, items: [] }));
-  expect(await screen.findByText('已自动保存')).toBeVisible();
+  expect(await screen.findByText('已同步云端草稿（刚刚）')).toBeVisible();
   expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
 });
 
@@ -229,7 +229,7 @@ it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
   expect(active).toBeTruthy();
   expect(await store.loadDraft(active!)).toMatchObject({ title: preset.title, scenario: preset.scenario, step: 'deck', deck: {
     slides: expect.arrayContaining([expect.objectContaining({ kind: 'cover', image: {
-      src: expect.stringContaining('/colliers-media-library/cover-hero/'),
+      src: expect.stringContaining('/colliers-media-library/cover-hero/'), origin: 'auto-library',
       fallbackSrc: expect.stringMatching(/^\/pitch-studio\//), illustrative: true,
       alt: expect.any(String), focalX: expect.any(Number), focalY: expect.any(Number),
     } })]),
@@ -419,4 +419,21 @@ it('浏览器前进和后退可在首页与草稿间切换，删除的草稿不�
   expect(await screen.findByRole('alert')).toHaveTextContent('未找到这份草稿');
   expect(screen.getByRole('heading', { name: '我的演示' })).toBeVisible();
   expect(await store.loadDraft('history-draft')).toBeUndefined();
+});
+it('离线保存不发送请求，恢复网络后仅确认写入成功的当前版本', async () => {
+  const cloud = cloudFixture([]);
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  try {
+    render(<PitchWorkbench userId="owner" />);
+    fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+    fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '离线编辑稿' } });
+    expect(await screen.findByText('离线暂存本机，联网后自动同步', undefined, { timeout: 2500 })).toBeVisible();
+    expect(cloud.write).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    fireEvent(window, new Event('online'));
+    expect(await screen.findByText('已同步云端草稿（刚刚）')).toBeVisible();
+    expect(cloud.write).toHaveBeenCalledTimes(1);
+    expect(cloud.write.mock.calls[0][0].draft?.prompt).toBe('离线编辑稿');
+  } finally { online.mockRestore(); }
 });

@@ -106,7 +106,7 @@ try {
       await page.getByText('不支持此文件类型').waitFor();
       if (!baseline) {
         await page.getByText('本次选择中已有同名文件').waitFor();
-        await page.getByText('上传队列已处理：成功 2 个，失败 1 个，未上传 3 个。').waitFor();
+        await page.getByText('成功 2 个，失败 1 个，未上传 3 个。', { exact: true }).waitFor();
       }
       const failed = page.getByRole('button', { name: /^Fail\.pdf(?:\s|$)/ });
       assert.equal(await failed.count(), 0);

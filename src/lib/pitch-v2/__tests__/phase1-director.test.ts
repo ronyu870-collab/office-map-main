@@ -145,31 +145,32 @@ describe('PPT Studio Phase 1', () => {
     expect(groundedDocumentCopy('安排 2026年7月1日 交接', text, 'zh', { factLedger: documentLedger })).toBe(false);
   });
 
-  it('sends placeholders while keeping contact details, private notes and tenant limits out of model and output', async () => {
+  it('sends public tenant budgets and masks contact details and private notes', async () => {
     const text = '为客户做办公选址，重点是审批安排\n租户租金预算：216 万元\n手机：13800138000\n内部备注：隐藏记录\n对外信息：统一询价';
     const publicAmount = '公开租金预算：人民币 96 万元';
     const redacted = redactPitchForModel(text + '\n' + publicAmount, true);
     const markers = [...redacted.placeholders.keys()];
-    expect(redacted.text).not.toMatch(/216 万元|13800138000|隐藏记录|96 万元/);
-    expect(redacted.text).toMatch(/REDACTED_BUDGET/);
+    expect(redacted.text).not.toMatch(/13800138000|隐藏记录|REDACTED_BUDGET/);
+    expect(redacted.text).toContain('216 万元');
+    expect(redacted.text).toContain(publicAmount);
     expect(redacted.text).toMatch(/REDACTED_CONTACT/);
     expect(redacted.text).toMatch(/REDACTED_PRIVATE/);
-    expect(restorePitchPlaceholders(markers.join(' '), redacted.placeholders)).toBe('人民币 96 万元');
+    expect(restorePitchPlaceholders(markers.join(' '), redacted.placeholders)).toBe('');
     expect(restorePitchPlaceholders('{{REDACTED_BUDGET_999}}', redacted.placeholders)).toBe('');
 
     const write = vi.fn<PitchWritingPort>().mockResolvedValue({ title: '先统一询价', summary: '再核对审批安排', titles: [] });
     const plan = await planPitchOutline({ ...office, pinnedBuildingIds: [...office.pinnedBuildingIds], prompt: text }, makePorts(), { write });
     expect(plan.engineMode).toBe('ai');
     const sent = write.mock.calls[0][0].brief;
-    expect(sent).toContain('REDACTED_BUDGET');
+    expect(sent).toContain('216 万元');
     expect(sent).toContain('统一询价');
-    expect(sent).not.toMatch(/216 万元|13800138000|隐藏记录/);
+    expect(sent).not.toMatch(/13800138000|隐藏记录/);
 
     await generateDeckFromOutline({ ...plan, intake: { answers: [{ id: 'budget', value: '每月 219 万元' },
       { id: 'focus:budget', value: '每月 221 万元' }], materials: [] } }, makePorts(), { write });
     const insights = write.mock.calls.find(([request]) => request.stage === 'insights')?.[0].brief;
-    expect(insights).toContain('REDACTED_BUDGET');
-    for (const [{ brief }] of write.mock.calls) expect(brief).not.toMatch(/219 万元|221 万元/);
+    expect(insights).toContain('216 万元');
+    expect(JSON.stringify(write.mock.calls)).toContain('219 万元');
   });
 
   it('distinguishes AI insights from structured pages and records the source periods', async () => {
@@ -279,18 +280,18 @@ describe('PPT Studio Phase 1', () => {
     expect(deck.generation?.pageSources?.[page.id]).toBe('structured');
   });
 
-  it('restores a client-facing budget only in the finished recommendation', async () => {
+  it('grounds the finished recommendation in a public budget and masks a private limit', async () => {
     const plan = await planPitchOutline({ ...office, pinnedBuildingIds: [...office.pinnedBuildingIds], prompt:
-      '比较 CBD 办公楼\n公开租金预算：人民币 96 万元\n租户租金预算：216 万元' }, makePorts());
+      '比较 CBD 办公楼\n公开租金预算：人民币 96 万元\n底价保密：216 万元' }, makePorts());
     const write = vi.fn<PitchWritingPort>().mockImplementation(async ({ stage, brief }) => {
       if (stage !== 'insights') return { pages: [] };
       const request: string = JSON.parse(brief).clientRequest;
-      const [budget] = request.match(/\{\{REDACTED_BUDGET_\d+\}\}/g) ?? [];
-      return { insights: { 'opening.summary': `将${budget}列为询价参考` } };
+      expect(request).toContain('人民币 96 万元');
+      return { insights: { 'opening.summary': '公开租金预算：人民币 96 万元' } };
     });
     const deck = await generateDeckFromOutline(plan, makePorts(), { write });
-    expect(JSON.stringify(write.mock.calls)).not.toMatch(/96 万元|216 万元/);
-    expect(deck.slides.find(({ id }) => id === 'opening')).toMatchObject({ recommendation: '将人民币 96 万元列为询价参考' });
+    expect(JSON.stringify(write.mock.calls)).not.toMatch(/216 万元/);
+    expect(deck.slides.find(({ id }) => id === 'opening')).toMatchObject({ recommendation: '公开租金预算：人民币 96 万元' });
     expect(JSON.stringify(deck)).not.toMatch(/216 万元|REDACTED_/);
   });
 });

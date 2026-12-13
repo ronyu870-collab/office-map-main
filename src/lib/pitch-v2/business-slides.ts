@@ -5,6 +5,8 @@ import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import { MAX_PITCH_AGENDA_ITEMS, pitchVariants, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind } from './types';
 
+import { pitchCoverStyles, themeCoverPhoto } from './theme-covers';
+
 const shellArtwork = {
   cover: 'brand-3d-blue', agenda: 'agenda', 'chapter-divider': 'brand-rings', 'closing-contact': 'closing-signature',
 } as const satisfies Partial<Record<SlideKind, ColliersAssetRole>>;
@@ -19,6 +21,7 @@ export function themedPitchShellImage(slide: PitchSlide, theme: PitchThemeId, la
   const { kind } = slide;
   if (kind !== 'cover' && kind !== 'agenda' && kind !== 'chapter-divider' && kind !== 'closing-contact') return;
   const { image } = slide;
+  if (kind === 'cover' && !slide.locked && (!image && isColliersShellVariant(slide.variant) || image && blueShellImages.has(image.src))) return themeCoverPhoto(theme, language);
   if (theme === 'colliers-official' || image && !blueShellImages.has(image.src)
     || !image && !isColliersShellVariant(slide.variant)) return image;
   const warm = ['warm-atelier', 'warm-editorial', 'obsidian-bronze', 'architectural-stone'].includes(theme);
@@ -59,7 +62,7 @@ export function createBusinessSlide(kind: BusinessKind, id: string, theme: Pitch
   const official = theme === 'colliers-official';
   const metric = (zh: string, en: string) => ({ label: tr(zh, en), value: missing });
   switch (kind) {
-    case 'cover': return { ...base, kind, variant: official ? 'colliers-editorial' : 'atelier-editorial', image: businessShellMedia(kind, language), recommendation: missing };
+    case 'cover': return { ...base, kind, variant: pitchCoverStyles[theme].variant, image: themeCoverPhoto(theme, language), recommendation: missing };
     case 'agenda': return { ...base, kind, variant: official ? 'colliers-agenda' : 'clean-index', image: businessShellMedia(kind, language),
       items: [{ title: tr('主要结论', 'Findings') }, { title: tr('后续安排', 'Next steps') }] };
     case 'chapter-divider': return { ...base, kind, variant: official ? 'colliers-midnight' : 'dark-split', image: businessShellMedia(kind, language),
@@ -120,11 +123,38 @@ export function distinctDocumentTimelines(slides: PitchSlide[]) {
 }
 
 function varyPitchLayout<T extends { kind: SlideKind; variant: string }>(slide: T, earlier: T[]): T {
+  if ('locked' in slide && slide.locked) return slide;
   // Keep the row and column axes of data tables stable across successive pages.
   if (slide.kind === 'comparison' && slide.variant === 'matrix-table'
     || slide.kind === 'decision-matrix') return slide;
   const prev = earlier.slice(-2);
-  if (prev.length !== 2 || !prev.every(item => item.kind === slide.kind && item.variant === slide.variant)) return slide;
+  if (prev.length !== 2 || !prev.every(item => item.kind === slide.kind)) return slide;
+  const sameLayout = prev.every(item => item.variant === slide.variant);
+  if (slide.kind === 'chart-insight' && 'chart' in slide) {
+    const current = slide.chart as Extract<PitchSlide, { kind: 'chart-insight' }>['chart'];
+    const repeated = prev.every(item => 'chart' in item && (item.chart as typeof current).type === current.type);
+    if (!sameLayout && !repeated) return slide;
+    const alternative = { line: 'area', area: 'line', bar: 'horizontal-bar', 'horizontal-bar': 'bar' } as const;
+    const type = alternative[current.type as keyof typeof alternative];
+    if (repeated && type && !current.changes && !current.stacked) return { ...slide, chart: { ...current, type, labelStyle: 'direct' },
+      variant: slide.variant === 'wide-chart' ? 'dual-split' : 'wide-chart' };
+    if (repeated && 'title' in slide) {
+      const data = [...current.series.map((item, index) => ({ ...item,
+        unit: current.type === 'combo' && index === current.series.length - 1 ? current.secondaryUnit! : current.unit })),
+        ...[current.xAxis, current.size, current.changes].filter(item => item !== undefined)];
+      const categories = [...current.categories, ...(current.budget !== undefined ? [current.budgetLabel ?? '预算上限'] : [])];
+      if (categories.length > 6) return { ...slide, kind: 'comparison', variant: 'matrix-transposed', rowHeading: current.unit,
+        columns: categories.map((label, i) => ({ key: String(i), label })),
+        options: data.map(item => ({ name: `${item.name}（${item.unit}）`, values: Object.fromEntries(categories.map((_, i) => [String(i), item.values[i] ?? current.budget])) })),
+      };
+      return { ...slide, kind: 'comparison', variant: 'matrix-table', rowHeading: current.unit,
+        columns: data.map((item, i) => ({ key: String(i), label: `${item.name}（${item.unit}）`, numeric: true })),
+        options: categories.map((name, i) => ({ name, values: Object.fromEntries(data.map((item, j) => [String(j), item.values[i] ?? current.budget])) })),
+      };
+    }
+    return { ...slide, variant: slide.variant === 'wide-chart' ? 'dual-split' : 'wide-chart' };
+  }
+  if (!sameLayout) return slide;
   const variants = slide.kind === 'freeform' && (slide.variant === 'dark-quote-split' || slide.variant === 'dark-quote-wide')
     ? ['dark-quote-split', 'dark-quote-wide']
     : documentVariants[slide.kind as keyof typeof documentVariants] ?? pitchVariants[slide.kind];
@@ -210,9 +240,56 @@ export function orderDocumentNavigation(slides: PitchSlide[], sectionTitles: Rea
         while (ids.has(id)) id += '-2';
         ids.add(id);
       }
-      const pageItems = topics.slice(start, finish).map(title => ({ title }));
+      const pageItems = topics.slice(start, finish).map(title => agendaPages.flatMap(page => page.items)
+        .find(item => item.summary && pitchSectionKey(item.title) === pitchSectionKey(title)) ?? { title });
       return { ...slide, id, items: pageItems, startAt: start + 1,
         activeIndex: slide.activeIndex !== undefined && slide.activeIndex < pageItems.length ? slide.activeIndex : undefined };
     });
+  });
+}
+
+export function consultingNavigation(slides: PitchSlide[], deckTitle: string, sectionTitles: ReadonlyMap<string, string>) {
+  const agendas = slides.filter(page => page.kind === 'agenda');
+  const dividers = slides.filter(page => page.kind === 'chapter-divider');
+  const protectedAgenda = agendas.some(page => page.locked);
+  const isCover = (title: string) => pitchSectionKey(title) === pitchSectionKey(deckTitle)
+    || slides.some(page => page.kind === 'cover' && pitchSectionKey(page.title) === pitchSectionKey(title));
+  const topics = documentSectionTopics(deckTitle, agendas.length ? agendas.flatMap(page => page.items.map(item => item.title))
+    : dividers.map(page => page.title)).filter(title => !isCover(title));
+  if (!topics.length) return slides;
+  const descriptions = new Map<string, string>();
+  for (const page of slides) {
+    if (page.kind === 'agenda' || page.kind === 'cover' || page.kind === 'closing-contact') continue;
+    const key = pitchSectionKey(sectionTitles.get(page.id) ?? page.title);
+    const detail = [page.title, page.subtitle, 'verdict' in page ? page.verdict : undefined,
+      page.kind === 'key-points' ? page.points[0]?.body : page.kind === 'freeform' ? page.sections[0]?.body :
+      'diagram' in page ? page.diagram.nodes[0]?.body : page.kind === 'chart-insight' ? page.insights[0]?.body :
+      page.kind === 'case-study' ? page.outcome : page.kind === 'workstream-roadmap' ? page.streams.map(stream => stream.name).join(' · ') :
+      page.kind === 'comparison' ? page.options.slice(0, 2).map(option => option.name).join(' · ') :
+      page.kind === 'team-roster' ? page.members[0]?.roleTag : page.kind === 'timeline' ? page.milestones[0]?.heading :
+      page.kind === 'kpi-showcase' ? page.conclusion : undefined];
+    const summary = detail.flatMap(text => text ? text.split(/[。！？；;，、\n]|,\s+/u) : [])
+      .find(text => visiblePitchCopy(text) && pitchSectionKey(text) !== key && text.length <= (topics.length > 6 ? 27 : 43));
+    if (summary && !descriptions.has(key)) descriptions.set(key, summary);
+  }
+  const count = Math.min(topics.length, MAX_PITCH_AGENDA_ITEMS);
+  const groups = Array.from({ length: count }, (_, index) =>
+    topics.slice(Math.ceil(index * topics.length / count), Math.ceil((index + 1) * topics.length / count)));
+  const existing = agendas.flatMap(page => page.items);
+  const items = groups.map(([title, ...rest]) => ({
+    title, summary: rest.length ? rest.join(' · ') : existing.find(item => pitchSectionKey(item.title) === pitchSectionKey(title))?.summary
+      || descriptions.get(pitchSectionKey(title)),
+  }));
+  return slides.flatMap((slide): PitchSlide[] => {
+    if (slide.locked) return [slide];
+    if (slide.kind === 'agenda' && !protectedAgenda && count >= 2) return slide === agendas[0]
+      ? [{ ...slide, items, startAt: 1, activeIndex: undefined }] : [];
+    if (slide.kind !== 'chapter-divider') return [slide];
+    const key = pitchSectionKey(sectionTitles.get(slide.id) ?? slide.title);
+    const fromTitle = groups.findIndex(group => group.some(title => pitchSectionKey(title) === key));
+    const fromIndex = groups.findIndex(group => group.includes(topics[slide.chapter - 1]));
+    const index = fromTitle >= 0 ? fromTitle : fromIndex;
+    if (index < 0) return [slide];
+    return [{ ...slide, chapter: index + 1, progress: items.map(item => item.title) }];
   });
 }

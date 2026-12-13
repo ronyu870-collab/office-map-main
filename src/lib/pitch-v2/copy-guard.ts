@@ -1,6 +1,6 @@
 import { cleanPitchText } from './intake';
 import type { PitchLanguage } from './locale';
-import { stripPitchOfficeBudgets } from './brief-material';
+import { hasExplicitPitchConstraint, pitchExplicitBoundMatches, pitchPolarityMatches } from './polarity';
 import type { VerifiedFactLedger, VerifiedPitchFact } from './fact-ledger';
 import type { PitchMarketUse } from './market-request';
 
@@ -13,7 +13,7 @@ const certification = /LEED|WELL|BREEAM|BOMA BEST|绿建星级|[一二两三四�
 const endorsement = /背书|认证|获奖|获评|荣获|荣誉称号|权威认可|官方认可|战略合作|官方合作|合作伙伴|联合主办|联合发布|(?:与|和|同)[^，。；\n]{1,32}合作|\b(?:endorsed|endorsements?|accredited|accreditation|awarded|award[ -]winning|in (?:association|collaboration|partnership) with|partner(?:ed|s|ing) with|official partner|strategic partnership|co[ -]?(?:hosted|sponsored) by|recognized by)\b/iu;
 const officialSupport = /(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)[^。；\n]{0,20}(?:指导|支持|认可|批准|推荐|监制|主办|授权)|(?:指导|支持|认可|批准|推荐|监制|主办|授权)[^。；\n]{0,20}(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)|\b(?:guided|backed|supported|authorized|recommended) by (?:the )?(?:ministry|government|regulator|authorities)\b/iu;
 const englishInstitution = /\b(?:(?:[A-Z][\p{L}\p{N}'’&-]*[ \t]+){1,6}(?:University|College|Institute|Academy|School|Association|Foundation|Council|Consortium|Corporation|Group|Inc|LLC|Ltd|GmbH)|(?:University|College|Institute|Academy|School|Association|Foundation|Council)[ \t]+of[ \t]+[A-Z][\p{L}'’-]*)\b/u;
-const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|确保签约|保证|保底|必成|达到|领先|最优|\b(?:guaranteed|certified|approved)\b/iu;
+const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|已落地|(?:已经|已).{0,12}(?:落地|达标|签约|获批|完成|投产)|确保签约|保证|保底|必成|达到|领先|最优|\b(?:guaranteed|certified|approved)\b/iu;
 const englishCardinal = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)';
 const englishOrdinal = '(?:zeroth|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|(?:thir|four|fif|six|seven|eigh|nine)teenth|twentieth|thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth)';
 const englishScale = '(?:hundred|thousand|(?:m|b|tr|quadr|quint|sext|sept|oct|non|dec)illion)';
@@ -90,11 +90,6 @@ const documentEntity = /[\p{Script=Han}]{1,24}(?:大学|学院|研究院|协会|
 const documentMoney = /[¥￥$€£]|人民币|美元|港元|欧元|英镑|\b(?:RMB|CNY|USD|EUR|GBP|dollars?|yuan)\b/iu;
 const documentDate = /(?:周|星期)[一二三四五六日天]|(?:本|下|上)(?:周|月|季度)|(?:明|今|去)年|\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|June|July|August|September|October|November|December|(?:in|by|until) May)\b/iu;
 
-const chineseDocumentRule = /禁止|嚴禁|严禁|不得|不准|不可|不能|不可以|不允许|不允許|不予|不必|不需|不用|无须|無須|无需|無需|免于|免於|免除|免审|免審|免予|免经|免經|未经|未經|未获|未獲|尚未|暂未|暫未|未开通|未開通|未启用|未啟用|未开放|未開放|未生效|未通过|未通過|不适用|不適用|无效|無效|例外|除非|仅限|僅限|只限|只能|仅可|僅可|方可|才可|才能|仅在|僅在|只有|一律|必须|必須|务必|務必|应当|應當|须经|須經|须先|須先|需经|需經|需先|应先|應先|须由|須由|获准|獲准|准许|准許|允许|允許|可以|可直接|可以直接/u;
-const englishDocumentRule = /\b(?:no|not|never|without|cannot|must|shall|required|mandatory|optional|prohibit\w*|forbid\w*|disallow\w*|ban(?:s|ned)?|allow\w*|permit\w*|authori[sz]e\w*|waive\w*|exempt\w*|exception\w*|unless|only (?:if|when|after|before|with|for|by|once)|may only|(?:after|before|subject to|upon|pending) (?:prior )?(?:approval|authorization|consent|permission|sign-off)|eligible|ineligible|need(?:s)? to|need not|do(?:es)?n['’]t|can['’]t|mustn['’]t|isn['’]t|aren['’]t|won['’]t)\b/iu;
-
-const chineseRuleAction = /(?:有权|有權|无权|無權|可|须|須|需|应|應)(?:经|經|先|事先|直接)?(?:审批|審批|批准|报销|報銷|签字|簽字|授权|授權|访问|訪問|查阅|查閱|进入|進入|放行|核验|核驗|复核|複核)/u;
-
 const months = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
 const calendarQuantity = String.raw`(?:\d{4}\s*[-/]\s*\d{1,2}\s*[-/]\s*\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|\d{4}\s*[- ]?\s*Q[1-4](?!\d)|(?<![a-z])Q[1-4]\s*[- ]?\s*\d{4}|\d{4}\s*年\s*第?[一二三四1-4]\s*季度|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\b${months}\.?\s+\d{1,2}(?:,\s*\d{4})?\b|\b\d{1,2}\s+${months}\.?(?:\s+\d{4})?\b)`;
 const monetary = String.raw`(?:人民币|美元|港元|欧元|英镑|RMB|CNY|USD|HKD|EUR|GBP|[$¥€£])`;
@@ -148,9 +143,9 @@ const normalizedClause = (clause: string) => clause.normalize('NFKC').replace(/\
 const copyClauses = (text: string) => text.normalize('NFKC').split(/[。!?;\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
   .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
-function trustedCopyEvidence(evidence: string, ledger: VerifiedFactLedger) {
+function trustedCopyEvidence(evidence: string) {
   const safe = cleanPitchText(evidence).text;
-  return stripPitchOfficeBudgets(safe, ledger.office).text.split('\n')
+  return safe.split('\n')
     .filter(line => !pitchModelInstruction.test(line) && !ledgerPrivateMarkers.test(line)).join('\n');
 }
 
@@ -310,9 +305,95 @@ function factMatchesClause(fact: QuantifiedEvidence, clause: string, context: st
     && [...amounts].every(amount => /元\/m2\/(?:月|天)$/.test(amount));
 }
 
-function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger, document = false, requireCalculatedCost = false) {
-  if (ledgerPrivateMarkers.test(value) || stripPitchOfficeBudgets(value, ledger.office).removed) return;
-  const source = trustedCopyEvidence(evidence, ledger);
+type Money = { amount: number; currency: string };
+
+function moneyValue(token: string): Money | undefined {
+  const normalized = canonicalMeasure(token);
+  const match = /^(usd|美元|\$)?(-?\d+(?:\.\d+)?)([万亿]?)(元|美元|usd)?$/i.exec(normalized);
+  if (!match || !match[1] && !match[3] && !match[4]) return;
+  const [, prefix, number, scale, suffix] = match;
+  return { amount: Number(number) * (scale === '万' ? 10_000 : scale === '亿' ? 100_000_000 : 1),
+    currency: prefix || suffix === '美元' || suffix === 'usd' ? 'USD' : 'CNY' };
+}
+
+const budgetMetric = /(?:项目|全期|年度|总)?预算(?:上限|额度|目标)?|\bbudget(?: cap| ceiling)?\b/iu;
+const costMetric = /(?:(?:预计|预估|测算|实际|折后|净|全期|全租期|总)(?:总|净)?)(?:成本|支出)|(?:现行|当前|现有|最终)?报价|\b(?:projected|actual|total|net) (?:cost|spend)\b/iu;
+const savingsMetric = /预算结余|预算余量|预算差额|(?:较|比|低于).{0,12}预算|节省|结余|留(?:出|有).{0,22}余量|\b(?:below budget|budget headroom|budget savings)\b/iu;
+const rentFreeMetric = /免租(?:期|时间|安排|条件)?|\brent[ -]free\b/iu;
+
+function moneyPeriod(clause: string) {
+  if (/每月|月度|月均|\bmonthly\b|per month/iu.test(clause)) return 'month';
+  if (/每季|季度|季均|\bquarterly\b|per quarter/iu.test(clause)) return 'quarter';
+  if (/每年|年度|全年|年均|\bannual(?:ly)?\b|per year/iu.test(clause)) return 'year';
+  if (/全期|全租期|\bfull[ -]term\b/iu.test(clause)) return 'term';
+}
+
+function differenceFromDocument(source: string, proposed: string, amounts: ReadonlySet<string>, periods: readonly string[],
+  named: (text: string) => readonly string[]) {
+  if (amounts.size !== 1 || periods.length || !savingsMetric.test(proposed)
+    || /超(?:出|过)(?:了)?预算|超支|增加|少于|多于|(?:节省|结余).{0,12}(?:增加|增长)/u.test(proposed)) return false;
+  const target = moneyValue([...amounts][0]);
+  if (!target || target.amount < 0) return false;
+  const candidates = copyClauses(source).filter(clause => !clause.includes('|'));
+  const read = (metric: RegExp, exclude: RegExp) => {
+    const entries = candidates.filter(clause => metric.test(clause) && !exclude.test(clause) && !savingsMetric.test(clause))
+      .flatMap(clause => [...clause.matchAll(arabicMeasure)].flatMap(([token]) => {
+        const money = moneyValue(token);
+        return money ? [{ ...money, period: moneyPeriod(clause), subjects: named(clause) }] : [];
+      }));
+    return [...new Map(entries.map(entry => [JSON.stringify(entry), entry])).values()];
+  };
+  const [budget, ...otherBudgets] = read(budgetMetric, costMetric);
+  const [cost, ...otherCosts] = read(costMetric, budgetMetric);
+  if (!budget || !cost || otherBudgets.length || otherCosts.length) return false;
+  const qualifiers = [budget.period, cost.period, moneyPeriod(proposed)].filter(Boolean);
+  if (new Set(qualifiers).size > 1 || qualifiers.some(period => period !== 'term') && (!budget.period || !cost.period)) return false;
+  const scope = [budget.subjects, cost.subjects, named(proposed)].filter(subjects => subjects.length);
+  return new Set(scope.map(subjects => [...subjects].sort().join('\n'))).size <= 1
+    && budget.currency === cost.currency && cost.currency === target.currency
+    && Math.abs(budget.amount - cost.amount - target.amount) < .00001;
+}
+
+function authoredMeasureMatches(clause: string, context: string, amounts: ReadonlySet<string>, periods: readonly string[],
+  subjects: readonly string[], records: readonly QuantifiedEvidence[]) {
+  if (amounts.size !== 1 || qos.test(clause) || fullPeriod.test(clause) || comparisonLanguage.test(clause)
+    || /或|及.{0,12}(?:预算|报价|成本|支出)|以及|与.{0,12}(?:同为|均为)|\bor\b/iu.test(context)) return false;
+  const measures = [budgetMetric, costMetric, rentFreeMetric];
+  const metric = measures.find(candidate => candidate.test(context));
+  if (!metric || measures.filter(candidate => candidate.test(context)).length !== 1) return false;
+  const amount = [...amounts][0];
+  const target = moneyValue(amount);
+  const matches = records.filter(record => {
+    if (record.fact?.marketUse || record.fact && record.fact.source !== 'document' && record.fact.source !== 'brief'
+      || !metric.test(record.label) || !sameSubjects(subjects, record, clause)
+      || quantityRelation(clause) !== quantityRelation(record.wording) || !directionMatches(clause, record.wording)
+      || periods.length !== record.periods.size || !periods.every(period => record.periods.has(period))) return false;
+    return [...record.amounts].some(value => {
+      if (value === amount) return true;
+      const money = moneyValue(value);
+      return target && money && target.currency === money.currency && target.amount === money.amount;
+    });
+  });
+  return matches.length > 0 && new Set(matches.map(record => [...record.subjects].sort().join('\n'))).size === 1;
+}
+
+const namedClient = /(?:客户|合作方|拟引入企业|拟签约企业)\s*[:：]\s*([\p{L}\p{N}·&-]{2,32})|[「“《]([^」”》\n]{2,32}(?:科技|资本|银行|保险|控股|集团|公司))[」”》]/gu;
+const namedCommercialParty = /(?:与|和|邀请|邀约|引入|对接|将|由|客户为|企业为)([\p{Script=Han}]{2,18}(?:科技|资本|保险|银行|证券|控股|集团|公司|律师事务所))(?=列为|作为|参与|签约|对接|洽谈|合作|提供|入驻|负责|[，。；、\s]|$)/gu;
+const strongEntity = new RegExp(documentEntity.source, 'gu');
+const ungroundedNamedEntity = (clause: string, source: string) => {
+  const reference = normalizedClause(source);
+  const known = (name: string) => reference.includes(normalizedClause(name));
+  return [...clause.matchAll(namedClient), ...clause.matchAll(namedCommercialParty)].some(match => !known(match[1] ?? match[2]))
+    || [...clause.matchAll(strongEntity)].some(([entity]) => {
+      const name = entity.replace(/^(?:(?:建议|联系|协同|协调|由|与|和|对接|联合|采用|面向|优先|通过|请|邀请|邀请函|对照|比选|核对|选择|支持|申请|以|将|拟|在|向|包括|重点|各|开展|参与))+/u, '');
+      return !known(name) && !/^(?:行业|主管|各|本|该|相关|内部|项目|管理|评审|招聘|校招|候选|办公)?(?:大学|学院|协会|委员会|写字楼|商务区|金融区|商圈)$/u.test(name);
+    });
+};
+
+function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger, document = false, requireCalculatedCost = false, allowOfficeTerms = false) {
+  if (ledgerPrivateMarkers.test(value)) return;
+  const source = trustedCopyEvidence(evidence);
+  if ((document || hasExplicitPitchConstraint(source)) && !pitchPolarityMatches(value, source)) return;
   const originals = copyClauses(source);
   const exact = new Set(originals.map(normalizedClause));
   const knownProperties = [source, ...ledger.propertyNames].join('\n');
@@ -350,16 +431,17 @@ function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger,
     const subjects = named(clause);
     const relative = claimedComparison(clause, subjects);
     if (mentions.size && !exactOriginal) {
-      if (count !== mentions.size) return;
+      if (!document && count !== mentions.size) return;
       const periods = [...new Set(periodMeasures(withKnownProperties(clause, entities)))];
       const amounts = new Set([...mentions].filter(mention => !periods.includes(mention)));
       const context = metricCore(remainder);
       records ??= buildRecords();
       const matches = records.filter(record => (!calculatedCost || record.fact?.source === 'comparison' && fullTermCost.test(record.fact.label))
         && factMatchesClause(record, clause, context, subjects, amounts, periods, relative));
-      if (!matches.length) return;
-      if (!subjects.length && new Set(matches.map(match => [...match.subjects].sort().join('\n'))).size !== 1) return;
-      if (matches.every(match => match.fact?.marketUse)) {
+      if (!matches.length && !(document && (authoredMeasureMatches(clause, context, amounts, periods, subjects, records)
+        || differenceFromDocument(source, clause, amounts, periods, named))) && !pitchExplicitBoundMatches(clause, source)) return;
+      if (matches.length && !subjects.length && new Set(matches.map(match => [...match.subjects].sort().join('\n'))).size !== 1) return;
+      if (matches.length && matches.every(match => match.fact?.marketUse)) {
         const used = new Map(matches.flatMap(({ fact }) => fact?.marketUse ? [[JSON.stringify(fact.marketUse), fact.marketUse]] : []));
         if (used.size !== 1) return;
         for (const [key, usage] of used) marketUses.set(key, usage);
@@ -370,37 +452,31 @@ function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger,
     const unsupported = certification.test(clause) || unsupportedFact.test(assertion) || endorsement.test(clause)
       || officialSupport.test(clause) || englishInstitution.test(clause) || rank.test(clause);
     if (unsupported || quantity.test(remainder) || englishQuantity.test(remainder)
-      || documentMoney.test(remainder) || document && hasDocumentRule(clause)) return;
+      || documentMoney.test(remainder)) return;
     if (document && (documentCount.test(remainder) || documentDate.test(remainder)
-      || !ledger.office && officePitchContent.test(remainder))) return;
-    if (document && documentEntity.test(remainder) && !source.includes(remainder.trim())) return;
+      || !ledger.office && !allowOfficeTerms && officePitchContent.test(remainder))) return;
+    if (document && ungroundedNamedEntity(clause, source)) return;
   }
   return [...marketUses.values()];
 }
 
-export function hasDocumentRule(value: string) {
-  const text = value.normalize('NFKC');
-  return chineseDocumentRule.test(text) || chineseRuleAction.test(text) || englishDocumentRule.test(text);
-}
+export const hasDocumentRule = hasExplicitPitchConstraint;
 
-/** Keep the conditions and authority attached to a sourced permission or obligation. */
-export function hasUngroundedPitchRule(value: string, evidence: string, ledger: VerifiedFactLedger) {
-  if (!hasDocumentRule(value)) return false;
-  const sentences = (text: string) => text.split(/[。！？!?；;\r\n]+|\.(?=\s|$)/u).map(normalizedClause);
-  const originals = new Set(sentences(trustedCopyEvidence(evidence, ledger)));
-  return sentences(value).some(sentence => hasDocumentRule(sentence) && !originals.has(sentence));
+export function hasUngroundedPitchRule(value: string, evidence: string) {
+  return !pitchPolarityMatches(value, trustedCopyEvidence(evidence));
 }
 
 /** Require the complete source clause for new measurable, attributed or normative copy. */
-export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage, { factLedger }: LedgerBoundary = {}) {
-  if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true) !== undefined;
+export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage,
+  { factLedger, allowOfficeTerms }: LedgerBoundary & { allowOfficeTerms?: boolean } = {}) {
+  if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true, false, allowOfficeTerms) !== undefined;
   const clauses = (text: string) => text.normalize('NFKC').split(/[。!?;、\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
     .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const known = new Set(clauses(evidence).map(clause => clause.toLowerCase()));
-  if (!safeModelCopy(value, { language, propertyEvidence: evidence })) return false;
+  if (!safeModelCopy(value, { language, propertyEvidence: evidence }) || !pitchPolarityMatches(value, evidence)) return false;
   return clauses(value).every(clause => known.has(clause.toLowerCase())
     || !(protectedClause(clause) || documentCount.test(clause) || documentEntity.test(clause)
-      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause) || hasDocumentRule(clause)));
+      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause)) || pitchExplicitBoundMatches(clause, evidence));
 }
 
 export function verifiedAdvisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
@@ -425,12 +501,14 @@ export function safeRefinedText(next: unknown, original: string, maxLength: numb
     || !safeModelCopy(trimmed, boundary)) return;
   // Lock the whole fact-bearing clause so the same numeral cannot get a different sign, unit or building.
   const facts = (text: string) => text.split(/[。！？；;\r\n]+|(?<=[.!?])\s+(?=\p{Lu})/u).map(clause => clause.trim()).filter(protectedClause);
+  if (!pitchPolarityMatches(trimmed, [original, evidence].filter(Boolean).join('\n'))) return;
   const before = facts(original);
   const after = facts(trimmed);
   const supplied = new Set(evidence ? facts(evidence) : []);
   let index = 0;
   for (const clause of after) {
     if (clause === before[index]) index++;
+    else if (pitchExplicitBoundMatches(clause, before[index] ?? '')) index++;
     else if (!supplied.delete(clause)) return;
   }
   if (index === before.length) return trimmed;

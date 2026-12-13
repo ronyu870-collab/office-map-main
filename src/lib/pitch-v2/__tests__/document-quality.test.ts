@@ -126,12 +126,12 @@ const source = `# 某科技企业北京总部 2,200 ㎡ 办公选址与 36 个�
 2. **授权谈判底线**：授权顾问团队以 1,765.5 万元净成本目标及 5 个月免租 + 44 万元装补口径启动正式报价拉锯。
 3. **前置工程核验**：下周二安排 IT 与行政团队携设计方赴望京智汇中心做机房双路配电与消防点位复尺。`;
 
-it('retains the ordinary authorization action and continues to omit private price limits', () => {
+it('retains public authorization and price limits while masking explicitly internal limits', () => {
   expect(cleanPitchText(source)).toMatchObject({ privateMaterial: false, text: expect.stringContaining('授权谈判底线') });
   expect(cleanPitchText('## 内部底线\n每月 77 万元\n## 公开信息\n启动谈判').text).not.toContain('77');
-  expect(cleanPitchText('谈判底线每月 80 万元').text).toBe('');
-  expect(cleanPitchText('**授权谈判底线**：每月 80 万元').text).toBe('');
-  expect(cleanPitchText('## 授权谈判底线\n每月 80 万元\n## 公开信息\n启动谈判').text).not.toContain('80');
+  expect(cleanPitchText('谈判底线每月 80 万元').text).toContain('80 万元');
+  expect(cleanPitchText('**授权谈判底线**：每月 80 万元').text).toContain('80 万元');
+  expect(cleanPitchText('## 授权谈判底线\n每月 80 万元\n## 公开信息\n启动谈判').text).toContain('80 万元');
 });
 
 it('generates and exports grounded Markdown visuals, action copy and one themed agenda', async () => {
@@ -148,9 +148,9 @@ it('generates and exports grounded Markdown visuals, action copy and one themed 
   expect(agenda[0].items.map(item => item.title)).not.toContain(original.title);
   expect(original.slides.filter(slide => slide.kind === 'scenario-options')).toEqual([]);
   const chartSlides = original.slides.filter(slide => slide.kind === 'chart-insight');
-  expect(chartSlides.map(slide => slide.chart.type)).toEqual(['line', 'line', 'waterfall']);
+  expect(chartSlides.map(slide => slide.chart.type)).toEqual(['combo', 'line', 'waterfall']);
   expect(chartSlides[0].chart.series[1].values).toEqual([218, 212, 206, 198]);
-  expect(chartSlides[1].chart.series[1].values).toEqual([19.5, 20.1, 20.8, 21.4]);
+  expect(chartSlides[1].chart.series[0].values).toEqual([19.5, 20.1, 20.8, 21.4]);
   expect(chartSlides[2].chart.series[0].values).toEqual([1956.2, -128.7, -44, -18, 1765.5]);
   expect(original.slides.find(slide => slide.kind === 'funnel-stages')).toMatchObject({
     diagram: { measure: { unit: '栋', values: [28, 12, 6, 3, 1] } },
@@ -173,7 +173,12 @@ it('generates and exports grounded Markdown visuals, action copy and one themed 
   }
   const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(warm), exportPitchV2Pdf(warm)]);
   const zip = await JSZip.loadAsync(pptx, { checkCRC32: true });
-  expect(Object.keys(zip.files).filter(name => /^ppt\/charts\/chart\d+\.xml$/.test(name))).toHaveLength(3);
+  expect(Object.keys(zip.files).filter(name => /^ppt\/charts\/chart\d+\.xml$/.test(name))).toHaveLength(2);
+  for (const page of chartSlides.slice(0, 2)) {
+    const part = await zip.file(`ppt/slides/slide${warm.slides.findIndex(item => item.id === page.id) + 1}.xml`)!.async('string');
+    expect(part).toContain('<p:grpSp>');
+    expect(page.insights.every(note => note.body !== '—')).toBe(true);
+  }
   expect((await PDFDocument.load(pdf)).getPageCount()).toBe(warm.slides.length);
   const displayed = await Promise.all(warm.slides.map((_, index) => zip.file(`ppt/slides/slide${index + 1}.xml`)!.async('string')));
   const text = displayed.join('').replace(/<[^>]+>/g, '').replace(/\u00a0/g, ' ');

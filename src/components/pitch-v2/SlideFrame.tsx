@@ -3,7 +3,8 @@
 import { pitchMediaFallback } from '@/src/lib/pitch-v2/image-source';
 import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { pitchPhotoPosition } from '@/src/lib/pitch-v2/photo-framing';
-import { pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
+import { estimatePitchTextWidth, pitchTextLeading, wrapPitchTextRuns } from '@/src/lib/pitch-v2/text-layout';
+import { encodePitchRuns, pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
 import type { CSSProperties, ReactNode } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { pitchAtelierShade, pitchCanvas, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox } from '@/src/lib/pitch-v2/themes';
@@ -32,10 +33,16 @@ export function SlideFrame({ page, thumbnail = false, children }: {
     {page.marks.map((mark, i) => {
       const box = 'box' in mark ? boxStyle(mark.box) : undefined;
       switch (mark.kind) {
-        case 'text':
+        case 'text': {
+          const text = mark.fixedLines || mark.balanced ? wrapPitchTextRuns(mark.text, mark.box.w - (mark.bold ? .5 : .1),
+            line => estimatePitchTextWidth(line, mark.size), mark.balanced).map(encodePitchRuns).join('\n') : mark.text;
+          const lineCount = text.split('\n').length;
+          // Leave room for the descenders of CJK serif fallbacks at large viewport scales.
+          const leading = Math.min(pitchTextLeading, (mark.box.h / mark.size - (mark.serif ? .08 : 0)) / lineCount);
           return <div key={i} className={styles.slideText} style={{ ...box, color: mark.color, textAlign: mark.align,
-            fontSize: displaySize(mark.size), fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
-          }}><DisplayText value={mark.text} accent={mark.emphasisColor ?? page.palette.accent} /></div>;
+            fontSize: displaySize(mark.size), ...(lineCount > 1 && { lineHeight: leading }), fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
+          }}><DisplayText value={text} accent={mark.emphasisColor ?? page.palette.accent} /></div>;
+        }
         case 'surface':
           return <div key={i} aria-hidden="true" className={styles.slideMark} style={{ ...box, background: mark.color,
             opacity: mark.opacity, outline: mark.stroke ? `1px solid ${mark.stroke}` : undefined, outlineOffset: -1, borderRadius: mark.shape === 'circle' ? '50%' : undefined }} />;

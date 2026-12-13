@@ -1,3 +1,4 @@
+import { pitchCoverStyles } from '@/src/lib/pitch-v2/theme-covers';
 import type { PitchScenario } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchThemeId, SlideKind } from '@/src/lib/pitch-v2/types';
 
@@ -11,18 +12,7 @@ export const scenarioNames: Record<PitchScenario, string> = {
   'quarterly-brief': '季度市场简报',
 };
 
-export const themeNames: Record<PitchThemeId, string> = {
-  'colliers-official': '高力官方',
-  'warm-atelier': '暖石金画册',
-  'pine-editorial': '国际咨询墨翠',
-  'obsidian-bronze': '投行黑曜陶土',
-  'swiss-slate': '瑞士石板',
-  'warm-editorial': '暖纸咨询风',
-  'modern-slate': '现代清爽灰',
-  'executive-navy': '沉稳商务蓝灰',
-  'architectural-stone': '建筑暖石',
-  'colliers-ink': '高力墨蓝',
-};
+export const themeNames = Object.fromEntries(Object.entries(pitchCoverStyles).map(([id, style]) => [id, style.name])) as Record<PitchThemeId, string>;
 
 export const slideNames: Record<SlideKind, string> = {
   cover: '方案封面',

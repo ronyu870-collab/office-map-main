@@ -337,10 +337,18 @@ async function verifyBrowser(origin, path) {
         });
         await page.getByRole('button', { name: '生成方案（1个）' }).click();
         await page.waitForURL(origin + '/intelligence/proposal');
-        const draft = await page.evaluate(oldStorage => {
-          const record = JSON.parse(sessionStorage.getItem(`colliers:intelligence-proposal-draft:${oldStorage ? 'v1' : 'v2'}`));
-          return oldStorage ? record : record?.draft;
-        }, baseline);
+        // The synthetic login uses the same UUID for real user, effective user and session.
+        const scope = JSON.stringify([id, id, role, id]);
+        const { record, legacy } = await page.evaluate(({ baseline, scoped, scope }) => {
+          const prefix = 'colliers:intelligence-proposal-draft:';
+          const key = baseline ? 'v1' : scoped ? 'v3:' + encodeURIComponent(scope) : 'v2';
+          return { record: JSON.parse(sessionStorage.getItem(prefix + key)), legacy: sessionStorage.getItem(prefix + 'v2') };
+        }, { baseline, scoped, scope });
+        if (scoped) {
+          assert.equal(record?.scope, scope, 'the draft must belong to this account, role and login');
+          assert.equal(legacy, null, 'the old single-slot draft must be cleared');
+        }
+        const draft = baseline ? record : record.draft;
         if (scoped) assert.match(draft.proposalReference, /^[a-f0-9-]{36}$/);
         assert.deepEqual(draft.items.map(row => row.buildingId), [project]);
         assert.equal(draft.requirement.parsed.locations[0].normalizedSubmarket, '望京');

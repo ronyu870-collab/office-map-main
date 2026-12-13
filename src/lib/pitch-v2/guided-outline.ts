@@ -1,3 +1,5 @@
+import { pitchCoverStyles } from './theme-covers';
+import { inferDirectorProfile } from './director-profile';
 import { pitchDocumentPair } from './document-copy';
 import { balancePitchRhythm, createDocumentShell } from './business-slides';
 import { createDocumentPage } from './document-page';
@@ -56,7 +58,11 @@ const profiles: Record<PitchScenario, { title: readonly [string, string]; roles:
   'single-building': { title: ['项目推介', 'Building proposal'], roles: [executive, highlight, value, market, options, roadmap, fees, team, caseStudy, ...officeDetail] },
   'quarterly-brief': { title: ['写字楼季度市场简报', 'Quarterly office market brief'], roles: [executive, market, options, roadmap, ...officeDetail, highlight, value] },
   'executive-report': { title: ['商务汇报', 'Business update'], roles: [executive, reportDetail[0], options, reportDetail[1], roadmap, team, ...reportDetail.slice(2)] },
-  'general-document': { title: ['自由主题 / 文档转 PPT', 'General topic / Document to PPT'], roles: [] },
+  'general-document': { title: ['工作汇报', 'Business update'], roles: [executive,
+    ['context', 'freeform', '明确目标与限制条件', 'Establish the objective and constraints'],
+    ['analysis', 'key-points', '梳理关键问题与判断依据', 'Identify the issues and supporting evidence'],
+    options, roadmap, team,
+  ] },
   'project-review': { title: ['项目复盘与推进方案', 'Project review and action plan'], roles: [executive, caseStudy, roadmap, reportDetail[5], options, team, ...reportDetail.filter(role => role[0] !== 'lessons')] },
 };
 
@@ -97,7 +103,7 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   const profile = profiles[scenario];
   const make = ([id, kind, zh, en]: Role): OutlineSlideDraft => {
     const title = pitchCopy(language, zh, en);
-    return { id, kind, title, purpose: title, variant: (theme === 'colliers-official' && officialVariants[kind]) || variants[kind]! };
+    return { id, kind, title, purpose: title, variant: kind === 'cover' ? pitchCoverStyles[theme].variant : (theme === 'colliers-official' && officialVariants[kind]) || variants[kind]! };
   };
   const cover = make(['opening', 'cover', ...profile.title]);
   const internal = isNonOfficePitchScenario(scenario);
@@ -125,9 +131,21 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
     title: cover.title,
     slides: pageCount === 1 ? [{ ...make(executive), title: cover.title }] : [cover, make(executive)],
   };
+  if (scenario === 'general-document' && brief && inferDirectorProfile(brief.prompt, brief.material).domain === 'people-organization') {
+    const roles: Role[] = [executive,
+      ['hiring-goals', 'key-points', '先确认招聘目标与岗位需求', 'Confirm the hiring objectives and roles'],
+      ['candidate-pool', 'freeform', '按目标人群选择校招渠道', 'Choose channels for the target applicants'],
+      ['hiring-flow', 'process-flow', '串起筛选、面试与录用流程', 'Connect screening, interviews and offers'],
+      ['hiring-review', 'timeline', '确定进度检查与复盘节点', 'Set the checkpoints and review cadence'],
+      team,
+    ];
+    const body = roles.slice(0, pageCount - 2).map(make);
+    if (pageCount <= 8) return { title: cover.title, slides: [cover, ...body, close] };
+  }
   let roles = short && pageCount >= 4
     ? [executive, priority, ...profile.roles.filter(role => role[0] !== executive[0] && role[0] !== priority[0])]
     : [...profile.roles];
+  if (scenario === 'general-document' && pageCount <= 4) roles = profile.roles.slice();
   if (!short && officePriority) roles.splice(2, 0, officePriority);
   if (trends.length) roles.splice(2, 0, ...trends.filter(role => !roles.includes(role)));
   if (internal && brief) {

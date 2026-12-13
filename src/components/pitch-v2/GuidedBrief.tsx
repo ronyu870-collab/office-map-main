@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronDown } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { documentIntakeSummary, documentLanguage, documentTheme, markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
@@ -7,6 +7,7 @@ import { cleanPitchText, MAX_PITCH_BRIEF_LENGTH } from '@/src/lib/pitch-v2/intak
 import { pitchLanguageLabels, pitchTones, type PitchLanguage, type PitchTone } from '@/src/lib/pitch-v2/locale';
 import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import type { PitchPresetId } from '@/src/lib/pitch-v2/sample-deck';
+import { BriefSourceReview } from './BriefSourceReview';
 import { BriefAttachments } from './BriefAttachments';
 import { themeNames } from './labels';
 import { ScenarioChooser } from './ScenarioChooser';
@@ -32,7 +33,11 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const [expandedText, setExpandedText] = useState(false);
   const language = draft.language ?? draft.interview?.language;
   const materials = draft.attachments?.flatMap(file => file.text ? [{ name: file.name, text: file.text }] : []);
-  const source = markdownSource(cleanPitchText(draft.prompt).text, materials);
+  const prepared = useMemo(() => cleanPitchText(draft.prompt), [draft.prompt]);
+  const source = markdownSource(prepared.text, materials);
+  const redactions = [{ source: '演示需求', summary: prepared.redaction },
+    ...draft.attachments?.map((file, index) => ({ source: `附件 ${index + 1}`, summary: file.redaction })) ?? []];
+  const redactionCount = redactions.reduce((total, entry) => total + (entry.summary?.count ?? 0), 0);
   const intake = documentIntakeSummary(source);
   const hasSource = Boolean(sourceLabel || draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
   const explicitScenario = draft.selectedScenario;
@@ -48,7 +53,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
   const pageChoices = [...new Set([4, 8, 12, 18, ...(effectivePages ? [effectivePages] : [])])].sort((a, b) => a - b);
   const audience = draft.audience ?? draft.interview?.prepared?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value
     ?? draft.generatedFrom?.intake?.answers.find(answer => /^(?:general-)?audience$/.test(answer.id))?.value ?? '';
-  const structuredMarkdown = direct && source?.documents[source.primary]?.format === 'markdown';
+  const canUseOriginal = Boolean(direct && source);
   const hasLongText = draft.prompt.length > 220 || draft.prompt.split('\n').length > 5;
   const hasTextFiles = Boolean(materials?.length);
   const displayLanguage = direct && !draft.languageLocked ? inferredLanguage ?? 'zh' : language;
@@ -75,6 +80,22 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
             onChange={event => onChange({ prompt: event.target.value })} />
         </BriefAttachments>
       </div>
+      {redactionCount > 0 && <details className={styles.privacyStrip}>
+        <summary>精准保密保护 · <span>已遮蔽 {redactionCount} 处敏感信息</span><small>其余公开条款照常用于策划和生成</small></summary>
+        <ul>{redactions.flatMap(({ source, summary }) => summary?.locations.map(({ kind, line, chapter, sheet }, index) =>
+          <li key={source + index}>{source} · {sheet ? `工作表 ${sheet} · ` : ''}{chapter ? `第 ${chapter} 章 · ` : ''}第 {line} 行 ·
+            {kind === 'credential' ? ' 凭据' : kind === 'contact' ? ' 个人信息' : ' 保密条款'}</li>) ?? [])}</ul>
+      </details>}
+      <fieldset className={styles.modeCards}><legend>制作模式</legend>
+        {(['enrich','faithful'] as const).map(mode => <label key={mode} data-selected={(canUseOriginal && draft.documentMode === 'faithful' ? 'faithful' : 'enrich') === mode}>
+          <input type="radio" name="document-mode" value={mode} disabled={disabled || reading || mode === 'faithful' && !canUseOriginal}
+            checked={(canUseOriginal && draft.documentMode === 'faithful' ? 'faithful' : 'enrich') === mode}
+            onChange={() => onChange({ documentMode: mode })} />
+          <strong>{mode === 'enrich' ? 'AI 深度策划与润色' : '忠实原稿直排'}</strong>
+          <span>{mode === 'enrich' ? '推荐 · 提炼结论、规划页序与图表' : canUseOriginal ? '按原有章节和措辞排版' : '导入原稿后可选'}</span>
+        </label>)}
+      </fieldset>
+      <BriefSourceReview prompt={prepared.text} attachments={draft.attachments} />
       {(intake || reading || hasTextFiles || hasLongText) && <div className={styles.materialReview}>
         <div className={styles.materialStatus}>
           <p role="status">{reading ? '正在读取附件…' : intake
@@ -126,10 +147,6 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
       <InterviewNotices notices={draft.interview?.notices.filter(({ code }) => code !== 'document-structure')} />
       {error && <p className={styles.statusNotice} role="alert">{error}</p>}
       <div className={styles.guidedSubmit}>
-        {structuredMarkdown && <button type="button" className={styles.faithfulOption} aria-pressed={draft.documentMode === 'faithful'}
-          disabled={disabled || reading} onClick={() => onChange({ documentMode: draft.documentMode === 'faithful' ? 'enrich' : 'faithful' })}>
-          忠实原稿
-        </button>}
         <div className={styles.guidedActions}>
           {stage && <button type="button" className={styles.textAction} onClick={onCancel}>取消</button>}
           {draft.interview?.prepared && draft.interview.questions.length > 0 && !stage

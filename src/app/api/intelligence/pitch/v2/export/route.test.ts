@@ -84,6 +84,36 @@ describe('Pitch Studio V2 export security', () => {
     expect((await post({ deck, format: 'pptx' })).status).toBe(403);
   });
 
+  it.each([
+    [false, false, 403, 1], [true, false, 403, 2], [true, true, 200, 2],
+  ] as const)('checks client permission before and after rendering (%s → %s)', async (initial, final, status, calls) => {
+    let checks = 0;
+    const organizationId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const log = audit.getMockImplementation()!;
+    audit.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.endsWith('/rpc/pitch_v2_draft_scope')) return Response.json(organizationId);
+      if (path.endsWith('/rpc/pitch_studio_access')) {
+        const canClientExport = checks++ === 0 ? initial : final;
+        return Response.json({ scopes: [{ organizationId, canGenerate: true, canClientExport }] });
+      }
+      return log(input, init);
+    });
+    const slide = { id: 'report', title: '年度回顾', kind: 'cover', variant: 'minimal-center',
+      recommendation: '年度计划', speakerNotes: '内部口播 8765432' };
+    const response = await post({ deck: { title: '年度回顾', themeId: 'swiss-slate', slides: [slide] },
+      format: 'pptx', audience: 'client' });
+    expect(response.status).toBe(status);
+    expect(checks).toBe(calls);
+    if (status === 403) {
+      expect(response.headers.get('Content-Disposition')).toBeNull();
+      expect(await response.text()).not.toContain('8765432');
+    } else {
+      const zip = await JSZip.loadAsync(await response.arrayBuffer());
+      for (const file of zip.file(/\.xml$/)) expect(await file.async('string')).not.toContain('8765432');
+    }
+  });
+
   it('rechecks authority before sending rendered bytes', async () => {
     mocks.authority.mockResolvedValueOnce(access).mockResolvedValueOnce({ ...access, permissionRevision: 'revoked' });
     const response = await post({ deck: { ...deck, slides: [deck.slides[0]] }, format: 'pptx' });

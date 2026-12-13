@@ -1,12 +1,13 @@
-import { useRef, useState } from 'react';
-import { isRestrictedTeamSlide, readTeamSlide, reusablePitchSlide, teamSourceError, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
+import { useEffect, useRef, useState } from 'react';
+import { isRestrictedTeamSlide, readTeamSlide, teamSlideSkeleton, extractPitchReference, teamSourceError, teamSlidesSchema, type TeamSlide, type TeamSlideSource } from '@/src/lib/pitch-v2/team-slides';
 import type { PitchDeck, PitchSlide } from '@/src/lib/pitch-v2/types';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { auditPitchDeck } from '@/src/lib/pitch-v2/visual-audit';
 import { pitchHeaders } from './client';
 
 const path = '/api/intelligence/pitch/v2/team-slides';
 const localKey = (account?: string) => 'pitch-v2-team-slides:' + (account ? encodeURIComponent(account) : 'preview');
-const offline = [401, 502, 503, 504];
+const offline = [502, 503, 504];
 
 function localSlides(account?: string): TeamSlide[] {
   try {
@@ -42,6 +43,18 @@ export function useTeamSlides(account?: string) {
   const sequence = useRef(0);
   const saveAttempt = useRef<{ key: string; id: string }>(null);
 
+  const [displayedAccount, setDisplayedAccount] = useState(account);
+  const owner = useRef(account);
+  useEffect(() => {
+    if (owner.current === account) return;
+    owner.current = account;
+    sequence.current++;
+    saveAttempt.current = null;
+    setDisplayedAccount(account);
+    setLocal(localSlides(account));
+    setRemote([]);
+  }, [account]);
+
   function persist(items: TeamSlide[]) {
     setLocal(items);
     try { localStorage.setItem(localKey(account), JSON.stringify(items)); return true; }
@@ -59,22 +72,34 @@ export function useTeamSlides(account?: string) {
   async function save(source: PitchSlide, provenance?: TeamSlideSource, context?: Pick<PitchDeck, 'scenario' | 'themeId'>) {
     if (operation.current) return;
     if (isRestrictedTeamSlide(source, provenance)) return teamSourceError;
-    const slide = reusablePitchSlide(source);
+    const slide = teamSlideSkeleton(source);
+    const profile = context?.scenario && !auditPitchDeck({ ...context, title: source.title, slides: [source] }).length
+      ? extractPitchReference(source, context.scenario, 100) : undefined;
     if (!slide) return '请补全页面';
     const current = [...new Map([...localSlides(account), ...local].map(item => [item.id, item])).values()];
-    if ([...remote, ...current].some(item => JSON.stringify(item.slide) === JSON.stringify(slide))) return '已收藏';
+    const matches = (item: TeamSlide) => JSON.stringify(item.slide) === JSON.stringify(slide);
+    const existing = current.find(matches);
+    if (existing && account && !navigator.onLine) return '离线暂存本机，联网后可同步到团队';
+    if (remote.some(matches)) {
+      if (existing) persist(current.filter(item => item.id !== existing.id));
+      return '已收藏';
+    }
+    if (existing && !account) return '已收藏';
+    const reference = existing ? existing.referenceProfile : profile;
     const key = JSON.stringify([account, slide, context]);
-    if (saveAttempt.current?.key !== key) saveAttempt.current = { key, id: crypto.randomUUID() };
+    if (saveAttempt.current?.key !== key) saveAttempt.current = { key, id: existing?.id ?? crypto.randomUUID() };
     const { id } = saveAttempt.current;
     operation.current = true;
     setBusy(true);
     sequence.current++;
     try {
-      const response = await teamFetch(account, { method: 'POST', body: JSON.stringify({ id, slide, source: provenance, ...context }) });
+      const response = await teamFetch(account, { method: 'POST', body: JSON.stringify({ id, slide, source: provenance, ...(reference && { scenario: reference.scenario, themeId: context?.themeId, tags: reference.reference_tags }) }) });
+      if (owner.current !== account) return;
       if (!response) {
+        if (existing) return '已存本机';
         saveAttempt.current = null;
         if (current.length >= 60) return '本机收藏已满';
-        return persist([{ id, slide, canDelete: true }, ...current]) ? '已存本机' : '仅本页暂存';
+        return persist([{ id, slide, canDelete: true, referenceProfile: reference }, ...current]) ? '已存本机' : '仅本页暂存';
       }
       if (!response.ok) {
         if (response.status !== 408) saveAttempt.current = null;
@@ -84,6 +109,7 @@ export function useTeamSlides(account?: string) {
       const result = readTeamSlide(response.payload);
       if (!result) return '收藏失败';
       saveAttempt.current = null;
+      if (existing) persist(current.filter(item => item.id !== existing.id));
       setRemote(items => [result, ...items.filter(item => item.id !== id)]);
       return '已收藏';
     } finally {
@@ -103,6 +129,7 @@ export function useTeamSlides(account?: string) {
     sequence.current++;
     try {
       const response = await teamFetch(account, { method: 'DELETE' }, '?id=' + encodeURIComponent(id));
+      if (owner.current !== account) return;
       if (!response?.ok) return response?.status === 403 ? '没有删除权限'
         : response?.status === 408 && typeof response.payload?.error === 'string' ? response.payload.error : '删除失败';
       setRemote(items => items.filter(item => item.id !== id));
@@ -113,5 +140,9 @@ export function useTeamSlides(account?: string) {
     }
   }
 
-  return { items: [...remote, ...local], busy, refresh, save, remove };
+  const sync = account ? (id: string) => {
+    const item = local.find(entry => entry.id === id);
+    return item ? save(item.slide) : Promise.resolve(undefined);
+  } : undefined;
+  return { sync, localIds: local.map(item => item.id), items: displayedAccount === account ? [...remote, ...local] : [], busy, refresh, save, remove };
 }

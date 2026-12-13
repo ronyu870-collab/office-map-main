@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
+import { clientEligibilitySchema, canShareProject } from '@/src/lib/pitch-v2/client-share';
 import { Button, Dialog } from '@/src/components/ui';
 import { ClientProposal } from './ClientProposal';
 import { ClientShareMenu } from './ClientShareMenu';
@@ -10,8 +11,6 @@ import { PitchRequestError } from './client';
 import styles from './approved-projects.module.css';
 
 const projectsSchema = z.object({ items: z.array(z.object({ id: z.uuid(), title: z.string(), is_test_data: z.boolean() })), next: z.uuid().nullable() });
-const eligibilitySchema = z.object({ projectVersion: z.number().int().positive(), audienceAllowed: z.boolean(),
-  pages: z.array(z.object({ reasons: z.array(z.string()) })) });
 type ListedProject = z.infer<typeof projectsSchema>['items'][number];
 
 export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentProjectId?: string; onClose: () => void }) {
@@ -22,7 +21,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   const [listError, setListError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [eligibility, setEligibility] = useState<{ id: string; report?: z.infer<typeof eligibilitySchema>; error?: string }>();
+  const [eligibility, setEligibility] = useState<{ id: string; report?: z.infer<typeof clientEligibilitySchema>; error?: string }>();
   const [checkingMaterials, setCheckingMaterials] = useState(false);
   const [generating, setGenerating] = useState(false);
   useEffect(() => {
@@ -47,7 +46,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
     const controller = new AbortController();
     void approvedProjectRequest({ action: 'export_eligibility', audience: 'client', projectId: selected }, false, '', controller.signal)
       .then(value => {
-        if (!controller.signal.aborted) setEligibility({ id: selected, report: eligibilitySchema.parse(value) });
+        if (!controller.signal.aborted) setEligibility({ id: selected, report: clientEligibilitySchema.parse(value) });
       }).catch(error => {
         if (!controller.signal.aborted) setEligibility({ id: selected, error: error instanceof PitchRequestError && error.status === 403
           ? '当前账号无法核对这个项目的对客权限。' : '暂时无法核对这个项目，请重试。' });
@@ -56,7 +55,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   }, [selected, retry]);
   const current = eligibility?.id === selected ? eligibility : undefined;
   const report = current?.report;
-  const eligible = report?.audienceAllowed && report.pages.length > 0 && report.pages.every(page => !page.reasons.length);
+  const eligible = report && canShareProject(report);
 
   return <Dialog open title="对客项目" size="lg" dismissible={!generating} onOpenChange={open => { if (!open) onClose(); }}>
     <div className={styles.form}>

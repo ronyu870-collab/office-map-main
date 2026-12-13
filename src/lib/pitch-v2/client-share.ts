@@ -3,6 +3,13 @@ import { z } from 'zod';
 export const clientShareDays = [1, 7, 30] as const;
 export const clientShareReceiptSchema = z.object({ id: z.uuid(), expiresAt: z.iso.datetime({ offset: true }) });
 
+export const clientEligibilitySchema = z.object({ projectVersion: z.number().int().positive(), audienceAllowed: z.boolean(),
+  pages: z.array(z.object({ reasons: z.array(z.string()) })) });
+
+export function canShareProject(report: z.infer<typeof clientEligibilitySchema>) {
+  return report.audienceAllowed && report.pages.length > 0 && report.pages.every(page => !page.reasons.length);
+}
+
 export const tourSlots = ['weekday-morning', 'weekday-afternoon', 'flexible'] as const;
 export const tourSlotLabels = {
   'weekday-morning': ['工作日上午', 'Weekday morning'],

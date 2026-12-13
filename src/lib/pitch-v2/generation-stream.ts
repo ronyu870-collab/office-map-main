@@ -20,6 +20,8 @@ export type PitchGenerationProgress =
   | { type: 'stage'; stage: 'evidence' }
   | { type: 'evidence_ready' }
   | { type: 'outline_ready'; outline: PitchGenerationOutline }
+  | { type: 'slide_writing'; slideId: string }
+  | { type: 'slide_retrying'; slideId: string }
   | PitchSlideReady;
 
 export type PitchGenerationEvent = PitchGenerationProgress
@@ -27,8 +29,11 @@ export type PitchGenerationEvent = PitchGenerationProgress
   | { type: 'error'; error: string; status: number; code?: string; recoverable: boolean };
 
 
+export function isPitchFallbackBody(page: Pick<PitchSlide, 'kind' | 'locked'>) {
+  return !page.locked && !['cover', 'agenda', 'chapter-divider', 'closing-contact'].includes(page.kind);
+}
+
 export function pitchFallbackPageIds(deck: PitchDeck): readonly string[] {
-  const generation = deck.generation;
-  if (generation?.fallbackPageIds) return generation.fallbackPageIds;
-  return generation?.fallback ? deck.slides.filter(page => generation.pageSources?.[page.id] !== 'ai').map(page => page.id) : [];
+  const failed = new Set(deck.generation?.fallbackPageIds);
+  return deck.slides.filter(page => failed.has(page.id) && isPitchFallbackBody(page)).map(({ id }) => id);
 }

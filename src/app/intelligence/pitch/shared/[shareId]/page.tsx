@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { PitchPresentation, PitchShareMessage } from '@/src/components/pitch-v2/PitchPresentation';
 import { pitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
+import { ShareUnlock } from '@/src/components/pitch-v2/ShareUnlock';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +23,8 @@ export default async function SharedPitchPage({ params }: { params: Promise<{ sh
   } catch {
     return <PitchShareMessage temporary />;
   }
+  if (snapshot?.status === 'locked') return <ShareUnlock shareId={id} />;
   if (snapshot?.status !== 'ready') return <PitchShareMessage />;
   return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt}
-    shareId={id} allowTourBooking={snapshot.allowTourBooking} />;
+    shareId={id} allowPdf={snapshot.allowPdf} allowTourBooking={snapshot.allowTourBooking} />;
 }

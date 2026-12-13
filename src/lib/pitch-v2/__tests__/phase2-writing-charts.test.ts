@@ -233,12 +233,12 @@ describe('Phase 2 writing and grounded export', () => {
     expect(byId(kpi.id)).toMatchObject({ kind: 'chart-insight', sourcePageIds: [kpi.id] });
     expect(byId('kpi-detail')).toMatchObject({ kind: 'kpi-showcase', sourcePageIds: [kpi.id] });
     expect(byId(cost.id)).toMatchObject({ kind: 'cost-waterfall', sourcePageIds: [cost.id] });
-    expect(byId(score.id)).toMatchObject({ kind: score.kind, title: score.title, columns: expect.any(Array) });
+    expect(byId(score.id)).toMatchObject({ kind: 'decision-matrix', matrix });
     expect(byId(rule.id)).toMatchObject({ title: rule.title, kind: rule.kind });
     expect(byId(roadmap.id)).toMatchObject({ kind: 'workstream-roadmap', sourcePageIds: [roadmap.id] });
     const agenda = deck.slides.filter(slide => slide.kind === 'agenda').flatMap(slide => slide.items);
-    expect(agenda).toEqual(expect.arrayContaining([{ title: '交付依据与归档检查' }]));
-    expect(agenda).not.toContainEqual({ title: '归档安排' });
+    expect(agenda).toEqual(expect.arrayContaining([{ title: '交付依据与归档检查', summary: '核对验收记录和交付依赖' }]));
+    expect(agenda.map(item => item.title)).not.toContain('归档安排');
     expect(JSON.stringify(byId(rule.id))).toContain('未经审批不得外发原件');
     expect(JSON.stringify(deck)).not.toContain('可直接外发原件');
     expect(deck.generation).toMatchObject({ fallback: true, enriched: true, pageSources: {
@@ -254,9 +254,9 @@ describe('Phase 2 writing and grounded export', () => {
       slide: expect.objectContaining({ sourcePageIds: [first.id, next.id] }),
     }));
     expect(onProgress.mock.calls.map(([event]) => event).filter(event => event.type === 'slide_ready').map(event => event.slideId))
-      .toEqual(deck.slides.map(slide => slide.id));
-    expect(streamed.generation?.fallbackPageIds).toEqual([score.id]);
-    await verifyExports(deck, 2, 'document');
+      .toEqual(expect.arrayContaining(deck.slides.map(slide => slide.id)));
+    expect(streamed.generation?.fallbackPageIds).toEqual([score.id, rule.id]);
+    await verifyExports(deck, 3, 'document');
   });
 
   it('requires the exact chart coordinate, source dataset, units and both waterfall boundaries', () => {

@@ -1,3 +1,5 @@
+import { isSensitivePitchField, pitchRedactionSummary, pitchSensitiveFieldKind, type PitchRedactionLocation } from './redaction';
+import { briefTableText } from './brief-table';
 import JSZip from 'jszip';
 import { extractBriefMaterial, extractBriefRows, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, type BriefMaterial } from './brief-material';
 import { cleanPitchText, isPitchContactHeader } from './intake';
@@ -62,8 +64,12 @@ async function wordText(bytes: Uint8Array, signal?: AbortSignal) {
   const ns = doc.documentElement.namespaceURI;
   if (ns !== 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
     && ns !== 'http://purl.oclc.org/ooxml/wordprocessingml/main') throw new Error('Word 文件无效');
-  return Array.from(doc.getElementsByTagNameNS(ns, 'p'), paragraph =>
-    Array.from(paragraph.getElementsByTagNameNS(ns, 't'), text => text.textContent).join('')).filter(Boolean).join('\n');
+  const wordText = (element: Element) => Array.from(element.getElementsByTagNameNS(ns, 't'), text => text.textContent).join('');
+  const document = doc.getElementsByTagNameNS(ns, 'body')[0];
+  return Array.from(document?.children ?? []).map(block => block.localName === 'tbl'
+    ? briefTableText(Array.from(block.children).filter(row => row.localName === 'tr')
+      .map(row => Array.from(row.children).filter(cell => cell.localName === 'tc').map(wordText)))
+    : wordText(block)).filter(Boolean).join('\n\n');
 }
 
 const corruptText = '文本包含乱码或二进制内容，请另存为文本后重试';
@@ -121,7 +127,8 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
   try {
     const document = await task.promise;
     signal?.throwIfAborted();
-    if (document.numPages > 40) throw new Error('PDF 最多 40 页');
+    if (document.numPages > 60) throw new Error('PDF 最多 60 页');
+    let totalLength = 0;
     const pages: string[] = [];
     const scanned: number[] = [];
     for (let n = 1; n <= document.numPages; n++) {
@@ -129,14 +136,39 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
       const page = await document.getPage(n);
       signal?.throwIfAborted();
       const content = await page.getTextContent();
-      const text = content.items.flatMap(item => 'str' in item ? [item.str + (item.hasEOL ? '\n' : ' ')] : []).join('');
+      const lines: { y: number; cells: { x: number; end: number; text: string }[] }[] = [];
+      for (const item of content.items) {
+        if (!('str' in item) || !item.str.trim()) continue;
+        const [, , , , x, y] = item.transform;
+        const current = lines.at(-1);
+        if (!current || Math.abs(current.y - y) > 2) lines.push({ y, cells: [] });
+        const cells = lines.at(-1)!.cells;
+        const prior = cells.at(-1);
+        if (prior && x >= prior.x && x - prior.end <= 12) {
+          prior.text += ' ' + item.str;
+          prior.end = x + item.width;
+        } else cells.push({ x, end: x + item.width, text: item.str.trim() });
+      }
+      const text = lines.map(({ cells }) => cells.map(cell => cell.text).join(' ')).join('\n');
+      const parsed: string[] = [];
+      for (let index = 0; index < lines.length;) {
+        const { cells } = lines[index];
+        let end = index + 1;
+        while (cells.length > 1 && lines[end]?.cells.length === cells.length
+          && lines[end].cells.every((cell, column) => Math.abs(cell.x - cells[column].x) <= 7)) end++;
+        const rows = lines.slice(index, end).map(line => line.cells.map(cell => cell.text));
+        parsed.push(end - index >= 2 ? briefTableText(rows) : rows[0].join(' '));
+        index = end;
+      }
       if (!text.trim()) {
         const ops = await page.getOperatorList();
         if (ops.fnArray.some(op => op === pdf.OPS.paintImageXObject || op === pdf.OPS.paintInlineImageXObject
           || op === pdf.OPS.paintImageMaskXObject)) scanned.push(n);
       }
-      pages.push(text);
-      if (pages.join('').length > 160000) throw new Error('PDF 文本过多');
+      const parsedPage = parsed.join('\n');
+      pages.push(parsedPage);
+      totalLength += parsedPage.length;
+      if (totalLength > 160000) throw new Error('PDF 文本过多');
     }
     const text = pages.join('\n');
     if (!text.trim()) throw new Error('扫描件请粘贴关键文字');
@@ -149,31 +181,47 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
 }
 
 const normalizedSheetHeader = (cell: string) => cell.normalize('NFKC').replace(/\s+/g, ' ');
-const privatePriceHeader = /^(?:保密(?:底)?价|底价|内部价(?:格)?|reservation price|confidential price|internal price)$/i;
-const privateTableHeader = (cell: string) => isPitchContactHeader(cell) || privatePriceHeader.test(cell) || cell === '内部备注';
+const privateTableHeader = (cell: string) => isPitchContactHeader(cell) || isSensitivePitchField(cell);
 
 function publicSheetRows(rows: unknown[][], includeText: boolean) {
   const cells = rows.map(row => Array.from(row, cell => String(cell ?? '').trim()));
-  const headings = cells.map(row => row.map(normalizedSheetHeader));
-  const privateSection = headings.findIndex(row => row.filter(Boolean).length === 1
-    && row.some(cell => !privatePriceHeader.test(cell) && (privateTableHeader(cell) || privatePitchPattern.test(cell))));
-  const heading = headings.find(row => row.some(Boolean)) ?? [];
-  const privateColumns = new Set([
-    ...heading.flatMap((cell, index) => privateTableHeader(cell) || privatePitchPattern.test(cell) ? [index] : []),
-    ...headings.flatMap(row => row.flatMap((cell, index) => privateTableHeader(cell) ? [index] : [])),
-  ]);
-  let removed = privateColumns.size > 0 || privateSection >= 0;
-  let redactedContact = false;
+  const locations: PitchRedactionLocation[] = [];
+  const privateColumns = new Map<number, PitchRedactionLocation['kind']>();
+  for (const row of cells) row.forEach((value, index) => {
+    const label = normalizedSheetHeader(value);
+    const kind = isPitchContactHeader(label) ? 'contact' : pitchSensitiveFieldKind(label);
+    if (row.length > 1 && kind) privateColumns.set(index, kind);
+  });
+  let privateNotes = false;
   const width = Math.max(0, ...cells.map(row => row.length));
-  const safe = cells.slice(0, privateSection >= 0 ? privateSection : undefined).map(row => Array.from({ length: width }, (_, index) => row[index] ?? '')
-    .filter((_, index) => !privateColumns.has(index)).map(cell => {
+  const safe = cells.flatMap((row, index) => {
+    const filled = row.filter(Boolean);
+    const line = index + 1;
+    const headings = row.map(normalizedSheetHeader);
+    if (filled.length === 1 && /^(?:内部备注|内部条款|绝密|机密|仅供内部参考)$/iu.test(filled[0])) {
+      privateNotes = true;
+      locations.push({ kind: 'confidential', line });
+      return [];
+    }
+    if (filled.length > 1 || /^(?:公开|对外)/.test(filled[0] ?? '')) privateNotes = false;
+    if (privateNotes) return [];
+    if (headings.some(privateTableHeader)) {
+      return [Array.from({ length: width }, (_, column) => row[column] ?? '').filter((_, column) => !privateColumns.has(column))];
+    }
+    return [Array.from({ length: width }, (_, column) => row[column] ?? '').flatMap((cell, column) => {
+      const kind = privateColumns.get(column);
+      if (kind) {
+        if (cell) locations.push({ kind, line });
+        return [];
+      }
       const sanitized = cleanPitchText(cell);
-      removed ||= sanitized.privateMaterial;
-      redactedContact ||= sanitized.redactedContact;
-      const text = sanitized.text.replace(/[\t\r\n]+/g, ' ');
-      return includeText ? text : text.slice(0, 150);
-    }));
-  return { rows: safe, removed, redactedContact };
+      locations.push(...sanitized.redaction.locations.map(item => ({ ...item, line })));
+      const value = sanitized.text.replace(/[\t\r\n]+/g, ' ');
+      return [includeText ? value : value.slice(0, 150)];
+    })];
+  });
+  return { rows: safe, locations, removed: locations.some(item => item.kind !== 'contact'),
+    redactedContact: locations.some(item => item.kind === 'contact') };
 }
 
 async function readBriefDocument(file: File, includeText: boolean, signal?: AbortSignal) {
@@ -196,6 +244,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
   }
   let material: BriefMaterial;
   let text = '';
+  let redaction = pitchRedactionSummary([]);
   let redactedContact = false;
   if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
     if (ext === 'xlsx') {
@@ -218,7 +267,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
         throw new Error('Excel 的可见工作表超过 2,000 行或 40 列，请拆分后重新上传');
       range.e.r = Math.min(range.e.r, range.s.r + 1999);
       range.e.c = Math.min(range.e.c, range.s.c + 39);
-      return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: false });
+      return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: true });
     });
     let hasText = false;
     for (const rows of sheets) for (const row of rows) for (const value of row) {
@@ -235,6 +284,7 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
       ...publicSheets.map(({ rows }) => extractBriefRows(rows)),
       ...(publicSheets.some(sheet => sheet.removed) ? [{ markets: [], quotes: [], review: ['private-boundary' as const] }] : []),
     ]);
+    redaction = pitchRedactionSummary(publicSheets.flatMap(({ locations }, index) => locations.map(location => ({ ...location, sheet: index + 1 }))));
     redactedContact = publicSheets.some(sheet => sheet.redactedContact);
   } else {
     const raw = ext === 'pdf' ? await pdfText(bytes, signal)
@@ -248,8 +298,9 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
       markets: [], quotes: [], review: sanitized.privateMaterial ? ['private-boundary'] : undefined,
     }]);
     redactedContact = sanitized.redactedContact;
+    redaction = sanitized.redaction;
   }
-  return { text, material, redactedContact };
+  return { text, material, redactedContact, redaction };
 }
 
 export function readPitchBriefDocument(file: File, signal?: AbortSignal) {

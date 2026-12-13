@@ -13,7 +13,7 @@ import styles from './presentation.module.css';
 
 type Props = { deck: PresentationDeck; initialIndex?: number } & (
   | { mode: 'present'; notes: (string | undefined)[]; onExit: (index: number) => void }
-  | { mode: 'client'; expiresAt: string; shareId?: string; allowTourBooking?: boolean }
+  | { mode: 'client'; expiresAt: string; shareId?: string; allowTourBooking?: boolean; allowPdf?: boolean }
 );
 const numberLabel = (index: number) => String(index).padStart(2, '0');
 
@@ -180,6 +180,8 @@ export function PitchPresentation(props: Props) {
         <button type="button" aria-label={tr('下一页', 'Next slide')} title={tr('下一页', 'Next slide')} disabled={index === deck.slides.length - 1}
           onClick={() => { move(1); frame.current?.focus(); }}><ArrowRight size={17} aria-hidden="true" /></button>
       </div>
+      {mode === 'client' && !playback && props.allowPdf && shareId &&
+        <a className={styles.downloadPdf} href={`/api/intelligence/pitch/shared/${shareId}/pdf`} download>{tr('下载 PDF', 'Download PDF')}</a>}
       {playback && <div className={styles.playbackActions}>
         {mode === 'present' && !presentation.inline && <button type="button" aria-pressed={notesOpen} onClick={() => setNotesOpen(open => !open)}>
           <StickyNote size={16} aria-hidden="true" />{tr('讲稿备注', 'Speaker notes')}

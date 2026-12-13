@@ -1,3 +1,5 @@
+import { balancePitchRhythm } from './business-slides';
+import { pitchSectionKey } from './document-copy';
 import { isOutlineSourcePage } from './outline-types';
 import type { SlideKind } from './types';
 import { pitchCopy, type PitchLanguage } from './locale';
@@ -124,7 +126,66 @@ export function isOfficialPitchChart(page: Pick<OutlineSlideDraft, 'kind' | 'mar
   return page.kind === 'chart-insight' && Boolean(page.marketMetric || page.id && marketChartIds.has(page.id));
 }
 
-function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: string, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
+function documentNavigation(slides: OutlineSlideDraft[], plan: DirectorPlan, title: string, shell: (kind: 'cover' | 'closing-contact') => OutlineSlideDraft) {
+  const count = plan.pageCount ?? slides.length;
+  const cover = count > 1 ? slides.find(slide => slide.kind === 'cover') ?? shell('cover') : undefined;
+  const close = count >= 3 ? slides.find(slide => slide.kind === 'closing-contact') : undefined;
+  const agenda = count > 4 ? slides.find(slide => slide.kind === 'agenda') ?? {
+    id: 'director-agenda', kind: 'agenda' as const, variant: 'colliers-agenda',
+    title: pitchCopy(plan.language, '提案结构与核心脉络', 'Presentation overview'),
+    purpose: pitchCopy(plan.language, '概括主要议题', 'Summarize the main topics'),
+  } : undefined;
+  const dividers = slides.filter(slide => slide.kind === 'chapter-divider');
+  const dividerCount = count >= 15 ? 3 : count >= 9 ? 2 : 0;
+  const bodyByTitle = new Map<string, OutlineSlideDraft>();
+  const merge = (first: OutlineSlideDraft, second: OutlineSlideDraft): OutlineSlideDraft => ({
+    ...first,
+    sectionIds: [...new Set([...first.sectionIds ?? [], ...second.sectionIds ?? []])].slice(0, 8),
+    evidenceIds: [...new Set([...first.evidenceIds ?? [], ...second.evidenceIds ?? []])].slice(0, 12),
+  });
+  for (const slide of slides) {
+    if (slide === cover || ['cover', 'agenda', 'chapter-divider', 'closing-contact'].includes(slide.kind)) continue;
+    let body = slide;
+    if (count > 1 && [title, cover?.title].some(heading => heading && pitchSectionKey(heading) === pitchSectionKey(slide.title))) {
+      const context = pitchCopy(plan.language, '项目背景与硬约束', 'Project context and constraints');
+      body = { ...body, title: context };
+    }
+    const key = pitchSectionKey(body.title);
+    const prior = bodyByTitle.get(key);
+    bodyByTitle.set(key, prior ? merge(prior, body) : body);
+  }
+  const body = [...bodyByTitle.values()];
+  const bodyBudget = plan.pageCount && plan.pageCount - Number(Boolean(cover)) - Number(Boolean(agenda))
+    - Number(Boolean(close)) - dividerCount;
+  // When navigation uses part of an explicit page budget, keep the merged pages' evidence.
+  if (bodyBudget && bodyBudget > 0) {
+    while (body.length > bodyBudget) {
+      const last = body.pop()!;
+      body[body.length - 1] = merge(body.at(-1)!, last);
+    }
+  }
+  const result = [...cover ? [cover] : [], ...agenda ? [agenda] : []];
+  const transitions = new Map(Array.from({ length: Math.max(0, Math.min(dividerCount, body.length - 1)) }, (_, index) =>
+    [Math.ceil((index + 1) * body.length / (dividerCount + 1)), index] as const));
+  for (const [index, page] of body.entries()) {
+    const divider = transitions.get(index);
+    if (divider !== undefined) {
+      const proposed = dividers[divider];
+      result.push(proposed ?? {
+        id: `director-section-${divider + 1}`, kind: 'chapter-divider', variant: 'colliers-light',
+        title: page.title, purpose: page.purpose,
+      });
+    }
+    result.push(page);
+  }
+  if (close) result.push(close);
+  if (!body.length || result.length > MAX_PITCH_OUTLINE_BODY_PAGES
+    || plan.pageCount !== undefined && result.length !== plan.pageCount) return;
+  if (new Set(result.map(slide => slide.id)).size !== result.length) return;
+  return balancePitchRhythm(result);
+}
+
+function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: string, checkCopy: CheckCopy, factIds: ReadonlySet<string>, sectionIds?: ReadonlySet<string>) {
   const sources = plan.slides.filter(isOutlineSourcePage);
   const defaults = plan.slides.filter(slide => !isOutlineSourcePage(slide));
   const existing = new Map(defaults.map(slide => [slide.id, slide]));
@@ -140,7 +201,7 @@ function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: strin
   const slides: OutlineSlideDraft[] = [];
   for (const [index, slide] of proposals.entries()) {
     if (!isScenarioLayout(plan.scenario, slide.kind, slide.variant) || slide.buildingId && !candidateIds.has(slide.buildingId)
-      || slide.evidenceIds?.some(id => !factIds.has(id))) return;
+      || slide.evidenceIds?.some(id => !factIds.has(id)) || slide.sectionIds?.some(id => !sectionIds?.has(id))) return;
     const heading = checkCopy(slide.title, 36);
     const purpose = checkCopy(slide.purpose, 300);
     const coreClaim = checkCopy(slide.coreClaim, 180);
@@ -188,6 +249,7 @@ function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: strin
     title: kind === 'cover' ? title : fallback?.title ?? copy.title, purpose: fallback?.purpose ?? copy.purpose,
     ...(kind === 'cover' && { copySource: 'ai' }) };
   };
+  if (sectionIds) return documentNavigation(slides, plan, title, shell);
   // Compact briefs need room for content even when both shells do not fit.
   const cover = covers[0] ?? (plan.pageCount !== 1 ? shell('cover') : undefined);
   const close = closings[0] ?? (!plan.pageCount || plan.pageCount >= 3 ? shell('closing-contact') : undefined);
@@ -199,7 +261,7 @@ function chosenSlides(plan: DirectorPlan, proposals: DirectorInput, title: strin
   return body;
 }
 
-export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy: CheckCopy, factIds: ReadonlySet<string>) {
+export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy: CheckCopy, factIds: ReadonlySet<string>, sectionIds?: ReadonlySet<string>) {
   const parsed = outlineCopySchema.safeParse(output);
   if (!parsed.success) return;
   const result = parsed.data;
@@ -207,10 +269,11 @@ export function applyOutlineCopy(plan: DirectorPlan, output: unknown, checkCopy:
   const summary = checkCopy(result.summary, 90);
   if (result.slides) {
     if (!title || !summary) return;
-    const slides = chosenSlides(plan, result.slides, title, checkCopy, factIds);
-    if (slides) return { title, summary, slides };
+    const slides = chosenSlides(plan, result.slides, title, checkCopy, factIds, sectionIds);
+    if (slides) return { title, summary, slides, directorProfile: result.directorProfile };
     return;
   }
+  if (sectionIds) return;
   const slides = plan.slides.map((slide, index): OutlineSlideDraft => {
     if (isOutlineSourcePage(slide) || slide.buildingId || slide.customTopic) return slide;
     const heading = slide.kind === 'cover' ? title : checkCopy(result.titles[index], 36);

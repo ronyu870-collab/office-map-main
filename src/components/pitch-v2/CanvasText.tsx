@@ -1,4 +1,4 @@
-import { keepPitchAmountsTogether } from '@/src/lib/pitch-v2/text-layout';
+import { bilingualPitchPair, keepPitchAmountsTogether, pitchProtectedRanges } from '@/src/lib/pitch-v2/text-layout';
 import { visiblePitchCopy } from '@/src/lib/pitch-v2/document-copy';
 import { useEffect, useRef, useState } from 'react';
 import { CanvasBlockTrigger, useCanvasTouchSelection } from './CanvasIntelligence';
@@ -48,7 +48,20 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
   const runs = pitchTextRuns(value);
   const plain = runs.map(run => run.text).join('');
   const styled = runs.some(run => run.emphasis);
-  const amountCopy = keepPitchAmountsTogether(plain);
+  const protectedRanges = pitchProtectedRanges(plain);
+  const pair = bilingualPitchPair(plain);
+  function displayRuns(start: number, end: number) {
+    const ranges = protectedRanges.filter(range => range.start >= start && range.end <= end);
+    const content = (from: number, to: number) => slicePitchRuns(runs, from, to).map((run, index) =>
+      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text);
+    let cursor = start;
+    return [...ranges.flatMap(range => {
+      const before = content(cursor, range.start);
+      cursor = range.end;
+      return [...before, <span key={range.start} style={{ whiteSpace: 'nowrap' }}>{slicePitchRuns(runs, range.start, range.end)
+        .map((run, i) => run.emphasis ? <strong key={i} className={styles.textEmphasis}>{keepPitchAmountsTogether(run.text)}</strong> : keepPitchAmountsTogether(run.text))}</span>];
+    }), ...content(cursor, end)];
+  }
   const active = selection?.text === plain ? selection : undefined;
 
   useEffect(() => {
@@ -122,7 +135,7 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
     });
   }
 
-  return <span className={styles.inlineText} data-emphasized={styled || undefined} data-amount-copy={amountCopy !== plain || undefined} data-empty-copy={empty || undefined}
+  return <span className={styles.inlineText} data-emphasized={styled || undefined} data-amount-copy={protectedRanges.length > 0 || undefined} data-paired={pair ? true : undefined} data-empty-copy={empty || undefined}
     onClick={event => {
       if (!actionPath || manualTouchEdit.current || event.target !== input.current) return;
       selectOnTouch(event, { path: actionPath, label, kind: 'text', edit: () => {
@@ -138,8 +151,7 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
       input.current?.focus({ preventScroll: true });
       setSelection(undefined);
     }}>
-    <span ref={mirror} className={styles.textMeasure} aria-hidden="true">{runs.length ? runs.map((run, index) =>
-      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{keepPitchAmountsTogether(run.text)}</strong> : keepPitchAmountsTogether(run.text)) : hint}{'\u200b'}</span>
+    <span ref={mirror} className={styles.textMeasure} aria-hidden="true">{pair ? <>{displayRuns(0, pair.primary.length)}<span className={styles.pairSeparator}>{pair.separator}</span><span lang="en" className={styles.pairEnglish}>{displayRuns(pair.primary.length + pair.separator.length, plain.length)}</span></> : runs.length ? displayRuns(0, plain.length) : hint}{'\u200b'}</span>
     <textarea ref={element => { input.current = element; inputRef?.(element); }} rows={1} aria-label={label}
       data-pitch-undo spellCheck={false} placeholder={hint} value={plain}
       onBlur={() => { manualTouchEdit.current = false; }}

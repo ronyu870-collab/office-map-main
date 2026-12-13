@@ -14,7 +14,7 @@ export const pitchThemeIds = [
   'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
 ] as const;
 export const consultingDiagramVariants = {
-  'process-flow': ['stage-sequence'],
+  'process-flow': ['stage-sequence', 'method-cycle'],
   'funnel-stages': ['stage-taper'],
   'matrix-2x2': ['strategy-quadrants'],
   'layered-architecture': ['layer-stack'],
@@ -28,7 +28,7 @@ export function isConsultingDiagramKind(kind: string): kind is ConsultingDiagram
 export const pitchVariants = {
   // Keep the original variant IDs valid for saved decks.
   cover: ['colliers-editorial', 'colliers-midnight', 'colliers-horizon', 'atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
-  agenda: ['colliers-agenda', 'clean-index'],
+  agenda: ['colliers-agenda', 'clean-index', 'narrative-index'],
   'executive-summary': ['board-brief', 'decision-split'],
   'dual-showcase': ['side-by-side', 'building-compare', 'editorial-feature'],
   'cost-waterfall': ['bridge'],
@@ -40,14 +40,14 @@ export const pitchVariants = {
   'stacking-plan': ['vertical'],
   'credentials-team': ['method-team'],
   'closing-contact': ['contact', 'colliers-signature', 'colliers-advisory'],
-  'key-points': ['structured-grid', 'anchor-split', 'numbered-cards', 'numbered-brief'],
+  'key-points': ['structured-grid', 'anchor-split', 'numbered-cards', 'numbered-brief', 'open-columns', 'photo-points'],
   'chart-insight': ['dual-split', 'kpi-band-chart', 'wide-chart'],
   spotlight: ['photo-left', 'banner-trio', 'data-only', 'photo-top'],
   comparison: ['cards-2-3', 'matrix-table', 'score-cards', 'matrix-transposed'],
   'cost-model': ['summary-breakdown', 'executive-ledger', 'assumption-ledger'],
   timeline: ['horizontal-milestones', 'milestone-track', 'phased-roadmap'],
-  freeform: ['two-column-story', 'gallery-strip', 'dark-quote-split', 'photo-notes', 'dark-quote-wide', 'open-story'],
-  'chapter-divider': ['colliers-midnight', 'colliers-light', 'dark-split', 'oversized-numeral'],
+  freeform: ['two-column-story', 'gallery-strip', 'dark-quote-split', 'photo-notes', 'dark-quote-wide', 'open-story', 'photo-essay', 'photo-comparison', 'decision-hero'],
+  'chapter-divider': ['colliers-midnight', 'colliers-light', 'dark-split', 'oversized-numeral', 'chapter-progress'],
   'kpi-showcase': ['hero-four-up', 'featured-metric'],
   'property-gallery': ['three-up-cards', 'featured-plus-two'],
   'decision-matrix': ['three-pillar-verdict', 'weighted-bars'],
@@ -86,12 +86,13 @@ const renewalPlan = z.object({
   name: text, occupancy: renewalAmount, fitOut: renewalAmount, disruption: renewalAmount, incentives: renewalAmount,
 });
 
-const chartTypes = ['bar', 'line', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall'] as const;
+const chartTypes = ['bar', 'line', 'area', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall', 'radar', 'bubble', 'scatter'] as const;
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
 export const pitchMediaSchema = z.object({
   src: text,
   fallbackSrc: text.optional(),
   illustrative: z.literal(true).optional(),
+  origin: z.enum(['client-upload', 'library-selection', 'auto-library']).optional(),
   alt: text,
   fit: z.enum(['cover', 'contain']).optional(),
   position: z.enum(['top', 'center', 'bottom']).optional(),
@@ -131,6 +132,8 @@ export const leaseCostCandidateSchema = z.object({
   fitOutPerSqm: amount.optional(),
 });
 
+const chartMeasureSchema = z.object({ name: text, unit: text, values: z.array(z.number()).min(1).max(8) });
+
 export const pitchChartSchema = z.object({
   type: z.enum(chartTypes),
   unit: text,
@@ -142,6 +145,11 @@ export const pitchChartSchema = z.object({
   stacked: z.boolean().optional(),
   secondaryUnit: text.optional(),
   budget: z.number().optional(),
+  budgetLabel: text.optional(),
+  xAxis: chartMeasureSchema.optional(),
+  size: chartMeasureSchema.optional(),
+  changes: chartMeasureSchema.optional(),
+  labelStyle: z.literal('direct').optional(),
   focusIndex: z.number().int().min(0).optional(),
 }).superRefine((chart, ctx) => {
   chart.series.forEach((series, index) => {
@@ -153,7 +161,22 @@ export const pitchChartSchema = z.object({
     ctx.addIssue({ code: 'custom', path: ['stacked'], message: '仅柱状图可堆叠' });
   }
   const issue = (field: string, message: string) => ctx.addIssue({ code: 'custom', path: [field], message });
-  if (chart.type === 'combo' && (chart.series.length !== 2 || !chart.secondaryUnit)) issue('series', '组合图须有两组数据和两轴单位');
+  if (chart.type === 'combo' && (chart.series.length < 2 || !chart.secondaryUnit)) issue('series', '组合图须有柱形、末组折线和两轴单位');
+  if (chart.secondaryUnit && chart.type !== 'combo') issue('secondaryUnit', '仅组合图可使用第二轴单位');
+  const pointChart = chart.type === 'bubble' || chart.type === 'scatter';
+  if (pointChart && (!chart.xAxis || chart.series.length !== 1 || chart.categories.length < 2
+    || chart.type === 'bubble' && (!chart.size || chart.size.values.some(value => value < 0) || !chart.size.values.some(value => value > 0)))) {
+    issue('xAxis', '定位图须有对应的横纵指标，气泡还须有非负且非全零的大小指标');
+  }
+  if (!pointChart && chart.xAxis || chart.type !== 'bubble' && chart.size || chart.type !== 'horizontal-bar' && chart.changes) {
+    issue('type', '附加指标须与图型匹配');
+  }
+  for (const name of ['xAxis', 'size', 'changes'] as const) {
+    const measure = chart[name];
+    if (measure && measure.values.length !== chart.categories.length) issue(name, '数值须与分类一一对应');
+  }
+  if (chart.type === 'radar' && (chart.categories.length < 3 || chart.series.some(series => series.values.some(value => value < 0))
+    || !chart.series.some(series => series.values.some(value => value > 0)))) issue('series', '雷达图须有至少三个可比较的非负维度');
   if (chart.type === 'donut' && (chart.series.length !== 1 || chart.series[0].values.some(value => value < 0)
     || !chart.series[0].values.some(value => value > 0))) issue('series', '圆环图须有一组非负数且总和大于零');
   if (chart.type === 'waterfall') {
@@ -161,8 +184,9 @@ export const pitchChartSchema = z.object({
     const end = rest.pop();
     const expected = rest.reduce((sum, value) => sum + value, first);
     if (chart.series.length !== 1 || !rest.length || end === undefined || !Number.isFinite(expected)
-      || Math.abs(expected - end) > Math.max(1, Math.abs(expected)) * 1e-9) issue('series', '瀑布图终值须等于起点与变动项之和');
+      || Math.abs(expected - end) > .5) issue('series', '瀑布图终值须等于起点与变动项之和，容差 0.5');
   }
+  if (chart.budgetLabel && (chart.type !== 'waterfall' || chart.budget === undefined)) issue('budgetLabel', '参考线须对应瀑布图中的数值');
   if (chart.focusIndex !== undefined && chart.focusIndex >= chart.categories.length) issue('focusIndex', '高亮项须对应图表分类');
 });
 
@@ -178,21 +202,21 @@ const baseSlide = z.object({
 });
 
 const diagramLabel = text.max(62);
-const diagramNode = z.strictObject({ heading: diagramLabel, body: text.max(132) });
+const diagramNode = z.strictObject({ heading: diagramLabel, body: text.max(132), period: diagramLabel.optional(), output: text.max(90).optional() });
 const diagramNodes = z.strictObject({
-  nodes: z.array(diagramNode).min(2).max(4),
+  nodes: z.array(diagramNode).min(2).max(5),
   focusIndex: z.number().int().nonnegative().optional(),
 });
 const diagramFocus = ({ nodes, focusIndex }: z.infer<typeof diagramNodes>) =>
   focusIndex === undefined || focusIndex < nodes.length;
-const diagramSteps = diagramNodes.extend({ nodes: z.array(diagramNode).min(2).max(5) });
+const diagramSteps = diagramNodes.extend({ nodes: z.array(diagramNode).min(2).max(6), startAt: z.number().int().min(1).max(5).optional() });
 const matrixAxes = z.strictObject({ x: diagramLabel, y: diagramLabel });
 const funnelMeasure = z.strictObject({
   label: diagramLabel, unit: text.max(20), values: z.array(z.number().min(0).max(Number.MAX_SAFE_INTEGER)).min(2).max(5),
 });
 const diagramSides = diagramNodes.extend({ nodes: z.array(diagramNode.extend({ body: text.max(240) })).length(2) }).refine(diagramFocus);
 const diagramMatrix = diagramNodes.extend({ nodes: diagramNodes.shape.nodes.length(4), axes: matrixAxes }).refine(diagramFocus);
-const diagramFunnel = diagramSteps.extend({ measure: funnelMeasure.optional() }).refine(diagramFocus).refine(({ nodes, measure }) =>
+const diagramFunnel = diagramNodes.extend({ measure: funnelMeasure.optional() }).refine(diagramFocus).refine(({ nodes, measure }) =>
   !measure || measure.values.length === nodes.length && measure.values[0] > 0
   && measure.values.every((value, index) => !index || value <= measure.values[index - 1]),
 { path: ['measure'], message: '各阶段须有同口径且逐层递减或持平的数值' });
@@ -202,7 +226,7 @@ export const consultingDiagramInputSchema = z.union([
 
 export const pitchSlideSchema = z.discriminatedUnion('kind', [
   baseSlide.extend({
-    kind: z.literal('process-flow'), variant: z.literal('stage-sequence'), diagram: diagramSteps.refine(diagramFocus),
+    kind: z.literal('process-flow'), variant: z.enum(consultingDiagramVariants['process-flow']), diagram: diagramSteps.refine(diagramFocus),
   }),
   baseSlide.extend({
     kind: z.literal('funnel-stages'), variant: z.literal('stage-taper'), diagram: diagramFunnel,
@@ -329,7 +353,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
   baseSlide.extend({
     kind: z.literal('key-points'),
     variant: z.enum(pitchVariants['key-points']),
-    points: z.array(note).min(1).max(6),
+    points: z.array(note).min(1).max(6), image: pitchMediaSchema.optional(),
   }),
   baseSlide.extend({
     kind: z.literal('chart-insight'),
@@ -361,8 +385,11 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
       values: z.record(z.string(), z.union([text, z.number()])),
       score: score.optional(),
       recommended: z.boolean().optional(),
-    })).max(4),
-  }).superRefine(({ columns, options }, ctx) => {
+    })).max(6),
+  }).superRefine(({ columns, options, variant }, ctx) => {
+    if (variant !== 'matrix-table' && options.length > 4) {
+      ctx.addIssue({ code: 'custom', path: ['options'], message: '此版式最多支持四个方案' });
+    }
     const columnKeys = new Set(columns.map(({ key }) => key));
     if (columnKeys.size !== columns.length) {
       ctx.addIssue({ code: 'custom', path: ['columns'], message: '对比列名称须唯一' });
@@ -398,12 +425,13 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('freeform'),
     variant: z.enum(pitchVariants.freeform),
     sections: z.array(note).min(1).max(4),
-    images: z.array(pitchMediaSchema).max(3).optional(),
+    images: z.array(pitchMediaSchema).max(4).optional(),
   }),
   baseSlide.extend({
     kind: z.literal('chapter-divider'),
     variant: z.enum(pitchVariants['chapter-divider']),
     chapter: z.number().int().min(1).max(99),
+    progress: z.array(text).min(1).max(MAX_PITCH_AGENDA_ITEMS).optional(),
     verdict: text,
     agenda: z.array(text).min(1).max(3),
     image: pitchMediaSchema.optional(),
@@ -430,8 +458,8 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     conclusion: text,
     pillars: z.array(note).length(3).optional(),
     matrix: z.object({
-      dimensions: z.array(z.object({ label: text, weight: z.number().positive().max(100) })).min(1).max(5),
-      options: z.array(z.object({ name: text, scores: z.array(score).min(1).max(5) })).min(2).max(4),
+      dimensions: z.array(z.object({ label: text, weight: z.number().positive().max(100) })).min(1).max(6),
+      options: z.array(z.object({ name: text, scores: z.array(score).min(1).max(6) })).min(2).max(4),
     }).superRefine(({ dimensions, options }, ctx) => {
       options.forEach(({ scores }, index) => {
         if (scores.length !== dimensions.length) {
@@ -468,7 +496,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     kind: z.literal('case-study'),
     variant: z.enum(pitchVariants['case-study']),
     client: text,
-    facts: z.array(fact).min(2).max(4),
+    facts: z.array(fact).max(4),
     challenge: text,
     strategy: text,
     outcome: text,
@@ -501,6 +529,7 @@ export const pitchSlideSchema = z.discriminatedUnion('kind', [
     periods: z.array(text).min(3).max(6),
     streams: z.array(z.object({
       name: text,
+      owner: text.optional(),
       tasks: z.array(z.object({
         label: text,
         start: z.number().int().min(0).max(5),
@@ -595,7 +624,7 @@ export const pitchDeckSchema = z.object({
   privateBrief: z.literal(true).optional(),
   modelWithheld: z.literal(true).optional(),
   generation: z.object({
-    engineMode: z.enum(['ai', 'structured']), enriched: z.boolean().optional(), fallback: z.literal(true).optional(),
+    engineMode: z.enum(['ai', 'structured']), enriched: z.boolean().optional(), fallback: z.boolean().optional(),
     targetPageCount: z.number().int().min(1).max(120).optional(),
     pageSources: z.record(z.string(), z.enum(['ai', 'structured'])).optional(),
     fallbackPageIds: z.array(z.string()).optional(),

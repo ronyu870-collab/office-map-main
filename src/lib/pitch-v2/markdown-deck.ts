@@ -1,5 +1,7 @@
+import { editorialVisual, decisionTopic } from './editorial-visuals';
 import { cleanPitchText, isPitchContactResidue } from './intake';
 import { createDocumentPage } from './document-page';
+import { balancedTableRows } from './commercial-table';
 import { documentVisuals } from './document-visuals';
 import { compactDocumentText, documentSectionTopics, markdownBlockText, pitchDatePrefix, pitchDocumentPair, pitchMetricHeading, pitchRosterHeading, pitchSectionTitle, pitchTimelineHeading, pitchTimelineKey, visiblePitchCopy } from './document-copy';
 import { hasDocumentRule, pitchModelInstruction } from './copy-guard';
@@ -132,6 +134,11 @@ export function documentTheme(instructions: string): PitchThemeId | undefined {
     [/暖石金|warm atelier/i, 'warm-atelier'],
     [/国际咨询墨翠|pine editorial/i, 'pine-editorial'],
     [/投行黑曜陶土|obsidian bronze/i, 'obsidian-bronze'],
+    [/科技浅银蓝|现代清爽灰/i, 'modern-slate'],
+    [/洁净生命绿|高力墨蓝/i, 'colliers-ink'],
+    [/律所大理石|建筑暖石/i, 'architectural-stone'],
+    [/现代人才暖杏|暖纸咨询风/i, 'warm-editorial'],
+    [/城市暮色深蓝|沉稳商务蓝灰/i, 'executive-navy'],
     [/瑞士石板|swiss slate/i, 'swiss-slate'],
   ];
   const matches = styles.flatMap(([pattern, theme]) => {
@@ -201,6 +208,7 @@ export function parseDocumentBlocks(lines: string[], language?: PitchLanguage): 
     const marker = markdownListMarker.exec(line);
     const kind = title ? 'heading' : quote ? 'quote' : marker ? 'bullet' : 'text';
     const text = clean(title?.[2] ?? line.slice((quote ?? marker)?.[0].length ?? 0));
+    if (/^〔已遮蔽〕[。.!！；;]?$/u.test(text)) continue;
     if (text) result.push({ kind, text, order: marker?.[0].match(/\d+/)?.[0] });
   }
   return result;
@@ -214,10 +222,11 @@ function copyDensity(text: string) {
 const proseDensity = (blocks: MarkdownBlock[]) => blocks.reduce((total, block) =>
   total + (block.kind === 'table' || block.kind === 'heading' ? 0 : copyDensity(block.text)), 0);
 
-function subsections(blocks: MarkdownBlock[]) {
+function subsections(blocks: MarkdownBlock[], visual = false) {
   const groups: { title?: string; blocks: MarkdownBlock[] }[] = [{ blocks: [] }];
   for (const block of blocks) {
-    if (block.kind === 'heading') groups.push({ title: block.text, blocks: [] });
+    if (block.kind === 'heading' || visual && block.kind === 'bullet' && block.order && block.text.length <= 55
+      && !pitchDocumentPair.test(block.text) && /流程|阶段|计划|架构|治理|象限|矩阵|漏斗|评分|飞轮|方法论|roadmap|architecture|quadrant|process|matrix/i.test(block.text)) groups.push({ title: block.text, blocks: [] });
     else groups.at(-1)!.blocks.push(block);
   }
   return groups.filter(group => group.title || group.blocks.length);
@@ -362,16 +371,45 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     pages.push(page);
     return page;
   };
+  const appendVisual = (visual: PitchSlide, blocks: MarkdownBlock[], sectionTitle: string) => {
+    const page = append(visual.title, blocks, sectionTitle);
+    if (page) page.visual = visual;
+  };
   const appendVisuals = (title: string, blocks: MarkdownBlock[], sectionTitle: string) => {
     if (!enrich || language === 'en' && /\p{Script=Han}/u.test([title, ...blocks.map(markdownBlockText)].join(' '))) return false;
+    const editorial = editorialVisual(title, blocks);
+    if (editorial) { appendVisual(editorial, blocks, sectionTitle); return true; }
+    const tableIndex = blocks.findIndex(block => block.kind === 'table');
+    if (tableIndex >= 0 && !blocks.some(block => block.kind === 'heading')) {
+      const following = blocks.slice(tableIndex + 1);
+      const quadrant = following.length >= 4 ? documentVisuals(title, following, language).find(page => page.kind === 'matrix-2x2') : undefined;
+      if (quadrant) {
+        push(title, blocks.slice(0, tableIndex + 1), sectionTitle);
+        appendVisual(quadrant, following, sectionTitle);
+        return true;
+      }
+    }
     const visuals = documentVisuals(title, blocks, language);
-    for (const visual of visuals) append(visual.title, blocks, sectionTitle)!.visual = visual;
+    for (const visual of visuals) appendVisual(visual, blocks, sectionTitle);
     return visuals.length > 0;
   };
   const push = (title: string, blocks: MarkdownBlock[], sectionTitle = title, divider?: true) => {
     if (divider) return append(title, blocks, sectionTitle, true);
     if (appendVisuals(title, blocks, sectionTitle)) return;
     const tables = blocks.filter(block => block.kind === 'table');
+    if (enrich && tables.length > 1 && !blocks.some(block => block.kind === 'heading')) {
+      let start = 0;
+      for (const table of tables) {
+        const index = blocks.indexOf(table, start);
+        const caption = index > start ? blocks[index - 1] : undefined;
+        const localTitle = caption?.kind === 'text' && caption.text.length <= 55
+          ? pitchSectionTitle(caption.text) || title : title;
+        const end = table === tables.at(-1) ? blocks.length : index + 1;
+        push(localTitle, blocks.slice(start, end), sectionTitle);
+        start = end;
+      }
+      return;
+    }
     if (!tables.length) {
       if (pitchRosterHeading.test(title)) {
         const role = (block: MarkdownBlock) => block.kind === 'bullet' && pitchDocumentPair.test(block.text);
@@ -415,10 +453,12 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
     const chunks: MarkdownBlock[] = [];
     const dataColumns = MAX_PITCH_COMPARISON_COLUMNS - 1;
     for (const table of tables) {
-      for (let row = 0; row < table.rows.length; row += tableRowsPerPage) {
+      const rowChunks = enrich ? balancedTableRows(table.rows) : Array.from({ length: Math.ceil(table.rows.length / tableRowsPerPage) },
+        (_, index) => table.rows.slice(index * tableRowsPerPage, (index + 1) * tableRowsPerPage));
+      for (const rows of rowChunks) {
         for (let col = 1; col < Math.max(2, table.headers.length); col += dataColumns) {
           const pick = (cells: string[]) => [cells[0], ...cells.slice(col, col + dataColumns)];
-          chunks.push({ kind: 'table', headers: pick(table.headers), rows: table.rows.slice(row, row + tableRowsPerPage).map(pick) });
+          chunks.push({ kind: 'table', headers: pick(table.headers), rows: rows.map(pick) });
         }
       }
     }
@@ -465,7 +505,7 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
   });
   const canGroup = (item?: (typeof content)[number]) => Boolean(item && !keepEmptySections && item.depth === 2 && !(pageCount && pageCount >= 12)
     && !(language === 'en' && /\p{Script=Han}/u.test([item.title, ...item.blocks.map(markdownBlockText)].join(' ')))
-    && shortStandalone(item.title, item.blocks));
+    && !(enrich && decisionTopic.test(item.title)) && shortStandalone(item.title, item.blocks));
   for (let index = 0; index < content.length; index++) {
     const section = content[index];
     const { blocks } = section;
@@ -488,20 +528,24 @@ function parseSourceMarkdownDeck(raw: string, language: PitchLanguage, pageCount
       push('项目背景与决策约束', blocks, section.title);
       continue;
     }
-    const sub = subsections(blocks);
-    if (appendVisuals(section.title, blocks, section.title)) continue;
-    const groups = enrich && language !== 'en' && sub.length > 1 ? sub.map(group => ({
+    if (enrich && !(language === 'en' && /\p{Script=Han}/u.test(section.title + blocks.map(markdownBlockText).join(' ')))) {
+      const editorial = editorialVisual(section.title, blocks);
+      if (editorial) { appendVisual(editorial, blocks, section.title); continue; }
+    }
+    const sub = subsections(blocks, enrich);
+    const groups = enrich && sub.length > 1 && !(language === 'en' && /\p{Script=Han}/u.test(section.title + blocks.map(markdownBlockText).join(' '))) ? sub.map(group => ({
       ...group, visuals: group.title ? documentVisuals(group.title, group.blocks, language) : [],
     })) : [];
     if (groups.some(group => group.visuals.length)) {
       for (const group of groups) {
         if (!group.blocks.length) continue;
         if (group.visuals.length) {
-          for (const visual of group.visuals) append(visual.title, group.blocks, section.title)!.visual = visual;
+          for (const visual of group.visuals) appendVisual(visual, group.blocks, section.title);
         } else push(group.title ?? section.title, group.blocks, section.title);
       }
       continue;
     }
+    if (appendVisuals(section.title, blocks, section.title)) continue;
     const split = needsDivider(blocks, sub);
     if (listCapacity(section.title, blocks)) {
       if (split) push(section.title, blocks, section.title, true);

@@ -38,3 +38,20 @@ it('新链接已过期时直接显示失效', async () => {
   render(await SharedPitchPage({ params }));
   expect(screen.getByRole('heading', { name: '此分享链接已失效' })).toBeVisible();
 });
+
+it('锁定时仅显示解锁表单，解锁后按独立权限提供 PDF', async () => {
+  const { deck } = createPitchPreset('law-firm');
+  const snapshot = { status: 'ready' as const, allowTourBooking: false, deck: presentationFromDeck(deck),
+    expiresAt: new Date(Date.now() + 60_000).toISOString() };
+  vi.mocked(readV2ClientShare).mockResolvedValueOnce({ status: 'locked' })
+    .mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, allowPdf: true });
+  const view = render(await SharedPitchPage({ params }));
+  expect(screen.getByLabelText('访问密码')).toHaveAttribute('type', 'password');
+  expect(screen.queryByText(deck.title)).toBeNull();
+  expect(screen.queryByRole('link')).toBeNull();
+  view.rerender(await SharedPitchPage({ params }));
+  expect(screen.getByRole('heading', { name: deck.title })).toBeVisible();
+  expect(screen.queryByRole('link', { name: '下载 PDF' })).toBeNull();
+  view.rerender(await SharedPitchPage({ params }));
+  expect(screen.getByRole('link', { name: '下载 PDF' })).toHaveAttribute('href', `/api/intelligence/pitch/shared/${id}/pdf`);
+});

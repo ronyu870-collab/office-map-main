@@ -2,10 +2,11 @@
 
 import { ExternalLink, Link2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
+import { canShareProject, clientEligibilitySchema, clientShareDays, clientShareReceiptSchema, shareInsightsSchema, tourSlotLabels, type ShareInsights } from '@/src/lib/pitch-v2/client-share';
 import type { ApprovedShareSource } from '@/src/lib/pitch-shared/contracts/approved-share-source';
 import { pitchClientSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { approvedProjectRequest } from './approved-project-client';
 import { pitchHeaders } from './client';
 import styles from './pitch-v2.module.css';
 
@@ -19,10 +20,15 @@ function liveLink(receipt: { id: string; expiresAt: string }): Result | undefine
   if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
 }
 
-export function ClientShareMenu({ sourceProject, onPickProject, disabled, historyOnly = false, onCheck, checkResult }: {
-  sourceProject?: ApprovedShareSource; onPickProject?: () => void; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
+export function ClientShareMenu({ sourceProject: approvedSource, projectIdToCheck, onPickProject, disabled, historyOnly = false, onClientFile, onCheck, checkResult }: {
+  onClientFile?: (format: 'pptx' | 'pdf') => void;
+  projectIdToCheck?: string; sourceProject?: ApprovedShareSource; onPickProject?: () => void; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
+  const [checked, setChecked] = useState<ApprovedShareSource>();
+  const sourceProject = approvedSource ?? checked;
   const [days, setDays] = useState(7);
+  const [password, setPassword] = useState('');
+  const [allowPdf, setAllowPdf] = useState(false);
   const [approved, setApproved] = useState(false);
   const [allowTourBooking, setAllowTourBooking] = useState(false);
   const [insights, setInsights] = useState<ShareInsights>();
@@ -142,14 +148,32 @@ export function ClientShareMenu({ sourceProject, onPickProject, disabled, histor
     }
   }
 
+  async function checkSavedProject() {
+    if (!projectIdToCheck || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const report = clientEligibilitySchema.parse(await approvedProjectRequest({
+        action: 'export_eligibility', projectId: projectIdToCheck, audience: 'client',
+      }));
+      if (!canShareProject(report)) {
+        setError('所选项目尚未通过对客审核，请先在对客项目中核对。');
+        return;
+      }
+      setChecked({ projectId: projectIdToCheck, revision: report.projectVersion });
+    } catch { setError('暂时无法核验项目，请稍后重试。'); }
+    finally { setBusy(false); }
+  }
+
   async function publish() {
     if (publishing.current || !approved || disabled || !sourceProject || historyOnly) return;
+    if (password && password.trim().length < 8) { setError('访问密码至少需要 8 个字符。'); return; }
     setError('');
     setMessage('');
     drafting.current = true;
     cancelRead();
     setFetching(false);
-    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days, allowTourBooking]);
+    const key = JSON.stringify([sourceProject.projectId, sourceProject.revision, days, allowTourBooking, allowPdf, password]);
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
     const requestId = request.current.id;
     publishing.current = true;
@@ -163,7 +187,7 @@ export function ClientShareMenu({ sourceProject, onPickProject, disabled, histor
           method: 'POST', cache: 'no-store', signal,
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            expiresInDays: days, clientApproved: true, requestId, sourceProject, allowTourBooking,
+            expiresInDays: days, clientApproved: true, requestId, sourceProject, allowTourBooking, allowPdf, ...(password && { password }),
           }),
         });
         return { response, payload: await response.json().catch(() => null) };
@@ -183,6 +207,7 @@ export function ClientShareMenu({ sourceProject, onPickProject, disabled, histor
       const saved = liveLink(receipt.data);
       if (!saved) { setError('链接已失效，请重新生成。'); return; }
       drafting.current = false;
+      setPassword('');
       setResult(saved);
       await copy(saved);
     } catch {
@@ -205,7 +230,17 @@ export function ClientShareMenu({ sourceProject, onPickProject, disabled, histor
         {onCheck && <button type="button" className={styles.button} onClick={onCheck}>发前检查</button>}
       </div>
       {checkResult}
+      {onClientFile && <div>
+        <p>当前稿件的对客副本不含讲稿。工具栏下载保留内部版本。</p>
+        <div className={styles.teamFilters}>
+          <button type="button" className={styles.button} disabled={disabled || busy} onClick={() => onClientFile('pptx')}>对客 PPT</button>
+          <button type="button" className={styles.button} disabled={disabled || busy} onClick={() => onClientFile('pdf')}>对客 PDF</button>
+        </div>
+      </div>}
       {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 {onPickProject && <button type="button" className={styles.button} onClick={() => { if (menu.current) menu.current.open = false; onPickProject(); }}>选择对客项目</button>}</p>}
+      {!sourceProject && projectIdToCheck && <button className={styles.button} type="button" disabled={busy}
+        onClick={() => void checkSavedProject()}>{busy ? '正在核验…' : '核验已保存的对客稿'}</button>}
+      {checked && <strong>分享项目第 {checked.revision} 版，未保存的画布编辑不会发出</strong>}
       {result && !historyOnly ? <>
         <input ref={link} aria-label="客户分享链接" readOnly value={result.url} onFocus={event => event.currentTarget.select()} />
         <p>有效至 {expiryFormat.format(Date.parse(result.expiresAt))}</p>
@@ -218,16 +253,24 @@ export function ClientShareMenu({ sourceProject, onPickProject, disabled, histor
             setResult(undefined);
             setApproved(false);
             setAllowTourBooking(false);
+            setAllowPdf(false);
             setMessage('');
           }}>创建新链接</button>
         </div>
         {message && <p role="status">{message}</p>}
       </> : sourceProject && !historyOnly && <>
+        <p>仅分享已审核页面，隐藏内部讲稿。生成前会再次检查保密信息。</p>
         <label className={styles.shareExpiry}>有效期
           <select value={days} disabled={busy} onChange={event => setDays(Number(event.target.value))}>
             {clientShareDays.map(day => <option key={day} value={day}>{day} 天</option>)}
           </select>
         </label>
+        <label className={styles.shareExpiry}>访问密码
+          <input type="password" autoComplete="new-password" placeholder="选填，至少 8 个字符" maxLength={128}
+            value={password} disabled={busy} onChange={event => setPassword(event.target.value)} />
+        </label>
+        <label className={styles.shareApproval}><input type="checkbox" checked={allowPdf} disabled={busy}
+          onChange={event => setAllowPdf(event.target.checked)} />允许客户下载 PDF</label>
         <label className={styles.shareApproval}><input type="checkbox" checked={allowTourBooking} disabled={busy}
           onChange={event => setAllowTourBooking(event.target.checked)} />允许客户在封底预约带看</label>
         <label className={styles.shareApproval}><input type="checkbox" checked={approved} disabled={busy}

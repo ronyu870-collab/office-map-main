@@ -7,9 +7,12 @@ import { generateRequestSchema, planRequestSchema } from '@/src/lib/pitch-v2/out
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
 import { PitchWorkbench } from '../PitchWorkbench';
-import { pitchRequest } from '../client';
+import { pitchHeaders, pitchRequest } from '../client';
 
-vi.mock('../client', async original => ({ ...await original<typeof import('../client')>(), pitchRequest: vi.fn() }));
+vi.mock('../client', async original => {
+  const client = await original<typeof import('../client')>();
+  return { ...client, pitchHeaders: vi.fn(client.pitchHeaders), pitchRequest: vi.fn() };
+});
 
 const api = vi.mocked(pitchRequest);
 const source = [
@@ -27,6 +30,7 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal('indexedDB', undefined);
+  vi.mocked(pitchHeaders).mockReset();
   api.mockReset();
   api.mockImplementation(async (path, body) => {
     if (path === 'interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), { ports: () => ports }) as never;
@@ -65,8 +69,7 @@ it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens a blueprint and editable
     const file = Object.assign(new File([bytes], `校招.${format}`), { arrayBuffer: async () => bytes });
     fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file] } });
   }
-  if (format === 'plain') expect(screen.queryByRole('button', { name: '忠实原稿' })).not.toBeInTheDocument();
-  else expect(await screen.findByRole('button', { name: '忠实原稿' })).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeVisible();
   await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(screen.queryByText('再确认几个细节')).not.toBeInTheDocument();
@@ -210,22 +213,29 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   expect(api.mock.calls[1][1]).toMatchObject({ scenario: 'general-document', language: 'zh' });
 });
 
-it('remembers the document mode and submits the restored choice with the generation request', async () => {
+it.each([
+  [503, '云端暂不可用，已存本机'],
+  [401, '登录已过期，重新登录后可继续同步'],
+] as const)('remembers the document mode and submits the restored choice with the generation request after HTTP %i', async (status, notice) => {
+  vi.mocked(pitchHeaders).mockResolvedValue({ Authorization: 'Bearer synthetic-session' });
+  const transport = vi.fn(async () => new Response(null, { status }));
+  vi.stubGlobal('fetch', transport);
   const userId = 'document-mode-draft';
   const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: source } });
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  expect(await screen.findByText('已存本机，待同步云端')).toBeVisible();
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  expect(await screen.findByText(notice)).toBeVisible();
+  expect(transport).toHaveBeenCalledWith('/api/intelligence/pitch/v2/drafts', expect.objectContaining({ method: 'GET' }));
   first.unmount();
 
   render(<PitchWorkbench userId={userId} />);
-  expect(await screen.findByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'true');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
-  expect(screen.getByRole('button', { name: '忠实原稿' })).toHaveAttribute('aria-pressed', 'false');
-  fireEvent.click(screen.getByRole('button', { name: '忠实原稿' }));
+  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /AI 深度策划与润色/ }));
+  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
   await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(api.mock.calls.find(([path]) => path === 'generate')?.[1]).toMatchObject({

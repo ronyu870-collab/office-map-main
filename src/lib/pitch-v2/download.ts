@@ -1,3 +1,5 @@
+import { hasRestrictedPublishedPitchCopy, pitchSlideHasRestrictedData, unsafeClientCopy } from './published-copy';
+import { requiresPitchSourceReplay } from './source-replay';
 import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
@@ -18,6 +20,20 @@ function attachment(title: string, format: keyof typeof mime) {
     '%' + char.charCodeAt(0).toString(16).toUpperCase(),
   );
   return `attachment; filename="${ascii}.${format}"; filename*=UTF-8''${encoded}.${format}`;
+}
+
+// Only personal, unbound decks qualify. Source-bound projects must use the
+// approved project share path; no data receipt is stripped to make one eligible.
+export function prepareClientFile(deck: PitchDeck): PitchDeck | undefined {
+  if (requiresPitchSourceReplay(deck) || deck.privateBrief || deck.modelWithheld
+    || unsafeClientCopy(deck.title) || hasRestrictedPublishedPitchCopy(deck.title)) return;
+  const slides = deck.slides.map(page => {
+    const copy = { ...page };
+    delete copy.speakerNotes;
+    return copy;
+  });
+  if (slides.some(page => unsafeClientCopy(page) || hasRestrictedPublishedPitchCopy(page) || pitchSlideHasRestrictedData(page))) return;
+  return { title: deck.title, themeId: deck.themeId, language: deck.language, scenario: deck.scenario, tone: deck.tone, slides };
 }
 
 export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {

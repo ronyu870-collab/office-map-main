@@ -63,15 +63,17 @@ describe('附件口径与敏感段落', () => {
     expect(extractBriefMaterial(text + '\n需求租赁期：3年').termMonths).toBe(36);
   });
 
-  it.each(['内部备注：', '内部信息：', '底价：', '内部备注：（仅领导看）'])('隔离普通转发里的整个 %s 段落', heading => {
+  it.each(['内部备注：', '内部信息：', '底价：', '内部备注：（仅领导看）'])('只遮蔽普通转发里 %s 标出的片段，保留后续章节', heading => {
     const input = `候选：云台中心\n${heading}\n秘密中心 报价 5.5 元/㎡/天\n# 其他候选\n候选：次密楼宇\n预算 77 万元/月`;
     const review = splitPitchBrief(input);
     expect(review.review).toBe(true);
-    expect(review.text).toBe('候选：云台中心');
-    expect(modelPitchBrief(input)).not.toMatch(/秘密|次密|77/);
-    expect(extractBriefMaterial(input)).toMatchObject({ quotes: [{ name: '云台中心' }], review: ['private-boundary'] });
+    expect(review.text).toContain('候选：云台中心');
+    expect(review.text).toContain('候选：次密楼宇');
+    expect(modelPitchBrief(input)).not.toMatch(/秘密中心|5\.5 元/);
+    expect(modelPitchBrief(input)).toContain('77 万元/月');
+    expect(extractBriefMaterial(input)).toMatchObject({ quotes: [{ name: '云台中心' }, { name: '次密楼宇' }], review: ['private-boundary'] });
     const reopened = extractBriefMaterial(input + '\n对外报价：华东中心 报价 6 元/㎡/天');
-    expect(reopened.quotes).toEqual([expect.objectContaining({ name: '云台中心' }), expect.objectContaining({ name: '华东中心', dailyRent: 6 })]);
+    expect(reopened.quotes).toEqual([expect.objectContaining({ name: '云台中心' }), expect.objectContaining({ name: '次密楼宇' }), expect.objectContaining({ name: '华东中心', dailyRent: 6 })]);
   });
 });
 

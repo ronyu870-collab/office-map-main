@@ -4,6 +4,8 @@ import { loadMediaCatalog, mediaSnapshot } from '@/src/lib/media-library/catalog
 import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { COLLIERS_LOGO_PATH } from '@/src/lib/presentation/colliers-brand';
 import { isAdvancedChart, layoutChartGraphic, pitchChartPointColor } from './commercial-graphics';
+import { themeCoverPhoto } from './theme-covers';
+import { pitchThemeIds } from './types';
 import { pitchPhotos } from './media-catalog';
 import { isPinnedPitchSourcePage } from './source-replay';
 import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchTextRuns } from './text-layout';
@@ -26,7 +28,7 @@ const inspectionKinds = [
   'decision-matrix', 'cost-waterfall', 'positioning-matrix', ...denseKinds,
 ] as const satisfies readonly PitchSlide['kind'][];
 const eligibleKinds = new Set<PitchSlide['kind']>(inspectionKinds);
-const trustedImages = new Set([COLLIERS_LOGO_PATH, ...Object.values(pitchPhotos).map(({ src }) => src)]);
+const trustedImages = new Set([COLLIERS_LOGO_PATH, ...pitchThemeIds.map(id => themeCoverPhoto(id).src), ...Object.values(pitchPhotos).map(({ src }) => src)]);
 const trustedPublicPhotos = new Set(mediaSnapshot.map(({ publicUrl }) => publicUrl));
 
 type Sample = { slide: PitchSlide; index: number };
@@ -124,7 +126,9 @@ const sampleMetric = (metric: InspectionMetric): InspectionMetric => ({
 });
 
 function sampleChart(chart: PitchChart): PitchChart {
-  return { ...chart, budget: chart.budget === undefined ? undefined : 72, focusIndex: sampleFocus(chart.focusIndex),
+  const maskedAxes = Object.fromEntries((['xAxis', 'size', 'changes'] as const).flatMap((key, j) => chart[key]
+    ? [[key, { ...chart[key], values: chart[key]!.values.map((_, i) => 12 + (i * 13 + j * 7) % 31) }]] : []));
+  return { ...chart, ...maskedAxes, budget: chart.budget === undefined ? undefined : 72, focusIndex: sampleFocus(chart.focusIndex),
     series: chart.series.map(({ name, values }, j) => {
       const synthetic = values.map((_, i) => 12 + (i * 13 + j * 7) % 31);
       if (chart.type === 'waterfall') synthetic[synthetic.length - 1] = synthetic.slice(0, -1).reduce((sum, value) => sum + value, 0);

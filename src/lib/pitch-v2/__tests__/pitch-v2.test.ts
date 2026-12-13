@@ -8,7 +8,7 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { computeLeaseCostModel, confirmedDailyRent, DAYS_PER_RENT_MONTH } from '../cost-model';
 import { exportPitchV2Pdf } from '../export-pdf';
-import { exportPitchV2Pptx, preparePitchExportImage } from '../export-pptx';
+import { exportPitchV2Pptx, preparePitchExportImage, preparePitchImageMark } from '../export-pptx';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 import { layoutPitchPage, resolveSpotlightVariant } from '../themes';
 import { pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants, type LeaseCostCandidate } from '../types';
@@ -211,9 +211,9 @@ describe('原生导出', () => {
     expect(costs).toContain('<c:chart');
 
     const charts = zip.file(/^ppt\/charts\/chart\d+\.xml$/);
-    expect(charts).toHaveLength(3);
+    expect(charts).toHaveLength(4);
     const workbooks = zip.file(/^ppt\/embeddings\/[^/]+\.xlsx$/);
-    expect(workbooks).toHaveLength(3);
+    expect(workbooks).toHaveLength(4);
     const worksheets = await Promise.all(workbooks.map(async (part) => {
       const embedded = await JSZip.loadAsync(await part.async('uint8array'));
       const sharedStrings = await embedded.file('xl/sharedStrings.xml')?.async('string');
@@ -256,8 +256,27 @@ describe('原生导出', () => {
     }
   });
 
-  it('单页 PDF 的短字体子集保留完整中文轮廓，并嵌入合法 data URL 图片', async () => {
+  it.each([['存量园区改造', 'NotoSerifSC'], ['珺园改造', 'NotoSansSC']])('衬线标题按整段字形覆盖选择嵌入字体 %s', async (title, expected) => {
     const deck = createSampleSiteSelectionDeck();
+    deck.themeId = 'warm-atelier';
+    const cover = { ...deck.slides[0], title };
+    expect(layoutPitchPage(deck, cover, 0).marks).toContainEqual(expect.objectContaining({ kind: 'text', text: title, serif: true }));
+    const doc = await PDFDocument.load(await exportPitchV2Pdf({ ...deck, slides: [cover] }));
+    const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
+    const faces = fonts.keys().map(key => fonts.lookup(key, PDFDict));
+    const titleFace = faces.find(face => {
+      const map = streamText(face.lookup(PDFName.of('ToUnicode'))).toLowerCase();
+      return Array.from(title).every(c => map.includes(`<${c.codePointAt(0)!.toString(16)}>`));
+    });
+    expect(titleFace?.lookup(PDFName.of('BaseFont'))?.toString()).toContain(expected);
+  });
+
+  it.each([
+    ['warm-atelier', 'NotoSerifSC', 'private/pitch-fonts/NotoSerifSC-Pitch.ttf'],
+    ['colliers-official', 'NotoSansSC', 'private/chart-fonts/NotoSansSC-PdfRegular.ttf'],
+  ] as const)('单页 PDF 的 %s 短字体子集保留完整中文轮廓，并嵌入合法 data URL 图片', async (themeId, face, source) => {
+    const deck = createSampleSiteSelectionDeck();
+    deck.themeId = themeId;
     const cover = deck.slides[0];
     if (cover.kind !== 'cover' || !cover.image) throw new Error('缺少封面图片');
     const png = await sharp({ create: { width: 10, height: 6, channels: 3, background: '#45718e' } }).png().toBuffer();
@@ -265,14 +284,24 @@ describe('原生导出', () => {
     cover.image.fit = 'contain';
     const document = await PDFDocument.load(await exportPitchV2Pdf({ ...deck, slides: [cover] }));
     const resources = document.getPage(0).node.Resources()!;
-    expect(resources.lookup(PDFName.of('XObject'), PDFDict).keys()).toHaveLength(1);
+    const images = resources.lookup(PDFName.of('XObject'), PDFDict);
+    // The official cover also embeds the Colliers logo.
+    expect(images.keys()).toHaveLength(themeId === 'colliers-official' ? 2 : 1);
+    const layout = layoutPitchPage(deck, cover, 0);
+    const photo = layout.marks.find(mark => mark.kind === 'image' && !mark.logo);
+    if (photo?.kind !== 'image') throw new Error('未找到封面图框');
+    const expected = await preparePitchImageMark(photo, layout);
+    if (!expected) throw new Error('封面图处理失败');
+    expect(images.keys().some(key => Buffer.from(rawStream(images.lookup(key)).contents).equals(expected.data))).toBe(true);
     const fonts = resources.lookup(PDFName.of('Font'), PDFDict);
-    const font = fonts.lookup(fonts.keys()[0], PDFDict);
+    const font = fonts.keys().map(key => fonts.lookup(key, PDFDict)).find(candidate =>
+      candidate.lookup(PDFName.of('BaseFont'))?.toString().includes(face));
+    if (!font) throw new Error(`缺少嵌入字体 ${face}`);
     const unicode = streamText(font.lookup(PDFName.of('ToUnicode')));
     const descendants = font.lookup(PDFName.of('DescendantFonts'), PDFArray);
     const descriptor = descendants.lookup(0, PDFDict).lookup(PDFName.of('FontDescriptor'), PDFDict);
     const embedded = fontkit.create(decodePDFRawStream(rawStream(descriptor.lookup(PDFName.of('FontFile2')))).decode());
-    const original = fontkit.create(await readFile('private/chart-fonts/NotoSansSC-PdfRegular.ttf'));
+    const original = fontkit.create(await readFile(source));
     for (const char of '北京办公室升级选址') {
       const code = char.codePointAt(0)!;
       const match = new RegExp(`<([\\da-f]+)> <${code.toString(16)}>`, 'i').exec(unicode);

@@ -270,3 +270,41 @@ describe('automatic slide repair', () => {
     expect(overflow(generated)).toEqual([]);
   });
 });
+
+it('交付优化对 300 字墙按原顺序拆解，完整保留表格、数字、锁页位置和原稿', async () => {
+  const body = Array.from({ length: 15 }, (_, i) => `第${i + 1}区预算${112 + i}.50万元，需签字确认后再施工。`).join('');
+  const wall = story([{ heading: '施工前先确认预算', body }], { speakerNotes: '这是内部讲稿' });
+  const columns = Array.from({ length: 5 }, (_, i) => ({ key: 'c' + i, label: '成本' + i }));
+  const comparison: PitchSlide = { id: 'compare', kind: 'comparison', variant: 'cards-2-3', title: '按阶段比较投入',
+    columns, options: Array.from({ length: 4 }, (_, row) => ({ name: '园区' + row,
+      values: Object.fromEntries(columns.map(({ key }, i) => [key, row * 100 + i])) })) };
+  const locked = { ...wall, id: 'lock', locked: true };
+  const source = { ...wall, id: 'faithful', sourcePageIds: ['origin'] };
+  const deck: PitchDeck = { ...deckOf(wall, comparison, locked, source), scenario: 'site-selection' };
+  const write = vi.fn(async () => ({ edits: [{ path: 'sections.0.body', text: '改为 999 万元。' }] }));
+  const result = await refinePitchDeck({ deck, activeSlideId: wall.id, scope: 'deck', instruction: '优化排版', visualRepair: true },
+    { writeVisualCompression: write });
+  expect(write).toHaveBeenCalledOnce();
+  expect(result.deck.slides.length, result.summary).toBeGreaterThan(4);
+  expect(result.deck.slides.slice(2, 4)).toEqual([locked, source]);
+  expect(result.deck.slides[1]).toEqual({ ...comparison, variant: 'matrix-table' });
+  const parts = result.deck.slides.filter(page => page.id.startsWith('work'));
+  expect(parts.flatMap(page => page.kind === 'freeform' ? page.sections.map(item => item.body) : []).join('')).toBe(body);
+  expect(parts[0].speakerNotes).toContain(body);
+  expect(parts[0].speakerNotes).toContain('这是内部讲稿');
+  expect(overflow(deckOf(...parts))).toEqual([]);
+  expect(healPitchDeckSync(deck, { delivery: true }).deck.slides).toEqual(result.deck.slides);
+});
+
+it('把原稿明示的三项指标排为开放三列，保留原文及既有备注', () => {
+  const descriptions = ['1.2 公里：往返不同楼宇', '118 万元：额外支出', '+5%：续租涨幅'];
+  const body = descriptions.map(value => value + '，核对现场条件并确认交付安排'.repeat(6) + '。').join('');
+  expect(body.length).toBeGreaterThan(260);
+  const page = story([{ heading: '三项搬迁依据', body }], { speakerNotes: '仅供会前讨论' });
+  const result = healPitchDeckSync(deckOf(page), { delivery: true });
+  expect(result.deck.slides).toHaveLength(1);
+  expect(result.deck.slides[0]).toMatchObject({ variant: 'open-columns',
+    points: [{ heading: '1.2 公里' }, { heading: '118 万元' }, { heading: '+5%' }] });
+  expect(result.deck.slides[0].speakerNotes).toContain(body);
+  expect(result.deck.slides[0].speakerNotes).toContain('仅供会前讨论');
+});
