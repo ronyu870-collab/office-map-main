@@ -247,6 +247,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const nonOffice = isNonOfficePitchScenario(deck.scenario);
   const bilingual = language === 'bilingual';
   const international = bilingual || language === 'en';
+  const metricSummary = slide.kind === 'freeform' && slide.variant === 'two-column-story'
+    && !slide.sourcePageIds?.length && slide.sections.length === 1 && /\d/.test(slide.sections[0].body);
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[deck.themeId];
   const atelierCover = slide.kind === 'cover' && slide.variant === 'atelier-editorial';
@@ -288,7 +290,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     marks.push({ kind: 'text', text, box, size, color, bold, align, ...(serif && { serif }), ...(balanced && { balanced: true }),
       ...(complete && { complete: true }),
       // Preserve editable paragraph flow elsewhere, including timelines and faithful source text.
-      ...(complete && (translation || slide.variant === 'open-columns') && { fixedLines: true }),
+      ...(complete && (translation || slide.variant === 'open-columns' || metricSummary) && { fixedLines: true }),
       ...(minSize !== undefined && { minSize }), emphasisColor });
   }
   function centeredText(text: string, box: PitchBox, size: number, color: string, bold = false, minSize: number = type.body) {

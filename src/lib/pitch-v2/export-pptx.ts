@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { linkWaterfallWorkbook, waterfallRangeExtension } from './waterfall-workbook';
 import { estimatePitchTextWidth, fitCompletePitchText, keepPitchAmountsTogether, pitchProtectedRanges, pitchTextLeading, wrapPitchParagraph, wrapPitchTextRuns } from './text-layout';
 import { pitchCoverWindow, pitchPhotoFocus } from './photo-framing';
 import { encodePitchRuns, pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
@@ -320,7 +322,8 @@ function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind
   ] as const) {
     for (const sign of [1, -1] as const) {
       const values = steps.map((_, index) => matches(index) ? span(index, sign) : 0);
-      if (!values.some(Boolean)) continue;
+      // Keep both signs in the workbook even when one is initially empty:
+      // editing a signed amount may reverse a change or cross the zero axis.
       if (values.at(-1)) closingSeries = data.length;
       data.push({ name: name + (sign < 0 ? ' (−)' : ''), labels, values });
     }
@@ -356,10 +359,10 @@ function nativeWaterfall(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind
   caption(chart.unit, box.y, budget === undefined ? box.w : box.w * .35);
   if (budget !== undefined) caption(waterfallBudgetLabel(name, budget, chart.unit), box.y, box.w * .65, true);
   if (broken) caption(waterfallAxisCaption(page.language, floor, chart.unit), box.y + box.h - 22, box.w);
-  return { amounts, closingSeries, canvas: hex(palette.canvas), ink: hex(palette.ink), closing: hex(palette.accent) };
+  return { amounts, steps, closingSeries, canvas: hex(palette.canvas), ink: hex(palette.ink), closing: hex(palette.accent) };
 }
 
-function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, page: PitchPage) {
+function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'chart' }>, page: PitchPage, ranking: boolean) {
   const { chart, box } = mark;
   if (chart.type === 'waterfall') {
     return nativeWaterfall(slide, mark, page);
@@ -399,6 +402,12 @@ function addChart(slide: PptxGenJS.Slide, mark: Extract<PitchMark, { kind: 'char
     valGridLine: { color: hex(palette.line), size: .6 },
     catGridLine: { style: 'none' },
     barDir: horizontal ? 'bar' : 'col', barGrouping: stacked ? 'stacked' : 'clustered', barGapWidthPct: 75,
+    // Match the 16pt decision-score bars on the shared canvas. Office measures
+    // gaps as a percentage of bar thickness, not as a percentage of the row.
+    ...(ranking && horizontal && {
+      barGapWidthPct: Math.min(500, Math.max(40, Math.round(100 * ((box.h - 40) / chart.categories.length / 16 - 1)))),
+      valAxisLabelPos: 'none', valGridLine: { style: 'none' as const },
+    }),
     ...(stacked ? { barOverlapPct: 100 } : {}),
     lineSize: 2.3, lineDataSymbol: 'circle', lineDataSymbolSize: 5,
     ...(chart.type === 'line' && chart.categories.length <= 4 && chart.series.length <= 2 ? {
@@ -445,6 +454,7 @@ async function nativeChartParts(zip: JSZip, slides: ReadonlyMap<number, readonly
       const target = targets[index]?.[1];
       const part = target?.startsWith('/') ? target.slice(1) : target && path.posix.join('ppt/slides', target);
       if (!part || !zip.file(part)) throw new Error('PITCH_CHART_HIGHLIGHT_INVALID');
+      if (!Array.isArray(colors)) await linkWaterfallWorkbook(zip, part, colors.steps, colors.amounts);
       parts.set(part, colors);
     }
   }
@@ -454,24 +464,26 @@ async function nativeChartParts(zip: JSZip, slides: ReadonlyMap<number, readonly
 function addNativeChartStyle(xml: string, colors: NativeChartStyle) {
   if (!Array.isArray(colors)) {
     const { amounts, closingSeries, canvas, ink, closing } = colors;
-    // The chart writer cannot express custom per-point text. These strings
-    // contain only signed, formatted numbers, never user-controlled labels.
+    // Office 2013+ resolves CELLRANGE fields via the embedded worksheet.
+    // Preserve the same signed label as the cached text for offline readers.
     const labels = amounts.map((amount, i) =>
-      `<c:dLbl><c:idx val="${i}"/><c:tx><c:rich><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r>` +
+      `<c:dLbl><c:idx val="${i}"/><c:tx><c:rich><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:fld id="{${randomUUID().toUpperCase()}}" type="CELLRANGE">` +
       `<a:rPr lang="en-US" sz="${pitchTypography.caption * 100}" b="1"><a:solidFill><a:srgbClr val="${ink}"/></a:solidFill>` +
-      `<a:latin typeface="${latin}"/></a:rPr><a:t>${amount}</a:t></a:r></a:p></c:rich></c:tx>` +
+      `<a:latin typeface="${latin}"/></a:rPr><a:t>${amount}</a:t></a:fld></a:p></c:rich></c:tx>` +
       `<c:spPr><a:solidFill><a:srgbClr val="${canvas}"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>` +
       '<c:dLblPos val="t"/><c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/></c:dLbl>').join('');
     const closingPoint = `<c:dPt><c:idx val="${amounts.length - 1}"/><c:spPr><a:solidFill><a:srgbClr val="${closing}"/></a:solidFill></c:spPr></c:dPt>`;
     let anchored = false;
     let index = -1;
-    const result = xml.replace(/<c:ser>[\s\S]*?<\/c:ser>/g, series => {
+    const result = xml.replace('<c:chartSpace ', '<c:chartSpace xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart" ').replace(/<c:ser>[\s\S]*?<\/c:ser>/g, series => {
       index++;
       if (series.includes(`<c:v>${waterfallLabelSeries}</c:v>`)) {
         anchored = series.includes('<c:cat>');
-        return series.replace(/<c:spPr>[\s\S]*?<\/c:spPr>/, '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>')
+        return series
+          .replace('</c:ser>', waterfallRangeExtension(amounts) + '</c:ser>')
+          .replace(/<c:spPr>[\s\S]*?<\/c:spPr>/, '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>')
           .replace(/<c:dLbls>[\s\S]*?<\/c:dLbls>/, '')
-          .replace('<c:cat>', `<c:dLbls>${labels}<c:showVal val="0"/></c:dLbls><c:cat>`);
+          .replace('<c:cat>', `<c:dLbls>${labels}<c:showVal val="0"/><c:extLst><c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}"><c15:showDataLabelsRange val="1"/></c:ext></c:extLst></c:dLbls><c:cat>`);
       }
       if (index === closingSeries) return series.replace(/<c:(?:dLbls|cat)>/, tag => closingPoint + tag);
       return series;
@@ -727,7 +739,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck): Promise<Uint8Array> {
           break;
         }
         case 'table': addTable(slide, mark, page); break;
-        case 'chart': slideChartStyles.push(addChart(slide, mark, page)); break;
+        case 'chart': slideChartStyles.push(addChart(slide, mark, page, data.kind === 'decision-matrix')); break;
       }
     }
     if (slideChartStyles.some(Boolean)) chartStyles.set(index + 1, slideChartStyles);

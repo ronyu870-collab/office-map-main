@@ -344,6 +344,15 @@ for (const [index, [id, sentinel, source]] of cases.entries()) it('交付基准 
     expect(bridge).toContain('<c:majorUnit val="100"');
     const anchors = bridge!.match(/<c:ser>[^]*?<\/c:ser>/g)?.find(series => series.includes('Waterfall label positions'));
     expect(anchors).toContain('<a:ln><a:noFill/></a:ln>');
+    expect(anchors).toContain('<c15:f>Sheet1!$O$2:$O$6</c15:f>');
+    expect(anchors?.match(/type="CELLRANGE"/g)).toHaveLength(5);
+    const books = await Promise.all(zip.file(/^ppt\/embeddings\/.*\.xlsx$/).map(async entry =>
+      (await JSZip.loadAsync(await entry.async('uint8array'))).file('xl/worksheets/sheet1.xml')!.async('text')));
+    const workbook = books.find(sheet => sheet.includes('金额 / Amount'));
+    expect(workbook).toContain('<c r="M3"><v>-128.7</v></c>');
+    expect(workbook).toContain('<c r="M6"><f>N5</f><v>1765.5</v></c>');
+    expect(workbook).toContain('<c r="I3"><f>MAX(N2,N3)</f>');
+    expect(workbook).toContain('<c r="O3" t="str"><f>IF(M3&gt;0');
     expect(anchors?.match(/<c:dLblPos val="t"\/>/g)).toHaveLength(5);
     expect(Array.from(anchors!.matchAll(/<a:t>([^<]*)<\/a:t>/g), m => m[1])).toEqual(['1,956.2', '-128.7', '-44', '-18', '1,765.5']);
     expect(anchors?.match(/<c:cat>[^]*?<\/c:cat>/)?.[0]).not.toContain('-128.7');
