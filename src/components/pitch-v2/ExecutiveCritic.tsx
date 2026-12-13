@@ -1,6 +1,6 @@
 import { Sparkles } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { deliveryDimension, deliveryDimensions, deliveryScore, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
+import { deliveryAction, deliveryDimension, deliveryDimensions, deliveryScore, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import type { PitchSlide } from '@/src/lib/pitch-v2/types';
 import type { PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
@@ -63,6 +63,8 @@ export function ExecutiveCritic({ review, onPreview, gaps = [], onFillGap, busy,
       {visible.map(issue => {
         const index = slides.findIndex(slide => slide.id === issue.slideId);
         const page = slides[index];
+        const [action, suggestion] = deliveryAction(issue);
+        const protectedSlide = faithful || page?.locked || page?.sourcePageIds?.length;
         return <li key={issue.id}>
           <div>
             <p className={styles.criticIssueMeta} data-severity={issue.severity}>
@@ -72,13 +74,15 @@ export function ExecutiveCritic({ review, onPreview, gaps = [], onFillGap, busy,
               第 {index + 1} 页 · {plainPitchText(page.title)}
             </button>}
             <p>{issue.message}</p>
+            {protectedSlide ? <p>已保护，保留原页。</p>
+              : !issue.patch && !issue.repair && <p>{suggestion}</p>}
           </div>
-          {!faithful && issue.repair && onOptimize && page ? <button type="button" className={styles.button}
+          {!protectedSlide && issue.repair && onOptimize && page ? <button type="button" className={styles.button}
             disabled={busy} onClick={() => onOptimize(page.id)}>一键修复</button>
-            : !faithful && issue.patch ? <button className={styles.button} type="button" disabled={busy || page?.locked}
+            : !protectedSlide && issue.patch ? <button className={styles.button} type="button" disabled={busy || page?.locked}
             onClick={() => onPreview(issue)}>一键修复</button>
             : page && <button className={styles.button} type="button" disabled={busy} onClick={() => onJump(issue)}>
-              {issue.field === 'notes' ? '去写讲稿' : '定位页面'}
+              {protectedSlide ? '查看原页' : action}
             </button>}
         </li>;
       })}

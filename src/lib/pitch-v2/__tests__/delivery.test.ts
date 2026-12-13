@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { expect, it } from 'vitest';
-import { deliveryDimension, deliveryScore, inspectPitchBeforeSend, inspectPitchDelivery } from '../executive-critic';
+import { deliveryAction, deliveryComparison, deliveryDimension, deliveryScore, inspectPitchBeforeSend, inspectPitchDelivery } from '../executive-critic';
 import { exportPitchV2Pptx } from '../export-pptx';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { pitchPhotos } from '../media-catalog';
@@ -107,4 +107,41 @@ it('五维评分定位权重、原稿、瀑布终点、隐私及图片风险，�
   if (last.kind !== 'chart-insight') throw new Error();
   last.chart = { ...last.chart, series: [{ name: '交付', values: [40,12,-4,48.2] }] };
   expect(inspectPitchDelivery(deck, inspectPitchBeforeSend(deck)).issues.some(issue => issue.id.includes(':bridge:'))).toBe(true);
+});
+
+it('对客副本在渲染前去除讲稿，拒绝可见底价和来源绑定，原稿仍保留讲稿', async () => {
+  const { prepareClientFile, renderDownload } = await import('../download');
+  const note = '仅用于内部复盘的口播 834725';
+  const slide = { ...chartSlides[0], speakerNotes: note };
+  const deck: PitchDeck = { title: '交付分析', themeId: 'swiss-slate', slides: [slide] };
+  const client = prepareClientFile(deck);
+  expect(client?.slides[0]).not.toHaveProperty('speakerNotes');
+  expect(prepareClientFile({ ...deck, slides: [{ ...slide, title: '保密底价 727292' }] })).toBeUndefined();
+  expect(prepareClientFile({ ...deck, restrictedSource: true })).toBeUndefined();
+  expect(deck.slides[0].speakerNotes).toBe(note);
+  const response = await renderDownload(client!, 'pptx');
+  expect(response.status).toBe(200);
+  const zip = await JSZip.loadAsync(await response.arrayBuffer(), { checkCRC32: true });
+  for (const entry of zip.file(/\.(?:xml|rels)$/)) {
+    expect(await entry.async('string')).not.toMatch(/834725|内部复盘|TargetMode="External"/);
+  }
+  const pdf = await renderDownload(client!, 'pdf');
+  const doc = await PDFDocument.load(await pdf.arrayBuffer());
+  expect(doc.getPageCount()).toBe(1);
+  expect(doc.getTitle()).not.toContain('834725');
+});
+
+it('优化对照按同一口径计分，保留锁页并为数字冲突提供具体核验方式', () => {
+  const deck: PitchDeck = { title: '变动复核', themeId: 'swiss-slate', slides: [{ ...chartSlides[8], locked: true }] };
+  const slide = deck.slides[0];
+  if (slide.kind !== 'chart-insight') throw new Error('chart expected');
+  const input: PitchDeck = { ...deck, slides: [{ ...slide, chart: { ...slide.chart, series: [{ name: '交付', values: [40, 12, -4, 47] }] } }] };
+  const report = inspectPitchDelivery(input, inspectPitchBeforeSend(input));
+  const mismatch = report.issues.find(i => i.id.startsWith('delivery:bridge:'));
+  expect(deliveryAction(mismatch!)[0]).toBe('核对起终值');
+  expect(mismatch?.repair).toBe(false);
+  const summary = deliveryComparison(input, input);
+  expect(summary.protectedCount).toBe(1);
+  expect(summary.after).toEqual(summary.before);
+  expect(summary.after.manual).toBeGreaterThan(0);
 });

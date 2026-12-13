@@ -951,3 +951,38 @@ export function inspectPitchDelivery(deck: PitchDeck, review: PitchCriticResult,
   return { ...review, issues: issues.map(item => ({ ...item, slideId: item.slideId ?? deck.slides[0]?.id })),
     sourceChecked: claims.size > 0 };
 }
+
+const deliveryActions = {
+  numbers: ['核对数字', '对照原稿核实数值、单位和统计期，确认口径后再修改。'],
+  privacy: ['核对脱敏', '仅在对客副本中移除内部字段，核对图片和正文后重新检查。'],
+  rhythm: ['调整内容', '检查本页要表达的结论，补充依据或换用不同的组织方式。'],
+  layout: ['调整排版', '先改用容量更大的版式，仍然拥挤时再按要点拆页。'],
+  compatibility: ['检查素材', '检查图片能否加载，逐项核对分类、数据和单位是否完整。'],
+} as const;
+
+export function deliveryAction(issue: PitchCriticIssue) {
+  if (issue.field === 'notes') return ['去写讲稿', '在讲稿中补充本页的口播内容。'] as const;
+  if (issue.id.startsWith('delivery:bridge:')) return ['核对起终值', '对照原始表格逐项相加，核对每项增减的正负号。'] as const;
+  if (issue.id.startsWith('delivery:weights:')) return ['核对权重', '确认各项决策权重，避免按比例自动改写客户的偏好。'] as const;
+  if (issue.id.startsWith('delivery:photo:')) return ['检查配图', '替换无法载入的图片，或使用不需要配图的版式。'] as const;
+  return deliveryActions[deliveryDimension(issue)];
+}
+
+export function deliveryComparison(before: PitchDeck, after: PitchDeck, source?: string) {
+  const summarize = (deck: PitchDeck) => {
+    const { issues } = inspectPitchDelivery(deck, inspectPitchBeforeSend(deck), undefined, source);
+    return { score: deliveryScore(issues).score, count: issues.length,
+      manual: issues.filter(issue => !issue.repair && !issue.patch).length };
+  };
+  const original = new Map(before.slides.map(page => [page.id, page]));
+  let layouts = 0, refined = 0, inserted = 0;
+  for (const page of after.slides) {
+    const old = original.get(page.id);
+    if (!old) { inserted++; continue; }
+    if (page.variant !== old.variant || page.kind !== old.kind) layouts++;
+    const length = (p: PitchSlide) => [p.title, ...bodyFields(p).map(f => f.value)].join('').length;
+    if (length(page) < length(old)) refined++;
+  }
+  return { before: summarize(before), after: summarize(after), layouts, refined, inserted,
+    protectedCount: before.slides.filter(page => protectedPage(page, before)).length };
+}

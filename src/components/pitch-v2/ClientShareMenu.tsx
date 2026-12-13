@@ -20,7 +20,8 @@ function liveLink(receipt: { id: string; expiresAt: string }): Result | undefine
   if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
 }
 
-export function ClientShareMenu({ sourceProject: approvedSource, projectIdToCheck, onPickProject, disabled, historyOnly = false, onCheck, checkResult }: {
+export function ClientShareMenu({ sourceProject: approvedSource, projectIdToCheck, onPickProject, disabled, historyOnly = false, onClientFile, onCheck, checkResult }: {
+  onClientFile?: (format: 'pptx' | 'pdf') => void;
   projectIdToCheck?: string; sourceProject?: ApprovedShareSource; onPickProject?: () => void; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
   const [checked, setChecked] = useState<ApprovedShareSource>();
@@ -229,6 +230,13 @@ export function ClientShareMenu({ sourceProject: approvedSource, projectIdToChec
         {onCheck && <button type="button" className={styles.button} onClick={onCheck}>发前检查</button>}
       </div>
       {checkResult}
+      {onClientFile && <div>
+        <p>当前稿件的对客副本不含讲稿。工具栏下载保留内部版本。</p>
+        <div className={styles.teamFilters}>
+          <button type="button" className={styles.button} disabled={disabled || busy} onClick={() => onClientFile('pptx')}>对客 PPT</button>
+          <button type="button" className={styles.button} disabled={disabled || busy} onClick={() => onClientFile('pdf')}>对客 PDF</button>
+        </div>
+      </div>}
       {!sourceProject && <p>请从通过核验的已保存对客稿创建链接。 {onPickProject && <button type="button" className={styles.button} onClick={() => { if (menu.current) menu.current.open = false; onPickProject(); }}>选择对客项目</button>}</p>}
       {!sourceProject && projectIdToCheck && <button className={styles.button} type="button" disabled={busy}
         onClick={() => void checkSavedProject()}>{busy ? '正在核验…' : '核验已保存的对客稿'}</button>}

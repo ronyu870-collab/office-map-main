@@ -135,3 +135,10 @@ it('同版图表的所有项目数值和标签都替换成相同的演示数据'
   expect(result).toMatchObject({ chart: { type: 'waterfall', series: [{ values: [1, 2, 3] }] } });
   expect(JSON.stringify(result)).not.toMatch(privateData);
 });
+
+it('同场景的无关议题不因高分被推荐，有明确结构要求时优先匹配结构', () => {
+  const high = { ...teamReference, reference_tags: ['schedule'], reference_score: 100 };
+  const fit = { ...teamReference, layout_variant: 'board-brief', reference_tags: ['cost', 'evidence-band'], reference_score: 86 };
+  expect(pitchReferenceHints([high] as typeof teamReference[], 'executive-report', '市场空置率趋势')).toEqual([]);
+  expect(pitchReferenceHints([high, fit] as typeof teamReference[], 'executive-report', '财务数据与租赁成本')[0]?.variant).toBe('board-brief');
+});

@@ -78,6 +78,19 @@ it('底部与分享入口共用本地检查，修补写入撤销历史', () => {
   expect(pitchRequest).not.toHaveBeenCalled();
 });
 
+it('通用稿可选无讲稿副本，绑定来源的稿件不能通过该入口导出', () => {
+  const source = createSampleSiteSelectionDeck();
+  const deck = { ...source, title: '商务汇报', scenario: 'general-document' as const, slides: [source.slides[0]] };
+  const { rerender } = render(<PitchStudioV2Preview initialDeck={deck} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(screen.getByRole('button', { name: '对客 PPT' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '对客 PDF' })).toBeVisible();
+  rerender(<PitchStudioV2Preview key="bound" initialDeck={{ ...deck, restrictedSource: true }} />);
+  fireEvent.click(screen.getByText('分享链接', { selector: 'summary' }));
+  expect(screen.queryByText('对客 PPT')).not.toBeInTheDocument();
+  expect(screen.queryByText('对客 PDF')).not.toBeInTheDocument();
+});
+
 it('离线团队收藏可重新打开、插入和删除，原备注不随副本流出', async () => {
   const sample = createSampleSiteSelectionDeck();
   const source = sample.slides.find(slide => slide.kind === 'cover')!;
@@ -96,6 +109,10 @@ it('离线团队收藏可重新打开、插入和删除，原备注不随副本�
   view.unmount();
   render(<PitchStudioV2Preview initialDeck={deck} onDeckChange={changed} />);
   add();
+  const search = team().getByRole('searchbox', { name: '搜索团队收藏' });
+  fireEvent.change(search, { target: { value: '没有这种版式' } });
+  expect(team().queryByRole('button', { name: '方案封面' })).toBeNull();
+  fireEvent.click(team().getByRole('button', { name: '无匹配，清除筛选' }));
   const insertion = team().getByRole('button', { name: '方案封面' });
   expect(insertion.querySelector('[data-thumbnail]')).not.toBeNull();
   fireEvent.click(insertion);

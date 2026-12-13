@@ -43,7 +43,7 @@ const referenceTopics = {
   risk: /风险|核验|约束|应对|risk|constraint|mitigation/i,
   comparison: /对比|比较|维度|方案|compare|comparison|option|alternative/i,
   delivery: /交付|成果|验证|成效|delivery|deliverable|outcome/i,
-  governance: /协作|管理|职责|分工|治理|responsibility|governance|coordination/i,
+  governance: /协作|管理(?!层)|职责|分工|治理|responsibility|governance|coordination/i,
 } as const;
 const referencePatterns = {
   'photo-anchor': '用一处主图锚定阅读顺序',
@@ -121,7 +121,15 @@ export function pitchReferenceHints(references: readonly PitchReference[], scena
     const reference = readPitchReference(input);
     if (!reference || reference.scenario !== scenario || (kind && reference.slide_kind !== kind)) return [];
     const relevance = topics.filter(tag => reference.reference_tags.includes(tag)).length;
-    return [{ reference, relevance }];
+    const tags = reference.reference_tags;
+    const structure = Number(tags.includes('photo-anchor') && /照片|场景|空间|photo|gallery/i.test(topic))
+      + Number(tags.includes('evidence-band') && /数据|指标|图表|财务|KPI|chart|metric/i.test(topic))
+      + Number(tags.includes('shared-axis') && /对照|对比|比较|矩阵|matrix|compare/i.test(topic))
+      + Number(tags.includes('action-tail') && /行动|执行|计划|实施|action|implement/i.test(topic));
+    // An explicit page kind is itself a structural match. At planning time
+    // avoid seeding an unrelated narrative merely because its rating is high.
+    if (!kind && topics.length && !relevance && !structure && !referenceTagMap[reference.slide_kind]?.some(t => topics.some(topic => topic === t))) return [];
+    return [{ reference, relevance: relevance * 2 + structure }];
   }).sort((a, b) => b.relevance - a.relevance || b.reference.reference_score - a.reference.reference_score)
     .flatMap(({ reference: { slide_kind: kind, layout_variant: variant, structure_summary: role, reference_tags: tags } }) => {
       const key = `${kind}:${variant}`;

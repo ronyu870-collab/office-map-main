@@ -17,7 +17,7 @@ import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import { collectPitchGaps, isRefineSourcePage, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
 import { cleanRefineHistoryText, MAX_REFINE_CONTEXT_TURNS, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
 import { isPlausiblePitchImage, pitchBrowserImageSource, pitchImageProbeKey, pitchMediaFallback, pitchSlideImageUrls, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
-import { isPinnedPitchSourcePage } from '@/src/lib/pitch-v2/source-replay';
+import { isPinnedPitchSourcePage, requiresPitchSourceReplay } from '@/src/lib/pitch-v2/source-replay';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import type { MediaAsset } from '@/src/lib/media-library/catalog';
@@ -38,7 +38,7 @@ import { CanvasIntelligence, type CanvasBlock, type CanvasBlockAction } from './
 import { DeckOverview } from './DeckOverview';
 import { createSlide, illustrateSlideTemplates, variantSlide } from './slide-templates';
 import { LayoutThumbnail } from './LayoutThumbnail';
-import { applyPitchCriticPatch, inspectPitchDelivery, inspectPitchBeforeSend, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
+import { deliveryComparison, applyPitchCriticPatch, inspectPitchDelivery, inspectPitchBeforeSend, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
 import { pitchVisualInspectionLabel, pitchVisualInspectionResultSchema, type PitchVisualInspectionFinding, type PitchVisualInspectionResult } from '@/src/lib/pitch-v2/visual-inspection-contract';
 import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
 import { ExecutiveCritic } from './ExecutiveCritic';
@@ -380,6 +380,8 @@ function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDel
   const closeButton = useRef<HTMLButtonElement>(null);
   const labelId = useId();
   const [open, setOpen] = useState(false);
+  const [teamQuery, setTeamQuery] = useState('');
+  const [teamKind, setTeamKind] = useState('');
   const { themeId, language, title, scenario, slides } = deck;
   const examples = useMemo(() => business ? [] : createSampleSiteSelectionDeck().slides, [business]);
   const { showcase, tiles } = useMemo(() => {
@@ -404,6 +406,9 @@ function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDel
   }, [assets, business, examples, language, open, scenario, slides, themeId, title]);
   const eligible = team.filter(({ slide }) => canInsertTeamSlide(slide, business));
   const saved = eligible.length ? [...new Map(eligible.map(item => [JSON.stringify(item.slide), item])).values()] : showcase;
+  const kinds = [...new Set(saved.map(item => item.slide.kind))];
+  const matches = saved.filter(({ slide }) => (!teamKind || teamKind === slide.kind)
+    && [slide.title, slideNames[slide.kind], slide.variant].join(' ').toLowerCase().includes(teamQuery.trim().toLowerCase()));
   useEffect(() => { if (open) closeButton.current?.focus(); }, [open]);
 
   function dismiss() {
@@ -413,6 +418,7 @@ function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDel
       else panel.open = false;
     }
     setOpen(false);
+    setTeamQuery(''); setTeamKind('');
     trigger.current?.focus();
   }
 
@@ -436,8 +442,19 @@ function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDel
         </div>
         <div className={styles.templateGroups}>{(!business || saved.length > 0) && <section className={styles.templateGroup}>
           <h3>团队收藏</h3>
+          {!eligible.length && <p className={styles.criticClear}>暂无可用收藏，以下为示例版式。</p>}
+          {eligible.length > 0 && <div className={styles.teamFilters}>
+            <input type="search" aria-label="搜索团队收藏" placeholder="搜索名称或页型" value={teamQuery}
+              onChange={event => setTeamQuery(event.target.value)} />
+            <select value={teamKind} aria-label="按页型筛选" onChange={event => setTeamKind(event.target.value)}>
+              <option value="">全部页型</option>
+              {kinds.map(kind => <option key={kind} value={kind}>{slideNames[kind]}</option>)}
+            </select>
+            {!matches.length && <button type="button" className={styles.button} onClick={() => { setTeamQuery(''); setTeamKind(''); }}>
+              无匹配，清除筛选</button>}
+          </div>}
           <div className={styles.templateGrid}>
-            {saved.map(({ id, slide, canDelete }) => <div key={id} className={styles.teamTile}>
+            {matches.map(({ id, slide, canDelete }) => <div key={id} className={styles.teamTile}>
               <button type="button" className={styles.templateTile} aria-label={slide.title}
                 onClick={() => { onInsert({ ...slide, id: crypto.randomUUID() }); dismiss(); }}>
                 <SlideFrame page={presentationFromDeck({ title: slide.title, themeId, language, slides: [slide] }).slides[0]} thumbnail />
@@ -488,7 +505,7 @@ function refineProgressText(progress?: PitchRefineProgress, label = '正在改�
 type PendingRefine = Pick<RefinePitchResult, 'deck' | 'focusSlideId'> & {
   sourceSlideId: string; revision: number; input: string; turn: RefineTurn; gapId?: string; previewPageIds?: string[];
   criticIssue?: ReviewIssue;
-  showPagePreview?: boolean;
+  showPagePreview?: boolean; visualRepair?: boolean;
 };
 
 const blockInstructions: Record<CanvasBlockAction, [label: string, instruction: string]> = {
@@ -930,6 +947,8 @@ export function PitchStudioV2Preview({
   const refineProtected = refineScope === 'slide' && activeProtected;
   useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
   const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
+  const improvements = useMemo(() => pendingRefine?.visualRepair ? deliveryComparison(deck, pendingRefine.deck,
+    downloadPlan?.scenario === 'general-document' ? downloadPlan.prompt : undefined) : undefined, [deck, pendingRefine, downloadPlan]);
   const structuralPreview = pendingRefine && pageChanges(deck, pendingRefine.deck);
 
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
@@ -1243,7 +1262,7 @@ export function PitchStudioV2Preview({
     if (!result.fixes.length) { setNotice('没有可自动处理的排版问题。'); return; }
     onLocalWork?.();
     setRefineFeedback(undefined);
-    setPendingRefine({ deck: result.deck, sourceSlideId: active.id, revision, input: '', showPagePreview: true,
+    setPendingRefine({ deck: result.deck, sourceSlideId: active.id, revision, input: '', showPagePreview: true, visualRepair: true,
       previewPageIds: changedRefinePages(deck, result.deck), turn: {
         instruction: '优化排版', summary: result.fixes.join('；'), scope: 'deck', slideId: active.id,
         affectedPages: countAffectedPages(deck, result.deck), refinedDeck: result.deck,
@@ -1380,7 +1399,7 @@ export function PitchStudioV2Preview({
         const affectedPages = result.affectedSlideIds?.length ?? countAffectedPages(deck, result.deck);
         setPendingRefine({ deck: result.deck, focusSlideId: result.focusSlideId, sourceSlideId: active.id, revision, input: text, gapId: requestGap?.id,
           previewPageIds: options || result.patches?.length ? changedRefinePages(deck, result.deck) : undefined,
-          showPagePreview: Boolean(options), turn: { ...turn, affectedPages, refinedDeck: result.deck } });
+          showPagePreview: Boolean(options), visualRepair: options?.visualRepair, turn: { ...turn, affectedPages, refinedDeck: result.deck } });
       } else {
         if (options?.visualRepair) setRefineFeedback({ text: summary });
         setHistory(current => ({ ...current, turns: [...current.turns.slice(-(MAX_SAVED_REFINE_TURNS - 1)), turn] }));
@@ -1618,7 +1637,7 @@ export function PitchStudioV2Preview({
     </div>;
   }
 
-  async function download(format: ExportFormat) {
+  async function download(format: ExportFormat, clientFile = false) {
     if (busy) return;
     setMessage('');
     const result = pitchDeckSchema.safeParse(deck);
@@ -1635,7 +1654,9 @@ export function PitchStudioV2Preview({
     const { signal } = lifetime.current;
     setBusy(format);
     try {
-      const { blob, disposition } = await pitchDownload(downloadPlan === undefined ? 'export' : 'download', {
+      const { blob, disposition } = await pitchDownload(clientFile || downloadPlan === undefined ? 'export' : 'download', clientFile ? {
+        deck: result.data, format, audience: 'client',
+      } : {
         deck: result.data, format, ...(downloadPlan === undefined ? {} : { plan: downloadPlan }),
       }, signal);
       signal.throwIfAborted();
@@ -1694,7 +1715,9 @@ export function PitchStudioV2Preview({
             {!retrievedPage && <LayoutMenu slide={active} deck={deck} assets={assets} onChange={updateSlide} />}
             <button data-mobile-primary ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
-            <ClientShareMenu key={shareProjectId} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects} onCheck={() => setCheckSource('share')}
+            <ClientShareMenu disabled={busy !== null} onClientFile={downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
+              || downloadPlan?.candidates.length || requiresPitchSourceReplay(deck) ? undefined : format => void download(format, true)}
+              key={shareProjectId} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects} onCheck={() => setCheckSource('share')}
               checkResult={checkSource === 'share' && formattedReview} />
             <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
               {busy === 'pptx' ? '生成中…' : '下载 PPT'}
@@ -1862,6 +1885,11 @@ export function PitchStudioV2Preview({
                 {staleRefine ? <strong role="status">稿件已更新，请重新生成预览</strong> : <>
                   <strong>{pendingRefine.criticIssue ? '修补预览 · ' : ''}影响 {pendingRefine.turn.affectedPages} 页</strong>
                   <p role="status">{pendingRefine.turn.summary}</p>
+                  {improvements && <div className={styles.repairSummary} aria-label="优化前后对照">
+                    <strong>交付分 {improvements.before.score} → {improvements.after.score} · 问题 {improvements.before.count} → {improvements.after.count}</strong>
+                    <p>换版 {improvements.layouts} 页 · 正文缩短 {improvements.refined} 页 · 新增 {improvements.inserted} 页</p>
+                    <p>保护 {improvements.protectedCount} 页 · 仍需人工确认 {improvements.after.manual} 项</p>
+                  </div>}
                   {Boolean(structuralPreview?.length) && <details>
                     <summary>查看页码与标题 · {deck.slides.length} → {pendingRefine.deck.slides.length} 页</summary>
                     <ul>{structuralPreview?.map(change => <li key={change.id}>{change.text}</li>)}</ul>
