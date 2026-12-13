@@ -5,7 +5,7 @@ import { DELETE, GET, PUT } from './route';
 
 const mocks = vi.hoisted(() => ({
   service: { rpc: vi.fn() },
-  user: { rpc: vi.fn() },
+  user: { rpc: vi.fn(), from: vi.fn() },
   verify: vi.fn(), authority: vi.fn(), create: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
@@ -188,4 +188,34 @@ it('个人拆页标记不授予或要求企业权限，检索证据和知识摘�
   }
   expect(mocks.authority).toHaveBeenCalledTimes(2);
   expect(mocks.service.rpc).toHaveBeenCalledTimes(1);
+});
+
+it('迁移前仅在 RPC 未注册时使用本人 RLS，列表无正文，来源稿仍复核权限', async () => {
+  const row = { draft_id: id, revision: 2, updated_at: new Date().toISOString() };
+  const list = query([row]);
+  const detail = query({ ...row, payload: { ...draft, draftAccessRevision: 'personal' } });
+  const bound = query({ ...row, payload: { ...draft, projectId: randomUUID(), draftAccessRevision: 'old' } });
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query(null, { code: 'PGRST202' }));
+  mocks.user.from.mockReturnValueOnce(list).mockReturnValueOnce(detail).mockReturnValueOnce(bound);
+  expect(await (await GET(request('GET'))).json()).toEqual({ organizationId, items: [row] });
+  expect(list.select).toHaveBeenCalledWith('draft_id,revision,updated_at');
+  const read = () => GET(request('GET', undefined, { query: '?' + new URLSearchParams({ id, organizationId }) }));
+  expect(await (await read()).json()).toMatchObject({ item: { payload: { id, title: draft.title } } });
+  expect(mocks.authority).not.toHaveBeenCalled();
+  expect((await read()).status).toBe(403);
+  expect(mocks.authority).toHaveBeenCalledOnce();
+  expect(mocks.user.from).toHaveBeenCalledWith('pitch_v2_drafts');
+  for (const builder of [list, detail, bound]) {
+    expect(builder.eq).toHaveBeenCalledWith('owner_id', actorId);
+    expect(builder.eq).toHaveBeenCalledWith('organization_id', organizationId);
+  }
+  expect(detail.eq).toHaveBeenCalledWith('draft_id', id);
+});
+
+it.each(['42501', 'PGRST301', '57014', ''])('权限或服务故障 %s 不回退到表读取', async code => {
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query(null, { code }));
+  expect((await GET(request('GET'))).status).toBe(503);
+  expect(mocks.user.from).not.toHaveBeenCalled();
 });

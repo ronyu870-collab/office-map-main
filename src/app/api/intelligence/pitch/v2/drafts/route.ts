@@ -71,10 +71,19 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
   if (scope.error) return unavailable();
   if (typeof scope.data !== 'string' || !scope.data || id.data && query.get('organizationId') !== scope.data) return denied();
   const organizationId = scope.data;
-  const visible = getUserClient().rpc('pitch_v2_visible_drafts');
+  const user = getUserClient();
+  // During a rolling upgrade only a missing RPC may use the existing owner RLS.
+  // Never retry a denied or failed request with broader credentials.
+  const read = async (legacy = false) => {
+    const visible = legacy ? user.from('pitch_v2_drafts').select(id.data ? metadata + ',payload' : metadata)
+      : user.rpc('pitch_v2_visible_drafts').select(id.data ? metadata + ',payload' : metadata);
+    const scoped = visible.eq('owner_id', actor.actorId).eq('organization_id', organizationId);
+    return id.data ? scoped.eq('draft_id', id.data).abortSignal(request.signal).maybeSingle()
+      : scoped.order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
+  };
+  const result = await read();
+  const { data, error } = result.error?.code === 'PGRST202' ? await read(true) : result;
   if (id.data) {
-    const { data, error } = await visible.select(metadata + ',payload')
-      .eq('owner_id', actor.actorId).eq('organization_id', organizationId).eq('draft_id', id.data).abortSignal(request.signal).maybeSingle();
     if (error) return unavailable();
     if (data === null) return pitchJson({ organizationId, item: null });
     const row = cloudDraftRowSchema.extend({ payload: z.unknown() }).safeParse(data);
@@ -91,8 +100,6 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
     }
     return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(item.data.payload) } });
   }
-  const { data, error } = await visible.select(metadata).eq('owner_id', actor.actorId).eq('organization_id', organizationId)
-    .order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
   if (error) return unavailable();
   const rows = cloudDraftRowSchema.array().safeParse(data);
   return rows.success ? pitchJson({ organizationId, items: rows.data }) : unavailable();
