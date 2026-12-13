@@ -243,3 +243,28 @@ it.each([
   });
   expect(screen.queryByText('已按原稿排版，未能完成 AI 润色。')).not.toBeInTheDocument();
 });
+
+it('creates and edits a personal presentation without offering team, data or client actions', async () => {
+  api.mockImplementation(async (path, body) => {
+    if (path === 'personal?operation=interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), {}) as never;
+    if (path === 'personal?operation=plan') return await planPitchOutline(planRequestSchema.parse(body), ports) as never;
+    if (path === 'personal?operation=generate') {
+      const input = generateRequestSchema.parse(body);
+      if ('plan' in input) return await generateDeckFromOutline(input.plan, ports, { personalOnly: true }) as never;
+    }
+    throw new Error('Unexpected request ' + path);
+  });
+  render(<PitchWorkbench userId="local-editor" personalOrg="org-a" />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+  expect(screen.queryByText('对客项目')).not.toBeInTheDocument();
+  expect(screen.queryByText(/加入高力楼宇库/)).not.toBeInTheDocument();
+  fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: source } });
+  await generateFromBlueprint();
+  const title = await screen.findByRole('textbox', { name: '方案标题' });
+  fireEvent.change(title, { target: { value: '个人校招安排' } });
+  expect(title).toHaveValue('个人校招安排');
+  expect(screen.getByRole('button', { name: '下载 PPT' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '下载 PDF' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /收藏到团队页|对客分享|分享给客户/ })).not.toBeInTheDocument();
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['personal?operation=interview', 'personal?operation=plan', 'personal?operation=generate']);
+});

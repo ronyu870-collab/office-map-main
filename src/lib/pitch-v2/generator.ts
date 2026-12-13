@@ -708,6 +708,7 @@ type GenerationOptions = PitchEngineOptions & {
   signal?: AbortSignal;
   onlySlideId?: string;
   excludeMediaUrls?: Iterable<string>;
+  personalOnly?: boolean;
   writeVisualCompression?: PitchVisualCompressionWriter;
   splitVisualPage?: PitchVisualSplitWriter;
   allowVisualSplit?: boolean;
@@ -786,7 +787,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       source: generation?.pageSources?.[slide.id] ?? 'structured',
       fallback: generation?.fallbackPageIds?.includes(slide.id) ?? false });
   };
-  const assets = loadMediaCatalog();
+  const assets = options.personalOnly ? [] : loadMediaCatalog();
   const mediaTopics = new Map(plan.slides.map(draft => [draft.id, [draft.customTopic, draft.purpose].filter(Boolean).join(' ')]));
   const mediaOptions = async (authorizedUrls?: Iterable<string>, keepPageIds?: ReadonlySet<string>, reserved?: Iterable<string>) => ({
     assets: await assets, topics: mediaTopics, title: plan.title, authorizedUrls, keepPageIds,
@@ -821,6 +822,10 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   }
   const sourceBound = Boolean(confirmed.handoff || confirmed.projectId || confirmed.handoffFingerprint || confirmed.candidates.length
     || confirmed.slides.some(slide => slide.aiEvidence || slide.handoffEvidence));
+  // Personal authoring keeps user documents private without granting enterprise replay.
+  const personal = options.personalOnly === true;
+  if (personal && (sourceBound || confirmed.commercialSources !== false || confirmed.retrievedEvidence?.length
+    || confirmed.marketSnapshot || confirmed.knowledgeHighlights?.length || ports.readReferences)) throw new Error('QUERY_DENIED');
   const scenario = resolvePitchScenario(`${confirmed.prompt}\n${pitchIntakeText(cleaned.intake)}`, confirmed.scenario, false, guided && !sourceBound);
   // Older quarterly drafts used this page ID with an explicitly selected market and period.
   if (scenario === 'quarterly-brief' && confirmed.marketRequest?.period) {
@@ -960,7 +965,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     const documentDeck = pitchDeckSchema.parse({
       slides: reorganized ? orderDocumentNavigation(written.slides, sections) : written.slides, generation: documentStatus, title: (translatedCover ? translatedCover.title : safe(confirmed.title)) || fallback,
       themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language,
-      scenario, restrictedSource: true, privateBrief: privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
+      scenario, restrictedSource: personal ? undefined : true, privateBrief: personal || privateBrief ? true : undefined, modelWithheld: confirmed.modelWithheld,
     });
     // The faithful document renderer paginates timelines and keeps raw URL targets in notes.
     const originalFormatting = new Set(documentDeck.slides.flatMap(slide => source.has(slide.id) && !slide.locked && !slide.sourcePageIds
@@ -1013,7 +1018,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const writer = confirmed.modelWithheld ? undefined : writePage;
   const finish = (slides: PitchSlide[], restrictedSource: boolean, handoffFingerprint?: PitchOutlinePlan['handoffFingerprint']) => pitchDeckSchema.parse({
     title: confirmed.title, themeId: confirmed.themeId, tone: confirmed.tone, language: confirmed.language, scenario: confirmed.scenario,
-    slides, ...(privateBrief && { privateBrief: true }), modelWithheld: confirmed.modelWithheld, ...(restrictedSource && { restrictedSource: true }), handoffFingerprint,
+    slides, ...((personal || privateBrief) && { privateBrief: true }), modelWithheld: confirmed.modelWithheld, ...(restrictedSource && !personal && { restrictedSource: true }), handoffFingerprint,
   });
   if (internal) {
     const sources = directedDocument ? reconcilePitchAttachments(confirmed.prompt, cleaned.intake?.materials ?? [], confirmed.language) : undefined;

@@ -5,6 +5,7 @@ import { pitchDraftSchema } from './draft-store';
 
 export const maxCloudDraftBytes = 4_000_000;
 export const maxCloudDrafts = 100;
+export const personalDraftHeader = 'x-pitch-personal';
 export const draftOwnerHeader = 'x-pitch-draft-owner';
 
 export const draftIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -45,11 +46,12 @@ export interface PitchDraftCloud {
 
 const path = '/api/intelligence/pitch/v2/drafts';
 
-export function createPitchDraftCloud(userId: string, authorize: () => Promise<HeadersInit>): PitchDraftCloud {
+export function createPitchDraftCloud(userId: string, authorize: () => Promise<HeadersInit>, personalOrg?: string): PitchDraftCloud {
   function request(method: 'GET' | 'PUT' | 'DELETE', search = '', body?: unknown) {
     return withRequestTimeout(15_000, undefined, async signal => {
       const headers = new Headers(await authorize());
       headers.set(draftOwnerHeader, userId);
+      if (personalOrg) headers.set(personalDraftHeader, '1');
       if (body !== undefined) headers.set('Content-Type', 'application/json');
       signal.throwIfAborted();
       return fetch(path + search, { method, headers, cache: 'no-store', signal,
@@ -61,9 +63,12 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     async list() {
       const response = await request('GET');
       if (!response.ok) throw requestError(response.status);
-      return draftIndexSchema.parse(await response.json());
+      const index = draftIndexSchema.parse(await response.json());
+      if (personalOrg && index.organizationId !== personalOrg) throw requestError(403);
+      return index;
     },
     async read(id, organizationId) {
+      if (personalOrg && personalOrg !== organizationId) throw requestError(403);
       const response = await request('GET', '?' + new URLSearchParams({ id, organizationId }));
       if (!response.ok) throw requestError(response.status);
       const raw = await response.json();
@@ -73,6 +78,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
       return detail.item;
     },
     async write(input) {
+      if (personalOrg && (!input.draft || personalOrg !== input.organizationId)) throw requestError(403);
       let body: unknown = input;
       if (input.draft) {
         try {

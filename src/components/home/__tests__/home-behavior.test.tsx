@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   signOut: vi.fn(),
   session: null as null | {
     user: { email: string };
+    session?: { user: { id: string }; access_token: string };
     role: 'viewer' | 'editor' | 'admin';
     displayName: string;
   },
@@ -96,6 +97,23 @@ describe('Home workspace behavior', () => {
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
     expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
+  });
+
+  it('shows an authorized editor the personal entry and hides it immediately on account change', async () => {
+    setSession('editor');
+    state.session!.session = { user: { id: 'editor-a' }, access_token: 'local-editor' };
+    const request = vi.fn().mockResolvedValue(Response.json({ organization: 'org-a' }));
+    vi.stubGlobal('fetch', request);
+    try {
+      const view = render(<HomeWorkspace pitchStudioVisible />);
+      const link = await screen.findByRole('link', { name: 'PPT Studio' });
+      expect(link).toHaveAttribute('href', '/intelligence/pitch');
+      expect(link).not.toHaveAttribute('aria-disabled', 'true');
+      expect(request).toHaveBeenCalledWith('/api/intelligence/pitch/v2/personal', expect.objectContaining({ cache: 'no-store' }));
+      setSession('editor');
+      view.rerender(<HomeWorkspace pitchStudioVisible />);
+      expect(screen.queryByRole('link', { name: 'PPT Studio' })).not.toBeInTheDocument();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('makes just the map link actionable during profile recovery and keeps its keyboard focus when the profile arrives', () => {

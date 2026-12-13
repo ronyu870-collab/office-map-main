@@ -6,7 +6,8 @@ import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import styles from './workbench.module.css';
 
 export type StudioRequestStage = '正在阅读资料…' | '正在整理大纲…'
-  | '正在核对资料、生成方案…' | '正在生成整套 PPT…' | 'AI 正在充实内容并排版…' | '正在按原稿排版…';
+  | '正在核对资料、生成方案…' | '正在生成整套 PPT…' | 'AI 正在充实内容并排版…' | '正在按原稿排版…'
+  | '正在按自备资料排版…';
 export type InterviewAction = 'continue' | 'direct' | 'outline';
 
 const singleChoice = new Set(['audience', 'general-audience', 'page-count', 'reporting-period', 'space-size', 'lease-term', 'move-date', 'property',

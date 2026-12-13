@@ -79,7 +79,7 @@ function outlineVisualLabel(slide: OutlineSlideDraft, template: PitchSlide) {
   return slideNames[slide.kind];
 }
 
-export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props & { lockedIds?: string[]; onAdjusting?: (adjusting: boolean) => void }) {
+export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds }: Props & { personal?: boolean; lockedIds?: string[]; onAdjusting?: (adjusting: boolean) => void }) {
   const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
   const internal = isNonOfficePitchScenario(scenario);
   const profile = plan.directorProfile ?? inferDirectorProfile(plan.prompt, plan.title);
@@ -101,7 +101,8 @@ export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props 
     }
   }, [onAdjusting]);
   const examples = useMemo(() => createSampleSiteSelectionDeck().slides, []);
-  const assets = useMediaCatalog();
+  const catalog = useMediaCatalog(!personal);
+  const assets = useMemo(() => personal ? [] : catalog, [personal, catalog]);
   const [previewPlan, setPreviewPlan] = useState(plan);
   const [composingPageText, setComposingPageText] = useState(false);
   useEffect(() => {
@@ -207,7 +208,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props 
 
   return <>
     <h1>演示蓝图</h1>
-      <div className={styles.outlineAdjustment}>
+      {!personal && <div className={styles.outlineAdjustment}>
         <label htmlFor={instructionId}>一句话 AI 调大纲</label>
         <div className={styles.outlineAdjustmentRow}>
           <input id={instructionId} value={instruction} maxLength={600} placeholder="把季度走势放在案例前，整套压到 8 页"
@@ -223,7 +224,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props 
               onClick={() => void adjustOutline()}><Sparkles size={16} aria-hidden="true"/>调整大纲</button>}
         </div>
         {adjustment && <p role={adjustment.error ? 'alert' : 'status'}>{adjustment.message}</p>}
-      </div>
+      </div>}
     {plan.pageCount !== undefined && plan.pageCount !== currentBodyCount
       && <p role="status">目标 {plan.pageCount} 页</p>}
     {criteria.length > 0 && <dl className={styles.criteriaStrip} aria-label={internal ? '演示需求' : '本轮选址硬条件'}>
@@ -276,7 +277,7 @@ export function OutlineEditor({ plan, onChange, onAdjusting, lockedIds }: Props 
       <h3>全套视觉节奏</h3><div className={styles.rhythmStrip} aria-label="各页视觉节奏">
         {plan.slides.map((slide, i) => <button type="button" key={slide.id} title={slide.title} aria-label={`定位第 ${i+1} 页`}
           data-intent={slide.visualIntent ?? slide.kind} onClick={() => { const field=inputRefs.current.get(slide.id); field?.focus(); field?.scrollIntoView?.({block:'center'}); }} />)}
-      </div>{!internal && <BuildingPicker plan={plan} onChange={onChange}/>}
+      </div>{!personal && !internal && <BuildingPicker plan={plan} onChange={onChange}/>}
       <details><summary>{internal ? '方案配色' : '配色与测算条件'}</summary>
         <label>方案配色<select value={plan.themeId} onChange={e => onChange({ ...plan, themeId: e.target.value as PitchOutlinePlan['themeId'] })}>
           {Object.entries(themeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>

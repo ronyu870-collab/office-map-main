@@ -43,7 +43,7 @@ const READ_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 function request<T>(path: string, body: unknown, parent: AbortSignal | undefined, read: (response: Response, signal: AbortSignal) => Promise<T>, fallback: string, accept?: string) {
-  const timeout = body === undefined ? READ_TIMEOUT_MS : path === 'export' || path === 'download' ? DOWNLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+  const timeout = body === undefined ? READ_TIMEOUT_MS : path === 'export' || path === 'download' || path.startsWith('personal?') ? DOWNLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS;
   return withRequestTimeout(timeout, parent, async signal => {
     const headers = await pitchHeaders();
     signal.throwIfAborted();
@@ -122,7 +122,7 @@ function readPitchStream<Event extends { type: string }, T>(path: string, body: 
   }, fallback, 'text/event-stream, application/json');
 }
 
-export function pitchDownload(path: 'export' | 'download', body: object, signal: AbortSignal) {
+export function pitchDownload(path: 'export' | 'download' | 'personal?operation=export', body: object, signal: AbortSignal) {
   return request(path, body, signal, async response => ({
     blob: await response.blob(), disposition: response.headers.get('content-disposition'),
   }), '下载失败，请重试。');

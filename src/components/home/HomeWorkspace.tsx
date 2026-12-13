@@ -446,7 +446,22 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     }
   }
 
-  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && activeRole === 'admin' && !isImpersonating && !targetUserId);
+  const personalSession = pitchStudioVisible && activeRole === 'editor' && !isImpersonating && !targetUserId
+    ? activeSession?.session : undefined;
+  const [personalAccess, setPersonalAccess] = React.useState<typeof personalSession>();
+  React.useEffect(() => {
+    if (!personalSession?.access_token) return;
+    const controller = new AbortController();
+    void fetch('/api/intelligence/pitch/v2/personal', {
+      headers: { Authorization: 'Bearer ' + personalSession.access_token }, cache: 'no-store', signal: controller.signal,
+    }).then(async response => {
+      const access = response.ok && await response.json();
+      if (!controller.signal.aborted) setPersonalAccess(access?.organization ? personalSession : undefined);
+    }).catch(() => { if (!controller.signal.aborted) setPersonalAccess(undefined); });
+    return () => controller.abort();
+  }, [personalSession]);
+  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
+    && (activeRole === 'admin' || (personalSession && personalSession === personalAccess)));
   const businessLinkCount = activeSession
     ? (canSeeIntelligence ? 1 : 0) + (showPitchWorkspace ? 1 : 0) + visibleBusinessWorkspaces.length
     : 4;

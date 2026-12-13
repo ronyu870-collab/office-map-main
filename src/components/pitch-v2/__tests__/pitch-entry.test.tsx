@@ -89,3 +89,34 @@ it.each(['service', 'network', 'timeout'])('服务异常留在本页并可重试
   await userEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(await screen.findByText('新版编辑区')).toBeVisible();
 });
+
+it('opens the personal workspace only with an explicit editor scope and never requests enterprise access', async () => {
+  mocks.role = 'editor';
+  mocks.fetch.mockResolvedValueOnce(Response.json({ organization: 'personal-org' }));
+  render(<PitchEntry />);
+  expect(await screen.findByText('新版编辑区')).toBeVisible();
+  expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith('/api/intelligence/pitch/v2/personal', expect.anything());
+});
+
+it('denies an editor without an active grant or with an enterprise handoff', async () => {
+  mocks.role = 'editor';
+  mocks.fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const view = render(<PitchEntry />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有使用');
+  view.unmount();
+  window.history.replaceState(null, '', '/intelligence/pitch?project=11111111-1111-4111-8111-111111111111');
+  render(<PitchEntry />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有使用');
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
+
+it('a previous personal tab cannot sync through a changed organization or send a cloud delete', async () => {
+  const { createPitchDraftCloud } = await import('@/src/lib/pitch-v2/draft-cloud');
+  const cloud = createPitchDraftCloud('staff', async () => ({}), 'org-a');
+  mocks.fetch.mockResolvedValueOnce(Response.json({ organizationId: 'org-b', items: [] }));
+  await expect(cloud.list()).rejects.toMatchObject({ status: 403 });
+  await expect(cloud.read('1', 'org-b')).rejects.toMatchObject({ status: 403 });
+  await expect(cloud.write({ id: '1', organizationId: 'org-a', operationId: crypto.randomUUID(), revision: 1 }))
+    .rejects.toMatchObject({ status: 403 });
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+});
