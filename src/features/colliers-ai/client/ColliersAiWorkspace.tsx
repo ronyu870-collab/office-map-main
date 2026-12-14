@@ -180,10 +180,13 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const draftKey = active?.reference.id ?? (drafts.selected && isNewDraftSlot(drafts.selected) ? drafts.selected : 'new');
   const draft: DraftSlot = drafts.slots[draftKey] ?? EMPTY_DRAFT;
   const preview = imagePreview?.slotKey === draftKey ? imagePreview : null;
-  const imageUnavailable = busy || listState === 'loading' ? '请等当前会话操作完成后再识别。'
+  const visionNote = briefImageStatus === 'ready' || briefImageStatus === 'not-configured'
+    ? '' : visionReadinessMessage[briefImageStatus];
+  const imageStatus = busy || listState === 'loading' ? '请等当前会话操作完成后再识别。'
     : importingBrief ? '请等需求文件解析完成后再识别。'
       : checkingModel ? '正在检查截图识别是否可用…'
-        : briefImageStatus !== 'ready' ? visionReadinessMessage[briefImageStatus] : '';
+        : visionNote;
+  const imageUnavailable = briefImageStatus !== 'ready' || !!imageStatus;
   useLayoutEffect(() => () => releaseImagePreview(), [draftKey, releaseImagePreview]);
   useEffect(() => {
     currentDraftKey.current = draftKey;
@@ -829,16 +832,16 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   <div className={styles.imagePreviewDetails}>
                     <p><strong>{preview.file.name}</strong> <span>{Math.ceil(preview.file.size / 1024).toLocaleString('zh-CN')} KB</span></p>
                     <p>原图仅用于本次识别，不会保存。发送前请确认已遮挡客户名、手机号及内部底价。</p>
-                    {(imageUnavailable || recognizingImage) && <p role="status">{imageUnavailable || '正在识别截图…'}</p>}
+                    {(imageStatus || recognizingImage) && <p role="status">{imageStatus || '正在识别截图…'}</p>}
                   </div>
                   <div className={styles.imagePreviewActions}>
                     <button type="button" onClick={() => { clearImagePreview(); input.current?.focus(); }}>取消</button>
-                    <button type="button" className={styles.imageConfirm} disabled={!!imageUnavailable || recognizingImage}
+                    <button type="button" className={styles.imageConfirm} disabled={imageUnavailable || recognizingImage}
                       onClick={() => void confirmBriefImage()}>确认识别并填入草稿</button>
                   </div>
                 </div>}
-                {!preview && !checkingModel && briefImageStatus !== 'ready' &&
-                  <p role="status" className={styles.visionNote}>{visionReadinessMessage[briefImageStatus]}</p>}
+                {!preview && !checkingModel && visionNote &&
+                  <p role="status" className={styles.visionNote}>{visionNote}</p>}
                 <div className={styles.composerActions}>
                   <div className={styles.composerToolbar}>
                     <div className={styles.modeSwitch} role="group" aria-label="思考深度">
