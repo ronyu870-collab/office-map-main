@@ -652,7 +652,7 @@ describe('/ai', () => {
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument();
     if (label === '灰度关闭') expect(screen.getByRole('link', { name: '使用旧版查询' })).toHaveAttribute('href', '/?aiLegacy=1#colliers-ai');
     else expect(screen.getByRole('link', { name: '返回主页' })).toHaveAttribute('href', '/');
-    expect(screen.getByRole('link', { name: '旧版智能查询' })).toHaveAttribute('href', '/intelligence');
+    expect(screen.queryByRole('link', { name: '旧版智能查询' })).not.toBeInTheDocument();
     if (label === '未登录') expect(screen.getByRole('link', { name: '前往登录' })).toHaveAttribute('href', '/login');
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([`${api}/status`]);
   });

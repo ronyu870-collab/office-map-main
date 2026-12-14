@@ -36,7 +36,8 @@ describe('Intelligence → Map handoff contract', () => {
   it('shows real candidate count and a return path without creating a second filter UI', () => {
     const view = source('src/app/map/components/MapWorkbenchView.tsx');
     expect(view).toContain('intelligenceContext?.candidateCount');
-    expect(view).toContain('返回需求');
+    expect(view).toContain('返回 Colliers AI');
+    expect(view).toContain('返回客户提案');
     expect(view).toContain('<SidebarFilter');
   });
 });

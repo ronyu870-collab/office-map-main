@@ -16,7 +16,6 @@ import {
   Handshake,
   LogOut,
   Lock,
-  ChartNoAxesCombined,
   Presentation,
   UserRound,
 } from 'lucide-react';
@@ -54,13 +53,6 @@ const MAP_WORKSPACE: WorkspaceModule = {
   module: 'map',
   title: '北京办公楼市场地图',
   icon: ArrowRight,
-};
-
-const INTELLIGENCE_WORKSPACE: WorkspaceModule = {
-  href: '/intelligence',
-  module: 'intelligence',
-  title: 'AI 选址',
-  icon: ChartNoAxesCombined,
 };
 
 const PITCH_WORKSPACE: WorkspaceModule = { href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: Presentation };
@@ -463,7 +455,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
   const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
     && (activeRole === 'admin' || (personalSession && personalSession === personalAccess)));
   const businessLinkCount = activeSession
-    ? (canSeeIntelligence ? 1 : 0) + (showPitchWorkspace ? 1 : 0) + visibleBusinessWorkspaces.length
+    ? (showPitchWorkspace ? 1 : 0) + visibleBusinessWorkspaces.length
     : 4;
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
 
@@ -506,7 +498,6 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
                   </div>
                 </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
                 <div className={styles.businessLinks} data-count={businessLinkCount}>
-                  {canSeeIntelligence && <WorkspaceCard workspace={INTELLIGENCE_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
                   {showPitchWorkspace && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
                   {activeSession ? visibleBusinessWorkspaces.map((workspace) => <WorkspaceCard key={workspace.href} workspace={workspace} role={activeRole} onActivate={handleWorkspaceActivation} />)
                     : [0, 1, 2, 3].map(item => <div key={item} className={styles.linkSkeleton} aria-hidden="true" />)}

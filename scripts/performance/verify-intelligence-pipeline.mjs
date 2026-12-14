@@ -264,6 +264,15 @@ async function verifyBrowser(origin, path) {
         }, { origin, session });
         const page = await context.newPage();
         page.setDefaultTimeout(8500);
+        // Current builds retire only the standalone selector. Keep historical builds comparable.
+        if (scoped) {
+          await page.goto(origin + '/intelligence?proposal=legacy', { waitUntil: 'domcontentloaded' });
+          await page.waitForURL(origin + '/ai');
+          assert.equal(await page.getByRole('button', { name: '开始推荐' }).count(), 0);
+          assert.equal(first.models.length + first.buildings.length + first.catalogs.length, 0);
+          observations.push({ width, role, redirected: true, protectedReads: 0 });
+          continue;
+        }
         await page.goto(origin + '/intelligence', { waitUntil: 'domcontentloaded' });
         const input = page.locator('textarea');
         const leaseExpiry = page.getByRole('link', { name: '预计到期线索（管理员试点）' });

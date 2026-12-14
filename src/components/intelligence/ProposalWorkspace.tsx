@@ -65,10 +65,10 @@ function EmptyProposal() {
       <div className="w-full rounded-[var(--cd-radius-lg)] border border-dashed border-[var(--cd-color-border-strong)] bg-white p-8 text-center">
         <div className="text-base font-semibold text-slate-900">还没有客户方案草稿</div>
         <p className="mx-auto mt-2 max-w-xl text-sm leading-6 text-slate-500">
-          请先从业务智能输入客户需求，让系统生成真实候选项目，再选择 1–5 个项目生成方案。
+          可在 Colliers AI 中按客户需求查找候选楼宇。
         </p>
-        <Link href="/intelligence" className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-4 text-sm font-medium text-white">
-          返回业务智能 <ArrowRight size={14} aria-hidden="true" />
+        <Link href="/ai" className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-4 text-sm font-medium text-white">
+          前往 Colliers AI <ArrowRight size={14} aria-hidden="true" />
         </Link>
       </div>
     </div>
@@ -85,7 +85,7 @@ export function ProposalWorkspace() {
   if (status !== 'authenticated' || !session) return <ProposalLoadingShell />;
   if (session.user.id !== session.session.user.id || getImpersonationTargetUserId() || !isIntelligencePreviewEnabled(session.role)) {
     return (
-      <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/intelligence" />}>
+      <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/" />}>
         <div className="mx-auto max-w-3xl px-6 py-12 text-sm text-slate-500">当前账号无法使用客户方案。</div>
       </WorkspaceShell>
     );
@@ -97,14 +97,14 @@ export function ProposalWorkspace() {
 
 function ProposalLoadingShell() {
   return (
-    <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/intelligence" />}>
+    <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/" />}>
       <div className="flex h-full items-center justify-center"><LoadingState rows={0} label="正在读取客户方案" /></div>
     </WorkspaceShell>
   );
 }
 
 function EmptyProposalShell() {
-  return <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/intelligence" />}><EmptyProposal /></WorkspaceShell>;
+  return <WorkspaceShell header={<AppHeader title="客户方案" homeHref="/" />}><EmptyProposal /></WorkspaceShell>;
 }
 
 function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope; session: AuthSessionResult }) {
@@ -136,7 +136,7 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
   const readKey = idsKey && accessToken && reference ? JSON.stringify([accessToken, reference, idsKey]) : '';
   const currentRead = read?.key === readKey ? read : null;
   const loading = Boolean(readKey && !currentRead);
-  const error = draft && !reference ? '这份草稿缺少可核验的季度引用。请返回业务智能重新生成选址或解析结果。' : currentRead?.error ?? null;
+  const error = draft && !reference ? '这份草稿缺少可核验的季度引用。请重新核对候选楼宇。' : currentRead?.error ?? null;
   const candidates = draft?.items.flatMap(item => {
     const candidate = currentRead?.values.get(item.buildingId);
     return candidate ? [{ ...candidate, name: candidate.name || item.buildingName }] : [];
@@ -198,12 +198,12 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
   return (
     <WorkspaceShell
       className="proposal-print"
-      header={<AppHeader title="客户方案" homeHref="/intelligence" />}
+      header={<AppHeader title="客户方案" homeHref="/" />}
     >
       <div className="mx-auto w-full max-w-[1200px] px-4 py-5 sm:px-6 sm:py-6 print:max-w-none print:px-0 print:py-0">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
-          <button type="button" onClick={() => { router.push('/intelligence'); }} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700 hover:text-[var(--cd-color-brand)]">
-            <ArrowLeft size={16} aria-hidden="true" /> 返回业务智能
+          <button type="button" onClick={() => { router.push('/ai'); }} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700 hover:text-[var(--cd-color-brand)]">
+            <ArrowLeft size={16} aria-hidden="true" /> 前往 Colliers AI
           </button>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="secondary" onClick={() => setPickerOpen(true)}>添加候选楼宇</Button>
@@ -284,7 +284,7 @@ function ScopedProposalWorkspace({ scope, session }: { scope: ProposalDraftScope
           {loading ? <div className="py-12"><LoadingState rows={3} label="正在读取真实楼宇数据" /></div> : null}
 
           {!loading && selectedCount === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-500">当前方案没有候选项目，请返回业务智能从推荐结果中选择楼宇。</div>
+            <div className="py-12 text-center text-sm text-slate-500">当前方案没有候选项目。</div>
           ) : null}
 
           {!loading && scored.length > 0 ? (
