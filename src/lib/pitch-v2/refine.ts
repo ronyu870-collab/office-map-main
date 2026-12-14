@@ -369,7 +369,7 @@ function addDetailFromNotes(slide: PitchSlide, language?: PitchLanguage): PitchS
 
 export async function refinePitchDeck(
   input: RefinePitchRequest,
-  options: { write?: PitchRefineWritingPort; documentWrite?: PitchWritingPort; signal?: AbortSignal;
+  options: { localMediaOnly?: boolean; write?: PitchRefineWritingPort; documentWrite?: PitchWritingPort; signal?: AbortSignal;
     writeVisualCompression?: PitchVisualCompressionWriter; splitVisualPage?: PitchVisualSplitWriter;
     replaceImage?: (slide: PitchSlide, path: string) => Promise<PitchSlide | undefined>;
     loadFactLedger?: (input?: { noteSlides: readonly PitchSlide[] }) => Promise<VerifiedFactLedger | undefined>; coordinate?: PitchRefineCoordinator;
@@ -419,7 +419,7 @@ export async function refinePitchDeck(
         ? [slide.id] : [];
     }));
     if (!preserveMedia && proposed.slides.some(slide => !keepPageIds.has(slide.id))) {
-      const assets = configuredMediaPrefix() ? await loadMediaCatalog() : [];
+      const assets = !options.localMediaOnly && configuredMediaPrefix() ? await loadMediaCatalog() : [];
       proposed = assignDeckMedia(proposed, { assets, keepPageIds, title: proposed.title });
     }
     signal?.throwIfAborted();

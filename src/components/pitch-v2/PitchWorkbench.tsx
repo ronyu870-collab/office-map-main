@@ -192,16 +192,19 @@ function briefSource(draft: PitchDraftContent) {
   };
 }
 
-export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: { userId: string; handoff?: PitchHandoffNavigation | null; projectId?: string; initialLanguage?: PitchLanguage }) {
-  const cloud = useMemo(() => createPitchDraftCloud(userId, pitchHeaders), [userId]);
-  const store = useMemo(() => createPitchDraftStore(userId, cloud), [userId, cloud]);
+export function PitchWorkbench({ personalOrg, userId, handoff, projectId, initialLanguage }: { personalOrg?: string; userId: string; handoff?: PitchHandoffNavigation | null; projectId?: string; initialLanguage?: PitchLanguage }) {
+  const personal = Boolean(personalOrg);
+  const endpoint = (name: string) => personal ? 'personal?operation=' + name : name;
+  const cloud = useMemo(() => createPitchDraftCloud(userId, pitchHeaders, personalOrg), [userId, personalOrg]);
+  const store = useMemo(() => createPitchDraftStore(personalOrg ? JSON.stringify([userId, personalOrg, 'personal']) : userId, cloud), [userId, cloud, personalOrg]);
   const [draft, setDraft] = useState(() => newDraft(handoff, projectId, initialLanguage));
   const draftRef = useRef(draft);
   const [recent, setRecent] = useState<PitchDraft[]>([]);
   const [ready, setReady] = useState(false);
   const [home, setHome] = useState(true);
   const [approvedProjectsOpen, setApprovedProjectsOpen] = useState(false);
-  const assets = useMediaCatalog(home);
+  const catalog = useMediaCatalog(home && !personal);
+  const assets = useMemo(() => personal ? [] : catalog, [personal, catalog]);
   const queuedHistory = useRef(false);
   const homeHeading = useRef<HTMLHeadingElement>(null);
   const focusHome = useRef(false);
@@ -747,11 +750,12 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       modelWithheld: origin?.modelWithheld,
     } : undefined;
     const payload = { ...input, scenario, documentSource };
-    const result = onProgress ? await pitchRefineStream(payload, onProgress, signal)
+    const result = personal ? await pitchRequest<RefinePitchResult>('personal?operation=refine', payload, signal)
+      : onProgress ? await pitchRefineStream(payload, onProgress, signal)
       : await pitchRequest<RefinePitchResult>('refine', payload, signal);
     signal.throwIfAborted();
     return { ...result, deck: pitchDeckSchema.parse(result.deck) };
-  }, []);
+  }, [personal]);
 
   const loadBuildingPhotos = useCallback(async (buildingIds: string[], signal: AbortSignal) => {
     if (!buildingIds.length) return [];
@@ -784,11 +788,11 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
     const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
     if (scenario === 'general-document') confirmed.documentMode = plan.documentMode ?? briefSource(current).documentMode ?? 'enrich';
-    setStage(scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
+    setStage(personal ? '正在按自备资料排版…' : scenario === 'general-document' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
       : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     generatedSelection.current = undefined;
     manualRetries.current.clear();
-    let generated = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed,
+    let generated = pitchDeckSchema.parse(await pitchRequest(endpoint('generate'), { plan: confirmed,
       ...(priorDeck && { deck: priorDeck, regenerateLocked: true, applyEditedOutline: true }) }, signal, event => {
       if (signal.aborted) return;
       if (event.type === 'evidence_ready') setStage('正在生成整套 PPT…');
@@ -809,7 +813,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       const original = generated.slides.find(page => page.id === id);
       if (!original || original.locked || !generated.generation?.fallbackPageIds?.includes(id)) continue;
       try {
-        const retry = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed, deck: generated, retrySlideId: id }, signal));
+        const retry = pitchDeckSchema.parse(await pitchRequest(endpoint('generate'), { plan: confirmed, deck: generated, retrySlideId: id }, signal));
         signal.throwIfAborted();
         const updated = retry.slides.find(page => page.id === id);
         if (updated && retry.generation?.pageSources?.[id] === 'ai' && !retry.generation.fallbackPageIds?.includes(id)) {
@@ -845,7 +849,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     if (!prepared) {
       const round = current.step === 'interview' && action === 'continue' ? 2 : prior.round;
       setStage('正在阅读资料…');
-      const raw = await pitchRequest('interview', {
+      const raw = await pitchRequest(endpoint('interview'), {
         ...briefSource(current), scenario: current.selectedScenario
           ?? (briefScenario(current) === 'general-document' ? 'general-document' : prior.scenario), round, skip: action !== 'continue',
         askedQuestionIds: prior.askedQuestionIds,
@@ -873,7 +877,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       edit({ interview: { ...progress, prepared, ...(result.prepared && { questions: [] }) } }, true);
     }
     setStage('正在整理大纲…');
-    const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', prepared, signal));
+    const plan = pitchOutlinePlanSchema.parse(await pitchRequest(endpoint('plan'), prepared, signal));
     signal.throwIfAborted();
     if (action !== 'direct') {
       edit({ plan, language: plan.language, tone: plan.tone, pageCount: current.pageCount ?? plan.pageCount,
@@ -980,7 +984,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       <button className={styles.textAction} disabled={navigationLocked} type="button" onClick={() => void manage('new')}>新建演示</button>
     </div>
   </header>;
-  const internalDeck = deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
+  const internalDeck = personal || deck && isBusinessPitchDeck({ title: deck.title, scenario: deck.scenario ?? generatedFrom?.scenario });
 
   return <>{approvedProjectsOpen && <ApprovedPitchProjects currentProjectId={draft.projectId ?? draft.handoff?.caseProject}
     onClose={() => setApprovedProjectsOpen(false)} />}
@@ -990,9 +994,19 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
   </div>}
   {!home && deck && <div hidden={step !== 'deck' || !!generatingDeck} inert={changing}
     onInputCapture={protectDraftFromRefresh} onChangeCapture={protectDraftFromRefresh}
-    onDragStartCapture={protectDraftFromRefresh}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={userId}
+    onDragStartCapture={protectDraftFromRefresh}><PitchStudioV2Preview key={edition} initialDeck={deck} teamAccount={personal ? undefined : userId}
+    personalExport={personal ? async () => {
+      await flush();
+      const status = await store.pushPendingCloud();
+      const current = await store.lookupDraft(draft.id);
+      if (pending.current || current.status !== 'found' || !status?.confirmed?.includes(draft.id)
+        || status.pending.includes(draft.id) || status.conflicts.includes(draft.id) || !current.revision) {
+        throw new Error('请等当前草稿同步完成后重新下载。');
+      }
+      return { id: draft.id, revision: current.revision };
+    } : undefined}
     teamProjectSource={draft.projectId || draft.handoff || draft.aiEvidence ? true : undefined}
-    onOpenApprovedProjects={() => setApprovedProjectsOpen(true)}
+    onOpenApprovedProjects={personal ? undefined : () => setApprovedProjectsOpen(true)}
     shareProjectId={internalDeck ? undefined : draft.projectId ?? draft.handoff?.caseProject}
     candidates={internalDeck ? undefined : generatedFrom?.candidates}
     onSyncBuildings={internalDeck ? undefined : handleSyncBuildings}
@@ -1014,7 +1028,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
     saveNotice={cloudNotice ?? (saveStatus === sessionOnlyStatus || saveStatus === '暂时无法读取草稿' ? saveStatus : undefined)}
     retrySync={!offline && !syncing && (linkUnavailable || cloudStatus.pending.length > 0)
       ? { label: retryLabel, disabled: retryingCloud, action: () => void retryCloudSync().catch(() => undefined) } : undefined}
-    onNew={seed => void manage('new', undefined, false, seed)} onOpenApprovedProjects={() => setApprovedProjectsOpen(true)} onDraft={(action, id) => void manage(action, id)} />
+    onNew={seed => void manage('new', undefined, false, seed)} onOpenApprovedProjects={personal ? undefined : () => setApprovedProjectsOpen(true)} onDraft={(action, id) => void manage(action, id)} />
   : generatingDeck ? <PitchGenerationPreview {...generatingDeck} navigation={workspaceNavigation} onCancel={cancelRequest}
     onSelect={id => { generatedSelection.current = id; }} onRetryPage={id => { manualRetries.current.add(id); }} />
   : (step !== 'deck' || !deck) && <main className={styles.shell} onKeyDown={event => {
@@ -1027,7 +1041,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
       {step === 'interview' && interview ? <GuidedInterview progress={interview} language={draft.language ?? interview.language ?? draft.handoff?.language ?? plan?.language}
         stage={stage} locked={changing} error={error} onReviewFirstRound={reviewFirstRound}
         onAnswer={editAnswer} onSubmit={action => void submit(action)} onCancel={cancelRequest} />
-      : step === 'brief' ? <GuidedBrief key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
+      : step === 'brief' ? <GuidedBrief personal={personal} key={draft.id} draft={draft} sourceLabel={sourceLabel} stage={stage} locked={changing}
         reading={reading} error={error} onReading={readDraftMaterial} onChange={patch => recordDraftEdit(() => editBrief(patch))}
         onSubmit={() => void submit()} onCancel={cancelRequest} onReview={() => openStep('interview')}
         onPreset={id => void startPreset(id)} />
@@ -1035,7 +1049,7 @@ export function PitchWorkbench({ userId, handoff, projectId, initialLanguage }: 
         <InterviewNotices notices={interview?.notices} />
         <form onSubmit={e => { e.preventDefault(); void submit(); }}>
           <fieldset className={styles.fieldset} disabled={busy || changing}>
-            <OutlineEditor plan={plan} lockedIds={draft.deck?.slides.filter(slide => slide.locked).map(slide => slide.id)} onAdjusting={adjustDraftOutline} onChange={updated => recordDraftEdit(() => edit({ plan: updated, matchesPlan: false,
+            <OutlineEditor personal={personal} plan={plan} lockedIds={draft.deck?.slides.filter(slide => slide.locked).map(slide => slide.id)} onAdjusting={adjustDraftOutline} onChange={updated => recordDraftEdit(() => edit({ plan: updated, matchesPlan: false,
               ...(updated.pageCount !== plan.pageCount && { pageCount: updated.pageCount }) }))} />
           </fieldset>
           <div className={styles.footer}>{error && <p role="alert">{error}</p>}

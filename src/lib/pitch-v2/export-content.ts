@@ -37,7 +37,11 @@ function prepareChart(chart: PitchChart) {
 }
 
 export function preparePitchExportDeck(deck: PitchDeck) {
-  const safe = cleanTextFields(publicPitchDeckText(deck)) as PitchDeck;
+  // Source replay is complete. A UUID may contain phone-shaped digits, so keep
+  // server-only bindings out of both text redaction and the rendered file.
+  const renderable = { ...deck, sourceRecordId: undefined, sourceReceipt: undefined,
+    slides: deck.slides.map(slide => ({ ...slide, sourceRecordId: undefined })) };
+  const safe = cleanTextFields(publicPitchDeckText(renderable)) as PitchDeck;
   const defaultTitle = pitchCopy(safe.language, '演示页面', 'Slide');
   const title = (value: string) => {
     const cleaned = cleanPitchXmlText(value).trim();

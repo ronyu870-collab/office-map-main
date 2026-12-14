@@ -1,7 +1,8 @@
+import { hasSource, hasNonPersonalContent } from '@/src/lib/pitch-v2/personal-content';
 import { packDraft, unpackDraft } from '@/src/lib/pitch-v2/draft-packing';
 import { pitchJson, withPitchDraftSession } from '@/src/lib/pitch-v2/http';
 import {
-  cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
+  personalDraftHeader, cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
   draftReceiptSchema, draftSaveSchema, maxCloudDraftBytes, maxCloudDrafts,
 } from '@/src/lib/pitch-v2/draft-cloud';
 import { z } from 'zod';
@@ -51,17 +52,6 @@ async function readInput<T>(request: Request, schema: z.ZodType<T>, maxBytes: nu
   }
 }
 
-// Inspect the validated, expanded document, including undo and outline snapshots.
-// A client-provided flag on the transport envelope is never an authority signal.
-const sourceKeys = new Set(['pinnedBuildingIds', 'aiEvidence', 'handoff', 'projectId', 'commercialSources',
-  'sourceReceipt', 'sourceRecordId', 'retrievedEvidence', 'marketSnapshot', 'knowledgeHighlights', 'handoffFingerprint', 'handoffEvidence',
-  'restrictedSource', 'stackingReference', 'catalogGenerated', 'sourceProject', 'sourceReference', 'buildingId']);
-function hasSource(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, child]) =>
-    (sourceKeys.has(key) && (Array.isArray(child) ? child.length > 0 : Boolean(child))) || hasSource(child));
-}
-
 export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, request, sourceRevision }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const query = new URL(request.url).searchParams;
@@ -91,6 +81,7 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
     const stored = z.record(z.string(), z.unknown()).safeParse(row.data.payload);
     if (!stored.success) return unavailable();
     const { draftAccessRevision, ...document } = stored.data;
+    delete document.personalWorkspace;
     const payload = await unpackDraft(document).catch(() => null);
     const item = cloudDraftPayloadSchema.safeParse({ ...row.data, payload });
     if (!item.success || item.data.draft_id !== id.data) return unavailable();
@@ -109,11 +100,13 @@ export const PUT = withPitchDraftSession(async ({ client, actor, request, source
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
+  const personal = request.headers.get(personalDraftHeader) === '1';
+  if (personal && hasNonPersonalContent(input.draft)) return denied();
   const revision = hasSource(input.draft) ? await sourceRevision() : undefined;
   const packed = await packDraft({ ...input.draft, editStamp: undefined });
   // Empty optional source fields are common on personal decks. Never leave
   // classification of a new save to the conservative legacy SQL fallback.
-  const payload = { ...packed, draftAccessRevision: revision ?? 'personal' };
+  const payload = { ...packed, draftAccessRevision: revision ?? 'personal', ...(personal && { personalWorkspace: true }) };
   if (Buffer.byteLength(JSON.stringify(payload)) > maxCloudDraftBytes) return tooLarge();
   const { error, data } = await client.rpc('pitch_v2_draft_save', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,

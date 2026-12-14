@@ -42,7 +42,7 @@ export function PitchStudioHome({ heading, drafts, cloudStatus, busy, error, sav
   retrySync?: { label: string; disabled: boolean; action: () => void };
   cloudStatus?: PitchDraftCloudStatus;
   onNew: (seed?: StudioStart) => void;
-  onOpenApprovedProjects: () => void;
+  onOpenApprovedProjects?: () => void;
   onDraft: (action: 'continue' | 'copy' | 'delete', id: string) => void;
 }) {
   const [seed, setSeed] = useState<StudioStart>({});
@@ -52,7 +52,7 @@ export function PitchStudioHome({ heading, drafts, cloudStatus, busy, error, sav
   return <main className={`${styles.shell} ${styles.studioHome}`}>
     <header className={styles.homeBar}>
       <span>PPT Studio</span>
-      <button type="button" className={styles.textAction} onClick={onOpenApprovedProjects}>对客项目</button>
+      {onOpenApprovedProjects ? <button type="button" className={styles.textAction} onClick={onOpenApprovedProjects}>对客项目</button> : <span>个人工作台</span>}
     </header>
     <div className={styles.homeContent}>
       <section className={styles.homeHero} aria-labelledby="pitch-home-heading">
@@ -127,10 +127,10 @@ export function PitchStudioHome({ heading, drafts, cloudStatus, busy, error, sav
                 closeDraftMenu(event.currentTarget);
                 onDraft('copy', item.id);
               }}>复制</button>
-              <button type="button" aria-label={`删除 · ${item.title}`} disabled={busy} onClick={event => {
+              {onOpenApprovedProjects && <button type="button" aria-label={`删除 · ${item.title}`} disabled={busy} onClick={event => {
                 closeDraftMenu(event.currentTarget);
                 onDraft('delete', item.id);
-              }}>删除</button>
+              }}>删除</button>}
             </div>
           </details>
         </li>)}</ul> : <div className={styles.homeEmpty}>

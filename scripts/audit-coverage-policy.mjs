@@ -26,6 +26,10 @@ export const RELIABLE_ROUTES = new Map([
     "await client.rpc('pitch_v2_draft_save'", "await client.rpc('pitch_v2_draft_remove'",
     'draftReceiptSchema.safeParse(data)', 'receipt.data.revision === input.revision + 1',
   ]],
+  ['src/app/api/intelligence/pitch/v2/personal/route.ts',[
+    'export const POST = withPersonalPitch(', "user.rpc('pitch_v2_visible_drafts')", "summarize({ title: deck.data.title",
+    'await renderDownload(deck.data, format)', "await read('revision')",
+  ]],
   ['src/app/api/intelligence/pitch/v2/export/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
   ['src/app/api/intelligence/pitch/v2/download/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
   ['src/app/api/intelligence/query/artifact/route.ts',["handleResultRecovery(", "'artifact'"]],
@@ -62,7 +66,9 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 
 export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/audit/coreEvents.ts', ["await client.from('audit_logs').insert(", 'await writeCoreAudit(', 'return auditUnavailable()']],
-  ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)']],
+  ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)',
+    "action: 'PPT_STUDIO_EXPORT'", "await client.rpc('pitch_personal_scope'", 'await scope() !== organization',
+    'finishPitchAudit(verified, audit, summary, response)']],
   ['src/lib/pitch/http.ts', ['await downloadArtifact(', 'return auditCoreResponse(']],
   ['src/lib/pitch/library/http.ts', ['await sourceFile(', 'return finish(response)']],
   ['src/lib/pitch-shared/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],

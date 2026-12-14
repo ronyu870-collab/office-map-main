@@ -370,10 +370,10 @@ function LayoutMenu({ slide, deck, assets, onChange }: { slide: PitchSlide; deck
   </ToolbarMenu>;
 }
 
-function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDelete, pending, localIds, onSync }: {
+function TemplateGallery({ personal, deck, assets, business, onInsert, team, onOpen, onDelete, pending, localIds, onSync }: {
   deck: PitchDeck; assets: readonly MediaAsset[]; business: boolean; onInsert: (slide: PitchSlide, fromCatalog?: boolean) => void;
   localIds: string[]; onSync?: (id: string) => void;
-  team: TeamSlide[]; onOpen: () => void; onDelete: (id: string) => void; pending: boolean;
+  personal?: boolean; team: TeamSlide[]; onOpen: () => void; onDelete: (id: string) => void; pending: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -440,7 +440,7 @@ function TemplateGallery({ deck, assets, business, onInsert, team, onOpen, onDel
           <h2 id={labelId}>选择页面模板</h2>
           <button ref={closeButton} type="button" className={styles.button} aria-label="关闭模板画廊" onClick={dismiss}><X size={18} aria-hidden="true" /></button>
         </div>
-        <div className={styles.templateGroups}>{(!business || saved.length > 0) && <section className={styles.templateGroup}>
+        <div className={styles.templateGroups}>{!personal && (!business || saved.length > 0) && <section className={styles.templateGroup}>
           <h3>团队收藏</h3>
           {!eligible.length && <p className={styles.criticClear}>暂无可用收藏，以下为示例版式。</p>}
           {eligible.length > 0 && <div className={styles.teamFilters}>
@@ -840,7 +840,7 @@ export function PitchGenerationPreview({ outline, pages, writing, retrying, navi
 }
 
 export function PitchStudioV2Preview({
-  initialDeck, navigation, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, shareProjectId, teamAccount, teamProjectSource,
+  initialDeck, navigation, personalExport, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, shareProjectId, teamAccount, teamProjectSource,
   initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
@@ -855,6 +855,7 @@ export function PitchStudioV2Preview({
   intakeNotices?: PitchInterviewProgress['notices'];
   onOpenApprovedProjects?: () => void;
   shareProjectId?: string;
+  personalExport?: () => Promise<{ id: string; revision: number }>;
   teamAccount?: string;
   teamProjectSource?: true;
   downloadPlan?: PitchOutlinePlan | null;
@@ -877,7 +878,9 @@ export function PitchStudioV2Preview({
     };
   });
   const business = isBusinessPitchDeck(deck);
-  const assets = useMediaCatalog(workspaceVisible);
+  const personal = Boolean(personalExport);
+  const catalog = useMediaCatalog(workspaceVisible && !personal);
+  const assets = useMemo(() => personal ? [] : catalog, [personal, catalog]);
   useEffect(() => { onDeckChange?.(deck); }, [deck, onDeckChange]);
   useEffect(() => {
     onRefineHistoryChange?.(turns.map(({ instruction, summary, scope, slideId, affectedPages, undone }) => ({
@@ -942,7 +945,7 @@ export function PitchStudioV2Preview({
     const image = pitchMediaBlock(active, path)?.image;
     return image ? [[image, path] as const] : [];
   })), [active]);
-  const aiAvailable = !deck.modelWithheld && Boolean(onRefine || useModelRefinement);
+  const aiAvailable = !personal && !deck.modelWithheld && Boolean(onRefine || useModelRefinement);
   const activeProtected = Boolean(active.locked || isRefineSourcePage(active));
   const refineProtected = refineScope === 'slide' && activeProtected;
   useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
@@ -1272,7 +1275,7 @@ export function PitchStudioV2Preview({
 
   function canRegenerate(page: PitchSlide) {
     const outline = downloadPlan?.slides.find(item => item.id === page.id);
-    return !deck.modelWithheld && !isRefineSourcePage(page) && !outline?.aiEvidence && !outline?.handoffEvidence;
+    return !personal && !deck.modelWithheld && !isRefineSourcePage(page) && !outline?.aiEvidence && !outline?.handoffEvidence;
   }
   const mayRegeneratePage = canRegenerate(active);
   const mayRegenerateDeck = deck.slides.some(canRegenerate);
@@ -1590,7 +1593,7 @@ export function PitchStudioV2Preview({
   const formattedReview = review && <ExecutiveCritic review={review} onPreview={previewRepair} onJump={locateCritic}
     slides={deck.slides} faithful={faithful} onOptimize={runAutoFix} gaps={gaps} onFillGap={fillGap} busy={busy !== null}
     onReview={aiAvailable ? () => void reviewWithAi() : undefined} reviewing={reviewingDeck === deck}
-    visualActions={!deck.privateBrief && !deck.modelWithheld && <button type="button" className={styles.button}
+    visualActions={!personal && !deck.privateBrief && !deck.modelWithheld && <button type="button" className={styles.button}
       disabled={busy !== null || inspectingDeck === deck} onClick={() => void inspectVisuals()}>
       {inspectingDeck === deck ? '正在检查代表页…' : '深度视觉体检'}
     </button>}
@@ -1623,7 +1626,7 @@ export function PitchStudioV2Preview({
       <button type="button" aria-label={`复制第 ${index + 1} 页`} title="复制页面" disabled={protectedPage} onClick={() => duplicate(deck.slides[index])}>
         <Copy size={16} aria-hidden="true" />
       </button>
-      {index === activeIndex && <button type="button" aria-label="收藏到团队页" title="收藏到团队页" disabled={team.busy || protectedPage}
+      {!personal && index === activeIndex && <button type="button" aria-label="收藏到团队页" title="收藏到团队页" disabled={team.busy || protectedPage}
         onClick={() => { void team.save(deck.slides[index], {
           restrictedSource: deck.restrictedSource ?? (deck.handoffFingerprint ? true : undefined), projectSource: teamProjectSource,
           privateBrief: deck.privateBrief, modelWithheld: deck.modelWithheld,
@@ -1654,7 +1657,9 @@ export function PitchStudioV2Preview({
     const { signal } = lifetime.current;
     setBusy(format);
     try {
-      const { blob, disposition } = await pitchDownload(clientFile || downloadPlan === undefined ? 'export' : 'download', clientFile ? {
+      const { blob, disposition } = personalExport
+        ? await pitchDownload('personal?operation=export', { ...await personalExport(), format }, signal)
+        : await pitchDownload(clientFile || downloadPlan === undefined ? 'export' : 'download', clientFile ? {
         deck: result.data, format, audience: 'client',
       } : {
         deck: result.data, format, ...(downloadPlan === undefined ? {} : { plan: downloadPlan }),
@@ -1715,10 +1720,10 @@ export function PitchStudioV2Preview({
             {!retrievedPage && <LayoutMenu slide={active} deck={deck} assets={assets} onChange={updateSlide} />}
             <button data-mobile-primary ref={presentationButton} type="button" className={styles.button} aria-keyshortcuts="F Control+Enter Meta+Enter"
               onClick={() => setPresenting(true)}><Play size={16} aria-hidden="true" />演示</button>
-            <ClientShareMenu disabled={busy !== null} onClientFile={downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
+            {!personal && <ClientShareMenu disabled={busy !== null} onClientFile={downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
               || downloadPlan?.candidates.length || requiresPitchSourceReplay(deck) ? undefined : format => void download(format, true)}
               key={shareProjectId} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects} onCheck={() => setCheckSource('share')}
-              checkResult={checkSource === 'share' && formattedReview} />
+              checkResult={checkSource === 'share' && formattedReview} />}
             <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => void download('pptx')} disabled={busy !== null}>
               {busy === 'pptx' ? '生成中…' : '下载 PPT'}
             </button>
@@ -1796,11 +1801,11 @@ export function PitchStudioV2Preview({
               </li>)}
             </ol>
           </nav>
-          <TemplateGallery deck={deck} assets={assets} business={business} onInsert={insert} team={team.items}
+          <TemplateGallery personal={personal} deck={deck} assets={assets} business={business} onInsert={insert} team={personal ? [] : team.items}
             localIds={team.localIds} onSync={team.sync && (id => {
               void team.sync?.(id).then(result => { if (result) setNotice(result); });
             })}
-            pending={team.busy} onOpen={() => void team.refresh()} onDelete={id => {
+            pending={team.busy} onOpen={() => { if (!personal) void team.refresh(); }} onDelete={id => {
               void team.remove(id).then(result => { if (result) setNotice(result); });
             }} />
         </aside>
@@ -1855,7 +1860,7 @@ export function PitchStudioV2Preview({
             </details>
           </section>
           {activeBlock && <CanvasBlockActions block={activeBlock.block} trigger={activeBlock.trigger} onClose={closeBlockActions} onLock={togglePageLock}
-            onMedia={activeBlock.block.kind === 'image' || imagePaths.size ? openMediaDrawer : undefined}
+            onMedia={!personal && (activeBlock.block.kind === 'image' || imagePaths.size) ? openMediaDrawer : undefined}
             onRelayout={() => { closeBlockActions(); blockAction('variant', 'relayout'); }}
             onRegenerate={mayRegeneratePage ? () => void regenerate('slide') : undefined}
             onApply={action => blockAction(activeBlock.block.path, action)} />}

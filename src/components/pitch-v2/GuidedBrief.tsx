@@ -15,7 +15,8 @@ import { defaultStudioTheme, TemplatePicker } from './TemplatePicker';
 import { InterviewNotices, type StudioRequestStage } from './GuidedInterview';
 import styles from './workbench.module.css';
 
-export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview, onPreset }: {
+export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, reading, error, onChange, onReading, onSubmit, onCancel, onReview, onPreset }: {
+  personal?: boolean;
   draft: PitchDraftContent;
   sourceLabel?: string;
   stage: StudioRequestStage | null;
@@ -91,8 +92,8 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
           <input type="radio" name="document-mode" value={mode} disabled={disabled || reading || mode === 'faithful' && !canUseOriginal}
             checked={(canUseOriginal && draft.documentMode === 'faithful' ? 'faithful' : 'enrich') === mode}
             onChange={() => onChange({ documentMode: mode })} />
-          <strong>{mode === 'enrich' ? 'AI 深度策划与润色' : '忠实原稿直排'}</strong>
-          <span>{mode === 'enrich' ? '推荐 · 提炼结论、规划页序与图表' : canUseOriginal ? '按原有章节和措辞排版' : '导入原稿后可选'}</span>
+          <strong>{mode === 'enrich' ? personal ? '自动整理与排版' : 'AI 深度策划与润色' : '忠实原稿直排'}</strong>
+          <span>{mode === 'enrich' ? personal ? '按自备资料安排页序和版式' : '推荐 · 提炼结论、规划页序与图表' : canUseOriginal ? '按原有章节和措辞排版' : '导入原稿后可选'}</span>
         </label>)}
       </fieldset>
       <BriefSourceReview prompt={prepared.text} attachments={draft.attachments} />
@@ -184,7 +185,7 @@ export function GuidedBrief({ draft, sourceLabel, stage, locked, reading, error,
       <TemplatePicker theme={selectedTheme} disabled={disabled || reading} onChange={themeId => onChange({ themeId })} />
       <ScenarioChooser scenario={explicitScenario} disabled={disabled || reading}
         hasSource={hasSource} hasInput={hasInput} onChange={onChange} onPreset={onPreset} />
-      {commercial && !hasSource && <label className={styles.commercialChoice}>
+      {!personal && commercial && !hasSource && <label className={styles.commercialChoice}>
         <input type="checkbox" checked={draft.commercialSources ?? false} disabled={disabled}
           onChange={event => onChange({ commercialSources: event.target.checked })} />
         加入高力楼宇库与正式季度数据

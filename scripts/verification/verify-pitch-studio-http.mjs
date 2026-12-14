@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import { verifyPersonalPitch } from './pitch-personal-http.mjs';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { materialFixtures, NOTE_SECRET, HIDDEN_SECRET } from '../../supabase/tests/pitch-studio/library-fixtures.mjs';
@@ -70,6 +71,7 @@ try {
    assert.equal((await call(owner,{action:'catalog'})).status,403);await db.query('update private.pitch_control set enabled=true');
    assert.equal((await call(owner,{action:'catalog'})).status,403);
  });
+ await verifyPersonalPitch({ person,db,admin,app,check });
  for(const who of [owner,other,viewer,admin])await db.query(`insert into private.pitch_grants(user_id,organization_id,region,city,business_line,can_generate,maintainer,valid_until,granted_by)
    values($1,'synthetic-org',$2,'test-city','test-line',true,false,now()+interval '1 day',$3)`,[who.id,who===other?'other-region':'test-region',admin.id]);
  await check('editor private draft CRUD, RLS, source separation, replay, conflict, revocation',async()=>{

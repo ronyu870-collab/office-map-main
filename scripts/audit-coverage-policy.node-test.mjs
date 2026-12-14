@@ -41,3 +41,12 @@ test('team slides require awaited audited mutations, reference metadata and vali
  assert.equal(reliableSourceGaps(path,save+remove.replace('await','void')).length,1);
  assert.deepEqual(reliableSourceGaps(path,save+remove),[]);
 });
+test('personal delivery requires the scoped export wrapper, summary, rendering and revision recheck',()=>{
+ const route='src/app/api/intelligence/pitch/v2/personal/route.ts';
+ const signals=['export const POST = withPersonalPitch(', "user.rpc('pitch_v2_visible_drafts')",
+   'summarize({ title: deck.data.title', 'await renderDownload(deck.data, format)', "await read('revision')"];
+ assert.deepEqual(reliableSourceGaps(route,signals.join('\n')),[]);
+ for(const required of signals){
+   assert.deepEqual(reliableSourceGaps(route,signals.filter(value=>value!==required).join('\n')),[required]);
+ }
+});

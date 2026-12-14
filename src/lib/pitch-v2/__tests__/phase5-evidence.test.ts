@@ -20,6 +20,7 @@ import { matchesRetrievedEvidencePage, pitchRetrievedEvidencePage } from '../ret
 import { createPitchDataPort, type PitchDataPort } from '../server-data';
 import { extendPitchEvidenceReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
 import { auditPitchDeck } from '../visual-audit';
+import { preparePitchExportDeck } from '../export-content';
 
 vi.mock('server-only', () => ({}));
 const { downloadContext } = vi.hoisted(() => ({ downloadContext: vi.fn() }));
@@ -230,6 +231,20 @@ const sourceDeck: PitchDeck = {
     id: 'opening', kind: 'freeform', variant: 'open-story', title: '市场与项目资料', sections: [{ heading: '需核对', body: '核对书面资料' }],
   }],
 };
+
+it('keeps phone-shaped source UUIDs out of export text without weakening contact redaction', () => {
+  const sourceRecordId = 'abcdefab-abcd-4abc-8abc-13800138000a';
+  const deck = { ...sourceDeck, sourceRecordId, sourceReceipt: 'internal-receipt',
+    slides: sourceDeck.slides.map(page => ({ ...page, sourceRecordId, subtitle: '联系电话 13800138000' })) };
+  const original = structuredClone(deck);
+  const exported = preparePitchExportDeck(deck);
+  expect(exported.sourceRecordId).toBeUndefined();
+  expect(exported.sourceReceipt).toBeUndefined();
+  expect(exported.slides[0].sourceRecordId).toBeUndefined();
+  expect(exported.slides[0].title).toBe(sourceDeck.slides[0].title);
+  expect(JSON.stringify(exported)).not.toContain('13800138000');
+  expect(deck).toEqual(original);
+});
 
 const supplementCases: { request: PitchEvidenceRequest; topic?: 'transactions' | 'floors' }[] = [
   { request: { tool: 'quarterly_market', submarkets: ['北京'], period: '2026-Q2' } },

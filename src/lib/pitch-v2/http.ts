@@ -120,6 +120,43 @@ export function withPitchDraftSession(handler: (context: Awaited<ReturnType<type
   };
 }
 
+// The personal handler receives no enterprise ports, query grants or model credentials.
+export function withPersonalPitch(handler: (context: {
+  request: Request; organization: string; user: SupabaseClient; actorId: string;
+  summarize: (values: PitchAuditSummary) => void;
+}) => Promise<Response>) {
+  return async (request: Request) => {
+    let verified: PitchAuditContext | undefined;
+    const summary: PitchAuditSummary = {};
+    const audit: PitchAuditOptions | undefined = new URL(request.url).searchParams.get('operation') === 'export'
+      ? { action: 'PPT_STUDIO_EXPORT', module: 'ppt-studio', target: '个人提案', operation: 'export' } : undefined;
+    const finish = (response: Response) => finishPitchAudit(verified, audit, summary, response);
+    try {
+      const { actor, client, getUserClient } = await verifiedPitchSession(request, value => { verified = value; });
+      const scope = async () => {
+        const { data, error } = await client.rpc('pitch_personal_scope', {
+          p_actor: actor.actorId, p_session: actor.sessionId,
+        }).abortSignal(request.signal);
+        if (error) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
+        if (typeof data !== 'string' || !data) throw new Error('QUERY_DENIED');
+        return data;
+      };
+      const organization = await scope();
+      const response = await handler({ request, organization, user: getUserClient(), actorId: actor.actorId,
+        summarize: values => Object.assign(summary, values) });
+      if (response.ok) {
+        try {
+          if (await scope() !== organization) throw new Error('QUERY_DENIED');
+        } catch (error) {
+          await response.body?.cancel().catch(() => undefined);
+          throw error;
+        }
+      }
+      return finish(response);
+    } catch (error) { return finish(pitchFailure(error)); }
+  };
+}
+
 export function withPitchRequest(handler: (context: AuthenticatedPitchContext, summarize: (values: PitchAuditSummary) => void) => Promise<Response>, audit?: PitchAuditOptions) {
   return async (request: Request) => {
     let verified: PitchAuditContext | undefined;

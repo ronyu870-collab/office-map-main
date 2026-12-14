@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { createPitchDatabase, OWNER, OTHER, ADMIN, VIEWER, sessionFor } from './database.mjs';
+import { verifyPersonalWorkspace } from './personal.mjs';
 import { verifyCloudDrafts, verifyCloudDraftWriteAuthority } from './drafts.mjs';
 const require=createRequire(import.meta.url);
 const {DEFAULT_THEME}=require('../../../src/lib/pitch/design/theme.ts');
@@ -54,6 +55,7 @@ try {
   assert.equal((await db.asUser(OWNER,'select * from pitch_templates')).rowCount,0);
  });
  await db.grant(OWNER);await db.grant(OTHER,'other-region');await db.grant(ADMIN,'test-region',{maintainer:true,client:true,ai:true});await db.grant(VIEWER);
+ await verifyPersonalWorkspace(check);
  await verifyCloudDrafts(db, check);
  await verifyCloudDraftWriteAuthority(db, check);
  await check('registered theme/template match reviewed TypeScript protocol',async()=>{
