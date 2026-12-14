@@ -19,7 +19,7 @@ it('rejects an external return address while comparison code is loading', () => 
 });
 
 it.each([
-  ['/intelligence?proposal=client-a', '返回 AI 选址'],
+  ['/', '返回首页'],
   ['/search?q=华贸', '返回搜索'],
   ['//external.invalid/search', '返回地图'],
   ['/intelligence/../search', '返回地图'],
@@ -38,4 +38,10 @@ it.each([
   state.search = new URLSearchParams({ back }).toString();
   render(<ComparePage />);
   expect(screen.getByRole('link', { name: expected === '/map' ? '返回地图' : '返回 Colliers AI' })).toHaveAttribute('href', expected);
+});
+
+it('returns legacy site selection links to AI without forwarding client details', () => {
+  state.search = new URLSearchParams({ returnTo: '/intelligence?proposal=client-a' }).toString();
+  render(<ComparePage />);
+  expect(screen.getByRole('link', { name: '返回 Colliers AI' })).toHaveAttribute('href', '/ai');
 });

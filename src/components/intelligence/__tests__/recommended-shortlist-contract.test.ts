@@ -6,10 +6,10 @@ const root = process.cwd();
 const source = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
 describe('Intelligence recommended shortlist contract', () => {
-  it('routes Intelligence to the recommendation-first workspace', () => {
-    const page = source('src/app/intelligence/page.tsx');
-    expect(page).toContain('IntelligenceRecommendationWorkspace');
-    expect(page).not.toContain('IntelligenceWorkspace');
+  it('retires only the standalone selector while keeping Studio and saved proposals reachable', () => {
+    expect(source('src/app/intelligence/page.tsx')).not.toContain('IntelligenceRecommendationWorkspace');
+    expect(source('src/app/intelligence/pitch/page.tsx')).toContain('<PitchEntry');
+    expect(source('src/app/intelligence/proposal/page.tsx')).toContain('<ProposalWorkspace');
   });
 
   it('makes direct recommendation and Broker review the primary workflow', () => {

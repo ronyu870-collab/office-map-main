@@ -44,6 +44,7 @@ try {
   await db.setup.query(await load('20261125152942_ai_control_center.sql'));
   await ensurePitchExecutionMigrations(db.setup);
   await ensurePitchExecutionMigrations(db.setup);
+  await db.setup.query(await load('20261214073000_studio_admin_internal_export.sql'));
   await db.setup.query("update public.buildings set city='北京' where id=any($1)", [BUILDINGS.slice(0, 3)]);
   await db.setup.query("update public.buildings set city='上海' where id=$1", [BUILDINGS[3]]);
   await db.setup.query(`insert into public.building_metrics(building_id,record_year,record_quarter,total_area,vacant_area,net_effective_rent,is_locked,is_draft)
@@ -184,6 +185,24 @@ try {
   assert.equal((await service('pitch_workspace_v2_share_read', [share.id])).status, 'ready');
   const insightArgs = [ADMIN, session, projectId, projectRevision, share.id, 0];
   assert.equal((await service('pitch_v2_share_insights', insightArgs)).activeLink.id, share.id);
+
+  await grantQuery(db, ADMIN, {
+    capabilities: ['query:catalog'], fields: [], allBuildings: false, buildingIds: [BUILDINGS[0]],
+  });
+  const aiWithoutExport = await service('ai_query_authority', [ADMIN, ADMIN, session]);
+  assert.equal(aiWithoutExport.allowed, true);
+  assert.deepEqual(aiWithoutExport.capabilities, ['query:catalog']);
+  const pitchWithExport = await authority();
+  assert.deepEqual(pitchWithExport, { ...aiWithoutExport, capabilities: ['query:catalog', 'export:internal'] });
+  const scopedRead = [ADMIN, ADMIN, session, pitchWithExport.permission_revision, [], '[]', 'tracked', null];
+  assert.equal((await service('pitch_query_snapshot_read', [...scopedRead, [BUILDINGS[0]]])).rows.length, 1);
+  await assert.rejects(service('pitch_query_snapshot_read', [...scopedRead, [BUILDINGS[1]]]), denied);
+  assert.deepEqual(await service('ai_query_authority', [ADMIN, ADMIN, session]), aiWithoutExport);
+  await grantQuery(db, OWNER, { capabilities: ['query:catalog'] });
+  assert.equal((await authority(OWNER)).allowed, false);
+  await db.setup.query("update private.ai_query_grants set valid_until=now()-interval '1 hour' where user_id=$1", [ADMIN]);
+  assert.equal((await authority()).allowed, false);
+  await assert.rejects(service('pitch_query_snapshot_read', [...scopedRead, [BUILDINGS[0]]]), denied);
 
   await grantQuery(db, ADMIN, { capabilities: ['query:catalog', 'export:internal'], fields: [], allBuildings: false, buildingIds: [BUILDINGS[0]] });
   const limited = await authority();

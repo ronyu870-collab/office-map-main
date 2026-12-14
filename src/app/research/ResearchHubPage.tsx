@@ -441,9 +441,6 @@ export function ResearchHubPage() {
             {originPath !== '/map' && (
               <Link href={origin.mapHref} className={styles.navLink}>楼宇地图</Link>
             )}
-            {originPath !== '/intelligence' && (
-              <Link href="/intelligence" className={styles.navLink}>AI 选址</Link>
-            )}
           </nav>
         </div>
       </header>
@@ -602,10 +599,6 @@ export function ResearchHubPage() {
                   </button>
                 </div>
 
-                <Link href="/intelligence" className={styles.inlineAction}>
-                  <span>用 AI 生成新研报</span>
-                  <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                </Link>
               </div>
             </div>
 
@@ -617,25 +610,21 @@ export function ResearchHubPage() {
                       ? `当前分类下没有找到与“${searchQuery.trim()}”匹配的研报`
                       : '该分类暂时还没有研报'}
                   </strong>
-                  <p>
-                    {normalizedQuery && activeTab !== 'all' && searchedEntries.length > 0
-                      ? `在全部研报中找到 ${searchedEntries.length} 篇匹配内容。`
-                      : activeTab === 'mine'
-                        ? '在 AI 选址完成一次市场问答并保存后，会自动沉淀在这里。'
-                        : '可更换关键词，或直接让 AI 生成新的专题研究。'}
-                  </p>
-                </div>
-                <div className={styles.emptyActions}>
                   {normalizedQuery && activeTab !== 'all' && searchedEntries.length > 0 && (
-                    <button
-                      type="button"
-                      className={styles.inlineBtn}
-                      onClick={() => handleSelectTab('all')}
-                    >
-                      查看全部匹配（{searchedEntries.length}）
-                    </button>
+                    <p>在全部研报中找到 {searchedEntries.length} 篇匹配内容。</p>
                   )}
-                  {normalizedQuery && (
+                </div>
+                {normalizedQuery && (
+                  <div className={styles.emptyActions}>
+                    {activeTab !== 'all' && searchedEntries.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.inlineBtn}
+                        onClick={() => handleSelectTab('all')}
+                      >
+                        查看全部匹配（{searchedEntries.length}）
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={styles.quietBtn}
@@ -643,12 +632,8 @@ export function ResearchHubPage() {
                     >
                       清空搜索
                     </button>
-                  )}
-                  <Link href="/intelligence" className={styles.inlineAction}>
-                    <span>前往 AI 选址</span>
-                    <ArrowUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                  </Link>
-                </div>
+                  </div>
+                )}
               </div>
             ) : (
               <>

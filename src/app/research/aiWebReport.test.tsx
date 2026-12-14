@@ -219,7 +219,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     const portalNav = screen.getByRole('navigation', { name: '快捷入口' });
     expect(within(portalNav).getByRole('link', { name: '研究资料库' })).toHaveAttribute('href', '/oss');
     expect(within(portalNav).getByRole('link', { name: '楼宇地图' })).toHaveAttribute('href', '/map');
-    expect(within(portalNav).getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
+    expect(screen.queryByRole('link', { name: /AI 选址|用 AI 生成新研报/ })).not.toBeInTheDocument();
 
     // Switch quarterly edition to 2026 Q2 and verify live KPIs + href update
     fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
@@ -235,7 +235,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     // Default "全部研报" tab unifies publications, featured AI reports, and personal AI reports
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();
-    expect(screen.getByText('科技总部 5,000 ㎡ 选址建议')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '科技总部 5,000 ㎡ 选址建议' })).toHaveAttribute('href', '/research/ai/conv-uuid-1');
     expect(screen.getAllByText('2026 Q3 实时数据').length).toBeGreaterThan(0);
 
     // Filter to 正式刊物 tab (includes spotlight publication as well)
@@ -353,6 +353,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(searchInput).toHaveFocus();
     expect(searchInput.selectionStart).toBe(2);
     expect(screen.getByText(/当前分类下没有找到与“科技总部”匹配的研报/)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '前往 AI 选址' })).not.toBeInTheDocument();
 
     // Cross-tab hint lets user jump directly to all matching reports
     fireEvent.click(screen.getByRole('button', { name: /查看全部匹配（1）/ }));
@@ -378,6 +379,12 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     );
 
     expect(await screen.findByRole('heading', { name: 'CBD 与望京-酒仙桥：租金与空置率结构对标' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '报告中心' })).toHaveAttribute('href', '/research');
+    fireEvent.click(screen.getByRole('button', { name: '打开报告目录' }));
+    const toc = within(screen.getByRole('dialog', { name: '报告目录' }));
+    expect(toc.getByRole('link', { name: '子市场图鉴' })).toHaveAttribute('href', '/research/submarkets');
+    expect(screen.queryByRole('link', { name: '打开业务智能' })).not.toBeInTheDocument();
+    fireEvent.click(toc.getByRole('button', { name: '关闭目录' }));
     expect(screen.getByRole('figure', { name: aiReportFixture.chart.title })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '图表' })).toHaveAttribute('aria-pressed', 'true');
 

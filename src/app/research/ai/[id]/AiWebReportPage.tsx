@@ -196,11 +196,10 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
     <div className={styles.page}>
       <ReportTopBar title={saved ? '我的研究' : '专题研究'} homeHref="/research" homeLabel="报告中心"
         scenes={scenes} activeScene={activeScene} onJumpScene={jump}
-        drawerOpen={drawerOpen} onOpenDrawer={() => setDrawerOpen(true)}
-        actions={<Link href="/intelligence" className={styles.desktopOnly}>打开业务智能</Link>} />
+        drawerOpen={drawerOpen} onOpenDrawer={() => setDrawerOpen(true)} />
       <ReportTocDrawer open={drawerOpen} title="报告目录" scenes={scenes} onJumpScene={jump}
         onClose={() => setDrawerOpen(false)}
-        footerLinks={<><Link href="/intelligence">打开业务智能</Link><Link href="/research/submarkets">子市场图鉴</Link></>} />
+        footerLinks={<Link href="/research/submarkets">子市场图鉴</Link>} />
 
       <main className={styles.main}>
         <div className={`${styles.opening} ${saved ? styles.savedOpening : ''}`}>
@@ -305,7 +304,6 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
             {pitchEnabled && report.pitchTarget && <PitchHandoffLink source={report.pitchTarget} className={styles.primaryButton} label="加入 Pitch 提案" />}
             <button type="button" onClick={copyBrief}>{copyState === 'done' ? '已复制简报' : '复制研究简报'}</button>
             <button type="button" onClick={() => { track('ai-actions', 'print_pdf'); window.print(); }}>打印 / 导出 PDF</button>
-            <Link href="/intelligence">打开业务智能</Link>
           </div>
           {copyState === 'error' && <p role="status">无法访问剪贴板，请在浏览器中允许复制后重试。</p>}
         </section>

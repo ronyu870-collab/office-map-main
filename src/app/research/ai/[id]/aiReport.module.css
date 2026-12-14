@@ -152,7 +152,6 @@
 .sourceList small { display: block; overflow-wrap: anywhere; }
 .printOnly { display: none; }
 .statusPage { min-height: 70svh; display: grid; gap: 12px; align-content: center; justify-items: start; padding: 6vw; background: var(--rs-ground); }
-.desktopOnly { display: inline-flex; color: var(--rs-brand); }
 @media (max-width: 960px) {
   .opening { grid-template-columns: 1fr; gap: 26px; }
   .summary .metrics { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
@@ -167,14 +166,13 @@
   .tabs button, .references button { min-height: 40px; }
   .figureTable :is(th,td) { font-size: var(--rs-fs-meta); }
   .analysisColumns { grid-template-columns: 1fr; }
-  .desktopOnly { display: none; }
 }
 @media print {
   .page, .visual { color: #171b20; background: white; }
   .main { max-width: none; padding: 0; }
   .opening, .analysisColumns { display: block; }
   .visual, .analysis, .sources, .buildings { margin-top: 18pt; padding: 0; box-shadow: none; }
-  .page > header, .tabs, .actions, .sourceHeader button, .question summary, .references, .desktopOnly { display: none; }
+  .page > header, .tabs, .actions, .sourceHeader button, .question summary, .references { display: none; }
   .moreBuildings { display: none; }
   .buildings li[hidden] { display: flex; }
   .printOnly[hidden] { display: block !important; }
