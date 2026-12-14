@@ -2209,14 +2209,27 @@ describe('截图导入需求', () => {
     expect(confirmation()).toHaveTextContent('请等当前会话操作完成');
   });
 
-  it('截图模型不可用时禁用确认并说明原因', async () => {
+  it('未配置识图模型时，输入区和截图预览不显示管理台提示，确认仍禁用', async () => {
     const recognize = vi.fn(recognized);
     mockApi({ status: () => Response.json({ ...status, briefImageAvailable: false }), briefImage: recognize });
     render(<AiPage />);
-    pasteImage(await composer());
+    const input = await composer();
+    expect(screen.queryByText(/请联系管理员在 AI 管理台启用/)).not.toBeInTheDocument();
+    pasteImage(input);
     expect(confirm()).toBeDisabled();
-    await waitFor(() => expect(confirmation()).toHaveTextContent('当前未配置可用的视觉识图模型，请联系管理员在 AI 管理台启用。'));
+    expect(screen.queryByText(/请联系管理员在 AI 管理台启用/)).not.toBeInTheDocument();
+    fireEvent.click(confirm());
     expect(recognize).not.toHaveBeenCalled();
+  });
+
+  it('确认时识图模型失效，仅反馈识别暂不可用', async () => {
+    mockApi({ briefImage: () => apiError('VISION_NOT_CONFIGURED', 503) });
+    render(<AiPage />);
+    pasteImage(await composer());
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    expect(await screen.findByText('截图识别暂不可用。')).toBeVisible();
+    expect(screen.queryByText(/请联系管理员在 AI 管理台启用/)).not.toBeInTheDocument();
   });
 
   it.each(['断网', '超时'])('%s后确认复用同一 ID，显示防重回执，重新选图时生成新 ID', async error => {
