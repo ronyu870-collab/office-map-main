@@ -150,9 +150,7 @@ describe('Home workspace behavior', () => {
     } else { expect(query).not.toBeInTheDocument(); expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument(); }
     expect(screen.getByRole('link', { name: '北京办公楼市场地图' })).toHaveAttribute('href', '/map');
     expect(screen.getByRole('link', { name: '季度数据填报' })).toHaveAttribute('href', '/update');
-    const existingAI = screen.queryByRole('link', { name: 'AI 选址' });
-    if (role === 'admin') expect(existingAI).toHaveAttribute('href', '/intelligence');
-    else expect(existingAI).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'AI 选址' })).not.toBeInTheDocument();
   });
 
   it('implements the user-menu keyboard contract and returns focus on Escape', async () => {
@@ -224,14 +222,13 @@ describe('Home workspace behavior', () => {
     ]);
   });
 
-  it('places site selection next to the map and consolidates report entries into the research hub', () => {
+  it('leads with the map and keeps the shared business entries in order for admins', () => {
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/intelligence', '/lease-submission', '/update', '/oss', '/research',
+      '/map', '/lease-submission', '/update', '/oss', '/research',
     ]);
-    expect(navigation.getByRole('link', { name: 'AI 选址' })).toHaveAttribute('href', '/intelligence');
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
     expect(navigation.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
@@ -243,7 +240,12 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     const pitchLink = navigation.queryByRole('link', { name: 'PPT Studio' });
-    if (role === 'admin') expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
+    if (role === 'admin') {
+      expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
+      expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+        '/map', '/intelligence/pitch', '/lease-submission', '/update', '/oss', '/research',
+      ]);
+    }
     else expect(pitchLink).not.toBeInTheDocument();
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: /北京写字楼季度研究|企业选址洞察报告/ })).not.toBeInTheDocument();

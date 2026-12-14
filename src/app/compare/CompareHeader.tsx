@@ -11,7 +11,9 @@ import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink
 function safeReturn(value?: string | null) {
   if (value === '/ai' || (value?.startsWith(AI_CONVERSATION_PREFIX) && aiConversationId(value.slice(AI_CONVERSATION_PREFIX.length)))) return value;
   if (value?.startsWith('/intelligence/pitch?project=') && BROKER_ID.test(value.slice('/intelligence/pitch?project='.length))) return value;
-  if (value && value.length <= 3000 && !/[\\\u0000-\u001f]/.test(value) && /^\/(?:intelligence)?(?:[?#]|$)/.test(value)) return value;
+  if (value && value.length <= 3000 && !/[\\\u0000-\u001f]/.test(value) && /^\/(?:intelligence)?(?:[?#]|$)/.test(value)) {
+    return value.startsWith('/intelligence') ? '/ai' : value;
+  }
   return brokerReturn(value);
 }
 
@@ -28,7 +30,7 @@ export function CompareHeader({ targetName, competitorCount, returnTo, backHref,
   const back = safeReturn(returnTo) ?? safeReturn(backHref) ?? '/map';
   const path = back.split(/[?#]/, 1)[0];
   const backLabel = path === '/intelligence/pitch' ? '返回客户提案' : path === '/search' ? '返回搜索'
-    : path === '/ai' ? '返回 Colliers AI' : path === '/intelligence' || path === '/' ? '返回 AI 选址'
+    : path === '/ai' ? '返回 Colliers AI' : path === '/' ? '返回首页'
       : path === '/lease-submission/history' ? '返回成交记录' : '返回地图';
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-4 py-1 lg:px-6 lg:py-3">

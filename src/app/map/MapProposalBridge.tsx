@@ -82,7 +82,7 @@ export function MapProposalBridge({ enabled }: { enabled: boolean }) {
 
       const result = addProposalCandidate(scope, context.buildingId, context.buildingName || '未命名楼宇');
       if (result.status === 'full') window.alert(`客户方案最多选择 ${MAX_PROPOSAL_CANDIDATES} 个项目。`);
-      if (result.status === 'unavailable') window.alert('客户方案草稿已失效，请返回 Intelligence 重新确认客户需求。');
+      if (result.status === 'unavailable') window.alert('客户方案草稿已失效，无法添加楼宇。');
       decorateAll();
     };
 

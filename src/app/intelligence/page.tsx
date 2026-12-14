@@ -1,5 +1,5 @@
-import { IntelligenceRecommendationWorkspace } from '@/src/components/intelligence/IntelligenceRecommendationWorkspace';
+import { redirect } from 'next/navigation';
 
 export default function IntelligencePage() {
-  return <IntelligenceRecommendationWorkspace />;
+  redirect('/ai');
 }

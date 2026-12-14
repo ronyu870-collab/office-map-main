@@ -11,7 +11,7 @@ export function WorkspaceState({ title, description, action, loading, homeQuery 
     <div className={styles.fallbackContent}>
       <h1 role={loading ? 'status' : undefined}>{title}</h1>
       {description && <p className={styles.muted}>{description}</p>}
-      {!loading && <div className={styles.actions}>{action}{homeQuery ? <Link href="/?aiLegacy=1#colliers-ai">使用旧版查询</Link> : <Link href="/">返回主页</Link>}<Link href="/intelligence">旧版智能查询</Link></div>}
+      {!loading && <div className={styles.actions}>{action}{homeQuery ? <Link href="/?aiLegacy=1#colliers-ai">使用旧版查询</Link> : <Link href="/">返回主页</Link>}</div>}
     </div>
   </main>;
 }

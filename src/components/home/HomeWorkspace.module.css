@@ -111,7 +111,7 @@
   transform: translateX(2px);
 }
 
-/* Adaptive gap-1px hairline matrix across 4 / 5 / 6 accessible entries */
+/* Keep rows filled with either four or five accessible entries. */
 .businessLinks {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

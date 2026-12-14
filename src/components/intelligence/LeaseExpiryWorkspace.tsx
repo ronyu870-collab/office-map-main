@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { WorkspaceShell } from '@/src/components/layout';
@@ -25,7 +26,7 @@ export function LeaseExpiryWorkspace() {
   return <WorkspaceShell className="h-[100dvh]" header={<AppHeader title="预计到期线索" />}>
     <div className="h-full overflow-y-auto overscroll-contain">
     {permitted && session ? <LeaseExpiryReviewPanel key={session.user.id} token={session.session.access_token} /> :
-      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '请使用管理员本人账号查看到期线索。'}</p><a className="mt-4 inline-flex min-h-11 items-center underline" href="/intelligence">返回业务智能</a></div>}
+      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '请使用管理员本人账号查看到期线索。'}</p><Link className="mt-4 inline-flex min-h-11 items-center underline" href="/">返回首页</Link></div>}
     </div>
   </WorkspaceShell>;
 }
@@ -114,7 +115,7 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
     selected.review && selected.review.source_fingerprint !== selected.source_fingerprint && '成交资料已变更，请核对原有补充记录',
   ].filter(Boolean) : [];
   return <div ref={panelRef} className="mx-auto w-full max-w-7xl space-y-5 px-4 py-5 text-sm leading-6 sm:px-6">
-    <a href="/intelligence" className="inline-flex min-h-11 items-center text-[var(--cd-color-brand)] underline">返回业务智能</a>
+    <Link href="/" className="inline-flex min-h-11 items-center text-[var(--cd-color-brand)] underline">返回首页</Link>
     <section className="sm:grid sm:grid-cols-[auto_1fr] sm:items-baseline sm:gap-x-4">
       <h2 className="text-lg font-semibold">未来 6 个月的预计到期线索</h2>
       <details>

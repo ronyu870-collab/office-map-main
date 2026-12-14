@@ -77,11 +77,10 @@ try {
     const nav = page.getByRole('navigation', { name: '业务入口' });
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
-      assert.deepEqual(businessOrder, ['/map', ...(role === 'admin' ? ['/intelligence'] : []), '/lease-submission', '/update', '/oss', '/research']);
+      const pitch = role === 'admin' && businessOrder.includes('/intelligence/pitch') ? ['/intelligence/pitch'] : [];
+      assert.deepEqual(businessOrder, ['/map', ...pitch, '/lease-submission', '/update', '/oss', '/research']);
       await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
-      const aiLink = nav.getByRole('link', { name: 'AI 选址', exact: true });
-      if (role === 'admin') await aiLink.waitFor({ state: 'visible' });
-      else assert.equal(await aiLink.count(), 0, 'AI 选址');
+      assert.equal(await nav.getByRole('link', { name: 'AI 选址', exact: true }).count(), 0, 'AI 选址');
       for (const consolidatedName of ['北京写字楼季度研究', '企业选址洞察报告']) {
         assert.equal(await nav.getByRole('link', { name: consolidatedName, exact: true }).count(), 0, consolidatedName);
       }

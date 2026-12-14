@@ -32,7 +32,6 @@ describe('Home workspace presentation contract', () => {
     }
 
     expect(home).toContain("title: '北京办公楼市场地图'");
-    expect(home).toContain("title: 'AI 选址'");
     expect(home).toContain("title: '季度数据填报'");
     expect(home).toContain("title: '租赁成交填报'");
     expect(home).toContain("title: '研究资料库'");
@@ -62,7 +61,7 @@ describe('Home workspace presentation contract', () => {
       "'ACCESS_DENIED'",
       "'LOGOUT'",
       "href: '/map'",
-      "href: '/intelligence'",
+      "href: '/intelligence/pitch'",
       "href: '/update'",
       "href: '/lease-submission'",
       "href: '/oss'",
