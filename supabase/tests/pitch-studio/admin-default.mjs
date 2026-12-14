@@ -44,7 +44,7 @@ try {
   await db.setup.query(await load('20261125152942_ai_control_center.sql'));
   await ensurePitchExecutionMigrations(db.setup);
   await ensurePitchExecutionMigrations(db.setup);
-  await db.setup.query(await load('20261214073000_pitch_admin_internal_export.sql'));
+  await db.setup.query(await load('20261214073000_studio_admin_internal_export.sql'));
   await db.setup.query("update public.buildings set city='北京' where id=any($1)", [BUILDINGS.slice(0, 3)]);
   await db.setup.query("update public.buildings set city='上海' where id=$1", [BUILDINGS[3]]);
   await db.setup.query(`insert into public.building_metrics(building_id,record_year,record_quarter,total_area,vacant_area,net_effective_rent,is_locked,is_draft)
