@@ -1,3 +1,4 @@
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: async () => true }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET } from '../route';
@@ -55,11 +56,12 @@ const ids = (payload: { records: Array<{ read_id: string }> }) => payload.record
 describe('楼宇成交读取范围', () => {
   it('resolves only the live source record, keeps sibling towers separate and preserves the map result', async () => {
     expect(ids(await read(`live_record_id=${liveId}`))).toEqual(['a-live']);
-    expect(ids(await read(`building_id=${A}&building_scope=tower`))).toEqual(['a-live', 'a-history']);
+    expect(ids(await read(`building_id=${A}&building_scope=tower`))).toEqual(['a-live']);
+    expect(ids(await read(`building_id=${A}&building_scope=tower&record_source=all`))).toEqual(['a-live', 'a-history']);
     expect(ids(await read(`building_id=${B}&building_scope=tower`))).toEqual(['b-live']);
-    expect(ids(await read(`building_id=${B}&building_scope=project`))).toEqual(['both-history']);
-    expect(ids(await read(`building_id=${A}`))).toEqual(['a-live', 'a-history', 'both-history']);
-    const secondPage = await read(`building_id=${A}&building_scope=tower&limit=1&offset=1&include_count=0`);
+    expect(ids(await read(`building_id=${B}&building_scope=project&record_source=history`))).toEqual(['both-history']);
+    expect(ids(await read(`building_id=${A}&record_source=all`))).toEqual(['a-live', 'a-history', 'both-history']);
+    const secondPage = await read(`building_id=${A}&building_scope=tower&record_source=all&limit=1&offset=1&include_count=0`);
     expect(ids(secondPage)).toEqual(['a-history']);
     expect(secondPage.count).toBeNull();
   });

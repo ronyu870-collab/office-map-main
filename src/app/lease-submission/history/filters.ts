@@ -15,7 +15,7 @@ export type FilterState = {
 
 export const DEFAULT_FILTERS: FilterState = {
   company: '', building: '', yearFrom: '2015', yearTo: String(new Date().getFullYear()),
-  source: '', areaMin: '', areaMax: '',
+  source: 'live', areaMin: '', areaMax: '',
 };
 
 export function leaseFilterParams(filters: FilterState) {
@@ -25,7 +25,7 @@ export function leaseFilterParams(filters: FilterState) {
   else if (filters.building.trim()) params.set('building', filters.building.trim());
   if (filters.yearFrom) params.set('year_from', filters.yearFrom);
   if (filters.yearTo) params.set('year_to', filters.yearTo);
-  if (filters.source) params.set('record_source', filters.source);
+  params.set('record_source', filters.source || 'all');
   if (filters.areaMin) params.set('area_min', filters.areaMin);
   if (filters.areaMax) params.set('area_max', filters.areaMax);
   return params;
@@ -59,7 +59,7 @@ export function readHistoryContext(params: URLSearchParams): { filters: FilterSt
       buildingId: buildingId && BROKER_ID.test(buildingId) ? buildingId : undefined,
       yearFrom: resume ? number('year_from') : '',
       yearTo: resume ? number('year_to') : '',
-      source: resume && (source === 'live' || source === 'history') ? source : '',
+      source: resume && source === 'history' ? 'history' : resume && source === 'all' ? '' : 'live',
       areaMin: resume ? number('area_min') : '',
       areaMax: resume ? number('area_max') : '',
     },
@@ -75,7 +75,7 @@ export function readSavedHistory(storage: Storage, key: string, allowArchive: bo
     const params = new URLSearchParams(stored);
     // Only explicit user criteria are stored, never results or credentials.
     const context = readHistoryContext(params);
-    if (context && !allowArchive && context.filters.source === 'history') context.filters.source = '';
+    if (context && !allowArchive) context.filters.source = 'live';
     return context;
   } catch { return null; }
 }

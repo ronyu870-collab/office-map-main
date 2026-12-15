@@ -55,13 +55,17 @@ export async function calculateLeaseEconomics(
     return id;
   };
 
+  let baseline: Decimal | undefined;
   const rows = input.options.map((option, index) => {
     const entityId = `option-${index + 1}`;
     const faceMonthly = option.monthlyRentPerSqm !== undefined
       ? toDecimal(option.monthlyRentPerSqm)
       : toDecimal(option.dailyRentPerSqm!).multiply(DAYS_PER_RENT_MONTH);
     const mgmtFee = toDecimal(option.managementFeePerSqmMonth ?? 0);
-    const rentFree = option.rentFreeMonths ?? 0;
+    const rentFree = toDecimal(option.rentFreeMonths ?? 0);
+    const fitoutMonths = toDecimal(option.fitoutMonths ?? 0);
+    const unpaid = rentFree.add(fitoutMonths);
+    let nextFreeMonthSaving = Decimal.zero();
     const escalationPct = option.annualEscalationPct ?? 0;
     const tiAllowance = toDecimal(option.fitoutAllowanceTotal ?? 0);
     const tiCost = toDecimal(option.fitoutCostTotal ?? 0);
@@ -75,20 +79,21 @@ export async function calculateLeaseEconomics(
       if (month > 0 && month % 12 === 0) currentFactor = currentFactor.multiply(annualFactor);
       const monthGross = faceMonthly.multiply(currentFactor).multiply(area);
       grossBaseRent = grossBaseRent.add(monthGross);
-      if (month + 1 <= rentFree) {
-        continue;
-      } else if (month < rentFree) {
-        const freePart = toDecimal(rentFree - month);
-        const paidPart = ONE.subtract(freePart);
-        paidBaseRent = paidBaseRent.add(monthGross.multiply(paidPart));
-      } else {
-        paidBaseRent = paidBaseRent.add(monthGross);
+      const remaining = unpaid.subtract(toDecimal(month));
+      if (remaining.compare(ONE) >= 0) continue;
+      const paidPart = remaining.compare(Decimal.zero()) > 0 ? ONE.subtract(remaining) : ONE;
+      const paid = monthGross.multiply(paidPart);
+      paidBaseRent = paidBaseRent.add(paid);
+      if (remaining.compare(Decimal.zero()) >= 0) nextFreeMonthSaving = nextFreeMonthSaving.add(paid);
+      else if (remaining.compare(ONE.multiply(toDecimal(-1))) > 0) {
+        nextFreeMonthSaving = nextFreeMonthSaving.add(monthGross.multiply(ONE.add(remaining)));
       }
     }
 
     const rentFreeSaving = grossBaseRent.subtract(paidBaseRent);
     const totalMgmt = mgmtFee.multiply(areaTerm);
     const netTco = paidBaseRent.add(totalMgmt).add(tiCost).subtract(tiAllowance);
+    baseline ??= netTco;
     const netEffectiveRent = paidBaseRent.subtract(tiAllowance).divide(areaTerm);
     const monthlyAvgOutlay = netTco.divide(termDecimal);
     const faceRentPctSaving = grossBaseRent.compare(Decimal.zero()) > 0
@@ -105,7 +110,7 @@ export async function calculateLeaseEconomics(
     const paramSource = registerSource(
       entityId,
       'terms',
-      `${input.areaSqm}m2/${termMonths}m/rf${rentFree}/mgmt${option.managementFeePerSqmMonth ?? 0}/esc${escalationPct}%/ti+${option.fitoutCostTotal ?? 0}-${option.fitoutAllowanceTotal ?? 0}`,
+      `${input.areaSqm}m2/${termMonths}m/rf${option.rentFreeMonths ?? 0}/fitout${option.fitoutMonths ?? 0}/mgmt${option.managementFeePerSqmMonth ?? 0}/esc${escalationPct}%/ti+${option.fitoutCostTotal ?? 0}-${option.fitoutAllowanceTotal ?? 0}`,
       'text',
     );
     const calcSources = [rentSource, paramSource];
@@ -117,7 +122,14 @@ export async function calculateLeaseEconomics(
         faceMonthlyRent: numberCell(asNumber(faceMonthly), calcSources),
         netEffectiveRent: numberCell(asNumber(netEffectiveRent), calcSources),
         managementFee: numberCell(asNumber(mgmtFee), calcSources),
-        rentFreeMonths: numberCell(asNumber(toDecimal(rentFree)), calcSources),
+        rentFreeMonths: numberCell(asNumber(rentFree), calcSources),
+        fitoutMonths: numberCell(asNumber(fitoutMonths), calcSources),
+        faceDailyRent: numberCell(asNumber(faceMonthly.divide(DAYS_PER_RENT_MONTH)), calcSources),
+        paidRent: numberCell(asNumber(paidBaseRent), calcSources),
+        totalManagementFee: numberCell(asNumber(totalMgmt), calcSources),
+        fitoutNet: numberCell(asNumber(tiCost.subtract(tiAllowance)), calcSources),
+        deltaVsFirst: numberCell(asNumber(netTco.subtract(baseline)), calcSources),
+        nextFreeMonthSaving: numberCell(asNumber(nextFreeMonthSaving), calcSources),
         monthlyAvgOutlay: numberCell(asNumber(monthlyAvgOutlay), calcSources),
         rentFreeSaving: numberCell(asNumber(rentFreeSaving), calcSources),
         effectiveDiscount: numberCell(asNumber(faceRentPctSaving), calcSources),
@@ -132,16 +144,22 @@ export async function calculateLeaseEconomics(
     { key: 'netEffectiveRent', label: '折算净有效租金', unit: 'CNY/m2/month' },
     { key: 'managementFee', label: '物业费', unit: 'CNY/m2/month' },
     { key: 'rentFreeMonths', label: '免租期', unit: 'month' },
+    { key: 'fitoutMonths', label: '另计免租装修期', unit: 'month' },
+    { key: 'faceDailyRent', label: '表观日租金', unit: 'CNY/m2/day' },
+    { key: 'paidRent', label: '实付基本租金', unit: 'CNY' },
+    { key: 'totalManagementFee', label: '全期物业费', unit: 'CNY' },
+    { key: 'fitoutNet', label: '装修支出减补贴', unit: 'CNY' },
+    { key: 'deltaVsFirst', label: '较首方案多支出', unit: 'CNY' },
+    { key: 'nextFreeMonthSaving', label: '另争取一个月免租可省（以剩余租期为限）', unit: 'CNY' },
     { key: 'monthlyAvgOutlay', label: '月均综合支出', unit: 'CNY/month' },
-    { key: 'rentFreeSaving', label: '免租期节省租金', unit: 'CNY' },
+    { key: 'rentFreeSaving', label: '免租与装修期合计节省', unit: 'CNY' },
     { key: 'effectiveDiscount', label: '免租折让幅度', unit: 'ratio' },
     { key: 'totalTermCost', label: `${termMonths} 个月净总成本（TCO）`, unit: 'CNY' },
   ];
 
   const limitations = [
-    `试算条件：面积 ${input.areaSqm.toLocaleString('zh-CN')} ㎡，租期 ${termMonths} 个月；日租金按 365/12 折算月租金，免租期默认计入租期首段且免租期内物业费照常计提。`,
+    `试算条件：面积 ${input.areaSqm.toLocaleString('zh-CN')} ㎡，租期 ${termMonths} 个月；日租金按 365/12 折算月租金，免租期与另计的免租装修期不重叠，均计入租期首段且免租期内物业费照常计提。`,
     '折算净有效租金按「实付基本租金 − 业主装补」在全租期摊销计算（不含物业费）；净总成本（TCO）包含实付基本租金、全期物业费、租户自付装修改造费并扣减业主装补。',
-    '所有数字由服务端按输入报价精确试算，不等同于业主最终书面报价或正式季度市场统计。',
   ];
 
   const result: QueryResult = {
@@ -170,6 +188,14 @@ export async function calculateLeaseEconomics(
         resultBarChart(result, 'netEffectiveRent', 'horizontal', `折算净有效租金对比（${termMonths} 个月租期）`),
       ].filter((chart): chart is NonNullable<typeof chart> => Boolean(chart))
     : [];
+
+  if (charts.length) {
+    const rent = resultBarChart(result, 'paidRent', 'horizontal', '实付租金');
+    const fees = resultBarChart(result, 'totalManagementFee', 'horizontal', '全期物业费');
+    if (rent && fees) charts.push({ ...rent, title: termMonths + ' 个月租金与物业费', yLabel: '支出构成',
+      series: [{ key: 'paidRent', label: '实付租金', points: rent.points },
+        { key: 'totalManagementFee', label: '全期物业费', points: fees.points }] });
+  }
 
   const policy = accessPolicy(actor, {
     ...authority,

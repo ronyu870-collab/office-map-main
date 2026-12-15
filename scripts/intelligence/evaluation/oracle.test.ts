@@ -27,12 +27,23 @@ describe('frozen evaluation oracle and evaluator fault injection', () => {
     const artifact = await buildResultArtifact(result, { requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', resultId: result.resultId, action: 'export', format: 'xlsx' });
     if (artifact.type !== 'download') throw Error('file missing');
     const book = XLSX.read(artifact.bytes, { type: 'array' });
-    const rows = XLSX.utils.sheet_to_json<(string | number)[]>(book.Sheets['数据'], { header: 1 });
-    expect(rows).toHaveLength(5);
-    expect(rows[0]).toEqual(['楼宇', '建筑高度 (m)', '净有效租金 (CNY/m2/month)']);
-    expect(rows[1]).toEqual(['A座', 210, 100]); expect(rows[2]).toEqual(['B座', 198, 200]);
-    expect(rows[3]).toEqual(['C座', '未记录', '未记录']);
-    expect(rows[4]).toEqual(['D座', '冲突', 150]);
+    const data = book.Sheets['数据'];
+    const rows = XLSX.utils.sheet_to_json<(string | number | null)[]>(data, { header: 1, defval: null });
+    expect(rows).toEqual([
+      ['楼宇', '建筑高度 (m)', '净有效租金 (CNY/m2/month)'],
+      ['A座', 210, 100], ['B座', 198, 200],
+      ['C座', null, null], ['D座', null, 150],
+    ]);
+    // Keep numeric columns blank for unknowns. The notes preserve the reason
+    // for each cell, while the provenance sheet retains machine-readable states.
+    expect(['B4', 'C4', 'B5'].map(cell => data[cell]?.c?.[0]?.t)).toEqual(['未记录', '未记录', '冲突']);
+    const exact = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets['精确值与来源'], { header: 1, defval: '' });
+    expect(exact.map(row => row.slice(0, 5))).toEqual(expect.arrayContaining([
+      ['A', 'height', 'valid', '210', '1'], ['A', 'netEffectiveRent', 'valid', '100', '1'],
+      ['B', 'height', 'valid', '198', '1'], ['B', 'netEffectiveRent', 'valid', '200', '1'],
+      ['C', 'height', 'missing', '', ''], ['C', 'netEffectiveRent', 'missing', '', ''],
+      ['D', 'height', 'conflict', '', ''], ['D', 'netEffectiveRent', 'valid', '150', '1'],
+    ]));
   });
   it('accepts equivalent governed query paths and rejects changed scope or period', () => {
     const args = { scope: { inventory: 'tracked', submarkets: ['CBD'] }, period: { year: 2026, quarter: 3 }, metric: 'rent' };

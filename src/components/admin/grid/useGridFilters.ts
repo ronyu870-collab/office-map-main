@@ -14,7 +14,11 @@ export function useGridFilters(
   config: TableConfig,
   dicts: DictBundle,
 ) {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    const params = new URLSearchParams(window.location.search)
+    return params.get('repair') === config.table ? params.get('name') ?? '' : ''
+  })
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({})
   const [showInactive, setShowInactive] = useState(false)
 

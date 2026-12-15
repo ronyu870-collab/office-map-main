@@ -1,5 +1,6 @@
 'use client';
 
+import { FIELD_CONFIG } from '@/src/app/lease-submission/leaseTransactionChangeHistory';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { MaskedText } from '@/src/components/demo';
@@ -26,6 +27,8 @@ export const AUDIT_MODULE_NAMES: Record<string, string> = {
   quarterly_research: '季度研究', 'lease-expiry': '租约到期', sales_materials: '项目资料',
 };
 const DETAIL_LABELS: Record<string,string> = {
+  actual_operator_name:'实际修改人',owner_user_name:'原负责人',original_submitter_name:'原录入人',modified_by_name:'操作人',
+  stockCount:'释放存量楼宇',futureCount:'释放未来供应',
   origin_request_id:'来源 AI 请求',entry:'业务入口', correlation_id:'浏览关联编号', phase:'证据阶段', observation:'查看结果', sheet:'工作表',page:'PDF 页码',read_id:'成交读取 ID',record_source:'成交来源',control:'报告视图',source_id:'来源凭据 ID',access_mode:'访问方式',source_kind:'资料来源类型',filters:'已完成查询条件',scope:'授权读取范围',effective_user_id:'有效身份 ID',is_impersonating:'身份模拟', edition:'报告版本', section:'章节', source_sha256:'原件校验值', version_recorded_at:'版本记录时间', byte_count:'响应字节数',
   format:'文件格式', page_count:'页数', building_count:'楼宇数', source_count:'索引片段数',
   grant_enabled:'权限启用状态',
@@ -45,6 +48,8 @@ const DETAIL_LABELS: Record<string,string> = {
 
 
 const FIELD_NAMES: Record<string, string> = {
+  ...Object.fromEntries(FIELD_CONFIG), asking_rent:'报价', management_fee:'物业费', rent_free_period:'免租期',
+  notes:'备注',owner:'业主',property_management:'物业公司',record_status:'生效状态',void_reason:'作废原因',submitter_name:'归属人',
   ...DETAIL_LABELS, name: '名称', chinese_name: '中文姓名', full_name: '姓名', email: '邮箱', role: '角色',
   progress: '估计进度', focus: '阶段重点', permissions: '权限', enabled: '启用状态', rental_price: '租金', net_effective_rent: '净有效租金',
   vacancy_rate: '空置率', vacant_area: '空置面积', total_area: '总面积', area: '面积',
@@ -70,7 +75,7 @@ function sourceLabel(source?: string, actorKind?: string) {
   if (source === 'chatgpt_mcp') return 'ChatGPT';
   if (source === 'frontend') return actorKind === 'tool' ? '界面（历史记录）' : '用户界面';
   if (source === 'database_trigger') return '数据库';
-  if (source === 'server') return '服务端';
+  if (source === 'server' || source === 'server_rpc') return '服务端';
   return '其他来源';
 }
 
@@ -108,7 +113,10 @@ export function AuditLogRecord({ record, isDemo, onPerson, onObject }: {
     return () => controller.abort();
   }, [expanded, id, userName]);
 
-  const log = full || record;
+  const log = full ? { ...full, target_name: full.target_name || record.target_name } : record;
+  const owner=log.old_values?.submitter_name || log.details?.owner_user_name || log.details?.original_submitter_name
+    || (log.action_type==='USER_OFFBOARDED_AND_RELEASED' ? log.target_name : undefined);
+  const status=(key:string,value:unknown)=>key==='record_status' ? ({active:'当前生效',superseded:'历史旧版',voided:'已作废'}[String(value)]??value) : value;
   const badge = getLogBadgeStyle(log.action_type);
   const outcome = auditOutcome(log);
   const tier = auditDefinition(log.action_type).tier;
@@ -121,7 +129,9 @@ export function AuditLogRecord({ record, isDemo, onPerson, onObject }: {
   const knownDetails = Object.entries(log.details ?? {}).filter(([key]) => DETAIL_LABELS[key]).slice(0, 8);
   const before = log.old_values ?? {};
   const after = log.new_values ?? {};
-  const changes = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+  const diff=log.details?.changed_fields;
+  const keys=diff && typeof diff==='object' && !Array.isArray(diff) ? Object.keys(diff) : [...new Set([...Object.keys(before), ...Object.keys(after)])];
+  const changes = keys
     .filter(key => FIELD_NAMES[key] && JSON.stringify(before[key]) !== JSON.stringify(after[key]));
 
   function toggleDetails() {
@@ -149,13 +159,14 @@ export function AuditLogRecord({ record, isDemo, onPerson, onObject }: {
     {expanded && <div className={styles.recordDetail}>
       {detailError && <p role="alert" className={styles.error}>{detailError}</p>}
       {!full && !detailError && <p role="status">正在读取详情…</p>}
+      {!isDemo&&Boolean(owner)&&<p>原归属人　{String(owner)}</p>}
       {changes.length > 0 && <section aria-label="字段变更">
         <h3>字段变更</h3>
         <dl className={styles.changes}>
           {changes.map(key => <div key={key}>
             <dt>{FIELD_NAMES[key]}</dt>
-            <dd><span>改前</span> {isDemo ? '***' : formatValue(before[key])}</dd>
-            <dd><span>改后</span> {isDemo ? '***' : formatValue(after[key])}</dd>
+            <dd><span>改前</span> {isDemo ? '***' : formatValue(status(key,before[key]))}</dd>
+            <dd><span>改后</span> {isDemo ? '***' : formatValue(status(key,after[key]))}</dd>
           </div>)}
         </dl>
       </section>}

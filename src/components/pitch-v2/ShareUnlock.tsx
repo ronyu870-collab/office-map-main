@@ -23,7 +23,7 @@ export function ShareUnlock({ shareId }: { shareId: string }) {
       } catch { setError('暂时无法验证，请稍后重试。'); }
       finally { setBusy(false); }
     }}>
-      <h1>此演示受密码保护</h1>
+      <h1>高力国际客户提案</h1>
       <label>访问密码<input name="password" type="password" required maxLength={128} autoComplete="current-password" /></label>
       {error && <p role="alert">{error}</p>}
       <button type="submit" disabled={busy}>{busy ? '正在验证…' : '查看演示'}</button>

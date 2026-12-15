@@ -16,10 +16,10 @@ const longSource = [
   '团队已梳理原场地交付、设备运送和部署所需要的准备工作。'.repeat(7),
 ].join('');
 
-it('解析围栏、前后解说、BOM、控制字符、尾逗号及辅助字段，同时拒绝重复键和截断结果', () => {
-  const payload = parsePitchProviderJson('\ufeff结果如下\n```json\n{ "pages":[{ "pageId":"first", "extra":true, "items":[], },], "comment":"说明" }\n```\n编辑说明');
+it('只去除围栏和 BOM，拒绝解说、控制字符、尾逗号、重复键和截断结果', () => {
+  const payload = parsePitchProviderJson('\ufeff```json\n{ "pages":[{ "pageId":"first", "extra":true, "items":[] }], "comment":"说明" }\n```');
   expect(payload).toMatchObject({ pages: [{ pageId: 'first', items: [] }] });
-  expect(parsePitchProviderJson('说明\u0000 {"pages": [],} 完毕')).toEqual({ pages: [] });
+  expect(() => parsePitchProviderJson('说明\u0000 {"pages": [],} 完毕')).toThrow(SyntaxError);
   expect(() => parsePitchProviderJson('{"pages":[],"pages":[{}]}')).toThrow(SyntaxError);
   expect(() => parsePitchProviderJson('{"pages":[{}]')).toThrow(SyntaxError);
   const text = '核对执行安排并确认交付内容。'.repeat(3) + '值得注意的是，安排交接。';

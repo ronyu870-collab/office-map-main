@@ -5,13 +5,14 @@ import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
-import { HomeQueryResult } from '@/src/components/home/HomeQueryResult';
+import { AuditQueryReplay } from './AuditQueryReplay';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { auditEntries, auditStates, auditEntryLabels, auditStateLabels, auditFilterSchema, auditSubmittedText,
   type AuditFilter, type AuditItem, type AuditList, type AuditIntake, type AuditStream } from '@/src/lib/intelligence/query/auditConsoleView';
 import { aiAuditClient, AuditReadError, type AuditScope } from '@/src/services/aiAuditClient';
 import type { AuditExportTarget } from '@/src/lib/intelligence/query/auditExportView';
 import styles from './AiAuditWorkspace.module.css';
+import { AiTraceAndFeedbackPanel } from '@/src/components/admin/ai-management/AiTraceAndFeedbackPanel';
 import { ModelOperationsSummary } from './ModelOperationsSummary';
 
 const localTime = (value: string) => new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
@@ -55,7 +56,7 @@ function RecordDetails({ selected, directoryAsOf, loadStream, busy, exportRecord
     {stream?.record && <>
       <ModelOperationsSummary documents={stream.record.events.map(e => e.document)} label="本次关联执行" />
       <h2>留存回答与来源</h2>
-      {parsed.success ? <HomeQueryResult result={parsed.data} />
+      {parsed.success ? <AuditQueryReplay result={parsed.data} />
         : <p>{stream.record.archiveState === 'absent' ? '未留存回答。' : stream.record.archiveState === 'incomplete_or_invalid' ? '留存回答不完整或校验未通过。' : '已留存其他类型的结果。'}</p>}
       {stream.record.archiveState === 'available' && !parsed.success && <DocumentDetails value={stream.record.generatedArchive} label="查看留存结果" />}
       <details className={styles.events}><summary>查看处理与交付事件（{stream.record.events.length} 条）</summary>
@@ -235,8 +236,10 @@ export function AiAuditWorkspace({ embedded = false, initialActorId }: { embedde
   const scope = React.useMemo(() => ({ actorId: actorId ?? '', sessionId: sessionId ?? '' }), [actorId, sessionId]);
   const Container = embedded ? 'section' : 'main';
   return <Container className={embedded ? `${styles.workspace} ${styles.embedded}` : styles.workspace} aria-label={embedded ? 'AI 使用审计' : undefined}>
-    {!embedded && <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch?panel=admin">Pitch 模型与素材处理</Link><Link href="/">返回主页</Link></nav></header>}
+    {!embedded && <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch">PPT Studio</Link><Link href="/">返回主页</Link></nav></header>}
     <div className={styles.body}>
+      {embedded && allowedIdentity && session?.role === 'admin' && <AiTraceAndFeedbackPanel
+        key={JSON.stringify([actorId, sessionId, initialActorId])} scope={scope} actor={initialActorId} />}
       {allowedIdentity ? <AiAuditSearch key={`${actorId}:${sessionId}`} scope={scope} initialActorId={initialActorId} />
         : <p role="status">{status === 'loading' ? '正在核对登录状态…' : isImpersonating || targetUserId ? '模拟身份下不能查看提问审计，请退出模拟后再进入。' : embedded ? '请使用具有 AI 审计权限的管理员本人账号进入。' : 'AI 功能仅供 admin 使用，请使用获准审计的管理员本人账号进入。'}</p>}
     </div>

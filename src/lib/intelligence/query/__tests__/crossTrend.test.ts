@@ -148,7 +148,8 @@ describe('same-snapshot submarket × grade quarterly trends', () => {
     const book = XLSX.read(await buildXlsx(r), { type: 'array' });
     const rows = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets['数据'], { header: 1 });
     expect(rows).toHaveLength(9); expect(rows[0].slice(1, 4)).toEqual(['子市场', '等级', '季度']);
-    expect(rows.slice(1).flat()).toContain(.2); expect(rows.slice(1).flat()).toContain('未记录');
+    expect(rows.slice(1).flat()).toContain(.2); expect(rows.slice(1).flat()).not.toContain('未记录');
+    expect(Object.values(book.Sheets['数据']).some(cell => cell?.v == null && cell?.c?.[0]?.t === '未记录')).toBe(true);
     expect(book.Sheets['口径与快照'].B2.v).toBe(r.resultId);
   });
 

@@ -23,6 +23,22 @@ export async function requestAiManagement(scope:ManagementScope,input:Management
   await sessionFor(scope,signal);bounded.throwIfAborted();return value.data;
 }
 
+export async function requestTraceReview(scope: ManagementScope, signal: AbortSignal, query: string, update?: object) {
+  const session = await sessionFor(scope, signal);
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  const response = await fetch('/api/admin/ai-trace-review' + query, {
+    method: update ? 'PATCH' : 'GET', signal: bounded, cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + session.session.access_token, 'Content-Type': 'application/json' },
+    body: update ? JSON.stringify(update) : undefined,
+  });
+  if (response.status === 403 || response.status === 401) throw new ManagementError('denied');
+  if (response.status === 409 || response.status === 404) throw new ManagementError('conflict');
+  if (!response.ok) throw new ManagementError('unavailable');
+  const data = await response.json();
+  await sessionFor(scope, bounded);
+  return data;
+}
+
 export async function requestAiReadiness(scope: ManagementScope, signal: AbortSignal) {
   const session = await sessionFor(scope, signal);
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);

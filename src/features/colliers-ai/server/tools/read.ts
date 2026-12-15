@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   canonicalBusinessSubmarket, delivery, narrowCatalogScope, projectResultRows, queryBuildingAssets, queryBuildingProfile, queryEntityResolution,
   queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema, numericFields,
+  requireStackingPlanManagement,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
@@ -13,7 +14,7 @@ import { buildResultChart } from '@/src/lib/intelligence/query/charts';
 import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
 import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
-import { readKnowledgeTool, type KnowledgeScheduler } from './knowledge';
+import { readKnowledgeTool } from './knowledge';
 import { resultBarChart } from './barChart';
 import { compareBuildings } from './compare';
 import { calculateLeaseEconomics } from './economics';
@@ -77,7 +78,7 @@ async function readTrend(context: BusinessQueryContext, plan: TrendPlan, limitat
 }
 
 export async function readBusinessTool(context: BusinessQueryContext, name: ToolName, input: ToolInput,
-  disclosure?: ModelDisclosure, classification?: DataClassification, scheduleKnowledge?: KnowledgeScheduler) {
+  disclosure?: ModelDisclosure, classification?: DataClassification) {
   switch (name) {
     case 'query_map_selection': {
       const selection = buildingSelectionSchema.parse(input);
@@ -92,12 +93,13 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     }
     case 'search_knowledge_base':
     case 'compare_brochure_clauses':
-    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification, scheduleKnowledge);
+    case 'read_knowledge_passage': return readKnowledgeTool(context, name, input, disclosure, classification);
     case 'resolve_entities': return queryEntityResolution(context, toolSchemas.resolve_entities.parse(input));
     case 'compare_buildings': return compareBuildings(context, toolSchemas.compare_buildings.parse(input));
     case 'query_lease_expiry_leads': return readLeaseExpiryLeads(context, toolSchemas.query_lease_expiry_leads.parse(input));
     case 'search_vacant_units': {
       const p = toolSchemas.search_vacant_units.parse(input);
+      await requireStackingPlanManagement(context);
       if (p.buildingIds) p.buildingIds = [...new Set(p.buildingIds.map(id => id.toLowerCase()))];
       return readVacantUnits(context, scopeFor(p, p.buildingIds ? 'all_authorized' : 'tracked'), p);
     }
@@ -112,6 +114,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'query_submarket_profile': return readSubmarketProfiles(context, toolSchemas.query_submarket_profile.parse(input).submarkets);
     case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
     case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));
+    case 'building_delivery': return queryProject(context, { tool: 'query_building_dossier',
+      buildingIds: toolSchemas.building_delivery.parse(input).buildingIds, fields: ['delivery', 'metro', 'leed', 'greenStandard'] });
     case 'get_building_profile': {
       const p = toolSchemas.get_building_profile.parse(input);
       return queryBuildingProfile(context, p.building_id, p.fields);
@@ -160,6 +164,9 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       ];
       const fields = [...new Set(terms.flatMap((term): NumericField[] =>
         term.field === 'vacancyRate' ? ['totalArea', 'vacantArea'] : [term.field]))];
+      if (p.includeQuarter) {
+        for (const key of ['totalArea', 'vacantArea', 'netEffectiveRent'] as const) if (!fields.includes(key)) fields.push(key);
+      }
       const quarterRequired = fields.filter(field => field === 'totalArea' || field === 'vacantArea' || field === 'netEffectiveRent');
       const period = quarterRequired.length ? await formalPeriod(context, scope, p.period, [quarterRequired]) : null;
       return queryMarket(context, { operation: 'list', scope, period, fields,
@@ -237,13 +244,19 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'query_transaction_records': {
       const p = toolSchemas[name].parse(input);
       if (!p.from || !p.to) throw new Error('PERIOD_REQUIRED');
+      if (!context.actor) throw new Error('QUERY_DENIED');
+      const role = (await loadDataAuthority(context.client, context.actor, context.request.signal)).permissions?.role;
+      if (role !== 'admin' && role !== 'editor') throw new Error('QUERY_DENIED');
+      const source = p.source ?? 'live';
       const details = name === 'query_transaction_records';
+      if (role === 'editor' && (source !== 'live' || details)) throw new Error('QUERY_DENIED');
       const read = await queryTransactions(context, {
-        source: p.source ?? 'combined', from: p.from, to: p.to, mode: details ? 'details' : 'aggregate',
+        source, from: p.from, to: p.to, mode: details ? 'details' : 'aggregate',
         groupBy: details ? 'total' : 'groupBy' in p ? p.groupBy : undefined,
         submarkets: p.submarkets?.map(canonicalBusinessSubmarket), buildingIds: p.buildingIds, industries: p.industries,
+        minArea: p.minArea, maxArea: p.maxArea,
         sort: p.sort, direction: p.direction, topN: p.limit ?? (details ? 10 : 50),
-      }, { category: p.category, districts: p.districts, includeRecordMetadata: details });
+      }, { category: p.category, districts: p.districts, includeRecordMetadata: details, summarize: true });
       if (!('result' in read) || !('groupBy' in p)) return read;
       const groupLabels = { quarter: '季度', submarket: '子市场', building: '楼宇', industry: '行业', area_band: '面积区间' } as const;
       const group = p.groupBy && Object.hasOwn(groupLabels, p.groupBy) ? p.groupBy as keyof typeof groupLabels : undefined;

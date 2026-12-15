@@ -1,11 +1,11 @@
 .workspace { min-height:100dvh;background:var(--cd-color-workspace);color:var(--cd-color-text-primary);font-size:14px;line-height:1.5; }
 .header { border-bottom:1px solid var(--cd-color-border);background:var(--cd-color-surface); }
 .main { max-width:1440px;margin:0 auto;padding:24px; }
-.heading { display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 16px;margin-bottom:20px; }
+.heading { display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 16px;margin-bottom:16px; }
 .heading h2 { margin:0;font-size:20px;line-height:1.5;font-weight:600; }
 .heading>span,.note,.footer,.company>span { color:var(--cd-color-text-secondary); }
-.timeline { background:var(--cd-color-surface-alt);border:1px solid var(--cd-color-border);border-radius:8px;overflow:hidden; }
-.tableHead,.row { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(44%,560px));gap:32px;padding:0 24px; }
+.timeline { background:var(--cd-color-surface-alt);border:1px solid var(--cd-color-border);border-radius:14px;overflow:hidden; }
+.tableHead,.row { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,38%) minmax(150px,20%);gap:24px;padding:0 24px; }
 .tableHead { min-height:56px;align-items:center;border-bottom:1px solid var(--cd-color-border);color:var(--cd-color-text-secondary); }
 .months { height:30px;position:relative; }
 .months>span { position:absolute;top:5px;white-space:nowrap;transform:translateX(-50%); }
@@ -43,7 +43,26 @@
 .back:hover { background:var(--cd-color-surface-alt); }
 .back:focus-visible { outline:2px solid var(--cd-color-brand);outline-offset:2px; }
 
-.company { display:flex;flex-direction:column;gap:2px; }
+.toolbar,.batch,.assignment,.dealName,.owner { display:flex;align-items:center;gap:10px;min-width:0; }
+.toolbar { justify-content:space-between;flex-wrap:wrap;margin-bottom:16px; }
+.filter { display:flex;align-items:center;gap:10px;min-width:0;font-weight:600; }
+.filter select,.assignment select { min-width:0;min-height:44px;padding:0 9px;max-width:100%;font:inherit;font-weight:400;color:var(--cd-color-text-primary);background:var(--cd-color-surface);border:1px solid var(--cd-color-border);border-radius:8px; }
+.filter select { inline-size: min(42vw, 210px); }
+.filter select:focus-visible,.assignment select:focus-visible,.selection input:focus-visible { outline:2px solid var(--cd-color-brand);outline-offset:2px; }
+.export { gap:8px; }
+.batch { flex-wrap:wrap;background:var(--cd-color-surface-alt);padding:12px 16px;margin-bottom:12px;border-radius:10px;justify-content:space-between; }
+.assignment { flex-wrap:wrap; }
+.assignment button { min-height:44px; }
+.owner { padding:8px 0;align-content:center;flex-wrap:wrap;overflow-wrap:anywhere; }
+.owner strong { font-weight:600; }
+.owner button { min-height:44px; }
+.owner .assignment { flex-basis:100%; }
+.owner .assignment select { width:100%; }
+.selection { align-self:flex-start;display:grid;place-items:center;min-width:27px;min-height:44px;cursor:pointer; }
+.selection input { width:17px;height:17px;accent-color:var(--cd-color-brand);margin:0; }
+.notice { margin:0 0 12px;padding:8px 12px;background:var(--cd-color-surface-alt);border-radius:8px;overflow-wrap:anywhere; }
+.company { display:flex;flex-direction:column;gap:2px;min-width:0; }
+.company strong { font-size:16px; }
 .facts { display:flex;flex-wrap:wrap;gap:6px 24px;margin:0;font-variant-numeric:tabular-nums; }
 .facts>div { display:flex;gap:8px; }
 .facts dt,.label { color:var(--cd-color-text-secondary); }
@@ -52,11 +71,23 @@
 .context>div { display:flex;gap:8px;align-items:baseline;flex-wrap:wrap; }
 .mobileDateLabel { display:none; }
 @media(max-width:1023px) {
-  .mobileDateLabel { display:inline; }
+  .mobileDateLabel { display:inline;margin-inline-end:3px; }
+  .toolbar { align-items:stretch; }
+  .export { min-height:44px; }
+  .owner { gap:8px;border-top:1px solid var(--cd-color-border);padding:5px 0 0; }
+  .owner>.mobileDateLabel { color:var(--cd-color-text-secondary); }
+  .owner>.assignment { flex-basis:auto; }
+  .owner .assignment select { width:auto; }
+  .selection { min-width:30px; }
   .context { gap:8px 24px; }
   .date { color:var(--cd-color-text-primary); }
 }
 @media(max-width:479px) {
+  .toolbar { padding-inline:4px; }
+  .export { width:100%;justify-content:center; }
+  .filter { width:100%; }
+  .filter select { flex:1; }
+  .batch { align-items:flex-start; }
   .facts { gap:4px 16px; }
   .facts>div:first-child { flex-basis:100%; }
   .context { flex-direction:column;gap:6px; }

@@ -13,8 +13,6 @@ import { observeMapCanvas } from './runtime/observeMapCanvas';
 import { WorkspaceBuildingDetail as BuildingDetailView, type BuildingReadingState } from './components/WorkspaceBuildingDetail';
 import { MapQuerySelection } from './MapQuerySelection';
 import { MapBuildingCompareBridge } from './MapBuildingCompareBridge';
-import type { QueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
-import type { BuildingContext } from '@/src/lib/intelligence/query/buildingCards';
 import { readMapFilterPreference } from './model/mapFilterPreference';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import type { BuildingFocus } from './MapRouteGate';
@@ -73,11 +71,8 @@ const BuildingMetricsEditModal = dynamic(
 
 const ALL_SUBMARKETS = [...MAP_SUBMARKETS, ...MAP_SUBMARKETS_SECONDARY];
 
-export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingFocus, resume, queryContext = null }: { initialIntelligenceHandoff: IntelligenceMapRouteState | null; buildingFocus?: BuildingFocus | null; resume?: string | null; queryContext?: QueryMapContext | null }) {
+export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingFocus, resume }: { initialIntelligenceHandoff: IntelligenceMapRouteState | null; buildingFocus?: BuildingFocus | null; resume?: string | null }) {
   const { session: appSession, status: appSessionStatus } = useAppSession();
-  const [querySelection, setQuerySelection] = React.useState<BuildingContext | null>(null);
-  const queryIds = React.useMemo(() => new Set(querySelection?.buildings.filter(row => row.located).map(row => row.id) ?? []), [querySelection]);
-  const queryFit = React.useRef('');
   const allowed = appSessionStatus === 'authenticated' && Boolean(appSession);
   const userRole = appSession?.role || 'viewer';
   const currentUserId = appSession?.user?.id || null;
@@ -87,7 +82,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const readingScope = JSON.stringify([currentUserId, userRole, appSession?.sessionId, impersonationTarget]);
   const [returnToken] = React.useState(() => mapReturnToken(resume));
   const [returnState] = React.useState(() => {
-    if (initialIntelligenceHandoff || queryContext) return null;
+    if (initialIntelligenceHandoff) return null;
     const state = readMapReturn(readingScope, returnToken);
     return state && (!buildingFocus || state.selected === buildingFocus.id) ? state : null;
   });
@@ -106,8 +101,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   userRoleRef.current = userRole;
 
   const preferenceKey = currentUserId ? `broker-map:v1:${researchScopeKey}` : '';
-  const [savedPreferences] = React.useState(() => !initialIntelligenceHandoff && !queryContext && preferenceKey ? readMapFilterPreference(preferenceKey) : null);
-  const initialFilters = queryContext ? { ...createDefaultFilterState(), showFutureSupply: false } : initialIntelligenceHandoff?.filterState ?? returnState?.filters ?? savedPreferences?.filters ?? null;
+  const [savedPreferences] = React.useState(() => !initialIntelligenceHandoff && preferenceKey ? readMapFilterPreference(preferenceKey) : null);
+  const initialFilters = initialIntelligenceHandoff?.filterState ?? returnState?.filters ?? savedPreferences?.filters ?? null;
 
   const [allBuildings, setAllBuildings] = React.useState<any[]>([]);
   const [futureLoadState, setFutureLoadState] = React.useState<'loading' | 'ready' | 'error'>('loading');
@@ -215,8 +210,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const researchView = [workspace.right, ...workspace.history.slice().reverse()].find(view => view?.kind === 'submarket');
   const selectedSubmarket = researchView?.kind === 'submarket' ? researchView.name : null;
   const hasSubmarketFilter = filterState != null && filterState.submarkets.length < ALL_SUBMARKETS.length;
-  const overviewFilters = React.useMemo(() => hasSubmarketFilter && filterState?.submarkets.length && !queryContext && !initialIntelligenceHandoff
-    ? { ...filterState, submarkets: ALL_SUBMARKETS } : undefined, [filterState, hasSubmarketFilter, queryContext, initialIntelligenceHandoff]);
+  const overviewFilters = React.useMemo(() => hasSubmarketFilter && filterState?.submarkets.length && !initialIntelligenceHandoff
+    ? { ...filterState, submarkets: ALL_SUBMARKETS } : undefined, [filterState, hasSubmarketFilter, initialIntelligenceHandoff]);
 
   const selectedSummary = React.useMemo(() => selectedSubmarket
     ? submarketSummary(filteredBuildings, selectedSubmarket) : null, [filteredBuildings, selectedSubmarket]);
@@ -235,18 +230,18 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   
   const [searchInput, setSearchInput] = React.useState(returnState?.input ?? savedPreferences?.input ?? '');
   React.useEffect(() => {
-    if (!preferenceKey || initialIntelligenceHandoff || buildingFocus || queryContext) return;
+    if (!preferenceKey || initialIntelligenceHandoff || buildingFocus) return;
     try {
       // Strip SDK metadata while retaining the station identity and distance criteria.
       const filters = serializableMapFilters(filterState);
       window.sessionStorage.setItem(preferenceKey, JSON.stringify({ leedCatalogVersion: 3, input: searchInput.slice(0, 200), filters }));
     } catch { /* Map filtering remains available when storage is blocked. */ }
-  }, [preferenceKey, buildingFocus, initialIntelligenceHandoff, queryContext, filterState, searchInput]);
+  }, [preferenceKey, buildingFocus, initialIntelligenceHandoff, filterState, searchInput]);
   const keyword = searchInput.trim();
   const fullListFilterKey = React.useMemo(() => JSON.stringify([keyword, filterState, compareGroups]), [keyword, filterState, compareGroups]);
   const candidateIds = React.useMemo(() => initialIntelligenceHandoff?.candidateIds
     ? new Set(initialIntelligenceHandoff.candidateIds) : null, [initialIntelligenceHandoff]);
-  const futureSupplyEnabled = !candidateIds && !queryContext && (filterState?.showFutureSupply ?? true);
+  const futureSupplyEnabled = !candidateIds && (filterState?.showFutureSupply ?? true);
   const researchFutureState = !futureSupplyEnabled ? 'disabled'
     : filteredFutureState?.filterKey === fullListFilterKey ? filteredFutureState.status : 'loading';
   const [settledFullListFilterKey, setSettledFullListFilterKey] = React.useState<string | null>(null);
@@ -413,7 +408,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setFutureLoadState('loading');
       const [_, future] = await Promise.allSettled([
         loadMapData(controller, isCancelled),
-        (queryContext || candidateIds) ? Promise.resolve([]) : controller.fetchFutureSupplies(),
+        candidateIds ? Promise.resolve([]) : controller.fetchFutureSupplies(),
       ]);
       if (isCancelled()) return;
       if (future.status === 'fulfilled') {
@@ -554,7 +549,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     if (mapReady) controllerRef.current?.setBaseMapPointsVisible(baseMapPointsVisible);
   }, [baseMapPointsVisible, controllerRef, mapReady]);
   const showAreaPlaceholders = !keyword && activeCompareGroups.length === 0
-    && !initialIntelligenceHandoff && !queryContext && (filterState === null || isDefaultStockFilterState(overviewFilters ?? filterState));
+    && !initialIntelligenceHandoff && (filterState === null || isDefaultStockFilterState(overviewFilters ?? filterState));
   const selectStock = React.useCallback((filters: SidebarFilterState, controller: MapController) => mapDataStoreRef.current.filter({
     filterState: filters,
     compareGroups,
@@ -587,7 +582,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const [isExporting, setIsExporting] = React.useState(false);
 
   const originalResearchFilters = workspace.research?.filters;
-  const canCompareWithBeijing = !queryContext && !initialIntelligenceHandoff && !keyword
+  const canCompareWithBeijing = !initialIntelligenceHandoff && !keyword
     && !workspace.research?.input.trim() && competitorBuildings === null && activeCompareGroups.length === 0;
   const benchmarkFilters = React.useMemo(() => canCompareWithBeijing
     ? getBeijingBenchmarkFilters(filterState, originalResearchFilters, selectedSubmarket) : undefined,
@@ -613,11 +608,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     // An explicit authorized identity remains visible when its grade/district is
     // unknown; the default category checkboxes must not silently drop it. Any
     // deliberate narrowing/search continues through the existing filter engine.
-    const exactQueryGroup = (queryContext || candidateIds) && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
+    const exactQueryGroup = candidateIds && !keyword && activeCompareGroups.length === 0 && isDefaultStockFilterState(activeFilterState);
     const filtered = (exactQueryGroup ? mapDataStoreRef.current.getRoleVisible(userRoleRef.current) : selectStock(activeFilterState, ctrl))
-      .filter(building => activeFilterState.submarkets.length !== 1 || activeFilterState.submarkets.includes(normalizeMapSubmarket(building.submarket)))
-      .filter(building => !queryContext || queryIds.has(building.id)
-      && hasBuildingLocation(building));
+      .filter(building => activeFilterState.submarkets.length !== 1 || activeFilterState.submarkets.includes(normalizeMapSubmarket(building.submarket)));
     const overviewBuildings = overviewFilters ? selectStock(overviewFilters, ctrl) : undefined;
     setBenchmarkStock(benchmarkFilters ? { filterKey: fullListFilterKey, buildings: overviewBuildings ?? selectStock(benchmarkFilters, ctrl) } : undefined);
 
@@ -690,15 +683,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       if (filtered.length > 0) recordMapStartup('stock_render_returned');
     }
     setStats(computeStatsFromBuildings(filtered));
-    if (queryContext && querySelection && !mapDataLoading && queryFit.current !== JSON.stringify(queryContext)) {
-      queryFit.current = JSON.stringify(queryContext);
-      const located = filtered.filter(building => querySelection.buildings.some(row => row.id === building.id && row.located));
-      if (located.length) {
-        ctrl.fitToBuildings(located);
-        if (queryContext.details && located.length === 1) ctrl.openBuildingInfoWindow(located[0].id,'ai_query');
-      }
-    }
-
     if (initialIntelligenceHandoff && !intelligenceAutoFitDoneRef.current && filtered.length > 0) {
       intelligenceAutoFitDoneRef.current = true;
       ctrl.fitToBuildings(filtered, false, false, Boolean(candidateIds));
@@ -762,7 +746,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, queryContext, querySelection, queryIds, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, hasSubmarketFilter, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
+  }, [filterState, keyword, searchSubmitRevision, allBuildings, mapReady, renderMode, compareGroups, getFilterFrameScheduler, fullListFilterKey, mapDataLoading, stockLoaded, futureSupplies, fallbackFutureState, futureSupplyEnabled, benchmarkFilters, overviewFilters, hasSubmarketFilter, selectStock, renderStock, candidateIds, initialIntelligenceHandoff, intelligenceCandidatesResolved]);
 
   const handleFilterChange = React.useCallback((state: SidebarFilterState) => {
     if (JSON.stringify(state) !== JSON.stringify(filterState)) cancelClosedSubmarketFit();
@@ -992,7 +976,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   const saveReturnRef = React.useRef(() => {});
   saveReturnRef.current = () => {
-    if (!allowed || (returnState && !restoredReturn.current) || queryContext || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
+    if (!allowed || (returnState && !restoredReturn.current) || initialIntelligenceHandoff || (buildingFocus && focusStatus?.key !== focusKey)) return;
     const map = controllerRef.current?.map;
     const center = map?.getCenter?.();
     const point: [number, number] | null = center ? [center.getLng?.() ?? center.lng ?? center[0], center.getLat?.() ?? center.lat ?? center[1]] : null;
@@ -1088,7 +1072,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
             const building = mapDataStoreRef.current.getRoleVisible(userRoleRef.current).find(item => item.id === id);
             if (building) handleBuildingClick(building, 'submarket');
           }} /> : null}
-        queryPanel={<MapQuerySelection context={queryContext} onChange={setQuerySelection} />}
+        queryPanel={<MapQuerySelection />}
         dataNotice={refreshFailure ? '指标已保存，当前地图尚未刷新。请重新读取，避免重复保存。' : null}
         onRetryNotice={async () => {
           const controller = controllerRef.current; if (!controller || !refreshFailure) return;

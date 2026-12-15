@@ -43,7 +43,7 @@ it('生成有期限的快照链接、复制并可新窗口预览，请求中没�
   expect(screen.getByRole('link', { name: '预览' })).toHaveAttribute('target', '_blank');
   expect(copied).toHaveBeenCalledWith(new URL(path, window.location.origin).href);
   const request = fetch.mock.calls.find(([, options]) => options?.method === 'POST')!;
-  expect(request[0]).toBe('/api/intelligence/pitch/workspace?action=share_v2_create');
+  expect(request[0]).toBe('/api/intelligence/pitch/v2/projects?action=share_v2_create');
   expect(JSON.parse(String(request[1]?.body))).toMatchObject({ expiresInDays: 1, clientApproved: true, sourceProject, requestId: expect.any(String) });
   expect(JSON.parse(String(request[1]?.body))).not.toHaveProperty('deck');
 });

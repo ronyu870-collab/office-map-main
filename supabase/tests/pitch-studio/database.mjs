@@ -7,7 +7,9 @@ export const sessionFor=uid=>uid.replace(/^[1-4]/,'a');
 export async function createPitchDatabase() {
   assert.ok(process.env.GITHUB_ACTIONS==='true'||process.env.PITCH_TEST_ALLOW_LOCAL==='disposable');
   const port=Number(process.env.PITCH_TEST_PG_PORT);assert.ok(Number.isInteger(port)&&port>0&&port<65536);
-  const config={host:'127.0.0.1',port,user:'postgres',password:'synthetic_ci_only',connectionTimeoutMillis:5000};
+  const socket=process.env.PITCH_TEST_SOCKET;
+  if(socket)assert.match(socket,/^\/(?:private\/)?tmp\/[a-zA-Z0-9._-]+$/);
+  const config={host:socket||'127.0.0.1',port,user:'postgres',password:'synthetic_ci_only',connectionTimeoutMillis:5000};
   const admin=new pg.Client({...config,database:'postgres'});await admin.connect();
   const database='pitch_synthetic_'+randomUUID().replaceAll('-','');let setup;
   try {

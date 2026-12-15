@@ -3,9 +3,12 @@ import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
+import { getShareStatus } from '@/src/lib/shared-intelligence/delivery';
 import { pitchDependencies } from '../data/store';
 
 const derive = promisify(scrypt);
+// Advance this version when updated copy rules can invalidate an existing slide image.
+export const CLIENT_SHARE_COPY_POLICY = 'client-copy/2';
 const policySchema = z.strictObject({
   allowPdf: z.boolean(),
   password: z.strictObject({ salt: z.hex().length(32), digest: z.hex().length(64) }).optional(),
@@ -33,7 +36,11 @@ async function loadShare(id: string) {
     .abortSignal(AbortSignal.timeout(3500));
   if (error) throw new Error('PITCH_SHARE_UNAVAILABLE');
   if (data === null) return null;
-  if (data.status !== 'ready' || !(Date.parse(data.expiresAt) > Date.now())) return { status: 'unavailable' } as const;
+  if (data.status === 'expired' || data.status === 'revoked') return { status: data.status as 'expired' | 'revoked' };
+  if (data.status !== 'ready' || (data.edition !== undefined && data.edition !== 'client')
+    || getShareStatus({ expires_at: data.expiresAt, revoked_at: data.revokedAt ?? data.revoked_at ?? null }) !== 'active') return { status: 'unavailable' } as const;
+  // An older raster can contain source or footer copy absent from the reading view.
+  if (data.deck?.clientCopyPolicy !== CLIENT_SHARE_COPY_POLICY) return { status: 'unavailable' } as const;
   const policy = policySchema.parse(data.deck.access === undefined ? { allowPdf: false } : data.deck.access);
   return { status: 'ready', data, policy } as const;
 }

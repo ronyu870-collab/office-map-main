@@ -1,7 +1,8 @@
+import { materialExcerpt } from './material-excerpt';
 import { isSensitivePitchField, pitchRedactionSummary, pitchSensitiveFieldKind, type PitchRedactionLocation } from './redaction';
 import { briefTableText } from './brief-table';
 import JSZip from 'jszip';
-import { extractBriefMaterial, extractBriefRows, hasBriefMaterial, mergeBriefMaterials, privatePitchPattern, type BriefMaterial } from './brief-material';
+import { extractBriefMaterial, extractBriefRows, hasBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
 import { cleanPitchText, isPitchContactHeader } from './intake';
 
 export const briefFileAccept = '.xlsx,.xls,.csv,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif';
@@ -49,7 +50,7 @@ async function wordText(bytes: Uint8Array, signal?: AbortSignal) {
     signal?.addEventListener('abort', abort, { once: true });
     stream.on('data', chunk => {
       value += chunk;
-      if (value.length > 2_000_000) stop(new Error('Word 正文过长，请拆分资料'));
+      if (value.length > zipLimit) stop(new Error('Word 正文过长，请拆分资料'));
     }).on('error', error => {
       signal?.removeEventListener('abort', abort);
       reject(error);
@@ -168,7 +169,7 @@ async function pdfText(bytes: Uint8Array, signal?: AbortSignal) {
       const parsedPage = parsed.join('\n');
       pages.push(parsedPage);
       totalLength += parsedPage.length;
-      if (totalLength > 160000) throw new Error('PDF 文本过多');
+      if (totalLength > 2_000_000) break;
     }
     const text = pages.join('\n');
     if (!text.trim()) throw new Error('扫描件请粘贴关键文字');
@@ -258,13 +259,10 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     signal?.throwIfAborted();
     const book = ext === 'csv' ? xlsx.read(decodeBriefText(bytes), { type: 'string', raw: true, sheetRows: 2001 })
       : xlsx.read(bytes, { type: 'array', sheetRows: 2001, cellHTML: false, cellFormula: false });
-    if (book.SheetNames.length > 12) throw new Error('Excel 最多 12 张表');
-    const sheets = book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).map(name => {
+
+    const sheets = book.SheetNames.filter((_, index) => !book.Workbook?.Sheets?.[index]?.Hidden).slice(0, 60).map(name => {
       const sheet = book.Sheets[name];
       const range = xlsx.utils.decode_range(sheet['!ref'] ?? 'A1');
-      const fullRange = sheet['!fullref'] ? xlsx.utils.decode_range(sheet['!fullref']) : range;
-      if (includeText && (fullRange.e.r - range.s.r >= 2000 || fullRange.e.c - range.s.c >= 40))
-        throw new Error('Excel 的可见工作表超过 2,000 行或 40 列，请拆分后重新上传');
       range.e.r = Math.min(range.e.r, range.s.r + 1999);
       range.e.c = Math.min(range.e.c, range.s.c + 39);
       return xlsx.utils.sheet_to_json<unknown[]>(sheet, { range, header: 1, raw: false, blankrows: true });
@@ -290,7 +288,6 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     const raw = ext === 'pdf' ? await pdfText(bytes, signal)
       : ext === 'docx' ? await wordText(bytes, signal) : decodeBriefText(bytes);
     signal?.throwIfAborted();
-    if (raw.length > 160000) throw new Error('文本过长，请拆分资料');
     if (ext === 'pdf' || ext === 'docx') checkBriefText(raw);
     const sanitized = cleanPitchText(raw);
     text = sanitized.text;
@@ -300,7 +297,8 @@ async function readBriefDocument(file: File, includeText: boolean, signal?: Abor
     redactedContact = sanitized.redactedContact;
     redaction = sanitized.redaction;
   }
-  return { text, material, redactedContact, redaction };
+  const excerpt = materialExcerpt(text);
+  return { text: excerpt, truncated: excerpt !== text, material, redactedContact, redaction };
 }
 
 export function readPitchBriefDocument(file: File, signal?: AbortSignal) {

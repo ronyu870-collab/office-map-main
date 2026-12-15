@@ -1,0 +1,86 @@
+.board {
+  container-type: inline-size;
+  color: #203b46;
+  font: 400 14px/1.65 Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: #f6f8f8;
+  border-radius: 18px;
+  padding: clamp(14px, 2vw, 30px);
+  margin-block: 12px 26px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  accent-color: #176360;
+  caret-color: #176360;
+}
+.board ::selection { background: #cfebe9; color: #123c3f; }
+.board *, .board *::before, .board *::after { box-sizing: border-box; min-width: 0; }
+.board :is(h2,h3,p,dl,dd,fieldset) { margin: 0; }
+.board h2, .board h3, .board dd { font-size: 18px; font-weight: 600; line-height: 1.5; text-wrap: balance; }
+.board strong { font-weight: 600; }
+.board .line, .board .tools, .board .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.board .line { justify-content: space-between; }
+.board .tools { margin-block: 4px; }
+.board :is(select,button,textarea) {
+  font: inherit;
+  border: 0;
+  border-radius: 9px;
+  padding: 9px 13px;
+  max-width: 100%;
+  width: auto;
+  min-height: 44px;
+  background: #e8eff1;
+  color: #244857;
+}
+.board :is(button,select,summary) { cursor: pointer; }
+.board :is(button,select,summary):hover:not(:disabled) { background-color: #dcebea; }
+.board :is(button,select,textarea,summary):focus-visible { outline: 3px solid #317c80; outline-offset: 2px; }
+.board :disabled { opacity: .65; cursor: default; }
+.board .save, .board button[aria-pressed="true"] { background: #146562; color: #fff; }
+.board .save:hover:not(:disabled), .board button[aria-pressed="true"]:hover { background: #104d4d; }
+.board .overview { margin-block: 14px 24px; padding: 18px 22px; background: #e0eeec; border-radius: 14px; color: #234e50; }
+.board dl { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 14px; margin-bottom: 14px; }
+.board dd { margin-top: 3px; color: #113f42; }
+.board .columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: clamp(22px, 3vw, 52px); }
+.board .columns h2 { margin-bottom: 12px; }
+.board .call, .board .edit { padding: 0; border: none; background: transparent; margin: 0; }
+.board .call + .call, .board .entry + .entry { border-top: 1px solid #d8e4e5; }
+.board .call summary {
+  display: grid;
+  gap: 3px;
+  position: relative;
+  padding: 14px 28px 14px 4px;
+  border-radius: 9px;
+  color: #49616c;
+  list-style: none;
+}
+.board .call summary::-webkit-details-marker { display: none; }
+.board .call summary::after {
+  content: ""; position: absolute; right: 8px; top: 21px;
+  width: 8px; height: 8px; border: solid #31676b; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.board .call[open] summary::after { transform: rotate(225deg); }
+.board .call strong { color: #1d3947; }
+.board .good, .board .edit summary { color: #13635f; }
+.board .issue, .board [role="alert"] { color: #94451b; }
+.board .events { background: #f6eee4; color: #654429; padding: 14px; border-radius: 10px; margin-bottom: 12px; }
+.board .events p + p { margin-top: 5px; }
+.board .entry { display: grid; gap: 8px; padding-block: 16px; }
+.board .answer { background: #fff; padding: 12px 16px; border-radius: 10px; white-space: pre-wrap; }
+.board .meta { color: #49616c; }
+.board .edit summary { padding-block: 10px; min-height: 44px; font-weight: 600; }
+.board fieldset { display: grid; padding: 0; border: 0; gap: 14px; }
+.board legend { padding: 0 0 7px; }
+.board label { display: grid; gap: 5px; }
+.board textarea { width: 100%; background: white; box-shadow: inset 0 0 0 1px #b1c9cc; resize: vertical; }
+@container (max-width: 810px) {
+  .board .columns { grid-template-columns: minmax(0, 1fr); }
+  .board dl { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}
+@container (max-width: 480px) {
+  .board .overview { padding: 16px; }
+  .board dl { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .board dl div:first-child { grid-column: 1/-1; display: flex; align-items: center; gap: 12px; }
+  .board :is(select,button) { padding-inline: 10px; }
+  .board .line { row-gap: 3px; }
+  .board textarea { font-size: 16px; }
+}

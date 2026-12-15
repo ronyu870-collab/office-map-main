@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowRight, CheckCircle2, FileText, MoreHorizontal, Building2, Landmark, ChartNoAxesCombined, Wallet, Users, BookOpen } from 'lucide-react';
+import { ArrowRight, CheckCircle2, FileText, MoreHorizontal, Building2, Landmark, ChartNoAxesCombined, BookOpen } from 'lucide-react';
 import { useState } from 'react';
 import { BriefAttachments } from './BriefAttachments';
 import { themeNames } from './labels';
@@ -18,11 +18,9 @@ const draftSteps = { brief: '需求草稿', interview: '待确认资料', outlin
 export type StudioStart = Pick<Partial<PitchDraftContent>, 'prompt' | 'selectedScenario' | 'themeId' | 'emphasis' | 'attachments' | 'attachmentIssues'>;
 const scenarios = [
   { label: '商办选址', icon: Building2, scenario: 'site-selection', theme: 'colliers-official', focus: '按约束筛选、比较成本并给出选址建议' },
-  { label: '业主招商', icon: Landmark, scenario: 'leasing-agency', theme: 'warm-atelier', focus: '围绕目标客群、项目定位与招商路径展开' },
-  { label: '季度研报', icon: ChartNoAxesCombined, scenario: 'quarterly-brief', theme: 'pine-editorial', focus: '先讲市场变化，再用季度指标解释趋势' },
-  { label: '经营预算', icon: Wallet, scenario: 'executive-report', theme: 'obsidian-bronze', focus: '先给经营结论，再分析预算差异和资源安排' },
-  { label: 'HR 组织校招', icon: Users, scenario: 'general-document', theme: 'warm-editorial', focus: '从岗位需求、招聘转化讲到培养路径' },
-  { label: '通用长文转 PPT', icon: BookOpen, scenario: 'general-document', theme: 'swiss-slate', focus: '从原稿提炼核心主张，组织证据与行动' },
+  { label: '业主招商与单楼推介', icon: Landmark, scenario: 'landlord-leasing', theme: 'warm-atelier', focus: '围绕目标客群、项目定位与招商路径展开' },
+  { label: '市场季度简报', icon: ChartNoAxesCombined, scenario: 'quarterly-brief', theme: 'pine-editorial', focus: '先讲市场变化，再用季度指标解释趋势' },
+  { label: '通用商业 PPT', icon: BookOpen, scenario: 'general-business', theme: 'swiss-slate', focus: '从原稿提炼核心主张，组织证据与行动' },
 ] as const;
 
 function closeDraftMenu(button: HTMLButtonElement) {

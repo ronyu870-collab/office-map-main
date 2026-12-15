@@ -1,4 +1,9 @@
 // @vitest-environment node
+import { paginateCandidatePages } from '../candidate-pages';
+import { runPitchDeckPages } from '../per-slide-runner';
+import { withPitchUploadedPhotos } from '../uploaded-photos';
+import { preserveEditedPages, revalidatePropertyMedia } from '../regenerate';
+import { adminPermissions } from '@/src/lib/permissions/testing';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +11,7 @@ import { GET as buildingsRoute } from '@/src/app/api/intelligence/pitch/v2/build
 import { POST as generateRoute } from '@/src/app/api/intelligence/pitch/v2/generate/route';
 import { POST as planRoute } from '@/src/app/api/intelligence/pitch/v2/plan/route';
 import { computeLeaseCostModel } from '../cost-model';
-import { generateDeckFromOutline } from '../generator';
+import { generateDeckFromOutline, generatePitchSlide } from '../generator';
 import { planPitchOutline } from '../planner';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
 import { pitchDeckSchema } from '../types';
@@ -79,7 +84,7 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(plan.quarterLabel).toBe(quarterLabel);
     expect(plan.slides.length).toBeGreaterThanOrEqual(8);
     expect(plan.slides.length).toBeLessThanOrEqual(11);
-    expect(plan.slides.map(s => s.kind)).toEqual(expect.arrayContaining(['cover', 'chapter-divider', 'chart-insight', 'comparison', 'cost-model', 'timeline']));
+    expect(plan.slides.map(s => s.kind)).toEqual(expect.arrayContaining(['cover', 'freeform', 'chart-insight', 'comparison', 'cost-model', 'timeline']));
     expect(plan.slides.flatMap(s => s.customTopic ?? [])).toEqual(expect.arrayContaining(['地铁通勤与周边生态', 'ESG 与楼宇认证', '交付与谈判风险']));
     expect(ports.searchBuildings).toHaveBeenCalledWith(expect.objectContaining({ minAreaSqm: 850, maxRentPerMonth: 280, submarkets: ['CBD', '望京-酒仙桥'] }));
     expect(plan.knowledgeHighlights).toEqual([source]);
@@ -99,8 +104,8 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(chart?.sourceNote).toBe(trend.sourceNote);
     expect(chart?.metrics).toEqual(trend.headlineMetrics);
     const cost = deck.slides.find(s => s.kind === 'cost-model');
-    expect(cost?.candidates[0]).toMatchObject({ quoteRentPerSqmDay: 8.2, managementFeePerSqmMonth: 35 });
-    expect(cost?.sourceNote).toContain('缺物业费按 30 元/㎡/月估算');
+    expect(cost).toBeUndefined();
+    expect(deck.slides.find(page => page.failureMessage?.includes('物业费'))?.generationStatus).toBe('failed');
   });
 
   it('按老板急件要求精确生成四页，保留风险专题', async () => {
@@ -131,10 +136,10 @@ describe('Pitch Studio 策划和成稿', () => {
     const ports = fixture();
     const plan = await planPitchOutline({ prompt: '为金融中心做一份招商推介，补充地铁通勤' }, ports);
     expect(plan.candidates.map(row => row.id)).toEqual(['first']);
-    expect(plan.slides.map(s => s.kind)).toEqual(['cover', 'kpi-showcase', 'spotlight', 'freeform', 'cost-model', 'timeline']);
+    expect(plan.slides.map(s => s.kind)).toEqual(['cover', 'executive-summary', 'spotlight', 'freeform', 'cost-model', 'timeline']);
     const deck = await generateDeckFromOutline(plan, ports);
     expect(deck.slides.find(s => s.kind === 'spotlight')).toMatchObject({
-      buildingName: '金融中心', variant: 'photo-left', image: { src: catalog[0].photoSrc },
+      buildingName: '金融中心', variant: 'data-only',
     });
   });
 
@@ -169,18 +174,22 @@ describe('Pitch Studio 策划和成稿', () => {
     const deck = await generateDeckFromOutline(plan, ports);
     expect(deck.themeId).toBe(plan.themeId);
     expect(deck.title).toBe(plan.title);
-    expect(deck.slides.map(({ id, title, subtitle }) => [id, title, subtitle])).toEqual(plan.slides.map(s => [s.id, s.title, s.purpose]));
+    expect(deck.slides.map(({ id, title }) => [id, title])).toEqual(plan.slides.map(s => [s.id, s.title]));
+    expect(deck.slides.slice(1).map(page => page.subtitle)).toEqual(plan.slides.slice(1).map(page => page.purpose));
     expect(ports.searchBuildings).toHaveBeenLastCalledWith({ buildingIds: ['third', 'missing', 'second'], limit: 3 });
     const [cost, topic, comparison, chart, spotlight] = deck.slides;
-    if (cost.kind !== 'cost-model' || topic.kind !== 'freeform' || comparison.kind !== 'comparison'
+    if (topic.kind !== 'freeform' || comparison.kind !== 'comparison'
       || chart.kind !== 'chart-insight' || spotlight.kind !== 'spotlight') throw new Error('修改后的页型不一致');
-    expect(cost.assumptions).toEqual(plan.assumptions);
-    expect(cost.candidates.map(row => row.buildingName)).toEqual(['望京大厦', '东城办公楼', '商务中心']);
-    expect(computeLeaseCostModel(cost.assumptions, cost.candidates).rows.find(row => row.buildingName === '望京大厦')?.fitOutCost).toBe(2_260_000);
+    expect(cost).toMatchObject({ generationStatus: 'failed', failureMessage: expect.stringContaining('物业费') });
+    const priced = await generateDeckFromOutline({ ...plan, candidates: plan.candidates.slice(-1), slides: [plan.slides[0]] }, ports);
+    const confirmed = priced.slides[0];
+    if (confirmed.kind !== 'cost-model') throw new Error('报价齐全时应计算成本');
+    expect(confirmed.assumptions).toEqual(plan.assumptions);
+    expect(computeLeaseCostModel(confirmed.assumptions, confirmed.candidates).rows[0].fitOutCost).toBe(2_260_000);
     expect(comparison.options[0].values).toMatchObject({ rent: 150.3, area: 52_525.33, quarter: quarterLabel });
-    expect(comparison.options[1].values).toMatchObject({ rent: '待核实', area: '待核实', vacancy: '待核实', quarter: '待核实' });
-    expect(spotlight.variant).toBe('photo-top');
-    expect(spotlight.image?.src).toBe('/pitch-studio/cover-headquarters-facade.webp');
+    expect(comparison.options[1].values).toMatchObject({ rent: '—', area: '—', vacancy: '—', quarter: '—' });
+    expect(spotlight.variant).toBe('data-only');
+    expect(spotlight.image).toBeUndefined();
     expect(spotlight.buildingName).toBe('东城办公楼');
     expect(topic.sections[0].body).toBe(source.excerpt);
     expect(topic.sourceNote).toContain(source.source);
@@ -271,7 +280,7 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'fixture-publishable');
     vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', '');
     mocks.verify.mockResolvedValue({ actorId: 'actor', effectiveUserId: 'actor', sessionId: 'session', expiresAt: Date.now() + 60_000 });
-    mocks.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' });
+    mocks.authority.mockResolvedValue({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' });
     mocks.port.mockImplementation(fixture);
   });
   afterEach(() => vi.unstubAllEnvs());
@@ -299,10 +308,10 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     const req = () => new Request('https://example.test/api/intelligence/pitch/v2/buildings', {
       headers: { Authorization: 'Bearer fixture-token' },
     });
-    vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'false');
+    mocks.authority.mockRejectedValueOnce(new Error('QUERY_DENIED'));
     expect((await buildingsRoute(req())).status).toBe(403);
     vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
-    mocks.authority.mockResolvedValueOnce({ grants: ['query:catalog'], permissionRevision: 'same' });
+    mocks.authority.mockResolvedValueOnce({ permissions: adminPermissions, grants: ['query:catalog'], permissionRevision: 'same' });
     expect((await buildingsRoute(req())).status).toBe(403);
     expect(mocks.port).not.toHaveBeenCalled();
   });
@@ -315,8 +324,8 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     expect(result.status).toBe(200);
     expect((await result.json()).buildings).toMatchObject([{ id: 'third', matchStatus: 'pinned' }]);
     expect(result.headers.get('Cache-Control')).toBe('private, no-store');
-    mocks.authority.mockResolvedValueOnce({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' })
-      .mockResolvedValueOnce({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'revoked' });
+    mocks.authority.mockResolvedValueOnce({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' })
+      .mockResolvedValueOnce({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'revoked' });
     expect((await buildingsRoute(request())).status).toBe(403);
   });
 
@@ -344,10 +353,10 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     expect(generated.status).toBe(200);
     const result = await generated.json();
     const deck = pitchDeckSchema.parse(result.deck);
-    expect(pitchOutlinePlanSchema.parse(result.plan).scenario).toBe('executive-report');
+    expect(pitchOutlinePlanSchema.parse(result.plan).scenario).toBe('general-business');
     expect(deck.slides).toHaveLength(4);
     const contents = JSON.stringify(deck.slides);
-    expect(contents).toContain('待补充');
+    expect(contents).toContain('failureMessage');
     expect(contents).not.toMatch(/国贸|租赁|写字楼|测算|CBD/);
     Object.values(service).forEach(port => expect(port).not.toHaveBeenCalled());
   });
@@ -361,4 +370,62 @@ describe('Pitch Studio API 鉴权和载荷', () => {
     const topic = deck.slides.find(slide => slide.kind === 'freeform' && slide.title.includes('会客动线'));
     expect(topic && topic.kind === 'freeform' && topic.sections.some(s => s.body.includes('大堂落客区'))).toBe(true);
   });
+});
+
+it('7 栋获权候选在大纲、整套生成及逐页生成中均按 4+3 对比、6+1 成本完整呈现', async () => {
+  const rows = Array.from({ length: 7 }, (_, i) => ({ ...catalog[0], id: 'b' + i, name: '商务楼' + (i + 1) }));
+  const ports = fixture();
+  ports.searchBuildings = async query => rows.filter(row => !query.buildingIds || query.buildingIds.includes(row.id));
+  const plan = await planPitchOutline({ prompt: '北京办公选址，面积 2000 平方米，租期 36 个月，比较楼宇与租金成本',
+    pinnedBuildingIds: rows.map(row => row.id), scenario: 'site-selection', commercialSources: true, authoring: 'guided', pageCount: 10 }, ports);
+  expect(plan.candidates).toHaveLength(7);
+  const slides = plan.slides.filter(page => page.kind === 'comparison' || page.kind === 'cost-model');
+  expect(slides.map(page => page.kind)).toEqual(['comparison', 'comparison', 'cost-model', 'cost-model']);
+  const old = { ...plan, slides: slides.filter(page => !page.continuationOf) };
+  const extra = Array.from({ length: 28 }, (_, i) => ({ ...plan.slides[0], kind: 'key-points' as const,
+    variant: 'structured-grid' as const, id: 'extra-' + i }));
+  const atLimit = paginateCandidatePages({ ...old, slides: [...extra, ...old.slides] });
+  expect(atLimit.slides).toHaveLength(32);
+  expect(pitchOutlinePlanSchema.safeParse({ ...atLimit, slides: [...atLimit.slides,
+    { ...slides[1], id: 'forged-extra' }] }).success).toBe(false);
+  const full = await generateDeckFromOutline(old, ports);
+  const serial = await runPitchDeckPages({ plan: { ...plan, slides }, signal: new AbortController().signal,
+    generate: request => generatePitchSlide(request.plan, request.pageId, ports), checkpoint: async () => {} });
+  for (const deck of [full, serial]) {
+    expect(deck.slides.map(page => page.id)).toEqual(slides.map(page => page.id));
+    const comparison = deck.slides.flatMap(page => page.kind === 'comparison' ? [page.options.map(row => row.name)] : []);
+    const cost = deck.slides.flatMap(page => page.kind === 'cost-model' ? [page.candidates.map(row => row.buildingName)] : []);
+    expect(comparison.map(row => row.length)).toEqual([4, 3]);
+    expect(cost.map(row => row.length)).toEqual([6, 1]);
+    expect(comparison.flat()).toEqual(rows.map(row => row.name));
+    expect(cost.flat()).toEqual(rows.map(row => row.name));
+  }
+});
+
+it('通用附件与同名文件都不能覆盖具名楼宇，重生成失权图片切换纯数据且保留精修标题', async () => {
+  const ports = fixture();
+  const source = await planPitchOutline({ prompt, pinnedBuildingIds: ['first'] }, ports);
+  const plan = pitchOutlinePlanSchema.parse({ ...source, slides: [
+    { id: 'spot', kind: 'spotlight', variant: 'photo-top', buildingId: 'first', visualIntent: 'photo', title: '金融中心', purpose: '核对租金' },
+  ] });
+  const generated = await generateDeckFromOutline(plan, ports);
+  const page = generated.slides[0];
+  if (page.kind !== 'spotlight') throw Error('missing property');
+  const prior = { ...generated, slides: [{ ...page, title: '已精修', variant: 'photo-top' as const,
+    image: { src: 'data:image/jpeg;base64,YWJj', alt: '旧实景' } }] };
+  for (const deck of [generated, prior]) {
+    for (const name of ['公司聚餐.jpg', '金融中心.jpg']) {
+      expect(withPitchUploadedPhotos(deck, plan, [{ name, photo: 'data:image/jpeg;base64,Zm9v' }])).toEqual(deck);
+    }
+  }
+  const photo = { id: 'current', buildingName: '金融中心', buildingId: 'first', dataUrl: prior.slides[0].image.src, caption: '实景' };
+  expect(revalidatePropertyMedia(prior, plan, [photo])).toBe(prior);
+  expect(revalidatePropertyMedia(prior, undefined, [photo]).slides[0]).toMatchObject({ variant: 'data-only' });
+  const bound = { ...prior, slides: [{ ...prior.slides[0], image: { ...prior.slides[0].image, buildingId: 'second' } }] };
+  expect(revalidatePropertyMedia(bound, plan, [photo]).slides[0]).toMatchObject({ variant: 'data-only' });
+  expect(revalidatePropertyMedia(prior, plan, [{ ...photo, buildingId: 'second' }]).slides[0]).toMatchObject({ variant: 'data-only' });
+  expect(() => revalidatePropertyMedia({ ...prior, slides: [{ ...prior.slides[0], locked: true }] }, plan, [])).toThrow('PITCH_SOURCE_CHANGED');
+  const refreshed = preserveEditedPages(prior, generated, plan, plan);
+  expect(refreshed.slides[0]).toMatchObject({ variant: 'data-only', title: '已精修' });
+  expect(JSON.stringify(refreshed)).not.toContain('YWJj');
 });

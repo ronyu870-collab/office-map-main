@@ -1,5 +1,6 @@
 import 'server-only';
-import { accessShare, sharePolicy, verifySharePolicy } from './share-access';
+import { sanitizeForClientEdition } from '@/src/lib/shared-intelligence/delivery';
+import { accessShare, CLIENT_SHARE_COPY_POLICY, sharePolicy, verifySharePolicy } from './share-access';
 import { unsafeClientCopy, hasRestrictedPublishedPitchCopy } from '@/src/lib/pitch-v2/published-copy';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -7,7 +8,7 @@ import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 import { clientShareDays, clientShareReceiptSchema, shareInsightsSchema } from '@/src/lib/pitch-v2/client-share';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
-import { presentationDeckSchema } from '@/src/lib/pitch-v2/presentation';
+import { presentationDeckSchema, type PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { approvedShareSourceSchema } from '../contracts/approved-share-source';
 import { authorizePitch, pitchDependencies } from '../data/store';
 
@@ -24,6 +25,11 @@ const shareOutput = z.discriminatedUnion('status', [
   z.object({ status: z.literal('unavailable') }),
   z.object({ status: z.literal('ready'), expiresAt: z.iso.datetime({ offset: true }), allowTourBooking: z.boolean().default(false), deck: presentationDeckSchema }),
 ]);
+
+function isCleanClientSnapshot(deck: PresentationDeck) {
+  return !unsafeClientCopy(deck) && !hasRestrictedPublishedPitchCopy(deck)
+    && JSON.stringify(sanitizeForClientEdition(deck)) === JSON.stringify(deck);
+}
 
 export const createV2ClientShare = withPitchRequest(async ({ request, client, actor }) => {
   if (!isQuerySameOrigin(request)) return pitchJson({ error: '请从当前工作台创建分享链接。' }, 403);
@@ -59,11 +65,12 @@ export const createV2ClientShare = withPitchRequest(async ({ request, client, ac
     return pitchJson({ error: '请在已审核的稿件中加入封底联系页和候选楼宇，再开启预约。' }, 422);
   }
   if (!allowTourBooking) delete scene.tourBuildings;
-  if (unsafeClientCopy(scene) || hasRestrictedPublishedPitchCopy(scene)) return pitchJson({ error: '请先清除对客稿中的保密信息。' }, 403);
+  if (!isCleanClientSnapshot(scene)) return pitchJson({ error: '请先清除对客稿中的保密信息。' }, 403);
   const access = await sharePolicy(input.data.allowPdf, input.data.password);
   const { data, error } = await client.rpc('pitch_workspace_v2_share_create', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_days: expiresInDays,
-    p_request: requestId, p_project: sourceProject.projectId, p_revision: sourceProject.revision, p_snapshot: { ...scene, access }, p_allow_tour_booking: allowTourBooking,
+    p_request: requestId, p_project: sourceProject.projectId, p_revision: sourceProject.revision,
+    p_snapshot: { ...scene, access, clientCopyPolicy: CLIENT_SHARE_COPY_POLICY }, p_allow_tour_booking: allowTourBooking,
   }).abortSignal(request.signal);
   if (error?.code === '23505') return pitchJson({ error: '请求条件已变更，请重新创建链接。' }, 409);
   if (error?.code === '42501') return pitchJson({ error: '当前账号没有对客分享权限。' }, 403);
@@ -80,11 +87,14 @@ export const createV2ClientShare = withPitchRequest(async ({ request, client, ac
 export async function readV2ClientShare(id: string, request?: Request) {
   const access = await accessShare(id, request);
   if (!access) return null;
+  if (access.status === 'expired' || access.status === 'revoked') return { status: access.status };
   if (access.status === 'locked') return { status: 'locked' } as const;
   if (access.status !== 'ready') return { status: 'unavailable' } as const;
   const result = shareOutput.parse(access.data);
   if (result.status !== 'ready') return result;
-  if (unsafeClientCopy(result.deck) || hasRestrictedPublishedPitchCopy(result.deck) ||
+  // Stored slides are rasterized. Removing only their reading text could leave
+  // the same confidential copy visible in the saved image.
+  if (!isCleanClientSnapshot(result.deck) ||
     result.deck.slides.some(page => page.marks.length !== 1 || page.marks[0].kind !== 'image' ||
       !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(page.marks[0].media.src) || page.marks[0].media.fallbackSrc)) {
     return { status: 'unavailable' } as const;

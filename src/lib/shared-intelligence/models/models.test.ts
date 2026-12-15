@@ -8,7 +8,7 @@ const env = {
   NODE_ENV: 'test' as const,
   DEEPSEEK_API_KEY: 'synthetic-deepseek-key', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_CHAT_MODEL_PROFESSIONAL: 'deepseek-v4-flash',
   DEEPSEEK_CHAT_MODEL_DEEP: 'deepseek-v4-pro', DEEPSEEK_API_BASE_URL: 'https://api.deepseek.com/v1/',
-  AI_OPENAI_ENABLED: 'true', AI_OPENAI_ACTOR_IDS: ' another, actor ', OPENAI_API_KEY: 'synthetic-openai-key',
+  AI_OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'synthetic-openai-key',
   OPENAI_AGENT_MODEL: 'gpt-synthetic', OPENAI_AGENT_INPUT_USD_PER_MILLION: '1', OPENAI_AGENT_OUTPUT_USD_PER_MILLION: '2',
   AI_AGENT_MAX_OUTPUT_TOKENS: '4096', AI_MODEL_FALLBACK_ENABLED: 'true',
 };
@@ -41,7 +41,7 @@ describe('model routing and disclosure', () => {
     expect(resolve({ dataClassification: 'confidential', disclosureApproval: approval })).toMatchObject({ ok: true });
     expect(resolve({ dataClassification: 'confidential', disclosureApproval: { ...approval, expiresAt: 0 } })).toEqual(denied);
     expect(resolve({ dataClassification: 'confidential', disclosureApproval: approval, attempt: 'fallback' })).toEqual(denied);
-    expect(resolve({ attempt: 'fallback' }, { AI_OPENAI_ACTOR_IDS: 'other' })).toEqual(denied);
+    expect(resolve({ attempt: 'fallback', actor: { id: 'other' } })).toMatchObject({ ok: true });
     expect(resolve({ attempt: 'fallback' }, { AI_OPENAI_ENABLED: 'false' })).toEqual(denied);
     expect(resolve({ externalModelForbidden: true, attempt: 'fallback' })).toEqual(denied);
     expect(resolve({ overrideConfig: { liveControl: { paused: false, revision: '1', disabledProviders: [],
@@ -66,7 +66,7 @@ describe('model routing and disclosure', () => {
     expect(resolveModelRoute({ ...request, role: 'vision.document', overrideConfig }, env))
       .toMatchObject({ ok: true, route: { maxOutputTokens: 2500, capabilities: { supportsVision: true } } });
     expect(resolveModelRoute({ ...request, overrideConfig }, env)).toEqual({ ok: false, code: 'CAPABILITY_MISMATCH' });
-    expect(resolveModelRoute({ ...request, role: 'vision.document', overrideConfig }, { ...env, AI_OPENAI_ACTOR_IDS: 'other' }))
+    expect(resolveModelRoute({ ...request, role: 'vision.document', overrideConfig }, { ...env, AI_OPENAI_ENABLED: 'false' }))
       .toEqual({ ok: false, code: 'POLICY_DENIED' });
   });
 });

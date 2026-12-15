@@ -1,3 +1,4 @@
+import { coreScenario, type CoreScenario } from './scenarios';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchModelInstruction } from './copy-guard';
 import type { PitchScenario } from './scenarios';
@@ -194,18 +195,18 @@ export function supportsInterviewModelEvidence(id: InterviewQuestionId, quote: s
       && (!resultQuestions.has(id) || index === 0 || !isContinuationPrefix(sourceClauses[index - 1])));
 }
 
-const priorities: Record<PitchScenario, readonly InterviewQuestionId[]> = {
+const priorities: Record<CoreScenario, readonly InterviewQuestionId[]> = {
   'site-selection': ['audience', 'decision', 'search-area', 'budget', 'space-size', 'lease-term', 'move-date', 'priorities', 'page-count'],
-  'leasing-agency': ['audience', 'property', 'leasing-goal', 'decision', 'leasing-barrier', 'service-scope', 'page-count'],
-  'single-building': ['audience', 'decision', 'property', 'property-strengths', 'available-space', 'page-count'],
+  'landlord-leasing': ['audience', 'property', 'leasing-goal', 'decision', 'leasing-barrier', 'service-scope', 'page-count'],
   'quarterly-brief': ['audience', 'decision', 'market-scope', 'reporting-period', 'market-metrics', 'page-count'],
-  'executive-report': ['audience', 'kpi-results', 'page-count', 'decision', 'reporting-period', 'blockers'],
-  'general-document': ['general-audience', 'general-focus', 'page-count'],
-  'project-review': ['audience', 'decision', 'project-scope', 'project-results', 'lessons', 'next-actions', 'page-count'],
+  'general-business': ['general-audience', 'general-focus', 'page-count'],
 };
 
 export function scenarioInterviewQuestions(scenario: PitchScenario) {
-  return priorities[scenario];
+  if (scenario === 'project-review') return ['audience', 'decision', 'project-scope', 'project-results', 'lessons', 'next-actions', 'page-count'] as const;
+  if (scenario === 'executive-report') return ['audience', 'kpi-results', 'page-count', 'decision', 'reporting-period', 'blockers'] as const;
+  if (scenario === 'single-building') return ['audience', 'decision', 'property', 'property-strengths', 'available-space', 'page-count'] as const;
+  return priorities[coreScenario(scenario)];
 }
 
 export function interviewQuestion(id: InterviewQuestionId, language: PitchLanguage) {

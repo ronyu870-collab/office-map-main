@@ -8,6 +8,7 @@ import { MaskedCell } from '@/src/components/demo';
 import { useIsDemo } from '@/src/components/demo/DemoProvider';
 import { Button } from '@/src/components/ui/Button';
 import { AdminLeaseExportButton } from './AdminLeaseExportButton';
+import { VoidLease, VoidedLeases } from './LeaseAdminActions';
 import { LeaseTransactionHistoryDrawer } from './LeaseTransactionHistoryDrawer';
 import { LeaseColumnMenu } from './LeaseColumnMenu';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
@@ -21,6 +22,7 @@ interface SubmissionDetailTableProps {
   highlightUserId?: string | null;
   /** 仅管理员传入 true；普通成员始终以只读方式查看团队汇总。 */
   canManageTeamRecords?: boolean;
+  onRecordsChanged?: (removedId?:string)=>void;
   onEdit?: (record: LeaseTransaction) => void;
   onViewBuilding?: (record: LeaseTransaction, trigger: HTMLButtonElement) => void;
 }
@@ -289,7 +291,7 @@ export function SubmissionDetailTable({
   title,
   highlightUserId,
   canManageTeamRecords = false,
-  onEdit,
+  onEdit, onRecordsChanged,
   onViewBuilding,
 }: SubmissionDetailTableProps) {
   const isDemo = useIsDemo();
@@ -299,6 +301,8 @@ export function SubmissionDetailTable({
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [editMode, setEditMode] = React.useState(false);
+  const [voided,setVoided] = React.useState(false);
+  const [voidRow,setVoidRow] = React.useState<LeaseTransaction|null>(null);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyRecord, setHistoryRecord] = React.useState<LeaseTransaction | null>(null);
   const detailsId = React.useId();
@@ -382,8 +386,14 @@ export function SubmissionDetailTable({
     ? 'fixed inset-0 z-50 bg-zinc-50 flex flex-col min-w-0'
     : 'rounded-lg border border-zinc-200 bg-white flex flex-col min-w-0 max-h-[75vh]';
 
+  if (canManageTeamRecords && !isDemo && voided) return <div className="rounded-lg bg-white">
+    <div className="flex flex-wrap items-center gap-3 p-4"><strong>{title} · 已作废</strong>
+      <Button variant="secondary" onClick={()=>setVoided(false)}>返回当前生效</Button></div>
+    <VoidedLeases onChange={()=>onRecordsChanged?.()}/>
+  </div>;
   return (
     <>
+      {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
       <div className={outerClass}>
       {/* ── 工具栏 ── */}
       <div className={`shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-3 sm:px-5 ${isFullscreen ? '' : 'rounded-t-lg'}`}>
@@ -403,6 +413,7 @@ export function SubmissionDetailTable({
             aria-label="成交表格操作"
             className={`${toolbarActions} ${canManageTeamRecords ? 'grid w-full grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end max-sm:[&_button]:justify-start' : 'flex'}`}
           >
+            {canManageTeamRecords && !isDemo && <Button size="sm" variant="ghost" onClick={()=>setVoided(true)}>已作废</Button>}
             {canManageTeamRecords && onEdit && (
               <Button
                 variant="ghost"
@@ -549,6 +560,7 @@ export function SubmissionDetailTable({
                           style={{ textAlign: col.align || 'left' }}
                         >
                           {col.key === 'company' ? (
+                            <div>
                             <div className="flex items-center gap-2 lg:gap-1">
                               <div className="min-w-0 flex-1">{renderCell(col.key, row)}</div>
                               <button
@@ -561,6 +573,12 @@ export function SubmissionDetailTable({
                               >
                                 <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${isExpanded ? 'rotate-180' : ''}`} />
                               </button>
+                            </div>
+                            {canManageTeamRecords && !isDemo && row.id && <div className="flex flex-wrap gap-x-3 text-xs font-medium text-[#003e7e] [&_button]:min-h-8 max-md:[&_button]:min-h-11">
+                              {onEdit&&<button onClick={e=>{e.stopPropagation();onEdit(row)}}>编辑</button>}
+                              <button onClick={e=>{e.stopPropagation();setHistoryRecord(row);setHistoryOpen(true)}}>版本</button>
+                              <button className="text-red-800" onClick={e=>{e.stopPropagation();setVoidRow(row)}}>作废 / 删除</button>
+                            </div>}
                             </div>
                           ) : col.key === 'building' && buildingAction ? (
                             <button

@@ -45,7 +45,7 @@ it('本地即时可读，后台联网后可在另一个浏览器恢复大纲、�
     { instruction: '调整管理层汇报重点', summary: '强化行动建议', scope: 'deck', slideId: 'cover', affectedPages: 2 },
     { instruction: '保留租期假设', summary: '恢复租期口径', scope: 'slide', slideId: 'assumptions', affectedPages: 1, undone: true },
   ];
-  const first = createPitchDraftStore(owner, cloud);
+  const first = createPitchDraftStore(owner, cloud, true);
   await first.saveDraft({ ...brief, step: 'deck', deck, plan, refineHistory: turns });
   expect((await first.loadDraft(brief.id))?.refineHistory).toEqual(turns);
   expect(rows.size).toBe(0);
@@ -55,11 +55,30 @@ it('本地即时可读，后台联网后可在另一个浏览器恢复大纲、�
   expect(rows.get(brief.id)?.revision).toBe(1);
 
   useBrowser();
-  const other = createPitchDraftStore(owner, cloud);
+  const other = createPitchDraftStore(owner, cloud, true);
   expect((await other.restoreDrafts()).drafts).toEqual([]);
   expect((await other.syncCloud())?.drafts[0]).toMatchObject({ id: brief.id, deck, plan, refineHistory: turns });
   expect((await other.loadDraft(brief.id))?.deck?.slides.length).toBe(deck.slides.length);
   expect(cloud.write).toHaveBeenCalledTimes(1);
+});
+
+it('权限降级清理待重试的旧叠楼副本，不复用原写入编号或外发原文', async () => {
+  const { cloud } = fakeCloud();
+  const { deck, plan } = createPitchPreset('law-firm');
+  const admin = createPitchDraftStore(owner, cloud, true);
+  await admin.syncCloud();
+  cloud.write.mockRejectedValueOnce(new Error('offline'));
+  await admin.saveDraft({ ...brief, step: 'deck', deck, plan });
+  await admin.pushPendingCloud();
+  expect(JSON.stringify(cloud.write.mock.calls)).toContain('stacking-plan');
+  cloud.write.mockClear();
+  const editor = createPitchDraftStore(owner, cloud, false);
+  const restored = await editor.restoreDrafts();
+  expect(JSON.stringify(restored)).not.toContain('stacking-plan');
+  expect(restored.cloudStatus?.conflicts).toContain(brief.id);
+  await editor.syncCloud();
+  await createPitchDraftStore(owner, cloud, true).syncCloud();
+  expect(cloud.write).not.toHaveBeenCalled();
 });
 
 it('网络丢失后重放同一个操作编号，并继续提交尚未同步的新编辑', async () => {

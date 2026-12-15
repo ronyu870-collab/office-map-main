@@ -1,335 +1,160 @@
 'use client'
 
 import * as React from 'react'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
+import { useSystemConfig } from '@/src/lib/system-config/client'
+import { baselineComparator, baselineGrade, gradeGroups, gradeLabels, type BaselineBuilding, type GradeGroup } from '@/src/lib/buildings/baselineSort'
+import { matchBaseline, readBaseline } from '@/src/lib/buildings/baselineImport'
+import { adminSubmission } from '@/src/services/adminSubmission'
 import { supabase } from '@/src/services/supabaseClient'
-import { logAction } from '@/src/utils/audit'
-import { getSession } from '@/src/services/Auth'
+import { fetchAllSubmissionPages } from './submissionReliability'
+import { useSubmissionRead } from './useSubmissionRead'
 
-interface Building {
-  id: string
-  name: string
-  submarket: string
-  grade: string
-  sort_order: number
-}
-
-type GradeTab = 'A' | 'B' | 'BP'
-
-const GRADE_TABS: { key: GradeTab; label: string }[] = [
-  { key: 'A', label: '甲级' },
-  { key: 'B', label: '乙级' },
-  { key: 'BP', label: '产业园' },
-]
-
-const SUBMARKET_ORDER: Record<GradeTab, string[]> = {
-  A: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽', '其他', '通州'],
-  B: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '其他'],
-  BP: ['望京-酒仙桥', '丰台科技园', '上地', '亦庄', '北清路', '通惠河传媒走廊', '其他'],
-}
-
-function gradeToTab(grade: string): GradeTab {
-  const g = (grade ?? '').trim().toUpperCase()
-  if (g === 'BP' || g.includes('BP') || g === 'BUSINESS PARK') return 'BP'
-  if (g === 'B' || g === 'B+' || (g.startsWith('B') && !g.startsWith('BP'))) return 'B'
-  return 'A'
-}
+const button = 'min-h-11 rounded-lg px-3 text-sm font-medium text-[#003e7e] hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40'
+const primary = 'min-h-11 rounded-lg bg-[#003e7e] px-4 font-medium text-white hover:bg-[#003268] disabled:opacity-50'
+type Edit = { expectedOrderedIds: string[]; market: string; rows: BaselineBuilding[]; requestId: string }
+type Preview = ReturnType<typeof matchBaseline> & { requestId: string }
 
 export function BuildingSortManager() {
-  const [buildings, setBuildings] = React.useState<Building[]>([])
-  const [loading, setLoading] = React.useState(true)
-  const [activeTab, setActiveTab] = React.useState<GradeTab>('A')
-  const [collapsed, setCollapsed] = React.useState<Set<string>>(new Set())
-  const [saving, setSaving] = React.useState(false)
-  const [toast, setToast] = React.useState<{ msg: string; ok: boolean } | null>(null)
-
-  React.useEffect(() => { void fetchBuildings() }, [])
-
-  async function fetchBuildings() {
-    setLoading(true)
-    const { data } = await supabase
-      .from('buildings')
-      .select('id, name, submarket, grade, sort_order')
-      .eq('is_active', true)
-      .eq('tracking_scope', 'tracked')
-      .order('sort_order')
-      .limit(2000)
-    setBuildings(data ?? [])
-    setLoading(false)
-  }
-
-  const filtered = React.useMemo(() => {
-    return buildings.filter(b => gradeToTab(b.grade) === activeTab && b.sort_order >= 0)
-  }, [buildings, activeTab])
-
-  const submarketGroups = React.useMemo(() => {
-    const map = new Map<string, Building[]>()
-    for (const b of filtered) {
-      const sm = b.submarket || '未分组'
-      if (!map.has(sm)) map.set(sm, [])
-      map.get(sm)!.push(b)
+  const orders = useSystemConfig().submarket_order
+  const operator = useAdminOperator()
+  const directory = useSubmissionRead('baseline', signal => fetchAllSubmissionPages<BaselineBuilding>((from,to) =>
+    supabase.from('buildings').select('id,name,grade,submarket,sort_order')
+      .eq('is_active',true).eq('tracking_scope','tracked').eq('project_type','stock')
+      .in('grade',['P','A','B','BP']).order('id').range(from,to).abortSignal(signal), signal))
+  const [grade,setGrade] = React.useState<GradeGroup>('A')
+  const [edit,setEdit] = React.useState<Edit>()
+  const [busy,setBusy] = React.useState(false)
+  const [message,setMessage] = React.useState('')
+  const [error,setError] = React.useState('')
+  const [importing,setImporting] = React.useState(false)
+  const [list,setList] = React.useState('')
+  const [preview,setPreview] = React.useState<Preview>()
+  const groups = React.useMemo(() => {
+    const map = new Map<string,BaselineBuilding[]>()
+    for (const b of (directory.data ?? []).filter(b => baselineGrade(b.grade) === grade).sort(baselineComparator(orders))) {
+      const market = b.submarket?.trim() ?? ''
+      if (!map.has(market)) map.set(market,[])
+      map.get(market)!.push(b)
     }
-    // 每组内已按 sort_order 排序（因为 buildings 整体有序）
-    const order = SUBMARKET_ORDER[activeTab]
-    return Array.from(map.entries()).sort((a, b) => {
-      const ia = order.indexOf(a[0])
-      const ib = order.indexOf(b[0])
-      const oa = ia >= 0 ? ia : order.length
-      const ob = ib >= 0 ? ib : order.length
-      return oa - ob
-    })
-  }, [filtered])
+    return map
+  },[directory.data,grade,orders])
+  React.useEffect(() => {
+    if (!edit && !busy) return
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload',guard)
+    return () => window.removeEventListener('beforeunload',guard)
+  },[edit,busy])
 
-  function showToast(msg: string, ok: boolean) {
-    setToast({ msg, ok })
-    setTimeout(() => setToast(null), 2000)
+  function clear() {
+    setMessage(''); setError(''); setPreview(undefined)
   }
-
-  function toggleCollapse(submarket: string) {
-    setCollapsed(prev => {
-      const next = new Set(prev)
-      if (next.has(submarket)) next.delete(submarket)
-      else next.add(submarket)
-      return next
-    })
+  function move(market: string, source: number, target: number) {
+    if (busy || importing || (edit && edit.market !== market) || source === target) return
+    const original = groups.get(market)!
+    const rows = [...(edit?.rows ?? original)]
+    if (!rows[source] || !rows[target]) return
+    rows.splice(target,0,...rows.splice(source,1))
+    clear()
+    const expectedOrderedIds = edit?.expectedOrderedIds ?? original.map(row => row.id)
+    setEdit(rows.every((b,i) => b.id === expectedOrderedIds[i]) ? undefined
+      : { market, rows, expectedOrderedIds, requestId: crypto.randomUUID() })
   }
-
-  async function saveSortOrder(updates: { id: string; sort_order: number }[]) {
-    setSaving(true)
+  async function inspect(input: File | string) {
+    setBusy(true); clear()
     try {
-      for (const u of updates) {
-        await supabase.from('buildings').update({ sort_order: u.sort_order }).eq('id', u.id)
-      }
-      const s = await getSession();
-      logAction(s?.user?.email || 'unknown', 'ADMIN_DATA_OPERATION', {
-        operation: 'UPDATE',
-        table: 'buildings',
-        table_label: '楼宇排序',
-        count: updates.length,
-      });
-      showToast('保存成功', true)
+      const result = matchBaseline(await readBaseline(input), directory.data ?? [], baselineComparator(orders))
+      if (!result.matched.length && !result.unmatched.length) throw new Error('清单为空')
+      setPreview({ ...result, requestId: crypto.randomUUID() })
     } catch {
-      showToast('保存失败', false)
-    }
-    setSaving(false)
+      setError('无法读取清单，请检查内容或改用 5 MB 以内的 XLSX、CSV 文件')
+    } finally { setBusy(false) }
+  }
+  async function save() {
+    if (busy || (!edit && !preview)) return
+    const body = edit ? {
+      action: 'save', requestId: edit.requestId, expectedOrderedIds: edit.expectedOrderedIds,
+      group: { grade_group: grade, submarket: edit.market, ordered_building_ids: edit.rows.map(b => b.id) },
+    } : { action: 'import', requestId: preview!.requestId, groups: preview!.groups }
+    setBusy(true); setError('')
+    try {
+      const receipt = await adminSubmission<{requestId:string}>('admin/building-sort',body,operator?.userId)
+      if (receipt?.requestId !== body.requestId) throw new Error('暂未确认保存结果，请重试')
+      setMessage(edit ? '本组顺序已保存' : '已导入 ' + preview!.matched.length + ' 栋楼宇')
+      setEdit(undefined); setPreview(undefined); setImporting(false); setList('')
+      directory.reload()
+    } catch (e) {
+      setError(e instanceof Error && !/fetch|network|json/i.test(e.message) ? e.message : '未能确认保存结果，请重试')
+    } finally { setBusy(false) }
   }
 
-  async function handleMove(submarket: string, index: number, direction: -1 | 1) {
-    const group = submarketGroups.find(([sm]) => sm === submarket)?.[1]
-    if (!group) return
-    const targetIdx = index + direction
-    if (targetIdx < 0 || targetIdx >= group.length) return
-
-    const a = group[index]
-    const b = group[targetIdx]
-    const newAOrder = b.sort_order
-    const newBOrder = a.sort_order
-
-    // 拍卖比克问题：先设一个临时值避免唯一约束冲突
-    const temp = -Math.abs(a.sort_order) - 100000
-    await supabase.from('buildings').update({ sort_order: temp }).eq('id', a.id)
-    await supabase.from('buildings').update({ sort_order: newAOrder }).eq('id', b.id)
-    await supabase.from('buildings').update({ sort_order: newBOrder }).eq('id', a.id)
-
-    // 本地更新
-    setBuildings(prev => {
-      const next = [...prev]
-      const idxA = next.findIndex(x => x.id === a.id)
-      const idxB = next.findIndex(x => x.id === b.id)
-      if (idxA >= 0) next[idxA] = { ...next[idxA], sort_order: newBOrder }
-      if (idxB >= 0) next[idxB] = { ...next[idxB], sort_order: newAOrder }
-      return next
-    })
-  }
-
-  async function handleDirectEdit(id: string, newOrder: number) {
-    await supabase.from('buildings').update({ sort_order: newOrder }).eq('id', id)
-    setBuildings(prev => prev.map(b => b.id === id ? { ...b, sort_order: newOrder } : b))
-    showToast('已保存', true)
-  }
-
-  async function handleRenumber(submarket: string) {
-    const group = submarketGroups.find(([sm]) => sm === submarket)?.[1]
-    if (!group) return
-
-    setSaving(true)
-    const updates = group.map((b, i) => ({ id: b.id, sort_order: (i + 1) * 10 }))
-    for (const u of updates) {
-      await supabase.from('buildings').update({ sort_order: u.sort_order }).eq('id', u.id)
-    }
-    setBuildings(prev => {
-      const next = [...prev]
-      for (const u of updates) {
-        const idx = next.findIndex(x => x.id === u.id)
-        if (idx >= 0) next[idx] = { ...next[idx], sort_order: u.sort_order }
-      }
-      return next
-    })
-    setSaving(false)
-    showToast(`${submarket} 已重新编号`, true)
-  }
-
-  async function handleRenumberAll() {
-    setSaving(true)
-    for (const [submarket] of submarketGroups) {
-      const group = submarketGroups.find(([sm]) => sm === submarket)?.[1]
-      if (!group) continue
-      for (let i = 0; i < group.length; i++) {
-        await supabase.from('buildings').update({ sort_order: (i + 1) * 10 }).eq('id', group[i].id)
-      }
-    }
-    await fetchBuildings()
-    setSaving(false)
-    showToast('全部重新编号完成', true)
-  }
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" />
+  if (directory.error) return <div role="alert">楼宇读取失败<button className={button} onClick={directory.reload}>重新读取</button></div>
+  if (!directory.data) return <p className="py-6 text-sm">正在读取楼宇…</p>
+  return <section className="space-y-4 text-sm text-slate-800" data-sort-dirty={edit || busy ? 'true' : undefined}>
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap gap-1">
+        {gradeGroups.map(key => <button key={key} aria-pressed={key === grade} disabled={busy || !!edit || importing}
+          className={button+' aria-pressed:bg-blue-50 aria-pressed:font-semibold'} onClick={() => { clear(); setGrade(key) }}>
+          {gradeLabels[key]}</button>)}
       </div>
-    )
-  }
-
-  return (
-    <div className="flex flex-col h-full min-h-0 overflow-hidden w-full">
-      {/* 标题栏 */}
-      <div className="shrink-0 border-b border-zinc-200 bg-white px-6 py-4 flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-bold text-zinc-900">楼宇排序管理</h2>
-          <p className="text-xs text-zinc-500 mt-0.5">调整各子市场内楼宇的显示顺序，修改即时生效</p>
+      <button className={button+' border border-slate-300'} disabled={busy || !!edit}
+        onClick={() => { clear(); setList(''); setImporting(!importing) }}>{importing ? '取消导入' : '一键导入研究部基准顺序表'}</button>
+    </header>
+    {message && <p role="status" className="text-emerald-800">{message}</p>}
+    {importing && <div className="space-y-3 border-y border-slate-200 py-4">
+      <label className="block font-medium">上传基准表
+        <input type="file" className="mt-2 block min-h-11 w-full file:mr-3 file:rounded-lg file:bg-blue-50 file:p-3 file:text-[#003e7e]"
+          accept=".xlsx,.csv" disabled={busy} onChange={e => {
+            const file = e.target.files?.[0]
+            if (file) { setList(''); void inspect(file) }
+            e.target.value = ''
+          }}/></label>
+      <textarea aria-label="粘贴楼宇清单" placeholder="或粘贴楼宇清单，每行一个楼名" className="block min-h-24 w-full rounded-lg border border-slate-300 p-3"
+        disabled={busy} value={list} onChange={e => { clear(); setList(e.target.value) }}/>
+      <button className={button+' border border-slate-300'} disabled={busy || !list.trim()} onClick={() => void inspect(list)}>预览匹配</button>
+      {preview && <>
+        <h3 className="font-semibold">已匹配 {preview.matched.length} 栋 · 未匹配 {preview.unmatched.length} 项</h3>
+        <div className="max-h-72 space-y-1 overflow-y-auto break-words">
+          {preview.unmatched.map((text,i) => <p key={i} className="text-orange-800">{text}</p>)}
+          {preview.matched.map(row => <p key={row.id}>{row.name} · {gradeLabels[baselineGrade(row.grade)!]} · {row.submarket || '未分商圈'}</p>)}
         </div>
-        <button
-          onClick={handleRenumberAll}
-          disabled={saving}
-          className="px-4 py-2 text-xs font-semibold rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 transition disabled:opacity-50"
-        >
-          全部重新编号
-        </button>
-      </div>
-
-      {/* Grade tabs */}
-      <div className="shrink-0 border-b border-zinc-200 bg-white px-6 py-2 flex items-center gap-1">
-        {GRADE_TABS.map(tab => (
-          <button
-            key={tab.key}
-            onClick={() => setActiveTab(tab.key)}
-            className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-[color,background-color,border-color,opacity] motion-reduce:transition-none ${
-              activeTab === tab.key
-                ? 'bg-[#003e7e] text-white'
-                : 'text-zinc-600 hover:bg-zinc-100'
-            }`}
-          >
-            {tab.label}
-            <span className="ml-1.5 opacity-60">
-              ({buildings.filter(b => gradeToTab(b.grade) === tab.key).length})
-            </span>
-          </button>
-        ))}
-      </div>
-
-      {/* 子市场分组列表 */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
-        {submarketGroups.length === 0 && (
-          <div className="text-center text-zinc-400 py-16 text-sm">当前分类下没有楼宇</div>
-        )}
-        {submarketGroups.map(([submarket, group]) => {
-          const isCollapsed = collapsed.has(submarket)
-          return (
-            <div key={submarket} className="border border-zinc-200 rounded-lg bg-white shadow-sm">
-              {/* 子市场标题 */}
-              <button
-                onClick={() => toggleCollapse(submarket)}
-                className="w-full flex items-center justify-between px-4 py-3 hover:bg-zinc-50 transition rounded-t-lg"
-              >
-                <div className="flex items-center gap-2">
-                  <svg
-                    className={`w-4 h-4 text-zinc-400 transition-transform ${isCollapsed ? '' : 'rotate-90'}`}
-                    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-                  >
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                  <span className="text-sm font-semibold text-zinc-800">{submarket}</span>
-                  <span className="text-xs text-zinc-400">({group.length} 栋)</span>
-                </div>
-                <button
-                  onClick={e => { e.stopPropagation(); handleRenumber(submarket) }}
-                  className="text-xs text-zinc-500 hover:text-[#003e7e] transition px-2 py-1 rounded hover:bg-blue-50"
-                >
-                  重新编号
-                </button>
-              </button>
-
-              {/* 楼宇列表 */}
-              {!isCollapsed && (
-                <div className="border-t border-zinc-100">
-                  {/* 表头 */}
-                  <div className="grid grid-cols-[80px_1fr_120px_80px] gap-2 px-4 py-2 text-xs font-semibold text-zinc-500 bg-zinc-50">
-                    <div>顺序</div>
-                    <div>项目名称</div>
-                    <div>子市场</div>
-                    <div className="text-right">操作</div>
-                  </div>
-                  {group.map((b, idx) => (
-                    <div
-                      key={b.id}
-                      className="grid grid-cols-[80px_1fr_120px_80px] gap-2 px-4 py-2.5 text-sm items-center border-t border-zinc-50 hover:bg-blue-50/30 transition"
-                    >
-                      <div>
-                        <input
-                          type="number"
-                          value={b.sort_order}
-                          onChange={e => {
-                            const val = parseInt(e.target.value) || 0
-                            setBuildings(prev => prev.map(x => x.id === b.id ? { ...x, sort_order: val } : x))
-                          }}
-                          onBlur={e => {
-                            const val = parseInt(e.target.value) || 0
-                            if (val !== b.sort_order) handleDirectEdit(b.id, val)
-                          }}
-                          className="w-16 px-2 py-1 text-xs font-mono border border-zinc-200 rounded focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20 outline-none text-center"
-                        />
-                      </div>
-                      <div className="font-medium text-zinc-800 truncate" title={b.name}>{b.name}</div>
-                      <div className="text-xs text-zinc-500">{b.submarket}</div>
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          onClick={() => handleMove(submarket, idx, -1)}
-                          disabled={idx === 0 || saving}
-                          className="p-1 rounded hover:bg-zinc-200 text-zinc-400 hover:text-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition"
-                          title="上移"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <polyline points="18 15 12 9 6 15" />
-                          </svg>
-                        </button>
-                        <button
-                          onClick={() => handleMove(submarket, idx, 1)}
-                          disabled={idx === group.length - 1 || saving}
-                          className="p-1 rounded hover:bg-zinc-200 text-zinc-400 hover:text-zinc-700 disabled:opacity-30 disabled:cursor-not-allowed transition"
-                          title="下移"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                            <polyline points="6 9 12 15 18 9" />
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Toast */}
-      {toast && (
-        <div className={`fixed bottom-6 right-6 px-4 py-2.5 rounded-lg text-sm font-medium shadow-lg z-50 ${
-          toast.ok ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
-        }`}>
-          {toast.msg}
-        </div>
-      )}
-    </div>
-  )
+        <p>按清单行序导入匹配项，同组其余楼宇按原顺序排在末尾。</p>
+        <button className={primary} disabled={busy || !preview.groups.length} onClick={() => void save()}>
+          {busy ? '正在导入…' : '确认导入 '+preview.matched.length+' 栋'}</button>
+      </>}
+    </div>}
+    {edit && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-blue-200 bg-white py-2">
+      <span className="mr-auto font-medium">{edit.market || '未分商圈'} · 未保存</span>
+      <button className={button} disabled={busy} onClick={() => { clear(); setEdit(undefined) }}>撤销调整</button>
+      <button className={primary} disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存整组'}</button>
+    </div>}
+    {error && <div role="alert" className="sticky top-20 z-10 bg-white text-red-800">{error}
+      <button className={button} disabled={busy} onClick={() => { clear(); setEdit(undefined); directory.reload() }}>放弃修改并重新读取</button></div>}
+    {!importing && !groups.size && <p>该大类没有在跟楼宇</p>}
+    {!importing && [...groups].map(([market,original]) => {
+      const rows = edit?.market === market ? edit.rows : original
+      const disabled = busy || (!!edit && edit.market !== market)
+      return <section key={market} aria-label={market || '未分商圈'}>
+        <h3 className="flex items-center gap-3 rounded-lg bg-slate-100 px-3 py-3 font-semibold">{market || '未分商圈'}
+          <span className="font-normal text-slate-600">{rows.length} 栋</span></h3>
+        <ol className="divide-y divide-slate-100">
+          {rows.map((b,i) => <li key={b.id} draggable={!disabled} onDragStart={e => {
+            e.dataTransfer.setData('application/x-building-id',b.id)
+            e.dataTransfer.effectAllowed = 'move'
+          }} onDragOver={e => { if (!disabled) e.preventDefault() }}
+          onDrop={e => {
+            e.preventDefault()
+            const id = e.dataTransfer.getData('application/x-building-id')
+            move(market,rows.findIndex(row => row.id === id),i)
+          }} className="flex items-center gap-2 py-1 hover:bg-blue-50/50 sm:px-3">
+            <span aria-hidden className="hidden cursor-grab text-slate-500 sm:inline">⠿</span>
+            <span className="w-8 shrink-0 text-center tabular-nums text-slate-600">{i+1}</span>
+            <span className="min-w-0 flex-1 break-words">{b.name}</span>
+            {([-1,1] as const).map(step => <button key={step} disabled={disabled || !rows[i+step]} className={button+' shrink-0'}
+              aria-label={(step < 0 ? '上移' : '下移')+b.name} onClick={() => move(market,i,i+step)}>{step < 0 ? '上移' : '下移'}</button>)}
+          </li>)}
+        </ol>
+      </section>
+    })}
+  </section>
 }

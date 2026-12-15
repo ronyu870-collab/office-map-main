@@ -62,7 +62,7 @@ const migrations = file => readFile(join(root, 'supabase/migrations', file), 'ut
 if (opsMode && (pitchMode || liveRequested)) throw new Error('运维验收仅使用本地夹具');
 if (skipPromptfoo && !opsMode) throw new Error('--skip-promptfoo 仅用于 --operations');
 if (homeMode && (opsMode || pitchMode || liveRequested)) throw new Error('首页迁移验收只使用独立本机夹具');
-const names = homeMode ? ['灰度默认关闭保护', '首页新会话、旧记录、地图选区与回退'] : opsMode ? [
+const names = homeMode ? ['灰度默认关闭保护', '首页新会话、地图选区与暂停服务'] : opsMode ? [
   '灰度默认关闭保护', '日报任务与投递', '灰度扩大与逐级回退',
   ...(skipPromptfoo ? [] : ['Promptfoo 真实接口回归']),
 ] : pitchMode ? ['灰度默认关闭保护', '研究转交与独立提案、编辑、原生导出和撤权'] : [
@@ -671,7 +671,7 @@ async function startNext(gateway, model, env, preloadPath, allowlist, flags = {}
     ...(usePitchFixture && { PITCH_STUDIO_V2_ENABLED: 'true' }),
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
-    AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey, AI_QUERY_HTTP_ENABLED: homeMode ? 'true' : '', COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
+    AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey, COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
     COLLIERS_AI_V2_PAUSED: '', COLLIERS_AI_V2_ROLLOUT_PERCENT: '', COLLIERS_AI_DISCLOSURE_MODE: '', ...flags,
     AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '0.25',
     AI_AGENT_MAX_OUTPUT_TOKENS: '1800', AI_AGENT_PROVIDER_TIMEOUT_MS: '18000',
@@ -888,7 +888,7 @@ async function download(page, answer, toolLabel, expectedRow, directory) {
 
 async function decryptedTurn(directory, actorId, conversation, turnNumber) {
   const key = createHash('sha256').update('colliers-ai-v2/conversations/1\0').update(encryption).digest();
-  const name = 'colliers-ai-v2/' + actorId + '/' + actorId + '/' + conversation + '/turn-'
+  const name = 'colliers-ai-v2/current/' + actorId + '/' + actorId + '/' + conversation + '/turn-'
     + String(turnNumber).padStart(2, '0') + '.json';
   const ciphertext = await readFile(join(directory, name));
   const decrypt = createDecipheriv('aes-256-gcm', key, ciphertext.subarray(0, 12));
@@ -1036,7 +1036,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const aggregate = toolOutput(await loadTurn(app, aggregateOnly, summary.submitted), 'query_transaction_summary');
     const aggregateRows = assertModelTable(prompts.summary, 'query_transaction_summary', aggregate);
     assert.ok(aggregateRows.some(row => Object.values(row.cells).some(cell => cell?.reason === 'disclosure_threshold')));
-    await cell(table(summary.answer, '租赁成交汇总'), '受控不披露').waitFor();
+    await cell(table(summary.answer, '租赁成交汇总'), '—').waitFor();
     await summary.answer.getByText('查看口径', { exact: true }).click();
     await summary.answer.getByRole('region', { name: '统计口径' }).getByText(/少于 .* 条的分组不交付/).waitFor();
     await newChat(aggregatePage);

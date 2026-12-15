@@ -1,4 +1,4 @@
-import { LATEST_RESEARCH_EDITION, researchEditions } from '@/src/config/quarterlyResearch';
+import { isResearchEdition, isResearchEditionId, LATEST_RESEARCH_EDITION, researchEditions } from '@/src/config/quarterlyResearch';
 import type {
   QuarterlyEditionSummary,
   ResearchPublicationItem,
@@ -14,55 +14,58 @@ function buildQuarterlyHref(edition: string) {
     : `/quarterly-research/v2?edition=${encodeURIComponent(edition)}`;
 }
 
-/**
- * 统一构造研究报告中心的正式出版刊物目录。
- * 后续新增行业白皮书、产业园专题、年度展望或数据库动态发布研报时，
- * 只需向此数组追加条目，页面无需修改版式结构即可自动承接展示、筛选与检索。
- */
+const defaultTitle = '北京写字楼市场季度研究';
+const defaultSummary = '覆盖北京甲级、乙级、产业园及核心子市场的季度租金、空置率与供需表现。';
+
 export function buildResearchPublications(options: {
   canAccessQuarterly: boolean;
+  canAccessStaticQuarterly?: boolean;
   quarterlyEditions?: QuarterlyEditionSummary[];
 }): ResearchPublicationItem[] {
-  const { canAccessQuarterly, quarterlyEditions = [] } = options;
+  const { canAccessQuarterly, canAccessStaticQuarterly = canAccessQuarterly, quarterlyEditions = [] } = options;
   const items: ResearchPublicationItem[] = [];
+  const staticIds = canAccessStaticQuarterly ? researchEditions : [];
+  const editionMap = new Map(quarterlyEditions.filter(item =>
+    isResearchEditionId(item.edition) && (isResearchEdition(item.edition)
+      ? canAccessStaticQuarterly && !item.publicationSource
+      : item.publicationSource === 'dynamic'),
+  ).map(item => [item.edition, item]));
+  const editionIds = [...new Set([...staticIds, ...editionMap.keys()])].sort().reverse();
 
-  if (canAccessQuarterly) {
-    const editionMap = new Map(quarterlyEditions.map(item => [item.edition, item]));
-    const latestId = LATEST_RESEARCH_EDITION;
-    const latest = editionMap.get(latestId);
-
+  if (canAccessQuarterly && editionIds.length) {
+    const editions = editionIds.map(id => {
+      const found = editionMap.get(id);
+      const label = formatEditionShort(id);
+      return {
+        id, label,
+        periodLabel: found?.periodLabel || label,
+        title: found?.title || defaultTitle,
+        headline: found?.headline || defaultTitle,
+        summary: !found ? defaultSummary : found.publicationSource === 'dynamic'
+          ? found.summary : `${found.headline}。${found.summary}`,
+        href: buildQuarterlyHref(id),
+        coverImageUrl: found?.coverImageUrl,
+        compareHref: isResearchEdition(id) ? `/quarterly-research/compare?edition=${id}` : undefined,
+        metrics: found?.metrics.slice(0, 3) ?? [],
+      };
+    });
+    const latest = editions[0];
     items.push({
       id: 'beijing-office-quarterly',
       category: 'quarterly',
       categoryLabel: '季度研究',
-      title: '北京写字楼市场季度研究',
-      summary: latest
-        ? `${latest.headline}。${latest.summary}`
-        : '覆盖北京甲级、乙级、产业园及核心子市场的季度租金、空置率与供需表现。',
-      href: '/quarterly-research/v2',
-      periodLabel: formatEditionShort(latestId),
+      title: latest.title,
+      summary: latest.summary,
+      href: latest.href,
+      periodLabel: latest.label,
       featured: true,
-      heroImage: '/occupier-insights/office-district.webp',
-      heroImageAlt: '北京商务区写字楼建筑群',
-      metrics: latest?.metrics.slice(0, 3) ?? [],
-      editions: researchEditions.map(ed => {
-        const found = editionMap.get(ed);
-        return {
-          id: ed,
-          label: formatEditionShort(ed),
-          periodLabel: found?.periodLabel || formatEditionShort(ed),
-          headline: found?.headline || '北京写字楼市场季度研究',
-          summary: found
-            ? `${found.headline}。${found.summary}`
-            : '覆盖北京甲级、乙级、产业园及核心子市场的季度租金、空置率与供需表现。',
-          href: buildQuarterlyHref(ed),
-          compareHref: `/quarterly-research/compare?edition=${encodeURIComponent(ed)}`,
-          metrics: found?.metrics.slice(0, 3) ?? [],
-        };
-      }),
-      archiveLinks: researchEditions.map(ed => ({
+      heroImage: latest.coverImageUrl || '/occupier-insights/office-district.webp',
+      heroImageAlt: latest.coverImageUrl ? latest.title : '北京商务区写字楼建筑群',
+      metrics: latest.metrics,
+      editions,
+      archiveLinks: staticIds.map(ed => ({
         label: `${formatEditionShort(ed)} 老版演示稿`,
-        href: `/quarterly-research?edition=${encodeURIComponent(ed)}`,
+        href: `/quarterly-research?edition=${ed}`,
       })),
     });
   }
@@ -75,7 +78,7 @@ export function buildResearchPublications(options: {
     summary: '71.6% 的中国大陆受访企业处于空间优化或办公整合阶段，按三类行业梳理北京选址看楼核验清单。',
     href: '/occupier-insights/v2',
     periodLabel: '2026 专题',
-    featured: !canAccessQuarterly,
+    featured: items.length === 0,
     heroImage: '/occupier-insights/office-workplace-panorama.webp',
     heroImageAlt: '企业办公空间场景',
     metrics: [

@@ -17,7 +17,7 @@ import { ModelProviderError } from './modelProvider';
 import { requiresDataFactEvidence } from './queryObligation';
 
 export const AGENT_LIMITS = { rounds: 9, tools: 12, maxToolText: 12000,
-  maxHistoryTurns: 8, maxTotalTokens: 60000, recoveriesPerTool: 2 } as const;
+  maxHistoryTurns: 8, maxTotalTokens: 128_000, recoveriesPerTool: 2 } as const;
 export type AgentPhase = 'understanding' | 'tool_selection' | 'executing' | 'verification' | 'synthesis' | 'completed';
 export type AgentToolObservation<T> = { content: string; result?: T; clarificationContext?: import('../query/semanticPlanner').SemanticContext };
 export type AgentLoopResult<T> = {

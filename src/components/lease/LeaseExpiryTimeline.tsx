@@ -2,17 +2,19 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, Download } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useLeaseExpiryAccess } from './useLeaseExpiryAccess';
 import { AppHeader, Button, LoadingState } from '@/src/components/ui';
-import type { ExpiryPage, ExpiryCandidate } from '@/src/lib/leaseExpiry/contracts';
+import type { AssignExpiry, ExpiryAssignee, ExpiryPage, ExpiryCandidate, SourceKind } from '@/src/lib/leaseExpiry/contracts';
 import { expiryBar, expiryLabel, expiryAxisMonths, expiryNeedsReview } from '@/src/lib/leaseExpiry/timeline';
-import { LeaseReviewError } from '@/src/services/leaseExpiryApi';
-import { listLeaseExpiries } from '@/src/services/leaseExpiryTimelineApi';
+import { assignLeaseExpiries, LeaseReviewError } from '@/src/services/leaseExpiryApi';
+import { downloadLeaseExpiries, listLeaseExpiries } from '@/src/services/leaseExpiryTimelineApi';
 import styles from './LeaseExpiryTimeline.module.css';
 
-export function LeaseExpiryTimeline() {
+type TimelineProps = { initialAssignee?: string; source?: SourceKind };
+
+export function LeaseExpiryTimeline({ initialAssignee = '', source = 'live' }: TimelineProps = {}) {
   const router = useRouter();
   const { permitted, session, status } = useLeaseExpiryAccess();
   React.useEffect(() => {
@@ -21,76 +23,228 @@ export function LeaseExpiryTimeline() {
 
   if (status === 'loading') return <LoadingState label="正在校验账号" rows={0} />;
   if (status !== 'authenticated' || !session) return null;
-  const accessMessage = !permitted ? '租约到期工作台仅向真实管理员账号开放，请核对权限或退出用户模拟。' : null;
+  const accessMessage = !permitted ? '当前账号无法查看租约到期记录，请核对权限或退出用户模拟。' : null;
   return <div className={styles.workspace}>
-    <header className={styles.header}><AppHeader title="租约到期" actions={<Link href="/lease-submission" aria-label="返回租赁成交" className={styles.back}><ChevronLeft size={16} aria-hidden="true" />租赁成交</Link>} /></header>
+    <header className={styles.header}><AppHeader title={source === 'history' ? '历史租约到期' : '租约到期'} actions={<Link href="/lease-submission" aria-label="返回租赁成交" className={styles.back}><ChevronLeft size={16} aria-hidden="true" />租赁成交</Link>} /></header>
     <main className={styles.main}>
       {accessMessage ? <p role="alert" className={styles.error}>{accessMessage}</p>
-        : <LeaseExpiryTimelinePanel key={session.user.id} token={session.session.access_token} />}
+        : <LeaseExpiryTimelinePanel key={session.user.id + ':' + source + ':' + initialAssignee} source={source} token={session.session.access_token} initialAssignee={initialAssignee} />}
     </main>
   </div>;
 }
 
-export function LeaseExpiryTimelinePanel({ token }: { token: string }) {
+function leadKey(item: ExpiryCandidate) {
+  return `${item.source_kind}:${item.source.id}`;
+}
+
+function errorMessage(reason: unknown, fallback: string) {
+  return reason instanceof LeaseReviewError ? reason.message : fallback;
+}
+
+export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source = 'live' }: TimelineProps & { token: string }) {
   const [page, setPage] = React.useState(1);
-  const [data, setData] = React.useState<ExpiryPage | null>(null);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState('');
+  const [assignedTo, setAssignedTo] = React.useState(initialAssignee);
+  const [data, setData] = React.useState<{ assignedTo: string; result: ExpiryPage } | null>(null);
+  const [settled, setSettled] = React.useState<{ assignedTo: string; page: number; reload: number; error: string }>();
   const [reload, setReload] = React.useState(0);
-  const readPage = React.useEffectEvent((requestedPage: number, signal: AbortSignal) =>
-    listLeaseExpiries(token, requestedPage, signal));
+  const [selected, setSelected] = React.useState<string[]>([]);
+  const [openRow, setOpenRow] = React.useState('');
+  const [working, setWorking] = React.useState(false);
+  const [exporting, setExporting] = React.useState(false);
+  const [notice, setNotice] = React.useState('');
+  const [actionError, setActionError] = React.useState('');
+  const receipt = React.useRef<{ signature: string; input: AssignExpiry } | null>(null);
+
+  const readPage = React.useEffectEvent((signal: AbortSignal) =>
+    listLeaseExpiries(token, page, signal, assignedTo, source));
   React.useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setLoading(true); setError(''); setData(null);
-    void readPage(page, controller.signal).then(result => {
+    void readPage(controller.signal).then(result => {
       if (!active) return;
       const last = Math.max(1, Math.ceil(result.total / result.page_size));
       if (page > last) { setPage(last); return; }
-      setData(result);
-    }).catch(reason => { if (active) { setData(null); setError(reason instanceof LeaseReviewError ? reason.message : '到期记录读取失败，请检查网络后重试'); } })
-      .finally(() => { if (active) setLoading(false); });
+      setData({ assignedTo, result });
+      setSettled({ assignedTo, page, reload, error: '' });
+    }).catch(reason => {
+      if (!active) return;
+      setData(null);
+      setSettled({ assignedTo, page, reload, error: errorMessage(reason, '到期记录读取失败，请检查网络后重试') });
+    });
     return () => { active = false; controller.abort(); };
-  }, [page, reload]);
+  }, [assignedTo, page, reload, source]);
   React.useEffect(() => {
     const refresh = () => { if (document.visibilityState === 'visible') setReload(value => value + 1); };
     const timer = window.setInterval(refresh, 60_000);
     window.addEventListener('focus', refresh);
     return () => { window.clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, []);
-  const visible = data?.page === page ? data : null;
+
+  const loading = settled?.assignedTo !== assignedTo || settled?.page !== page || settled?.reload !== reload;
+  const error = loading ? '' : settled?.error;
+  const visible = data?.assignedTo === assignedTo && data.result.page === page ? data.result : null;
+  const assignees = data?.result.assignees ?? [];
+  const checked = visible?.items.filter(item => item.source_available && selected.includes(leadKey(item))) ?? [];
+
+  function changePage(nextPage: number) {
+    setSelected([]);
+    setOpenRow('');
+    setPage(nextPage);
+  }
+
+  async function assign(items: ExpiryCandidate[], assignee: string) {
+    const references = items.map(item => ({
+      source_kind: item.source_kind, source_id: item.source.id,
+      expected_revision: item.review?.revision ?? 0, source_fingerprint: item.source_fingerprint,
+    }));
+    const signature = JSON.stringify([assignee, references]);
+    const input: AssignExpiry = receipt.current?.signature === signature ? receipt.current.input : {
+      action: 'assign', assigned_to: assignee || null,
+      items: references.map(item => ({ ...item, request_id: crypto.randomUUID() })),
+    };
+    receipt.current = { signature, input };
+    setWorking(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await assignLeaseExpiries(token, input);
+      receipt.current = null;
+      setSelected([]);
+      setOpenRow('');
+      setNotice(assignee ? `已分派 ${items.length} 条线索` : `已清除 ${items.length} 条线索的分派`);
+      setReload(value => value + 1);
+    } catch (reason) {
+      setActionError(errorMessage(reason, '分派未确认，请重试'));
+      if (reason instanceof LeaseReviewError && [403, 404, 409].includes(reason.status)) setReload(value => value + 1);
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function exportLeads() {
+    if (!visible) return;
+    setExporting(true);
+    setActionError('');
+    try {
+      await downloadLeaseExpiries(token, assignedTo, visible.as_of, source);
+    } catch (reason) {
+      setActionError(errorMessage(reason, '导出失败，请重试'));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return <>
-    <div className={styles.heading}><h2>未来六个月的预计到期企业</h2>{visible && <span>{visible.as_of} — {visible.window_end}</span>}</div>
-    {loading && <LoadingState label="正在读取到期记录" rows={4} />}
+    <div className={styles.heading}>
+      <h2>未来六个月的预计到期企业</h2>
+      {visible && <span>{visible.as_of} — {visible.window_end}</span>}
+    </div>
+    <div className={styles.toolbar}>
+      <label className={styles.filter}>
+        <span>跟进顾问</span>
+        <select value={assignedTo} onChange={event => {
+          setAssignedTo(event.target.value);
+          changePage(1);
+          setNotice('');
+          setActionError('');
+        }} disabled={working}>
+          <option value="">全部顾问</option>
+          <option value="unassigned">未分派</option>
+          {assignedTo && assignedTo !== 'unassigned' && !assignees.some(person => person.id === assignedTo) &&
+            <option value={assignedTo}>指定顾问</option>}
+          {assignees.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+        </select>
+      </label>
+      <Button variant="secondary" className={styles.export} disabled={!visible?.total || working}
+        loading={exporting} loadingLabel="正在导出" onClick={exportLeads}>
+        <Download size={16} aria-hidden="true" />导出到期线索清单 Excel
+      </Button>
+    </div>
+    {visible?.can_assign && checked.length > 0 && <div className={styles.batch}>
+      <span>已选 {checked.length} 条线索</span>
+      <AssignmentForm assignees={assignees} requiresHistory={checked.some(item => item.source_kind === 'history')}
+        busy={working} label="批量跟进顾问" onSave={assignee => assign(checked, assignee)} />
+    </div>}
+    {notice && <p className={styles.notice} role="status">{notice}</p>}
+    {actionError && <p className={styles.notice} role="alert">{actionError}</p>}
+    {loading && !visible && <LoadingState label="正在读取到期记录" rows={4} />}
     {error && <div role="alert" className={styles.error}><p>{error}</p><Button variant="secondary" onClick={() => setReload(value => value + 1)}>重新读取</Button></div>}
-    {!loading && visible && <>
-      {visible.items.length === 0 ? <p className={styles.empty}>未来六个月暂无可估算的到期记录。</p> :
+    {visible && <>
+      {visible.items.length === 0 ? <p className={styles.empty}>{assignedTo ? '没有符合当前顾问条件的线索。' : '未来六个月暂无可估算的到期记录。'}</p> :
         <div className={styles.timeline} role="table" aria-label="企业预计到期时间图">
-          <div className={styles.tableHead} role="row"><span role="columnheader">企业与原成交信息</span><div className={styles.months} role="columnheader" aria-label="预计到期时间">{expiryAxisMonths(visible.as_of, visible.window_end).map(month => <span key={month.key} style={{ left: `${month.left}%` }}>{month.label}</span>)}</div></div>
+          <div className={styles.tableHead} role="row">
+            <span role="columnheader">企业与原成交信息</span>
+            <div className={styles.months} role="columnheader" aria-label="预计到期时间">
+              {expiryAxisMonths(visible.as_of, visible.window_end).map(month => <span key={month.key} style={{ left: `${month.left}%` }}>{month.label}</span>)}
+            </div>
+            <span role="columnheader">跟进顾问</span>
+          </div>
           {visible.items.map(item => {
+            const key = leadKey(item);
             const bar = item.source_available ? expiryBar(item.proxy_start, item.proxy_end, visible.as_of, visible.window_end) : null;
-            return <div className={styles.row} role="row" key={`${item.source_kind}:${item.source.id}`}>
-              <LeaseDetails item={item} />
+            const selectable = visible.can_assign && item.source_available;
+            const company = item.source.company || item.source.building || '到期线索';
+            return <div className={styles.row} role="row" key={key}>
+              <LeaseDetails item={item} selection={selectable ? <label className={styles.selection}>
+                <input type="checkbox" aria-label={`选择${company}`} checked={selected.includes(key)} disabled={working}
+                  onChange={event => setSelected(event.target.checked ? [...selected, key] : selected.filter(id => id !== key))} />
+              </label> : undefined} />
               <div className={styles.plot} role="cell">
                 {bar && <span aria-hidden="true" className={`${styles.bar} ${bar.point ? styles.point : ''} ${bar.after ? styles.continued : ''}`} style={{ left: `${bar.left}%`, width: bar.point ? '7px' : `${bar.width}%` }} />}
                 <span className={styles.date}><span className={styles.mobileDateLabel}>预计到期 </span>{item.source_available ? expiryLabel(item.proxy_start, item.proxy_end) : '原成交已不可用'}{expiryNeedsReview(item) ? ' · 待核对' : ''}</span>
               </div>
+              <div className={styles.owner} role="cell">
+                <span className={styles.mobileDateLabel}>跟进顾问</span>
+                <strong>{item.assigned_name || (item.review?.assigned_to ? '已分派' : '未分派')}</strong>
+                {selectable && openRow !== key && <Button variant="ghost" size="sm" disabled={working}
+                  aria-label={`分派${company}`} onClick={() => setOpenRow(key)}>{item.review?.assigned_to ? '改派' : '分派'}</Button>}
+                {selectable && openRow === key && <AssignmentForm assignees={assignees} requiresHistory={item.source_kind === 'history'}
+                  current={item.review?.assigned_to ?? ''} busy={working} label={`${company}的跟进顾问`}
+                  onSave={assignee => assign([item], assignee)} onCancel={() => setOpenRow('')} />}
+              </div>
             </div>;
           })}
         </div>}
-      <div className={styles.footer}><p>共 {visible.total} 条成交记录</p>{visible.total > visible.page_size && <nav aria-label="到期记录分页"><Button variant="secondary" disabled={page <= 1} onClick={() => setPage(value => value - 1)}>上一页</Button><span>{page} / {Math.ceil(visible.total / visible.page_size)}</span><Button variant="secondary" disabled={page * visible.page_size >= visible.total} onClick={() => setPage(value => value + 1)}>下一页</Button></nav>}</div>
+      <div className={styles.footer}>
+        <p>共 {visible.total} 条成交记录</p>
+        {visible.total > visible.page_size && <nav aria-label="到期记录分页">
+          <Button variant="secondary" disabled={working || page <= 1} onClick={() => changePage(page - 1)}>上一页</Button>
+          <span>{page} / {Math.ceil(visible.total / visible.page_size)}</span>
+          <Button variant="secondary" disabled={working || page * visible.page_size >= visible.total} onClick={() => changePage(page + 1)}>下一页</Button>
+        </nav>}
+      </div>
     </>}
-    <p className={styles.note}>观察窗口不含结束日；到期区间按原成交期间和录入租期估算。</p>
+    <p className={styles.note}>观察窗口不含结束日。到期区间按原成交期间和录入租期估算。</p>
   </>;
 }
 
-function LeaseDetails({ item }: { item: ExpiryCandidate }) {
+function AssignmentForm({ assignees, requiresHistory, current, busy, label, onSave, onCancel }: {
+  assignees: ExpiryAssignee[]; requiresHistory: boolean; current?: string; busy: boolean; label: string;
+  onSave: (assignee: string) => Promise<void>; onCancel?: () => void;
+}) {
+  const [value, setValue] = React.useState('choose');
+  const eligible = assignees.filter(person => !requiresHistory || person.canReadHistory);
+  const allowed = value === '' || eligible.some(person => person.id === value);
+  return <form className={styles.assignment} onSubmit={event => { event.preventDefault(); if (allowed) void onSave(value); }}>
+    <select aria-label={label} value={allowed ? value : 'choose'} onChange={event => setValue(event.target.value)} disabled={busy}>
+      <option value="choose" disabled>选择顾问</option>
+      {current !== '' && <option value="">清除分派</option>}
+      {eligible.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+    </select>
+    <Button size="sm" type="submit" disabled={!allowed || value === current || busy}>确认分派</Button>
+    {onCancel && <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>取消</Button>}
+  </form>;
+}
+
+function LeaseDetails({ item, selection }: { item: ExpiryCandidate; selection?: React.ReactNode }) {
   const details = item.details;
   const recorded = details?.industry?.trim();
   const period = item.source.period_start && item.source.period_end ? expiryLabel(item.source.period_start, item.source.period_end) : '—';
   const area = details?.area_sqm;
   return <div className={styles.identity} role="cell">
-    <div className={styles.company}><strong>{item.source.company || '—'}</strong><span>{item.source.building || '—'}</span></div>
+    <div className={styles.dealName}>{selection}<div className={styles.company}>
+      <strong>{item.source.company || '—'}</strong><span>{item.source.building || '—'}</span>
+    </div></div>
     <dl className={styles.facts}>
       <div><dt>{item.source.period_source?.includes('inferred') ? '成交期间（推定）' : '成交时间'}</dt><dd>{period}</dd></div>
       <div><dt>租期</dt><dd>{item.source.lease_term_months ? `${item.source.lease_term_months} 个月` : '—'}</dd></div>

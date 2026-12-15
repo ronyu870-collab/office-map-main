@@ -1,5 +1,6 @@
 import { leaseExpiryReviewEnabled } from '@/src/config/runtimeModuleFlags';
 import 'server-only';
+import { safeExpirySummary } from './projection';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
@@ -83,6 +84,9 @@ function countsBy<T>(items: T[], labelOf: (item: T) => string | undefined | null
     const label = labelOf(item)?.trim();
     if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
   }
+  // Suppress the dimension when subtraction from the total could reveal a small cell.
+  const counted = [...counts.values()].reduce((sum, count) => sum + count, 0);
+  if ([...counts.values()].some(count => count < 3) || counted < items.length && items.length - counted < 3) return [];
   return [...counts].map(([label, count]) => ({ label, count }));
 }
 
@@ -107,6 +111,11 @@ function expiryFollowUps(input: Input): LeaseExpirySummary['followUps'] {
 }
 
 function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBoundary?: string) {
+  if (leads.length < 3) return {
+    leaseExpirySummary: safeExpirySummary({ total: leads.length, truncated: !!sampleBoundary, disclosedAreaSqm: null,
+      peakMonth: null, priorityCount: null, submarkets: [], industries: [], followUps: [] }),
+    charts: [], chart: undefined,
+  };
   const months = countsBy(leads, lead => lead.expiryStart.slice(0, 7)).sort((a, b) => a.label.localeCompare(b.label));
   const submarkets = countsBy(leads, lead => lead.submarket?.trim() && canonicalBusinessSubmarket(lead.submarket)).sort(byCount);
   const industries = countsBy(leads, lead => lead.industry).sort(byCount);
@@ -114,17 +123,18 @@ function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBou
     const area = Decimal.parse(lead.area);
     return area && area.compare(Decimal.zero()) > 0 ? [area] : [];
   });
-  const bands = countsBy(areas, area => {
+  const bands = areas.length !== leads.length ? [] : countsBy(areas, area => {
     const index = areaThresholds.findIndex(threshold => area.compare(threshold) < 0);
     return areaLabels[index < 0 ? areaLabels.length - 1 : index];
   }).sort((a, b) => areaLabels.indexOf(a.label) - areaLabels.indexOf(b.label));
+  const priority = areas.filter(area => area.compare(areaThresholds[1]) >= 0).length;
   const leaseExpirySummary: LeaseExpirySummary = {
     total: leads.length,
     truncated: !!sampleBoundary,
-    disclosedAreaSqm: areas.length ? areas.reduce((total, area) => total.add(area), Decimal.zero()).toNumber() : null,
+    disclosedAreaSqm: areas.length >= 3 ? areas.reduce((total, area) => total.add(area), Decimal.zero()).toNumber() : null,
     peakMonth: [...months].sort(byCount)[0] ?? null,
     submarkets, industries,
-    priorityCount: areas.filter(area => area.compare(areaThresholds[1]) >= 0).length,
+    priorityCount: priority >= 3 && (priority === leads.length || leads.length - priority >= 3) ? priority : null,
     followUps: expiryFollowUps(input),
   };
   const dimensions = [
@@ -146,10 +156,12 @@ function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBou
 }
 
 export async function readLeaseExpiryLeads(context: BusinessQueryContext, input: Input) {
-  if (!leaseExpiryReviewEnabled() || context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
+  if (context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
     throw new Error('QUERY_DENIED');
   const { actor, authority } = await requireCatalog(context);
-  if (actor.actorId !== actor.effectiveUserId) throw new Error('QUERY_DENIED');
+  const permissions = authority.permissions;
+  if (!permissions || (permissions.role !== 'editor' && permissions.role !== 'admin')
+    || !leaseExpiryReviewEnabled(permissions) || actor.actorId !== actor.effectiveUserId) throw new Error('QUERY_DENIED');
   const { client, request: { signal } } = context;
   const asOf = chinaToday(), limit = input.limit ?? 20;
   const submarkets = input.submarkets?.map(canonicalBusinessSubmarket);
@@ -163,6 +175,7 @@ export async function readLeaseExpiryLeads(context: BusinessQueryContext, input:
   if (error?.code === '42501' || data?.allowed === false) throw new Error('QUERY_DENIED');
   if (error) throw new Error('QUERY_READ_UNAVAILABLE');
   const { items, windowEnd, leaseRevision } = resultSchema.parse(data);
+  if (items.some(item => item.sourceKind !== 'live')) throw new Error('QUERY_DENIED');
   const leads = items.slice(0, limit);
   const sampleBoundary = items.length > limit ? `聚合仅涵盖按预计到期先后选取的前 ${leads.length} 条样本。` : undefined;
   const inventory = input.includeAlternatives ? await alternativeInventory(context, leads, input.buildingIds) : undefined;
@@ -178,7 +191,7 @@ export async function readLeaseExpiryLeads(context: BusinessQueryContext, input:
       const sourceId = `${entityId}/${key}/${lead.fingerprint}`;
       const original = lead.sourceFile ? { documentId: lead.sourceFile, version: lead.fingerprint,
         ...(lead.sourceSheet && { sheet: lead.sourceSheet }), ...(lead.sourceRow && { row: lead.sourceRow }) } : null;
-      sources.push({ id: sourceId, table: lead.sourceKind === 'live' ? 'lease_transactions' : 'lease_transactions_history',
+      sources.push({ id: sourceId, table: lead.sourceKind === 'live' ? 'lease_transactions_active_v1' : 'lease_transactions_history',
         recordId: lead.sourceId, field: key, entityId, recordVersion: lead.fingerprint, rawValue: value,
         unit: unit ?? 'text', period: null, recordedAt: null, businessAsOf: lead.sourceDate, original,
         verification: lead.sourceKind === 'history' ? 'historical' : 'database_only' });

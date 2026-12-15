@@ -106,7 +106,7 @@ function coversMarketUse(request: PitchMarketSource, signed: readonly PitchMarke
   });
 }
 
-export function readPitchSourceReceipt(deck: PitchDeck, actorId: string) {
+export function readPitchSourceReceipt(deck: Pick<PitchDeck, 'sourceRecordId' | 'sourceReceipt'> & { slides: { id: string; sourceRecordId?: string }[] }, actorId: string) {
   const receipt = deck.sourceReceipt;
   if (receipt === undefined) {
     if (deck.sourceRecordId || deck.slides.some(page => page.sourceRecordId)) throw new Error('PITCH_SOURCE_CHANGED');
@@ -164,5 +164,26 @@ export function extendPitchEvidenceReceipt(deck: PitchDeck, previous: SourceRece
     buildingIds: [], topics: [], markets: [], handoffPageIds: [], aiEvidence: [], language: deck.language, ...previous,
     recordId: deck.slides.some(page => page.locked) ? previous?.recordId ?? randomUUID() : randomUUID(),
     retrievedEvidence: mergeRetrievedEvidence(previous?.retrievedEvidence, references), evidencePages: [...merged.values()],
+  }, actorId);
+}
+
+/** Accumulate the verified scope of each completed page without round-tripping the entire deck. */
+export function appendPitchPageReceipt(page: PitchDeck, plan: PitchOutlinePlan, actual: PitchGeneratedSources | undefined,
+  actorId: string, prior?: { sourceRecordId: string; sourceReceipt: string; slideIds: string[] }) {
+  const next = issuePitchSourceReceipt(page, plan, actual, actorId);
+  if (!prior) return next;
+  const previous = readPitchSourceReceipt({ ...prior, slides: prior.slideIds.map(id => ({ id })) }, actorId)!;
+  const incoming = readPitchSourceReceipt(next, actorId);
+  if (previous.handoffFingerprint !== plan.handoffFingerprint || previous.projectId !== plan.projectId
+    || previous.language !== plan.language || JSON.stringify(previous.handoff) !== JSON.stringify(plan.handoff))
+    throw new Error('PITCH_SOURCE_CHANGED');
+  if (!incoming) return attach(next, previous, actorId);
+  const merge = <T>(a: T[] = [], b: T[] = []) => [...new Map([...a, ...b].map(item => [JSON.stringify(item), item])).values()];
+  return attach(next, {
+    ...previous, revision: randomUUID(), buildingIds: merge(previous.buildingIds, incoming.buildingIds),
+    topics: merge(previous.topics, incoming.topics), markets: merge(previous.markets, incoming.markets),
+    aiEvidence: merge(previous.aiEvidence, incoming.aiEvidence), handoffPageIds: merge(previous.handoffPageIds, incoming.handoffPageIds),
+    retrievedEvidence: mergeRetrievedEvidence(previous.retrievedEvidence, incoming.retrievedEvidence),
+    evidencePages: merge(previous.evidencePages, incoming.evidencePages),
   }, actorId);
 }

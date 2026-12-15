@@ -4,6 +4,7 @@
  * @description 提供租赁成交数据的填报、查询和进度追踪功能
  */
 
+import { adminSubmission } from "./adminSubmission";
 import { logAction } from "@/src/utils/audit";
 import { withImpersonationHeaders } from "@/src/services/impersonationHeaders";
 
@@ -19,7 +20,6 @@ import {
   cleanDistrict,
   cleanBuildingName,
 } from "../utils/dataCleaners";
-import { distance } from "fastest-levenshtein";
 
 const MAX_LEASE_RENT_PER_SQM_MONTH = 1000;
 
@@ -49,19 +49,6 @@ function validateEffectiveRentNotAboveFaceRent(
   }
 
   return null;
-}
-
-/**
- * 计算字符串相似度（0-1，1 表示完全相同）
- * @param str1 字符串 1
- * @param str2 字符串 2
- * @returns 相似度（0-1）
- */
-function calculateSimilarity(str1: string, str2: string): number {
-  const maxLen = Math.max(str1.length, str2.length);
-  if (maxLen === 0) return 1;
-  const dist = distance(str1, str2);
-  return 1 - dist / maxLen;
 }
 
 /**
@@ -111,241 +98,43 @@ export async function checkDuplicate(
   return checkFuzzyDuplicate(company, building, 0, quarter);
 }
 
-/**
- * 模糊检测重复成交记录（使用简单查询，不依赖 RPC）
- * @param company 企业名称
- * @param building 楼宇名称
- * @param area 成交面积（㎡）
- * @param quarter 季度（Q1-Q4）
- * @param excludeId 可选：排除的记录 ID（用于编辑模式，避免"自己撞自己"）
- * @param year 可选：成交年份。主填报流程会传入，用于避免跨年度误判重复。
- * @returns 重复检测结果，包含是否存在重复及重复记录列表
- */
+async function leaseRequestHeaders() {
+  const {data:{session}} = await supabase.auth.getSession();
+  if (!session?.access_token) throw new Error('请先登录');
+  return withImpersonationHeaders({Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'});
+}
+
+export async function searchMySubmissions(query: string, signal: AbortSignal): Promise<LeaseTransaction[]> {
+  const params = new URLSearchParams({q:query, mine:'1', limit:'200', include_count:'0'});
+  const response = await fetch('/api/lease-submission/fuzzy-search?'+params, {
+    headers:await leaseRequestHeaders(), signal, cache:'no-store',
+  });
+  if (!response.ok) throw new Error('成交搜索暂不可用');
+  const body = await response.json();
+  if (!Array.isArray(body.records)) throw new Error('成交搜索暂不可用');
+  return body.records;
+}
+
+/** Advisory only. An unavailable duplicate service must not prevent a valid submission. */
 export async function checkFuzzyDuplicate(
-  company: string,
-  building: string,
-  area: number,
-  quarter: string,
-  excludeId?: string,
-  year?: number,
+  company: string, building: string, area: number, quarter: string, excludeFamilyId?: string, year?: number,
 ): Promise<DuplicateCheckResult> {
-  // 参数验证
-  if (!company || !company.trim()) {
-    console.error("❌ [检测] 参数错误: 企业名称为空");
-    return { hasDuplicate: false, duplicates: [] };
-  }
-  if (!building || !building.trim()) {
-    console.error("❌ [检测] 参数错误: 楼宇名称为空");
-    return { hasDuplicate: false, duplicates: [] };
-  }
-  if (area === undefined || area === null || area <= 0) {
-    console.error("❌ [检测] 参数错误: 成交面积无效", area);
-    return { hasDuplicate: false, duplicates: [] };
-  }
-  if (!quarter || !quarter.trim()) {
-    console.error("❌ [检测] 参数错误: 季度为空");
-    return { hasDuplicate: false, duplicates: [] };
-  }
-  if (year !== undefined && (!Number.isInteger(year) || year <= 0)) {
-    console.error("❌ [检测] 参数错误: 成交年份无效", year);
-    return { hasDuplicate: false, duplicates: [] };
-  }
-
+  const empty = {hasDuplicate:false,duplicates:[]};
+  const period = /^(?:(\d{4}))?(Q[1-4])$/.exec(quarter);
+  const periodYear = year ?? Number(period?.[1]);
+  if (!company?.trim() || !building?.trim() || !Number.isFinite(area) || area<=0 ||
+    !period || !Number.isInteger(periodYear) || periodYear<=0) return empty;
   try {
-    console.log("🔍 [检测] 开始检测重复记录（使用简单查询）");
-    console.log("   - 企业:", company.trim());
-    console.log("   - 楼宇:", building.trim());
-    console.log("   - 面积:", area);
-    console.log("   - 年份:", year ?? "未限定");
-    console.log("   - 季度:", quarter.trim());
-    console.log("   - 排除ID:", excludeId || "无");
-
-    // 🔥 使用简单的 Supabase 查询，不依赖 RPC 函数
-    // 匹配规则：
-    // 1. 楼宇名称完全匹配
-    // 2. 企业名称包含匹配（使用 ilike）
-    // 3. 面积双向 ±50% 范围（见下方前端过滤逻辑）
-    // 4. 成交年份和季度匹配（主填报流程传入年份；旧调用保持向后兼容）
-
-    // 🔥 修复：使用更宽松的面积范围查询，然后在前端进行双向匹配
-    // 原因：数据库查询只能做单向范围过滤，双向匹配需要在前端实现
-    // 策略：查询时使用最小可能范围（输入面积的 33.3% 到 300%），确保不遗漏任何可能匹配的记录
-    // 例如：输入 250，历史记录 500
-    //   - 单向匹配：250 的 ±50% = 125-375（不包含 500 ❌）
-    //   - 双向匹配：500 的 ±50% = 250-750（包含 250 ✅）
-    //   - 因此查询范围需要扩大到能覆盖所有可能的双向匹配
-    const areaMin = area * 0.333; // 输入面积的 1/3（确保能匹配到"历史记录是输入面积 1.5 倍"的情况）
-    const areaMax = area * 3.0; // 输入面积的 3 倍（确保能匹配到"历史记录是输入面积 0.5 倍"的情况）
-
-    let query = supabase
-      .from("lease_transactions")
-      .select(
-        "id, company, new_building, area_sqm, transaction_year, transaction_quarter, transaction_date, submitter_name, submitter_id, created_at",
-      )
-      .eq("new_building", building.trim())
-      .eq("transaction_quarter", quarter.trim());
-
-    if (year !== undefined) {
-      query = query.eq("transaction_year", year);
-    }
-
-    query = query
-      .gte("area_sqm", areaMin)
-      .lte("area_sqm", areaMax)
-      .not("area_sqm", "is", null)
-      .order("created_at", { ascending: false })
-      .limit(50);
-
-    // 🔥 编辑模式：排除当前记录
-    if (excludeId) {
-      query = query.neq("id", excludeId);
-    }
-
-    const { data, error } = await query;
-
-    if (error) {
-      console.error("❌ [检测] 查询失败:", error);
-      console.warn("⚠️ [检测] 检测失败，但不阻止提交");
-      return {
-        hasDuplicate: false,
-        duplicates: [],
-      };
-    }
-
-    console.log("✅ [检测] 查询返回:", data ? `${data.length} 条` : "null");
-
-    // 🔥 在前端进行双向过滤：面积匹配 + 企业名称匹配
-    const companyLower = company.trim().toLowerCase();
-    const SIMILARITY_THRESHOLD = 0.5; // 相似度阈值 50%
-
-    const filteredData = (data || []).filter((row) => {
-      // ========== 步骤 1：面积双向匹配 ==========
-      const rowArea = row.area_sqm;
-      if (!rowArea || rowArea <= 0) return false;
-
-      // 双向匹配逻辑：
-      // 条件 A：新输入的面积在历史记录的 ±50% 范围内
-      const rowAreaMin = rowArea * 0.5;
-      const rowAreaMax = rowArea * 1.5;
-      const isInputInHistoryRange = area >= rowAreaMin && area <= rowAreaMax;
-
-      // 条件 B：历史记录的面积在新输入的 ±50% 范围内
-      const inputAreaMin = area * 0.5;
-      const inputAreaMax = area * 1.5;
-      const isHistoryInInputRange =
-        rowArea >= inputAreaMin && rowArea <= inputAreaMax;
-
-      // 满足任一条件即匹配
-      const areaMatches = isInputInHistoryRange || isHistoryInInputRange;
-
-      if (!areaMatches) return false;
-
-      // ========== 步骤 2：企业名称双向匹配 ==========
-      const rowCompanyLower = (row.company || "").toLowerCase();
-
-      // 策略 1：双向包含匹配
-      const hasInclusion =
-        rowCompanyLower.includes(companyLower) ||
-        companyLower.includes(rowCompanyLower);
-
-      // 策略 2：双向相似度匹配（防止手误）
-      const similarity = calculateSimilarity(companyLower, rowCompanyLower);
-      const isSimilar = similarity >= SIMILARITY_THRESHOLD;
-
-      const companyMatches = hasInclusion || isSimilar;
-
-      // 🔥 调试日志：记录匹配详情
-      if (companyMatches) {
-        console.log("🔍 [撞车匹配]");
-        console.log("   - 楼宇:", building.trim());
-        console.log("   - 年份:", row.transaction_year);
-        console.log("   - 季度:", quarter.trim());
-        console.log("   - 面积匹配:");
-        console.log("     • 用户输入:", area, "㎡");
-        console.log("     • 历史记录:", rowArea, "㎡");
-        console.log(
-          "     • 输入在历史范围内 [",
-          rowAreaMin.toFixed(0),
-          "-",
-          rowAreaMax.toFixed(0),
-          "]:",
-          isInputInHistoryRange ? "✅ 是" : "❌ 否",
-        );
-        console.log(
-          "     • 历史在输入范围内 [",
-          inputAreaMin.toFixed(0),
-          "-",
-          inputAreaMax.toFixed(0),
-          "]:",
-          isHistoryInInputRange ? "✅ 是" : "❌ 否",
-        );
-        console.log("   - 企业名称匹配:");
-        console.log("     • 用户输入:", companyLower);
-        console.log("     • 历史记录:", rowCompanyLower);
-        console.log("     • 包含匹配:", hasInclusion ? "✅ 是" : "❌ 否");
-        console.log(
-          "     • 相似度:",
-          (similarity * 100).toFixed(1) + "%",
-          isSimilar ? "✅ 达到阈值" : "❌ 未达到阈值",
-        );
-        console.log(
-          "     • 匹配策略:",
-          hasInclusion ? "包含匹配" : "相似度匹配",
-        );
-      }
-
-      return companyMatches;
+    const response = await fetch('/api/lease-submission/duplicate-check',{
+      method:'POST', headers:await leaseRequestHeaders(), signal:AbortSignal.timeout(4000),
+      body:JSON.stringify({p_company:company,p_building:building,p_area:area,p_year:periodYear,
+        p_quarter:period[2],p_exclude_family_id:excludeFamilyId ?? null}),
     });
-
-    console.log("🔍 [检测] 双向过滤后:", filteredData.length, "条");
-
-    const duplicates: LeaseTransaction[] = filteredData.map((row) => ({
-      id: row.id,
-      company: row.company,
-      new_building: row.new_building,
-      transaction_year: row.transaction_year ?? year ?? 0,
-      transaction_quarter: row.transaction_quarter,
-      transaction_date: row.transaction_date,
-      area_sqm: row.area_sqm,
-      submitter_name: row.submitter_name,
-      submitter_id: row.submitter_id,
-      created_at: row.created_at,
-      // 其他字段设为默认值
-      suspected_company_fullname: null,
-      enterprise_type: null,
-      industry: null,
-      sub_industry: null,
-      demand_type: null,
-      sub_market: null,
-      district: null,
-      building_grade: null,
-      old_address: null,
-      old_sub_market: null,
-      old_building_grade: null,
-      face_rent: null,
-      lease_term_months: null,
-      fit_out_months: null,
-      rent_free_months: null,
-      effective_rent: null,
-      remarks: null,
-    }));
-
-    console.log(
-      "🔍 [检测] 最终结果:",
-      duplicates.length > 0 ? `发现 ${duplicates.length} 条相似记录` : "无重复",
-    );
-
-    return {
-      hasDuplicate: duplicates.length > 0,
-      duplicates,
-    };
-  } catch (error) {
-    console.error("❌ [检测] 发生异常:", error);
-    console.warn("⚠️ [检测] 检测异常，但不阻止提交");
-    return {
-      hasDuplicate: false,
-      duplicates: [],
-    };
+    if (!response.ok) return empty;
+    const data = await response.json();
+    return Array.isArray(data?.duplicates) ? {hasDuplicate:data.duplicates.length>0,duplicates:data.duplicates} : empty;
+  } catch {
+    return empty;
   }
 }
 
@@ -580,7 +369,7 @@ export async function submitTransaction(
 
 /** Recover an older personal record after it falls outside the 200-row list. */
 export async function readOwnLeaseForRecovery(userId: string, recordId: string, signal: AbortSignal): Promise<LeaseTransaction | null> {
-  const { data, error } = await supabase.from('lease_transactions').select('*')
+  const { data, error } = await supabase.from('lease_transactions_active_v1').select('*')
     .eq('submitter_id', userId).eq('id', recordId).abortSignal(signal).maybeSingle();
   if (error) throw new Error('暂时无法读取上次编辑的成交记录');
   return data as LeaseTransaction | null;
@@ -604,7 +393,7 @@ export async function getMySubmissions(
   }
   try {
     const { data, error } = await supabase
-      .from("lease_transactions")
+      .from("lease_transactions_active_v1")
       .select("*")
       .eq("submitter_id", userId.trim())
       .order("created_at", { ascending: false })
@@ -761,11 +550,6 @@ export async function updateTransaction(
   userId: string,
   expectedUpdatedAt?: string,
 ): Promise<SubmissionResult> {
-  console.log("🚀🚀🚀 [DEBUG] updateTransaction 函数被调用了！");
-  console.log("   - ID:", id);
-  console.log("   - userId:", userId);
-  console.log("   - transaction:", transaction);
-
   try {
     // ========== 参数验证 ==========
     if (!id || !id.trim()) {
@@ -833,7 +617,7 @@ export async function updateTransaction(
     const isAdmin = roleRow?.role === "admin";
 
     const { data: existing, error: fetchError } = await supabase
-      .from("lease_transactions")
+      .from("lease_transactions_active_v1")
       .select("submitter_id, face_rent, effective_rent, new_building, updated_at")
       .eq("id", id.trim())
       .single();
@@ -980,7 +764,7 @@ export async function updateTransaction(
 
     // An empty edit date carries no date change, including older form payloads.
     if (transaction.transaction_date != null) {
-      cleanedData.transaction_date = transaction.transaction_date;
+      cleanedData.transaction_date = transaction.transaction_date || null;
     }
 
     // ========== 季度格式标准化 ==========
@@ -1025,62 +809,27 @@ export async function updateTransaction(
       }
     }
 
-    // ========== 执行更新 ==========
-    console.log("🔍 [更新记录] 开始更新");
-    console.log("   - ID:", id.trim());
-    console.log("   - ID 类型:", typeof id);
-    console.log("   - 用户 ID:", userId.trim());
-    console.log("   - 更新数据:", JSON.stringify(cleanedData, null, 2));
-
-    let updateQuery = supabase
-      .from("lease_transactions")
-      .update(cleanedData)
-      .eq("id", id.trim());
-
-    if (expectedUpdatedAt) {
-      updateQuery = updateQuery.eq("updated_at", expectedUpdatedAt);
-    }
-
-    const { data, error } = await updateQuery.select();
-
-    console.log("🔍 [更新结果]");
-    console.log("   - error:", error);
-    console.log("   - data:", data);
-    console.log("   - data 类型:", typeof data);
-    console.log("   - data 长度:", data ? data.length : "null");
-
-    if (error) {
-      console.error("❌ [更新失败] Supabase 错误:", error);
-      return {
-        success: false,
-        error: `数据库更新失败: ${error.message}`,
-      };
-    }
-
-    // 🔥 修复：检查返回的数据
-    if (!data || data.length === 0) {
-      console.error("❌ [更新失败] 返回数据为空");
-      console.error("   - 可能原因 1: ID 不存在");
-      console.error("   - 可能原因 2: RLS 策略阻止了更新");
-      console.error("   - 可能原因 3: 记录在编辑期间已被其他用户更新");
-      return {
-        success: false,
-        error: expectedUpdatedAt
-          ? "该记录已被其他人修改，请返回列表刷新后重新编辑，避免覆盖最新数据。"
-          : "更新失败：未找到匹配的记录",
-      };
-    }
-
-    if (data.length > 1) {
-      console.warn("⚠️ [警告] 更新了多条记录:", data.length);
-    }
-
-    console.log("✅ [更新成功] 返回数据:", data[0]);
-
-    return {
-      success: true,
-      data: data[0] as LeaseTransaction,
+    const request = {
+      p_source_id: id.trim(),
+      p_expected_updated_at: expectedUpdatedAt ?? existing.updated_at,
+      p_patch: cleanedData,
+      ...(transaction.modification_reason && {p_reason:transaction.modification_reason}),
+      p_request_id: crypto.randomUUID(),
     };
+    if (isAdmin) {
+      const revised = await adminSubmission<LeaseTransaction>('lease-submission/revise',request,userId);
+      return {success:true,data:revised};
+    }
+    const { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
+    if (error || !data?.id) {
+      return {
+        success: false,
+        error: error?.message === 'LEASE_VERSION_CONFLICT'
+          ? "该记录已被其他人修改，请返回列表刷新后重新编辑，避免覆盖最新数据。"
+          : "成交修改未保存，请核对记录或刷新后重试。",
+      };
+    }
+    return { success: true, data: data as LeaseTransaction };
   } catch (error) {
     const message = error instanceof Error ? error.message : "未知错误";
     return {
@@ -1125,7 +874,7 @@ export async function getWeeklyProgress(
 
     // ========== 查询本周提交数 ==========
     const { count, error } = await supabase
-      .from("lease_transactions")
+      .from("lease_transactions_active_v1")
       .select("*", { count: "exact", head: true })
       .eq("submitter_id", userId.trim())
       .gte("created_at", weekStart.toISOString())

@@ -87,8 +87,10 @@ describe('商业模板和图表', () => {
       const section = items.filter(item => item.transform[4] > 680 && item.transform[5] <= 540 - heading.box.y && item.transform[5] > 540 - body.box.y - body.box.h);
       expect(section.length).toBeGreaterThanOrEqual(3);
       expect(section.map(item => item.str).join(' ')).not.toContain('…');
-      const lastHeading = section[1];
-      const firstBody = section[2];
+      // Chrome can split one baseline into Latin and CJK font runs.
+      const baselines = section.filter((item, i) => !i || Math.abs(item.transform[5] - section[i - 1].transform[5]) > 2);
+      const lastHeading = baselines[1];
+      const firstBody = baselines[2];
       expect(lastHeading.transform[5] - firstBody.transform[5]).toBeGreaterThan(firstBody.height);
     }
   });
@@ -101,8 +103,9 @@ describe('商业模板和图表', () => {
     for (const station of ['Guomao', 'Jintaixizhao', 'Wangjing']) {
       const mark = page.marks.find(item => item.kind === 'text' && item.text === station);
       if (mark?.kind !== 'text') throw new Error(`缺少站名 ${station}`);
-      const label = items.find(item => Math.abs(item.transform[5] - (540 - mark.box.y - 1.02 * mark.size)) < .1 &&
-        item.transform[4] >= mark.box.x && item.transform[4] + item.width <= mark.box.x + mark.box.w + .1);
+      const label = items.find(item => item.str === station && 540 - item.transform[5] >= mark.box.y - 1 &&
+        540 - item.transform[5] <= mark.box.y + mark.box.h + 1 &&
+        item.transform[4] >= mark.box.x - 1 && item.transform[4] + item.width <= mark.box.x + mark.box.w + 1);
       expect(label?.str).toBe(station);
     }
     const edgeStation = { ...slide, routes: [{ ...slide.routes[0], points: [{ x: 0, y: 100, station: 'Jintaixizhao' }, { x: 100, y: 100, station: 'Jintaixizhao' }] }] };

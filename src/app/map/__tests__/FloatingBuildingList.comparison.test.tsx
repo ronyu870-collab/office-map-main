@@ -194,3 +194,9 @@ it('counts the first 20 stock projects for handoff and responds to a future-only
   expect(screen.getByRole('status')).toHaveTextContent('请选择存量楼宇加入 Pitch');
   expect(screen.queryByRole('link', { name: /加入 Pitch/ })).not.toBeInTheDocument();
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

@@ -140,3 +140,9 @@ it('keeps the same frame after token renewal and a transient check failure, then
   await waitFor(() => expect(frame).not.toBeInTheDocument());
   expect(screen.getByText('访问状态已变化，请重新登录或重试。')).toBeVisible();
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

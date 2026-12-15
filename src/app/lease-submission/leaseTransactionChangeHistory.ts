@@ -9,7 +9,7 @@ export interface LeaseFieldChange {
   afterText: string;
 }
 
-const FIELD_CONFIG = [
+export const FIELD_CONFIG = [
   ['company', '企业名称'],
   ['suspected_company_fullname', '疑似企业全称'],
   ['enterprise_type', '企业类型'],

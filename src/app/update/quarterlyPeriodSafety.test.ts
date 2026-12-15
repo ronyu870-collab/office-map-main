@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { futureRows } from '@/src/components/admin/quarterly-report/model';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -19,10 +20,22 @@ describe('quarterly period safety', () => {
     expect(manager).toContain("supabase.rpc('set_current_submission_period_v2'");
     expect(manager).toMatch(/\.eq\(['"]record_year['"], year\)/);
     expect(manager).toMatch(/\.eq\(['"]record_quarter['"], quarter\)/);
-    expect(manager).toMatch(/\.eq\(['"]is_entered_market['"], false\)/);
-    expect(manager).toMatch(/\.eq\(['"]project_type['"], ['"]stock['"]\)/);
-    expect(manager).toMatch(/\.eq\(['"]launch_year['"], String\(year\)\)/);
-    expect(manager).toMatch(/\.eq\(['"]launch_quarter['"], `Q\$\{quarter\}`\)/);
+    expect(manager).toMatch(/\.not\(['"]is_entered_market['"],\s*['"]is['"],\s*true\)/);
+    expect(manager).toMatch(/\.eq\(['"]project_type['"],\s*['"]stock['"]\)/);
+  });
+
+  it('retains tracked supply and only includes previously entered projects for the selected launch or submission quarter', () => {
+    const project = { name:'未来项目', grade:'A', submarket:'CBD', launch_year:'2026', launch_quarter:'Q4', is_entered_market:true };
+    const projects = [
+      {...project,id:'current'},
+      {...project,id:'old',launch_year:'2025'},
+      {...project,id:'earlier',launch_quarter:'Q3'},
+      {...project,id:'tracked',launch_year:'2027',launch_quarter:'H1',is_entered_market:false},
+    ];
+    const submissions = [{id:'s',future_supply_id:'old',record_year:2026,record_quarter:3,created_at:'2026-08-15T01:00:00Z'}];
+    const ids = (quarter:number) => futureRows({year:2026,quarter},projects,submissions,[],[]).map(p=>p.id).sort();
+    expect(ids(4)).toEqual(['current','tracked']);
+    expect(ids(3)).toEqual(['earlier','old','tracked']);
   });
 
   it('keeps future-supply drafts stable across assignment-id rollover', () => {

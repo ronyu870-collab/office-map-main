@@ -79,7 +79,7 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   if (use === 'market') return market ?? pitchPhotos.headquarters;
   if (use === 'cover') {
     if (scenario === 'quarterly-brief') return pitchPhotos.twilight;
-    if (scenario === 'single-building' || scenario === 'leasing-agency') return market ?? pitchPhotos.headquarters;
+    if (scenario === 'single-building' || scenario === 'landlord-leasing') return market ?? pitchPhotos.headquarters;
     return market && market !== pitchPhotos.cbd ? market : pitchPhotos.dawn;
   }
   if (/ESG|露台|绿色/i.test(topic)) return pitchPhotos.terrace;
@@ -88,7 +88,7 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   if (/金融|投行|交易|finance/i.test(topic)) return pitchPhotos.finance;
   if (/医药|制药|生命科学|pharma/i.test(topic)) return pitchPhotos.lifeScience;
   if (/科技|互联网|研发|technology/i.test(topic)) return pitchPhotos.tech;
-  return market ?? (scenario === 'leasing-agency' ? pitchPhotos.lobby : pitchPhotos.boardroom);
+  return market ?? (scenario === 'landlord-leasing' ? pitchPhotos.lobby : pitchPhotos.boardroom);
 }
 
 export function pitchMediaFromAsset(asset: MediaAsset, language?: string, fallback?: PitchMedia): PitchMedia {

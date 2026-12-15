@@ -88,7 +88,8 @@ describe('document integrity through guided generation and export', () => {
     expect(deck.generation).toMatchObject({ engineMode: 'ai', enriched: true, fallback: true, fallbackPageIds: [rule.id] });
     const protectedOriginal = original.slides.find(page => page.id === rule.id)!;
     const protectedAfter = deck.slides.find(page => page.id === rule.id)!;
-    expect({ ...protectedAfter, speakerNotes: undefined }).toEqual({ ...protectedOriginal, speakerNotes: undefined });
+    expect({ ...protectedAfter, speakerNotes: undefined }).toMatchObject({ ...protectedOriginal, speakerNotes: undefined,
+      generationStatus: 'failed', failureMessage: expect.any(String) });
     expect(protectedAfter.speakerNotes).toContain('禁止未经审批的报销');
     expect(protectedAfter.speakerNotes).toContain('转场：接着看「整理审批记录」');
     expect(deck.slides.find(page => page.id === operational.id)).toMatchObject({
@@ -121,7 +122,8 @@ describe('document integrity through guided generation and export', () => {
     }] });
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: [pageId] });
-    expect(deck.slides).toEqual(original.slides);
+    expect(deck.slides).toMatchObject(original.slides);
+    expect(deck.slides.find(page => page.id === pageId)).toMatchObject({ generationStatus: 'failed', failureMessage: expect.any(String) });
   });
 
   it('rejects a new permission in a different section of the same policy', async () => {
@@ -185,14 +187,16 @@ describe('document integrity through guided generation and export', () => {
     expect(new Set(deck.slides.map(page => page.id)).size).toBe(deck.slides.length);
   });
 
-  it('fails explicitly when the combined attachments exceed page capacity', async () => {
+  it('summarizes oversized combined attachments within the outline limit', async () => {
     const materials = Array.from({ length: 6 }, (_, document) => ({
       name: `批次${document + 1}.md`,
       text: [`# 手册批次${document + 1}`, ...Array.from({ length: 24 }, (_, page) =>
         `## 第${page + 1}节\n第${document + 1}批的验收记录由当班编制。`)].join('\n---\n'),
     }));
-    await expect(outline({ prompt: '合并这些手册做一份培训 PPT', intake: { answers: [], materials } }))
-      .rejects.toThrow('PITCH_DOCUMENT_TOO_MANY_PAGES');
+    const plan = await outline({ prompt: '合并这些手册做一份培训 PPT', intake: { answers: [], materials } });
+    expect(plan.slides.length).toBeLessThanOrEqual(30);
+    expect(plan.intake?.materials).toHaveLength(6);
+    expect(plan.intake?.materials.at(-1)?.text).toContain('第6批的验收记录');
   });
 
   it('infers mixed document language from every attachment and keeps non-primary text before the first heading', async () => {
@@ -267,7 +271,7 @@ describe('remaining document audit cases', () => {
     });
     expect(deck.generation).toMatchObject({ enriched: true, fallback: true });
     expect(deck.slides[0].speakerNotes).toContain('开场先介绍演练安排');
-    expect(deck.slides.slice(1)).toEqual(original.slides.slice(1));
+    expect(deck.slides.slice(1)).toMatchObject(original.slides.slice(1));
   });
 
   it('keeps both languages in faithful-mode slides, PDF, PPTX and notes', async () => {
@@ -356,7 +360,7 @@ describe('materials confirmation and preserved drafts', () => {
       commercialSources: false, prompt: comparison,
       answers: [{ questionId: 'general-focus', optionIds: ['takeaways'] }],
     }), { ports: () => external });
-    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-document' } });
+    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-business' } });
     const plan = await planPitchOutline(interview.planInput, external);
     const deck = await generateDeckFromOutline(plan, external, { write: async () => { throw new DOMException('Timeout', 'TimeoutError'); } });
     expect(deck.generation?.fallback).toBe(true);

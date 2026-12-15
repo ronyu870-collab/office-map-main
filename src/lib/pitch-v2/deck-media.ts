@@ -1,5 +1,5 @@
 import { mediaTermsMatch, searchMediaCatalog, type MediaAsset, type MediaCategory, type MediaSearch } from '@/src/lib/media-library/catalog';
-import { configuredMediaPrefix, isMediaImageUrl } from '@/src/lib/media-library/urls';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { isPlausiblePitchImage, pitchMediaIdentity, pitchSlideImageUrls, pitchSlideImages } from './image-source';
 import { matchPitchPhoto, pitchMediaCatalog, pitchMediaFromAsset } from './media-catalog';
 import { isNonOfficePitchScenario } from './scenarios';
@@ -111,17 +111,17 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       if (!image) return;
       const real = authorized.has(image.src);
       const owner = options.primaryPhotoPages?.get(image.src);
-      if (real && (!owner || owner === slide.id) && unused(image.src)) return claim(image);
+      if (real && slide.kind !== 'cover' && (!owner || owner === slide.id) && unused(image.src)) return claim(image);
       if (real && slide.kind !== 'cover') {
         const alternative = options.authorizedAlternatives?.get(image.src)?.find(photo =>
           unused(photo.src) && (!options.primaryPhotoPages?.has(photo.src) || options.primaryPhotoPages.get(photo.src) === slide.id)
           && isPlausiblePitchImage(photo.src) && !isMediaImageUrl(photo.src));
-        // If a building has only one cleared photo, it can appear on both property pages.
-        return claim(alternative ?? image);
+        return alternative ? claim(alternative) : undefined;
       }
-      // Offline installations keep the bundled property reference for named buildings.
-      if (!configuredMediaPrefix() && market && slide.kind === 'spotlight' && localArt.has(image.src) && unused(image.src))
-        return claim(pitchMediaSchema.parse(image));
+      // A stock image is never evidence of a specific building.
+      if (slide.kind === 'spotlight' || (!options.templateFallbacks && (
+        slide.kind === 'dual-showcase' || slide.kind === 'property-gallery' || slide.kind === 'monograph-spread'
+        || slide.kind === 'project-highlights'))) return;
       const replaceable = real || localArt.has(image.src) || isMediaImageUrl(image.src);
       if (!replaceable) return unused(image.src) ? claim(image) : undefined;
       const mark = marks.find(mark => mark.media.src === image.src);
@@ -151,7 +151,9 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
     if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') {
       return { ...slide, properties: slide.properties.map(property => {
         const market = 'submarket' in property ? property.submarket : property.facts.find(({ label }) => /商圈|submarket/i.test(label))?.value;
-        const reference = property.image ?? { ...matchPitchPhoto({ scenario: deck.scenario, submarket: market, use: 'market' }), illustrative: true };
+        const reference = property.image ?? (options.templateFallbacks
+          ? { ...matchPitchPhoto({ scenario: deck.scenario, submarket: market, use: 'market' }), illustrative: true }
+          : undefined);
         return { ...property, image: assign(reference, market, property.name) };
       }) } as PitchSlide;
     }
@@ -177,6 +179,7 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       const images = slots.length ? slots.map((fallback, i) => slide.images?.[i] ?? fallback) : slide.images;
       return images?.length ? { ...slide, images: images.flatMap((image, i) => assign(image, undefined, gallery ? slide.sections[i].heading : undefined) ?? []) } : slide;
     }
+    if (slide.kind === 'spotlight' && !slide.image) return { ...slide, variant: 'data-only' };
     const implicit = marks.find(mark => localArt.has(mark.media.src))?.media;
     if ('image' in slide || implicit) {
       const image = 'image' in slide ? slide.image : undefined;
@@ -261,14 +264,15 @@ export function recommendPitchBlockMedia(deck: PitchDeck, slide: PitchSlide, pat
   const implicit = !block.image && path === 'image' && slide.kind !== 'monograph-spread';
   const mark = implicit && marks.length === 1 ? marks[0]
     : marks.find(mark => mark.media === block.image) ?? marks.find(mark => mark.media.src === block.image?.src);
-  if (implicit && !mark) return;
+  if (implicit && !mark && !block.building) return;
   const used = new Set(deck.slides.flatMap(pitchSlideImageUrls).map(pitchMediaIdentity));
   const available = (src: string) => !used.has(pitchMediaIdentity(src)) && isPlausiblePitchImage(src);
   const real = realPhotos.find(photo => available(photo.src) && !photo.illustrative && !isMediaImageUrl(photo.src));
   if (real) return block.replace(real);
-  // Retain a current building photo when the authorized catalog has no alternative for that building.
-  if (block.building && block.image && !block.image.illustrative && !isMediaImageUrl(block.image.src)
-    && !localArt.has(block.image.src)) return;
+  if (block.building) {
+    if (slide.kind === 'spotlight' && block.image?.illustrative) return { ...slide, variant: 'data-only', image: undefined };
+    return;
+  }
   const publicSlide = { ...slide, title: publicPitchModelText(slide.title, true),
     subtitle: slide.subtitle ? publicPitchModelText(slide.subtitle, true) : undefined };
   const sibling = pitchSlideImages(slide).find(photo => photo && photo.src !== block.image?.src && isMediaImageUrl(photo.src));

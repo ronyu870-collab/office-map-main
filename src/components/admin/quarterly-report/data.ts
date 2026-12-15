@@ -1,8 +1,9 @@
+import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
 import { fetchAllSubmissionPages } from '../submissionReliability';
-import { buildReport, previousPeriod, type Building, type MetricRow, type Period, type User } from './model';
+import { futureRows, type SupplyProject, type SupplySubmission, type SupplyAssignment, buildReport, previousPeriod, type Building, type MetricRow, type Period, type User } from './model';
 
-export async function loadReport(period: Period) {
+export async function loadReport(period: Period, config?: SystemConfig) {
   const previous = previousPeriod(period);
   const capturedAt = new Date().toISOString();
   // Fix the upper submission timestamp before pagination. A later insert cannot shift these pages.
@@ -17,5 +18,21 @@ export async function loadReport(period: Period) {
     fetchAllSubmissionPages<User>((from, to) => supabase.from('user_roles').select('user_id,chinese_name,full_name').order('user_id').range(from, to)),
   ]);
   // No user/assignment filter, current-activity filter, draft fallback or cross-quarter carry-forward.
-  return buildReport({ period, submissions, previousMetrics, buildings, users, capturedAt });
+  return buildReport({ period, submissions, previousMetrics, buildings, users, capturedAt }, config);
+}
+
+export async function loadFutureSupply(period: Period, config: SystemConfig) {
+  const capturedAt = new Date().toISOString();
+  const [projects, submissions, assignments, users] = await Promise.all([
+    fetchAllSubmissionPages<SupplyProject>((from,to) => supabase.from('future_supplies')
+      .select('id,name,grade,submarket,launch_year,launch_quarter,total_area,owner,is_entered_market').order('id').range(from,to)),
+    fetchAllSubmissionPages<SupplySubmission>((from,to) => supabase.from('future_supply_submissions').select('*')
+      .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
+      .order('created_at').order('id').range(from,to)),
+    fetchAllSubmissionPages<SupplyAssignment>((from,to) => supabase.from('future_supply_assignments')
+      .select('future_supply_id,user_id,user_name').eq('record_year', period.year).eq('record_quarter', period.quarter)
+      .order('created_at').order('id').range(from,to)),
+    fetchAllSubmissionPages<User>((from,to) => supabase.from('user_roles').select('user_id,chinese_name,full_name').order('user_id').range(from,to)),
+  ]);
+  return { period, capturedAt, submissions, rows: futureRows(period, projects, submissions, assignments, users, config.submarket_order) };
 }

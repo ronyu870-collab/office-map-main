@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useSystemConfig } from '@/src/lib/system-config/client';
 import { parseLeasePaste, pasteLabels, type PasteValue, type PasteField } from '../parseLeasePaste';
 import { searchLeaseCompanies } from '@/src/services/leaseCompanyLookupClient';
 import { Button } from '@/src/components/ui';
@@ -12,6 +13,7 @@ type Props = {
 };
 
 export function LeasePasteEntry({ text, setText, buildings, current, apply }: Props) {
+  const { demand_types } = useSystemConfig().industry_dictionary;
   const panel = React.useRef<HTMLDetailsElement>(null);
   const resumePaste = React.useRef(Boolean(text));
   React.useEffect(() => { if (resumePaste.current && panel.current) panel.current.open = true; }, []);
@@ -22,7 +24,7 @@ export function LeasePasteEntry({ text, setText, buildings, current, apply }: Pr
   const [matching, setMatching] = React.useState(false);
   React.useEffect(() => () => lookup.current?.abort(), []);
   const preview = async () => {
-    const next = parseLeasePaste(text, buildings);
+    const next = parseLeasePaste(text, buildings, new Date(), demand_types);
     const source = next.values.find(item => item.field === 'company');
     const controller = new AbortController();
     lookup.current?.abort(); lookup.current = controller;

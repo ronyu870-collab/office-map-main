@@ -125,6 +125,9 @@ export type AiReportListItem = {
 };
 
 export type QuarterlyEditionSummary = {
+  publicationSource?: 'dynamic';
+  title?: string;
+  coverImageUrl?: string | null;
   edition: string;
   periodLabel: string;
   headline: string;
@@ -153,6 +156,8 @@ export type ResearchPublicationItem = {
     headline: string;
     summary: string;
     href: string;
+    title?: string;
+    coverImageUrl?: string | null;
     compareHref?: string;
     metrics: Array<{ label: string; value: string }>;
   }>;

@@ -1,3 +1,4 @@
+import { officialVacancyPercent } from '@/src/lib/quarterly';
 import 'server-only';
 import { createHash } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -461,9 +462,9 @@ export async function loadAiWebReport(
           const prev = citedById.get(idKey);
           const textVal = (key: string) => row.cells[key]?.kind === 'text' ? row.cells[key].value : null;
           const numVal = (key: string) => row.cells[key]?.kind === 'number' ? row.cells[key].value.numeric : null;
-          const rawVacancy = numVal('vacancy');
+          const rawVacancy = officialVacancyPercent(numVal('vacancy') ?? NaN);
           const rent = numVal('netEffectiveRent') ?? numVal('rent');
-          const vacancyRate = rawVacancy !== null ? roundMetric(rawVacancy <= 1 ? rawVacancy * 100 : rawVacancy, 1) : null;
+          const vacancyRate = rawVacancy !== null ? roundMetric(rawVacancy, 1) : null;
           const totalAreaSqm = numVal('totalArea');
           const hasMetrics = rent !== null || vacancyRate !== null || totalAreaSqm !== null;
           const samePeriod = !!prev && prev.latestPeriod === latestPeriod;

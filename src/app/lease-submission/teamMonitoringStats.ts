@@ -1,4 +1,4 @@
-import { isExcludedFromTeamView } from '@/src/config/demoMode';
+import { DEFAULT_SYSTEM_CONFIG, isExcludedFromTeamView } from '@/src/lib/system-config/defaults';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 
 export interface TeamBroker {
@@ -49,9 +49,10 @@ export function aggregateTeamWeeks(
   submissions: Pick<LeaseTransaction, 'submitter_id' | 'created_at'>[],
   weeks: WeekRange[],
   currentWeek: number,
+  exclusions = DEFAULT_SYSTEM_CONFIG.team_monitor_exclusions,
 ): BrokerWeeklyStats[] {
   const totalRequired = Math.max(0, currentWeek - 1) * 2;
-  const activeBrokers = brokers.filter(({ name }) => !isExcludedFromTeamView(name));
+  const activeBrokers = brokers.filter(({ name, user_id }) => !isExcludedFromTeamView(name, user_id, exclusions));
   const counts = new Map(activeBrokers.map(({ user_id }) => [user_id, { total: 0, weekly: new Map<number, number>() }]));
   const bounds = weeks.map(({ startDate, endDate, weekNumber }) => ({ start: startDate.getTime(), end: endDate.getTime(), weekNumber }));
 

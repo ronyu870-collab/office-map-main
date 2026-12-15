@@ -12,6 +12,7 @@ export const POST = withPitchRequest(async context => {
   if (!brief) return pitchJson({ error: '当前资料无法交由 AI 调整，大纲已保留。' }, 422);
   const proposal = await pitchOutlineEditing(context, brief, input.data.scenario);
   if (!proposal) return pitchJson({ error: '暂时无法调整大纲，原大纲已保留。请重试。' }, 503);
+  context.request.signal.throwIfAborted();
   const result = applyOutlineEdit(input.data, proposal, randomUUID);
   if (!result) return pitchJson({ error: '本次未能调整大纲。原大纲已保留，可换个说法再试。' }, 422);
   return pitchJson(result);

@@ -24,12 +24,13 @@ export function InterviewNotices({ notices }: { notices?: PitchInterviewProgress
   </aside>;
 }
 
-export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onReviewFirstRound, onAnswer, onSubmit, onCancel }: {
+export function GuidedInterview({ progress, language = 'zh', stage, locked, error, onRetry, onReviewFirstRound, onAnswer, onSubmit, onCancel }: {
   progress: PitchInterviewProgress;
   language?: PitchLanguage;
   stage: StudioRequestStage | null;
   locked: boolean;
   error: string;
+  onRetry?: () => void;
   onReviewFirstRound: (reviewing: boolean) => void;
   onAnswer: (answer: PitchInterviewAnswer) => void;
   onSubmit: (action: InterviewAction) => void;
@@ -45,7 +46,7 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
   const questions = reviewing ? firstRound : progress.questions;
   useEffect(() => { heading.current?.focus(); }, [round]);
   const disabled = locked || Boolean(stage);
-  const general = progress.scenario === 'general-document';
+  const general = (progress.scenario === 'general-document' || progress.scenario === 'general-business');
   const isFinal = general || round === 2 || Boolean(prepared);
   return <div className={styles.interview}>
     {!reviewing && firstRound.length > 0 && <div className={styles.interviewNav}>
@@ -81,20 +82,20 @@ export function GuidedInterview({ progress, language = 'zh', stage, locked, erro
                 }}>{option.label}</button>)}
             </div>
             <input type="text" aria-label={question.prompt + ' 补充'} value={answer.text ?? ''} maxLength={1000}
-              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：报到流程：先领取工牌，再开通账号' : '补充一句（选填）'}
+              placeholder={question.id === 'general-focus' ? '补写具体内容，例如：首轮看房只选地铁步行 10 分钟内的项目' : '补充一句（选填）'}
               onChange={event => onAnswer({ ...answer, recommendations: dynamic ? answer.recommendations ?? [] : undefined,
                 text: event.target.value })} />
           </fieldset>;
         })}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error} {onRetry && <button type="button" disabled={disabled} onClick={onRetry}>重试</button>}</p>}
       <div className={styles.interviewActions}>
-        {!reviewing && !isFinal && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('outline')}>查看蓝图</button>}
+        {!reviewing && !isFinal && <button type="button" className={styles.textAction} disabled={disabled} onClick={() => onSubmit('outline')}>查看大纲</button>}
         {!reviewing && <button type="button" className={styles.textAction} disabled={disabled}
           onClick={() => onSubmit('direct')}>跳过直接生成</button>}
         {stage && onCancel && <button type="button" className={styles.textAction} onClick={onCancel}>取消生成</button>}
         <button className={styles.primary} disabled={disabled}>
-          {stage ?? (reviewing ? '返回第 2 轮' : isFinal ? '查看蓝图' : '继续')} <ArrowRight size={18} aria-hidden="true" />
+          {stage ?? (reviewing ? '返回第 2 轮' : isFinal ? '查看大纲' : '继续')} <ArrowRight size={18} aria-hidden="true" />
         </button>
       </div>
     </form>

@@ -24,6 +24,7 @@ export default async function SharedPitchPage({ params }: { params: Promise<{ sh
     return <PitchShareMessage temporary />;
   }
   if (snapshot?.status === 'locked') return <ShareUnlock shareId={id} />;
+  if (snapshot?.status === 'expired' || snapshot?.status === 'revoked') return <PitchShareMessage status={snapshot.status} />;
   if (snapshot?.status !== 'ready') return <PitchShareMessage />;
   return <PitchPresentation key={id} mode="client" deck={snapshot.deck} expiresAt={snapshot.expiresAt}
     shareId={id} allowPdf={snapshot.allowPdf} allowTourBooking={snapshot.allowTourBooking} />;

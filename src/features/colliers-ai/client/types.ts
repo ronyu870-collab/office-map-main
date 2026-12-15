@@ -12,7 +12,7 @@ import type { BusinessState } from '../server/memory';
 
 export type { BrochureMatrix, ConversationSummary, KnowledgeCitation };
 
-export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'actor' | 'cohort' | 'global' }) & {
+export type ColliersAiStatus = ({ enabled: false; rollout: 'off' } | { enabled: true; rollout: 'global' }) & {
   model: { role: string } & ({ available: true; provider: string } | { available: false; reason: string });
   briefImageAvailable: boolean;
   briefImageStatus?: VisionReadiness;
@@ -39,7 +39,7 @@ export type LeaseExpirySummary = {
   peakMonth: LeaseExpiryCount | null;
   submarkets: LeaseExpiryCount[];
   industries: LeaseExpiryCount[];
-  priorityCount: number;
+  priorityCount: number | null;
   followUps: { label: string; question: string }[];
 };
 
@@ -85,15 +85,16 @@ export { TOOL_LABELS } from '../tool-labels';
 export function formatToolCell(cell: ToolTablePayload['rows'][number]['cells'][string] | undefined, unit: string | null) {
   if (!cell) return '—';
   if (cell.kind === 'unknown') {
-    if (cell.reason === 'disclosure_threshold') return '受控不披露';
-    if (cell.reason === 'no_valid_sample') return '无有效样本';
-    if (cell.reason === 'no_common_valid_sample') return '无共同有效样本';
+    if (cell.reason === 'disclosure_threshold') return '—';
+    if (cell.reason === 'no_valid_sample') return '—';
+    if (cell.reason === 'no_common_valid_sample') return '—';
     return { missing: '—', invalid: '数据无效', conflict: '来源冲突', unverified: '未核验' }[cell.state];
   }
   return cellText(cell, unit) || '—';
 }
 
 export function formatUnitLabel(unit?: string | null): string {
+  if (unit === 'CNY/m2/day') return '元/㎡/天';
   return unit ? units[unit] ?? unit : '';
 }
 
@@ -108,10 +109,10 @@ export function formatPeriodLabel(period: Evidence['period']): string {
   return '—';
 }
 
-export const STARTER_PROMPT_LABELS = ['楼宇排行', '子市场对比', '样本核查', '成交追踪'] as const;
+export const STARTER_PROMPT_LABELS = ['找楼筛房源', '算全租期总成本', '多楼对比写微信', '查市场走势与大单成交'] as const;
 export const STARTER_PROMPTS = [
-  '筛选 CBD 甲级写字楼，按净有效租金列出前 10 栋',
-  '比较 CBD 与金融街最新正式季度的净有效租金和空置率',
-  '核查最新已发布季度的正式样本覆盖，判断能否与上一季比较',
-  '查询 2026 年上半年北京面积最大的 10 笔写字楼租赁成交',
+  '筛选 CBD、丽泽单套至少 2,000 ㎡ 的房源，对比租金和交付时间',
+  '2,000 ㎡，月租每平方米 180 元，物业费 25 元，租三年免三个月，算总支出',
+  '对比国贸三期和正大中心的优劣，写一条能直接发给客户的微信',
+  '看北京近四季租金和空置率走势，列出近三个月面积最大的 10 笔租赁成交',
 ] as const;

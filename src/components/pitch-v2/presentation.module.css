@@ -224,3 +224,46 @@
 .unlock label { display: grid; gap: 8px; }
 .unlock input { padding: 11px; font: inherit; border: 1px solid #887f70; background: #fffefb; color: #20332b; border-radius: 6px; }
 .unlock button, .downloadPdf { padding: 12px 18px; border-radius: 6px; background: #175a46; color: white; font: inherit; border: none; text-decoration: none; cursor: pointer; }
+
+.presentation[data-playing="false"], .unavailable {
+  --reading-ink: #243943;
+  --rule: #ccd9d9;
+  color: var(--reading-ink);
+  background: #eef3f3;
+}
+.readerHeader > span, .tourBooking summary, .presentation .tourJump { color: #175a62; }
+.tourBooking summary { min-height: 44px; line-height: 44px; }
+.tourFields { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.tourFields :is(input,select), .unlock input { background: #f9fbfa; font-size: 16px; }
+.mobileReading { display: none; }
+@media (max-width: 700px) {
+  .presentation[data-playing="false"] {
+    padding-inline: 16px;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr auto;
+  }
+  .presentation[data-playing="false"] :is(.screen,.readerTools) {
+    display: block;
+    container-type: normal;
+    width: 100%;
+    align-self: start;
+    margin-block: 14px;
+  }
+  .presentation[data-playing="false"] .slide { width: 100%; }
+  .presentation[data-playing="false"] [data-reflow="true"] > .slide { display: none; }
+  .mobileReading { display: block; font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
+  .mobileReading h2 { margin: 22px 0 8px; font-size: 20px; line-height: 1.4; }
+  .mobileReading p { margin: 8px 0; white-space: pre-line; }
+  .mobileReading dl { margin: 0; padding-block: 12px; border-bottom: 1px solid var(--rule); }
+  .mobileReading dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 12px; padding-block: 2px; }
+  .mobileReading dt { color: #465f67; text-wrap: balance; }
+  .mobileReading dd { text-align: right; font-variant-numeric: tabular-nums; margin: 0; }
+  .mobileReading dl > div:first-child { font-weight: 600; }
+  .tourFields { grid-template-columns: minmax(0, 1fr); }
+  .presentation[data-playing="false"] .controls {
+    flex-wrap: wrap;
+    padding-bottom: max(5px,env(safe-area-inset-bottom)); background: #eef3f3;
+  }
+  .presentation[data-playing="false"] .downloadPdf { padding: 10px 12px; }
+}

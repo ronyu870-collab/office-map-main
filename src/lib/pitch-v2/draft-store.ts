@@ -1,3 +1,4 @@
+import { withoutStackingData } from './stacking-draft';
 import { pitchRedactionSummarySchema } from './redaction';
 import { briefMaterialSchema } from './brief-material';
 import { z } from 'zod';
@@ -134,16 +135,28 @@ function draftCloudStatus(account: AccountDrafts): PitchDraftCloudStatus {
   return status;
 }
 
-function readAccount(raw: unknown) {
+function readAccount(raw: unknown, sanitize: (draft: PitchDraft) => PitchDraft) {
   const header = accountSchema.safeParse(raw);
   if (!header.success) return { account: emptyAccount(), damaged: raw !== undefined };
+  let cleaned = false;
+  const cloud = header.data.cloud;
+  for (const entry of Object.values(cloud ?? {})) {
+    const queued = entry.operation?.draft;
+    if (!queued || sanitize(queued) === queued) continue;
+    // Never reuse an operation ID for a different payload after a downgrade.
+    delete entry.operation;
+    entry.conflict = true;
+    cleaned = true;
+  }
   let discardedHistory = false;
   const drafts = sortDrafts(header.data.drafts.flatMap(item => {
     const draft = pitchDraftSchema.safeParse(item);
     if (!draft.success) return [];
     discardedHistory ||= draft.data.refineHistory === undefined && Boolean(item && typeof item === 'object'
       && 'refineHistory' in item && item.refineHistory !== undefined);
-    return [draft.data];
+    const safe = sanitize(draft.data);
+    cleaned ||= safe !== draft.data;
+    return [safe];
   }));
   const ids = new Set<string>();
   const unique = drafts.filter(draft => {
@@ -153,7 +166,7 @@ function readAccount(raw: unknown) {
   }).slice(0, MAX_PITCH_DRAFTS);
   const active = unique.find(item => item.id === header.data.active)?.id ?? null;
   return {
-    account: { revision: header.data.revision, drafts: unique, active, organizationId: header.data.organizationId, cloud: header.data.cloud },
+    account: { revision: header.data.revision, drafts: unique, active, organizationId: header.data.organizationId, cloud }, cleaned,
     damaged: discardedHistory || unique.length !== header.data.drafts.length || active !== (header.data.active ?? null),
   };
 }
@@ -168,7 +181,8 @@ function openDraftDatabase(factory: IDBFactory) {
   });
 }
 
-export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
+export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, canManage = false) {
+  const sanitize = canManage ? (draft: PitchDraft) => draft : withoutStackingData;
   if (!userId.trim()) throw new Error('草稿需要当前账号');
   const localKey = `${databaseName}:${encodeURIComponent(userId)}`;
   const recoveryKey = localKey + ':pending';
@@ -195,10 +209,10 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
     catch { return emptyAccount(); }
     if (raw === null) return emptyAccount();
     let stored;
-    try { stored = readAccount(JSON.parse(raw)); }
+    try { stored = readAccount(JSON.parse(raw), sanitize); }
     catch { stored = { account: emptyAccount(), damaged: true }; }
-    if (stored.damaged) {
-      recovered = true;
+    if (stored.damaged || stored.cleaned) {
+      recovered ||= stored.damaged;
       try {
         if (stored.account.drafts.length) window.localStorage.setItem(localKey, JSON.stringify(stored.account));
         else window.localStorage.removeItem(localKey);
@@ -224,13 +238,13 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
           resolve(outcome.result);
         };
         request.onsuccess = () => {
-          const { account: stored, damaged } = readAccount(request.result);
+          const { account: stored, damaged, cleaned } = readAccount(request.result, sanitize);
           recovered ||= damaged;
           lastRead = latest(local.revision > stored.revision ? local : stored);
           try {
             outcome = edit(lastRead);
             if (outcome.next) target.put(outcome.next, userId);
-            else if (write && damaged) target.put(lastRead, userId);
+            else if (write && (damaged || cleaned)) target.put(lastRead, userId);
           } catch (error) {
             reject(error);
             transaction.abort();
@@ -258,7 +272,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
   function insert(current: AccountDrafts, content: PitchDraftContent, activate: boolean, editStamp?: EditStamp, scope?: string) {
     const previous = current.drafts.find(draft => draft.id === content.id);
     const updatedAt = Math.max(Date.now(), current.revision + 1, (previous?.updatedAt ?? 0) + 1);
-    const draft = pitchDraftSchema.parse({ ...content, updatedAt, editStamp, slideCount: content.deck?.slides.length ?? content.plan?.slides.length ?? 0 });
+    const draft = sanitize(pitchDraftSchema.parse({ ...content, updatedAt, editStamp, slideCount: content.deck?.slides.length ?? content.plan?.slides.length ?? 0 }));
     const drafts = [draft, ...current.drafts.filter(item => item.id !== draft.id)].slice(0, MAX_PITCH_DRAFTS);
     const active = activate ? draft.id : drafts.some(item => item.id === current.active) ? current.active : null;
     const next = { ...current, revision: updatedAt, active, drafts };
@@ -296,7 +310,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
         if (existing) return { result: { status: 'found', draft: existing, revision: state?.revision ?? 0 } };
         if (state?.deleted && !state.conflict) return { result: { status: 'missing' } };
         if (state?.operation || (state?.revision ?? 0) > row.revision) return { result: { status: 'unavailable' } };
-        const draft = { ...row.payload, updatedAt: Date.parse(row.updated_at) };
+        const draft = { ...sanitize(row.payload), updatedAt: Date.parse(row.updated_at) };
         const next = updateCloud(current, id, { organizationId, revision: row.revision, cleanAt: draft.updatedAt });
         // An older linked draft can open directly without removing unsent work.
         const cache = next.drafts.slice();
@@ -392,7 +406,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud) {
           || local && state?.revision === row.revision
           || local && state?.cleanAt !== local.updatedAt) continue;
         const updatedAt = Math.max(Date.parse(row.updated_at), (local?.updatedAt ?? 0) + 1);
-        const draft = { ...row.payload, updatedAt };
+        const draft = { ...sanitize(row.payload), updatedAt };
         existing.set(id, draft);
         entries[cloudKey(id)] = { organizationId: scope, revision: row.revision, cleanAt: updatedAt };
       }

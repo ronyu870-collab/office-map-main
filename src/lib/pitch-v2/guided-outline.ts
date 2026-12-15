@@ -1,3 +1,4 @@
+import { coreScenario, type CoreScenario } from './scenarios';
 import { pitchCoverStyles } from './theme-covers';
 import { inferDirectorProfile } from './director-profile';
 import { pitchDocumentPair } from './document-copy';
@@ -52,18 +53,15 @@ const reportDetail: readonly Role[] = [
   ['dependencies', 'freeform', '跨团队协作事项', 'Cross-team dependencies'],
   ['checkpoint', 'freeform', '进展核对与复盘', 'Progress and checkpoints'],
 ];
-const profiles: Record<PitchScenario, { title: readonly [string, string]; roles: readonly Role[] }> = {
+const profiles: Record<CoreScenario, { title: readonly [string, string]; roles: readonly Role[] }> = {
   'site-selection': { title: ['选址与续租决策', 'Site selection and renewal'], roles: [executive, value, options, market, highlight, roadmap, fees, team, caseStudy, ...officeDetail] },
-  'leasing-agency': { title: ['招商代理提案', 'Leasing agency proposal'], roles: [executive, highlight, market, value, roadmap, team, fees, options, caseStudy, ...officeDetail] },
-  'single-building': { title: ['项目推介', 'Building proposal'], roles: [executive, highlight, value, market, options, roadmap, fees, team, caseStudy, ...officeDetail] },
+  'landlord-leasing': { title: ['招商代理提案', 'Leasing agency proposal'], roles: [executive, highlight, market, value, roadmap, team, fees, options, caseStudy, ...officeDetail] },
   'quarterly-brief': { title: ['写字楼季度市场简报', 'Quarterly office market brief'], roles: [executive, market, options, roadmap, ...officeDetail, highlight, value] },
-  'executive-report': { title: ['商务汇报', 'Business update'], roles: [executive, reportDetail[0], options, reportDetail[1], roadmap, team, ...reportDetail.slice(2)] },
-  'general-document': { title: ['工作汇报', 'Business update'], roles: [executive,
+  'general-business': { title: ['工作汇报', 'Business update'], roles: [executive,
     ['context', 'freeform', '明确目标与限制条件', 'Establish the objective and constraints'],
     ['analysis', 'key-points', '梳理关键问题与判断依据', 'Identify the issues and supporting evidence'],
-    options, roadmap, team,
+    options, roadmap, team, ...reportDetail,
   ] },
-  'project-review': { title: ['项目复盘与推进方案', 'Project review and action plan'], roles: [executive, caseStudy, roadmap, reportDetail[5], options, team, ...reportDetail.filter(role => role[0] !== 'lessons')] },
 };
 
 const variants: Partial<Record<SlideKind, string>> = {
@@ -72,7 +70,7 @@ const variants: Partial<Record<SlideKind, string>> = {
   'project-highlights': 'hero-pillars', 'team-roster': 'advisory-grid', 'value-proposition': 'brief-alignment',
   'scenario-options': 'decision-table', 'case-study': 'editorial-case', 'fee-structure': 'milestone-fees',
   'workstream-roadmap': 'swimlane-gantt', 'key-points': 'anchor-split', 'kpi-showcase': 'hero-four-up', freeform: 'two-column-story',
-  comparison: 'matrix-table', spotlight: 'data-only', 'chart-insight': 'wide-chart',
+  timeline: 'horizontal-milestones', 'process-flow': 'stage-sequence', comparison: 'matrix-table', spotlight: 'data-only', 'chart-insight': 'wide-chart',
 };
 const officialVariants: Partial<Record<SlideKind, string>> = {
   cover: 'colliers-editorial', agenda: 'colliers-agenda', 'chapter-divider': 'colliers-midnight',
@@ -100,7 +98,7 @@ function briefTitle(prompt: string, language?: PitchLanguage, explicitOnly = fal
 
 export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId, language?: PitchLanguage, pageCount = 8,
   brief?: { prompt: string; material: string; candidateCount?: number; marketMetrics?: ('rent' | 'vacancy')[]; marketFocus?: string }) {
-  const profile = profiles[scenario];
+  const profile = profiles[coreScenario(scenario)];
   const make = ([id, kind, zh, en]: Role): OutlineSlideDraft => {
     const title = pitchCopy(language, zh, en);
     return { id, kind, title, purpose: title, variant: kind === 'cover' ? pitchCoverStyles[theme].variant : (theme === 'colliers-official' && officialVariants[kind]) || variants[kind]! };
@@ -124,14 +122,14 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
     return brief?.marketMetrics?.includes(metric) && !excluded ? [{ role, rank: mention < 0 ? Infinity : mention }] : [];
   }).sort((a, b) => a.rank - b.rank).map(({ role }) => role) : [];
   const officePriority = scenario === 'site-selection' && short && (brief?.candidateCount ?? 0) >= 2 ? comparison
-    : scenario === 'single-building' && brief?.candidateCount === 1 ? spotlight : undefined;
-  const priority = officePriority ?? (scenario === 'project-review' ? caseStudy : scenario === 'quarterly-brief' ? trends[0] ?? market
-    : scenario === 'single-building' || scenario === 'leasing-agency' ? highlight : options);
+    : scenario === 'landlord-leasing' && brief?.candidateCount === 1 ? spotlight : undefined;
+  const priority = officePriority ?? (scenario === 'quarterly-brief' ? trends[0] ?? market
+    : scenario === 'landlord-leasing' ? highlight : options);
   if (pageCount <= 2) return {
     title: cover.title,
     slides: pageCount === 1 ? [{ ...make(executive), title: cover.title }] : [cover, make(executive)],
   };
-  if (scenario === 'general-document' && brief && inferDirectorProfile(brief.prompt, brief.material).domain === 'people-organization') {
+  if (scenario === 'general-business' && brief && inferDirectorProfile(brief.prompt, brief.material).domain === 'people-organization') {
     const roles: Role[] = [executive,
       ['hiring-goals', 'key-points', '先确认招聘目标与岗位需求', 'Confirm the hiring objectives and roles'],
       ['candidate-pool', 'freeform', '按目标人群选择校招渠道', 'Choose channels for the target applicants'],
@@ -145,14 +143,15 @@ export function buildGuidedOutline(scenario: PitchScenario, theme: PitchThemeId,
   let roles = short && pageCount >= 4
     ? [executive, priority, ...profile.roles.filter(role => role[0] !== executive[0] && role[0] !== priority[0])]
     : [...profile.roles];
-  if (scenario === 'general-document' && pageCount <= 4) roles = profile.roles.slice();
+  if (scenario === 'general-business' && pageCount <= 4) roles = profile.roles.slice();
   if (!short && officePriority) roles.splice(2, 0, officePriority);
   if (trends.length) roles.splice(2, 0, ...trends.filter(role => !roles.includes(role)));
   if (internal && brief) {
     const text = [brief.prompt, brief.material].join('\n');
     const quantified = /(?:KPI|完成率|达成率|净利润|营收|预算执行率|收入|增长率|转化率|指标|续约率|revenue|margin|completion rate|conversion|metric|growth)[^\n；;。]{0,28}[:：=\t ]\s*(?:(?:CNY|USD|RMB|人民币|[¥$€])\s*)?\d|(?:完成|交付|实现|签约|节约)\s*\d[\d.]*\s*(?:项|场|笔|单|%|％|万|亿)|\b(?:completed|delivered|closed|saved)\s+\d+\b/i.test(text);
     const actionable = /卡点|阻塞|挑战|应对|改进|处置|blockers?|challenges?|mitigation|improvement/i.test(text);
-    const promoted: Role[] = [...(quantified ? [kpis] : []), ...(actionable ? [responses] : [])];
+    const caseEvidence = /项目挑战|客户案例|case study/i.test(text);
+    const promoted: Role[] = [...(quantified ? [kpis] : []), ...(actionable ? [responses] : []), ...(caseEvidence ? [caseStudy] : [])];
     roles = [executive, ...promoted, ...roles.filter(role => role[0] !== executive[0] && !promoted.some(item => item[0] === role[0]))];
   }
   const shellPages = long ? 5 : useSections ? 4 : 2;
@@ -193,7 +192,21 @@ export function buildDocumentPresentation(input: DocumentInput) {
       && !parsed.translationSources.size && !parsed.intro.some(block => block.kind !== 'heading')) {
     throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
   }
-  const body = parsed.pages.map(page => createDocumentPage(page, language));
+  const body = parsed.pages.map((page): PitchSlide => {
+    const slide = createDocumentPage(page, language);
+    if (slide.kind !== 'freeform' || slide.images?.length || slide.sections.length !== 2
+      || slide.sections.some(section => section.heading !== '—')) return slide;
+    const [facts, conclusion] = slide.sections;
+    const parts = facts.body.split(/[，。；]/u).map(text => text.trim()).filter(Boolean);
+    const measures = parts.map(part => /^([^\d]{2,16}?)\s*(\d+(?:\.\d+)?\s*(?:%|人|名|份|所|次|家|项|天|万元|元))$/u.exec(part));
+    if (parts.length < 3 || parts.length > 4 || !measures.every(match => match !== null) || conclusion.body.length > 85) return slide;
+    const sentences = conclusion.body.split(/(?<=[。！？])(?=.)/u);
+    const summary = sentences.shift()!;
+    return { id: slide.id, title: slide.title, speakerNotes: slide.speakerNotes, kind: 'executive-summary',
+      variant: 'decision-split', partialEvidence: true, verdict: summary, actions: [],
+      metrics: measures.map(match => ({ label: match![1].trim(), value: match![2] })),
+      rationale: [{ heading: '—', body: sentences.join('') || summary }] };
+  });
   const slides: PitchSlide[] = balancePitchRhythm(createDocumentShell(parsed, body, themeId, language));
   if (slides.length > MAX_PITCH_OUTLINE_PAGES) throw new Error('PITCH_DOCUMENT_TOO_MANY_PAGES');
   const sectionTitles = new Map(parsed.pages.map(page => [page.id, page.sectionTitle ?? page.title]));

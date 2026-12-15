@@ -165,15 +165,15 @@ test('keeps the audit object filter focused while translated photo rows refresh 
 });
 
 
-test('offers five audit views and loads the protected AI search within the tab panel', async () => {
+test('offers six audit views and loads the protected AI search within the tab panel', async () => {
   render(<AuditLogPage />);
   expect(screen.getAllByRole('tab').map(element => element.textContent)).toEqual([
-    '重要业务操作', '用户与权限', '文件与导出', 'AI 使用审计', '访问轨迹与系统健康',
+    '重要业务操作', '管理员代改记录', '用户与权限', '文件与导出', 'AI 使用审计', '访问轨迹与系统健康',
   ]);
   await screen.findByText('Alpha 东楼');
   expect(fixture.predicates).toContainEqual(['not', 'action_type', 'in', expect.stringContaining('PAGE_VIEW')]);
   fireEvent.click(screen.getByRole('button', { name: '后台改表' }));
-  await waitFor(() => expect(fixture.predicates).toContainEqual(['eq', 'action_type', 'ADMIN_DATA_OPERATION']));
+  await waitFor(() => expect(fixture.predicates).toContainEqual(['in', 'action_type', ['ADMIN_DATA_OPERATION', 'SYSTEM_CONFIG_UPDATE']]));
   fireEvent.click(screen.getByRole('tab', { name: '文件与导出' }));
   await waitFor(() => expect(fixture.predicates).toContainEqual(['in', 'action_type', expect.arrayContaining(['PPT_STUDIO_EXPORT', 'RESEARCH_REPORT_EXPORT'])]));
   expect(screen.getByText('叠楼图导出历史')).toBeInTheDocument();

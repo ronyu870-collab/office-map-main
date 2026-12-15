@@ -14,6 +14,7 @@ import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { ImagePlus, Plus, Sparkles, Upload, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, pitchBarSeriesColor, pitchChartPointColor, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
+import { StudioChart } from './StudioChart';
 import { CommercialFigure } from './CommercialFigure';
 import { ConsultingDiagramCanvas } from './ConsultingDiagramCanvas';
 import { CoverBrand, Photo, PhotoAspectRatios } from './CanvasMedia';
@@ -160,7 +161,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   const available = (src: string) => currentImages.has(pitchMediaIdentity(src)) || !reserved.has(pitchMediaIdentity(src));
   const scoped = (buildingPhotos ?? []).filter(photo => !buildingName || photo.buildingName === buildingName);
   const realPhotos = scoped;
-  const currentTab = tab ?? (realPhotos.length ? 'authorized' : 'cloud');
+  const currentTab = buildingName && tab !== 'upload' ? 'authorized' : tab ?? (realPhotos.length ? 'authorized' : 'cloud');
   const query = search.trim();
   const currentAsset = open ? assets.find(asset => images.some(image => image.src === asset.publicUrl)) : undefined;
   const cloudMedia = open && currentTab !== 'authorized' && currentTab !== 'local' && currentTab !== 'upload';
@@ -206,7 +207,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
     if (!file) return;
     try {
       const dataUrl = await fileToPitchDataUrl(file);
-      const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || '本地实拍图';
+      const cleanName = buildingName || file.name.replace(/\.[^.]+$/, '').trim() || '本地实拍图';
       if (!available(dataUrl)) throw new Error('这张图片已用于其他位置。');
       select({ src: dataUrl, alt: cleanName, origin: 'client-upload' });
     } catch (err) {
@@ -243,7 +244,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
           if (!composing.current) commitSearch(value);
         }} />}
       <div className={styles.galleryTabs} role="group" aria-label="图库分类">
-        {pickerTabs.map(([value, name]) => <button type="button" key={value} aria-pressed={currentTab === value}
+        {pickerTabs.filter(([value]) => !buildingName || value === 'authorized' || value === 'upload').map(([value, name]) => <button type="button" key={value} aria-pressed={currentTab === value}
           onClick={() => { composing.current = false; setTab(value); commitSearch(keywords); }}>{name}</button>)}
       </div>
       {currentTab === 'upload' ? <div className={styles.galleryUpload}>
@@ -285,6 +286,7 @@ function Chart({ chart, colors, heading }: { chart: PitchChart; colors: readonly
       ink: 'var(--slide-ink)', secondary: 'var(--slide-secondary)', accent: 'var(--slide-accent)', line: 'var(--slide-line)' },
     chartColors: [colors[0], colors[1], colors[2], colors[3]], highlightSoft: 'var(--slide-highlight)',
   };
+  if (typeof ResizeObserver !== 'undefined') return <div style={{ minWidth:0 }}>{heading}<StudioChart chart={chart}/></div>;
   if (!isAdvancedChart(chart)) return <LegacyChart chart={chart} theme={theme} />;
   const legendColors = stackedLegendColors(theme);
   return <figure className={styles.openChart}>
@@ -526,7 +528,7 @@ function Spotlight({ slide, onChange, buildingPhotos }: {
   const image = variant !== 'data-only' ? slide.image : undefined;
   const picker = <PhotoPicker actionPath="image" images={slide.image ? [slide.image] : []}
     buildingPhotos={buildingPhotos} buildingName={plainPitchText(slide.buildingName)}
-    preview={image && <Photo media={image} propertyReference={{ language }} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
+    preview={image && <Photo media={image.focalY==null?{...image,focalY:0}:image} propertyReference={{ language }} onFrame={next => onChange({ ...slide, image: next })} />} label={image ? '更换楼宇图片' : undefined}
     onSelect={next => onChange({
       ...slide, image: next,
       variant: !next ? 'data-only' : slide.variant === 'data-only' ? 'photo-left' : slide.variant,
@@ -961,6 +963,19 @@ function ExecutiveSummary({ slide, onChange, buildingPhotos, colors, heading, no
   const target = slide.target ?? slide.metrics.at(2);
   const editMetric = (index: number, patch: Partial<typeof slide.metrics[number]>) =>
     onChange({ ...slide, metrics: slide.metrics.map((metric, i) => i === index ? { ...metric, ...patch } : metric) });
+  if (slide.partialEvidence && !slide.actions.length && !slide.image && !slide.bars && slide.metrics.length) {
+    return <div className={styles.measuredSummary}>
+      {heading}
+      <Metrics items={slide.metrics} layout="band" onChange={metrics => onChange({ ...slide, metrics })} />
+      {slide.verdict !== slide.title && <p><InlineText actionPath="verdict" label="总体判断" value={slide.verdict}
+        onChange={verdict => onChange({ ...slide, verdict })} /></p>}
+      {slide.rationale.map((point, i) => point.body !== slide.verdict && point.body !== slide.sourceNote &&
+        <Notes key={i} actionRoot="rationale" actionOffset={i} items={[point]} onChange={items => onChange({
+          ...slide, rationale: slide.rationale.map((item, j) => i === j ? items[0] : item),
+        })} />)}
+      {slide.sourceNote && <p className={styles.executiveSource}>{slide.sourceNote}</p>}
+    </div>;
+  }
   return <div className={styles.executiveSummary} data-text-summary={nonOffice && !image && !slide.bars?.length || undefined}>
     <div className={styles.executiveMain}>
       {heading}
@@ -1341,7 +1356,8 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
     </>;
   }
   return <div className={styles.commercialBody} data-graphic={slide.kind}>
-    <CommercialFigure label={slide.title} accent={colors.palette.accent} tall layout={box => layoutCommercialGraphic(slide, box, colors)} />
+    {slide.kind==='cost-waterfall' && typeof ResizeObserver !== 'undefined' ? <StudioChart chart={waterfallChart(slide)}/> :
+      <CommercialFigure label={slide.title} accent={colors.palette.accent} tall layout={box => layoutCommercialGraphic(slide, box, colors)} />}
     <aside className={styles.commercialAnalysis}>{analysis}</aside>
     <CanvasDataEditor label="编辑图形数据">{editor}</CanvasDataEditor>
   </div>;
@@ -2364,7 +2380,7 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
         const fallback = colliersDefaultMedia(useHorizon ? 'cover-horizon' : useMidnight ? 'cover-midnight' : 'cover-editorial');
         const media = image ?? fallback;
         const meta = slide.meta ?? [];
-        const document = scenario === 'general-document';
+        const document = (scenario === 'general-document' || scenario === 'general-business');
         const footPrimary = meta[0] ? `${meta[0].label}  ${meta[0].value}` : document ? tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN) : tr(`${COLLIERS_BRAND_ZH} · 商业地产顾问`, `${COLLIERS_BRAND_EN} Advisory`);
         if (useHorizon) {
           body = <div className={styles.colliersHorizon}>
@@ -2571,6 +2587,8 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
         <div className={styles.insight} data-layout={slide.variant}>
           <div className={styles.chartCommandAnchor} onClick={event => {
             if (event.target instanceof Element && event.target.closest('button, input, a, select, summary, label')) return;
+            const data = event.currentTarget.querySelector('details');
+            if (data && event.target instanceof Element && event.target.closest('canvas')) { data.open = true; return; }
             selectOnTouch(event, { path: 'chart', label: '图表', kind: 'chart' });
           }}><Chart chart={slide.chart} colors={theme.chart} /><CanvasBlockTrigger path="chart" label="图表" kind="chart" /><ChartSettings chart={slide.chart}
             onChange={chart => onChange({ ...slide, chart })} /></div>
@@ -2666,12 +2684,12 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
     slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined,
   ].filter(Boolean).map(value => plainPitchText(value ?? '')).join(' ');
 
-  return <CanvasTheme.Provider value={themeId}><CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><CanvasPhotoUsage.Provider value={[...otherPhotoUrls, ...pitchSlideImageUrls(slide)]}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} data-bilingual={language === 'bilingual' || undefined} style={variables} data-kind={slide.kind} data-document={scenario === 'general-document' || undefined} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title)}>
+  return <CanvasTheme.Provider value={themeId}><CanvasLanguage.Provider value={language}><PhotoAspectRatios.Provider value={photoRatios}><CanvasPhotoUsage.Provider value={[...otherPhotoUrls, ...pitchSlideImageUrls(slide)]}><article lang={language === 'en' ? 'en' : 'zh-CN'} className={styles.canvas} data-bilingual={language === 'bilingual' || undefined} style={variables} data-kind={slide.kind} data-document={(scenario === 'general-document' || scenario === 'general-business') || undefined} data-variant={slide.variant} data-flagship={isFlagshipTheme(themeId)} aria-label={plainPitchText(slide.kind === 'chapter-divider' ? pitchSectionTitle(slide.title) : slide.title)}>
     {!colliersShell && slide.variant !== 'decision-hero' && slide.kind !== 'monograph-spread' && slide.kind !== 'cover' && slide.kind !== 'chapter-divider' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && heading}
     {body}
     {slide.variant !== 'decision-hero' && !atelierCover && !colliersShell && slide.kind !== 'monograph-spread' && slide.kind !== 'executive-summary' && slide.kind !== 'credentials-team' && slide.kind !== 'closing-contact' && <footer className={styles.slideFooter}>
       {source && slide.kind !== 'dual-showcase' && <p>{source}</p>}
-      <div><span>{isBidKind(slide.kind) ? '' : slide.kind === 'dual-showcase' && source ? source : scenario === 'general-document' ? tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN) : deckTitle}</span>
+      <div><span>{isBidKind(slide.kind) ? '' : slide.kind === 'dual-showcase' && source ? source : (scenario === 'general-document' || scenario === 'general-business') ? tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN) : deckTitle}</span>
         <span>{String(pageNumber).padStart(2, '0')}</span></div>
     </footer>}
   </article></CanvasPhotoUsage.Provider></PhotoAspectRatios.Provider></CanvasLanguage.Provider></CanvasTheme.Provider>;

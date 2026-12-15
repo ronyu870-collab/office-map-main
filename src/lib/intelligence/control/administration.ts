@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { emergencyPaused } from '@/src/lib/permissions/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { createRpcAuditPort, type AuditKeys } from '../query/auditStore';
@@ -13,7 +14,7 @@ import { deepSeekModelForMode } from '../agent/modelProvider';
 import { environmentControl } from './environment';
 import { registeredEvaluation } from './evaluation';
 
-const actions=new Set(['catalog','inherit','approve','registry','budget','simulate','evaluate','evaluations','diagnostics','alert_rule','alert_action','grants','grant','global','test_run']);
+const actions=new Set(['catalog','inherit','approve','registry','budget','simulate','evaluate','evaluations','diagnostics','alert_rule','alert_action','global','test_run']);
 export function isAdministrationAction(action:string) {return actions.has(action);}
 export async function runAdministration(input:ManagementInput,current:ManagementRead,client:SupabaseClient,identity:VerifiedQueryIdentity,signal:AbortSignal,keys?:AuditKeys) {
   const rpc=async(action:string,payload:unknown,completion=false)=>{
@@ -61,6 +62,7 @@ export async function runAdministration(input:ManagementInput,current:Management
   }
   if(input.action==='registry')return registrySchema.parse(await rpc('registry',{}));
   if(input.action==='test_run'){
+    if(emergencyPaused())throw new Error('CONTROL_DENIED');
     if(!keys)throw new Error('CONTROL_UNAVAILABLE');
     const requestId=randomUUID();
     await rpc('test_start',{...input,requestId});

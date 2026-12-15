@@ -1,0 +1,68 @@
+.article {
+  overflow-wrap: anywhere;
+  padding-top: 0;
+  gap: clamp(24px, 3vw, 48px);
+}
+.header, .buildings li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--rs-border-strong);
+}
+.article a { color: var(--rs-brand); }
+.article a:hover { text-decoration: underline; }
+.columns, .figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(32px, 5vw, 96px);
+}
+.figures { gap: 12px; }
+.figures div {
+  border-top: 1px solid var(--rs-border-strong);
+  padding-top: 14px;
+}
+.figures dd:first-of-type {
+  font-size: var(--rs-fs-heading);
+  font-weight: 600;
+  margin: 4px 0;
+}
+.figures dd:last-child, .figures span, .table span, .buildings span {
+  font-size: var(--rs-fs-meta);
+  color: var(--rs-ink-muted);
+  font-weight: 400;
+}
+.columns section + section { margin-top: 36px; }
+.commentary { line-height: 1.85; max-width: 42em; }
+.commentary :is(p, ul, ol, blockquote, h3, h4) { margin-top: 12px; }
+.commentary :is(strong, h3, h4) { font-weight: 600; }
+.commentary ul { list-style: disc; padding-inline-start: 1.5em; }
+.commentary ol { list-style: decimal; padding-inline-start: 1.5em; }
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 12px;
+  text-align: right;
+}
+.table :is(th, td) {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--rs-border-strong);
+  text-align: inherit;
+}
+.table th { font-weight: 600; }
+.table th:first-child { width: 27%; text-align: left; }
+.table thead th { font-size: var(--rs-fs-meta); vertical-align: bottom; }
+.table span { display: block; }
+.buildings { margin-top: 12px; }
+.buildings span { text-align: right; }
+@media (max-width: 960px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .table th:first-child { width: 31%; }
+  .table th[scope="row"] { font-size: 14px; }
+  .table span { font-size: 12px; }
+  .header { font-size: var(--rs-fs-meta); }
+}

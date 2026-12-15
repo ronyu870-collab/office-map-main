@@ -107,7 +107,7 @@ try {
         const url = new URL(route.request().url());
         if (url.origin === base.origin) {
           if (url.pathname === '/data/beijing_map_data.json') return route.fulfill({ json: transitMapData });
-          if (url.pathname === '/api/intelligence/query/capabilities') return route.fulfill({json:{enabled:width===1024,examples:[]}});
+          if (url.pathname === '/api/v2/ai/status') return route.fulfill({json:{enabled:width===1024,examples:[]}});
           if (url.pathname === '/api/map/building-photos') {
             assert.equal(url.searchParams.get('building_id'),stock[0].id, 'photo lookup must use its owning fixture building');
             assert.ok(stock[0].photos.some(photo => photo.id === url.searchParams.get('photo_id')), 'photo ID must belong to the requested building');
@@ -845,7 +845,7 @@ try {
         await ai.waitFor();
         assert.ok(await ai.evaluate(el=>el.closest('.workspace-business-actions') && getComputedStyle(el).borderTopStyle==='solid'),'AI has the same real action styling');
         await page.screenshot({path:'/tmp/map-layout-ai-1024.png'});
-        await ai.click();await page.waitForURL(u=>u.searchParams.get('aiBuilding')===stock[0].id && u.hash==='#colliers-ai');
+        await ai.click();await page.waitForURL(u=>u.searchParams.get('aiBuilding')===stock[0].id && u.pathname==='/ai'&&u.searchParams.get('new')==='1');
         await page.goBack();await detail.waitFor();
         assert.equal(await detail.getByRole('tab',{name:'行情',exact:true}).getAttribute('aria-selected'),'true');
         await detail.getByRole('tab',{name:'概览',exact:true}).click();

@@ -4,7 +4,7 @@ import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth
 import { auditPayloadDigest, encryptAuditContent } from './auditCrypto';
 import { sanitizeAuditContent, type AuditKeys } from './auditStore';
 import { readQueryBody } from './httpBody';
-import type { queryHttpDependencies } from './http';
+import type { queryHttpDependencies } from './dependencies';
 import { recordQueryIntake, encodeIntakeDocument } from './intake';
 import { decodeAuditIntake, decodeAuditStream, readAuditDocument } from './auditConsoleDecode';
 import { isQuerySameOrigin } from './sameOrigin';

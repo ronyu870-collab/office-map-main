@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import { LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
 
 vi.mock('server-only', () => ({}));
@@ -10,9 +11,27 @@ import { GET, HEAD } from './route';
 const mock = vi.hoisted(() => ({ getUser: vi.fn(), role: vi.fn() }));
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({
+  createClient: (_url: string, _key: string, options: { accessToken?: () => Promise<string> }) => ({
+    rpc: async (name: string) => {
+      if (name !== 'unified_permission_context') throw new Error('Unexpected RPC: ' + name);
+      const role = await options.accessToken?.();
+      return {
+        data: role ? {
+          role, active: true, aiPaused: false, budgetExhausted: false,
+          config: { module_flags: DEFAULT_SYSTEM_CONFIG.module_flags, role_ai_policy: DEFAULT_SYSTEM_CONFIG.role_ai_policy },
+        } : null,
+        error: null,
+      };
+    },
     auth: { getUser: mock.getUser },
     from: (table: string) => {
+      if (table === 'quarterly_research_publications') {
+        return {
+          select: () => ({
+            eq: () => ({ in: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+          }),
+        };
+      }
       if (table === 'user_roles') {
         return {
           select: () => ({
@@ -51,6 +70,7 @@ function makeRequest(token: string | null = 'admin', edition?: string, target?: 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'synthetic-public-key');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-service-key');
   mock.getUser.mockImplementation(async (token: string) =>

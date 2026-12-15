@@ -9,7 +9,7 @@ import { isQuerySameOrigin } from './sameOrigin';
 import { verifyQueryIdentity, type VerifiedQueryIdentity } from './serverAuthority';
 import { decodeAuditIntake, decodeAuditStream } from './auditConsoleDecode';
 import { auditExportTargetsSchema, auditExportTargetSchema, auditExportDocumentSchema } from './auditExportView';
-import type { queryHttpDependencies } from './http';
+import type { queryHttpDependencies } from './dependencies';
 const hash=z.string().regex(/^[0-9a-f]{64}$/),stamp=z.iso.datetime({offset:true});
 const inputSchema=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('export'),targets:auditExportTargetsSchema}),

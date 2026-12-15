@@ -1,11 +1,12 @@
+import { fitsLayout, layoutLimits, type ClassicLayout } from '../shared-intelligence/design/spec';
 import { isBuildingProfile } from './editorial-visuals';
 import { z } from 'zod';
 import { groundPitchChart, groundPitchMatrix, groundPitchMetric, groundPitchTextFact, pitchGroundingTables, pitchTableFacts } from './chart-grounding';
-import { groundedDocumentCopy, hasUngroundedPitchRule, officePitchContent, verifiedAdvisoryCopy } from './copy-guard';
+import { groundedDocumentCopy, hasUngroundedPitchRule, repairPitchSentences, verifiedAdvisoryCopy } from './copy-guard';
 import { groundPitchFunnel, type VerifiedFactLedger } from './fact-ledger';
 import { cleanPitchText } from './intake';
-import { pitchLayoutCatalog } from './layout-catalog';
-import { pitchCopy, type PitchLanguage } from './locale';
+import { layoutGuide } from './layout-catalog';
+import { type PitchLanguage } from './locale';
 import type { PitchMarketUse } from './market-request';
 import { publicPitchModelText } from './model-input';
 import { consultingDiagramInputSchema, isConsultingDiagramKind, pitchChartSchema, pitchSlideSchema, slideKindSchema, type PitchChart, type PitchSlide, type SlideKind } from './types';
@@ -138,7 +139,6 @@ export function buildStructuredPage(copy: StructuredCopy, base: { id: string; ki
     const clean = cleanPitchText(text);
     return !placeholderCopy.test(text) && !clean.privateMaterial && !clean.redactedContact
       && !/\{\{REDACTED_/i.test(text) && publicPitchModelText(text, ledger.office) === text
-      && !(boundary.internal && !boundary.allowOfficeTerms && officePitchContent.test(text))
       && !(ledger.office && hasUngroundedPitchRule(text, evidence))
       && !(language === 'en' && /\p{Script=Han}/u.test(text));
   }
@@ -154,8 +154,24 @@ export function buildStructuredPage(copy: StructuredCopy, base: { id: string; ki
     }
     return groundedDocumentCopy(text, evidence, language, { factLedger: scoped, allowOfficeTerms: boundary.allowOfficeTerms });
   }
+  const repair = (text: string) => repairPitchSentences(text, evidence, verified);
+  copy = { ...copy };
+  for (const key of ['points', 'sections', 'insights', 'rationale', 'actions'] as const) {
+    const items = copy[key];
+    if (!items) continue;
+    const revised = items.flatMap(item => {
+      const body = repair(item.body);
+      const heading = repair(item.heading);
+      return body && heading ? [{ ...item, heading, body }] : [];
+    });
+    copy[key] = revised;
+  }
+  for (const key of ['title', 'subtitle', 'speakerNotes', 'recommendation', 'verdict', 'conclusion'] as const) {
+    const value = copy[key];
+    if (value) copy[key] = repair(value);
+  }
   const title = copy.title ?? base.title;
-  const chars = pitchLayoutCatalog[base.kind].charsPerSlot;
+  const chars = layoutGuide(base.kind).charsPerSlot;
   const units = (value: string) => [...value].reduce((size, char) => size + (/\p{Script=Han}/u.test(char) ? 1 : .53), 0);
   if (copy.title && units(copy.title) > Math.max(30, chars) || copy.subtitle && units(copy.subtitle) > chars * 2) return;
   const metrics = copy.metrics ?? [];
@@ -172,6 +188,32 @@ export function buildStructuredPage(copy: StructuredCopy, base: { id: string; ki
   if (!parsed.success) return;
   if (parsed.data.kind === 'process-flow' && (parsed.data.diagram.startAt ?? 1) > 1) return;
   const page = parsed.data;
+  if (Object.hasOwn(layoutLimits, page.kind)) {
+    const kind = page.kind as ClassicLayout;
+    const notes = (items: { body: string }[]) => items.map(item => item.body);
+    const facts = (items: { value: string }[]) => items.map(item => item.value);
+    const groups: string[][] = [];
+    let rows = 0, columns = 0;
+    switch (page.kind) {
+      case 'cover': groups.push([page.recommendation]); break;
+      case 'agenda': groups.push(page.items.map(item => item.title)); break;
+      case 'executive-summary': groups.push(notes(page.rationale), notes(page.actions), facts(page.metrics)); break;
+      case 'key-points': groups.push(notes(page.points)); break;
+      case 'chart-insight':
+        groups.push(notes(page.insights));
+        rows = page.chart.categories.length; columns = page.chart.series.length + 1; break;
+      case 'spotlight': groups.push(notes(page.highlights), facts(page.facts)); break;
+      case 'comparison':
+        rows = page.options.length; columns = page.columns.length + 1;
+        groups.push(page.columns.map(column => column.label)); break;
+      case 'cost-model': rows = page.candidates.length; break;
+      case 'cost-waterfall': groups.push(notes(page.actions), page.adjustments.map(item => item.label)); break;
+      case 'timeline': groups.push(notes(page.milestones)); break;
+      case 'freeform': groups.push(notes(page.sections)); break;
+      case 'closing-contact': groups.push(facts(page.contacts)); break;
+    }
+    if (!fitsLayout(kind, title, [], rows, columns) || groups.some(group => !fitsLayout(kind, title, group))) return;
+  }
   if (page.kind === 'project-highlights' && !ledger.propertyNames.includes(page.projectName)
     && !isBuildingProfile(page.projectName, title)) return;
   if (page.kind === 'freeform' && (page.variant === 'decision-hero' && page.sections.length !== 1
@@ -245,14 +287,5 @@ export function buildStructuredPage(copy: StructuredCopy, base: { id: string; ki
   }
   const prose = textEntries(fields);
   if (prose.some(text => units(text) > Math.max(55, chars * 2.5) || !verified(text))) return;
-  const gap = kind === 'executive-summary' ? missing[0] : undefined;
-  return { page: gap ? { ...page, sourceNote: pitchCopy(language, `待核验：${gap[0]}`, `Verify ${gap[1]}`) } : page,
-    marketUses: [...new Map(used.map(use => [JSON.stringify(use), use])).values()] };
-}
-
-export function pendingEvidencePage(base: { id: string; title: string }, language?: PitchLanguage): PitchSlide {
-  return { ...base, kind: 'key-points', variant: 'anchor-split', points: [{
-    heading: pitchCopy(language, '数据待核验', 'Data to verify'),
-    body: pitchCopy(language, '请对照原始记录核实后更新。', 'Verify against the original records before updating.'),
-  }] };
+  return { page, marketUses: [...new Map(used.map(use => [JSON.stringify(use), use])).values()] };
 }

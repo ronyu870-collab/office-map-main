@@ -1,3 +1,7 @@
+import { coreScenario } from './scenarios';
+import { cleanChatBrief } from './brief-spec';
+import { paginateCandidatePages } from './candidate-pages';
+import { classicOutline, isDocumentOutline, siteSelectionPages } from './classic-generation';
 import { directorHeading } from './document-copy';
 import { reconcilePitchAttachments } from './attachment-facts';
 import { directorDocuments, directorSourceDigest, directorSourceSections, publicDirectorSection } from './director-source';
@@ -98,7 +102,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string, explicitSce
     ?? /(?:明年|今年|下季度|下个季度|本季度|下半年|上半年|年底)(?:[一二三四1-4]季度)?(?=.{0,4}(?:搬迁|迁入|入驻|启用|交付))/.exec(text)?.[0];
   const buildingToken = '(?:大厦|中心|广场|大楼|大座|写字楼|SOHO|银泰|国贸|嘉里|国际)(?:\\s*[A-Z0-9一二三四]+座)?(?:\\s*[（(][^）)]{1,12}[）)])?';
   const named = /(?:楼宇名称|楼名|物业名称|building name|property name|subject property)\s*[:：]\s*[「“《"']?([^\n。；;，,」”》"']{2,100})/i.exec(original)?.[1]?.trim()
-    ?? (explicitScenario === 'single-building' || /单楼|single-building/i.test(original)
+    ?? (explicitScenario === 'single-building' || explicitScenario === 'landlord-leasing' || /单楼|single-building/i.test(original)
       ? /(?:^|[。；;，,\n])\s*(?:(?:请|麻烦|帮我)\s*){0,2}(?:给|为|对)\s*[「“《"']?([^\n。；;，,」”》"']{2,64}?)[」”》"']?\s*(?:做|出|写|制作|生成|准备|策划)\s*(?:一份|一版|个)?\s*(?:单楼|单栋)(?:方案|推介|介绍|提案)/u.exec(original)?.[1]?.trim()
         ?? /[「“《"']([^」”》"']{2,64})[」”》"']/.exec(original)?.[1]
         ?? /(?:项目名称|project name)\s*[:：]\s*([^\n。；;，,]{2,100})/i.exec(original)?.[1]?.trim() : undefined)
@@ -108,8 +112,10 @@ export function pitchIntent(prompt: string, handoffSummary?: string, explicitSce
   const extra = /(?:自定义(?:专题|页)?|专题(?:页)?|专门(?:一页)?(?:讲|分析|看))\s*[:：为：是]?\s*[「“《]?([^」”》；;。！？\n，,]{2,80})/.exec(original)?.[1]?.trim();
   const scenario = resolvePitchScenario(original, explicitScenario, !!named, guided);
   const quarterlyBrief = scenario === 'quarterly-brief';
-  const leasingAgency = scenario === 'leasing-agency';
-  const single = scenario === 'single-building';
+  const single = scenario === 'landlord-leasing' && (explicitScenario === 'single-building'
+    || /单栋|单楼|单个楼宇|项目推介|single-building|building proposal/i.test(original)
+    || !!named && !/招商代理|代理提案|业主|招租|去化|landlord|agency/i.test(original));
+  const leasingAgency = scenario === 'landlord-leasing' && !single;
   const quick = !quarterlyBrief && !leasingAgency && ((pageCount !== undefined && pageCount <= 5) || /快报|速览|快速对比|精简|简报|一页纸/.test(original));
   const specifiedMarket = /(?:商圈|子市场)\s*[:：]\s*([^\n，,。；;]{2,40})/.exec(text)?.[1]?.trim()
     ?? /(?:于|在|只看|聚焦|限定)\s*[「“]?([\p{L}\p{N}·-]{2,18})商圈/iu.exec(text)?.[1];
@@ -245,7 +251,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
     return { selected, missingPins: !intent.named && pinned.length > 0 && selected.length === 0,
       searchStatus: failedCandidateQuery(results) ?? results[0]?.status };
   }
-  const desired = input.handoff?.source.kind === 'buildings' ? pinned.length : Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
+  const desired = input.handoff?.source.kind === 'buildings' || input.handoff?.source.kind === 'ai-evidence' && pinned.length ? pinned.length : Math.min(MAX_PITCH_CANDIDATES, Math.max(pinned.length, intent.single ? 1 : intent.candidateCount || (intent.quick ? 3 : 4)));
   const [named, locked] = await Promise.all([
     pinned.length >= desired || !intent.named ? undefined : namedRead(intent.named),
     lockedReads(pinned),
@@ -526,7 +532,7 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
 }) {
   const { write } = options;
   if (!write || plan.modelWithheld || plan.documentMode === 'faithful') return plan;
-  const directedDocument = plan.scenario === 'general-document';
+  const directedDocument = plan.scenario === 'general-business' && (isDocumentOutline(plan) || !!plan.directorProfile);
   const { scenario, language, tone } = plan;
   const office = !isNonOfficePitchScenario(scenario);
   const reconciled = directedDocument
@@ -551,7 +557,7 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
       scenario, directorProfile, uploadedPhotoCount: plan.intake?.uploadedPhotoCount,
       ...(directedDocument && { documentSections: sectionDigest, documentPlanning: true }),
       format: publicPitchModelText(input.format, office) || pitchCopy(language, '商务演示', 'Business presentation'),
-      guidance: office ? commercialAdvisory[scenario] : undefined,
+      guidance: office ? commercialAdvisory[scenario === 'landlord-leasing' ? 'leasing-agency' : scenario] : undefined,
       clientRequest: directedDocument ? publicPitchModelText(markdownSource(plan.prompt, plan.intake?.materials)?.instructions
         ?? plan.prompt, false).slice(0, 1500) : input.clientRequest, focus: input.focus,
       ...(directedDocument && { preferences: plan.intake?.answers.map(({ value }) => publicPitchModelText(value, false)) }),
@@ -587,23 +593,26 @@ async function writePitchOutline(plan: PitchOutlinePlan & { scenario: PitchScena
     directedDocument ? new Set(sectionDigest.map(section => section.id)) : undefined);
   if (!applied) return { ...plan, generationFallback: true as const };
   return { ...plan, title: applied.title, slides: applied.slides, engineMode: 'ai' as const,
-    directorProfile: applied.directorProfile ?? directorProfile,
+    directorProfile: applied.directorProfile ?? (directedDocument || office ? directorProfile : undefined),
     ...(directedDocument && { documentMode: 'enrich' as const }),
     aiSummary: applied.summary,
     clientSummary: applied.summary ? office ? `${plan.clientSummary}\n${applied.summary}` : applied.summary : plan.clientSummary };
 }
 
-export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
+async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}): Promise<PitchOutlinePlan> {
   ports = pitchSourcePorts(ports, input.commercialSources);
   const relatedText = [input.prompt, pitchIntakeText(input.intake), input.handoffSummary, ...(input.intake?.materials ?? []).map(item => item.name)]
     .filter(Boolean).join('\n');
   const cleaned = cleanPitchIntake(input.intake, relatedText);
-  const useGuidance = Boolean(input.authoring || input.scenario || input.themeId === 'colliers-official' || input.intake || input.pageCount);
+  const useGuidance = Boolean(input.authoring || input.scenario && !input.handoff && !input.aiEvidence && !input.projectId || input.themeId === 'colliers-official' || input.intake || input.pageCount);
   const hasOfficeSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId || input.briefMaterial?.quotes.length);
   const scenarioText = [input.prompt, ...cleaned.intake?.materials.map(material => material.text) ?? []].join('\n');
   const document = markdownSource(cleanPitchText(input.prompt).text, cleaned.intake?.materials);
   const explicitSource = Boolean(input.pinnedBuildingIds?.length || input.handoff || input.aiEvidence || input.projectId);
-  const scenario = input.documentMode === 'faithful' ? 'general-document' : input.scenario ?? (useGuidance && document && input.commercialSources === false && !explicitSource ? 'general-document'
+  const legacyReport = input.scenario === 'executive-report' || input.scenario === 'project-review';
+  const report = input.documentMode !== 'faithful' && input.scenario !== 'general-document' && (legacyReport ||
+    !/^\s*#{1,6}\s/m.test(input.prompt) && /复盘|季度汇报|工作汇报|管理层汇报|经营汇报|经营分析|标题[:：]|title:|project review|delivery review|executive report|quarterly update|board report/i.test(input.prompt));
+  const scenario = input.documentMode === 'faithful' ? 'general-business' : input.scenario ? coreScenario(input.scenario) : (useGuidance && document && input.commercialSources === false && !explicitSource ? 'general-business'
     : pitchIntent(scenarioText, undefined, undefined, useGuidance && !hasOfficeSource).scenario);
   const internal = isNonOfficePitchScenario(scenario);
   const guided = internal || useGuidance;
@@ -624,21 +633,21 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   input = { ...input, authoring, intake: cleaned.intake, handoffSummary: cleanPitchText(input.handoffSummary ?? '', relatedText).text || undefined,
     prompt: prompt.text || pitchCopy(input.language, '商务演示', 'Business presentation') };
   const intakeText = pitchIntakeText(input.intake);
-  const documentBrief = scenario === 'general-document' ? document : undefined;
+  const documentBrief = scenario === 'general-business' && !report ? document : undefined;
   const count = input.pageCount ?? pitchIntent(documentBrief?.instructions ?? input.prompt).pageCount
-    ?? (scenario === 'general-document' ? undefined : pitchIntent(intakeText).pageCount);
-  if (scenario === 'general-document') input.language ??= documentLanguage(input.prompt, documentBrief);
+    ?? (scenario === 'general-business' ? undefined : pitchIntent(intakeText).pageCount);
+  if (scenario === 'general-business') input.language ??= documentLanguage(input.prompt, documentBrief);
   const guidedTheme = input.themeId
-    ?? (scenario === 'general-document' ? documentTheme(documentBrief?.instructions ?? input.prompt) : undefined)
+    ?? (scenario === 'general-business' ? documentTheme(documentBrief?.instructions ?? input.prompt) : undefined)
     ?? 'colliers-official';
   if (internal) {
-    const documentMode = scenario === 'general-document' ? input.documentMode ?? 'enrich' : input.documentMode;
-    if (scenario === 'general-document' && !documentBrief && (modelWithheld || /^#{1,6}\s+[^\n]+\s*$/.test(prompt.text)))
+    const documentMode = scenario === 'general-business' ? input.documentMode ?? 'enrich' : input.documentMode;
+    if (scenario === 'general-business' && !documentBrief && (/^#{1,6}\s+[^\n]+\s*$/.test(prompt.text) || modelWithheld && /^\s*#/u.test(input.prompt)))
       throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
     const mergedSources = documentMode === 'enrich'
       ? reconcilePitchAttachments(input.prompt, input.intake?.materials ?? [], input.language) : undefined;
     let documentPlan: ReturnType<typeof buildDocumentOutline> | undefined;
-    if (scenario === 'general-document' && (documentBrief || documentMode === 'faithful'
+    if (scenario === 'general-business' && (documentBrief || documentMode === 'faithful'
       || input.intake?.answers.some(answer => answer.id === 'general-content'))) {
       try {
         documentPlan = buildDocumentOutline({ ...input, themeId: guidedTheme, pageCount: count,
@@ -646,7 +655,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
             prompt: mergedSources.prompt, intake: input.intake && { ...input.intake, materials: mergedSources.materials },
           }) });
       } catch (error) {
-        if (documentMode !== 'enrich' || !options.write || !(error instanceof Error)
+        if (documentMode !== 'enrich' || !(error instanceof Error)
           || error.message !== 'PITCH_DOCUMENT_TOO_MANY_PAGES') throw error;
       }
     }
@@ -660,7 +669,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     const plan = await writePitchOutline({
       ...outline, prompt: input.prompt, clientSummary: outline.title, scenario, authoring, pageCount: count,
       intake: input.intake, commercialSources: input.commercialSources, language: input.language, tone: input.tone, themeId: guidedTheme, documentMode: input.documentMode,
-      ...(!documentPlan && scenario === 'general-document' && {
+      ...(!documentPlan && !report && scenario === 'general-business' && {
         documentMode, directorProfile: inferDirectorProfile(input.prompt, intakeText),
       }),
       privateBrief: privateBrief ? true : undefined, assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
@@ -742,6 +751,10 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     ? pitchMarketRequest([...input.intake?.answers.filter(answer => /^(?:focus:)?(?:reporting-period|market-scope)$/.test(answer.id)).map(answer => answer.value) ?? [], input.prompt, handoffSummary].join('\n'),
         intent.submarkets, referral?.period ?? input.handoff?.period, input.handoff?.source.kind === 'submarket' ? input.handoff.source.key : undefined)
     : undefined;
+  if (marketRequest && input.commercialSources && !marketRequest.submarkets.length && !/仅全市|只看全市|citywide only/i.test(input.prompt)
+    && /商圈|分市场|子市场|submarket/i.test(input.prompt)) {
+    marketRequest.submarkets = ['北京', ...(intent.submarkets.length ? intent.submarkets : ['CBD', '金融街', '中关村'])].slice(0, 4);
+  }
   const catalogPeriod = marketRequest?.period ?? referral?.period;
 
   const imported = await Promise.all((intent.single ? [] : material?.quotes ?? []).filter(quote => !privatePitchPattern.test(quote.name)).map(async quote => {
@@ -754,6 +767,16 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
     ? { selected: [], missingPins: false }
     : await selectPitchCandidates({ ...input, pinnedBuildingIds }, ports, intent, catalogPeriod, referral?.periods, spec);
   const { selected: candidates, missingPins, searchStatus } = selection;
+  const subject = candidates[0];
+  if (guided && input.commercialSources && intent.single && subject && /竞品|对标|竞标|benchmark|competing/i.test(input.prompt)) {
+    const peers = await readPlannerBuildings(ports, { submarkets: [subject.submarket], period: subject.quarterLabel, limit: 12 });
+    for (const peer of peers.buildings) {
+      if (candidates.length >= 4) break;
+      if (peer.submarket !== subject.submarket || !subject.quarterLabel || peer.quarterLabel !== subject.quarterLabel
+        || peer.grade !== subject.grade || candidates.some(item => item.id === peer.id || item.name === peer.name)) continue;
+      candidates.push({ ...peer, matchStatus: 'matched', matchReason: '同商圈、同等级及同季度竞品。' });
+    }
+  }
   const hasNativeTools = Boolean(ports.readEvidence);
   const submarkets = marketRequest?.submarkets ?? pitchMarketTargets(intent, candidates);
   const reportingPeriod = marketRequest?.period ?? catalogPeriod;
@@ -828,6 +851,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   if (outline.slides.length > 120) throw new Error('PITCH_HANDOFF_TOO_LARGE');
   const titles: Record<typeof scenario, string> = {
     'site-selection': 'Beijing Office Selection', 'single-building': 'Building Leasing Proposal',
+    'landlord-leasing': intent.single ? 'Building Proposal' : 'Landlord Leasing Proposal',
     'leasing-agency': 'Leasing Agency Proposal', 'quarterly-brief': 'Beijing Office Market Brief',
   };
   let title = guided ? outline.title : pitchCopy(language, outline.title, titles[scenario]);
@@ -841,6 +865,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const formatLabel = {
     'site-selection': intent.quick ? '办公选址简报' : '办公选址方案',
     'single-building': '单楼推介',
+    'landlord-leasing': intent.single ? '单楼推介' : '业主招商',
     'leasing-agency': '招商代理提案',
     'quarterly-brief': '季度市场简报',
   };
@@ -891,7 +916,7 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
       : pitchCopy(language, '当前没有匹配楼宇，可放宽筛选或补充实际报价。', 'No buildings match. Widen the search or provide a firm quote.')] : []),
     ...(intent.monthlyTotal && !intent.minAreaSqm ? [pitchCopy(language, '月度总预算需要租赁面积才能换算筛选单价。', 'Enter the leased area to convert the monthly budget to a screening rate.')] : []),
     ...(!guided && candidates.some(row => row.managementFee == null || row.rentPerSqmDay == null)
-      ? [pitchCopy(language, '部分楼宇缺报价或物业费，成本页会集中标明情景参考。', 'The cost page identifies estimates for missing asking rents or service charges.')] : []),
+      ? [pitchCopy(language, '请补充缺失的楼宇租金或物业费，才能生成成本页。', 'Add the missing rents or management fees to calculate lease costs.')] : []),
     ...(candidates.some(row => row.effectiveRent == null || row.totalArea == null || row.vacancyRate == null)
       ? [pitchCopy(language, '部分正式季度指标待核实。', 'Some published quarterly figures are pending confirmation.')] : []),
     ...(!guided && intent.assumedTerm ? [pitchCopy(language, '未明确租期，测算暂按 36 个月。', 'Lease term unspecified. Estimates assume 36 months.')] : []),
@@ -900,27 +925,45 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   ];
   const defaultTheme: Record<typeof scenario, PitchThemeId> = {
     'site-selection': 'warm-atelier',
-    'single-building': 'architectural-stone',
-    'leasing-agency': 'executive-navy',
-    'quarterly-brief': 'colliers-ink',
+    'single-building': 'swiss-slate', 'landlord-leasing': 'swiss-slate',
+    'leasing-agency': 'swiss-slate',
+    'quarterly-brief': 'pine-editorial',
   };
   const plan = await writePitchOutline({
-    title, prompt: input.prompt, clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
+    title, prompt: input.prompt, clientSummary: referral?.summary || clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
     privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
     scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
     authoring, commercialSources: input.commercialSources, intake: input.intake, documentMode: input.documentMode, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     ...(areaFromHeadcount && spec.headcount && { areaEstimate: { headcount: spec.headcount, sqmPerPerson: spec.areaPerPerson } }),
-    assumptions: { areaSqm: guided ? material?.areaSqm ?? (areaFromHeadcount || 1) : intent.areaForCost,
-      termMonths: guided ? material?.termMonths ?? 1 : intent.termMonths, fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },
+    handoffEconomics: referral?.hasEconomics ? true : undefined,
+    assumptions: { areaSqm: referral?.leaseInputs?.areaSqm ?? (guided ? material?.areaSqm ?? (areaFromHeadcount || 1) : intent.areaForCost),
+      termMonths: referral?.leaseInputs?.termMonths ?? (guided ? material?.termMonths ?? 1 : intent.termMonths), fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },
     slides: outline.slides, marketSnapshot, marketRequest, retrievedEvidence: retrieval.references.length ? retrieval.references : undefined, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode: 'structured',
   }, options, { format: formatLabel[scenario], clientRequest: publicRequest,
     focus: [...publicIntent.topics, ...spec.coreIssues, ...[spec.industry, spec.audience].flatMap(value => value ?? [])]
       .map(topic => publicPitchModelText(topic, true)).filter(Boolean), retrievedFacts: retrieval.facts, readReferences: ports.readReferences });
+  if (referral?.summary) plan.aiSummary = referral.summary.slice(0, 90);
   const sourcePages = plan.slides.length === outline.slides.length ? outline.slides.length - basePages
     : plan.slides.filter(isOutlineSourcePage).length;
   if (sourcePages > 0) plan.dataNotes.unshift(pitchCopy(language,
     `保留全部来源页，现为 ${plan.slides.length} 页，超出原大纲 ${sourcePages} 页。`,
     `All source pages are preserved. The outline is now ${plan.slides.length} pages, ${sourcePages} over the original count.`));
   return pitchOutlinePlanSchema.parse(plan);
+}
+
+export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}) {
+  if (/^\s*#.*(?:绝密|机密)/u.test(input.prompt) && !cleanPitchText(input.prompt).text && !input.intake?.materials.length)
+    throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
+  const prompt = cleanChatBrief(input.prompt) || input.prompt;
+  const bound = Boolean(input.handoff || input.aiEvidence || input.projectId || input.pinnedBuildingIds?.length);
+  const inferred = pitchIntent(prompt).scenario;
+  const scenario = input.scenario ?? (bound && inferred === 'general-business'
+    && !markdownSource(prompt, input.intake?.materials) ? 'site-selection' : undefined);
+  const language = input.language ?? (/中英双语|双语|bilingual/i.test(prompt) ? 'bilingual'
+    : /全英文|英文版|in English/i.test(prompt) || !/\p{Script=Han}/u.test(prompt) && /[a-z]{3}/i.test(prompt) ? 'en' : undefined);
+  const plan = await prepareOutline({ ...input, prompt, scenario, language }, ports, options);
+  // A source-preserving import keeps the original document's tables and native diagrams.
+  // The creation API projects them to the classic catalogue when generating a new slide.
+  return paginateCandidatePages(classicOutline(siteSelectionPages(plan), !!plan.slides.some(page => /^(?:markdown-|document-)/.test(page.id))));
 }

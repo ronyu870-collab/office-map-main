@@ -2795,3 +2795,16 @@ h2 .inlineText > .canvasBlockTrigger { inset-inline-end: 0; }
 .teamFilters input { flex: 1 1 180px; }
 .repairSummary { margin-block: 10px; padding-left: 12px; border-left: 3px solid var(--work-blue, #1755be); line-height: 1.6; }
 .repairSummary p { margin: 3px 0; }
+
+.measuredSummary {display:grid;padding:clamp(18px,3.3cqw,64px);align-content:start;gap:clamp(20px,3.6cqw,60px);color:var(--slide-ink)}
+.measuredSummary dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:1.6cqw}
+.measuredSummary dl>div {display:flex;flex-direction:column;align-items:flex-start;padding-block:1.6cqw;border-block:1px solid var(--slide-line)}
+.measuredSummary dl dt {color:var(--slide-secondary);font-size:clamp(14px,1.65cqw,25px)}
+.measuredSummary dl dd:first-of-type {line-height:1.4;font-size:clamp(23px,3.45cqw,54px);font-weight:600;color:var(--slide-accent)}
+.measuredSummary>p:first-of-type {font-size:clamp(18px,2.2cqw,34px);line-height:1.5;max-width:38em}
+
+.canvas[data-flagship="true"] .measuredSummary .metrics > div {
+  padding-block: 2cqw;
+}
+.measuredSummary .metrics dd textarea { line-height: 1.4; }
+.measuredSummary .note { font-size: clamp(16px,1.75cqw,28px); }

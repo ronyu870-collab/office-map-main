@@ -17,7 +17,8 @@ export async function pitchHeaders() {
 
 export class PitchRequestError extends Error {
   constructor(message: string, public status: number, public code?: string) {
-    super(message);
+    super(/[\u4e00-\u9fff]/.test(message) && !/[a-f0-9]{32,}|\b(?:SQL|RPC|HTTP)\b/i.test(message)
+      ? message : '没能完成这次操作，请重试。');
   }
 }
 

@@ -41,7 +41,7 @@ export async function GET(
     return reject(message, status);
   };
   try {
-    const resolved = await resolveEffectiveRequestIdentity(request, client);
+    const resolved = await resolveEffectiveRequestIdentity(request, client, 'business-read');
     if ('response' in resolved) {
       for (const [k, v] of Object.entries(privateHeaders)) resolved.response.headers.set(k, v);
       return resolved.response;

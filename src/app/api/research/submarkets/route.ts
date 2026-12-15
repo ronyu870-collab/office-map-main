@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
     const client = createClient(url, secret, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
-    const resolved = await resolveEffectiveRequestIdentity(request, client);
+    const resolved = await resolveEffectiveRequestIdentity(request, client, 'business-read');
     if ('response' in resolved) {
       for (const [k, v] of Object.entries(privateHeaders)) resolved.response.headers.set(k, v);
       return resolved.response;

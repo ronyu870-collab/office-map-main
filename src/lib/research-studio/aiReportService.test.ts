@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { createClient } from '@supabase/supabase-js';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -37,7 +38,8 @@ function client(tables: Record<string, object[]>) {
   return createClient('http://local.invalid', 'test', { auth: { persistSession: false }, global: { fetch: async input => {
     const url = new URL(String(input));
     const data = tables[url.pathname.split('/').at(-1)!];
-    if (!data) return Response.json({ message: 'relation unavailable' }, { status: 503 });
+    // The unavailable relation stays unavailable on retry. The fixture needs no backoff.
+    if (!data) return Response.json({ message: 'relation unavailable' }, { status: 503, headers: { 'Retry-After': '0' } });
     const offset = Number(url.searchParams.get('offset'));
     return Response.json(data.slice(offset, offset + Number(url.searchParams.get('limit') || data.length)));
   } } });
@@ -62,7 +64,7 @@ describe('AI research report services', () => {
     const requests = vi.fn(async (input: RequestInfo | URL) => {
       const endpoint = new URL(String(input)).pathname.split('/').at(-1);
       if (endpoint === 'ai_query_authority') return Response.json({
-        allowed: true, access_policy: 'admin-only/1', actor_id: id, effective_user_id: id, session_id: sessionId,
+        allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: id, effective_user_id: id, session_id: sessionId,
         permission_revision: revision, policy_version: '1', capabilities: ['query:catalog'], fields: [],
         all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
       });
@@ -118,11 +120,12 @@ describe('AI research report services', () => {
     const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const identity = { actorId: id, effectiveUserId: id, role: 'admin', sessionId, expiresAt: Date.now() + 60_000 };
     const revision = '2'.repeat(64);
-    const primary = createEvidence({ sourceType: 'fixture', sourceVersion: '1', observedAt: null,
+    const makeEvidence = (permissionRevision: string) => createEvidence({ sourceType: 'fixture', sourceVersion: '1', observedAt: null,
       entityIds: [], metric: 'test', period: null, unit: null, scope: null, value: null, quality: null,
       accessPolicy: { actorId: id, effectiveUserId: id, sessionId, classification: 'internal', exportAllowedAtRead: true,
-        externalModel: 'prohibited', permissionRevision: revision, policyVersion: '1' },
+        externalModel: 'prohibited', permissionRevision, policyVersion: '1' },
     });
+    const primary = makeEvidence(revision);
     const { evidenceId, digest } = primary;
     const table: QueryResult['table'] = { id: 'table', columns: [{ key: 'name', label: '楼宇', unit: null }],
       rows: [{ entityId: id, cells: { name: { kind: 'text', value: '样本楼', sourceIds: [] } } }] };
@@ -135,16 +138,19 @@ describe('AI research report services', () => {
       parameters: {}, table, analysis: null, sources: [], limitations: [],
     };
     const unlinked = { ...result, table: { ...table, rows: [{ ...table.rows[0], entityId: 'unlinked' }] } };
+    const emptyAssets = { ...result, table: { ...table, rows: [] } };
     const refreshRead = vi.spyOn(businessReads, 'readBusinessTool').mockImplementation(async (_context, tool) => {
-      if (lostProjection && tool === 'search_buildings') throw new Error('QUERY_DENIED');
+      if ((lostProjection && tool === 'search_buildings') || (currentRevision !== revision && tool === 'get_building_assets')) {
+        throw new Error('QUERY_DENIED');
+      }
       return {
-        evidence: createEvidencePackage([primary]),
+        evidence: createEvidencePackage([makeEvidence(currentRevision)]),
         result: lostProjection && tool === 'query_inventory' ? { ...result, table: { ...table, rows: [] } }
-          : tool === 'rank_buildings' ? unlinked : result,
+          : tool === 'rank_buildings' ? unlinked : tool === 'get_building_assets' ? emptyAssets : result,
       };
     });
     const db = createClient('https://example.invalid', 'fixture-only', { auth: { persistSession: false }, global: { fetch: async () => Response.json({
-      allowed: true, access_policy: 'admin-only/1', actor_id: id, effective_user_id: id, session_id: sessionId,
+      allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: id, effective_user_id: id, session_id: sessionId,
       permission_revision: currentRevision, policy_version: '1', capabilities: ['query:catalog', ...(exportAllowed ? ['export:internal'] : [])], fields: [],
       all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
     }) } });
@@ -161,10 +167,11 @@ describe('AI research report services', () => {
         user: { id: 'ask', role: 'user', parts: [{ type: 'text', text: '查看楼宇' }] },
         assistant: { id: 'result', role: 'assistant', parts: outputs.map(({ name, ...output }) => ({
           type: 'dynamic-tool', toolName: name, toolCallId: name, state: 'output-available', input: {},
-          output: { ...output, table: name === 'get_building_assets' ? { ...table, rows: [] } : table, evidence: [primary] },
+          output: { ...output, table: name === 'get_building_assets' ? emptyAssets.table : table, evidence: [primary] },
         })) },
         evidence: outputs.map(({ name }) => ({
-          name, toolCallId: name, input: {}, evidence: [primary], result: name === 'rank_buildings' ? unlinked : result,
+          name, toolCallId: name, input: {}, evidence: [primary],
+          result: name === 'rank_buildings' ? unlinked : name === 'get_building_assets' ? emptyAssets : result,
         })),
       }],
     };
@@ -178,7 +185,10 @@ describe('AI research report services', () => {
       { turnIndex: 0, toolName: 'rank_buildings', table: { rows: [{ entityId: 'unlinked' }] } },
     ]);
     expect(report?.richVisuals?.[2]).not.toHaveProperty('exportReference');
-    expect(refreshRead.mock.calls.map(([, tool]) => tool)).toEqual(['query_inventory', 'search_buildings', 'rank_buildings']);
+    // Replay refreshes controlled receipts, including an empty result, before verifying report visuals.
+    expect(refreshRead.mock.calls.map(([, tool]) => tool)).toEqual([
+      'query_inventory', 'get_building_assets', 'query_inventory', 'search_buildings', 'rank_buildings',
+    ]);
 
     exportAllowed = false;
     const readOnly = await loadAiWebReport(db, id, identity, request);
@@ -191,11 +201,12 @@ describe('AI research report services', () => {
     expect(scoped?.citedBuildings).toEqual([]);
 
     refreshRead.mockClear();
+    lostProjection = false;
     currentRevision = '3'.repeat(64);
     const revoked = await loadAiWebReport(db, id, identity, request);
     expect(revoked?.richVisuals).toBeUndefined();
     expect(revoked?.citedBuildings).toEqual([]);
-    expect(refreshRead).not.toHaveBeenCalled();
+    expect(refreshRead.mock.calls.map(([, tool]) => tool)).toEqual(['query_inventory', 'get_building_assets']);
   });
 
   it('labels catalogue grades in Chinese without changing the stored code', () => {

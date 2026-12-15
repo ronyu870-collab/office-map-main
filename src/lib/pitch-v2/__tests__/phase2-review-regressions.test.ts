@@ -90,7 +90,7 @@ describe('Phase 2 independent review regressions', () => {
     }
     expect(buildStructuredPage({ points: [{ heading: '交付凭证', body: '经资料负责人确认后，可以外发验收原件' }] }, page, office)).toBeDefined();
     expect(buildStructuredPage({ points: [{ heading: '交付凭证', body: '交付凭证待归档' }],
-      speakerNotes: '核对归档情况。可直接外发验收原件。' }, page, office)).toBeUndefined();
+      speakerNotes: '核对归档情况。可直接外发验收原件。' }, page, office)?.page.speakerNotes).toBe('核对归档情况。');
   });
 
   it('uses authoritative roadmap start and end columns even if the wrong period appears in the row and prose', () => {
@@ -120,7 +120,7 @@ describe('Phase 2 independent review regressions', () => {
     const topicOnly = { ...chartBase, id: 'by-section', title: '交付进度' };
     plan.slides.push(bound, topicOnly);
     const writing = await preparePitchPageWriting({ plan, buildings: [], highlights: [], write: async () => ({ pages: [] }) });
-    expect(writePitchPage(unrelated, writing)).toMatchObject({ kind: 'key-points', points: [{ heading: '数据待核验' }] });
+    expect(writePitchPage(unrelated, writing)).toMatchObject({ kind: 'key-points', generationStatus: 'failed', failureMessage: expect.stringContaining('资料') });
     for (const page of [relevant, bound, topicOnly]) expect(writePitchPage(page, writing)).toMatchObject({
       kind: 'chart-insight', chart: { type: 'line', unit: '件', categories: ['第一季', '第二季'], series: [{ name: '交付量', values: [28, 37] }] },
     });
@@ -162,7 +162,7 @@ describe('Phase 2 independent review regressions', () => {
     const deck = await generateDeckFromOutline(plan, data, { write: async ({ stage }) => stage === 'pages'
       ? { pages: [{ pageId: page.id, chart, insights: points }] } : { insights: {} } });
     expect(deck.slides.find(slide => slide.id === page.id)).toMatchObject({ kind: 'chart-insight', chart });
-    expect(deck.generation?.pageSources?.[page.id]).toBe('ai');
+    expect(deck.generation?.pageSources?.[page.id]).toBe('structured');
   });
 
   it('retains narration, authored basis, and the full wording from real text fitting', () => {

@@ -15,9 +15,7 @@ export function readMapQueryContext(params: Pick<URLSearchParams, 'get' | 'getAl
 }
 export function buildingAnalysisHref(ids: string[], intent: BuildingSelection['intent'] = 'profile'): string {
   const selected = buildingSelectionSchema.parse({ ids: [...new Set(ids)], intent });
-  const params = new URLSearchParams({ aiIntent: selected.intent });
-  selected.ids.forEach(id => params.append('aiBuilding', id));
-  return `/?${params}#colliers-ai`;
+  return newAiConversationHref(selected);
 }
 export function newAiConversationHref(selection?: BuildingSelection) {
   const params = new URLSearchParams({ new: '1' });
@@ -26,23 +24,4 @@ export function newAiConversationHref(selection?: BuildingSelection) {
     for (const id of selection.ids) params.append('aiBuilding', id);
   }
   return '/ai?' + params;
-}
-export function queryMapHref(requestId: string, buildingId?: string, details = false, resultId?: string): string {
-  const params = new URLSearchParams({ aiRequest: z.uuid().parse(requestId) });
-  if (resultId) params.set('aiResult', z.uuid().parse(resultId));
-  if (buildingId) params.set('aiBuilding', z.uuid().parse(buildingId));
-  if (details) params.set('aiDetails', '1');
-  return `/map?${params}`;
-}
-export function queryReturnHref(requestId: string): string {
-  return `/?${new URLSearchParams({ aiRequest: z.uuid().parse(requestId) })}#colliers-ai`;
-}
-export type QueryMapContext = { requestId: string; resultId?: string; buildingId?: string; details: boolean };
-export function parseQueryMapContext(params: Pick<URLSearchParams, 'get'>): QueryMapContext | null {
-  const request = z.uuid().safeParse(params.get('aiRequest'));
-  const building = params.get('aiBuilding');
-  const result = params.get('aiResult');
-  if (!request.success || building !== null && !z.uuid().safeParse(building).success
-    || result !== null && !z.uuid().safeParse(result).success) return null;
-  return { requestId: request.data, ...(result ? { resultId: result } : {}), ...(building ? { buildingId: building } : {}), details: params.get('aiDetails') === '1' };
 }

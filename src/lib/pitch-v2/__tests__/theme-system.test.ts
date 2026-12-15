@@ -86,7 +86,7 @@ it.each(pitchThemeIds)('renders %s using its own palette and photographic cover'
   expect(layoutPitchPage(deck, deck.slides[1], 1).palette.canvas).toBe(palette.canvas);
   const cover = layoutPitchPage(deck, deck.slides[0], 0);
   expect(cover.marks.some(m => m.kind === 'image' && m.media.src === themeCoverPhoto(id).src)).toBe(true);
-  expect(new Set(Object.values(pitchCoverStyles).map(style => style.photo)).size).toBe(10);
+  expect(new Set(pitchThemeIds.map(theme => pitchCoverStyles[theme].photo)).size).toBe(4);
   const output = process.env.PITCH_THEME_OUTPUT;
   if (!output) return;
   const zh = applyPitchTheme(boardBrief('zh'), id);
@@ -110,7 +110,7 @@ it.each(pitchThemeIds)('renders %s using its own palette and photographic cover'
     await Promise.all([writeFile(join(directory, name + '.pptx'), pptx), writeFile(join(directory, name + '.pdf'), pdf)]);
   }
   await exportPair(deck, id, output);
-  if (id === 'modern-slate') await exportPair(applyPitchTheme(boardBrief('en'), id), 'english-board', output);
+  if (id === 'swiss-slate') await exportPair(applyPitchTheme(boardBrief('en'), id), 'english-board', output);
 }, 90_000);
 
 it('keeps technical phrases, signed rates and quantities intact even at a narrow measure', () => {

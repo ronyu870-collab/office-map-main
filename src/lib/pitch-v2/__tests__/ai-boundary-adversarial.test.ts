@@ -344,7 +344,7 @@ ${id18} / ${id15} / ${card} / ${mobile} / ${mail}
       const draft = await planPitchOutline({ prompt: '为「国贸写字楼1座」做单楼推介' }, data, {
         write: async () => ({ title: claim, summary: claim, titles: [claim, claim] }),
       });
-      expect(draft.scenario).toBe('single-building');
+      expect(draft.scenario).toBe('landlord-leasing');
       expect(JSON.stringify([draft.title, draft.clientSummary, draft.slides])).not.toContain(claim);
       const write = vi.fn<PitchWritingPort>(async () => ({ insights: { 'opening.summary': claim }, actions: [claim] }));
       const buildings = [{ id: 'office', name: '国贸写字楼1座', submarket: 'CBD' }];
@@ -432,6 +432,12 @@ describe('refinement transaction boundary', () => {
   it.each([
     { 's1.sections.0.body': 'Growth reached 999%.' },
     { 's1.sections.0.body': 'Growth reached twenty percent.' },
+  ])('keeps the valid title but skips the ungrounded fact %j', async invalid => {
+    const result = await refinePitchDeck({ deck, activeSlideId: 'results', scope: 'deck', instruction: 'Rewrite the copy' },
+      { write: async () => ({ 's1.title': 'Approval discussion', ...invalid }) });
+    expect(result.deck.slides[1]).toEqual({ ...deck.slides[1], title: 'Approval discussion' });
+  });
+  it.each([
     { 's1.sections.0.body': 'W'.repeat(130) },
     { 's1.sections.9.body': 'Unauthorized position' },
     { 's1.sourceNote': 'Removed traceability' },

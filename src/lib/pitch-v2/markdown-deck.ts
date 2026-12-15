@@ -130,16 +130,10 @@ export function documentLanguage(prompt: string, source?: MarkdownSource): Pitch
 
 export function documentTheme(instructions: string): PitchThemeId | undefined {
   const styles: readonly [RegExp, PitchThemeId][] = [
-    [/高力(?:官方)?|Colliers/i, 'colliers-official'],
-    [/暖石金|warm atelier/i, 'warm-atelier'],
-    [/国际咨询墨翠|pine editorial/i, 'pine-editorial'],
-    [/投行黑曜陶土|obsidian bronze/i, 'obsidian-bronze'],
-    [/科技浅银蓝|现代清爽灰/i, 'modern-slate'],
-    [/洁净生命绿|高力墨蓝/i, 'colliers-ink'],
-    [/律所大理石|建筑暖石/i, 'architectural-stone'],
-    [/现代人才暖杏|暖纸咨询风/i, 'warm-editorial'],
-    [/城市暮色深蓝|沉稳商务蓝灰/i, 'executive-navy'],
-    [/瑞士石板|swiss slate/i, 'swiss-slate'],
+    [/高力(?:浅雾|官方)?|Colliers|科技浅银蓝|城市暮色深蓝|沉稳商务蓝灰/i, 'colliers-official'],
+    [/暖雅米白|暖石金|warm atelier|现代人才暖杏|暖纸咨询风/i, 'warm-atelier'],
+    [/浅青石韵|国际咨询墨翠|pine editorial|洁净生命绿|高力墨蓝/i, 'pine-editorial'],
+    [/柔沙画册|瑞士石板|swiss slate|投行黑曜陶土|obsidian bronze|律所大理石|建筑暖石/i, 'swiss-slate'],
   ];
   const matches = styles.flatMap(([pattern, theme]) => {
     const index = instructions.search(pattern);

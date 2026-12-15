@@ -87,6 +87,7 @@ describe('native Office research files and shared evidence model', () => {
       const xml = await zipped.file(path)!.async('string');
       expect(parse(xml).querySelector('parsererror')).toBeNull();
       expect(xml).toContain('state="frozen"');
+      expect(xml).not.toMatch(/_xlfn\.|#DIV\/0!|#VALUE!|#N\/A/i);
     }
     const book = XLSX.read(xlsx.bytes, { type: 'array', cellNF: true }); expect(book.SheetNames).toContain('研究说明');
     expect(book.SheetNames.filter(n => n.endsWith('数据'))).toHaveLength(3);

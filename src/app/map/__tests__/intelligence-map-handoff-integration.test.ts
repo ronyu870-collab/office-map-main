@@ -6,13 +6,6 @@ const root = process.cwd();
 const source = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
 describe('Intelligence → Map handoff contract', () => {
-  it('builds the handoff from the confirmed AI result rather than raw customer text', () => {
-    const workspace = source('src/components/intelligence/IntelligenceRecommendationWorkspace.tsx');
-    expect(workspace).toContain('createIntelligenceMapHandoff(plan.effectiveResult, selectedBuildings.map(item => item.id))');
-    expect(workspace).toContain('router.push(mapHref)');
-    expect(workspace).not.toContain('router.push(`/map?requirement=');
-  });
-
   it('parses the handoff at the server route boundary before mounting the authenticated map client', () => {
     const page = source('src/app/map/page.tsx');
     const gate = source('src/app/map/MapRouteGate.tsx');

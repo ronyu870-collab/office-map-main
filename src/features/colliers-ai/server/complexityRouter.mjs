@@ -40,6 +40,12 @@ function legacyComplexity(query, { hasPriorScope = false, selectedBuildings = 0 
  */
 export function routeComplexity(text, context = {}) {
   const query = text.normalize('NFKC');
+  const businessAnalysis = /成本|试算|测算|精算|免租|租期|装修期|成交|到期|微信|邮件|双语|文案|润色|筛楼|找楼|找房|筛选|走势|趋势|行情|大单|分布|供应|空置单元|房源|楼书.{0,12}条款|\b(?:tco|costs?|rent.free|fit.out|lease term|deals?|transactions?|expir\w+|wechat|e-?mail|bilingual|message|market analysis|trends?|supply|yoy|qoq|vs\.?|vacancies|lease economics|compare|comparison)\b/i;
+  const filters = [/地铁|步行|metro|subway/i, /LEED|WELL|绿色|绿建/i, /[0-9一二两三四五六七八九十百千]+\s*(?:平方|平米|平|m2|㎡|sqm)/i,
+    /预算|租金|元|rent|budget/i, /交付|精装|装修|delivery/i, /车位|停车|parking/i, /整层|连层|连续|空置|vacant/i];
+  if (businessAnalysis.test(query) || filters.filter(pattern => pattern.test(query)).length >= 2) {
+    return { mode: 'deep', reasoningEffort: 'high' };
+  }
   const clauses = query.split(/[，。；？！!?;\n]+/);
   if (clauses.some(clause => !proposalLookup.test(clause) && !skipsDraft.test(clause) && (
     commercialProposal.test(clause) && (drafting.test(clause) || proposalSection.test(clause))
@@ -47,5 +53,5 @@ export function routeComplexity(text, context = {}) {
   )) || commercialProposal.test(query) && proposalSection.test(query) && !proposalLookup.test(query) && !skipsDraft.test(query)) {
     return { mode: 'deep', reasoningEffort: 'high' };
   }
-  return legacyComplexity(query, context).mode === 'fast' ? { mode: 'fast' } : { mode: 'slow', reasoningEffort: 'low' };
+  return legacyComplexity(query, context).mode === 'fast' ? { mode: 'fast' } : { mode: 'deep', reasoningEffort: 'high' };
 }

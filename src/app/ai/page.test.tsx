@@ -30,7 +30,7 @@ const api = '/api/v2/ai';
 const conversation = { id: 'd1f4d1e0-a662-4fc5-9555-0f08354dffaf', createdAt: '2026-12-02T02:04:05.000Z' };
 const emptyHistoryLabel = '10:04 新对话';
 const reference = { evidenceId: `ev1-${'a'.repeat(64)}`, digest: 'b'.repeat(64) };
-const status = { enabled: true, rollout: 'actor', model: { role: 'chat.agent', available: true, provider: 'deepseek' }, briefImageAvailable: true };
+const status = { enabled: true, rollout: 'global', model: { role: 'chat.agent', available: true, provider: 'deepseek' }, briefImageAvailable: true };
 const fetchMock = vi.fn<typeof fetch>();
 const login = (user = 'fixture-user', sessionId = 'fixture-login') => ({ status: 'authenticated', session: {
   user: { id: user }, session: { user: { id: user }, access_token: 'fixture-token' }, role: 'admin', sessionId,
@@ -101,6 +101,7 @@ it('回答反馈等待保存回执并使用助手消息 ID', async () => {
   await screen.findByText('金融街第三季度数据已整理。');
   expect(screen.queryByRole('button', { name: '有用' })).not.toBeInTheDocument();
   await act(async () => complete());
+  fireEvent.click(await screen.findByText('口径与数据来源'));
   fireEvent.click(await screen.findByRole('button', { name: '有用' }));
   await waitFor(() => expect(submit).toHaveBeenCalledOnce());
   const [init] = submit.mock.calls[0];
@@ -158,6 +159,7 @@ it('仅在本轮获权产物达到门槛并收到保存回执后提供 ZIP，并
   expect(screen.queryByRole('button', { name: '打包本轮成果' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '客户版打包' })).not.toBeInTheDocument();
   await act(async () => complete());
+  fireEvent.click(await screen.findByText('口径与数据来源'));
   fireEvent.click(await screen.findByRole('button', { name: '打包本轮成果' }));
   expect(screen.getByRole('button', { name: '正在打包…' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '客户版打包' })).toBeDisabled();
@@ -184,6 +186,7 @@ it.each([true, false])('只有达到各版本的产物门槛才显示打包，�
   render(<AiPage />);
   await openHistory();
   await screen.findByText('两类表格已整理。');
+  fireEvent.click(screen.getByText('口径与数据来源'));
   expect(!!screen.queryByRole('button', { name: '打包本轮成果' })).toBe(allowed);
   expect(screen.queryByRole('button', { name: '客户版打包' })).not.toBeInTheDocument();
 });
@@ -241,7 +244,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   render(<AiPage />);
   await sendQuestion('按租金排一下楼宇');
   expect(await screen.findByText('楼宇筛选已完成。')).toBeVisible();
-  expect(screen.queryByRole('button', { name: '复制回答' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '复制发客户' })).not.toBeInTheDocument();
   expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
   await act(async () => finishFirst());
 
@@ -253,7 +256,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   expect(compare.searchParams.get('buildingId')).toBe(ids[0]);
   expect(compare.searchParams.get('competitors')?.split(',')).toEqual(ids.slice(1, MAX_COMPARE_SELECTION));
   expect(compare.searchParams.get('back')).toBe(`/ai?conversation=${conversation.id}`);
-  fireEvent.click(screen.getByRole('button', { name: '复制回答' }));
+  fireEvent.click(screen.getByRole('button', { name: '复制发客户' }));
   expect(await screen.findByRole('button', { name: '已复制' })).toBeVisible();
   expect(clipboard.writeText).toHaveBeenCalledWith('楼宇筛选已完成。');
 
@@ -261,6 +264,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   fireEvent.change(composer, { target: { value: '未发送的草稿' } });
   const storedDraft = persistedDrafts();
   const suggestion = '对比前 3 栋楼的租金和楼书参数';
+  fireEvent.click(screen.getByText('口径与数据来源'));
   const button = within(screen.getByRole('group', { name: '下一步追问' })).getByRole('button', { name: suggestion });
   act(() => { fireEvent.click(button); fireEvent.click(button); });
   await waitFor(() => expect(chatCalls()).toHaveLength(2));
@@ -271,9 +275,10 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   await act(async () => finishSecond());
   if (count === 21) {
     expect(await screen.findByText('已补充选址比较。')).toBeVisible();
+    fireEvent.click(screen.getAllByText('口径与数据来源').at(-1)!);
     expect(screen.getAllByRole('group', { name: '下一步追问' })).toHaveLength(1);
   } else {
-    expect(await screen.findByRole('alert')).toHaveTextContent('请求暂时未能完成');
+    expect(await screen.findByRole('alert')).toHaveTextContent('这次没能完成');
     expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
   }
   expect(composer).toHaveValue('未发送的草稿');
@@ -298,7 +303,7 @@ it('falls back to selection copy and hides follow-ups after a tool error', async
   try {
     render(<AiPage />);
     await sendQuestion();
-    fireEvent.click(await screen.findByRole('button', { name: '复制回答' }));
+    fireEvent.click(await screen.findByRole('button', { name: '复制发客户' }));
     expect(copy).toHaveBeenCalledWith('copy');
     expect(screen.getByRole('button', { name: '已复制' })).toBeVisible();
     expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
@@ -347,7 +352,6 @@ it.each([true, false])('keeps the same history search focused across filtering o
   if (!wide) await user.click(await screen.findByRole('button', { name: '会话历史' }));
   const history = wide ? await screen.findByRole('complementary') : screen.getByRole('dialog', { name: '会话历史' });
   const panel = within(history);
-  expect(panel.getByRole('link', { name: '查看旧版历史' })).toHaveAttribute('href', '/?aiLegacy=1');
   const search = panel.getByRole('searchbox', { name: '搜索历史会话' });
   await panel.findByRole('button', { name: title });
   const requests = fetchMock.mock.calls.length;
@@ -427,7 +431,7 @@ it('keeps the rename editor open during a save and preserves its input on failur
   fireEvent(drawer, new Event('cancel', { cancelable: true }));
   expect(panel.getByRole('textbox', { name: '会话标题' })).toBe(title);
   await act(async () => failed.resolve(apiError('SERVICE_UNAVAILABLE', 503)));
-  expect(panel.getByRole('alert')).toHaveTextContent('请求暂时未能完成');
+  expect(panel.getByRole('alert')).toHaveTextContent('这次没能完成');
   expect(title).toHaveValue('新的标题');
   expect(title).not.toHaveAttribute('readonly');
   await user.click(panel.getByRole('button', { name: '保存标题' }));
@@ -574,7 +578,7 @@ describe('/ai', () => {
     expect(within(form).queryByRole('combobox')).not.toBeInTheDocument();
     const cards = within(examples).getAllByRole('button');
     expect(cards).toHaveLength(4);
-    for (const [index, label] of ['楼宇排行', '子市场对比', '样本核查', '成交追踪'].entries()) {
+    for (const [index, label] of ['找楼筛房源', '算全租期总成本', '多楼对比写微信', '查市场走势与大单成交'].entries()) {
       expect(cards[index]).toHaveAccessibleName(`${label} ${STARTER_PROMPTS[index]}`);
     }
     fireEvent.click(cards[0]);
@@ -630,7 +634,7 @@ describe('/ai', () => {
       chat: () => apiError('FEATURE_DISABLED', 403) });
     render(<AiPage />);
     await sendQuestion('暂停期间保留的问题');
-    await screen.findByRole('link', { name: '使用旧版查询' });
+    await screen.findByRole('heading', { name: 'AI 助手暂未开放' });
     expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
     expect(persistedDrafts()).toContain('暂停期间保留的问题');
     enabled = false;
@@ -650,8 +654,7 @@ describe('/ai', () => {
     mockApi({ status: response });
     render(<AiPage />);
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument();
-    if (label === '灰度关闭') expect(screen.getByRole('link', { name: '使用旧版查询' })).toHaveAttribute('href', '/?aiLegacy=1#colliers-ai');
-    else expect(screen.getByRole('link', { name: '返回主页' })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('link', { name: '返回主页' })).toHaveAttribute('href', '/');
     expect(screen.queryByRole('link', { name: '旧版智能查询' })).not.toBeInTheDocument();
     if (label === '未登录') expect(screen.getByRole('link', { name: '前往登录' })).toHaveAttribute('href', '/login');
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([`${api}/status`]);
@@ -673,11 +676,11 @@ describe('/ai', () => {
       controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_trend', toolCallId: 'trend', input: { metric: 'rent' } });
     }) });
     render(<AiPage />);
-    const example = await screen.findByRole('button', { name: /核查最新已发布季度的正式样本覆盖/ });
+    const example = await screen.findByRole('button', { name: /对比国贸三期和正大中心/ });
     fireEvent.click(example);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
     await sendQuestion();
-    expect(await screen.findByText('正在查询 · 市场趋势')).toBeInTheDocument();
+    expect(await screen.findByText('正在核对市场走势与新增供应…')).toBeInTheDocument();
     await act(async () => {
       writer.enqueue({ type: 'tool-output-available', toolCallId: 'trend', output });
       sendText(writer, '**样本有限。**\n\n- 优先核查 `Q3`。\n\n| 地区 | 季度 |\n|---|---|\n| CBD | Q3 |\n\n<script>alert(1)</script>');
@@ -695,8 +698,8 @@ describe('/ai', () => {
     expect(document.querySelector('script')).toBeNull();
     const table = within(screen.getByRole('region', { name: '市场趋势数据表' }));
     expect(table.getByRole('columnheader', { name: '净有效租金（元/㎡/月）' })).toBeInTheDocument();
-    expect(table.getByRole('cell', { name: '无有效样本' })).toBeInTheDocument();
-    const methodology = screen.getByText('查看口径');
+    expect(table.getAllByRole('cell', { name: '—' }).length).toBeGreaterThan(0);
+    const methodology = screen.getByText('口径与数据来源');
     expect(methodology.parentElement).not.toHaveAttribute('open');
     fireEvent.click(methodology);
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('2 / 12 栋');
@@ -748,7 +751,7 @@ describe('/ai', () => {
     expect(signal?.aborted).toBe(true);
     const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
     expect(within(unconfirmed).getByText('尚未完成')).toBeVisible();
-    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制发客户' })).toBeVisible();
     expect(within(unconfirmed).queryByRole('button', { name: '有帮助' })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('比较两个季度');
     fireEvent.click(within(unconfirmed).getByRole('button', { name: '移除暂存内容' }));
@@ -1085,7 +1088,8 @@ describe('/ai', () => {
       fireEvent.click(screen.getByRole('button', { name: '会话历史' }));
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: emptyHistoryLabel }));
       await advance(0);
-      fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+      fireEvent.click(screen.getByText('口径与数据来源'));
+      fireEvent.click(screen.getByRole('button', { name: '内部版 Excel' }));
       expect(screen.getByRole('button', { name: '正在准备 Excel…' })).toBeDisabled();
     }
     await advance(endpoint === 'export' ? 45_000 : 20_000);
@@ -1099,7 +1103,7 @@ describe('/ai', () => {
       expect(screen.getByRole('button', { name: '重新加载列表' })).toBeEnabled();
     } else {
       expect(screen.getByRole('alert')).toHaveTextContent('查询超时');
-      expect(screen.getByRole('button', { name: '导出 Excel' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '内部版 Excel' })).toBeEnabled();
     }
   });
 
@@ -1134,7 +1138,7 @@ describe('/ai', () => {
       messages: [userMessage, { id: 'answer', role: 'assistant', parts: [{ type: 'text', text: '审计确认的回答' }] }], evidence: [] }) });
     render(<AiPage />);
     await sendQuestion();
-    await screen.findByText('本轮提交尚未确认，可重试核实原请求。', {}, { timeout: 2500 });
+    await screen.findByText('还没确认问题是否发出，请重试。', {}, { timeout: 2500 });
     expect(detailCalls()).toHaveLength(2);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('核查 CBD 第三季度数据');
     expect(screen.queryByText('审计确认的回答')).not.toBeInTheDocument();
@@ -1162,7 +1166,7 @@ describe('/ai', () => {
     expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('连接已中断');
     const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
     expect(within(unconfirmed).getByText('生成了但未确认落盘')).toBeVisible();
-    expect(within(unconfirmed).getByRole('button', { name: '复制回答' })).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制发客户' })).toBeVisible();
     view.unmount();
     render(<AiPage />);
     expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
@@ -1170,9 +1174,9 @@ describe('/ai', () => {
     await waitFor(() => expect(retry).toBeEnabled());
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('保持幂等的问题');
     fireEvent.click(retry);
-    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('本轮提交尚未确认');
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('还没确认问题是否发出');
     fireEvent.click(await screen.findByRole('button', { name: '重试' }));
-    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('本轮提交尚未确认');
+    expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('还没确认问题是否发出');
     const ids = chatCalls().map(([, init]) => chatBody(init).message.id);
     expect(ids).toEqual([ids[0], ids[0], ids[0]]);
   });
@@ -1262,7 +1266,7 @@ describe('/ai', () => {
     render(<AiPage />);
     await sendQuestion('失败的旧问题');
     await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
-    const example = screen.getByRole('button', { name: /筛选 CBD 甲级写字楼/ });
+    const example = screen.getByRole('button', { name: /筛选 CBD、丽泽单套/ });
     fireEvent.click(example);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -1286,7 +1290,7 @@ describe('/ai', () => {
     await sendQuestion(STARTER_PROMPTS[0]);
     await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
     saved = true;
-    fireEvent.click(screen.getByRole('button', { name: /筛选 CBD 甲级写字楼/ }));
+    fireEvent.click(screen.getByRole('button', { name: /筛选 CBD、丽泽单套/ }));
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('已经保存的示例答案。')).toBeVisible();
     expect(chatCalls()).toHaveLength(1);
@@ -1384,15 +1388,15 @@ describe('/ai', () => {
     render(<AiPage />);
     await openHistory();
     expect(await screen.findByRole('table', { name: '地图所选楼宇' })).toBeVisible();
-    const link = screen.queryByRole('link', { name: '地图所选楼宇 · 加入提案' });
+    const link = screen.queryByRole('link', { name: '一键带入 PPT Studio 做提案' });
     if (!allowed) {
       expect(link).toBeNull();
       return;
     }
     expect(link).toBeVisible();
-    const href = screen.getByRole<HTMLAnchorElement>('link', { name: '地图所选楼宇 · 加入提案' }).href;
+    const href = screen.getByRole<HTMLAnchorElement>('link', { name: '一键带入 PPT Studio 做提案' }).href;
     expect(readPitchHandoff(new URL(href).hash)?.source).toEqual({
-      kind: 'ai-evidence', conversationId: conversation.id, ...reference,
+      kind: 'ai-evidence', conversationId: conversation.id, turnId: 'map-answer', ...reference,
     });
   });
 
@@ -1407,13 +1411,14 @@ describe('/ai', () => {
     }] }] }) });
     render(<AiPage />);
     await openHistory();
-    const methodology = screen.getByText('查看口径');
+    const methodology = screen.getByText('口径与数据来源');
     expect(methodology.closest('details')).not.toHaveAttribute('open');
     fireEvent.click(methodology);
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent(limitation);
     expect(screen.getByRole('button', { name: '查看依据' })).toHaveAttribute('aria-expanded', 'false');
     const table = within(screen.getByRole('table', { name: '楼层与单元分布' }));
-    for (const value of ['受控不披露', '来源冲突', '未核验', '—']) expect(table.getByRole('cell', { name: value })).toBeVisible();
+    expect(table.getAllByRole('cell', { name: '—' })).toHaveLength(2);
+    for (const value of ['来源冲突', '未核验']) expect(table.getByRole('cell', { name: value })).toBeVisible();
   });
 
   it('在单个口径区按指标与范围区分同季度的样本分母', async () => {
@@ -1430,7 +1435,7 @@ describe('/ai', () => {
     }] }) });
     render(<AiPage />);
     await openHistory();
-    const disclosure = screen.getByText('查看口径');
+    const disclosure = screen.getByText('口径与数据来源');
     expect(disclosure.closest('details')).not.toHaveAttribute('open');
     fireEvent.click(disclosure);
     const methodology = within(screen.getByRole('region', { name: '统计口径' }));
@@ -1546,14 +1551,15 @@ describe('/ai', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('table', { name: '市场趋势' })).toBeInTheDocument();
     expect(toggle).toHaveFocus();
-    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+    fireEvent.click(screen.getByText('口径与数据来源'));
+    fireEvent.click(screen.getByRole('button', { name: '内部版 Excel' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('来源已无法确认');
-    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+    fireEvent.click(screen.getByRole('button', { name: '内部版 Excel' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('当前账号没有导出权限，或来源权限已变化');
-    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+    fireEvent.click(screen.getByRole('button', { name: '内部版 Excel' }));
     await waitFor(() => expect(click).toHaveBeenCalledOnce());
     const exportRequest = fetchMock.mock.calls.find(([path]) => path === `${api}/export`);
-    expect(JSON.parse(String(exportRequest?.[1]?.body))).toEqual({ conversationId: conversation.id, evidence: reference });
+    expect(JSON.parse(String(exportRequest?.[1]?.body))).toEqual({ conversationId: conversation.id, evidence: reference, variant: 'internal' });
     expect(mocks.createUrl).toHaveBeenCalledWith(expect.any(Blob));
 
     fireEvent.click(toggle);
@@ -1653,8 +1659,8 @@ describe('/ai', () => {
     expect(within(matrixTable).getByText('版本冲突 · 待核')).toBeVisible();
     expect(within(matrixTable).getByText('未披露')).toBeVisible();
     expect(screen.getByText('查看引用的原件（1 份）')).toBeVisible();
-    expect(screen.getByRole('button', { name: '导出 Excel' })).toBeVisible();
-    expect(screen.getByRole('link', { name: '楼书条款对比 · 加入提案' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '导出商业 Excel' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '一键带入 PPT Studio 做提案' })).toBeVisible();
     expect(screen.getByRole('link', { name: '网页研报' })).toHaveAttribute('href', `/research/ai/${conversation.id}`);
 
     fireEvent.click(screen.getByText('查看引用的原件（1 份）'));
@@ -1843,12 +1849,15 @@ describe('/ai', () => {
     expect(screen.getByRole('link', { name: '在地图查看所选 2 栋' })).toBeVisible();
     expect(screen.getByRole('link', { name: '对比所选 2 栋' })).toBeVisible();
 
-    // 4. Client-ready Excel export sends variant: 'client'
-    fireEvent.click(screen.getByRole('button', { name: '客户版 Excel' }));
+    expect(screen.getByLabelText('导出版本')).toHaveValue('client');
+    fireEvent.click(screen.getByRole('button', { name: '导出商业 Excel' }));
     await waitFor(() => expect(exportPayloads).toContainEqual(expect.objectContaining({ variant: 'client' })));
+    fireEvent.change(screen.getByLabelText('导出版本'), { target: { value: 'internal' } });
+    fireEvent.click(screen.getByRole('button', { name: '导出精美 PDF 简报' }));
+    await waitFor(() => expect(exportPayloads).toContainEqual(expect.objectContaining({ variant: 'internal', format: 'pdf' })));
 
     // 5. Rich HTML table copy writes both text/html and text/plain
-    fireEvent.click(screen.getByRole('button', { name: '复制回答' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制发客户' }));
     await waitFor(() => expect(writeClipboard).toHaveBeenCalledTimes(1));
     const [clipboardItem] = writeClipboard.mock.calls[0][0];
     expect(Object.keys(clipboardItem.items)).toEqual(expect.arrayContaining(['text/html', 'text/plain']));
@@ -1917,7 +1926,7 @@ describe('/ai', () => {
     })));
   });
 
-  it('支持极速/深度模式切换、并行步骤进度展示、@快捷引用与需求文件导入', async () => {
+  it('自动判断问题难度、并行步骤进度展示、@快捷引用与需求文件导入', async () => {
     let writer!: ReadableStreamDefaultController<UIMessageChunk>;
     let lastChatBody: Record<string, unknown> | undefined;
     mockApi({
@@ -1953,25 +1962,18 @@ describe('/ai', () => {
     const briefFile = new File([briefContent], '客户选址需求.txt', { type: 'text/plain' });
     Object.defineProperty(briefFile, 'arrayBuffer', { value: async () => new TextEncoder().encode(briefContent).buffer });
     fireEvent.change(fileInput, { target: { files: [briefFile] } });
-    await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toContain('客户选址需求.txt'));
+    await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toContain('客户选址需求.txt'), { timeout: 8000 });
     expect((textarea as HTMLTextAreaElement).value).toContain('2,000 ㎡');
     expect((textarea as HTMLTextAreaElement).value).not.toContain('200 元不外传');
 
-    // 3. Switching reasoning mode to 深度 sends reasoningMode: 'deep'
-    const modeGroup = screen.getByRole('group', { name: '思考深度' });
-    fireEvent.click(within(modeGroup).getByRole('button', { name: '深度' }));
-    expect(within(modeGroup).getByRole('button', { name: '深度' })).toHaveAttribute('aria-pressed', 'true');
-
+    expect(screen.queryByRole('group', { name: '思考深度' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(lastChatBody).toMatchObject({ reasoningMode: 'deep' }));
+    await waitFor(() => expect(lastChatBody).toBeDefined());
+    expect(lastChatBody).not.toHaveProperty('reasoningMode');
 
-    // 4. Streaming multi-step & parallel progress renders completed, business-error, and running step chips
-    const stepsList = await screen.findByRole('list', { name: '本轮执行步骤' });
-    expect(stepsList).toHaveTextContent('✓ 实体识别');
-    expect(stepsList).toHaveTextContent('× 可租房源与销控');
-    expect(stepsList).toHaveTextContent('· 季度行情');
-    expect(stepsList).toHaveTextContent('· 未来办公供应');
-    expect(screen.getByRole('status')).toHaveTextContent('正在并行查询 · 季度行情、未来办公供应');
+    // Multiple reads of the same capability share one progress message.
+    expect(await screen.findByRole('progressbar', { name: '查数进度' })).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('正在核对市场走势与新增供应…');
 
     await act(async () => {
       writer.enqueue({ type: 'tool-output-available', toolCallId: 't-2', output: { status: 'ok', evidence: [reference], modelAllowed: true } });
@@ -1999,7 +2001,7 @@ it('shows restricted expiry aggregates without collapsing sibling tables and app
       output: { status: 'ok', evidence: [reference], modelAllowed: false,
         table: { id: 'expiry', columns: [{ key: 'tenant', label: '租户', unit: null }],
           rows: [{ entityId: 'entry', cells: { tenant: { kind: 'text', value: '合成租户名称', sourceIds: [] } } }] },
-        leaseExpirySummary: { total: 1, truncated: true, disclosedAreaSqm: 1500, priorityCount: 1, peakMonth: { label: '2027-01', count: 1 },
+        leaseExpirySummary: { total: 3, truncated: true, disclosedAreaSqm: 1500, priorityCount: 1, peakMonth: { label: '2027-01', count: 1 },
           submarkets: [{ label: 'CBD', count: 1 }], industries: [],
           followUps: [{ label: '筛选备选空置', question }] },
       },
@@ -2011,13 +2013,13 @@ it('shows restricted expiry aggregates without collapsing sibling tables and app
   fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
   const summary = within(await screen.findByRole('region', { name: '租约到期聚合' }));
   expect(summary.getByText('1,500 ㎡')).toBeVisible();
-  expect(summary.getByRole('heading')).toHaveTextContent('前 1 条样本');
+  expect(summary.getByRole('heading')).toHaveTextContent('前 3 条样本');
   expect(screen.queryByRole('tablist', { name: '本轮数据视图' })).not.toBeInTheDocument();
   expect(screen.getByRole('table', { name: '楼层与单元分布' })).toBeVisible();
   expect(screen.getByRole('table', { name: '可租房源与销控' })).toBeVisible();
   expect(summary.queryByText('合成租户名称')).not.toBeInTheDocument();
   expect(screen.getByRole('cell', { name: '合成租户名称' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: '导出 Excel' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '内部版 Excel' })).not.toBeInTheDocument();
   fireEvent.click(summary.getByRole('button', { name: '筛选备选空置' }));
   const composer = screen.getByRole('textbox', { name: '输入问题' });
   expect(composer).toHaveValue(question);
@@ -2311,3 +2313,9 @@ describe('截图导入需求', () => {
     expect(revocations(url)).toHaveLength(1);
   });
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

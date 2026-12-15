@@ -26,7 +26,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   const [generating, setGenerating] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void approvedProjectRequest({ action: 'list_projects', ...(cursor ? { before: cursor } : {}) }, false, '', controller.signal)
+    void approvedProjectRequest({ action: 'list_projects', ...(cursor ? { before: cursor } : {}) }, false, controller.signal)
       .then(value => {
         if (controller.signal.aborted) return;
         const page = projectsSchema.parse(value);
@@ -44,7 +44,7 @@ export function ApprovedPitchProjects({ currentProjectId, onClose }: { currentPr
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
-    void approvedProjectRequest({ action: 'export_eligibility', audience: 'client', projectId: selected }, false, '', controller.signal)
+    void approvedProjectRequest({ action: 'export_eligibility', audience: 'client', projectId: selected }, false, controller.signal)
       .then(value => {
         if (!controller.signal.aborted) setEligibility({ id: selected, report: clientEligibilitySchema.parse(value) });
       }).catch(error => {

@@ -133,7 +133,7 @@
   .titleActions .mobileToggle { display: inline-flex; }
   .tabs { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1px 6px; margin-top: 12px; }
   .tabs button { white-space: normal; }
-  .tabs button:last-child { grid-column: span 2; }
+  .tabs button { overflow-wrap: anywhere; }
   .filterTop { gap: 6px; margin-bottom: 9px; }
   .filterTop .modes button { padding-inline: 8px; }
   .quick { gap: 5px; }

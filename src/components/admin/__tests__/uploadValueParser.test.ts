@@ -27,6 +27,14 @@ describe('parseUploadCellValue', () => {
     })
   })
 
+  it('只对正式季度模板的百分数列换算一次，拒绝越界和非数字', () => {
+    const rate: ColDef = { ...col('number'), key: 'vacancy_rate', uploadUnit: 'vacancy-percent' }
+    for (const input of ['15', '15%', '15％']) expect(parseUploadCellValue(rate, input)).toEqual({ kind: 'value', value: 0.15 })
+    expect(parseUploadCellValue(rate, '0.5')).toEqual({ kind: 'value', value: 0.005 })
+    expect(parseUploadCellValue(rate, '')).toEqual({ kind: 'skip' })
+    for (const input of ['101', '-1', 'Infinity', '%']) expect(parseUploadCellValue(rate, input).kind).toBe('error')
+  })
+
   it('正确解析数字、布尔值和曾用名', () => {
     expect(parseUploadCellValue(col('number'), ' 12.5 ')).toEqual({
       kind: 'value',

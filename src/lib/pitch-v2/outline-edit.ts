@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { groundedDocumentCopy, verifiedAdvisoryCopy } from './copy-guard';
+import { groundedDocumentCopy, officePitchContent, repairPitchSentences, verifiedAdvisoryCopy } from './copy-guard';
 import { compactCatalogForScenario } from './layout-catalog';
 import { pitchLanguageSchema } from './locale';
 import { publicPitchModelText } from './model-input';
@@ -76,7 +76,7 @@ export function applyOutlineEdit(input: OutlineEditRequest, proposal: unknown, n
   const factLedger = { facts: [], propertyNames: [], office };
   const accept = (value: string | undefined, original: string | undefined) => {
     if (value === undefined || value === original) return true;
-    return clean(value) === value && (office ? Boolean(verifiedAdvisoryCopy(value, 300, {
+    return (office || !officePitchContent.test(value)) && clean(value) === value && (office ? Boolean(verifiedAdvisoryCopy(value, 300, {
       propertyEvidence: backing, factLedger, language: input.language,
     })) : groundedDocumentCopy(value, backing, input.language, { factLedger }));
   };
@@ -99,11 +99,14 @@ export function applyOutlineEdit(input: OutlineEditRequest, proposal: unknown, n
       }
     }
     const selectedKind = kind ?? original?.kind;
-    const selectedTitle = original?.manualTitle ? original.title : title ?? original?.title;
-    const selectedPurpose = purpose ?? original?.purpose;
-    if (!selectedKind || !selectedTitle || !selectedPurpose || !accept(selectedTitle, original?.title) || !accept(purpose, original?.purpose)) return;
+    const repair = (value?: string, previous?: string) => !value ? previous
+      : repairPitchSentences(value, previous ?? backing, part => accept(part, previous)) ?? previous;
+    const selectedTitle = original?.manualTitle ? original.title : repair(title, original?.title);
+    const selectedPurpose = repair(purpose, original?.purpose);
+    if (!selectedKind || !selectedTitle || !selectedPurpose) return;
     const sameKind = selectedKind === original?.kind;
-    if (original && !sameKind && (original.buildingId || isOfficialPitchChart(original))) return;
+    if (original && !sameKind && (original.buildingId || isOfficialPitchChart(original)
+      || requiresUnderlyingData(original.kind))) return;
     const allowedVariants: readonly string[] | undefined = sameKind ? pitchVariants[selectedKind] : layouts.get(selectedKind);
     const selectedVariant = variant ?? (sameKind ? original.variant : allowedVariants?.[0]);
     if (!selectedVariant || !allowedVariants?.includes(selectedVariant)) return;
@@ -128,7 +131,7 @@ export function applyOutlineEdit(input: OutlineEditRequest, proposal: unknown, n
   }
   if (input.slides.some((slide, index) => (slide.manualTitle || protectedPage(input, slide)) && !seen.has(index + 1))) return;
   if (seen.size < input.slides.length && target === undefined && !removesPages.test(input.instruction)) return;
-  if (sourceIndex !== sourcePages.length || slides.length <= sourceIndex || (input.scenario !== 'general-document'
+  if (sourceIndex !== sourcePages.length || slides.length <= sourceIndex || (input.scenario !== 'general-business'
     && slides.length - sourceIndex > MAX_PITCH_OUTLINE_BODY_PAGES)) return;
   if (new Set(slides.map(slide => slide.id)).size !== slides.length || !outlinePages.safeParse(slides).success) return;
   if (JSON.stringify(input.slides) !== JSON.stringify(slides)) return { slides };

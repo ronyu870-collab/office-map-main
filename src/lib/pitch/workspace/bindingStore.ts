@@ -133,3 +133,11 @@ export function fieldIndex(block: Block, original: SlideContent) {
 export function usesBusinessEvidence(block: Block, original: SlideContent) {
   return block.sourceIds.some(id => original.sources.some(source => source.id === id));
 }
+
+export function proposalInventorySnapshots<T>(
+  selection: { proofs: readonly { source: { id: string }; snapshot: T }[] } | undefined,
+  pages: readonly { content: { sources: readonly { id: string }[] } }[],
+) {
+  const ids = new Set(pages.flatMap(page => page.content.sources.map(source => source.id)));
+  return selection?.proofs.filter(proof => ids.has(proof.source.id)).map(proof => proof.snapshot) ?? [];
+}

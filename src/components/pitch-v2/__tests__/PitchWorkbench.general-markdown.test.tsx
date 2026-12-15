@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
-import { pitchInterviewRequestSchema, runPitchInterview } from '@/src/lib/pitch-v2/interview';
+import { generateDeckFromOutline, generatePitchSlide } from '@/src/lib/pitch-v2/generator';
+import { plannedSlideRequest } from '@/src/lib/pitch-v2/per-slide-runner';
 import { generateRequestSchema, planRequestSchema } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 import type { PitchDataPort } from '@/src/lib/pitch-v2/server-data';
@@ -32,8 +32,17 @@ beforeEach(() => {
   vi.stubGlobal('indexedDB', undefined);
   vi.mocked(pitchHeaders).mockReset();
   api.mockReset();
+  vi.mocked(pitchHeaders).mockResolvedValue({Authorization:"Bearer synthetic-session"});
+  vi.stubGlobal('fetch', async (_url:string, init:RequestInit) => {
+    if(!init.body) return Response.json({organizationId:'test',items:[]});
+    const {id,revision}=JSON.parse(String(init.body));
+    return Response.json({id,revision:revision+1});
+  });
   api.mockImplementation(async (path, body) => {
-    if (path === 'interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), { ports: () => ports }) as never;
+    if (path === 'generate-slide') {
+      const {plan, pageId}=plannedSlideRequest.parse(body);
+      return await generatePitchSlide(plan,pageId,ports,{}) as never;
+    }
     if (path === 'plan') return await planPitchOutline(planRequestSchema.parse(body), ports) as never;
     if (path === 'generate') {
       const input = generateRequestSchema.parse(body);
@@ -51,9 +60,10 @@ async function openNewDraft(userId: string) {
 }
 
 async function generateFromBlueprint() {
-  fireEvent.click(await screen.findByRole('button', { name: '查看蓝图' }));
-  expect(await screen.findByRole('heading', { name: '演示蓝图' })).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: '生成大纲' }));
+  expect(await screen.findByRole('heading', { name: /^演示大纲/ })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
+  await screen.findByRole('group',{name:'编辑工具'}, {timeout:4000});
 }
 
 it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens a blueprint and editable canvas from %s', async format => {
@@ -69,34 +79,25 @@ it.each(['paste', 'plain', 'md', 'txt', 'docx'])('opens a blueprint and editable
     const file = Object.assign(new File([bytes], `校招.${format}`), { arrayBuffer: async () => bytes });
     fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file] } });
   }
-  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeVisible();
+  expect(await screen.findByRole('radio', { name: /保留原文排版/ })).toBeVisible();
   await generateFromBlueprint();
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
   expect(screen.queryByText('再确认几个细节')).not.toBeInTheDocument();
-  expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'plan', 'generate']);
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['plan', ...Array(screen.getAllByRole('button',{name:/^第 \d+ 页 /}).length).fill('generate-slide')]);
   expect(JSON.stringify(api.mock.calls)).not.toMatch(/13800138000|campus_contact_abc/);
   expect(screen.queryByDisplayValue(/campus_contact_abc/)).not.toBeInTheDocument();
   for (const read of Object.values(ports)) expect(read).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
   expect(await screen.findByRole('textbox', { name: '第 2 页标题' })).toHaveValue('岗位分配');
 });
 
-it('offers three relevant questions and generates from the first round', async () => {
-  await openNewDraft("general-guidance");
-  const field = await screen.findByRole('textbox', { name: '演示需求' });
-  fireEvent.change(field, { target: { value: '做一份新员工入职培训 PPT' } });
-  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
-  await screen.findByRole('heading', { name: '再确认几个细节' });
-  const groups = screen.getAllByRole('group').filter(group => group.tagName === 'FIELDSET');
-  expect(groups).toHaveLength(3);
-  expect(within(groups[0]).getByRole('button', { name: '新员工' })).toBeVisible();
-  expect(within(groups[1]).getByRole('button', { name: '核心要点' })).toBeVisible();
-  fireEvent.click(within(groups[0]).getByRole('button', { name: '新员工' }));
-  fireEvent.click(within(groups[1]).getByRole('button', { name: '核心要点' }));
-  fireEvent.change(within(groups[1]).getByRole('textbox'), { target: { value: '报到流程：行政核对工牌，员工领取设备并完成安全培训。' } });
-  await generateFromBlueprint();
-  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('新员工入职培训');
-  expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'interview', 'plan', 'generate']);
+it('goes straight to the outline for a short training request', async () => {
+  await openNewDraft('general-guidance');
+  fireEvent.change(await screen.findByRole('textbox',{name:'演示需求'}),{target:{value:'做一份新员工入职培训 PPT'}});
+  fireEvent.click(screen.getByRole('button',{name:'生成大纲'}));
+  expect(await screen.findByRole('textbox',{name:'第 1 页标题'})).toBeEnabled();
+  expect(api.mock.calls.map(([path])=>path)).toEqual(['plan']);
+  expect(api.mock.calls[0][1]).toMatchObject({scenario:'general-business',commercialSources:false});
 });
 
 it('shows every cell on the two HR table pages and adds a generic row', async () => {
@@ -137,13 +138,13 @@ it.each([
     await openNewDraft("general-language-switch");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: first } });
     await generateFromBlueprint();
-    fireEvent.click(await screen.findByRole('button', { name: '蓝图' }));
+    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
     fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), { target: { value: second } });
     await generateFromBlueprint();
     const cover = await screen.findByRole('article', { name: title });
     expect(cover).toHaveAttribute('lang', language);
-    const secondRequest = api.mock.calls.filter(([path]) => path === 'interview')[1][1];
+    const secondRequest = api.mock.calls.filter(([path]) => path === 'plan')[1][1];
     expect(secondRequest).toMatchObject({ prompt: second, language: undefined });
     fireEvent.click(within(screen.getByRole('navigation', { name: '切换页面' })).getByRole('button', { name: new RegExp(page) }));
     expect(within(screen.getByRole('article', { name: page })).getByDisplayValue(body)).toBeVisible();
@@ -157,17 +158,17 @@ it('keeps an explicitly selected language after replacing the source', async () 
   try {
     await openNewDraft("general-language-locked");
     fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: englishMarkdown } });
-    fireEvent.change(screen.getByRole('combobox', { name: '提案语言' }), { target: { value: 'en' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '语言' }), { target: { value: 'en' } });
     await generateFromBlueprint();
-    fireEvent.click(await screen.findByRole('button', { name: '蓝图' }));
+    fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
     fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), {
       target: { value: '# Onboarding briefing\n## 报到事项\nBring a badge and a laptop' },
     });
-    expect(screen.getByRole('combobox', { name: '提案语言' })).toHaveValue('en');
+    expect(screen.getByRole('combobox', { name: '语言' })).toHaveValue('en');
     await generateFromBlueprint();
     expect(await screen.findByRole('article', { name: 'Onboarding briefing' })).toHaveAttribute('lang', 'en');
-    expect(api.mock.calls.filter(([path]) => path === 'interview')[1][1]).toMatchObject({ language: 'en' });
+    expect(api.mock.calls.filter(([path]) => path === 'plan')[1][1]).toMatchObject({ language: 'en' });
   } finally {
     vi.mocked(window.confirm).mockRestore();
   }
@@ -185,13 +186,13 @@ it('uses the newest attachment to detect the language when the brief stays the s
   attach('onboarding.md', englishMarkdown);
   await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: 'Campus onboarding' })).toHaveAttribute('lang', 'en');
-  fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+  fireEvent.click(screen.getByRole('button', { name: '大纲' }));
   fireEvent.click(screen.getByRole('button', { name: '需求' }));
   fireEvent.click(screen.getByRole('button', { name: '移除资料 onboarding.md' }));
   attach('报到.md', chineseMarkdown);
   await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
-  expect(api.mock.calls.filter(([path]) => path === 'interview')[1][1]).toMatchObject({
+  expect(api.mock.calls.filter(([path]) => path === 'plan')[1][1]).toMatchObject({
     language: undefined, intake: { materials: [{ name: '报到.md', text: chineseMarkdown }] },
   });
   confirm.mockRestore();
@@ -208,9 +209,9 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   expect(screen.queryByText(/已带入选择的 1 栋楼/)).not.toBeInTheDocument();
   await generateFromBlueprint();
   expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
-  expect(api.mock.calls.map(([path]) => path)).toEqual(['interview', 'plan', 'generate']);
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['plan', ...Array(screen.getAllByRole('button',{name:/^第 \d+ 页 /}).length).fill('generate-slide')]);
   expect(JSON.stringify(api.mock.calls)).not.toContain(buildingId);
-  expect(api.mock.calls[1][1]).toMatchObject({ scenario: 'general-document', language: 'zh' });
+  expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'general-business', commercialSources:false });
 });
 
 it.each([
@@ -224,47 +225,37 @@ it.each([
   const first = await openNewDraft(userId);
   const field = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(field, { target: { value: source } });
-  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
-  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
-  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  expect(screen.getByRole('radio', { name: /保留原文排版/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /保留原文排版/ }));
+  expect(screen.getByRole('radio', { name: /保留原文排版/ })).toBeChecked();
   expect(await screen.findByText(notice)).toBeVisible();
   expect(transport).toHaveBeenCalledWith('/api/intelligence/pitch/v2/drafts', expect.objectContaining({ method: 'GET' }));
   first.unmount();
 
   render(<PitchWorkbench userId={userId} />);
-  expect(await screen.findByRole('radio', { name: /忠实原稿直排/ })).toBeChecked();
+  expect(await screen.findByRole('radio', { name: /保留原文排版/ })).toBeChecked();
   fireEvent.click(screen.getByRole('radio', { name: /AI 深度策划与润色/ }));
-  expect(screen.getByRole('radio', { name: /忠实原稿直排/ })).not.toBeChecked();
-  fireEvent.click(screen.getByRole('radio', { name: /忠实原稿直排/ }));
-  await generateFromBlueprint();
-  expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('校招执行计划');
-  expect(api.mock.calls.find(([path]) => path === 'generate')?.[1]).toMatchObject({
-    plan: { scenario: 'general-document', documentMode: 'faithful' },
+  expect(screen.getByRole('radio', { name: /保留原文排版/ })).not.toBeChecked();
+  fireEvent.click(screen.getByRole('radio', { name: /保留原文排版/ }));
+  fireEvent.click(screen.getByRole('button',{name:'生成大纲'}));
+  fireEvent.click(await screen.findByRole('button',{name:'生成 PPT'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('已保存在本机');
+  expect(api.mock.calls.find(([path]) => path === 'generate-slide')?.[1]).toMatchObject({
+    plan: { scenario: 'general-business', documentMode: 'faithful' },
   });
   expect(screen.queryByText('已按原稿排版，未能完成 AI 润色。')).not.toBeInTheDocument();
 });
 
-it('creates and edits a personal presentation without offering team, data or client actions', async () => {
-  api.mockImplementation(async (path, body) => {
-    if (path === 'personal?operation=interview') return await runPitchInterview(pitchInterviewRequestSchema.parse(body), {}) as never;
-    if (path === 'personal?operation=plan') return await planPitchOutline(planRequestSchema.parse(body), ports) as never;
-    if (path === 'personal?operation=generate') {
-      const input = generateRequestSchema.parse(body);
-      if ('plan' in input) return await generateDeckFromOutline(input.plan, ports, { personalOnly: true }) as never;
-    }
-    throw new Error('Unexpected request ' + path);
-  });
-  render(<PitchWorkbench userId="local-editor" personalOrg="org-a" />);
+it('uses the standard editor workflow for documents, including editing and download', async () => {
+  render(<PitchWorkbench userId="local-editor" />);
   fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
-  expect(screen.queryByText('对客项目')).not.toBeInTheDocument();
-  expect(screen.queryByText(/加入高力楼宇库/)).not.toBeInTheDocument();
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: source } });
   await generateFromBlueprint();
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.change(title, { target: { value: '个人校招安排' } });
   expect(title).toHaveValue('个人校招安排');
-  expect(screen.getByRole('button', { name: '下载 PPT' })).toBeVisible();
-  expect(screen.getByRole('button', { name: '下载 PDF' })).toBeVisible();
-  expect(screen.queryByRole('button', { name: /收藏到团队页|对客分享|分享给客户/ })).not.toBeInTheDocument();
-  expect(api.mock.calls.map(([path]) => path)).toEqual(['personal?operation=interview', 'personal?operation=plan', 'personal?operation=generate']);
+  fireEvent.click(screen.getByText('一键导出'));
+  expect(screen.getByRole('button', { name: 'PPTX' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'PDF' })).toBeVisible();
+  expect(api.mock.calls.map(([path]) => path)).toEqual(['plan', ...Array(screen.getAllByRole('button',{name:/^第 \d+ 页 /}).length).fill('generate-slide')]);
 });

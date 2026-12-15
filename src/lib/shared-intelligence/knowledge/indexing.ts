@@ -2,10 +2,10 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { bytesDigest, documentTokens, parseDocument, PARSER_VERSION } from '../../intelligence/knowledge/parser';
-import { documentMetadata, readDocumentBytes } from '../../intelligence/knowledge/research';
-import { assertKnowledgeTextSafe, validateEmbeddingVector } from './embeddings';
+import { documentMetadata, readIndexSource } from '../../intelligence/knowledge/research';
+import { assertKnowledgeTextSafe, createDeterministicLocalEmbeddingProvider, permitsRemoteEmbedding, validateEmbeddingVector } from './embeddings';
 import { hasCurrentKnowledgeIdentity, knowledgeRpc } from './service';
-import { classificationSchema, EMBEDDING_BATCH_SIZE, embeddingModelSchema, knowledgeDeniedSchema, knowledgeFiltersSchema, sha256Schema,
+import { classificationSchema, EMBEDDING_BATCH_SIZE, embeddingModelSchema, externalModelSchema, knowledgeDeniedSchema, knowledgeFiltersSchema, sha256Schema,
   type EmbeddingProvider, type KnowledgeContext } from './types';
 
 const denied = { allowed: false } as const;
@@ -13,12 +13,14 @@ const sourceBindingSchema = z.strictObject({
   documentId: z.uuid(),
   expectedSourceSha256: sha256Schema,
   expectedSourceVersion: sha256Schema,
+  externalModel: externalModelSchema.optional(),
 });
 type DocumentSourceBinding = z.infer<typeof sourceBindingSchema>;
 type IndexContext = KnowledgeContext & Readonly<{ client: SupabaseClient }>;
 type KnowledgeSearchFilters = z.input<typeof knowledgeFiltersSchema>;
 const preflightSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
   allowed: z.literal(true), permission_revision: sha256Schema, classification: classificationSchema,
+  externalModel: externalModelSchema.optional(), indexed_count: z.number().int().min(1).max(2000).nullish(),
 })]);
 const writeSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
   allowed: z.literal(true), permission_revision: sha256Schema, count: z.number().int().min(1).max(2000),
@@ -58,7 +60,7 @@ export async function prepareKnowledgeChunks(bytes: Uint8Array, mime: string, ex
 export async function synchronizeKnowledgeDocument(context: IndexContext, input: DocumentSourceBinding, provider: EmbeddingProvider,
   expectedPermissionRevision?: string) {
   if (!hasCurrentKnowledgeIdentity(context)) return denied;
-  const { documentId, expectedSourceSha256, expectedSourceVersion } = sourceBindingSchema.parse(input);
+  const { documentId, expectedSourceSha256, expectedSourceVersion, externalModel } = sourceBindingSchema.parse(input);
   const modelId = embeddingModelSchema.parse(provider.modelId);
   const args = {
     p_document_id: documentId, p_source_sha256: expectedSourceSha256, p_source_version: expectedSourceVersion,
@@ -73,10 +75,25 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
   };
   const initial = await preflight();
   if (!initial.allowed || (expectedPermissionRevision && initial.permission_revision !== expectedPermissionRevision)) return denied;
+  // A local vector must be published under its own model. Its lexical terms remain searchable across models.
+  let indexer = provider;
+  const selectLocal = async () => {
+    indexer = createDeterministicLocalEmbeddingProvider();
+    args.p_embedding_model = indexer.modelId;
+    const local = await preflight();
+    return local.allowed && local.permission_revision === initial.permission_revision
+      && local.classification === initial.classification ? local : denied;
+  };
+  const localOnly = externalModel === 'prohibited' || !permitsRemoteEmbedding(initial);
+  const admission = localOnly && provider.execution !== 'local' ? await selectLocal() : initial;
+  if (!admission.allowed) return denied;
+  // The RPC checks the current ACL and the exact source, parser and embedding model before reuse.
+  if (admission.indexed_count) return { allowed: true as const, permissionRevision: admission.permission_revision, count: admission.indexed_count };
   const checkAdmission = async () => {
     const current = await preflight();
     return current.allowed && current.permission_revision === initial.permission_revision
-      && current.classification === initial.classification;
+      && current.classification === initial.classification
+      && (indexer.execution === 'local' || permitsRemoteEmbedding(current));
   };
 
   let chunks: Awaited<ReturnType<typeof prepareKnowledgeChunks>>;
@@ -84,15 +101,21 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
     // Reuse the legacy proxy's storage-path, size, source-hash and post-read ACL checks.
     const { documents } = await documentMetadata(client, identity, signal, [documentId]);
     const document = documents[0];
-    if (document?.id !== documentId || document.sha256 !== expectedSourceSha256 || document.version !== expectedSourceVersion) return denied;
-    const bytes = await readDocumentBytes(client, identity, signal, document);
-    chunks = await prepareKnowledgeChunks(bytes, document.mime, expectedSourceSha256);
+    if (!document?.online || document.id !== documentId || document.sha256 !== expectedSourceSha256 || document.version !== expectedSourceVersion) return denied;
+    if (indexer.execution !== 'local' && document.externalModel === 'prohibited') {
+      const local = await selectLocal();
+      if (!local.allowed) return denied;
+      if (local.indexed_count) return { allowed: true as const, permissionRevision: local.permission_revision, count: local.indexed_count };
+    }
+    // Prefer the version-bound Markdown rendition. A broken sidecar must never silently reparse the PDF.
+    const source = await readIndexSource(client, identity, signal, document, 'offline');
+    chunks = await prepareKnowledgeChunks(source.bytes, source.mime, source.digest);
   } catch (error) {
     if (error instanceof Error && error.message === 'QUERY_DENIED') return denied;
     // The original proxy can reject oversized uploads before the parser sees them.
     const skipped = error instanceof UnindexableKnowledgeDocument ? error
-      : error instanceof Error && error.message === 'KNOWLEDGE_DOCUMENT_LIMIT'
-        ? new UnindexableKnowledgeDocument('KNOWLEDGE_DOCUMENT_LIMIT') : null;
+      : error instanceof Error && (error.message === 'KNOWLEDGE_DOCUMENT_LIMIT' || error.message === 'KNOWLEDGE_NO_EXTRACTABLE_TEXT')
+        ? new UnindexableKnowledgeDocument(error.message) : null;
     if (skipped) {
       if (!await checkAdmission()) return denied;
       throw skipped;
@@ -104,7 +127,7 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
   for (let offset = 0; offset < chunks.length; offset += EMBEDDING_BATCH_SIZE) {
     if (!await checkAdmission()) return denied;
     const batch = chunks.slice(offset, offset + EMBEDDING_BATCH_SIZE);
-    const vectors = await provider.embed({ texts: batch.map(chunk => chunk.text), classification: initial.classification, signal });
+    const vectors = await indexer.embed({ texts: batch.map(chunk => chunk.text), classification: initial.classification, signal });
     signal.throwIfAborted();
     if (vectors.length !== batch.length) throw new Error('KNOWLEDGE_INVALID_EMBEDDING');
     batch.forEach((chunk, index) => rows.push({ ...chunk, embedding: validateEmbeddingVector(vectors[index]) }));

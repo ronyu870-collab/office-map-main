@@ -235,11 +235,11 @@ export async function runPitchDataAdapter(ctx:PitchContext,p:DynamicParameters,l
   const lease=p.templateId.startsWith('lease-');
   const asOf=lease?p.to:quarterDate((p.templateId.endsWith('-trend')?p.end:p.period).year,(p.templateId.endsWith('-trend')?p.end:p.period).quarter);
   if(lease) {
-    const snapshot=await loadLeaseSnapshot(ctx.client,ctx.identity,ctx.signal);if(!snapshot.export)throw new Error('QUERY_DENIED');
     const plan=leasePlanSchema.parse({source:p.leaseSource,from:p.from,to:p.to,mode:p.templateId==='lease-representatives'?'details':'aggregate',groupBy:p.templateId==='lease-representatives'?'total':'industry',...(p.buildingIds.length?{buildingIds:p.buildingIds}:{}),...(p.submarkets.length?{submarkets:p.submarkets}:{}),...(p.templateId==='lease-representatives'?{fields:['building','industry','period','precision','area']}:{}),sort:p.templateId==='lease-representatives'||p.measure==='area'?'area':'count',direction:p.direction});
+    const snapshot=await loadLeaseSnapshot(ctx.client,ctx.identity,ctx.signal,plan.source);if(!snapshot.export)throw new Error('QUERY_DENIED');
     authorizeLeasePlan(plan,snapshot);plans.push(plan);results.push(resultViewSchema.parse(buildLeaseResult(snapshot,plan)));
     binding={domain:'lease',permissionRevision:snapshot.permission_revision,policyVersion:'lease-research/1'};
-    const fresh=await loadLeaseSnapshot(ctx.client,ctx.identity,ctx.signal);if(!fresh.export||fresh.permission_revision!==binding.permissionRevision)throw new Error('QUERY_DENIED');
+    const fresh=await loadLeaseSnapshot(ctx.client,ctx.identity,ctx.signal,plan.source);if(!fresh.export||fresh.permission_revision!==binding.permissionRevision)throw new Error('QUERY_DENIED');
   }else {
     const source=pitchQuarterAuthoritySource(p);
     const authority=await loadDataAuthority(ctx.client,ctx.identity,ctx.signal,source);if(!authority.grants.includes('export:internal'))throw new Error('QUERY_DENIED');

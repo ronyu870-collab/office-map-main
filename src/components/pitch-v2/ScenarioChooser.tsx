@@ -10,12 +10,12 @@ import styles from './workbench.module.css';
 const exampleBriefs: Partial<Record<PitchScenario, string>> = {
   'site-selection': '为北京外企律所制作选址方案，优先 CBD 和望京，约 1,500 ㎡。给管理层比较全租期成本、员工通勤与谈判空间。',
   'executive-report': '做一份部门季度汇报，给区域管理层看。讲清本季成果、交付风险和下季度需要拍板的资源申请。',
-  'general-document': '# 校园招聘方案\n面向校招项目组\n\n## 招聘安排\n- 启动宣讲与岗位发布\n- 统一面试与录用流程\n\n## 面试分工\n- 招聘组：安排候选人沟通\n- 业务组：负责岗位面试',
+  'general-business': '# 校园招聘方案\n面向校招项目组\n\n## 招聘安排\n- 启动宣讲与岗位发布\n- 统一面试与录用流程\n\n## 面试分工\n- 招聘组：安排候选人沟通\n- 业务组：负责岗位面试',
 };
 
 const sceneCategories: Partial<Record<PitchScenario, MediaCategory>> = {
   'site-selection': 'beijing-submarkets', 'single-building': 'architecture-details',
-  'leasing-agency': 'workplace-interior', 'quarterly-brief': 'cover-hero',
+  'landlord-leasing': 'workplace-interior', 'quarterly-brief': 'cover-hero',
   'executive-report': 'corporate-business', 'project-review': 'functional-general',
 };
 

@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { slideSceneSchema } from '../contracts/scene';
 import type { SlideContent } from '../contracts/content';
 import { prepareBusinessPages } from '../business/workflow';
-import { layoutMarketEditionPage } from '../ai/proposal-generation-runtime';
+import { layoutMarketEditionPage } from '../workspace/proposal-edition';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import { PRESENTATION_THEME_CANDIDATES, STUDIO_THEME } from '../design/theme';
 import { designComparisonCover, designDemos, fixtureImages, fixtureMediaId } from '../fixtures/design';
@@ -205,9 +205,12 @@ describe('Pitch chart geometry and native export', () => {
     const cells = workbook.Sheets[workbook.SheetNames[0]];
     expect(cells.A4.v).toBe(7.2);
     expect(cells.C4.v).toBe(14.9);
-    const xlsx = XLSX.read(await renderSceneXlsx([scene]));
-    const visible = xlsx.Sheets[xlsx.SheetNames[0]];
-    expect([visible.A4.v, visible.B4.v, visible.C4.v]).toEqual(['示例 C', 7.2, 14.9]);
+    const { createWorkbook } = await import('@/src/lib/excel');
+    const xlsx = createWorkbook();
+    await xlsx.xlsx.load(new Uint8Array(await renderSceneXlsx([scene])).buffer);
+    const visible = xlsx.worksheets[0];
+    expect(visible.views[0]).toMatchObject({ state: 'frozen', ySplit: 1 });
+    expect(['A4', 'B4', 'C4'].map(ref => visible.getCell(ref).value)).toEqual(['示例 C', 7.2, 14.9]);
   });
 
   it('stacks signed values on independent sides of zero and creates the native stack', async () => {

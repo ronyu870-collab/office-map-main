@@ -17,7 +17,7 @@ const workspaceKeys = new Set([
   'q', 'tab', 'section', 'edition', 'scene', 'period', 'year', 'quarter', 'market', 'submarket', 'metric',
   'building', 'future', 'buildingId', 'buildingName', 'competitors', 'name', 'source', 'v', 'cap', 'district',
   'projectType', 'rentMinMonthly', 'rentMaxMonthly', 'project', 'caseProject', 'caseSubset', 'selected', 'ids', 'candidate', 'resume',
-  'aiRequest', 'aiIntent', 'aiDetails', 'aiBuilding', 'aiResult', 'industry', 'strategy', 'check', 'exactCompany', 'view',
+  'industry', 'strategy', 'check', 'exactCompany', 'view',
 ]);
 const eventName = 'workspace-trail-change';
 const fallback = { href: '/', label: '返回首页', mapHref: '/map' };

@@ -57,7 +57,7 @@ describe('Home workspace presentation contract', () => {
       'canAccessAdminConsole',
       'isModuleRestricted',
       'isDemoMode',
-      'isIntelligencePreviewEnabled',
+      "evaluatePermission(permissions, 'ai_chat')",
       "'ACCESS_DENIED'",
       "'LOGOUT'",
       "href: '/map'",

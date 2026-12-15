@@ -1,17 +1,21 @@
+import { nativeJsonFormat } from '@/src/lib/shared-intelligence/models/structuredJson';
 import 'server-only';
+import { evaluatePermission } from '@/src/lib/permissions';
+import { emergencyPaused, resolvePermissionContext, runtimePermissionSchema } from '@/src/lib/permissions/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { VerifiedQueryIdentity } from '@/src/lib/business-core';
 import { controlConfigSchema, modelSchema, type RequestLimits } from '@/src/lib/intelligence/control/config';
 import { estimateModelCharge, resolveModelRoute, type DataClassification, type ModelCharge, type ModelUsage } from '@/src/lib/shared-intelligence/models';
-import { DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL, DEEPSEEK_PRO_PEAK_RATES, DEFAULT_AGENT_MODEL, environmentModels } from '@/src/lib/shared-intelligence/models/environment';
-import { modelTarget, targetModelId } from '@/src/lib/shared-intelligence/models/registry';
+import { DEEPSEEK_FLASH_MODELS, DEEPSEEK_PRO_MODEL, DEEPSEEK_PRO_PEAK_RATES, deepSeekModelForMode, environmentModels } from '@/src/lib/shared-intelligence/models/environment';
+import { modelTarget } from '@/src/lib/shared-intelligence/models/registry';
 import { resolveSdkModel } from '@/src/lib/shared-intelligence/models/sdk';
 import type { routeComplexity } from './complexityRouter.mjs';
 import { ColliersError } from './errors';
 import type { VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
 
 const runtimeSchema = z.object({
+  permission_context: runtimePermissionSchema.optional(),
   allowed: z.literal(true), version: z.uuid().nullable(), revision: z.uuid(), paused: z.boolean(),
   disabledProviders: z.array(z.enum(['openai', 'deepseek'])), disabledModels: z.array(z.string()),
   config: controlConfigSchema.nullable(), models: z.array(modelSchema).nullable(),
@@ -36,7 +40,7 @@ function requestBudgetLimits(policy: RequestLimits, maxSteps: number) {
 }
 
 function visionRouteInput(control: Control, actorId: string, dataClassification: DataClassification) {
-  if (control.paused) throw new ColliersError('POLICY_DENIED');
+  if (emergencyPaused() || control.paused || control.permission_context?.budgetExhausted) throw new ColliersError('POLICY_DENIED');
   const { professional, quick } = control.config?.modes ?? {};
   if (control.version && !professional) throw new ColliersError('SERVICE_UNAVAILABLE');
   const policy = professional?.limits;
@@ -75,7 +79,7 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
     const registered = deepModel?.reasoning === true && deepModel.continuation
       && (!pitchWriting || deepModel.provider === 'deepseek' && deepModel.model === DEEPSEEK_PRO_MODEL) ? deepModel : undefined;
     const environmentPro = !control.version && environment?.provider === 'deepseek'
-      && process.env.DEEPSEEK_CHAT_MODEL_DEEP?.trim() === DEEPSEEK_PRO_MODEL;
+      && deepSeekModelForMode('deep').model === DEEPSEEK_PRO_MODEL;
     const primary = registered ? { provider: registered.provider, modelId: registered.model }
       : environmentPro ? { provider: 'deepseek' as const, modelId: DEEPSEEK_PRO_MODEL } : undefined;
     const priced = registered?.provider === 'deepseek' && registered.model === DEEPSEEK_PRO_MODEL ? {
@@ -85,29 +89,26 @@ function routeInput(control: Control, actorId: string, dataClassification: DataC
     const route = { ...base, reasoningEffort: complexity.reasoningEffort,
       overrideConfig: { liveControl: control, primary, registeredModels: priced && [priced] } };
     if (primary && resolveModelRoute(route).ok) {
-      // Apply tighter deep settings while retaining the existing chat caps.
-      const policy: RequestLimits | undefined = professional && deep && registered
-        ? { tokens: Math.min(professional.limits.tokens, deep.limits.tokens), usd: Math.min(professional.limits.usd, deep.limits.usd),
-          outputTokens: Math.min(professional.limits.outputTokens, deep.limits.outputTokens),
-          timeoutMs: pitchWriting ? deep.limits.timeoutMs : Math.min(professional.limits.timeoutMs, deep.limits.timeoutMs),
-          attempts: Math.min(professional.limits.attempts, deep.limits.attempts), tools: Math.min(professional.limits.tools, deep.limits.tools) }
-        : professional?.limits;
+      // Chat uses the approved deep budget. Keep the separate pitch-writing policy intact.
+      const policy = !pitchWriting && registered ? deep?.limits
+        : professional && deep && registered ? {
+          tokens: Math.min(professional.limits.tokens, deep.limits.tokens), usd: Math.min(professional.limits.usd, deep.limits.usd),
+          outputTokens: Math.min(professional.limits.outputTokens, deep.limits.outputTokens), timeoutMs: deep.limits.timeoutMs,
+          attempts: Math.min(professional.limits.attempts, deep.limits.attempts), tools: Math.min(professional.limits.tools, deep.limits.tools),
+        } : professional?.limits;
       return { route, policy };
     }
   }
   const professionalModel = control.models?.find(model => model.id === professional?.model);
-  const professionalIsPro = professionalModel?.provider === 'deepseek' && professionalModel.model === DEEPSEEK_PRO_MODEL;
-  const quickDeepSeek = professionalIsPro || pitchWriting && professionalModel?.provider !== 'deepseek'
-    ? control.models?.find(model => model.id === quick?.model && model.provider === 'deepseek' && model.model !== DEEPSEEK_PRO_MODEL)
-    : undefined;
-  const chosen = quickDeepSeek ?? (professionalIsPro ? undefined : professionalModel);
+  const quickLookup = !pitchWriting && (!complexity || complexity.mode === 'fast');
+  const chosen = quickLookup && quick ? control.models?.find(model => model.id === quick.model) : professionalModel;
   if (control.version && (!chosen || !professional)) throw new ColliersError('SERVICE_UNAVAILABLE');
-  const environmentPro = environment?.provider === 'deepseek' && targetModelId(environment, role, process.env) === DEEPSEEK_PRO_MODEL;
   const primary = chosen ? { provider: chosen.provider, modelId: chosen.model }
-    : environmentPro ? { provider: 'deepseek' as const, modelId: DEFAULT_AGENT_MODEL } : undefined;
+    : quickLookup && environment?.provider === 'deepseek' && !environment.modelId
+      ? { provider: 'deepseek' as const, modelId: deepSeekModelForMode('quick').model } : undefined;
   const reasoningEffort = complexity?.mode === 'deep' ? 'low' : complexity?.mode === 'slow' ? complexity.reasoningEffort : undefined;
   return { route: { ...base, reasoningEffort,
-    overrideConfig: { liveControl: control, primary, registeredModels: chosen && [chosen] } }, policy: professional?.limits } as const;
+    overrideConfig: { liveControl: control, primary, registeredModels: chosen && [chosen] } }, policy: quickLookup ? quick?.limits : professional?.limits } as const;
 }
 
 export function modelRoleSummary(control: Control, actorId: string) {
@@ -152,7 +153,7 @@ export function modelReadinessSummary(control: Control, actorId: string) {
   const configuredPro = control.version
     ? control.models?.some(model => model.id === control.config?.modes.deep.model
       && model.provider === 'deepseek' && model.model === DEEPSEEK_PRO_MODEL && model.reasoning && model.continuation)
-    : process.env.DEEPSEEK_CHAT_MODEL_DEEP?.trim() === DEEPSEEK_PRO_MODEL;
+    : deepSeekModelForMode('deep').model === DEEPSEEK_PRO_MODEL;
   return {
     chat: {
       tier: chat?.ok ? chat.route.provider === 'openai' ? 'openai'
@@ -207,8 +208,18 @@ export function controlledSdkModel(input: {
   workload?: 'pitch-writing';
   pitchPermissionRevision?: string;
   visionOnly?: boolean;
+  nativeJson?: boolean;
 }) {
   const { client, identity, control, requestId } = input;
+  const assertModelPermission = (state: Control) => {
+    if (emergencyPaused() || !state.permission_context || state.paused) throw new ColliersError('POLICY_DENIED');
+    const permissions = resolvePermissionContext(state.permission_context, identity.actorId !== identity.effectiveUserId);
+    if (permissions.budgetExhausted) throw new ColliersError('BUDGET_EXCEEDED');
+    if (!evaluatePermission(permissions, input.workload === 'pitch-writing' ? 'ppt_model' : 'ai_model')) {
+      throw new ColliersError('POLICY_DENIED');
+    }
+  };
+  assertModelPermission(control);
   const prepared = input.visionOnly ? visionRouteInput(control, identity.actorId, input.classification)
     : routeInput(control, identity.actorId, input.classification, input.complexity, input.workload === 'pitch-writing');
   const { route, policy } = prepared;
@@ -232,11 +243,15 @@ export function controlledSdkModel(input: {
     signal.throwIfAborted();
     if (pending || attempt >= maxSteps || typeof init?.body !== 'string') throw new ColliersError('BUDGET_EXCEEDED');
     const [live] = await Promise.all([readModelControl(client, identity, signal), input.checkAuthority(signal)]);
+    assertModelPermission(live);
     if (live.version !== control.version) throw new ColliersError('POLICY_DENIED');
     if (!sdk.ok) throw new ColliersError('POLICY_DENIED');
     const currentRoute = input.visionOnly ? visionRouteInput(live, identity.actorId, input.classification).route
       : routeInput(live, identity.actorId, input.classification, input.complexity, workload === 'pitch-writing').route;
-    const estimatedTokens = estimateRequestTokens(init.body);
+    const body = input.nativeJson
+      ? JSON.stringify({ ...JSON.parse(init.body), response_format: nativeJsonFormat(sdk.route.provider) })
+      : init.body;
+    const estimatedTokens = estimateRequestTokens(body);
     const admission = resolveModelRoute({ ...currentRoute, workload, deepMode,
       budget: { inputTokens: input.visionOnly ? Math.max(estimatedTokens, MIN_IMAGE_REQUEST_INPUT_TOKENS) : estimatedTokens,
         outputTokens: sdk.route.maxOutputTokens, limits: budget.limits, taskUsed } });
@@ -251,13 +266,17 @@ export function controlledSdkModel(input: {
     // Record an acknowledged debit even if the request was cancelled while it was being reserved.
     pending = { attempt, reserved, sent: false };
     signal.throwIfAborted();
+    // The request body may carry tool results from multiple steps. Check their
+    // live versions and disclosure policies against the admitted destination.
     await input.checkKnowledgeDisclosure?.(signal, admission.route);
     signal.throwIfAborted();
+    if (emergencyPaused()) throw new ColliersError('POLICY_DENIED');
     pending.sent = true;
-    return fetch(url, { ...init, signal });
+    return fetch(url, { ...init, body, signal });
   });
   if (!sdk.ok) throw new ColliersError(sdk.code === 'POLICY_DENIED' || sdk.code === 'BUDGET_EXCEEDED' ? sdk.code : 'SERVICE_UNAVAILABLE');
   return {
+    estimatedUsd: () => taskUsed.estimatedUsd,
     model: sdk.model, destination: sdk.route, maxOutputTokens: sdk.route.maxOutputTokens, providerOptions: sdk.providerOptions,
     timeout: Math.min(sdk.route.timeoutMs, policy?.timeoutMs ?? Infinity),
     maxSteps,

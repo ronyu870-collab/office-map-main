@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GET as access } from '@/src/app/api/intelligence/pitch/v2/access/route';
 import { GET as buildings } from '@/src/app/api/intelligence/pitch/v2/buildings/route';
@@ -21,7 +22,7 @@ const buildingId = 'ddbabcc3-4860-4d2f-af44-49413c6bba5d';
 const building = { id: buildingId, name: '获权楼宇', submarket: 'CBD', grade: 'A', is_active: true, tracking_scope: 'tracked' };
 const digest = 'a'.repeat(64);
 const authorityRecord = {
-  allowed: true, access_policy: 'pitch-admin-default/1', policy_version: 'pitch-admin-default/1',
+  allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), policy_version: 'pitch-admin-default/1',
   actor_id: actorId, effective_user_id: actorId, session_id: sessionId, permission_revision: digest,
   capabilities: ['query:catalog', 'query:quarter', 'export:internal'], fields: ['totalArea', 'vacantArea', 'netEffectiveRent'],
   all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
@@ -76,6 +77,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each(['admin', 'editor'] as const)('工作台入口按实时权限告知 %s 能否恢复叠楼明细', async role => {
+  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, permission_context: permissionFixture(role, true) }));
+  const result = await access(request('access'));
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ enabled: true, canManage: role === 'admin' });
+});
+
 it('默认管理员走实际季度查询路径，返回楼宇、正式租金、空置率和走势', async () => {
   expect((await access(request('access'))).status).toBe(200);
   const res = await buildings(request('buildings?q=获权'));
@@ -96,7 +104,7 @@ it('默认管理员走实际季度查询路径，返回楼宇、正式租金、�
 });
 
 it('显式收窄字段和楼宇后仍可查目录，季度接口只请求获权字段', async () => {
-  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, access_policy: 'admin-only/1',
+  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, access_policy: 'unified-role/1',
     fields: ['netEffectiveRent'], all_buildings: false, building_ids: [buildingId] }));
   const res = await buildings(request('buildings?q=获权'));
   expect(res.status).toBe(200);

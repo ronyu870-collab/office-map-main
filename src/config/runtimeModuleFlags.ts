@@ -1,12 +1,12 @@
-export function pitchStudioEnabled(env: NodeJS.ProcessEnv = process.env) {
-  return env.PITCH_STUDIO_ENABLED === 'true' && env.PITCH_STUDIO_V2_ENABLED === 'true';
-}
+import { evaluatePermission, type PermissionContext } from '@/src/lib/permissions';
 
-export function leaseExpiryReviewEnabled(env: NodeJS.ProcessEnv = process.env) {
-  return env.LEASE_EXPIRY_REVIEW_ENABLED === 'true';
+export function pitchStudioEnabled(context: PermissionContext) {
+  return evaluatePermission(context, 'ppt_studio');
 }
-
-export function buildingPhotoPreviewMode(env: NodeJS.ProcessEnv = process.env) {
-  if (env.BUILDING_PHOTO_PREVIEWS_ENABLED === '0') return 'original';
-  return env.BUILDING_PHOTO_INLINE_PREVIEWS_ENABLED === '0' ? 'link' : 'inline';
+export function leaseExpiryReviewEnabled(context: PermissionContext) {
+  return evaluatePermission(context, 'lease_expiry');
+}
+export function buildingPhotoPreviewMode(context: PermissionContext) {
+  if (!evaluatePermission(context, 'building_photo_previews')) return 'original';
+  return process.env.BUILDING_PHOTO_INLINE_PREVIEWS_ENABLED === '0' ? 'link' : 'inline';
 }

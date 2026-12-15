@@ -225,5 +225,13 @@ export type QuarterlyFlagshipPayload<Edition extends ResearchEditionId = Researc
   disclaimer: string;
   availability: Record<string, boolean>;
   evidence: FlagshipEvidenceSummary;
+  publication?: {
+    subtitle: string;
+    executiveSummary: string;
+    commentaryMarkdown: string;
+    coverImageUrl: string | null;
+  };
+  metricGroups?: Array<{ label: string; rows: SubmarketMetricRow[] }>;
+  representativeBuildings?: LinkedBuildingAsset[];
   assetLinkStatus: 'linked' | 'unavailable';
 };

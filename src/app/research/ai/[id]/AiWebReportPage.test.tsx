@@ -59,7 +59,7 @@ it('prioritizes the brochure matrix and reuses authorized report Excel and PNG a
   expect(api.excel).toHaveBeenCalledWith(base.id, reference, expect.any(AbortSignal), 'client', true);
   fireEvent.click(reportTabs.getByRole('tab', { name: '季度行情' }));
   expect(screen.queryByRole('button', { name: '客户版 Excel' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+  fireEvent.click(screen.getByRole('button', { name: '内部版 Excel' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('来源数据已变化');
   fireEvent.click(screen.getByRole('button', { name: '下载图片' }));
   expect(api.png).toHaveBeenCalledWith(base.id, reference, 1, expect.any(AbortSignal), true);
@@ -105,7 +105,7 @@ it('keeps a read-only matrix, chart and table together in the screen-only print 
   expect(notice).toHaveClass(styles.printOnly);
   expect(notice).toHaveAttribute('hidden');
   expect(boundary).not.toContainElement(notice);
-  expect(screen.queryByRole('button', { name: '导出 Excel' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '内部版 Excel' })).not.toBeInTheDocument();
 });
 
 it('prints every authorized row with formatted cells and units while the screen table stays paginated', async () => {

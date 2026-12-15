@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { permissionFixture } from '@/src/lib/permissions/testing';
 
-const fixture = vi.hoisted(() => ({ list: vi.fn(), getUser: vi.fn(), sign: vi.fn(), audit: vi.fn() }));
+const fixture = vi.hoisted(() => ({ list: vi.fn(), getUser: vi.fn(), permission: vi.fn(), sign: vi.fn(), audit: vi.fn() }));
 vi.mock('ali-oss', () => ({ default: class { list = fixture.list; signatureUrl = fixture.sign; } }));
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { getUser: fixture.getUser } }) }));
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({
+  auth: { getUser: fixture.getUser },
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'viewer' } }) }) }) }),
+  rpc: () => ({ abortSignal: fixture.permission }),
+}) }));
 vi.mock('@/src/lib/serverAudit', () => ({ scheduleAuditBestEffort: fixture.audit }));
 import { GET, POST } from '../route';
 
@@ -16,9 +21,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.supabase.co');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-secret');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'synthetic-publishable');
   vi.stubEnv('NEW_OSS_AK', 'synthetic-key');
   vi.stubEnv('NEW_OSS_SK', 'synthetic-secret');
   fixture.getUser.mockResolvedValue({ data: { user: { id: 'reader' } }, error: null });
+  fixture.permission.mockReset().mockResolvedValue({ data: permissionFixture('viewer') });
   fixture.sign.mockReturnValue('https://fixture.invalid/signed?signature=synthetic-private');
   fixture.audit.mockResolvedValue(undefined);
   fixture.list.mockReset().mockResolvedValue({
@@ -39,6 +46,33 @@ it('continues a private directory from the requested marker without including si
   expect(result.data.map((item: { name: string }) => item.name)).toEqual(['研究资料/子目录/', '研究资料/下一份.pdf']);
   expect(JSON.stringify(result)).not.toContain('never-exposed');
   expect(fixture.list).toHaveBeenCalledWith({ prefix: '研究资料/', marker: '研究资料/上一份.pdf', delimiter: '/', 'max-keys': 1000 }, {});
+});
+
+it('withholds entries and signed URLs if business access is revoked before delivery', async () => {
+  const disabled = permissionFixture('viewer');
+  disabled.config.role_ai_policy.viewer.business_read = false;
+  fixture.list.mockImplementationOnce(async () => {
+    fixture.permission.mockResolvedValue({ data: disabled });
+    return { objects: [{ name: '研究资料/下一份.pdf', size: 1024 }] };
+  });
+  const directory = await GET(request());
+  expect(directory.status).toBe(403);
+  expect(await directory.json()).not.toHaveProperty('data');
+  expect(fixture.list).toHaveBeenCalledOnce();
+
+  fixture.permission.mockResolvedValue({ data: permissionFixture('viewer') });
+  fixture.sign.mockImplementationOnce(() => {
+    fixture.permission.mockResolvedValue({ data: disabled });
+    return 'https://fixture.invalid/signed';
+  });
+  const file = await POST(new Request('https://fixture.invalid/api/oss?action=access', {
+    method: 'POST', headers: { authorization: 'Bearer synthetic' },
+    body: JSON.stringify({ file_name: '研究资料/下一份.pdf', access_method: 'preview' }),
+  }));
+  expect(file.status).toBe(403);
+  expect(await file.json()).not.toHaveProperty('url');
+  expect(fixture.sign).toHaveBeenCalledOnce();
+  expect(fixture.audit).not.toHaveBeenCalled();
 });
 
 it('rejects a different prefix or absent credentials before listing OSS objects', async () => {

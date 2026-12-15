@@ -67,12 +67,46 @@ function areaBand(raw: LeaseRow['area']) {
     : { key: 'area:' + index, label: areaBands[index].label };
 }
 
+// Only these aggregates may leave the server. Never derive them from a Top-N page.
+export function summarizeTransactions(rows: LeaseRow[], snapshot: Pick<LeaseSnapshot, 'details' | 'financials' | 'minGroupSize'>) {
+  const threshold = snapshot.details ? 1 : snapshot.minGroupSize;
+  if (rows.length < threshold) return { insufficient: true };
+  function distribution(labelFor: (row: LeaseRow) => string) {
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const label = labelFor(row);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return [...counts].filter(([, count]) => count >= threshold)
+      .map(([label, count]) => ({ label, count, share: count / rows.length })).sort((a, b) => b.count - a.count);
+  }
+  const areas = rows.map(row => Decimal.parse(row.area)).filter((n): n is Decimal => !!n && n.compare(Decimal.zero()) >= 0);
+  const rentRanges = [];
+  if (snapshot.financials) for (const source of ['live', 'history'] as const) {
+    for (const basis of ['faceRent', 'effectiveRent'] as const) {
+      const values = rows.filter(row => row.source === source).map(row => Decimal.parse(row.financials[basis]))
+        .filter((n): n is Decimal => !!n && n.compare(Decimal.zero()) > 0).map(n => n.toNumber());
+      if (values.length >= snapshot.minGroupSize) rentRanges.push({ source, basis, unit: '原始录入口径，单位待确认',
+        min: Math.min(...values), max: Math.max(...values), count: values.length });
+    }
+  }
+  return { count: rows.length, areaSqm: areas.length >= threshold ? areas.reduce((sum, n) => sum.add(n), Decimal.zero()).toNumber() : null,
+    submarkets: distribution(row => row.submarket || '未注明'), industries: distribution(row => row.industry || '未注明'),
+    areaBands: distribution(row => areaBand(row.area).label), rentRanges,
+    quarters: distribution(row => row.start && row.end && quarter(row.start) === quarter(row.end) ? quarter(row.start) : '季度不确定') };
+}
+
 export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
-  options: { includeDetailSources?: boolean; metadata?: ReadonlyMap<string, RecordMetadata>; includeRow?: (row: LeaseRow) => boolean } = {}): QueryResult {
+  options: { summarize?: boolean; includeDetailSources?: boolean; metadata?: ReadonlyMap<string, RecordMetadata>; includeRow?: (row: LeaseRow) => boolean } = {}): QueryResult {
   const plan = leasePlanSchema.parse(raw); authorizeLeasePlan(plan, snapshot);
   const dedup = deduplicateLeaseRows(snapshot, plan.source);
   let uncertainDates = 0, boundaryDates = 0;
+  const min = Decimal.parse(plan.minArea), max = Decimal.parse(plan.maxArea);
   const rows = dedup.rows.filter(row => {
+    if (min || max) {
+      const area = Decimal.parse(row.area);
+      if (!area || min && area.compare(min) < 0 || max && area.compare(max) > 0) return false;
+    }
     if (options.includeRow && !options.includeRow(row)) return false;
     if (plan.submarkets && !plan.submarkets.includes(row.submarket ?? '')) return false;
     if (plan.buildingIds && (!['exact', 'reference'].includes(row.match) || !row.buildingId || !plan.buildingIds.includes(row.buildingId))) return false;
@@ -185,7 +219,7 @@ export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
   return {
     resultId: randomUUID(), createdAt: new Date().toISOString(), snapshotId: version, dataVersion: version,
     scopeFingerprint: scope, registryVersion: FIELD_REGISTRY_VERSION, operation: 'list', analysis: null,
-    parameters: { dataDomain: LEASE_DOMAIN, leaseProviderMinGroupSize: snapshot.minGroupSize, leaseBindings: [{ plan, permissionRevision: snapshot.permission_revision, snapshotHash: version }],
+    parameters: { dataDomain: LEASE_DOMAIN, ...(options.summarize && { transactionSummary: summarizeTransactions(rows, snapshot) }), leaseProviderMinGroupSize: snapshot.minGroupSize, leaseBindings: [{ plan, permissionRevision: snapshot.permission_revision, snapshotHash: version }],
       leaseCoverage: { matchedRows, returnedRows: resultRows.length, uncertainDates, boundaryDates, uncertainQuarter,
         verifiedDuplicates: dedup.verified, staleDuplicateLinks: dedup.stale },
       scope: { from: plan.from, to: plan.to, source: plan.source, groupBy: plan.groupBy, mode: plan.mode } },
@@ -209,10 +243,11 @@ export function buildLeaseResult(snapshot: LeaseSnapshot, raw: unknown,
   };
 }
 
-export async function loadLeaseSnapshot(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal): Promise<LeaseSnapshot> {
+export async function loadLeaseSnapshot(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal,
+  source: LeasePlan['source'] = 'live'): Promise<LeaseSnapshot> {
   if (identity.expiresAt <= Date.now() || identity.actorId !== identity.effectiveUserId) throw new Error('QUERY_DENIED');
   const { data, error } = await client.rpc('ai_lease_research_snapshot', { p_actor: identity.actorId,
-    p_effective: identity.effectiveUserId, p_session: identity.sessionId }).abortSignal(signal);
+    p_effective: identity.effectiveUserId, p_session: identity.sessionId, p_source: source }).abortSignal(signal);
   signal.throwIfAborted();
   if (error) throw new Error('LEASE_READ_UNAVAILABLE');
   if (data?.allowed !== true) throw new Error('QUERY_DENIED');
@@ -223,12 +258,18 @@ export async function recheckLeaseResults(client: SupabaseClient, identity: Veri
   results: readonly { parameters: Readonly<Record<string, unknown>> }[], exporting = false) {
   if (!results.length) return;
   const bindings = results.flatMap(result => leaseBindingSchema.array().min(1).max(64).parse(result.parameters.leaseBindings));
-  const snapshot = await loadLeaseSnapshot(client, identity, signal);
-  if (exporting && !snapshot.export) throw new Error('QUERY_DENIED');
-  const version = leaseSnapshotHash(snapshot);
+  const sources = new Set(bindings.map(binding => binding.plan.source));
+  const snapshots = new Map(await Promise.all([...sources].map(async source => {
+    const snapshot = await loadLeaseSnapshot(client, identity, signal, source);
+    return [source, { snapshot, version: leaseSnapshotHash(snapshot) }] as const;
+  })));
   for (const binding of bindings) {
+    const { snapshot, version } = snapshots.get(binding.plan.source)!;
+    if (exporting && !snapshot.export) throw new Error('QUERY_DENIED');
     authorizeLeasePlan(binding.plan, snapshot);
-    if (binding.permissionRevision !== snapshot.permission_revision || binding.snapshotHash !== version) throw new Error('QUERY_DENIED');
+    if (binding.permissionRevision !== snapshot.permission_revision || binding.snapshotHash !== version) {
+      throw new Error('QUERY_DENIED');
+    }
   }
 }
 

@@ -1,3 +1,4 @@
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: async () => true }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET } from '../route';
@@ -13,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: mocks.identity, IMPERSONATION_REQUEST_HEADER: 'x-colliers-impersonate-user' }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({
   from: () => {
-    const chain: Record<string, any> = {};
+    const chain: Record<string, unknown> = {};
     chain.select = (_fields: string, options?: { count?: string; head?: boolean }) => {
       mocks.selects.push(options);
       return chain;

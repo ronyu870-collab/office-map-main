@@ -29,7 +29,7 @@ const complete = (provider: ProviderId, name: string): AgentCompletion => ({ pro
 const adapter = (provider: ProviderId) => vi.fn<ModelAdapter>().mockImplementation(async (_messages,_signal,_delta,options) => complete(provider,options!.model));
 beforeEach(() => {
   vi.stubEnv('DEEPSEEK_API_KEY','synthetic-only'); vi.stubEnv('AI_OPENAI_ENABLED','true'); vi.stubEnv('OPENAI_API_KEY','synthetic-only');
-  vi.stubEnv('AI_OPENAI_ACTOR_IDS',actorId); vi.stubEnv('AI_MODEL_FALLBACK_ENABLED','true');
+  vi.stubEnv('AI_MODEL_FALLBACK_ENABLED','true');
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
@@ -103,8 +103,8 @@ describe('actual adapter configuration and live controls', () => {
     const run=createModelRuntime({actorId,question:'解释概念',control:{snapshot:bound,beforeCall:async()=>{}},adapters:{deepseek},revalidate:async()=>{},onAttempt:async()=>{}});
     await run.invoke([],signal());expect(run.records[0].chargedTokens).toBe(120);expect(run.records[0].estimateUsd).toBeCloseTo((60*.3+40*.1+20*1.2)/1e6,12);
   });
-  it('does not silently substitute DeepSeek when a configured OpenAI actor lacks disclosure eligibility', async () => {
-    const bound=snapshot();bound.config.modes.quick.model='oa-test';vi.stubEnv('AI_OPENAI_ACTOR_IDS','');
+  it('does not silently substitute DeepSeek when OpenAI is disabled', async () => {
+    const bound=snapshot();bound.config.modes.quick.model='oa-test';vi.stubEnv('AI_OPENAI_ENABLED', 'false');
     const deepseek=adapter('deepseek'),openai=adapter('openai');
     const run=createModelRuntime({actorId,question:'解释概念',control:{snapshot:bound,beforeCall:async()=>{}},adapters:{deepseek,openai},revalidate:async()=>{},onAttempt:async()=>{}});
     await expect(run.invoke([],signal())).rejects.toThrow('AGENT_MODEL_DISCLOSURE_DENIED');
@@ -125,6 +125,19 @@ describe('actual adapter configuration and live controls', () => {
     await expect(run.invoke([],signal())).rejects.toThrow('AGENT_MODEL_DISCLOSURE_DENIED');
     expect(deepseek).toHaveBeenCalledTimes(1);expect(run.records.at(-1)).toMatchObject({usageStatus:'not_sent',estimateUsd:0,chargedTokens:0});
     expect(run.summary().chargedTokens).toBe(30);
+  });
+  it.each(['deepseek', 'openai'] as const)('records zero paid calls when the environment pauses %s after reservation', async provider => {
+    const bound = snapshot();
+    if (provider === 'openai') bound.config.modes.quick.model = 'oa-test';
+    const adapterSend = adapter(provider);
+    const settle = vi.fn();
+    const run = createModelRuntime({ actorId, question: 'Synthetic test', mode: 'quick', protocolTest: 'connection',
+      adapters: { [provider]: adapterSend }, revalidate: async () => {}, onAttempt: async () => {},
+      control: { snapshot: bound, beforeCall: async () => { vi.stubEnv('COLLIERS_AI_V2_PAUSED', ' TrUe '); }, settle } });
+    await expect(run.invoke([], signal())).rejects.toMatchObject({ code: 'disclosure_denied' });
+    expect(adapterSend).not.toHaveBeenCalled();
+    expect(run.summary().paidCalls).toBe(0);
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ usageStatus: 'not_sent', estimateUsd: 0, chargedTokens: 0 }));
   });
   it('uses only the published fallback and cannot bypass the original provider disclosure rule', async () => {
     const bound=snapshot();bound.config.modes.quick.fallback='oa-test';
@@ -158,11 +171,11 @@ describe('cross-instance binding and read failures', () => {
     const client=db(()=>({data:{allowed:true,version:null,revision:randomUUID(),paused:false,disabledModels:['environment-deepseek-deepseek-flash'],disabledProviders:[],config:null,models:null},error:null}));
     const binding=await bindRuntimeControl(client,identity,signal(),randomUUID());await expect(binding.beforeCall('deepseek','deepseek-flash',signal())).rejects.toThrow('AGENT_MODEL_DISCLOSURE_DENIED');
   });
-  it('advertises a configured OpenAI primary without legacy model/rate variables and still enforces actor disclosure and pause',async()=>{
+  it('advertises a configured OpenAI primary without legacy model/rate variables and enforces a common provider gate and pause',async()=>{
     const active=snapshot();for(const policy of Object.values(active.config.modes))policy.model='oa-test';
     vi.stubEnv('OPENAI_AGENT_MODEL','');vi.stubEnv('OPENAI_AGENT_INPUT_USD_PER_MILLION','');vi.stubEnv('OPENAI_AGENT_OUTPUT_USD_PER_MILLION','');
     let paused=false;const client=db(()=>({data:{allowed:true,...active,revision:randomUUID(),paused,disabledModels:[],disabledProviders:[]},error:null}));
-    const binding=await bindRuntimeControl(client,identity,signal(),randomUUID());expect(modelAvailability(actorId,binding.availabilityModels).openai).toBe(true);expect(modelAvailability(randomUUID(),binding.availabilityModels).openai).toBe(false);
+    const binding=await bindRuntimeControl(client,identity,signal(),randomUUID());expect(modelAvailability(actorId,binding.availabilityModels).openai).toBe(true);expect(modelAvailability(randomUUID(),binding.availabilityModels).openai).toBe(true);
     paused=true;const stopped=await bindRuntimeControl(client,identity,signal(),randomUUID());expect(modelAvailability(actorId,stopped.availabilityModels).openai).toBe(false);
   });
   it('advertises only live published tiers and falls back to actual per-mode environment configuration', async () => {

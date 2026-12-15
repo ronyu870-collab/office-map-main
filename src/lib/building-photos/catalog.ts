@@ -16,7 +16,7 @@ export async function readBuildingPhotoCatalog(
       .eq('buildings.is_active', true).eq('buildings.tracking_scope', 'tracked');
     if (buildingIds) query = query.in('building_id', [...buildingIds]);
     const { data, error } = await query
-      .order('building_id').order('sort_order').order('id')
+      .order('building_id').order('is_cover', { ascending: false }).order('sort_order').order('id')
       .range(offset, offset + pageSize - 1);
     if (error) throw error;
     for (const row of data ?? []) {

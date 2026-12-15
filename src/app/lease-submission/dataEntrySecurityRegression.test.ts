@@ -19,21 +19,21 @@ describe('lease data entry authorization seams', () => {
   it('keeps server-side role enforcement and bounded requests on team submissions', () => {
     const source = fs.readFileSync(path.join(process.cwd(), 'src/app/api/lease-submission/team-submissions/route.ts'), 'utf8');
     expect(source).toContain('resolveEffectiveRequestIdentity(req, supabaseAdmin)');
-    expect(source).toContain('canViewLeaseTeamSubmissions(identity.effectiveRole)');
+    expect(source).toContain('canReadBusiness(req, identity, supabaseAdmin)');
     expect(source).toMatch(/status:\s*403/);
     expect(source).toMatch(/service role/i);
     expect(source).toContain('AbortSignal.timeout');
     expect(source).toContain('maxDuration = 30');
   });
 
-  it('loads team submissions for every canonical role without a global enable/disable switch', () => {
+  it('uses unified permission policy without a separate team access switch', () => {
     const page = fs.readFileSync(path.join(process.cwd(), 'src/app/lease-submission/page.tsx'), 'utf8');
     const route = fs.readFileSync(path.join(process.cwd(), 'src/app/api/lease-submission/team-submissions/route.ts'), 'utf8');
     expect(page).not.toContain('getLeaseTeamAccess');
     expect(page).not.toContain('TEAM_ACCESS_DISABLED_MESSAGE');
     expect(page).toContain('canViewLeaseTeamSubmissions(role)');
     expect(page).toContain('getAllSubmissions(role)');
-    expect(route).toContain('const canAccessTeamSubmissions = canViewLeaseTeamSubmissions(identity.effectiveRole)');
+    expect(route).toContain('canReadBusiness(req, identity, supabaseAdmin)');
     expect(route).not.toContain('editor_can_view_lease_team_submissions');
     expect(route).not.toContain("from('system_settings')");
   });

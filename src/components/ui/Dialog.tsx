@@ -22,6 +22,7 @@ type DialogProps = {
   footer?: ReactNode;
   size?: DialogSize;
   closeLabel?: string;
+  soft?: boolean;
   dismissible?: boolean;
   presentation?: "dialog" | "fullscreen" | "drawer";
   returnFocusTo?: HTMLElement;
@@ -83,6 +84,7 @@ export function Dialog({
   footer,
   size = "md",
   closeLabel = "关闭",
+  soft = false,
   dismissible = true,
   presentation = "dialog",
   returnFocusTo,
@@ -161,7 +163,7 @@ export function Dialog({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         data-presentation={presentation}
-        className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
+        className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `${soft ? 'bg-slate-50' : 'border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]'} ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
         onKeyDown={(event) => {
           if (event.defaultPrevented || !open || inactive || !event.currentTarget.contains(event.target as Node)) return;
           if (event.key === "Escape" && dismissible) {
@@ -201,7 +203,11 @@ export function Dialog({
               </p>
             ) : null}
           </div>
-          {dismissible ? (
+          {dismissible && soft ? (
+            <button type="button" onClick={() => onOpenChange(false)} className="-my-2 min-h-11 min-w-11 shrink-0 rounded-lg text-sm font-medium text-blue-800 hover:bg-blue-100">
+              {closeLabel}
+            </button>
+          ) : dismissible ? (
             <IconButton
               label={closeLabel}
               className={presentation === "fullscreen" || drawer ? "min-h-11 min-w-11 shrink-0" : undefined}

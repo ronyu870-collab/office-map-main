@@ -1,5 +1,5 @@
 import { quarterKey, type Quarter } from '@/src/lib/intelligence/query/contracts';
-import { queryHttpDependencies } from '@/src/lib/intelligence/query/http';
+import { queryHttpDependencies } from '@/src/lib/intelligence/query/dependencies';
 import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
 import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
 import { readOwnResult, recoverOwnResult } from '@/src/lib/intelligence/query/recovery';

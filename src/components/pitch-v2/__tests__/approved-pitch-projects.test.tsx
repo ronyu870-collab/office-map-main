@@ -27,6 +27,6 @@ it('creates a separate approved project and enables sharing the reviewed revisio
   await userEvent.click(await screen.findByRole('checkbox', { name: '已批准材料' }));
   await userEvent.click(screen.getByRole('button', { name: /生成对客副本/ }));
   expect(await screen.findByText('分享链接')).toBeVisible();
-  expect(approvedProjectRequest).toHaveBeenCalledWith(expect.objectContaining({ projectId: parent, expectedVersion: 2 }), true, 'business');
-  expect(approvedProjectRequest).toHaveBeenCalledWith({ action: 'export_eligibility', audience: 'client', projectId: approved }, false, '', expect.any(AbortSignal));
+  expect(approvedProjectRequest).toHaveBeenCalledWith(expect.objectContaining({ projectId: parent, expectedVersion: 2 }), true);
+  expect(approvedProjectRequest).toHaveBeenCalledWith({ action: 'export_eligibility', audience: 'client', projectId: approved }, false, expect.any(AbortSignal));
 });

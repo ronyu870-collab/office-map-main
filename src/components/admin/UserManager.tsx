@@ -8,11 +8,11 @@ import { UserProfileHeader } from './UserProfileHeader'
 import { ProfileSection, UserActivityOverview } from './UserActivityOverview'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, LoadingState } from '@/src/components/ui'
-import { supabase } from '@/src/services/supabaseClient'
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders'
+import { authFetch } from './adminRequest'
+import { RolePermissionPanel } from './RolePermissionPanel'
 import { getUserRoleLabel } from '@/src/types/auth'
 
-type UserRole = 'admin' | 'editor' | 'user'
+type UserRole = 'admin' | 'editor' | 'viewer'
 
 type UserRow = {
   user_id: string
@@ -25,7 +25,9 @@ type UserRow = {
   title: string | null
   internal_number: string | null
   created_at: string | null
+  is_offboarded: boolean
   disabled: boolean
+  isDormant?: boolean
   banned_until: string | null
   last_sign_in_at: string | null
 }
@@ -49,12 +51,6 @@ type UserForm = {
   internal_number: string
 }
 
-type TransferPreview = {
-  stockCount: number
-  futureCount: number
-  totalCount: number
-}
-
 type OneTimeCredential = {
   email: string
   phone: string
@@ -62,13 +58,14 @@ type OneTimeCredential = {
 }
 
 type CreateUserResult = {
+  temporaryPassword: string
   success: boolean
   message: string
   userId: string
 }
 
 const EMPTY_FORM: UserForm = {
-  role: 'user',
+  role: 'viewer',
   chinese_name: '',
   full_name: '',
   email: '',
@@ -84,7 +81,7 @@ function displayName(row: UserRow) {
 
 function toForm(row: UserRow): UserForm {
   return {
-    role: ['admin', 'editor', 'user'].includes(row.role ?? '') ? row.role as UserRole : 'user',
+    role: ['admin', 'editor', 'viewer'].includes(row.role ?? '') ? row.role as UserRole : 'viewer',
     chinese_name: row.chinese_name ?? '',
     full_name: row.full_name ?? '',
     email: row.email ?? '',
@@ -110,56 +107,19 @@ function formatDateTime(value: string | null) {
   }).format(date)
 }
 
-function generateTemporaryPassword(): string {
-  const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
-  const digits = '23456789'
-  const symbols = '!@#$%*-_'
-  const pool = letters + digits + symbols
-  const randomIndex = (length: number) => {
-    const value = new Uint32Array(1)
-    crypto.getRandomValues(value)
-    return value[0] % length
-  }
-  const characters = [
-    letters[randomIndex(letters.length)],
-    digits[randomIndex(digits.length)],
-    ...Array.from({ length: 12 }, () => pool[randomIndex(pool.length)]),
-  ]
-  for (let index = characters.length - 1; index > 0; index -= 1) {
-    const swapIndex = randomIndex(index + 1)
-    ;[characters[index], characters[swapIndex]] = [characters[swapIndex], characters[index]]
-  }
-  return characters.join('')
-}
 
-async function authFetch(path: string, options: RequestInit = {}) {
-  const { data: { session }, error } = await supabase.auth.getSession()
-  options.signal?.throwIfAborted()
-  if (error || !session?.access_token) throw new Error('登录状态已失效，请重新登录后重试')
-  const response = await fetch(path, {
-    ...options,
-    headers: withImpersonationHeaders({
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-      ...(options.headers ?? {}),
-    }),
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(data.error ?? '操作失败')
-  return data
-}
 
-async function createUser(form: UserForm, password: string): Promise<CreateUserResult> {
+async function createUser(form: UserForm): Promise<CreateUserResult> {
   return authFetch('/api/admin/create-user', {
     method: 'POST',
-    body: JSON.stringify({ ...form, password }),
+    body: JSON.stringify(form),
   })
 }
 
-async function resetUserPassword(userId: string, password: string) {
+async function resetUserPassword(userId: string) {
   return authFetch('/api/admin/reset-password', {
     method: 'POST',
-    body: JSON.stringify({ userId, password }),
+    body: JSON.stringify({ userId }),
   })
 }
 
@@ -209,9 +169,9 @@ function RoleField({
       <select
         value={form.role}
         onChange={(event) => setForm((current) => ({ ...current, role: event.target.value as UserRole }))}
-        className="mt-1.5 h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-[var(--cd-font-size-md)] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+        className="mt-1.5 h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-slate-50 px-3 text-[var(--cd-font-size-md)] outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
       >
-        <option value="user">查看用户</option>
+        <option value="viewer">查看用户</option>
         <option value="editor">编辑用户</option>
         <option value="admin">管理员</option>
       </select>
@@ -219,7 +179,8 @@ function RoleField({
   )
 }
 
-export function UserManager() {
+export function UserManager({ initialDormant = false }: { initialDormant?: boolean } = {}) {
+  const [dormant, setDormant] = React.useState(initialDormant)
   const [rows, setRows] = React.useState<UserRow[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState('')
@@ -229,7 +190,7 @@ export function UserManager() {
   const operator = useAdminOperator()
   const searchKey = operator ? 'admin:user-search:' + operator.userId : null
   const [search, setSearch] = React.useState(() => {
-    try { return searchKey ? sessionStorage.getItem(searchKey) ?? '' : '' } catch { return '' }
+    try { return !initialDormant && searchKey ? sessionStorage.getItem(searchKey) ?? '' : '' } catch { return '' }
   })
   const changeSearch = (text: string) => {
     setSearch(text)
@@ -237,9 +198,7 @@ export function UserManager() {
   }
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
-  const [createPassword, setCreatePassword] = React.useState('')
-  const [initialCreatePassword, setInitialCreatePassword] = React.useState('')
-  const [showCreatePassword, setShowCreatePassword] = React.useState(false)
+  const [copyStatus, setCopyStatus] = React.useState('')
   const [oneTimeCredential, setOneTimeCredential] = React.useState<OneTimeCredential | null>(null)
   const [selected, setSelected] = React.useState<UserRow | null>(null)
   const [expandProfileOnOpen, setExpandProfileOnOpen] = React.useState(true)
@@ -250,11 +209,6 @@ export function UserManager() {
   const [editForm, setEditForm] = React.useState<UserForm>(EMPTY_FORM)
   const [busy, setBusy] = React.useState('')
   const [notice, setNotice] = React.useState<{ text: string; success: boolean } | null>(null)
-  const [transferTarget, setTransferTarget] = React.useState('')
-  const [includeStock, setIncludeStock] = React.useState(true)
-  const [includeFuture, setIncludeFuture] = React.useState(true)
-  const [transferPreview, setTransferPreview] = React.useState<TransferPreview | null>(null)
-
   const showNotice = React.useCallback((text: string, success: boolean) => {
     setNotice({ text, success })
     window.setTimeout(() => setNotice(null), 5000)
@@ -311,17 +265,18 @@ export function UserManager() {
 
   const visibleRows = React.useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    if (!keyword) return rows
-    return rows.filter((row) => [
+    const matching = dormant ? rows.filter(row => row.isDormant) : rows
+    if (!keyword) return matching
+    return matching.filter((row) => [
       row.chinese_name,
       row.full_name,
       row.email,
       row.phone,
       row.role,
       row.title,
-      row.disabled ? '停用' : '正常',
+      row.is_offboarded ? '已离职' : row.disabled ? '停用' : '正常',
     ].some((value) => value?.toLowerCase().includes(keyword)))
-  }, [rows, search])
+  }, [rows, search, dormant])
 
   React.useEffect(() => {
     if (!selectedId || !profile.current) return
@@ -335,22 +290,15 @@ export function UserManager() {
     setExpandProfileOnOpen(window.innerWidth >= 768)
     setSelected(row)
     setEditForm(toForm(row))
-    setTransferTarget('')
-    setIncludeStock(true)
-    setIncludeFuture(true)
-    setTransferPreview(null)
   }
 
   const openCreate = () => {
+    setNotice(null)
     setCreateForm(EMPTY_FORM)
-    const password = generateTemporaryPassword()
-    setInitialCreatePassword(password)
-    setCreatePassword(password)
-    setShowCreatePassword(false)
     setShowCreate(true)
   }
 
-  const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM) || createPassword !== initialCreatePassword)
+  const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM))
   const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
   const { register } = useAdminEditProtection()
   React.useEffect(() => {
@@ -366,7 +314,6 @@ export function UserManager() {
     if (profileDirty
       && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
     setSelected(null)
-    setTransferPreview(null)
     requestAnimationFrame(() => directorySearch.current?.querySelector('input')?.focus({ preventScroll: true }))
   }
 
@@ -379,11 +326,11 @@ export function UserManager() {
     }
     setBusy('create')
     try {
-      const result = await createUser({ ...createForm, phone }, createPassword)
+      const result = await createUser({ ...createForm, phone })
       setShowCreate(false)
-      setOneTimeCredential({ email: createForm.email.trim(), phone, password: createPassword })
+      setCopyStatus('')
+      setOneTimeCredential({ email: createForm.email.trim(), phone, password: result.temporaryPassword })
       setCreateForm(EMPTY_FORM)
-      setCreatePassword('')
 
       const refreshedUsers = await fetchUsers()
       const createdUser = refreshedUsers.find((row) => row.user_id === result.userId)
@@ -408,7 +355,7 @@ export function UserManager() {
       return
     }
     const { role: requestedRole, ...profileFields } = editForm
-    const currentRole = selected.role ?? 'user'
+    const currentRole = selected.role ?? 'viewer'
     if (requestedRole !== currentRole) {
       const currentRoleLabel = getUserRoleLabel(currentRole)
       const requestedRoleLabel = getUserRoleLabel(requestedRole)
@@ -477,10 +424,10 @@ export function UserManager() {
   const handleResetPassword = async () => {
     if (!selected) return
     if (!window.confirm(`确认重置「${displayName(selected)}」的密码吗？\n\n系统将生成临时密码，对方首次登录后必须修改。`)) return
-    const temporaryPassword = generateTemporaryPassword()
     setBusy('password')
     try {
-      await resetUserPassword(selected.user_id, temporaryPassword)
+      const { temporaryPassword } = await resetUserPassword(selected.user_id)
+      setCopyStatus('')
       setAuditRevision(value => value + 1)
       setOneTimeCredential({
         email: selected.email ?? '',
@@ -494,70 +441,47 @@ export function UserManager() {
     }
   }
 
-  const previewTransfer = async () => {
-    if (!selected || !transferTarget) return
-    setBusy('preview')
+  const offboard = async () => {
+    if (!selected || busy || selected.is_offboarded || selected.user_id === operator?.userId) return
+    if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并继续？')) return
+    setBusy('offboard')
     try {
+      const { assignments } = await authFetch('/api/admin/users?view=assignments')
+      if (!Array.isArray(assignments)) throw new Error('无法确认释放数量，请刷新重试')
+      const counts = assignments.find((row: AssignmentCounts) => row.user_id === selected.user_id)
+      if (!window.confirm(`确认将「${displayName(selected)}」标记为已离职？\n将立即停用登录，释放存量楼宇 ${counts?.stock_assignment_count ?? 0} 栋、当季及未来供应 ${counts?.future_assignment_count ?? 0} 项。全部历史记录保留。`)) return
       const result = await authFetch('/api/admin/users', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          action: 'transfer_assignments',
-          userId: selected.user_id,
-          targetUserId: transferTarget,
-          includeStock,
-          includeFuture,
-          dryRun: true,
-        }),
+        method: 'PATCH', body: JSON.stringify({ action: 'offboard', userId: selected.user_id }),
       })
-      setTransferPreview(result)
-    } catch (previewError) {
-      showNotice(previewError instanceof Error ? previewError.message : '任务统计失败', false)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const executeTransfer = async () => {
-    if (!selected || !transferTarget || !transferPreview) return
-    const receiver = rows.find((row) => row.user_id === transferTarget)
-    if (!receiver) return
-    if (!window.confirm(
-      `确认将 ${transferPreview.totalCount} 项当前及未来任务从「${displayName(selected)}」转给「${displayName(receiver)}」？\n\n历史季度填报不会修改。`,
-    )) return
-    setBusy('transfer')
-    try {
-      const result = await authFetch('/api/admin/users', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          action: 'transfer_assignments',
-          userId: selected.user_id,
-          targetUserId: transferTarget,
-          includeStock,
-          includeFuture,
-          dryRun: false,
-        }),
-      })
-      showNotice(result.message, true)
+      setSelected({ ...selected, is_offboarded: true, disabled: true })
+      setEditForm(toForm(selected))
       setAuditRevision(value => value + 1)
-      setTransferPreview(null)
+      showNotice(result.message, true)
       await fetchUsers()
-      setTransferTarget('')
-    } catch (transferError) {
-      showNotice(transferError instanceof Error ? transferError.message : '任务转移失败', false)
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : '离职操作未确认，请重试', false)
     } finally {
       setBusy('')
     }
   }
 
-  const selectedCounts = selected && assignmentState.status === 'ready'
-    ? assignmentState.byUser.get(selected.user_id) : undefined
+  async function copyCredential() {
+    if (!oneTimeCredential) return
+    try {
+      await navigator.clipboard.writeText(`邮箱：${oneTimeCredential.email}\n手机号：${oneTimeCredential.phone}\n临时密码：${oneTimeCredential.password}`)
+      setCopyStatus('已复制登录信息')
+    } catch {
+      setCopyStatus('复制失败，请手动选择登录信息')
+    }
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3 p-4">
+      {!selected && <RolePermissionPanel />}
       <div className={`flex flex-wrap items-center justify-between gap-3 ${selected ? 'max-md:hidden' : ''}`}>
         <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
           <label ref={directorySearch} className="relative min-w-0 flex-1 sm:w-80 sm:flex-none">
-            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--cd-color-text-muted)]" />
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600" />
             <Input
               value={search}
               onChange={(event) => changeSearch(event.target.value)}
@@ -567,7 +491,10 @@ export function UserManager() {
           </label>
           {!loading && !error && <Badge className="shrink-0 whitespace-nowrap">{visibleRows.length} 名用户</Badge>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant={dormant ? 'primary' : 'secondary'} aria-pressed={dormant} onClick={() => setDormant(!dormant)}>
+            超180天未登录{dormant ? ' · 取消筛选' : ''}
+          </Button>
           <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading || Boolean(busy)}>
             {loading ? '加载中…' : '刷新'}
           </Button>
@@ -589,7 +516,7 @@ export function UserManager() {
       )}
 
       <div className="flex min-h-0 min-w-0 flex-1 gap-4">
-      <div className={`min-h-0 overflow-auto rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${selected ? 'w-56 shrink-0 max-md:hidden lg:w-72 xl:w-80' : 'w-full'}`}>
+      <div className={`min-h-0 overflow-auto rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-slate-50 ${selected ? 'w-56 shrink-0 max-md:hidden lg:w-72 xl:w-80' : 'w-full'}`}>
         {loading ? (
           <div className="p-6"><LoadingState label="正在加载用户列表" /></div>
         ) : error ? (
@@ -602,7 +529,7 @@ export function UserManager() {
               <button type="button" aria-current={row.user_id === selectedId || undefined} disabled={Boolean(busy)}
                 onClick={() => openManager(row)} className="block min-h-14 w-full px-4 py-3 text-left text-sm hover:bg-slate-50 aria-current:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]">
                 <span className="block break-words font-semibold text-slate-900">{displayName(row)}</span>
-                <span className="mt-1 block break-words text-slate-700">{getUserRoleLabel(row.role)}{row.disabled ? ' · 已停用' : ''}</span>
+                <span className="mt-1 block break-words text-slate-700">{getUserRoleLabel(row.role)}{row.is_offboarded ? ' · 已离职' : row.disabled ? ' · 已停用' : ''}</span>
               </button>
             </li>)}
           </ul>
@@ -636,7 +563,8 @@ export function UserManager() {
                       </details>
                     </td>
                     <td className="row-start-2 md:px-4 md:py-3.5">
-                      <Badge tone={row.disabled ? 'neutral' : 'success'}>{row.disabled ? '已停用' : '正常'}</Badge>
+                      <Badge tone={row.disabled ? 'neutral' : 'success'}>{row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'}</Badge>
+                      {row.isDormant && <span className="ml-1 inline-block rounded-md bg-amber-100 px-2 py-1 text-xs font-medium text-amber-950">超180天未登录</span>}
                     </td>
                     <td className="row-start-2 md:px-4 md:py-3.5">
                       <Badge tone="neutral">{getUserRoleLabel(row.role)}</Badge>
@@ -664,11 +592,17 @@ export function UserManager() {
 
       {selected && <article ref={profile} tabIndex={-1} aria-labelledby="selected-user-name"
         onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) closeManager() }}
-        className="min-w-0 flex-1 overflow-y-auto rounded-[var(--cd-radius-lg)] bg-[var(--cd-color-surface)] px-4 py-3 outline-none sm:px-6 lg:px-8">
+        className="min-w-0 flex-1 overflow-y-auto rounded-[var(--cd-radius-lg)] bg-slate-50 px-4 py-3 outline-none sm:px-6 lg:px-8">
         <div className="mx-auto max-w-[88rem]" key={selected.user_id}>
           <UserProfileHeader id={selected.user_id} name={displayName(selected)} email={selected.email} role={selected.role}
-            disabled={selected.disabled} lastLogin={formatDateTime(selected.last_sign_in_at)} operatorId={operator?.userId}
+            offboarded={selected.is_offboarded} disabled={selected.disabled} lastLogin={formatDateTime(selected.last_sign_in_at)} operatorId={operator?.userId}
             busy={Boolean(busy)} onClose={closeManager} />
+          {!selected.is_offboarded && <>
+            {selected.user_id !== operator?.userId && <div className="my-3 flex justify-end">
+              <Button type="button" variant="danger" onClick={() => void offboard()} disabled={Boolean(busy)}>
+                {busy === 'offboard' ? '处理中…' : '标记已离职'}
+              </Button>
+            </div>}
             <ProfileSection title="基本资料与角色" initialOpen={expandProfileOnOpen}>
               <form onSubmit={(event) => void saveProfile(event)}>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -709,52 +643,7 @@ export function UserManager() {
               </div>
             </ProfileSection>
 
-            <ProfileSection title="转移当前及未来任务">
-              {selectedCounts && <p className="mb-4 text-sm text-slate-700">
-                负责楼宇 · <span>{selectedCounts.stock_assignment_count} 个存量</span> · {selectedCounts.future_assignment_count} 个未来
-              </p>}
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-                <div>
-                  <label className="block text-sm font-medium text-slate-700">
-                    接收人
-                    <select
-                      value={transferTarget}
-                      onChange={(event) => {
-                        setTransferTarget(event.target.value)
-                        setTransferPreview(null)
-                      }}
-                      className="mt-1.5 h-[var(--cd-control-height-md)] w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-sm outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
-                    >
-                      <option value="">请选择接收人</option>
-                      {rows.filter((row) => row.user_id !== selected.user_id && !row.disabled).map((row) => (
-                        <option key={row.user_id} value={row.user_id}>{displayName(row)} · {getUserRoleLabel(row.role)}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="mt-3 flex flex-wrap gap-5 text-sm text-slate-600">
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeStock} onChange={(event) => { setIncludeStock(event.target.checked); setTransferPreview(null) }} />存量楼宇任务</label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={includeFuture} onChange={(event) => { setIncludeFuture(event.target.checked); setTransferPreview(null) }} />当前及未来供应任务</label>
-                  </div>
-                </div>
-                <div className="flex items-end">
-                  <Button type="button" variant="secondary" onClick={() => void previewTransfer()} disabled={!transferTarget || (!includeStock && !includeFuture) || Boolean(busy)}>
-                    {busy === 'preview' ? '统计中…' : '核对任务'}
-                  </Button>
-                </div>
-              </div>
-
-              {transferPreview && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--cd-radius-lg)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] px-4 py-3">
-                  <div className="text-sm text-[var(--cd-color-text-primary)]">
-                    将转移 <strong>{transferPreview.totalCount}</strong> 项任务
-                    <span className="ml-2 text-blue-700">存量 {transferPreview.stockCount} · 未来供应 {transferPreview.futureCount}</span>
-                  </div>
-                  <Button type="button" onClick={() => void executeTransfer()} disabled={transferPreview.totalCount === 0 || Boolean(busy)}>
-                    {busy === 'transfer' ? '转移中…' : '确认转移'}
-                  </Button>
-                </div>
-              )}
-            </ProfileSection>
+          </>}
           {operator && <UserActivityOverview userId={selected.user_id} role={selected.role} email={selected.email}
             operatorId={operator.userId} sessionId={operator.sessionId} revision={auditRevision} />}
         </div>
@@ -765,7 +654,7 @@ export function UserManager() {
         open={showCreate}
         onOpenChange={(open) => { if (!open) closeCreate() }}
         title="新增用户"
-        description="设置临时密码，用户首次登录后必须修改。"
+        description="创建后自动生成临时密码，首次登录需修改。"
         size="lg"
         dismissible={!busy}
         footer={(
@@ -775,35 +664,13 @@ export function UserManager() {
           </>
         )}
       >
+          {notice && !notice.success && <p role="alert" className="mb-3 text-sm text-[var(--cd-color-danger)]">{notice.text}</p>}
           <form id="create-user-form" onSubmit={(event) => void handleCreate(event)} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field label="中文名" field="chinese_name" form={createForm} setForm={setCreateForm} />
               <Field label="英文名" field="full_name" form={createForm} setForm={setCreateForm} />
               <Field label="邮箱 *" field="email" form={createForm} setForm={setCreateForm} required type="email" />
               <Field label="手机号 *" field="phone" form={createForm} setForm={setCreateForm} required type="tel" />
-              <Field label="性别" field="gender" form={createForm} setForm={setCreateForm} />
-              <Field label="职位" field="title" form={createForm} setForm={setCreateForm} />
-              <Field label="分机号" field="internal_number" form={createForm} setForm={setCreateForm} />
               <RoleField form={createForm} setForm={setCreateForm} />
-              <label className="block text-sm font-medium text-slate-700 sm:col-span-2">
-                初始密码 *
-                <div className="mt-1.5 flex gap-2">
-                  <Input
-                    required
-                    type={showCreatePassword ? 'text' : 'password'}
-                    value={createPassword}
-                    onChange={(event) => setCreatePassword(event.target.value)}
-                    autoComplete="new-password"
-                    className="min-w-0 flex-1 font-mono"
-                  />
-                  <Button type="button" variant="secondary" onClick={() => setShowCreatePassword((current) => !current)}>
-                    {showCreatePassword ? '隐藏' : '显示'}
-                  </Button>
-                  <Button type="button" variant="secondary" onClick={() => setCreatePassword(generateTemporaryPassword())}>
-                    重新生成
-                  </Button>
-                </div>
-                <span className="mt-1.5 block text-xs font-normal text-slate-400">至少 10 位，并同时包含字母和数字。</span>
-              </label>
           </form>
       </Dialog>
 
@@ -819,14 +686,15 @@ export function UserManager() {
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => void navigator.clipboard.writeText(`邮箱：${oneTimeCredential.email}\n手机号：${oneTimeCredential.phone}\n临时密码：${oneTimeCredential.password}`)}
+                onClick={() => void copyCredential()}
               >
-                复制登录信息
+                一键复制
               </Button>
               <Button type="button" onClick={() => setOneTimeCredential(null)}>我已保存</Button>
             </>
           )}
         >
+            {copyStatus && <p role="status" className="mb-2 text-sm">{copyStatus}</p>}
             <div className="space-y-3 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] p-4">
               <div>
                 <div className="text-xs text-slate-400">邮箱</div>

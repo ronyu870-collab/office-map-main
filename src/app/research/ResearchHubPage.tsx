@@ -77,7 +77,9 @@ export function ResearchHubPage() {
   const token = allowed ? session?.session.access_token : undefined;
   const assets = useMediaCatalog(allowed);
 
-  const [payload, setPayload] = useState<ResearchHubPayload | null>(null);
+  const readerId = JSON.stringify([session?.user.id, session?.role, isImpersonating, targetUserId]);
+  const [loaded, setLoaded] = useState<{ readerId: string; payload: ResearchHubPayload } | null>(null);
+  const payload = loaded?.readerId === readerId ? loaded.payload : null;
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [selectedEditionId, setSelectedEditionId] = useState<string>('');
@@ -133,7 +135,7 @@ export function ResearchHubPage() {
           return data.payload;
         }, '读取研报列表超时，请重试。');
         if (stopped) return;
-        setPayload(current);
+        setLoaded({ readerId, payload: current });
         setError('');
         if (!loggedRef.current) {
           loggedRef.current = true;
@@ -154,28 +156,20 @@ export function ResearchHubPage() {
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, token, targetUserId, attempt]);
+  }, [allowed, token, readerId, attempt]);
 
   const normalizedQuery = isComposing ? '' : searchQuery.trim().toLowerCase();
 
-  const canAccessQuarterly = Boolean(
-    payload
-    && payload.canAccessQuarterly
-    && canReadQuarterlyResearch(session?.role, isImpersonating),
-  );
-
+  const canAccessStaticQuarterly = canReadQuarterlyResearch(session?.role, isImpersonating);
   const publications: ResearchPublicationItem[] = useMemo(() => {
     if (!payload) return [];
-    if (payload.publications && payload.publications.length > 0) {
-      return canAccessQuarterly
-        ? payload.publications
-        : payload.publications.filter(item => item.category !== 'quarterly');
-    }
+    if (payload.publications?.length) return payload.publications;
     return buildResearchPublications({
-      canAccessQuarterly,
-      quarterlyEditions: canAccessQuarterly ? payload.quarterlyEditions : [],
+      canAccessQuarterly: payload.canAccessQuarterly,
+      canAccessStaticQuarterly,
+      quarterlyEditions: payload.quarterlyEditions,
     });
-  }, [payload, canAccessQuarterly]);
+  }, [payload, canAccessStaticQuarterly]);
 
   const spotlight = useMemo(
     () => publications.find(item => item.featured) ?? publications[0] ?? null,
@@ -194,17 +188,17 @@ export function ResearchHubPage() {
   const spotlightPhoto = useMemo(
     () => (spotlight
       ? resolveResearchCoverPhoto({
-          coverImage: spotlight.heroImage,
-          coverImageAlt: spotlight.heroImageAlt,
-          stockCover: spotlight.heroImage?.startsWith('/occupier-insights/'),
+          coverImage: activeEdition ? activeEdition.coverImageUrl || '/occupier-insights/office-district.webp' : spotlight.heroImage,
+          coverImageAlt: activeEdition?.title || spotlight.heroImageAlt,
+          stockCover: activeEdition ? !activeEdition.coverImageUrl : spotlight.heroImage?.startsWith('/occupier-insights/'),
           period: activeEdition?.id ?? spotlight.periodLabel,
-          title: spotlight.title,
-          summary: spotlight.summary,
+          title: activeEdition?.title || spotlight.title,
+          summary: activeEdition?.summary || spotlight.summary,
           tag: spotlight.categoryLabel,
           category: spotlight.category,
         }, undefined, assets)
       : null),
-    [spotlight, activeEdition?.id, assets],
+    [spotlight, activeEdition, assets],
   );
 
   const allCatalogEntries: CatalogEntry[] = useMemo(() => {
@@ -217,7 +211,7 @@ export function ResearchHubPage() {
 
     for (const pub of publications) {
       const isSpotlight = spotlight?.id === pub.id;
-      const cover = isSpotlight && spotlightPhoto
+      const cover = isSpotlight && spotlightPhoto && (!activeEdition || pub.href === activeEdition.href)
         ? spotlightPhoto
         : resolveResearchCoverPhoto(
             {
@@ -277,7 +271,7 @@ export function ResearchHubPage() {
     }
 
     return entries;
-  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, benchmarkPeriodLabel, assets]);
+  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, activeEdition, benchmarkPeriodLabel, assets]);
 
   const searchedEntries = useMemo(
     () => allCatalogEntries.filter(entry => matchesSearch(entry.searchBlob, normalizedQuery)),
@@ -477,7 +471,7 @@ export function ResearchHubPage() {
                     </div>
                   )}
 
-                  <h1 className={styles.leadTitle}>{spotlight.title}</h1>
+                  <h1 className={styles.leadTitle}>{activeEdition?.title || spotlight.title}</h1>
                   <p className={styles.leadSummary}>{spotlightSummary}</p>
 
                   {spotlightMetrics.length > 0 && (
@@ -540,7 +534,7 @@ export function ResearchHubPage() {
                   <div className={styles.leadPhotoWrap}>
                     <MediaLibraryImage
                       src={spotlightPhoto.src}
-                      fallbackSrc={spotlightPhoto.fallbackSrc ?? spotlightPhoto.src}
+                      fallbackSrc={spotlightPhoto.fallbackSrc ?? '/occupier-insights/office-district.webp'}
                       alt={spotlightPhoto.alt}
                       loading="eager"
                       width={1200}

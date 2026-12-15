@@ -1,3 +1,5 @@
+import { emergencyPaused } from '@/src/lib/permissions/server';
+import { deepSeekModelForMode } from '../../shared-intelligence/models/environment';
 import { z } from 'zod';
 import { SPECIALIST_DATA_TOOLS, WORKSET_TOOLS, PRESENTATION_TOOLS } from './toolRegistry';
 
@@ -37,14 +39,9 @@ export const DATA_TOOL = {
 } as const;
 
 export const AGENT_TOOLS = [DATA_TOOL, ...SPECIALIST_DATA_TOOLS, ...WORKSET_TOOLS, ...PRESENTATION_TOOLS] as const;
-export const DEFAULT_AGENT_MODEL = 'deepseek-flash';
+export { DEFAULT_AGENT_MODEL, deepSeekModelForMode } from '../../shared-intelligence/models/environment';
 export const MAX_DEEPSEEK_REASONING_CHARS = 120_000;
 const SUPPORTED_AGENT_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-v4-flash']);
-export function deepSeekModelForMode(mode?: 'quick' | 'professional' | 'deep', env: NodeJS.ProcessEnv = process.env) {
-  const modeModel = mode && env[`DEEPSEEK_CHAT_MODEL_${mode.toUpperCase()}`]?.trim();
-  return { model: modeModel || env.DEEPSEEK_CHAT_MODEL?.trim() || env.DEEPSEEK_MODEL?.trim() || DEFAULT_AGENT_MODEL,
-    thinkingConfigured: !!modeModel && mode !== 'quick' };
-}
 function configuredModel(): string {
   const { model } = deepSeekModelForMode();
   if (!SUPPORTED_AGENT_MODELS.has(model)) throw new ModelProviderError('invalid_configuration');
@@ -124,6 +121,7 @@ export async function completeWithDeepSeek(messages: ModelMessage[], signal: Abo
   if (!SUPPORTED_AGENT_MODELS.has(model)) throw new ModelProviderError('invalid_configuration');
   const url = providerUrl();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(options?.timeoutMs ?? 18000)]);
+  if (emergencyPaused()) throw new ModelProviderError('disclosure_denied');
   let response: Response;
   try {
     response = await fetch(url, { method: 'POST', cache: 'no-store', redirect: 'error', signal: deadline,
@@ -177,4 +175,3 @@ export async function completeWithDeepSeek(messages: ModelMessage[], signal: Abo
     ...(parsed.data.id ? { providerRequestId: parsed.data.id } : {}),
   };
 }
-

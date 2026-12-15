@@ -147,12 +147,15 @@ describe('PPT Studio extreme business cases', () => {
     await verifyExport('english-mixed-04', deck);
   });
 
-  it('preserves the four-page decision brief without inventing ten years of rent history', async () => {
+  it('expands the four-page brief to cover all eight candidates without inventing rent history', async () => {
     const { plan, deck } = await draft({
       scenario: 'site-selection', prompt: '只要 4 页给区域管理层，但详细列出 CBD 8 栋写字楼 10 年历史租金。重点判断带看和议价。',
     });
     expect(plan.candidates).toHaveLength(8);
-    expect(deck.slides).toHaveLength(4);
+    expect(plan.slides).toHaveLength(5);
+    expect(deck.slides.map(page => page.id)).toEqual(plan.slides.map(page => page.id));
+    expect(deck.slides.flatMap(page => page.kind === 'comparison' ? page.options.map(item => item.name) : []))
+      .toEqual(plan.candidates.map(row => row.name));
     expect(deck.slides.some(slide => slide.kind === 'comparison' || slide.kind === 'dual-showcase')).toBe(true);
     expect(deck.slides.every(slide => slide.kind !== 'chart-insight')).toBe(true);
     expect(JSON.stringify(deck.slides)).not.toMatch(/201[6-9]|202[0-5]/);

@@ -33,6 +33,25 @@ function cache(storage: DraftStorage, dirty: boolean, cachedAt: number, override
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('QuarterlyDraftStore recovery and concurrency', () => {
+  it('逐栋保存已确认版本，编辑乙楼不改变甲楼确认，兼容旧草稿和未来供应', async () => {
+    const api = transport();
+    const {storage} = memoryStorage();
+    const store = new QuarterlyDraftStore(identity,api,storage);
+    await store.load();
+    store.edit('regular','甲','qQuote','300');
+    store.edit('regular','乙','qQuote','200');
+    await store.flush();
+    expect(store.getSnapshot().payload.acknowledgedOverrideIds).toBeUndefined();
+    store.acknowledgeOverride('regular','甲','甲1');
+    store.edit('regular','乙','qQuote','210');
+    store.acknowledgeOverride('future','丙','丙1',{qQuote:'500'});
+    const current = unpackDraft(packDraft(store.getSnapshot().payload));
+    expect(current.acknowledgedOverrideIds).toEqual({甲:'甲1',丙:'丙1'});
+    expect(current.regular).toEqual({甲:{qQuote:'300'},乙:{qQuote:'210'}});
+    expect(new QuarterlyDraftStore(identity,api,storage).getSnapshot().payload).toEqual(current);
+    expect(() => unpackDraft({__acknowledgedOverrideIds__:{甲:true}})).toThrow(InvalidDraftPayloadError);
+  });
+
   it('persists an edit synchronously, survives offline save, reload, and a new controller restart', async () => {
     const { storage } = memoryStorage();
     const api = transport();

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { loadBusinessSnapshot } from '@/src/lib/intelligence/business/research';
+import { requireStackingPlanManagement } from '@/src/lib/business-core';
 import { readStackingSnapshot } from '@/src/lib/stacking-plan/readSnapshot';
 import { stackingSelectionSchema } from '../contracts/visual-reference';
 import type { PitchContext } from '../data/store';
@@ -56,22 +56,17 @@ export async function readPitchLocation(ctx: PitchContext, selection: VisualBuil
 export async function readPitchStackingPlan(ctx: PitchContext, rawBuildingId: string, rawSelection: StackingSelection, renderFallback = false) {
   const buildingId = z.uuid().parse(rawBuildingId);
   const selection = stackingSelectionSchema.parse(rawSelection);
-  const check = async () => {
-    const [admin, access] = await Promise.all([
-      ctx.client.rpc('ai_admin_session_authority', { p_actor: ctx.identity.actorId, p_session: ctx.identity.sessionId }).abortSignal(ctx.signal),
-      loadBusinessSnapshot(ctx.client, ctx.identity, ctx.signal, { tool: 'query_stacking_plan', buildingIds: [buildingId] }),
-    ]);
-    if (admin.error || admin.data !== true || !access.export || ctx.identity.expiresAt <= Date.now()) throw new Error('QUERY_DENIED');
-    return access.permission_revision;
-  };
-  const authorized = await authorizeVisualBuildings(ctx, { buildingIds: [buildingId] });
+  const request = new Request('http://localhost/', { signal: ctx.signal });
+  const check = (revision?: string) => requireStackingPlanManagement({ client: ctx.client, actor: ctx.identity, request }, revision);
   const first = await check();
+  if (!first.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
+  const authorized = await authorizeVisualBuildings(ctx, { buildingIds: [buildingId] });
   const building = authorized.buildings[0];
   const snapshot = await readStackingSnapshot(ctx.client, buildingId, ctx.signal);
   const visual = createStackingVisual({ id: building.id, name: building.name }, snapshot, selection);
   const raster = visual && renderFallback ? await rasterizeSvg(await stackingVisualSvg(visual), visual.dimensions.width) : null;
-  const [current] = await Promise.all([check(), recheckVisualBuildings(ctx, authorized.authority)]);
-  if (current !== first) throw new Error('QUERY_DENIED');
+  const [current] = await Promise.all([check(first.permissionRevision), recheckVisualBuildings(ctx, authorized.authority)]);
+  if (!current.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
   if (!visual) return null;
   const { structured: document } = visual;
   const origin = { type: 'stacking-snapshot' as const, buildingId, selection: {

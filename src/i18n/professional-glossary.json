@@ -111,11 +111,6 @@
   },
   {
     "domain": "platform",
-    "zh_cn": "内部试用",
-    "en_us": "Internal Preview"
-  },
-  {
-    "domain": "platform",
     "zh_cn": "无访问权限",
     "en_us": "Access Denied"
   },

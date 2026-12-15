@@ -25,7 +25,7 @@ export async function readBuildingContext(client: SupabaseClient, archived: unkn
   // not rendering/unknown image types or arbitrary remote URLs, enter AI cards.
   const photos = current.data?.length ? await client.from('building_photos').select('id,building_id,caption,sha256')
     .in('building_id', current.data?.map(row => row.id) ?? []).eq('status', 'ready').not('storage_path', 'is', null)
-    .in('photo_kind', ['exterior', 'interior', 'construction']).order('sort_order').order('id').limit(3000).abortSignal(signal) : { data: [], error: null };
+    .in('photo_kind', ['exterior']).order('is_cover', { ascending: false }).order('sort_order').order('id').limit(3000).abortSignal(signal) : { data: [], error: null };
   if (photos.error) throw new Error('QUERY_READ_UNAVAILABLE');
   signal.throwIfAborted();
   const byId = new Map(current.data?.map(row => [row.id, row]) ?? []);

@@ -58,18 +58,18 @@ export function isHighRiskChange({ path, oldMode, newMode }, git, base, head) {
 
 export function browserScopes(changes) {
   const paths = changes.map(change => change.path);
-  const legacyAiBrowser = paths.some(path => /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/.test(path));
+  const homeAiBrowser = paths.some(path => /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/.test(path));
   // Both shared-intelligence/knowledge and api/v2/ai/knowledge inherit the V2 directory rules.
   const knowledgeMigration = /^supabase\/migrations\/\d+_ai_(?:hybrid_knowledge|knowledge_citations)/;
   const aiV2Browser = paths.some(path => knowledgeMigration.test(path)) || paths.some(path => /^(?:src\/(?:app\/(?:ai\/|api\/v2\/ai\/)|features\/colliers-ai\/|lib\/(?:business-core\/|shared-intelligence\/|intelligence\/query\/(?:charts|presentation)\.ts$))|scripts\/verification\/colliers-ai-v2-(?:browser|e2e|knowledge-e2e)\.mjs$|scripts\/sales-materials\/sync-knowledge-index\.mjs$)/.test(path));
   const aiV2Scenarios = [
-    ['home', /^(?:src\/(?:app\/(?:page\.tsx$|map\/|api\/intelligence\/query\/)|components\/home\/|lib\/intelligence\/query\/capabilities\.ts$|services\/trustedQueryClient\.ts$)|scripts\/verification\/colliers-ai-(?:home|pitch)-scenarios\.mjs$|supabase\/migrations\/\d+_ai_query_own_history\.sql$)/],
+    ['home', /^(?:src\/(?:app\/(?:page\.tsx$|map\/)|components\/home\/|lib\/intelligence\/query\/buildingNavigation\.ts$)|scripts\/verification\/colliers-ai-(?:home|pitch)-scenarios\.mjs$)/],
     ['pitch', /^(?:src\/(?:app\/(?:api\/)?intelligence\/pitch\/|(?:lib|components|features)\/pitch(?:-shared|-v2)?\/)|scripts\/verification\/colliers-ai-pitch-scenarios\.mjs$|supabase\/(?:tests\/pitch-studio\/|migrations\/\d+_pitch_))/],
     ['operations', /^(?:trigger\/ai-operations\.ts$|scripts\/(?:operations\/|verification\/operations\/)|supabase\/migrations\/\d+_ai_operations_)/],
   ].filter(([, pattern]) => aiV2Browser || paths.some(path => pattern.test(path))).map(([scenario]) => scenario);
   return {
     mapBrowser: paths.some(path => /^src\/(?:components\/map\/|app\/map\/|lib\/map-)/.test(path)),
-    aiBrowser: legacyAiBrowser || aiV2Browser || aiV2Scenarios.length > 0, legacyAiBrowser, aiV2Browser, aiV2Scenarios,
+    aiBrowser: homeAiBrowser || aiV2Browser || aiV2Scenarios.length > 0, homeAiBrowser, aiV2Browser, aiV2Scenarios,
   };
 }
 
@@ -142,6 +142,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     const base = process.env.CI_COMPARISON_SHA || (forceFull ? execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim() : '');
     const scope = getScope(base, { forceFull, quickRequested: true, postMerge: process.env.CI_POST_MERGE === 'true', draft: process.env.CI_DRAFT === 'true' });
     console.log(JSON.stringify(scope));
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `docs_only=${scope.docsOnly}\nfull_only=${scope.fullOnly}\nmap_browser=${scope.mapBrowser}\nai_browser=${scope.aiBrowser}\nlegacy_ai_browser=${scope.legacyAiBrowser}\nai_v2_browser=${scope.aiV2Browser}\nai_v2_scenarios=${scope.aiV2Scenarios.join(' ')}\nbrowser_mode=${scope.browserMode}\ncomparison_sha=${base}\naffected_only=${!scope.fullOnly && scope.quickOnly}\npost_merge=${scope.postMerge}\ndraft=${scope.draft}\n`);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `docs_only=${scope.docsOnly}\nfull_only=${scope.fullOnly}\nmap_browser=${scope.mapBrowser}\nai_browser=${scope.aiBrowser}\nhome_ai_browser=${scope.homeAiBrowser}\nai_v2_browser=${scope.aiV2Browser}\nai_v2_scenarios=${scope.aiV2Scenarios.join(' ')}\nbrowser_mode=${scope.browserMode}\ncomparison_sha=${base}\naffected_only=${!scope.fullOnly && scope.quickOnly}\npost_merge=${scope.postMerge}\ndraft=${scope.draft}\n`);
   }
 }

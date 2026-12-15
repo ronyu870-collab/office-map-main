@@ -7,7 +7,7 @@ import { assignDeckMedia } from '@/src/lib/pitch-v2/deck-media';
 import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchMediaCatalog, pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
-import { isConsultingDiagramKind, type PitchDeck, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
+import { pitchSlideSchema, isConsultingDiagramKind, type PitchDeck, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { slideNames } from './labels';
 
 type DecisionSlide = Extract<PitchSlide, { kind: 'decision-matrix' }>;
@@ -135,3 +135,20 @@ export function variantSlide(slide: PitchSlide, variant: PitchSlide['variant']):
   return { ...slide, variant } as PitchSlide;
 }
 
+
+/** Convert only lossless narrative layouts. Tables, figures and source media retain their typed slots. */
+export function classicSlideChoice(slide: PitchSlide, kind: SlideKind) {
+  if (kind === slide.kind) return slide;
+  const { id, title, subtitle, sourceNote, sourceRecordId, speakerNotes } = slide;
+  const base = { id, title, subtitle, sourceNote, sourceRecordId, speakerNotes };
+  const notes = slide.kind === 'key-points' && !slide.image ? slide.points
+    : slide.kind === 'freeform' && !slide.images?.length ? slide.sections
+    : slide.kind === 'agenda' && !slide.image && slide.items.every(item => item.summary)
+      ? slide.items.map(item => ({ heading: item.title, body: item.summary })) : undefined;
+  if (!notes) return;
+  const shape = kind === 'key-points' ? { variant: 'anchor-split', points: notes }
+    : kind === 'freeform' ? { variant: 'two-column-story', sections: notes }
+    : kind === 'agenda' ? { variant: 'clean-index', items: notes.map(item => ({ title: item.heading, summary: item.body })) }
+    : undefined;
+  return shape ? pitchSlideSchema.safeParse({ ...base, kind, ...shape }).data : undefined;
+}

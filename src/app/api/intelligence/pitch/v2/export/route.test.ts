@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { adminPermissions } from '@/src/lib/permissions/testing';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
@@ -25,7 +26,7 @@ const actorId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const audit = vi.fn<typeof fetch>();
 const auditRow = () => JSON.parse(String(audit.mock.calls.at(-1)?.[1]?.body));
-const access = { grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' };
+const access = { permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' };
 const post = (body: unknown, authenticated = true) => POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
   method: 'POST',
   headers: authenticated ? { Authorization: 'Bearer test-session' } : {},
@@ -70,13 +71,13 @@ describe('Pitch Studio V2 export security', () => {
     expect(mocks.authority).not.toHaveBeenCalled();
   });
 
-  it.each(['PITCH_STUDIO_ENABLED', 'PITCH_STUDIO_V2_ENABLED'])('returns 403 when %s is disabled', async flag => {
-    vi.stubEnv(flag, 'false');
+  it.each(['aiPaused', 'budgetExhausted'])('returns 403 with %s', async flag => {
+    mocks.authority.mockResolvedValueOnce({ ...access, permissions: { ...adminPermissions, [flag]: true } });
     expect((await post({ deck, format: 'pdf' })).status).toBe(403);
     expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_EXPORT', user_id: actorId, auth_session_id: sessionId,
       module: 'ppt-studio', target_name: '提案文件', details: { outcome: 'denied' } });
     expect(mocks.verify).toHaveBeenCalledOnce();
-    expect(mocks.authority).not.toHaveBeenCalled();
+    expect(mocks.authority).toHaveBeenCalledOnce();
   });
 
   it.each(['query:catalog', 'export:internal'])('returns 403 with only %s', async grant => {

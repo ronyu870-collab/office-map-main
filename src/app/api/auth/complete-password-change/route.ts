@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
     const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin);
+    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin, 'complete-password-change');
     if ('response' in identityResult) return identityResult.response;
     const { identity } = identityResult;
     const impersonationBlock = denyImpersonatedMutation(identity);

@@ -22,7 +22,7 @@ async function serve(request: NextRequest, head = false) {
   if (!url || !secret) return reject('报告服务暂不可用', 503);
   try {
     const client = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
-    const result = await resolveEffectiveRequestIdentity(request, client);
+    const result = await resolveEffectiveRequestIdentity(request, client, 'business-read');
     if ('response' in result) {
       for (const [key, value] of Object.entries(privateHeaders)) result.response.headers.set(key, value);
       return result.response;

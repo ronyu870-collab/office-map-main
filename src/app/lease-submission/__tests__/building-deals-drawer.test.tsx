@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({ useRouter: () => state.router }));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => ({
-  user: { id: 'synthetic-user' }, role: state.role, displayName: '合成账户', session: { access_token: 'fixture-token' },
+  user: { id: 'synthetic-user' }, role: state.role, displayName: '合成账户', session: { access_token: 'fixture-token', user: { id: 'synthetic-user' } },
 }) }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({
   getWeeklyProgress: async () => ({ targetCount: 2, submittedCount: 0 }),
@@ -35,6 +35,11 @@ const deal = (company: string, id = company) => ({
 });
 const lookup = (building_id: string | null, building_match_scope: string) => payload([{ building_id, building_match_scope }]);
 const search = (input: RequestInfo | URL) => new URL(String(input), 'https://preview.invalid').searchParams;
+function stubDealFetch(fetcher: typeof fetch) {
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, options?: RequestInit) => new URL(String(input), 'https://preview.invalid').pathname === '/api/notifications'
+    ? Promise.resolve(Response.json({ notifications: [], unreadCount: 0 }))
+    : fetcher(input, options));
+}
 
 beforeEach(() => {
   state.role = 'admin';
@@ -52,9 +57,10 @@ describe('楼宇成交抽屉', () => {
       if (params.get('building_scope') === 'project') return payload([deal('仅项目企业')]);
       return payload([deal(params.get('building_id') === 'a' ? 'A 座企业' : 'B 座企业')]);
     });
-    vi.stubGlobal('fetch', fetcher);
+    stubDealFetch(fetcher);
     const user = userEvent.setup();
     render(<LeaseSubmissionPage />);
+    await user.click(await screen.findByRole('tab',{name:'团队汇总'}));
     const openA = await screen.findByRole('button', { name: '查看云庭 A 座的成交记录' });
     const toggle = screen.getByRole('button', { name: '展开第1条成交详情' });
     await user.click(toggle);
@@ -98,9 +104,10 @@ describe('楼宇成交抽屉', () => {
       if (params.get('live_record_id')) return lookup('a', 'exact');
       return payload([]);
     });
-    vi.stubGlobal('fetch', fetcher);
+    stubDealFetch(fetcher);
     const user = userEvent.setup();
     render(<LeaseSubmissionPage />);
+    await user.click(await screen.findByRole('tab',{name:'团队汇总'}));
     await user.click(await screen.findByRole('button', { name: '查看云庭中心的成交记录' }));
     expect(await screen.findByText('这条成交只关联到项目，尚未确认具体楼座。')).toBeVisible();
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -125,9 +132,10 @@ describe('楼宇成交抽屉', () => {
       }
       return payload([]);
     });
-    vi.stubGlobal('fetch', fetcher);
+    stubDealFetch(fetcher);
     const user = userEvent.setup();
     render(<LeaseSubmissionPage />);
+    await user.click(await screen.findByRole('tab',{name:'团队汇总'}));
     const toggle = await screen.findByRole('button', { name: '展开第1条成交详情' });
     await user.click(toggle);
     const details = document.getElementById(toggle.getAttribute('aria-controls')!);
@@ -153,7 +161,7 @@ describe('楼宇成交抽屉', () => {
 
   it('retries a failed request and appends the next scoped page without replacing the first', async () => {
     let failed = false;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    stubDealFetch(vi.fn(async (input: RequestInfo | URL) => {
       const params = search(input);
       if (params.has('live_record_id')) return lookup('a', 'exact');
       if (params.get('building_scope') === 'project') return payload([]);
@@ -165,6 +173,7 @@ describe('楼宇成交抽屉', () => {
     }));
     const user = userEvent.setup();
     render(<LeaseSubmissionPage />);
+    await user.click(await screen.findByRole('tab',{name:'团队汇总'}));
     await user.click(await screen.findByRole('button', { name: '查看云庭 A 座的成交记录' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('暂时不可用');
     await user.click(screen.getByRole('button', { name: '重新加载' }));
@@ -177,8 +186,10 @@ describe('楼宇成交抽屉', () => {
 
   it('keeps masked demo building cells out of the drawer entry path', async () => {
     state.demo = true;
+    stubDealFetch(async () => { throw new Error('Unexpected deal request'); });
     const user = userEvent.setup();
     render(<LeaseSubmissionPage />);
+    await user.click(await screen.findByRole('tab',{name:'团队汇总'}));
     await waitFor(() => expect(screen.getByText('云庭 A 座')).toBeVisible());
     await user.click(screen.getByRole('button', { name: '展开第1条成交详情' }));
     expect(screen.queryByRole('button', { name: /查看云庭/ })).not.toBeInTheDocument();

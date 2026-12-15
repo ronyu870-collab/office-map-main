@@ -4,6 +4,7 @@ import type { PitchContext } from '@/src/lib/pitch-shared/data/store';
 import type { StackingSelection } from '@/src/lib/pitch-shared/visual-data/stacking';
 import { pinnedVisualInput } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { createCommercialTemplate } from './commercial-templates';
+import { historicalFloorPagePrefix } from './stacking-draft';
 import { pitchCopy, type PitchLanguage } from './locale';
 
 type Document = NonNullable<Awaited<ReturnType<typeof readPitchStackingPlan>>>['document'];
@@ -33,7 +34,7 @@ export async function readNativeStacking(ctx: PitchContext, buildingId: string, 
   const sourceNote = pitchCopy(language, '历史销控快照 · 当前可得性须向业主复核', 'Historical snapshot · verify current availability with the landlord');
   const stackingReference = pinnedVisualInput.parse(visual.reference);
   return Array.from({ length: Math.ceil(floors.length / 9) }, (_, index) => ({
-    ...createCommercialTemplate('stacking-plan', `historical-floors-${index + 1}`, title),
+    ...createCommercialTemplate('stacking-plan', `${historicalFloorPagePrefix}${index + 1}`, title),
     delivery: undefined, specs: [{ label: pitchCopy(language, '楼宇', 'Building'), value: visual.document.building.name }],
     floors: floors.slice(index * 9, (index + 1) * 9), sourceNote, stackingReference,
   }));

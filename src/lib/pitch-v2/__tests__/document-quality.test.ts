@@ -136,7 +136,7 @@ it('retains public authorization and price limits while masking explicitly inter
 
 it('generates and exports grounded Markdown visuals, action copy and one themed agenda', async () => {
   const plan = await planPitchOutline({ prompt: source, commercialSources: false, documentMode: 'enrich', authoring: 'guided' }, ports);
-  expect(plan.scenario).toBe('general-document');
+  expect(plan.scenario).toBe('general-business');
   expect(plan.modelWithheld).toBeUndefined();
   // An unavailable model must still leave a usable source-based deck.
   const write = vi.fn(async () => undefined);

@@ -1,3 +1,4 @@
+import { requireStackingPlanManagement } from '@/src/lib/business-core';
 import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
 import { matchesRetrievedEvidencePage, pitchRetrievedEvidencePage } from '@/src/lib/pitch-v2/retrieved-evidence-page';
 import { assertHandoffReplay, hasPitchMarketEvidence, pitchBuildingEvidenceNames, pitchDisplayedEvidenceTopics } from '@/src/lib/pitch-v2/source-replay';
@@ -13,7 +14,7 @@ import { MAX_PITCH_CANDIDATES, outlineEvidenceTopic, pitchOutlinePlanSchema } fr
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { renderDownload } from '@/src/lib/pitch-v2/download';
 
-const inputSchema = z.object({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, format: z.enum(['pptx', 'pdf']) });
+const inputSchema = z.object({ edition: z.literal('internal').optional(), audience: z.literal('internal').optional(), plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, format: z.enum(['pptx', 'pdf']) });
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
@@ -22,6 +23,17 @@ export const POST = withPitchRequest(async (context, summarize) => {
   if (!input.success) return pitchJson({ error: '请检查提案内容后重试。' }, 400);
   const { plan, deck, format } = input.data;
   summarize({ title: deck.title, pageCount: deck.slides.length, format });
+  const containsFloors = deck.slides.some(page => page.kind === 'stacking-plan' && (page.stackingReference ||
+    /楼层销控来源快照|历史销控快照|floor availability snapshot|historical snapshot/i.test(page.sourceNote ?? ''))) || pitchDisplayedEvidenceTopics(deck).includes('floors');
+  const confirmStacking = async () => {
+    if (containsFloors) await requireStackingPlanManagement(context, context.authority.permissionRevision);
+  };
+  const renderInternal = async () => {
+    const response = await renderDownload(deck, format, { edition: 'internal' });
+    if (response.ok) await confirmStacking();
+    return response;
+  };
+  await confirmStacking();
   const receipt = readPitchSourceReceipt(deck, context.actor.actorId);
   const retrievedPages = deck.slides.filter(page => page.id.startsWith(PITCH_EVIDENCE_PAGE_ID));
   if (retrievedPages.length && !receipt?.retrievedEvidence?.length) throw new Error('PITCH_SOURCE_CHANGED');
@@ -50,7 +62,7 @@ export const POST = withPitchRequest(async (context, summarize) => {
   if (handoffPageIds.length && !fingerprint) throw new Error('PITCH_HANDOFF_CHANGED');
   if (!ids.length && !visibleBuildings.length && !topics.size && !aiEvidence.length && !binding.handoff && !binding.projectId
     && !fingerprint && !deck.handoffFingerprint && !receipt?.markets.length && !receipt?.retrievedEvidence?.length && !plan.slides.some(page => page.handoffEvidence)) {
-    return renderDownload(deck, format);
+    return renderInternal();
   }
 
   const ports = context.ports();
@@ -106,7 +118,7 @@ export const POST = withPitchRequest(async (context, summarize) => {
   }
   return withAuditedStackingDelivery({ client: context.client, identity: context.actor, signal: context.request.signal },
     pins, { audience: 'internal', format, stage: 'download' }, async () => {
-      const response = await renderDownload(deck, format);
+      const response = await renderInternal();
       if (fingerprint) assertHandoffReplay(replayPlan, await ports.readHandoff?.(binding), deck);
       return response;
     });

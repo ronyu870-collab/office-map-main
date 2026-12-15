@@ -1,4 +1,5 @@
 import { auditCoreResponse, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
+import { emergencyPaused } from '@/src/lib/permissions/server';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
 import { isAdministrationAction, runAdministration } from './administration';
 import { environmentControl, GOVERNABLE_TOOL_NAMES } from './environment';
@@ -26,11 +27,11 @@ export async function handleManagement(request: Request, dependencies: { client:
     const parsed=managementInputSchema.safeParse(JSON.parse(body.text!));
     if(!parsed.success)return reply({status:'rejected'},400);
     const input=parsed.data;
-    if (['grant', 'publish', 'rollback', 'emergency', 'global', 'alert_rule', 'catalog', 'inherit', 'approve'].includes(input.action)) {
-      const grant = input.action === 'grant';
-      event = { action: grant ? 'AI_GRANT_UPDATE' : 'AI_CONFIG_UPDATE', module: 'ai',
+    if(input.action==='test_run'&&emergencyPaused())throw new Error('CONTROL_DENIED');
+    if (['publish', 'rollback', 'emergency', 'global', 'alert_rule', 'catalog', 'inherit', 'approve'].includes(input.action)) {
+      event = { action: 'AI_CONFIG_UPDATE', module: 'ai',
         actorId: identity.actorId, sessionId: identity.sessionId,
-        target: grant ? '用户 AI 权限' : 'AI 运行配置', operation: input.action };
+        target: 'AI 运行配置', operation: input.action };
     }
     const call=async(action:string,payload:unknown={})=>{
       if(identity.expiresAt<=Date.now())throw new Error('CONTROL_DENIED');
@@ -92,7 +93,7 @@ export async function handleManagement(request: Request, dependencies: { client:
     }
     const final=managementReadSchema.parse(await call('read'));
     const needed=input.action==='overview'||input.action==='tasks'||input.action==='detail'||input.action==='budget'||input.action==='diagnostics'?'operations:read'
-      :input.action==='grant'||input.action==='grants'?'grants:write':input.action==='test_run'?'tests:run':input.action==='global'||input.action==='emergency'||input.action==='alert_action'||input.action==='alert_rule'?'emergency:write':null;
+      :input.action==='test_run'?'tests:run':input.action==='global'||input.action==='emergency'||input.action==='alert_action'||input.action==='alert_rule'?'emergency:write':null;
     if(needed&&!final.capabilities.includes(needed as typeof final.capabilities[number]))throw new Error('CONTROL_DENIED');
     if(['registry','evaluations','evaluate','simulate'].includes(input.action)&&!final.capabilities.some(c=>['operations:read','models:write','tests:run'].includes(c)))throw new Error('CONTROL_DENIED');
     if(input.action==='read')result={...final,environment:environmentControl()};

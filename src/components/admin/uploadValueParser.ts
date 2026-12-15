@@ -1,3 +1,4 @@
+import { vacancyPercentToRatio } from '@/src/lib/quarterly/unitConversion'
 import type { ColDef } from './types'
 
 export type UploadCellParseResult =
@@ -21,8 +22,16 @@ export function parseUploadCellValue(
   if (raw === '') return { kind: 'skip' }
 
   if (col.type === 'number') {
+    if (col.uploadUnit === 'vacancy-percent') {
+      const percent = raw.replace(/[%％]$/, '').trim()
+      if (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(percent)) {
+        try { return { kind: 'value', value: vacancyPercentToRatio(Number(percent)) } }
+        catch { /* Fall through to the unit-specific message. */ }
+      }
+      return { kind: 'error', message: '空置率请填写 0 到 100 的百分数，例如 15 或 15%' }
+    }
     const value = Number(raw)
-    if (Number.isNaN(value)) {
+    if (!Number.isFinite(value)) {
       return { kind: 'error', message: `格式错误（应为数字，实际为 '${raw}'）` }
     }
     return { kind: 'value', value }

@@ -65,11 +65,14 @@ const outlineSlideContent = z.object({
   sectionIds: z.array(id).max(8).optional(),
   visualIntent: outlineVisualIntentSchema.optional(),
   marketMetric: outlineMarketMetricSchema.optional(),
+  marketView: z.enum(['trend', 'cross-section']).optional(),
+  businessTopic: z.enum(['terms', 'tenants', 'channels', 'pricing', 'pipeline', 'outlook', 'demand', 'supply']).optional(),
   customTopic: text(300).optional(),
   buildingId: id.optional(),
 });
 
 export const outlineSlideDraftSchema = outlineSlideContent.extend({
+  continuationOf: id.optional(),
   locked: z.literal(true).optional(),
   manualPurpose: z.literal(true).optional(),
   manualTitle: z.literal(true).optional(),
@@ -134,6 +137,7 @@ export const pitchOutlinePlanSchema = z.object({
   prompt: text(MAX_PITCH_BRIEF_LENGTH),
   clientSummary: text(800),
   aiSummary: text(90).optional(),
+  handoffEconomics: z.literal(true).optional(),
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
@@ -145,10 +149,22 @@ export const pitchOutlinePlanSchema = z.object({
   marketRequest: pitchMarketRequestSchema.optional(),
   knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
   retrievedEvidence: z.array(pitchEvidenceReferenceSchema).max(PITCH_EVIDENCE_MAX_REFERENCES).optional(),
+  optionalHints: z.array(text(400)).max(20).optional(),
   dataNotes: z.array(text(400)).max(20),
   engineMode: z.enum(['ai', 'structured']),
 }).superRefine(({ slides, candidates, scenario }, ctx) => {
-  if (scenario !== 'general-document' && slides.filter(page => !isOutlineSourcePage(page)).length > MAX_PITCH_OUTLINE_BODY_PAGES)
+  // Only the continuation pages required by a real comparison or cost table are outside the editorial budget.
+  const body = slides.filter(page => !isOutlineSourcePage(page));
+  const capacity = new Map(body.filter(page => !page.continuationOf &&
+    (page.kind === 'comparison' || page.kind === 'cost-model')).map(page => [page.id,
+    { kind: page.kind, remaining: Math.ceil(candidates.length / (page.kind === 'comparison' ? 4 : 6)) - 1 }]));
+  const authored = body.filter(page => {
+    const root = page.continuationOf && capacity.get(page.continuationOf);
+    if (!root || root.kind !== page.kind || root.remaining <= 0) return true;
+    root.remaining--;
+    return false;
+  });
+  if (scenario !== 'general-business' && authored.length > MAX_PITCH_OUTLINE_BODY_PAGES)
     ctx.addIssue({ code: 'custom', path: ['slides'], message: '正文最多 30 页，来源页单独计数。' });
   for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
     if (new Set(values.map(({ id }) => id)).size !== values.length) {

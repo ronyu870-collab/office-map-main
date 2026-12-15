@@ -8,7 +8,6 @@ import pg from 'pg';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {materialFixtures,NOTE_SECRET,HIDDEN_SECRET} from './library-fixtures.mjs';
 const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/library/workflow.ts'),{digest}=require('../../../src/lib/pitch-shared/data/store.ts'),{CHUNK_SIZE,formats}=require('../../../src/lib/pitch/library/protocol.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts');
-const {handleLibraryRequest}=require('../../../src/lib/pitch/library/http.ts');
 const db=await createPitchDatabase(),fixtures=await materialFixtures(),files=new Map(),scope={organizationId:'synthetic-org',region:'test-region',city:'test-city',businessLine:'test-line'};let n=0;
 const check=async(name,fn)=>{await fn();n++;console.log('PASS '+name);};
 function ctx(uid,connection){return {identity:{actorId:uid,effectiveUserId:uid,sessionId:sessionFor(uid),expiresAt:Date.now()+120000},signal:new AbortController().signal,client:{rpc(name,args){assert.equal(name,'pitch_studio_access');return {async abortSignal(){try{return {data:await db.rpc(args.p_actor,args.p_input,connection),error:null};}catch(e){return {data:null,error:{code:e.code,message:e.message}};}}};},storage:{from(){return {async upload(path,bytes){if(files.has(path))return {error:{message:'exists'}};files.set(path,new Uint8Array(bytes));return {error:null};},async download(path){const bytes=files.get(path);return bytes?{data:new Blob([bytes]),error:null}:{data:null,error:{message:'missing'}};}};}}}};}
@@ -38,25 +37,11 @@ try{
    const latest = await workflow.assetContext(ordinary, caseAsset);
    assert.equal(latest.asset.current_version, 4);
    const original = await db.rpc(OTHER, { action:'library_asset', assetId:caseAsset, version:2 });
-   const token = 'fixture.'+Buffer.from(JSON.stringify({
-     sub:OTHER,session_id:sessionFor(OTHER),exp:Math.floor(Date.now()/1000)+120,
-   })).toString('base64url')+'.fixture';
-   const request = (input,context=ordinary) => handleLibraryRequest(new Request('http://localhost/api/intelligence/pitch/library',{
-     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(input),
-   }),{enabled:true,client:{
-     ...context.client,
-     auth:{async getUser(value) { assert.equal(value,token);return {data:{user:{id:OTHER}},error:null}; }},
-     from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{role:'editor'},error:null})})})}),
-   }});
-   assert.equal((await request({...pinned,assetVersion:'2'})).status,400);
    const concurrent = new pg.Client({...db.config,database:db.database});
    await concurrent.connect();
    let receipts;
    try {
-     const replies=await Promise.all([request(pinned),request(pinned,ctx(OTHER,concurrent))]);
-     receipts=await Promise.all(replies.map(async reply=>{
-       const body=await reply.json();assert.equal(reply.status,200,JSON.stringify(body));return body;
-     }));
+     receipts=await Promise.all([workflow.normalizeAsset(ordinary,pinned),workflow.normalizeAsset(ctx(OTHER,concurrent),pinned)]);
    } finally { await concurrent.end(); }
    assert.ok(receipts.every(receipt => receipt.projectId === id));
    assert.equal(receipts.filter(receipt => receipt.replayed).length, 1);
@@ -90,7 +75,7 @@ try{
    } } };
    assert.equal((await workflow.normalizeAsset(skipLayout, pinned)).replayed, true);
    await assert.rejects(workflow.normalizeAsset(owner, pinned), /PITCH_CONFLICT/);
-   assert.equal((await request({...pinned,assetVersion:4})).status,409);
+   await assert.rejects(workflow.normalizeAsset(ordinary,{...pinned,assetVersion:4}),/PITCH_CONFLICT/);
    await assert.rejects(workflow.normalizeAsset(owner, { ...pinned, assetVersion:3, projectId:randomUUID() }), /PITCH_DENIED/);
    const current = { ...pinned, projectId:randomUUID(), assetVersion:4 };
    await workflow.normalizeAsset(ordinary, current);
@@ -109,7 +94,7 @@ try{
    assert.ok(!xml.includes(latest.version.content.title));
    await db.setup.query("update public.pitch_source_documents set state='archived' where id=$1", [prepared.documentId]);
    try {
-     assert.equal((await request(pinned)).status,403);
+     await assert.rejects(workflow.normalizeAsset(ordinary,pinned),/PITCH_DENIED/);
      await assert.rejects(readDocumentBindings(ordinary,id),/PITCH_DENIED/);
      await assert.rejects(render.downloadArtifact(ordinary, command), /PITCH_DENIED/);
    } finally {

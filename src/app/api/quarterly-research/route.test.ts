@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { GET, HEAD } from './route';
 
 const mock = vi.hoisted(() => ({ getUser: vi.fn(), role: vi.fn(), read: vi.fn() }));
 vi.mock('node:fs/promises', () => ({ readFile: mock.read, default: { readFile: mock.read } }));
-vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({
-  auth: { getUser: mock.getUser },
+vi.mock('@supabase/supabase-js', () => ({ createClient: (_url: string, _key: string, options?: { accessToken?: () => Promise<string> }) => ({
+  rpc: (name: string) => ({ abortSignal: async () => {
+    const token = await options?.accessToken?.();
+    if (name !== 'unified_permission_context' || !token) throw new Error('Missing permission context');
+    return { data: { ...permissionFixture(), role: token }, error: null };
+  } }),
+  auth: {
+    getUser: mock.getUser,
+    admin: { getUserById: async (id: string) => ({ data: { user: { id } }, error: null }) },
+  },
   from: (table: string) => ({ select: () => ({ eq: (_: string, id: string) => ({ maybeSingle: () => mock.role(table, id) }) }) }),
 }) }));
 const content = '<!doctype html><title>Synthetic private research</title><p>Fixture only</p>';
@@ -19,11 +28,12 @@ function request(token: string | null = 'admin', edition?: string, target?: stri
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'synthetic-publishable-key');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-service-key');
   mock.getUser.mockImplementation(async (token: string) => token === 'invalid'
     ? { data: { user: null }, error: { message: 'expired' } }
     : { data: { user: { id: token, app_metadata: { must_change_password: token === 'reset' } } }, error: null });
-  mock.role.mockImplementation(async (_: string, id: string) => ({ data: { user_id: id, role: ['admin', 'reset'].includes(id) ? 'admin' : id }, error: null }));
+  mock.role.mockImplementation(async (_: string, id: string) => ({ data: { user_id: id, is_offboarded: false, role: ['admin', 'reset'].includes(id) ? 'admin' : id }, error: null }));
   mock.read.mockResolvedValue(content);
 });
 afterEach(() => vi.unstubAllEnvs());

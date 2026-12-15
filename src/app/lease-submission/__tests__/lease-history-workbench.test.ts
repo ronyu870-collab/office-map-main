@@ -19,8 +19,8 @@ describe('lease history workbench presentation contract', () => {
     expect(source).toContain('title="成交数据库"');
     expect(source).not.toContain('Lease intelligence');
     expect(source).not.toContain('统一读取层');
-    expect(source).toContain('placeholder="公司"');
-    expect(source).toContain('placeholder="楼宇"');
+    expect(source).toContain('placeholder="公司、区域或备注"');
+    expect(source).toContain('placeholder="楼宇或曾用名"');
     expect(source).toContain('筛选');
     expect(source).toContain('成交记录');
   });

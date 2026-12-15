@@ -1,0 +1,97 @@
+// @vitest-environment node
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import sharp from 'sharp'
+import { permissionFixture } from '@/src/lib/permissions/testing'
+import * as buildings from './route'
+import * as photos from './photos/route'
+import * as pipeline from './pipeline/route'
+import * as ledger from '../knowledge-ledger/route'
+
+const mock=vi.hoisted(()=>({rpc:vi.fn(),download:vi.fn(),upload:vi.fn(),remove:vi.fn(),identity:vi.fn()}))
+vi.mock('@/src/lib/system-config/service',()=>({configClient:()=>({rpc:mock.rpc,storage:{from:()=>mock}})}))
+vi.mock('@/src/lib/intelligence/query/serverAuthority',()=>({verifyQueryIdentity:mock.identity}))
+const id=randomUUID(),building=randomUUID(),revision='42'
+function request(body?:object,query='',impersonate=false) {
+  return new Request('https://example.test/api/admin/buildings'+query,{method:body?'POST':'GET',
+    headers:{authorization:'Bearer fixture',...(impersonate?{'X-Colliers-Impersonate-User':id}:{})},
+    body:body instanceof FormData?body:JSON.stringify(body)})
+}
+beforeEach(()=>{
+  vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL','')
+  vi.stubEnv('AMAP_SERVER_KEY','')
+  vi.stubEnv('AMAP_WEB_SERVICE_KEY','')
+  vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://office.example.com')
+  mock.rpc.mockImplementation(name=>({data:name==='unified_permission_context'?permissionFixture():null}))
+})
+afterEach(()=>{vi.resetAllMocks();vi.unstubAllEnvs()})
+
+it.each(['viewer','editor','simulation'] as const)('denies every method for %s before accessing data or files',async role=>{
+  mock.rpc.mockReturnValue({data:permissionFixture(role==='simulation'?'admin':role)})
+  for(const handler of [buildings.GET,buildings.POST,buildings.PATCH,photos.GET,photos.POST,photos.PATCH,
+    photos.DELETE,pipeline.GET,pipeline.POST,ledger.GET,ledger.PATCH,ledger.POST]){
+    expect((await handler(request(undefined,'',role==='simulation'))).status).toBe(403)
+  }
+  expect(mock.rpc.mock.calls.every(([name])=>name==='unified_permission_context')).toBe(true)
+  expect(mock.upload).not.toHaveBeenCalled()
+})
+it('keeps manual coordinates available without a server geocoding key',async()=>{
+  const res=await buildings.GET(request(undefined,'?address=CBD'))
+  expect(res.status).toBe(503)
+  expect((await res.json()).error).toContain('手动填写')
+})
+it('rejects non-images and uploads a real webp before binding the scoped cover',async()=>{
+  const form=new FormData()
+  form.set('building_id',building)
+  form.set('file',new File(['bad'],'false.jpg'))
+  expect((await photos.POST(request(form))).status).toBe(400)
+  const bytes=await sharp({create:{width:24,height:12,channels:3,background:'#555'}}).png().toBuffer()
+  form.set('file',new File([new Uint8Array(bytes)],'real.png'))
+  mock.upload.mockResolvedValue({error:null})
+  mock.rpc.mockImplementation((name,args)=>({data:name==='unified_permission_context'?permissionFixture():args.p_photo_id}))
+  const res=await photos.POST(request(form))
+  expect(res.status).toBe(200)
+  const target=await res.json()
+  expect(mock.upload.mock.calls[0][0]).toContain(building+'/'+target.id+'/exterior.webp')
+  expect((await sharp(mock.upload.mock.calls[0][1]).metadata()).format).toBe('webp')
+  expect((await photos.PATCH(request({...target,building_id:building}))).status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('set_building_cover_photo_v1',{p_building_id:building,p_photo_id:target.id})
+})
+it('parses and embeds the version-bound Markdown using the real phase 0.8 pipeline without downloading a PDF',async()=>{
+  const hash='a'.repeat(64)
+  const actorId=randomUUID()
+  mock.identity.mockResolvedValue({actorId,effectiveUserId:actorId,sessionId:randomUUID(),expiresAt:Date.now()+60000})
+  const transitions:string[]=[]
+  let chunks: {text:string;embedding:number[]}[]=[]
+  mock.rpc.mockImplementation((name,args)=>{
+    if(name==='unified_permission_context')return {data:permissionFixture()}
+    if(name==='admin_ledger_write_v1'){
+      transitions.push(args.p_action)
+      return {data:{id,version:hash,sha256:hash,job:id}}
+    }
+    if(name==='ai_knowledge_access')return {abortSignal:()=>({data:{allowed:true,revision:hash,documents:[{
+      id,buildingId:building,version:hash,sha256:hash,mime:'application/pdf',size:200,title:'招商手册',date:null,
+      updatedAt:'2026-12-10',online:true,indexed:false,storagePath:building+'/'+id+'/original.pdf',
+      markdownBody:'# 招商手册\n正文一\n## 楼层\n标准层两千平方米',
+    }]}})}
+    if(args.p_chunks)chunks=args.p_chunks
+    return {abortSignal:()=>({data:{allowed:true,permission_revision:hash,...(args.p_chunks?{count:chunks.length}:{classification:'internal'})}})}
+  })
+  const res=await ledger.PATCH(request({action:'index',id,revision}))
+  expect(await res.json()).toEqual({id,count:2})
+  expect(transitions).toEqual(['index','finish'])
+  expect(chunks[1].text).toContain('标准层两千平方米')
+  expect(chunks[0].embedding).toHaveLength(1024)
+  expect(mock.download).not.toHaveBeenCalled()
+})
+it('refuses cross-document Markdown reads and supports a scoped storage preview',async()=>{
+  const detail={id,building_id:building,markdown_storage_path:building+'/'+randomUUID()+'/notes.md'}
+  mock.rpc.mockImplementation(name=>({data:name==='unified_permission_context'?permissionFixture():{items:[detail]}}))
+  expect((await ledger.GET(request(undefined,'?id='+id))).status).toBe(400)
+  expect(mock.download).not.toHaveBeenCalled()
+  detail.markdown_storage_path=building+'/'+id+'/notes.md'
+  mock.download.mockResolvedValue({data:new Blob(['正文'])})
+  const res=await ledger.GET(request(undefined,'?id='+id))
+  expect((await res.json()).markdown_inline_content).toBe('正文')
+  expect((await ledger.PATCH(request({action:'markdown',id,revision,filename:'错.pdf',content:'正文'}))).status).toBe(400)
+})

@@ -4,6 +4,7 @@ import { gradeLabel, projectResultTable, restoredResultTableView, type TableFilt
 import { quarterSchema } from './contracts';
 import { QUESTION_SUBMARKETS } from './question';
 import { Decimal } from './decimal';
+import type { Workbook, Worksheet } from '@/src/lib/excel';
 import { presentWorkbook } from './workbookPresentation';
 import { distributionAnalysisSchema, distributionStatLabels } from './distribution';
 import { buildResultChart } from './charts';
@@ -168,33 +169,37 @@ export function buildCsvPackage(result: QueryResult) {
 
 /** Lazy import keeps the existing map/home bundle free from spreadsheet code. */
 export async function buildXlsx(result: QueryResult, options: { clientReady?: boolean } = {}): Promise<Uint8Array> {
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.utils.book_new();
+  const { createWorkbook } = await import('@/src/lib/excel');
+  const workbook = createWorkbook();
+  await appendQuerySheets(workbook, result, options);
+  return presentWorkbook(workbook);
+}
+
+export async function appendQuerySheets(workbook: Workbook, result: QueryResult, options: { clientReady?: boolean; prefix?: string } = {}) {
+  const { addSheet, appendRows, formats } = await import('@/src/lib/excel');
   const clientReady = options.clientReady === true;
   const singleSheet = !clientReady && (result.parameters.agentExport as { singleSheet?: boolean } | undefined)?.singleSheet === true;
-  const append = (name: string, rows: (string | number | null)[][]) => {
-    if (rows.length > 1048576 || rows.some(row => row.length > 16384)) throw new Error('XLSX_DIMENSION_LIMIT');
-    if (rows.some(row => row.some(value => typeof value === 'string' && value.length > 32767))) throw new Error('XLSX_CELL_LIMIT');
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    // AOA strings must remain explicit text even when a source begins with '='.
-    for (const [key, cell] of Object.entries(sheet)) {
-      if (key.startsWith('!') || !cell || typeof cell !== 'object') continue;
-      const typed = cell as { t?: string; f?: string; v?: unknown };
-      if (typeof typed.v === 'string') { typed.t = 's'; delete typed.f; }
+  const first = workbook.worksheets.length;
+  const append = (name: string, rows: (string | number | null)[][], ratios: number[] = [], autoFilter = false, header = 1) => {
+    const target = singleSheet && workbook.worksheets[first];
+    const formatsByColumn = Object.fromEntries(ratios.map(column => [column, clientReady ? formats.percent : formats.precisePercent]));
+    if (target) {
+      const title = target.rowCount + 2;
+      return appendRows(target, [[], [name], ...rows], {
+        headerRow: title + header, roles: { [title]: 'group' }, formats: formatsByColumn,
+      });
     }
-    const columnCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
-    sheet['!cols'] = Array.from({ length: columnCount }, (_, index) => ({
-      wch: rows.reduce((width, row) => Math.max(width, Math.min(60,
-        Array.from(String(row[index] ?? '')).reduce((sum, c) => sum + (c.charCodeAt(0) > 255 ? 2 : 1), 0))), 14),
+    return addSheet(workbook, ((options.prefix ?? '') + name).slice(0, 31), rows,
+      { headerRow: header, formats: formatsByColumn, autoFilter });
+  };
+  const annotateMissing = (sheet: Worksheet, table: QueryResult['table'], offset: number) => {
+    table.rows.forEach((row, i) => table.columns.forEach((column, j) => {
+      const cell = row.cells[column.key];
+      if (!column.unit || cell?.kind !== 'unknown') return;
+      const reason = clientReady ? clientCellValue(cell) : null;
+      sheet.getCell(sheet.rowCount - table.rows.length + i + 1, offset + j + 1).note =
+        reason && reason !== '—' ? String(reason) : statusLabels[cell.state];
     }));
-    if (singleSheet && workbook.SheetNames.length) {
-      const target = workbook.Sheets[workbook.SheetNames[0]];
-      if (XLSX.utils.decode_range(target['!ref']!).e.r + rows.length + 3 > 1048576) throw new Error('XLSX_DIMENSION_LIMIT');
-      XLSX.utils.sheet_add_aoa(target, [[], [name], ...rows], { origin: -1 });
-      return target;
-    }
-    XLSX.utils.book_append_sheet(workbook, sheet, name);
-    return sheet;
   };
   const metadataRows = (key: string, value: string): string[][] => {
     if (value.length <= 30000) return [[key, value]];
@@ -215,16 +220,10 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
         ...table.rows.map(row => [row.entityId, ...table.columns.map(column => {
           const cell = row.cells[column.key];
           hasUnknown ||= cell.kind === 'unknown';
-          return cellValue(cell);
+          return cell.kind === 'unknown' && column.unit ? null : cellValue(cell);
         })]),
-      ]);
-      sheet['!autofilter'] = { ref: XLSX.utils.encode_range({ r: 0, c: 0 }, { r: table.rows.length, c: table.columns.length }) };
-      for (const [index, column] of table.columns.entries()) if (column.unit === 'ratio') {
-        for (let row = 1; row <= table.rows.length; row++) {
-          const cell = sheet[XLSX.utils.encode_cell({ r: row, c: index + 1 })];
-          if (cell?.t === 'n') cell.z = '0.00%';
-        }
-      }
+      ], table.columns.flatMap((column, i) => column.unit === 'ratio' ? [i + 2] : []), true);
+      annotateMissing(sheet, table, 1);
       for (const source of referencedExportSources({ table, sources: snapshot.sources })) provenance.push([
         name, snapshot.resultId, snapshot.dataVersion, source.id, source.table, source.recordId, source.field,
         source.period ? `${source.period.year}Q${source.period.quarter}` : '', source.verification,
@@ -237,19 +236,19 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     if (hasUnknown) methods.push(['全部', '缺值状态', '未记录：缺少可用记录。无效：未通过指标有效性校验。冲突：候选值不一致。未核验：来源尚未达到核验要求。']);
     append('来源', provenance);
     append('口径与快照', methods);
-    return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
+    return;
   }
   const includeEntityId = !clientReady && (!result.parameters.agentExport || !!result.parameters.tableSelection);
-  const clientCellValue = (cell: ResultCell | undefined): string | number => {
+  function clientCellValue(cell: ResultCell | undefined): string | number {
     if (!cell) return '—';
     if (cell.kind === 'unknown') {
-      if (cell.reason === 'disclosure_threshold') return '受控不披露';
-      if (cell.reason === 'no_valid_sample') return '无有效样本';
-      if (cell.reason === 'no_common_valid_sample') return '无共同有效样本';
+      if (cell.reason === 'disclosure_threshold') return '—';
+      if (cell.reason === 'no_valid_sample') return '—';
+      if (cell.reason === 'no_common_valid_sample') return '—';
       if (cell.state === 'missing') return '—';
     }
     return cellValue(cell);
-  };
+  }
   const dataSheet = append('数据', [
     [...(includeEntityId ? ['entity_id'] : []), ...result.table.columns.map(column => {
       if (!column.unit) return column.label;
@@ -257,25 +256,11 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     })],
     ...result.table.rows.map(row => [...(includeEntityId ? [row.entityId] : []), ...result.table.columns.map(column => {
       const cell = row.cells[column.key];
+      if (column.unit && (!cell || cell.kind === 'unknown')) return null;
       return clientReady ? clientCellValue(cell) : cellValue(cell);
     })]),
-  ]);
-  dataSheet['!autofilter'] = { ref: XLSX.utils.encode_range({ r: 0, c: 0 },
-    { r: result.table.rows.length, c: result.table.columns.length - (includeEntityId ? 0 : 1) }) };
-  result.table.columns.forEach((column, index) => {
-    const colIndex = index + (includeEntityId ? 1 : 0);
-    if (column.unit === 'ratio') {
-      result.table.rows.forEach((_, row) => {
-        const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: colIndex })];
-        if (cell?.t === 'n') cell.z = clientReady ? '0.0%' : '0.00%';
-      });
-    } else if (clientReady) {
-      result.table.rows.forEach((_, row) => {
-        const cell = dataSheet[XLSX.utils.encode_cell({ r: row + 1, c: colIndex })];
-        if (cell?.t === 'n') cell.z = Number.isInteger(cell.v) ? '#,##0' : '#,##0.##';
-      });
-    }
-  });
+  ], result.table.columns.flatMap((column, i) => column.unit === 'ratio' ? [i + (includeEntityId ? 2 : 1)] : []), true);
+  annotateMissing(dataSheet, result.table, includeEntityId ? 1 : 0);
   if (clientReady) {
     const notes: (string | number | null)[][] = [['项目', '说明']];
     const formatQ = (value: unknown) => {
@@ -314,7 +299,7 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     if (scopeParts.length) notes.push(['统计范围', scopeParts.join('；')]);
     for (const line of result.limitations) notes.push(['口径说明', line]);
     if (notes.length > 1) append('口径说明', notes);
-    return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
+    return;
   }
   if (result.operation === 'cross_aggregate') {
     // Reuse the exact axis/cell validator, then copy original typed cells. No
@@ -325,17 +310,17 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     const mapped = resultMetricColumns(view, metric);
     for (const [field, name] of [['value', '交叉指标'], ['usedCount', '交叉样本'], ['denominator', '交叉分母']] as const) {
       const column = result.table.columns.find(c => c.key === mapped[field])!;
-      const sheet = append(index === 0 ? name : `${metricLabels[metric]}${name}`, [
+      const matrix = append(index === 0 ? name : `${metricLabels[metric]}${name}`, [
         ['result_id', result.resultId], ['指标', `${column.label} (${units[column.unit ?? ''] ?? column.unit ?? ''})`],
         ['子市场 / 等级', ...grid.columns.map(c => c.label)],
         ...grid.rows.map((row, i) => [row.label, ...grid.columns.map((_, j) => {
           const cell = result.table.rows[i * grid.columns.length + j].cells[mapped[field]];
-          return cell.kind === 'unknown' ? '未知（无有效样本）' : cellValue(cell);
+          return cell.kind === 'unknown' ? null : cellValue(cell);
         })]),
-      ]);
-      if (column.unit === 'ratio') grid.rows.forEach((_, i) => grid.columns.forEach((_, j) => {
-        const cell = sheet[XLSX.utils.encode_cell({ r: i + 3, c: j + 1 })];
-        if (cell?.t === 'n') cell.z = '0.00%';
+      ], column.unit === 'ratio' ? grid.columns.map((_, i) => i + 2) : [], false, 3);
+      grid.rows.forEach((_, i) => grid.columns.forEach((_, j) => {
+        const cell = result.table.rows[i * grid.columns.length + j].cells[mapped[field]];
+        if (cell.kind === 'unknown') matrix.getCell(matrix.rowCount - grid.rows.length + i + 1, j + 2).note = statusLabels[cell.state];
       }));
     }
     }
@@ -344,8 +329,8 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     const d=distributionAnalysisSchema.parse(result.analysis);
     buildResultChart(resultViewSchema.parse(result),{kind:'histogram'});
     append('分位统计',[['result_id',result.resultId],['统计量',`数值 (${d.unit})`,'精确分子','精确分母'],
-      ...(Object.keys(distributionStatLabels) as (keyof typeof distributionStatLabels)[]).map(key=>[distributionStatLabels[key],d.stats?.[key].numeric??'未知',d.stats?.[key].exact.numerator??'',d.stats?.[key].exact.denominator??'']),
-      ...(d.p90 === undefined ? [] : [['P90', d.p90?.numeric ?? '未知', d.p90?.exact.numerator ?? '', d.p90?.exact.denominator ?? '']]),
+      ...(Object.keys(distributionStatLabels) as (keyof typeof distributionStatLabels)[]).map(key=>[distributionStatLabels[key],d.stats?.[key].numeric??null,d.stats?.[key].exact.numerator??'',d.stats?.[key].exact.denominator??'']),
+      ...(d.p90 === undefined ? [] : [['P90', d.p90?.numeric ?? null, d.p90?.exact.numerator ?? '', d.p90?.exact.denominator ?? '']]),
       ['有效样本',d.coverage.valid],['排除样本',d.coverage.total-d.coverage.valid],['算法','Type 7；逐楼等权；1.5×IQR仅标记，不删除异常值'],
     ]);
     append('分箱统计',[['result_id',result.resultId],['区间','下界','上界','包含上界','栋数'],
@@ -382,5 +367,4 @@ export async function buildXlsx(result: QueryResult, options: { clientReady?: bo
     ['numeric_precision', '数据页为数值型展示近似值；精确值与来源页保留未舍入分子/分母。'],
     ['intended_use', '仅供内部分析；对客成品须另行核验与授权。'],
   ]);
-  return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
 }

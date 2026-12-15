@@ -78,7 +78,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
       return detail.item;
     },
     async write(input) {
-      if (personalOrg && (!input.draft || personalOrg !== input.organizationId)) throw requestError(403);
+      if (personalOrg && personalOrg !== input.organizationId) throw requestError(403);
       let body: unknown = input;
       if (input.draft) {
         try {

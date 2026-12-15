@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { POST as telemetry } from '@/src/app/api/intelligence/pitch/shared/[shareId]/telemetry/route';
 import { POST as booking } from '@/src/app/api/intelligence/pitch/shared/[shareId]/tour-request/route';
-import { GET as insights } from '@/src/app/api/intelligence/pitch/workspace/route';
+import { GET as insights } from '@/src/app/api/intelligence/pitch/v2/projects/route';
 
 const mock = vi.hoisted(() => ({ rpc: vi.fn(), verify: vi.fn() }));
 vi.mock('@/src/lib/pitch-shared/workspace/share-access', () => ({ accessShare: async () => ({ status: 'ready' }) }));
@@ -15,7 +15,6 @@ vi.mock('@/src/lib/pitch-shared/data/store', async importOriginal => ({
     return { client: { rpc: mock.rpc }, identity: { actorId: id, sessionId: visitId }, signal: request.signal };
   },
 }));
-vi.mock('@/src/lib/pitch-shared/workspace/http', () => ({}));
 vi.mock('../http', () => ({
   pitchJson: (data: unknown, status = 200) => Response.json(data, { status }),
   withPitchRequest: vi.fn(),
@@ -26,7 +25,7 @@ const visitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const context = (shareId = id) => ({ params: Promise.resolve({ shareId }) });
 const base = 'https://pitch.example/api/intelligence/pitch/';
 const pulse = { visitId, requestId: id, page: 2, seconds: 16 };
-const tour = { requestId: visitId, buildings: ['正大中心', '财富金融中心'], slot: 'weekday-afternoon', name: '陈女士', contact: '13812345678' };
+const tour = { requestId: visitId, buildings: ['正大中心', '财富金融中心'], slot: 'weekday-afternoon', name: '陈女士', company: '春和咨询', contact: '13812345678' };
 const send = (path: string, body: unknown, headers = {}) => new Request(base + path, {
   method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
 });
@@ -34,7 +33,12 @@ const respond = (code?: string, data = null as unknown) => ({ abortSignal: vi.fn
   data, error: code ? { code } : null,
 }) });
 
-beforeEach(() => { mock.rpc.mockReset().mockReturnValue(respond()); mock.verify.mockReset(); });
+beforeEach(() => {
+  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
+  vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
+  mock.rpc.mockReset().mockReturnValue(respond()); mock.verify.mockReset();
+});
+afterEach(() => vi.unstubAllEnvs());
 
 it('匿名心跳严格检查 UUID、页码、秒数、来源和请求大小，失败写入交给数据库判定', async () => {
   const call = (body: unknown, share = id, headers = {}) => telemetry(send('shared/id/telemetry', body, headers), context(share));
@@ -69,13 +73,13 @@ it('带看仅接受允许的输入，重试复用请求 ID 并区分开关、过
   expect((await call(tour)).status).toBe(204);
   expect(mock.rpc.mock.calls[3]).toEqual(mock.rpc.mock.calls[4]);
   expect(mock.rpc.mock.calls[4][1]).toEqual({ p_share: id, p_request: visitId, p_buildings: tour.buildings,
-    p_slot: tour.slot, p_name: tour.name, p_contact: tour.contact });
+    p_slot: tour.slot, p_company: tour.company, p_name: tour.name, p_contact: tour.contact });
   mock.rpc.mockReturnValueOnce(respond('23505'));
   expect((await call({ ...tour, slot: 'flexible' })).status).toBe(409);
 });
 
 it('顾问洞察需要身份和数据库权限，查询边界先于 RPC', async () => {
-  const url = base + `workspace?action=share_v2_insights&projectId=${id}&revision=3`;
+  const url = base + `v2/projects?action=share_v2_insights&projectId=${id}&revision=3`;
   expect((await insights(new Request(url))).status).toBe(401);
   mock.verify.mockReturnValue(true);
   expect((await insights(new Request(url + '&shareId=invalid'))).status).toBe(400);

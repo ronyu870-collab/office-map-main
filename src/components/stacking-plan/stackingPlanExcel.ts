@@ -1,4 +1,8 @@
 import {
+  addRecords, addSheet, createWorkbook, formats, safeDivideFormula, safeSumFormula,
+  styleCell, writeFormulaCell, type ExcelRow,
+} from '@/src/lib/excel';
+import {
   areaCheck, areaNumber, selectFloorRows, unitLayout,
   type PlanFloor, type PlanSpace, type SpaceFilter,
 } from './stackingPlanModel';
@@ -39,11 +43,12 @@ const sumArea = (spaces: PlanSpace[], status: PlanSpace['occupancy_status']) =>
   spaces.filter(s => s.occupancy_status === status)
     .reduce((sum, s) => sum + (num(s.area_sqm) ?? 0), 0);
 
-/** SheetJS-compatible, source-labelled records. Each rent step stays in its own row. */
+/** Source-labelled records. Each rent step stays in its own row. */
 export function createStackingExcelRecords<S extends ExportableSpace>(input: ExportInput<S>) {
   const floorRecords: Record<string, string | number | null>[] = [];
   const spaceRecords: Record<string, string | number | null>[] = [];
   const rentRecords: Record<string, string | number | null>[] = [];
+  const floorInputs: { complete: S[]; visible: S[] }[] = [];
   const date = input.sourceDate ?? '未知';
   const origin = protect(input.sourceTitle);
   const archive = input.originalArchived ? '已归档' : '未归档';
@@ -67,6 +72,7 @@ export function createStackingExcelRecords<S extends ExportableSpace>(input: Exp
         '数据截至': date,
         '来源': origin,
       };
+      floorInputs.push({ complete, visible: spaces });
       floorRecords.push({
         ...base,
         '楼层参考面积(㎡)': num(floor.floor_area_sqm),
@@ -110,7 +116,7 @@ export function createStackingExcelRecords<S extends ExportableSpace>(input: Exp
       }
     }
   }
-  return { floorRecords, spaceRecords, rentRecords };
+  return { floorRecords, spaceRecords, rentRecords, floorInputs };
 }
 
 
@@ -172,10 +178,10 @@ function diagramWidths(weights: number[], capacity: number): number[] {
 export function createStackingDiagramLayout<S extends ExportableSpace>(
   input: ExportInput<S>,
 ): StackingDiagramLayout {
-  const left = { floor: 1, area: 2, first: 3 };
-  const right = { floor: 28, area: 29, first: 30 };
-  const columns = 54;
-  const towerRows = input.towers.slice(0, 2).map(tower => {
+  const positions = Array.from({ length: Math.max(2, input.towers.length) },
+    (_, index) => ({ floor: 27 * index + 1, area: 27 * index + 2, first: 27 * index + 3 }));
+  const columns = 27 * positions.length;
+  const towerRows = input.towers.map(tower => {
     const local = input.floors.filter(f => f.tower_id === tower.id);
     const floorIds = new Set(local.map(f => f.id));
     const localUnits = input.spaces.filter(s => floorIds.has(s.floor_id));
@@ -199,8 +205,8 @@ export function createStackingDiagramLayout<S extends ExportableSpace>(
   heights[3] = 29;
   heights[4] = 28;
   widths[0] = 3;
-  widths[27] = 4;
-  for (const pos of [left, right]) {
+  for (const pos of positions) {
+    if (pos.floor > 1) widths[pos.floor - 1] = 4;
     widths[pos.floor] = 8;
     widths[pos.area] = 14;
   }
@@ -212,7 +218,7 @@ export function createStackingDiagramLayout<S extends ExportableSpace>(
   place(0, 1, columns - 1, protect(input.projectName) + '  ·  Stacking Plan', 1);
   place(2, 1, columns - 1, input.towers.map(t => protect(t.display_name)).join('  /  ') + '  ·  租赁堆叠图', 2);
   towerRows.forEach((group, index) => {
-    const pos = index === 0 ? left : right;
+    const pos = positions[index];
     const end = pos.first + STACKING_DIAGRAM_COLUMNS - 1;
     place(3, pos.floor, end, protect(group.tower.display_name), 2);
     place(4, pos.floor, pos.floor, '楼层', 3);
@@ -305,40 +311,149 @@ export function createStackingDiagramLayout<S extends ExportableSpace>(
   return { rows, merges, styles, heights, widths };
 }
 
+const floorHeaders = [
+  '项目', '楼座', '楼层', '楼层用途', '数据截至', '来源',
+  '楼层参考面积(㎡)', '已录入单元总面积(㎡)', '本次导出单元面积(㎡)',
+  '完整来源已租面积(㎡)', '完整来源空置面积(㎡)', '面积待核差额(㎡)',
+  '超额面积(㎡)', '面积未知单元数', '单元数(导出范围)', '楼层空置率',
+];
+
+const sumKnown = (numbers: (number | null)[]) => {
+  const known = numbers.filter((number): number is number => number !== null);
+  return known.length ? known.reduce((sum, number) => sum + number, 0) : null;
+};
+
+function addStackingSummaryFormulas<S extends ExportableSpace>(
+  workbook: ReturnType<typeof createWorkbook>,
+  summary: ReturnType<typeof addSheet>,
+  detail: ReturnType<typeof addSheet>,
+  records: ReturnType<typeof createStackingExcelRecords<S>>,
+  scope: 'visible' | 'all',
+) {
+  // Filtered reports retain the full-floor vacancy basis without exposing any
+  // omitted tenants. The unfiltered report recalculates straight from details.
+  const basisRows: ExcelRow[] = [['单元面积（㎡）', '租赁状态']];
+  const knownByColumn = new Map<string, (number | null)[]>();
+  const remember = (column: string, result: number | null) => {
+    const values = knownByColumn.get(column) ?? [];
+    values.push(result);
+    knownByColumn.set(column, values);
+  };
+  let currentDetailRow = 2;
+  const empty = 'IFERROR("","")';
+  const ref = (sheet: string, column: string, first: number, length: number) =>
+    "'" + sheet + "'!" + column + first + ':' + column + (first + length - 1);
+  for (const [index, { complete, visible }] of records.floorInputs.entries()) {
+    const row = index + 2;
+    const full = scope === 'all';
+    const first = full ? currentDetailRow : basisRows.length + 1;
+    const visibleArea = visible.length ? ref(detail.name, 'I', currentDetailRow, visible.length) : null;
+    const statusFor = { occupied: '已租', vacant: '空置', other: '其他用途', unknown: '待确认' };
+    if (!full) complete.forEach(space => basisRows.push([num(space.area_sqm), statusFor[space.occupancy_status]]));
+    currentDetailRow += visible.length;
+    const completeArea = complete.length ? ref(full ? detail.name : '完整面积口径', full ? 'I' : 'A', first, complete.length) : null;
+    const completeStatus = complete.length ? ref(full ? detail.name : '完整面积口径', full ? 'J' : 'B', first, complete.length) : null;
+    const recordedArea = sumKnown(complete.map(space => num(space.area_sqm)));
+    const floorArea = records.floorRecords[index][floorHeaders[6]] as number | null;
+    const write = (column: string, formula: string, result: number | null, format: string = formats.currency) => {
+      writeFormulaCell(summary.getCell(column + row), formula, result, format);
+      remember(column, result);
+    };
+    write('H', completeArea ? safeSumFormula(completeArea) : empty, recordedArea);
+    write('I', visibleArea ? safeSumFormula(visibleArea) : empty, sumKnown(visible.map(space => num(space.area_sqm))));
+    const sumStatus = (column: string, status: 'occupied' | 'vacant') => {
+      const selected = complete.filter(space => space.occupancy_status === status);
+      const result = selected.length ? sumKnown(selected.map(space => num(space.area_sqm)).filter(value => value !== 0))
+        : recordedArea === null ? null : 0;
+      const label = '"' + statusFor[status] + '"';
+      const formula = completeArea && completeStatus
+        ? 'IFERROR(IF(COUNT(' + completeArea + ')=0,"",IF(AND(COUNTIF(' + completeStatus + ',' + label
+          + ')>0,COUNTIFS(' + completeStatus + ',' + label + ',' + completeArea + ',">0")=0),"",SUMIF('
+          + completeStatus + ',' + label + ',' + completeArea + '))),"")'
+        : empty;
+      write(column, formula, result);
+      return result;
+    };
+    sumStatus('J', 'occupied');
+    const vacant = sumStatus('K', 'vacant');
+    const rate = vacant !== null && floorArea && complete.every(space =>
+      space.occupancy_status !== 'unknown'
+      && (space.occupancy_status !== 'vacant' || (num(space.area_sqm) ?? 0) > 0))
+      ? vacant / floorArea : null;
+    const rateFormula = completeArea && completeStatus
+      ? 'IFERROR(IF(AND(ISNUMBER(K' + row + '),ISNUMBER(G' + row + '),G' + row
+        + '>0,COUNTIF(' + completeStatus + ',"待确认")=0,COUNTIFS(' + completeStatus + ',"空置",'
+        + completeArea + ',">0")=COUNTIF(' + completeStatus + ',"空置")),K' + row + '/G' + row + ',""),"")'
+      : empty;
+    write('P', rateFormula, rate, formats.precisePercent);
+    for (const [column, header] of [['G', 6], ['L', 11], ['M', 12], ['N', 13], ['O', 14]] as const) {
+      remember(column, records.floorRecords[index][floorHeaders[header]] as number | null);
+    }
+  }
+  if (scope !== 'all') {
+    const basis = addSheet(workbook, '完整面积口径', basisRows);
+    basis.state = 'hidden';
+  }
+
+  const last = records.floorRecords.length + 1;
+  const total = last + 1;
+  const totalRow = summary.getRow(total);
+  totalRow.height = 26;
+  totalRow.getCell(1).value = scope === 'all' ? '整楼总计' : '所列楼层合计';
+  for (let c = 1; c <= floorHeaders.length; c++) styleCell(totalRow.getCell(c), 'total', c >= 7);
+  for (const column of 'GHIJKLMNO') {
+    writeFormulaCell(summary.getCell(column + total),
+      last > 1 ? safeSumFormula(column + '2:' + column + last) : empty,
+      sumKnown(knownByColumn.get(column) ?? []), 'NO'.includes(column) ? formats.integer : formats.currency);
+  }
+  const totalArea = sumKnown(knownByColumn.get('G') ?? []);
+  const totalVacant = sumKnown(knownByColumn.get('K') ?? []);
+  const hasAllRates = last > 1 && knownByColumn.get('P')?.every(value => value !== null);
+  const totalRate = last > 1
+    ? 'IFERROR(IF(COUNT(P2:P' + last + ')=' + (last - 1) + ','
+      + safeDivideFormula('K' + total, 'G' + total) + ',""),"")'
+    : empty;
+  writeFormulaCell(summary.getCell('P' + total), totalRate,
+    hasAllRates && totalArea && totalVacant !== null ? totalVacant / totalArea : null, formats.precisePercent);
+}
+
 /**
  * Single workbook constructor used by the actual download path and binary tests.
  * This keeps filters, source disclosure and spreadsheet structure in one place.
  */
 export function buildStackingWorkbook<S extends ExportableSpace>(
-  XLSX: typeof import('xlsx'),
   input: ExportInput<S>,
 ) {
   const records = createStackingExcelRecords(input);
-  const workbook = XLSX.utils.book_new();
+  const workbook = createWorkbook();
   const diagram = createStackingDiagramLayout(input);
-  const diagramSheet = XLSX.utils.aoa_to_sheet(diagram.rows);
-  diagramSheet['!merges'] = diagram.merges;
-  diagramSheet['!cols'] = diagram.widths.map(wch => ({ wch }));
-  diagramSheet['!rows'] = diagram.heights.map(hpt => ({ hpt }));
-  XLSX.utils.book_append_sheet(workbook, diagramSheet, '楼宇租赁堆叠图');
+  const sheet = addSheet(workbook, '楼宇租赁堆叠图', diagram.rows, {
+    widths: diagram.widths, headerRow: 5, roles: { 1: 'title', 3: 'group', 4: 'group' },
+  });
+  diagram.heights.forEach((height, i) => { sheet.getRow(i + 1).height = height; });
+  const fills: Record<number, string> = { 5: 'DCEAF4', 6: 'EEF1F5', 7: 'E6EFE7', 8: 'F6EDDB', 9: 'F2F5F8' };
+  for (const [address, style] of Object.entries(diagram.styles)) {
+    const cell = sheet.getCell(address);
+    if (style === 4) styleCell(cell, 'total');
+    if (style >= 3) cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    if (fills[style]) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + fills[style] } };
+  }
+  for (const { s, e } of diagram.merges) sheet.mergeCells(s.r + 1, s.c + 1, e.r + 1, e.c + 1);
+  Object.assign(sheet.pageSetup, {
+    paperSize: 8, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1,
+    margins: { left: 0.25, right: 0.25, top: 0.4, bottom: 0.4, header: 0.15, footer: 0.15 },
+  });
 
-  const addSheet = (
-    rows: Record<string, string | number | null>[],
-    name: string,
-    headers: string[],
-  ) => {
-    const sheet = rows.length ? XLSX.utils.json_to_sheet(rows)
-      : XLSX.utils.aoa_to_sheet([headers]);
-    const columns = rows.length ? Object.keys(rows[0]) : headers;
-    sheet['!cols'] = columns.map(key => ({
-      wch: Math.min(42, Math.max(14, key.length * 1.8)),
-    }));
-    if (rows.length && sheet['!ref']) sheet['!autofilter'] = { ref: sheet['!ref'] };
-    XLSX.utils.book_append_sheet(workbook, sheet, name);
-  };
-  addSheet(records.floorRecords, '楼层汇总', ['项目', '楼座', '楼层', '楼层用途']);
-  addSheet(records.spaceRecords, '空间租赁明细', ['项目', '楼座', '楼层', '单元', '租户 / 用途']);
-  addSheet(records.rentRecords, '租金阶段明细',
+  const addDetails = (rows: Record<string, string | number | null>[], name: string, headers: string[]) =>
+    addRecords(workbook, name, rows, rows.length ? undefined : headers);
+  const summary = addSheet(workbook, '楼层汇总',
+    [floorHeaders, ...records.floorRecords.map(record => floorHeaders.map(header => record[header]))],
+    { autoFilter: true, freezeColumns: 3, widths: [22, 16, 12, 14, 14, 24, 21, 21, 21, 21, 21, 19, 16, 16, 16, 15] });
+  const detail = addDetails(records.spaceRecords, '空间租赁明细', [
+    '项目', '楼座', '楼层', '楼层用途', '数据截至', '来源', '单元', '租户 / 用途', '单元面积(㎡)', '来源标注状态',
+  ]);
+  addStackingSummaryFormulas(workbook, summary, detail, records, input.scope);
+  addDetails(records.rentRecords, '租金阶段明细',
     ['项目', '楼座', '楼层', '单元', '租金阶段', '开始日期', '结束日期',
       '表面租金(元/㎡/月)', '月总租金(元/月)']);
   const label = {
@@ -347,19 +462,18 @@ export function buildStackingWorkbook<S extends ExportableSpace>(
   }[input.filter];
   const scopeDescription = input.scope === 'all' ? '全部已建模单元'
     : '当前筛选（状态：' + label + '；搜索：' + (input.search.trim() || '无') + '）';
-  const metadata = XLSX.utils.aoa_to_sheet([
+  addSheet(workbook, '口径与来源', [
     ['项目说明', '具体内容'],
     ['项目', protect(input.projectName)],
     ['楼座', input.towers.map(t => protect(t.display_name)).join('、')],
     ['来源资料截至日期', input.sourceDate ?? '未知'],
     ['来源资料标题', protect(input.sourceTitle)],
     ['导出范围', protect(scopeDescription)],
-    ['核验状态', '数据来自原始水牌快照，租户、租期、状态与面积未完成逐项核验'],
+    ['核验状态', '租户、租期、状态与面积按来源录入；明细列记录逐项核验状态'],
     ['空置与面积', '标注空置不代表可立即出租；未知面积、楼层差额不得直接推定为空置'],
+    ['空置率', '空置单元面积除以楼层参考面积。参考面积、单元状态或空置单元面积缺失时，楼层及整楼空置率留空；空置面积仍汇总已知部分。'],
     ['租金口径', '原图表面月租金与月总租金分别列示，均不等于净有效租金'],
     ['原始文件', input.originalArchived ? '已私有归档' : '尚未归档'],
-  ]);
-  metadata['!cols'] = [{ wch: 27 }, { wch: 92 }];
-  XLSX.utils.book_append_sheet(workbook, metadata, '口径与来源');
+  ], { widths: [27, 92] });
   return workbook;
 }

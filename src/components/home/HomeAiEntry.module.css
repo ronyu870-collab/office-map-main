@@ -1,0 +1,37 @@
+.status { font-size: 14px; color: var(--cd-color-text-secondary); }
+.entryComposer { width: min(76%, 1120px); min-width: 0; }
+.entryComposer form {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px;
+  padding: clamp(14px, 1vw, 18px) 16px clamp(14px, 1vw, 18px) 30px;
+  background: var(--cd-color-surface);
+  box-shadow: 0 10px 32px #314b6410, 0 2px 6px #314b6406;
+  border-radius: 42px;
+}
+.entryComposer form:focus-within { outline: 2px solid #537282; outline-offset: 2px; }
+.entryMark { display: flex; align-items: center; gap: 8px; padding-right: 20px; border-right: 1px solid #d8dcdb; color: #38586a; font-weight: 600; }
+.entryComposer textarea {
+  width: 100%;
+  min-width: 0;
+  max-height: min(150px, 24dvh);
+  field-sizing: content;
+  background: transparent;
+  font-size: 17px;
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+}
+.entryComposer textarea::placeholder { color: #5d6772; }
+.entrySend { display: grid; place-items: center; height: 44px; width: 44px; border-radius: 50%; background: #38586a; color: #fcfcfa; }
+.entrySend:disabled { background: #e6ebee; color: #59616d; cursor: default; }
+.entrySend:enabled:hover { background: #243f50; }
+@media (max-width: 950px) { .entryComposer { width: 94%; } }
+@media (max-width: 760px) {
+  .entryComposer { width: 100%; }
+  .entryComposer form { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; border-radius: 21px; padding: 14px 15px; }
+  .entryMark { font-size: 15px; padding: 0; border: 0; }
+  .entryComposer textarea { grid-row: 2; font-size: 16px; }
+  .entrySend { grid-column: 2; grid-row: 1 / 3; }
+}

@@ -59,7 +59,7 @@ describe('hybrid knowledge service', () => {
     expect(output).toMatchObject({ allowed: true, documentCount: 1, permissionRevision: revision, version: HYBRID_KNOWLEDGE_VERSION });
     expect(rpc).toHaveBeenCalledWith('ai_knowledge_hybrid_search', {
       p_actor: context.identity.actorId, p_effective: context.identity.actorId, p_session: context.identity.sessionId,
-      p_query: query, p_embedding: expect.any(String), p_embedding_model: 'local-deterministic-1024-v3', p_filters: filters, p_limit: 2,
+      p_query: query, p_embedding: expect.any(String), p_embedding_model: 'local-deterministic-1024-v4', p_filters: filters, p_limit: 6,
     });
     if (!output.allowed) throw new Error('expected authorized result');
     const citation = output.citations[0];
@@ -72,6 +72,17 @@ describe('hybrid knowledge service', () => {
     expect(Object.isFrozen(citation.evidence.scope)).toBe(true);
     expect(verifyEvidence(citation.evidence)).toBe(true);
     expect(verifyEvidence({ ...citation.evidence, value: 'altered' }, citation.evidence.digest)).toBe(false);
+  });
+
+  it.each(['confidential', 'restricted'] as const)('keeps %s query vectors local and still retrieves authorized results', async classification => {
+    const { context, rpc } = clientFor({ ...allowed, unindexedAuthorizedCount: 0, candidates: [candidate({ classification })] });
+    const embed = vi.fn();
+    const result = await searchHybridKnowledge(context, { query }, { embeddingProvider: { modelId: 'remote', embed }, queryClassification: classification });
+    expect(embed).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ allowed: true, documentCount: 1 });
+    expect(rpc).toHaveBeenCalledWith('ai_knowledge_hybrid_search', expect.objectContaining({
+      p_embedding_model: createDeterministicLocalEmbeddingProvider().modelId,
+    }));
   });
 
   it('denies remote query embedding before transmitting the query and rechecks the search after embedding', async () => {
@@ -97,6 +108,17 @@ describe('hybrid knowledge service', () => {
     await expect(searchHybridKnowledge(context, { query: '火星孢子如何繁殖？' }, { reranker: { execution: 'local', rerank } }))
       .resolves.toMatchObject({ allowed: true, unindexedAuthorizedCount: 0, documentCount: 0, citations: [] });
     expect(rerank).not.toHaveBeenCalled();
+  });
+
+  it('reorders the authorized shortlist before returning one table result', async () => {
+    const text = '| 客梯 | 18 部 |';
+    const field = candidate({ excerpt: text, chunkSha256: hash(text), keywordScore: null, vectorScore: 0.4 });
+    const { context } = clientFor({ ...allowed, unindexedAuthorizedCount: 0, candidates: [
+      candidate({ keywordScore: null, vectorScore: 0.42 }), field,
+    ] });
+    const result = await searchHybridKnowledge(context, { query: '载客电梯数量', limit: 1 },
+      { embeddingProvider: createDeterministicLocalEmbeddingProvider() });
+    expect(result).toMatchObject({ allowed: true, citations: [{ chunkId: field.chunkId }] });
   });
 
   it('keeps lexical matches and relevant vector-only matches', async () => {
@@ -134,6 +156,16 @@ describe('hybrid knowledge service', () => {
     expect(authorizeInternal).toHaveBeenCalledTimes(2);
     expect(authorizeInternal).toHaveBeenCalledWith(expect.objectContaining({ permissionRevision: revision, provider: 'deepseek',
       identity: context.identity, passage: entries[1] }));
+  });
+
+  it('does not disclose a database-prohibited public passage during external reranking or answering', async () => {
+    const blocked = candidate({ classification: 'public', externalModel: 'prohibited' });
+    const { context } = clientFor({ ...allowed, unindexedAuthorizedCount: 0, candidates: [blocked, candidate({ classification: 'public' })] });
+    const rerank = vi.fn();
+    const result = await searchHybridKnowledge(context, { query }, { queryClassification: 'public',
+      reranker: { execution: 'external', rerank }, modelDisclosure: { provider: 'deepseek', modelId: 'chat' } });
+    expect(rerank).not.toHaveBeenCalled();
+    expect(result.allowed && result.citations.map(item => item.modelAllowed)).toEqual([false, true]);
   });
 
   it('allows a reranker to reorder eligible citations without modifying scores or disclosing private excerpts', async () => {

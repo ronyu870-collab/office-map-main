@@ -130,14 +130,23 @@ describe('画布连续精修', () => {
     await expect(refinePitchDeck(call('整体扩到 3 页', { deck }))).resolves.toMatchObject({ deck, rejected: true });
   });
 
-  it('一页溢出时整次回滚，包括同次改写的其他页面', async () => {
+  it('超长字段保留原文，其他页面合法编辑继续生效', async () => {
     const deck = makeDeck([brief, { ...brief, id: 'additional' }]);
     const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({
       's0.title': '可正常应用的新标题',
       's1.sections.1.body': '这段文字很长'.repeat(50),
     });
-    await expect(refinePitchDeck(call('整套深写', { deck, scope: 'deck' }), { write }))
-      .resolves.toMatchObject({ deck, affectedSlideIds: [], rejected: true, summary: expect.stringContaining('保留原稿') });
+    const result = await refinePitchDeck(call('整套深写', { deck, scope: 'deck' }), { write });
+    expect(result.affectedSlideIds).toEqual([brief.id]);
+    expect(result.deck.slides[0].title).toBe('可正常应用的新标题');
+    expect(result.deck.slides[1]).toEqual(deck.slides[1]);
+  });
+
+  it('只修复冲突的数字句，保留同段的其他改写', async () => {
+    const result = await refinePitchDeck(call('精修本页'), { write: async () => ({
+      'sections.0.body': '完成 999 个试点。先确认验收范围。',
+    }) });
+    expect(result.deck.slides[0]).toMatchObject({ sections: [{ body: '完成 12 个试点。先确认验收范围。' }, brief.sections[1]] });
   });
 
   it('检查实际版式容量，拒绝长度合规但会加重原有溢出的改写', async () => {

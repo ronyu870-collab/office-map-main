@@ -46,13 +46,12 @@ export function resolveModelRoute(input: ResolveModelRouteInput, env: NodeJS.Pro
   try {
     const deepChat = role === 'chat.agent' && !!input.reasoningEffort && provider === 'deepseek';
     const pitchWriting = role === 'chat.agent' && input.workload === 'pitch-writing';
-    const deepPitchWriting = pitchWriting && deepChat && input.reasoningEffort === 'high';
-    const outputLimit = deepPitchWriting ? SLOW_CHAT_OUTPUT_TOKENS
-      : pitchWriting ? 4096 : deepChat ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
+    const deepWriting = roleProfile.mode === 'deep' || pitchWriting && input.deepMode;
+    const outputLimit = deepWriting || deepChat || pitchWriting ? SLOW_CHAT_OUTPUT_TOKENS : roleProfile.defaultMaxOutputTokens;
     const { timeoutMs: deploymentTimeoutMs, ...limits } = modelBudgetLimits(outputLimit, settings.outputLimit, budget?.limits, env);
-    const timeoutMs = pitchWriting && input.deepMode
-      ? deepDeploymentTimeout(env, { timeoutMs: deploymentTimeoutMs })
-      : Math.min(deploymentTimeoutMs, deepChat || pitchWriting ? SLOW_CHAT_TIMEOUT_MS : 18_000);
+    const timeoutMs = role === 'pitch.slide' ? Math.min(deploymentTimeoutMs, 45_000)
+      : deepWriting ? deepDeploymentTimeout(env, { timeoutMs: deploymentTimeoutMs })
+      : Math.min(deploymentTimeoutMs, SLOW_CHAT_TIMEOUT_MS);
     const maxOutputTokens = budget?.outputTokens ?? limits.maxOutputTokens;
     const reservation = budget ? assessModelBudget(budget, limits, settings.rates) : null;
     if (maxOutputTokens <= 0 || budget && (!reservation || settings.contextLimit !== null && reservation.tokens > settings.contextLimit)) {

@@ -1,8 +1,10 @@
-import { hasSource, hasNonPersonalContent } from '@/src/lib/pitch-v2/personal-content';
+import { canDeleteDraft, evaluatePermission } from '@/src/lib/permissions';
+import { hasSource } from '@/src/lib/pitch-v2/personal-content';
+import { withoutStackingData } from '@/src/lib/pitch-v2/stacking-draft';
 import { packDraft, unpackDraft } from '@/src/lib/pitch-v2/draft-packing';
 import { pitchJson, withPitchDraftSession } from '@/src/lib/pitch-v2/http';
 import {
-  personalDraftHeader, cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
+  cloudDraftPayloadSchema, cloudDraftRowSchema, draftIdSchema, draftMutationSchema, draftOwnerHeader,
   draftReceiptSchema, draftSaveSchema, maxCloudDraftBytes, maxCloudDrafts,
 } from '@/src/lib/pitch-v2/draft-cloud';
 import { z } from 'zod';
@@ -52,7 +54,7 @@ async function readInput<T>(request: Request, schema: z.ZodType<T>, maxBytes: nu
   }
 }
 
-export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, request, sourceRevision }) => {
+export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, request, sourceRevision, permissions }) => {
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const query = new URL(request.url).searchParams;
   const id = draftIdSchema.optional().safeParse(query.get('id') ?? undefined);
@@ -89,24 +91,24 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
       const current = await sourceRevision();
       if (draftAccessRevision !== undefined && current !== draftAccessRevision) return denied();
     }
-    return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(item.data.payload) } });
+    const visible = evaluatePermission(permissions, 'manage') ? item.data.payload : withoutStackingData(item.data.payload);
+    return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(visible) } });
   }
   if (error) return unavailable();
   const rows = cloudDraftRowSchema.array().safeParse(data);
   return rows.success ? pitchJson({ organizationId, items: rows.data }) : unavailable();
 });
 
-export const PUT = withPitchDraftSession(async ({ client, actor, request, sourceRevision }) => {
+export const PUT = withPitchDraftSession(async ({ client, actor, request, sourceRevision, permissions }) => {
+  if (!evaluatePermission(permissions, 'draft_write')) return denied();
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
-  const personal = request.headers.get(personalDraftHeader) === '1';
-  if (personal && hasNonPersonalContent(input.draft)) return denied();
   const revision = hasSource(input.draft) ? await sourceRevision() : undefined;
   const packed = await packDraft({ ...input.draft, editStamp: undefined });
   // Empty optional source fields are common on personal decks. Never leave
   // classification of a new save to the conservative legacy SQL fallback.
-  const payload = { ...packed, draftAccessRevision: revision ?? 'personal', ...(personal && { personalWorkspace: true }) };
+  const payload = { ...packed, draftAccessRevision: revision ?? 'personal' };
   if (Buffer.byteLength(JSON.stringify(payload)) > maxCloudDraftBytes) return tooLarge();
   const { error, data } = await client.rpc('pitch_v2_draft_save', {
     p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,
@@ -119,14 +121,16 @@ export const PUT = withPitchDraftSession(async ({ client, actor, request, source
     ? pitchJson(receipt.data) : unavailable();
 });
 
-export const DELETE = withPitchDraftSession(async ({ client, actor, request }) => {
-  if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
+export const DELETE = withPitchDraftSession(async ({ client, actor, request, permissions }) => {
+  const owner = request.headers.get(draftOwnerHeader);
+  if (!owner || !z.uuid().safeParse(owner).success || !canDeleteDraft(permissions, actor.actorId, owner)) return denied();
   const { input, failure } = await readInput(request, draftMutationSchema, 4096);
   if (failure) return failure;
-  const { error, data } = await client.rpc('pitch_v2_draft_remove', {
-    p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,
-    p_id: input.id, p_operation: input.operationId, p_expected: input.revision,
-  }).abortSignal(request.signal);
+  const args = { p_actor: actor.actorId, p_session: actor.sessionId, p_org: input.organizationId,
+    p_id: input.id, p_operation: input.operationId, p_expected: input.revision };
+  const { error, data } = owner !== actor.actorId
+    ? await client.rpc('pitch_v2_admin_draft_remove', { ...args, p_owner: owner }).abortSignal(request.signal)
+    : await client.rpc('pitch_v2_draft_remove', args).abortSignal(request.signal);
   if (error) return draftFailure(error);
   const receipt = draftReceiptSchema.safeParse(data);
   return receipt.success && receipt.data.id === input.id && receipt.data.revision === input.revision + 1

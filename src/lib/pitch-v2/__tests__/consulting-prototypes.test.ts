@@ -175,9 +175,8 @@ it('fits six authored stages and does not infer funnel conversions from increasi
   expect(auditPitchDeck({ title: '交付', themeId: 'warm-atelier', slides: [flow] })).toEqual([]);
   expect(documentVisuals('销售转化', parseDocumentBlocks(['- 初筛（2家）：基本条件', '- 入围（4家）：核验需求']), 'zh')).toEqual([]);
   const choices = compactCatalogForScenario('project-review').flatMap(item => item.variants);
-  for (const variant of ['strategy-quadrants', 'stage-taper', 'paired-columns', 'stage-sequence', 'method-cycle',
-    'swimlane-gantt', 'layer-stack', 'editorial-case', 'narrative-index', 'board-brief', 'weighted-bars',
-    'decision-table', 'horizontal-milestones', 'governance-split']) expect(choices).toContain(variant);
+  expect(choices).toEqual(expect.arrayContaining(['narrative-index','board-brief','horizontal-milestones']));
+  expect(choices).not.toContain('stage-taper');
 });
 
 

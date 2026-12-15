@@ -351,6 +351,38 @@ afterEach(() => {
 });
 
 describe('QuarterlyResearchFlagship v2 native prototype', () => {
+  it.each(['viewer', 'editor', 'admin'])('为 %s 展示已发布季报，撤回后清空内容', async role => {
+    ctx.session.role = role;
+    window.history.replaceState(null, '', '?edition=2026Q4');
+    const fixture = buildFixture('2026Q3');
+    const payload: QuarterlyFlagshipPayload<'2026Q4'> = {
+      ...fixture, edition: '2026Q4', shortTitle: '2026 Q4', title: '四季度写字楼市场观察',
+      publication: {
+        subtitle: '北京市场', executiveSummary: '租金有所回升。',
+        commentaryMarkdown: '重点关注 **新增需求**。', coverImageUrl: 'https://example.org/cover.webp',
+      },
+      metricGroups: [{ label: '分商圈', rows: fixture.metrics.filter(row => !row.isCitywide) }],
+    };
+    fetcher.mockResolvedValueOnce(Response.json({ payload }));
+    render(<QuarterlyResearchFlagship />);
+    expect(await screen.findByRole('heading', { name: payload.title })).toBeVisible();
+    expect(screen.getByText('新增需求').tagName).toBe('STRONG');
+    expect(screen.getByRole('img', { name: payload.title + '封面' })).toHaveAttribute('src', payload.publication?.coverImageUrl);
+    expect(screen.getByRole('table', { name: '分商圈' })).toBeVisible();
+    expect(fetcher.mock.calls[0][0]).toBe('/api/quarterly-research/v2?edition=2026Q4');
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    fireEvent(document, new Event('visibilitychange'));
+    expect(await screen.findByText(/本期季报已下架/)).toBeVisible();
+    expect(screen.queryByText('新增需求')).toBeNull();
+  });
+
+  it('非管理员不能通过预览参数访问草稿', () => {
+    window.history.replaceState(null, '', '?edition=2026Q4&preview=1');
+    ctx.session.role = 'editor';
+    render(<QuarterlyResearchFlagship />);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it.each(['viewer', 'editor', 'unknown'])('blocks %s without calling v2 API', role => {
     ctx.session.role = role;
     render(<QuarterlyResearchFlagship />);
@@ -604,3 +636,9 @@ describe('对照页内的新版季报', () => {
     expect(dossierLink.ownerDocument).toBe(document);
   });
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

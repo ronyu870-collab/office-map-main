@@ -44,11 +44,11 @@ describe('PPT Studio guided interview', () => {
   });
 
   it.each([
-    ['做个季度汇报', 'executive-report', 'kpi-results'],
-    ['项目复盘', 'project-review', 'project-scope'],
+    ['做个季度汇报', 'general-business', 'kpi-results'],
+    ['项目复盘', 'general-business', 'project-scope'],
     ['做选址方案', 'site-selection', 'search-area'],
-    ['做楼宇招商代理提案', 'leasing-agency', 'leasing-goal'],
-    ['做单楼项目推介', 'single-building', 'property'],
+    ['做楼宇招商代理提案', 'landlord-leasing', 'leasing-goal'],
+    ['做单楼项目推介', 'landlord-leasing', 'property'],
     ['做季度市场简报', 'quarterly-brief', 'market-scope'],
   ])('识别 %s 并提出场景需要的问题', async (prompt, scenario, field) => {
     const out = await runPitchInterview(parse({ prompt, language: 'bilingual' }));
@@ -77,7 +77,7 @@ describe('PPT Studio guided interview', () => {
         { name: '纪要.txt', text: material }, { name: '成果摘要.txt', text: '收入同比增长 8%。' },
       ] },
     }), { write, ports: getPorts });
-    expect(out).toMatchObject({ status: 'ready', questions: [], missing: [], planInput: { pageCount: 4, scenario: 'executive-report' } });
+    expect(out).toMatchObject({ status: 'ready', questions: [], missing: [], planInput: { pageCount: 4, scenario: 'general-business' } });
     expect(out.planInput.intake?.materials[0].text).toContain('签约 12 个项目');
     expect(write).not.toHaveBeenCalled();
     expect(getPorts).not.toHaveBeenCalled();
@@ -364,7 +364,7 @@ describe('PPT Studio guided interview', () => {
   it('模糊通用演示采用项目复盘问法，不查询楼宇', async () => {
     const getPorts = vi.fn(ports);
     const out = await runPitchInterview(parse({ prompt: '帮我做一套 PPT' }), { ports: getPorts });
-    expect(out.planInput.scenario).toBe('project-review');
+    expect(out.planInput.scenario).toBe('general-business');
     expect(getPorts).not.toHaveBeenCalled();
   });
 

@@ -59,7 +59,7 @@ function TableSkeleton() {
           {/* 表头 */}
           <div className="h-11 bg-zinc-50 border-b border-zinc-200 flex items-center px-4 gap-4">
             {[1, 2, 3, 4, 5, 6].map(i => (
-              <div key={i} className="h-4 bg-zinc-200 rounded" style={{ width: `${80 + Math.random() * 60}px` }} />
+              <div key={i} className="h-4 bg-zinc-200 rounded" style={{ width: `${80 + (i * 17) % 60}px` }} />
             ))}
           </div>
           {/* 行 */}
@@ -79,7 +79,10 @@ function TableSkeleton() {
 // ─── 主组件 ──────────────────────────────────────────────────────────────────
 
 export function DatabaseManager() {
-  const [activeTab, setActiveTab] = React.useState(0);
+  const [activeTab, setActiveTab] = React.useState(() => {
+    const table = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('repair');
+    return Math.max(0, CORE_TABLE_CONFIGS.findIndex(item => item.table === table));
+  });
   const [dicts, setDicts] = React.useState<DictBundle>({});
   const [autoTables, setAutoTables] = React.useState<TableConfig[]>([]);
   const [autoTableOpen, setAutoTableOpen] = React.useState(false);
@@ -102,7 +105,7 @@ export function DatabaseManager() {
   const [visitedAutoTables, setVisitedAutoTables] = React.useState<Set<string>>(new Set());
   const [draftTabs, setDraftTabs] = React.useState<Record<string, boolean>>({});
   const setDraft = React.useCallback((key: string, dirty: boolean) => setDraftTabs(previous => previous[key] === dirty ? previous : { ...previous, [key]: dirty }), []);
-  const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([0]));
+  const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([activeTab]));
 
   React.useEffect(() => {
     let active = true;

@@ -21,7 +21,7 @@ try {
       await newDeck.click();
       const field = main.getByRole('textbox', { name: '演示需求' });
       await field.fill('做一份部门季度汇报');
-      const blueprint = main.getByRole('button', { name: '查看蓝图' });
+      const blueprint = main.getByRole('button', { name: '查看大纲' });
       assert.equal(await main.getByRole('group', { name: '制作模式' }).count(), 0);
       assert.equal(await main.getByRole('button', { name: '忠实原稿' }).count(), 0);
       await field.fill('# 部门季度汇报\n## 本季交付\n完成续租审批和客户回访');
@@ -31,7 +31,7 @@ try {
       await faithful.click();
       assert.equal(await faithful.getAttribute('aria-pressed'), 'false');
       await field.fill('做一份部门季度汇报');
-      const swatch = main.getByRole('button', { name: '高力官方' });
+      const swatch = main.getByRole('button', { name: '高力浅雾' });
       const more = main.getByText('更多风格', { exact: true });
       const checkLayout = async () => {
         const viewport = await page.evaluate(() => ({

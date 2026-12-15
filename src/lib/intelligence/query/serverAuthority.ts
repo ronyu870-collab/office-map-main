@@ -1,3 +1,5 @@
+import { evaluatePermission, type PermissionContext } from '@/src/lib/permissions';
+import { resolvePermissionContext, runtimePermissionSchema } from '@/src/lib/permissions/server';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
@@ -7,6 +9,7 @@ import type { QueryAuthority } from './admission';
 export type VerifiedQueryIdentity = Readonly<{ actorId: string; effectiveUserId: string; sessionId: string; expiresAt: number }>;
 export type DataAuthority = QueryAuthority & Readonly<{
   source?: 'pitch';
+  permissions?: PermissionContext;
   sessionId: string;
   allSubmarkets: boolean;
   submarkets: readonly string[];
@@ -15,15 +18,15 @@ export type DataAuthority = QueryAuthority & Readonly<{
 }>;
 
 export async function verifyQueryIdentity(request: Request, client: SupabaseClient, options: { requireAdmin?: boolean } = {}): Promise<VerifiedQueryIdentity> {
-  // AI is only available in the current admin's own identity. Also refuse a
+  // Require a verified, non-simulated identity. Also refuse a
   // self-targeted simulation header; actor/effective equality alone cannot detect it.
   if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new Error('QUERY_UNAUTHENTICATED');
   const authorization = request.headers.get('authorization') ?? '';
   if (!/^Bearer\s+\S+$/i.test(authorization) || authorization.length > 16384) throw new Error('QUERY_UNAUTHENTICATED');
   const resolved = await resolveEffectiveRequestIdentity(request, client);
   if ('response' in resolved) throw new Error(resolved.response.status >= 500 ? 'QUERY_AUTHORITY_UNAVAILABLE' : 'QUERY_UNAUTHENTICATED');
-  if (options.requireAdmin && (resolved.identity.callerRole !== 'admin' || resolved.identity.effectiveRole !== 'admin'
-    || resolved.identity.caller.app_metadata?.must_change_password)) throw new Error('QUERY_DENIED');
+  if (resolved.identity.caller.app_metadata?.must_change_password) throw new Error('QUERY_DENIED');
+  if (options.requireAdmin && (resolved.identity.callerRole !== 'admin' || resolved.identity.effectiveRole !== 'admin')) throw new Error('QUERY_DENIED');
   // Claims are decoded only after the existing resolver verified this token with Auth.
   const token = authorization.replace(/^Bearer\s+/i, '');
   const sessionId = getSessionIdFromAccessToken(token);
@@ -38,14 +41,12 @@ export async function verifyQueryIdentity(request: Request, client: SupabaseClie
 }
 
 const allowedSchema = z.strictObject({
-  allowed: z.literal(true), access_policy: z.literal('admin-only/1'), actor_id: z.uuid(), effective_user_id: z.uuid(), session_id: z.uuid(),
+  allowed: z.literal(true), access_policy: z.literal('unified-role/1'), permission_context: runtimePermissionSchema, actor_id: z.uuid(), effective_user_id: z.uuid(), session_id: z.uuid(),
   policy_version: z.string().min(1), permission_revision: z.string().regex(/^[0-9a-f]{64}$/),
   capabilities: z.array(z.enum(['query:catalog','query:brochure','query:quarter','export:internal'])),
   fields: z.array(z.enum(['height','floors','parking','totalArea','vacantArea','netEffectiveRent'])),
   all_submarkets: z.boolean(), submarkets: z.array(z.string()), all_buildings: z.boolean(), building_ids: z.array(z.uuid()),
 });
-
-const pitchSchema = allowedSchema.extend({ access_policy: z.enum(['admin-only/1', 'pitch-admin-default/1']) });
 
 /** Fresh RPC on every execution boundary; never cached by account or JWT. */
 export async function loadDataAuthority(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal,
@@ -60,11 +61,15 @@ export async function loadDataAuthority(client: SupabaseClient, identity: Verifi
   signal.throwIfAborted();
   if (error) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
   if (data?.allowed === false) throw new Error(source === 'pitch' && data.reason === 'session' ? 'QUERY_UNAUTHENTICATED' : 'QUERY_DENIED');
-  const parsed = (source === 'pitch' ? pitchSchema : allowedSchema).safeParse(data);
+  const parsed = allowedSchema.safeParse(data);
   if (!parsed.success) throw new Error('QUERY_AUTHORITY_UNAVAILABLE');
   const authority = parsed.data;
   if (authority.actor_id !== identity.actorId || authority.effective_user_id !== identity.effectiveUserId || authority.session_id !== identity.sessionId) throw new Error('QUERY_DENIED');
+  const permissions = resolvePermissionContext(authority.permission_context, identity.actorId !== identity.effectiveUserId);
+  if (!evaluatePermission(permissions, source === 'pitch' ? 'ppt_studio' : 'ai_chat')
+    || !evaluatePermission(permissions, 'building_library') || !evaluatePermission(permissions, 'business_read')) throw new Error('QUERY_DENIED');
   return {
+    permissions,
     ...(source && { source }),
     actorId: identity.actorId, effectiveUserId: identity.effectiveUserId, sessionId: identity.sessionId, sessionActive: true,
     policyVersion: authority.policy_version, permissionRevision: authority.permission_revision,

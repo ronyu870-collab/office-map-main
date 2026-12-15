@@ -1,9 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
-import { buildLeaseResult, deduplicateLeaseRows } from './research';
+import { buildLeaseResult, deduplicateLeaseRows, loadLeaseSnapshot, recheckLeaseResults } from './research';
 import { leasePlanSchema, type LeaseRow, type LeaseSnapshot } from './protocol';
 import { leaseModelObservation, queryLeaseResearch } from './tool';
 import { prepareExportResult } from '../agent/exportTableTool';
@@ -52,6 +52,26 @@ describe('controlled lease research deterministic facts and real files', () => {
     expect(merged.table.rows).toHaveLength(2);
     expect(merged.parameters.leaseBindings).toHaveLength(2);
     expect(merged.table.rows[0].cells.count).toMatchObject({ kind: 'number', value: { numeric: 3 } });
+  });
+  it('reloads the original source for each binding, without a combined read for mixed-source exports', async () => {
+    const complete = fixture();
+    const snapshots = {
+      live: { ...complete, sources: ['live'], links: [], rows: complete.rows.filter(r => r.source === 'live') },
+      history: { ...complete, sources: ['history'], links: [], rows: complete.rows.filter(r => r.source === 'history') },
+    } satisfies Record<'live' | 'history', LeaseSnapshot>;
+    const rpc = vi.fn((_name, { p_source }: { p_source: keyof typeof snapshots }) =>
+      ({ abortSignal: async () => ({ data: snapshots[p_source] ?? { allowed: true, over_limit: true }, error: null }) }));
+    const client = { rpc } as unknown as SupabaseClient;
+    const actorId = randomUUID();
+    const identity = { actorId, effectiveUserId: actorId, sessionId: randomUUID(), expiresAt: Date.now() + 60000 };
+    const signal = new AbortController().signal;
+    expect(await loadLeaseSnapshot(client, identity, signal)).toEqual(snapshots.live);
+    const live = buildLeaseResult(snapshots.live, { ...plan, source: 'live' });
+    const history = buildLeaseResult(snapshots.history, { ...plan, source: 'history' });
+    await expect(recheckLeaseResults(client, identity, signal, [live, history, live], true)).resolves.toBeUndefined();
+    expect(rpc.mock.calls.map(([, args]) => args.p_source)).toEqual(['live', 'live', 'history']);
+    snapshots.history.rows[0] = { ...snapshots.history.rows[0], area: '999' };
+    await expect(recheckLeaseResults(client, identity, signal, [live, history], true)).rejects.toThrow('QUERY_DENIED');
   });
   it('uses aliases, preserves project uncertainty and never fans out area into member towers', () => {
     const f = fixture();

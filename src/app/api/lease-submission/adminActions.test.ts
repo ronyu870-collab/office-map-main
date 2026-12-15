@@ -1,0 +1,63 @@
+import {it,expect,vi,beforeEach} from 'vitest'
+import {permissionFixture} from '@/src/lib/permissions/testing'
+import {POST as revise} from './revise/route'
+import {POST as voidRecord} from './void/route'
+import {POST as restore} from './restore/route'
+import {POST as override} from '../update/admin-override/route'
+import {GET as versions} from './versions/route'
+
+const rpc=vi.hoisted(()=>vi.fn())
+vi.mock('@/src/lib/system-config/service',()=>({configClient:()=>({rpc})}))
+const id='11111111-1111-4111-8111-111111111111'
+const token={authorization:'Bearer synthetic'}
+function req(body?:unknown,headers:Record<string,string>=token) {
+  return new Request('https://test.invalid/api?status=voided',{method:body?'POST':'GET',headers,body:JSON.stringify(body)})
+}
+beforeEach(()=>{
+  rpc.mockReset().mockImplementation(async(name:string)=>{
+    if(name==='unified_permission_context') return {data:permissionFixture()}
+    if(name==='admin_lease_versions_v1')return {data:[{id,record_status:'voided'}]}
+    if(name==='submit_quarterly_admin_override_v1')return {data:{regular_count:1,future_count:0,submitted_at:'2026-12-01T00:00:00Z'}}
+    return {data:{id,record_status:name==='void_lease_transaction_v1'?'voided':'active'}}
+  })
+})
+it.each([revise,voidRecord,restore,versions,override])('拒绝模拟身份、普通用户与未登录请求',async action=>{
+  expect((await action(req(undefined,{}))).status).toBe(403)
+  expect((await action(req(undefined,{...token,'X-Colliers-Impersonate-User':id}))).status).toBe(403)
+  expect(rpc).not.toHaveBeenCalled()
+  rpc.mockResolvedValueOnce({data:permissionFixture('editor')})
+  expect((await action(req())).status).toBe(403)
+  expect(rpc).toHaveBeenCalledOnce()
+})
+it('拒绝空白作废原因、身份注入和未确认回执',async()=>{
+  for (const p_patch of [{},{modified_by:id},{area_sqm:'-1'},{area_sqm:-1}]) {
+    expect((await revise(req({p_request_id:'key',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',p_patch}))).status).toBe(400)
+  }
+  expect((await voidRecord(req({p_id:id,p_reason:'  ',p_request_id:'key'}))).status).toBe(400)
+  expect((await restore(req({p_id:id,p_request_id:'key',actor:id}))).status).toBe(400)
+  expect(rpc.mock.calls.every(([name])=>name==='unified_permission_context')).toBe(true)
+  rpc.mockResolvedValueOnce({data:permissionFixture()}).mockResolvedValueOnce({data:null})
+  expect((await restore(req({p_id:id,p_request_id:'key'}))).status).toBe(503)
+})
+it('成交日期与季度不一致时不发起修订，季末当天可提交',async()=>{
+  const send=(transaction_date:string)=>revise(req({p_request_id:'date',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',
+    p_patch:{transaction_year:2026,transaction_quarter:'Q2',transaction_date}}))
+  expect((await send('2026-07-01')).status).toBe(400)
+  expect((await send('2025-04-01')).status).toBe(400)
+  expect(rpc.mock.calls.every(([name])=>name==='unified_permission_context')).toBe(true)
+  expect((await send('2026-06-30')).status).toBe(200)
+})
+it('使用同一登录客户端调用五个受保护的 RPC',async()=>{
+  const key={p_request_id:'req'}
+  for (const [action,payload,name] of [
+    [override,{...key,p_year:2026,p_quarter:4,p_tab:'GradeA',p_regular_rows:[{building_id:id,asking_rent:78}],p_future_rows:[]},'submit_quarterly_admin_override_v1'],
+    [revise,{...key,p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00+00:00',p_patch:{area_sqm:123}},'revise_lease_transaction_v1'],
+    [voidRecord,{...key,p_id:id,p_reason:'重复'},'void_lease_transaction_v1'],
+    [restore,{...key,p_id:id},'restore_lease_transaction_v1'],
+  ] as const) {
+    expect((await action(req(payload))).status).toBe(200)
+    expect(rpc).toHaveBeenLastCalledWith(name,payload)
+  }
+  expect((await versions(req())).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('admin_lease_versions_v1',{p_family_id:null,p_source_id:null,p_voided:true})
+})

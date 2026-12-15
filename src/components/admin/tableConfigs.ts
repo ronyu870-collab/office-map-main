@@ -16,6 +16,7 @@ const BUILDING_COLS: ColDef[] = [
   { key: "owner", label: "业主", type: "text", width: "w-32", masked: true },
   { key: "property_management", label: "物业公司", type: "text", width: "w-32", masked: true },
   { key: "contact_phone", label: "联系方式", type: "text", width: "w-32", masked: true },
+  { key: "leasable_area", label: "可租赁面积", type: "number", width: "w-28" },
   { key: "location_lng", label: "经度", type: "number", width: "w-28" },
   { key: "location_lat", label: "纬度", type: "number", width: "w-28" },
   { key: "leed_certification", label: "LEED认证", type: "text", width: "w-24" },
@@ -445,10 +446,11 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
         width: "w-28",
         readOnly: true,
       },
-      ...DATA_METRIC_COLS,
+      ...DATA_METRIC_COLS.map(col => col.key === 'vacancy_rate'
+        ? { ...col, uploadUnit: 'vacancy-percent' as const } : col),
     ],
     uploadMatchKeys: ["building_id", "record_year", "record_quarter"],
-    uploadDescription: "按「项目名称 + 年份 + 季度」组合匹配。已存在时只更新实际填写的字段，空白字段保留原值；不存在时新增。上传成功后，该批次涉及的季度数据将自动锁定。",
+    uploadDescription: "按「项目名称 + 年份 + 季度」组合匹配。空置率按百分数填写，15 表示 15%。已存在时只更新实际填写的字段，空白字段保留原值；不存在时新增。上传成功后，该批次涉及的季度数据将自动锁定。",
     showInactiveFilter: true,
     statsMode: {
       sumCols: ["total_area", "vacant_area"],
@@ -620,6 +622,7 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
       {
         key: "submitter_id",
         label: "提交者ID",
+        readOnly: true,
         type: "text",
         width: "w-28",
         hidden: true,
@@ -867,7 +870,7 @@ export const SUBMISSIONS_CONFIG: TableConfig = {
     },
   ],
   uploadMatchKeys: ["building_id", "record_year", "record_quarter"],
-  uploadDescription: "按「项目名称 + 年份 + 季度」组合匹配。已存在时只更新实际填写的字段，空白字段保留原值；不存在时新增。用于修正填报数据或补录历史数据。",
+  uploadDescription: "按「项目名称 + 年份 + 季度」组合匹配。空置率按百分数填写，15 表示 15%。已存在时只更新实际填写的字段，空白字段保留原值；不存在时新增。用于修正填报数据或补录历史数据。",
 };
 
 export const QUARTERLY_UPDATES_CONFIG: TableConfig = {

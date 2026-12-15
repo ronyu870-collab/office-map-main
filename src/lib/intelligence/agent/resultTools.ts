@@ -1,7 +1,5 @@
-import { z } from 'zod';
 import { defaultResultChartRequest, resultChartEligibility, resultNumericColumns } from '../query/resultEligibility';
 import { buildResultChart, type ChartRequest } from '../query/charts';
-import { queryMapHref } from '../query/buildingNavigation';
 import { resultBuildingRows } from '../query/buildingCards';
 import { resultViewSchema, type QueryResultView } from '../query/presentation';
 import { renderResultCopy, resultOutputDescriptor } from '../query/resultOutput';
@@ -13,7 +11,6 @@ export const PRESENTATION_TOOL_NAMES = new Set<string>([
 ]);
 
 type ResultToolName = 'get_source_evidence' | 'prepare_chart' | 'create_chart' | 'modify_chart' | 'prepare_map_selection' | 'prepare_research_output';
-const uuid = z.uuid();
 const limited = (reason: string): AgentToolObservation<QueryResult> => ({
   content: JSON.stringify({ status: 'requires_verified_result', reason,
     note: '请先调用授权楼宇或季度查询工具；不能仅根据模型输入生成正式结果。' }),
@@ -38,7 +35,7 @@ export function preferredChartRequest(view: QueryResultView): ChartRequest | nul
  * numeric values, JSON charts or original source documents. Their sole input
  * is the currently authenticated, already-executed formal QueryResult. */
 export function runResultPresentationTool(
-  name: ResultToolName, requestId: string, result: QueryResult | undefined, args: { chart?: ChartRequest; buildingIds?:string[]; intent?:'focus'|'select'|'only' } = {},
+  name: ResultToolName, _requestId: string, result: QueryResult | undefined, args: { chart?: ChartRequest; buildingIds?:string[]; intent?:'focus'|'select'|'only' } = {},
 ): AgentToolObservation<QueryResult> {
   if (!PRESENTATION_TOOL_NAMES.has(name)) throw new Error('AGENT_UNREGISTERED_TOOL');
   if (!result) return limited('本轮还没有完成可引用的获权房地产查询。');
@@ -81,13 +78,16 @@ export function runResultPresentationTool(
     const authorized=resultBuildingRows(view).map(row=>row.id);
     const buildingIds=args.buildingIds??authorized;
     if(!buildingIds.length) return {content:JSON.stringify({status:'unavailable',mapHref:null,reason:'当前正式结果没有可操作的楼宇身份，不生成点位。'})};
-    if(buildingIds.length>500 || new Set(buildingIds).size!==buildingIds.length) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
+    if(buildingIds.length>20 || new Set(buildingIds).size!==buildingIds.length) throw new Error('BUSINESS_SCOPE_TOO_LARGE');
     if(buildingIds.some(id=>!authorized.includes(id))) throw new Error('QUERY_DENIED');
     const intent=args.intent??'select';
     if(intent==='focus' && buildingIds.length!==1) throw new Error('AGENT_INVALID_TOOL_ARGUMENTS');
+    const params = new URLSearchParams({ source: 'intelligence', v: '1' });
+    for (const id of buildingIds) params.append('candidate', id);
+    if (intent === 'focus') params.set('building', buildingIds[0]);
     const next={...result,parameters:{...result.parameters,agentMap:{version:'map-selection/1',buildingIds,intent}}};
     return {content:JSON.stringify({status:'ready',resultId:view.resultId,buildingCount:buildingIds.length,intent,
-      mapHref:queryMapHref(uuid.parse(requestId),undefined,false,view.resultId),note:'地图操作已准备。打开时重新验证本人会话、来源、楼宇权限及现有地图坐标；当前回答尚未打开地图，不代表已经定位。'}),result:next};
+      mapHref:`/map?${params}`,note:'地图操作已准备。打开时重新验证本人会话、来源、楼宇权限及现有地图坐标；当前回答尚未打开地图，不代表已经定位。'}),result:next};
   }
   const rendered = renderResultCopy(view, 'summary');
   return { content: JSON.stringify({ status: 'ready', resultId: view.resultId,

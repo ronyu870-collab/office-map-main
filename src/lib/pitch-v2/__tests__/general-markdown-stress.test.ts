@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { adminPermissions } from '@/src/lib/permissions/testing';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import JSZip from 'jszip';
@@ -20,7 +21,7 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/src/lib/business-core', async original => ({
   ...await original<typeof import('@/src/lib/business-core')>(),
   verifyQueryIdentity: vi.fn(async () => ({})),
-  loadDataAuthority: vi.fn(async () => ({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'test' })),
+  loadDataAuthority: vi.fn(async () => ({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'test' })),
 }));
 
 // Department workflows use realistic, synthetic records and disposable contact details.
@@ -113,12 +114,12 @@ async function generate(
   const ready = options.answers
     ? await ask({ round: 2, answers: options.answers, askedQuestionIds: first.questions.map(question => question.id) })
     : first;
-  expect(ready).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-document' } });
+  expect(ready).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-business' } });
   const outline = await planPitchOutline(ready.planInput, data, { write: options.write });
   const deck = await generateDeckFromOutline(outline, data, { write: options.write });
   expect(ports).not.toHaveBeenCalled();
   for (const read of Object.values(data)) expect(read).not.toHaveBeenCalled();
-  expect(deck).toMatchObject({ scenario: 'general-document', themeId: 'colliers-official' });
+  expect(deck).toMatchObject({ scenario: 'general-business', themeId: 'colliers-official' });
   expect(deck.slides.map(page => page.id)).toEqual(outline.slides.map(page => page.id));
   expect(deck.slides[0].variant).toBe('colliers-editorial');
   expect(deck.slides.at(-1)?.variant).toBe('colliers-signature');
@@ -273,14 +274,14 @@ describe('PPT Studio general Markdown department stress', () => {
   });
 
   it.each([
-    ['写字楼选址', 'site-selection'], ['总部续租', 'site-selection'], ['招商代理', 'leasing-agency'],
-    ['单楼推介', 'single-building'], ['写字楼市场行情', 'quarterly-brief'],
+    ['写字楼选址', 'site-selection'], ['总部续租', 'site-selection'], ['招商代理', 'landlord-leasing'],
+    ['单楼推介', 'landlord-leasing'], ['写字楼市场行情', 'quarterly-brief'],
   ])('routes a genuine office topic %s even with a training section', (title, scenario) => {
     expect(resolvePitchScenario(`按附件制作 PPT\n# ${title}\n## 团队培训\n学习选址流程。`, undefined, false, true)).toBe(scenario);
   });
 
   it('uses the opening paragraph when a Markdown title is generic', () => {
-    expect(resolvePitchScenario('# 工作指南\n本制度适用于\n所有校招新员工。\n\n## 案例\n请核对写字楼租金走势。')).toBe('general-document');
+    expect(resolvePitchScenario('# 工作指南\n本制度适用于\n所有校招新员工。\n\n## 案例\n请核对写字楼租金走势。')).toBe('general-business');
     expect(resolvePitchScenario('# 汇报资料\n面向管理层讨论\n总部续租方案。\n\n## 团队培训\n同步完成培训。')).toBe('site-selection');
   });
 

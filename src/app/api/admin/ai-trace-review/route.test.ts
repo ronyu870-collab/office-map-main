@@ -1,0 +1,39 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from 'vitest';
+import { permissionFixture } from '@/src/lib/permissions/testing';
+import { GET, PATCH } from './route';
+import { requestFor } from '@/src/features/colliers-ai/server/testFixture';
+
+const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/src/lib/system-config/service', () => ({ configClient: () => ({ rpc }) }));
+const url = '/api/admin/ai-trace-review';
+afterEach(() => { rpc.mockReset(); vi.unstubAllEnvs(); });
+
+it.each(['editor', 'viewer'] as const)('拒绝 %s 读写复盘，且不读取任何业务记录', async role => {
+  rpc.mockResolvedValue({ data: permissionFixture(role, true) });
+  expect((await GET(requestFor(url))).status).toBe(403);
+  expect((await PATCH(requestFor(url, {}, { method: 'PATCH' }))).status).toBe(403);
+  expect(rpc.mock.calls).toEqual([['unified_permission_context'], ['unified_permission_context']]);
+});
+it('拒绝模拟、跨站、越权字段与错误标签', async () => {
+  const request = requestFor(url);
+  request.headers.set('x-colliers-impersonate-user', 'other');
+  expect((await GET(request)).status).toBe(403);
+  expect((await PATCH(request)).status).toBe(403);
+  expect(rpc).not.toHaveBeenCalled();
+  rpc.mockResolvedValue({ data: permissionFixture() });
+  const cross = requestFor(url);
+  cross.headers.set('origin', 'https://other.test');
+  expect((await GET(cross)).status).toBe(403);
+  expect((await GET(requestFor(url + '?days=0'))).status).toBe(400);
+  expect((await PATCH(requestFor(url, { reviewed_by: 'user' }))).status).toBe(400);
+  expect((await GET(requestFor(url + '?tag=unknown'))).status).toBe(400);
+});
+it.each([undefined, 'configured'])('密钥只返回配置状态 %s', async key => {
+  vi.stubEnv('LANGFUSE_PUBLIC_KEY', 'test-public');
+  vi.stubEnv('LANGFUSE_SECRET_KEY', key);
+  rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ data: { summary: {}, feedback: [], runs: [] } });
+  const response = await GET(requestFor(url));
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  expect(await response.json()).toEqual({ summary: {}, feedback: [], runs: [], langfuse_configured: Boolean(key) });
+});

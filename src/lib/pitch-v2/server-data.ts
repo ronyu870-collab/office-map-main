@@ -311,7 +311,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       return [{ heading: first.label + ' · ' + first.value,
         body: rest.map(item => item.label + ' ' + item.value).join('，') || caption }];
     }) ?? [];
-    return { title, available: sections.length > 0, caption: table && table.rows.length > 4 ? caption + ' · 摘录前 4 项' : caption, sections: sections.length ? sections : [{ heading: '待补充依据', body: '当前范围没有可引用的已授权记录。' }] };
+    return { title, available: sections.length > 0, caption: table && table.rows.length > 4 ? caption + ' · 摘录前 4 项' : caption, sections };
   }
 
   async function readAiReference(ref: AiEvidenceSource) {
@@ -354,7 +354,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const rows = await authorizedCatalogRows(ids);
     const buildingIds = rows.map(row => row.id);
     const delivery = floors ? await queryProject(context, { tool: 'query_stacking_plan', buildingIds })
-      : await queryTransactions(context, { source: 'combined', ...dates, buildingIds, groupBy: 'building', topN: 4 });
+      : await queryTransactions(context, { source: 'live', ...dates, buildingIds, groupBy: 'building', topN: 4 });
     if (!('result' in delivery) || !delivery.evidence.accessPolicies.length
       || !delivery.evidence.accessPolicies.every(policy => policy.exportAllowedAtRead)) throw new Error('QUERY_DENIED');
     if (floors) await recheckBusinessResults(client, actor, signal, [delivery.result], true);
@@ -535,6 +535,10 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const referral = await resolvePitchHandoff(visualContext, input);
     signal.throwIfAborted();
     const source = input.handoff?.source;
+    if (source?.kind === 'ai-evidence' && source.turnId) {
+      const allowed = new Set((await getCatalog()).map(item => item.id.toLowerCase()));
+      return { ...referral, buildingIds: referral.buildingIds.filter(id => allowed.has(id.toLowerCase())).slice(0, MAX_PITCH_CANDIDATES) };
+    }
     if (source?.kind !== 'stacking-plan') return referral;
     const pages = (await readNativeStacking(visualContext, source.buildingId, source.selection, referral.language))
       .map((page, index) => ({ ...page, id: `handoff-reference-${index + 1}` }));

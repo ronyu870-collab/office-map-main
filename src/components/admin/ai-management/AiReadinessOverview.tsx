@@ -34,18 +34,17 @@ function accessText(access: AiReadiness['modules']['ai']['access']) {
 
 function ModuleTable({ modules }: { modules: AiReadiness['modules'] }) {
   const { ai, pitch, leaseReview, photoPreview } = modules;
-  const limited = [ai.listedCount ? `名单 ${ai.listedCount} 人` : '', ai.percent ? `${ai.percent}% 灰度` : ''].filter(Boolean).join('、');
-  const aiScope = { global: '向所有获权账号开放', limited: `按范围灰度（${limited}）`, paused: '已暂停', off: '未开放' }[ai.scope];
+  const aiScope = { global: '按角色开放', limited: '管理员开放', paused: '已暂停', off: '未开放' }[ai.scope];
   return <table className="cc-readiness-matrix">
     <thead><tr><th scope="col">模块</th><th scope="col">开放状态及可用范围</th></tr></thead>
     <tbody>
       <tr><th scope="row">Colliers AI · 对话与知识库</th><td>
         <strong>{ai.queryGate === 'paused' ? '全局数据访问已暂停' : aiScope}{ai.paidPaused && ai.scope !== 'paused' ? ' · 付费调用已暂停' : ''}</strong>
-        <small>仅真实管理员，仍需业务数据权限。{accessText(ai.access)}。</small>
+        <small>{accessText(ai.access)}。</small>
       </td></tr>
       <tr><th scope="row">PPT Studio</th><td>
         <strong>{pitch.enabled ? '新版已开放' : '新版未开放'}</strong>
-        <small>在职管理员默认可用，账号专项设置优先。其他角色暂无新版权限。{pitch.enabled && `${accessText(pitch.access)}。`}旧版{pitch.classicEnabled ? '已开放' : '未开放'}。</small>
+        <small>{pitch.enabled && `${accessText(pitch.access)}。`}</small>
       </td></tr>
       <tr><th scope="row">团队收藏与对客分享</th><td>
         <strong>{pitch.enabled ? `团队收藏 · ${accessText(pitch.teamAccess)}` : '新版未开放'}</strong>

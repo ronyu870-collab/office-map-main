@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { pitchBudgetText, privatePitchPattern } from './brief-material';
 import { isBusinessSlideKind } from './business-slides';
 import { pitchMediaCatalog, pitchPhotos } from './media-catalog';
-import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
+import { isScenarioLayout, storedLayoutCatalog } from './layout-catalog';
 import { pitchScenarioSchema, type PitchScenario } from './scenarios';
 import { pitchSlideSchema, pitchThemeIdSchema, slideKindSchema, type PitchSlide, type SlideKind } from './types';
 
@@ -71,7 +71,7 @@ const referenceMetadataSchema = z.strictObject({
   reference_score: z.number().int().min(85).max(100),
 }).superRefine((meta, ctx) => {
   if (!isScenarioLayout(meta.scenario, meta.slide_kind, meta.layout_variant)
-    || pitchLayoutCatalog[meta.slide_kind].narrativeRole !== meta.structure_summary
+    || storedLayoutCatalog[meta.slide_kind].narrativeRole !== meta.structure_summary
     || meta.slide_kind === 'stacking-plan') ctx.addIssue({ code: 'custom', message: 'Invalid reference structure' });
 });
 export type PitchReference = z.infer<typeof referenceMetadataSchema>;
@@ -89,7 +89,7 @@ export function extractPitchReference(input: unknown, scenario: PitchScenario, s
   const parsed = pitchSlideSchema.safeParse(input);
   if (!parsed.success) return;
   const slide = parsed.data;
-  const role = pitchLayoutCatalog[slide.kind].narrativeRole;
+  const role = storedLayoutCatalog[slide.kind].narrativeRole;
   const tags = new Set([...referenceTagMap[slide.kind] ?? [], ...detectReferenceTags(slide.title)]);
   if ('subtitle' in slide && slide.subtitle) detectReferenceTags(slide.subtitle).forEach(tag => tags.add(tag));
   const patterns: (keyof typeof referencePatterns)[] = [];
@@ -135,7 +135,7 @@ export function pitchReferenceHints(references: readonly PitchReference[], scena
       const key = `${kind}:${variant}`;
       if (seen.has(key)) return [];
       seen.add(key);
-      return [{ kind, variant, summary: referenceStructures[role], slots: pitchLayoutCatalog[kind].slots,
+      return [{ kind, variant, summary: referenceStructures[role], slots: storedLayoutCatalog[kind].slots,
         patterns: patternKeys.filter(pattern => tags.includes(pattern)).map(pattern => referencePatterns[pattern]) }];
     }).slice(0, kind ? 2 : 3);
 }
@@ -143,8 +143,8 @@ export function pitchReferenceHints(references: readonly PitchReference[], scena
 export function isPitchReferenceHints(input: unknown, scenario?: PitchScenario, max = 3) {
   const parsed = z.array(referenceHintSchema).max(max).safeParse(input);
   return Boolean(scenario && parsed.success && parsed.data.every(({ kind, variant, summary, slots }) => kind !== 'stacking-plan'
-    && isScenarioLayout(scenario, kind, variant) && summary === referenceStructures[pitchLayoutCatalog[kind].narrativeRole]
-    && slots === pitchLayoutCatalog[kind].slots));
+    && isScenarioLayout(scenario, kind, variant) && summary === referenceStructures[storedLayoutCatalog[kind].narrativeRole]
+    && slots === storedLayoutCatalog[kind].slots));
 }
 const sourceSchema = z.strictObject({
   restrictedSource: z.literal(true).optional(),

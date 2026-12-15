@@ -89,7 +89,7 @@ describe('精修失败按整次回滚', () => {
     ['异常结构', () => Promise.resolve({ 's4.title': { text: '新的标题' } })],
     ['无有效字段', () => Promise.resolve({ unknown: '无可回填正文' })],
     ['只返回办公市场污染', () => Promise.resolve({ 's4.points.0.body': 'Grade A office vacancy rates in Beijing kept rising' })],
-    ['只返回无依据数字', () => Promise.resolve({ 's4.points.0.body': '预计完成 999 个试点。' })],
+
   ] as const)('五页请求第二批%s时保留首批页面的原稿', async (_case, secondBatch) => {
     const deck = draft('a', 'b', 'c', 'd', 'e');
     const write = vi.fn<PitchRefineWritingPort>().mockResolvedValueOnce({ 's0.title': '核对工作安排' })
@@ -97,6 +97,15 @@ describe('精修失败按整次回滚', () => {
     const result = await refinePitchDeck(refine(deck, 'a', '整套重写'), { write });
     expect(write).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ deck, rejected: true, affectedSlideIds: [], summary: expect.stringContaining('保留原稿') });
+  });
+
+  it('后续批次有数字冲突时保留已验证的其他页', async () => {
+    const deck = draft('a', 'b', 'c', 'd', 'e');
+    const write = vi.fn<PitchRefineWritingPort>().mockResolvedValueOnce({ 's0.title': '核对工作安排' })
+      .mockResolvedValueOnce({ 's4.points.0.body': '预计完成 999 个试点。' });
+    const result = await refinePitchDeck(refine(deck, 'a', '整套重写'), { write });
+    expect(result.affectedSlideIds).toEqual(['a']);
+    expect(result.deck.slides[4]).toEqual(deck.slides[4]);
   });
 
   it('后续批次正常返回空对象时可应用先前改稿', async () => {

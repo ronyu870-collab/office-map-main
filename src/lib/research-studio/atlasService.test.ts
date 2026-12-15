@@ -202,37 +202,24 @@ describe('Stage 3 research-studio atlas & building dossier service', () => {
           const latestRow = { maybeSingle: async () => ({ data, error: null }) };
           return { select: () => ({ eq: () => ({ order: () => ({ limit: () => latestRow }) }) }) };
         }
-        if (table === 'building_photos') {
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: async () => ({
-                      data: [{ id: photoId, caption: '建筑立面实景' }],
-                      error: null,
-                    }),
-                  }),
-                }),
-              }),
-            }),
-          };
-        }
-        if (table === 'building_sales_materials') {
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: async () => ({
-                      data: [{ id: 'm1', title: '中国尊2026招租楼书', original_name: 'citic.pdf', created_at: '2026-09-01' }],
-                      error: null,
-                    }),
-                  }),
-                }),
-              }),
-            }),
-          };
+        if (table === 'building_photos' || table === 'building_sales_materials') {
+          const filters = new Map<string,unknown>()
+          const order: string[] = []
+          const query = {
+            select: () => query,
+            eq: (key: string, value: unknown) => { filters.set(key,value); return query },
+            order: (key: string) => { order.push(key); return query },
+            limit: async () => {
+              expect(filters.get('status')).toBe('ready')
+              if (table === 'building_photos') {
+                expect(order[0]).toBe('is_cover')
+                return { data: [{ id: photoId, caption: '建筑立面实景' }], error: null }
+              }
+              expect(filters.get('is_attachment')).toBe(true)
+              return { data: [{ id: 'm1', title: '中国尊2026招租楼书', original_name: 'citic.pdf', created_at: '2026-09-01' }], error: null }
+            },
+          }
+          return query
         }
         throw new Error(`Unexpected table ${table}`);
       },

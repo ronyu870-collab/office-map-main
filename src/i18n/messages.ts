@@ -3,6 +3,10 @@ export type InterfaceLanguage = 'zh-CN' | 'en-US';
 export const DEFAULT_LANGUAGE: InterfaceLanguage = 'zh-CN';
 export const englishUiCopy: Readonly<Record<string, string>> = {
   "北京办公楼市场数据平台": "Beijing Office Market Data Platform",
+  "地图探索": "Explore Map",
+  "楼宇对比": "Compare Buildings",
+  "租约到期": "Lease Expiry",
+  "管理后台": "Administration",
   "北京办公楼市场地图": "Beijing Office Market Map",
   "客户提案": "Client Proposals",
   "业务智能 Intelligence": "Business Intelligence",
@@ -14,7 +18,6 @@ export const englishUiCopy: Readonly<Record<string, string>> = {
   "企业选址洞察报告": "Occupier Insights Report",
   "系统管理": "Administration",
   "团队动态": "Team Activity",
-  "内部试用": "Internal Preview",
   "查看用户": "Viewer",
   "编辑用户": "Editor",
   "管理员": "Administrator",
@@ -25,7 +28,6 @@ export const englishUiCopy: Readonly<Record<string, string>> = {
   "用户菜单": "User Menu",
   "账户操作": "Account Actions",
   "业务入口": "Business Modules",
-  "仅管理员可见": "Administrators Only",
   "无访问权限": "Access Denied",
   "当前账号无访问权限": "Your account does not have access",
   "当前角色无权访问": "Your role cannot access this module",

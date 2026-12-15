@@ -1,3 +1,4 @@
+import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { getAvailableLeasePeriods, monthlyRent } from './leaseEntryModel';
 
 export type PasteField = 'company' | 'new_building' | 'area_sqm' | 'face_rent' | 'effective_rent' | 'lease_term_months' | 'demand_type' | 'period';
@@ -14,7 +15,7 @@ const labels = /(?:^|[\s，,;；、。])(?:企业名称|承租方|企业|客户|
 const amount = '(\\d+(?:,\\d{3})*(?:\\.\\d+)?)';
 const numberOf = (value: string) => Number(value.replaceAll(',', ''));
 
-export function parseLeasePaste(raw: string, buildings: readonly Building[], now = new Date()) {
+export function parseLeasePaste(raw: string, buildings: readonly Building[], now = new Date(), demandTypes?: SystemConfig['industry_dictionary']['demand_types']) {
   const values = new Map<PasteField, PasteValue>();
   const blocked = new Set<PasteField>();
   const notes = new Set<string>();
@@ -90,7 +91,11 @@ export function parseLeasePaste(raw: string, buildings: readonly Building[], now
     const months = Number(m[1]) * (m[2] === '年' ? 12 : 1);
     if (Number.isInteger(months) && months > 0) add('lease_term_months', months, months + ' 个月');
   }
-  for (const m of text.matchAll(/新租|搬迁|扩租|续租/g)) add('demand_type', m[0]);
+  if (demandTypes) {
+    for (const option of demandTypes) {
+      if (option.enabled && [option.name, ...option.aliases].some(term => text.includes(term))) add('demand_type', option.name);
+    }
+  } else for (const m of text.matchAll(/新租|搬迁|扩租|续租/g)) add('demand_type', m[0]);
   for (const m of text.matchAll(/(20\d{2})\s*年?\s*(?:Q\s*([1-4])|第?([一二三四1-4])季度)/gi)) {
     const quarter = 'Q' + (m[2] || (Number(m[3]) || '一二三四'.indexOf(m[3]) + 1));
     if (getAvailableLeasePeriods(now, Number(m[1])).quarters.includes(quarter)) add('period', m[1] + quarter);

@@ -3,7 +3,6 @@ const routePhases = new Map([
   ['/api/map/data', [...base, 'database', 'overrides', 'photos', 'brochures']],
   ['/api/oss', [...base, 'object-list', 'sign', 'audit']],
   ['/api/lease-transactions/read', [...base, 'database']],
-  ['/api/intelligence/recommend', [...base, 'vocabulary', 'candidates', 'model', 'rank', 'audit']],
   ['/api/admin/users', [...base, 'profiles', 'auth-directory', 'stock-assignments', 'future-assignments']],
 ]);
 

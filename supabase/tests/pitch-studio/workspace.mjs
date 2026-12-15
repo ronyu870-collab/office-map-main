@@ -1577,7 +1577,7 @@ try {
     async () => {
       const { startProposalTask, runProposalTask } = require("../../../src/lib/pitch/workspace/proposal-tasks.ts");
       const { prepareProposalEdition, readEditionBaseline } = require("../../../src/lib/pitch/workspace/proposal-edition.ts");
-      const { layoutMarketEditionPage } = require("../../../src/lib/pitch/ai/proposal-generation-runtime.ts");
+      const { layoutMarketEditionPage } = require("../../../src/lib/pitch/workspace/proposal-edition.ts");
       const { studioRegistry } = require("../../../src/lib/pitch/data/renderWorkflow.ts");
       const { randomUUID } = require("node:crypto");
       await installPitchDataFixture(db);
@@ -2165,7 +2165,7 @@ try {
       blocks: [{ kind: "paragraph", text: "隔离单元核对：650 平方米", sourceIds: [source.id] }] };
     const { layoutSlides } = require("../../../src/lib/pitch/layout/engine.ts");
     const { STUDIO_THEME } = require("../../../src/lib/pitch/design/theme.ts");
-    const { proposalInventorySnapshots } = require("../../../src/lib/pitch/ai/proposal-matching-page.ts");
+    const { proposalInventorySnapshots } = require("../../../src/lib/pitch/workspace/bindingStore.ts");
     const [scene] = await layoutSlides(content, STUDIO_THEME, "two-columns");
     const projectId = randomUUID(), assetId = randomUUID(), slideId = randomUUID();
     const snapshots = proposalInventorySnapshots({ proofs: [

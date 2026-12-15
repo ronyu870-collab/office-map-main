@@ -15,6 +15,18 @@ export interface LeaseTransaction {
    * @description 提交时由数据库生成
    */
   id?: string;
+  family_id?: string;
+  reasons?: string[];
+  version_no?: number;
+  record_status?: 'active' | 'superseded' | 'voided';
+  supersedes_id?: string | null;
+  modified_by?: string | null;
+  modified_by_name?: string | null;
+  modification_reason?: string | null;
+  voided_at?: string | null;
+  voided_by?: string | null;
+  voided_by_name?: string | null;
+  void_reason?: string | null;
 
   // ========== 企业信息 ==========
   /**

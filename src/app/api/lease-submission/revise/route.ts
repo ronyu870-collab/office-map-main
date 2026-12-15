@@ -1,0 +1,39 @@
+import { matchesLeasePeriod } from '@/src/app/lease-submission/leaseEntryModel'
+import { z } from 'zod'
+import { managementClient } from '@/src/app/api/admin/managementAccess'
+import { mutationResult, unavailable } from '@/src/app/api/lease-submission/adminResult'
+
+const text = z.string().nullable()
+const numeric = z.number().nonnegative().nullable()
+const patch = z.strictObject({
+  company:text, suspected_company_fullname:text, enterprise_type:text, industry:text, sub_industry:text,
+  demand_type:text, new_building:text, sub_market:text, district:text, building_grade:text, floor_info:text,
+  old_address:text, old_sub_market:text, old_building_grade:text, relocation_area_change:text, floor:text,
+  old_district:text, remarks:text, area_sqm:numeric, face_rent:numeric, lease_term_months:numeric,
+  fit_out_months:numeric, rent_free_months:numeric, effective_rent:numeric,
+  transaction_date:z.iso.date().nullable(), transaction_year:z.int().nullable(),
+  transaction_quarter:z.enum(['Q1','Q2','Q3','Q4']).nullable(),
+  is_face_rent_estimated:z.boolean().nullable(), is_effective_rent_estimated:z.boolean().nullable(),
+}).partial().refine(value=>Object.keys(value).length>0)
+
+const schema = z.strictObject({
+  p_request_id:z.string().trim().min(1).max(256), p_reason:z.string().trim().min(1).max(2000).nullish(),
+  p_source_id:z.uuid(), p_expected_updated_at:z.iso.datetime({offset:true}),
+  p_patch:patch,
+})
+
+export async function POST(request:Request) {
+  try {
+    const client=await managementClient(request)
+    if (!client) return Response.json({error:'需要管理员身份'},{status:403})
+    const input=schema.safeParse(await request.json().catch(()=>null))
+    if (!input.success) return Response.json({error:'请核对提交内容'},{status:400})
+    const fields = input.data.p_patch
+    // Partial revisions are checked again on the locked, merged row by the RPC.
+    if (fields.transaction_date && fields.transaction_year !== undefined && fields.transaction_quarter !== undefined &&
+      !matchesLeasePeriod(fields.transaction_date,fields.transaction_year,fields.transaction_quarter))
+      return Response.json({error:'成交日期须落在所选年份和季度内'},{status:400})
+    const {data,error}=await client.rpc('revise_lease_transaction_v1', input.data)
+    return mutationResult(data,error,'revise')
+  } catch { return unavailable() }
+}

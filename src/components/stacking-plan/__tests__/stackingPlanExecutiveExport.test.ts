@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildStackingWorkbook, createStackingDiagramLayout, createStackingExcelRecords, type ExportableSpace } from '../stackingPlanExcel';
-import { styleStackingWorkbook } from '../stackingPlanExcelStyles';
+import { createWorkbook, workbookBytes, workbookBlob } from '@/src/lib/excel';
 import JSZip from 'jszip';
 import { createStackingPresentationSvg } from '../stackingPlanPresentation';
 import type { PlanFloor } from '../stackingPlanModel';
@@ -109,8 +109,8 @@ describe('Stacking Plan executive export data fidelity', () => {
 
   it('round-trips the production XLSX builder with rent numbers and source scope', async () => {
     const XLSX = await import('xlsx');
-    const workbook = buildStackingWorkbook(XLSX, { ...common, scope: 'all' });
-    const bytes = XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' });
+    const workbook = buildStackingWorkbook({ ...common, scope: 'all' });
+    const bytes = await workbookBytes(workbook);
     const decoded = XLSX.read(bytes, { type: 'buffer' });
     expect(decoded.SheetNames).toEqual([
       '楼宇租赁堆叠图', '楼层汇总', '空间租赁明细', '租金阶段明细', '口径与来源',
@@ -133,23 +133,58 @@ describe('Stacking Plan executive export data fidelity', () => {
     expect(metadata.some(row => row[0] === '租金口径'
       && row[1].includes('不等于净有效租金'))).toBe(true);
 
-    const filteredWorkbook = buildStackingWorkbook(XLSX, {
+    const filteredWorkbook = buildStackingWorkbook({
       ...common, scope: 'visible', filter: 'occupied', search: 'Example',
     });
     const filteredNotes = XLSX.utils.sheet_to_json<string[]>(
-      filteredWorkbook.Sheets['口径与来源'], { header: 1 },
+      XLSX.read(await workbookBytes(filteredWorkbook), { type: 'array' }).Sheets['口径与来源'], { header: 1 },
     );
     expect(filteredNotes.some(row => row[0] === '导出范围'
       && row[1].includes('当前筛选'))).toBe(true);
   });
 
+  it('caches vacancy, whole-building totals and the blank from a zero-area floor in OOXML', async () => {
+    const workbook = buildStackingWorkbook({
+      ...common, scope: 'all',
+      floors: [...floors, { ...floors[1], id: 'floor-zero', level_order: 12, floor_code: '12', floor_area_sqm: 0 },
+        { ...floors[1], id: 'floor-unknown', level_order: 11, floor_code: '11', floor_area_sqm: null }],
+      spaces: [...spaces, { ...spaces[2], id: 'no-area', floor_id: 'floor-unknown', area_sqm: null }],
+    });
+    const summary = workbook.getWorksheet('楼层汇总')!;
+    expect(summary.getCell('K3').result).toBe(200);
+    expect(summary.getCell('P3').result).toBe(1);
+    expect(summary.getCell('P4').result).toBe('');
+    expect(summary.getCell('G5').value).toBeNull();
+    expect(summary.getCell('K5').result).toBe('');
+    expect(summary.getCell('P2').result).toBe('');
+    expect(summary.getCell('P6').result).toBe('');
+    expect(summary.getCell('K6').result).toBe(200);
+    const bytes = await workbookBytes(workbook);
+    const archive = await JSZip.loadAsync(bytes);
+    const xml = await archive.file('xl/worksheets/sheet2.xml')!.async('string');
+    expect(xml).toMatch(/<c r="P4"[^>]*t="str"><f>.*?<\/f><v><\/v><\/c>/);
+    expect(xml).toMatch(/<c r="G5"[^>]*\/>/);
+  });
+
+  it('uses the same complete floor scope for the total numerator and denominator', () => {
+    const workbook = buildStackingWorkbook({
+      ...common, scope: 'all',
+      spaces: [spaces[0], spaces[2]],
+    });
+    const tables = workbook.getWorksheet('楼层汇总')!;
+    expect(tables.getCell('P2').result).toBe(0);
+    expect(tables.getCell('P3').result).toBe(1);
+    expect(tables.getCell('G4').result).toBe(500);
+    expect(tables.getCell('K4').result).toBe(200);
+    expect(tables.getCell('P4').result).toBe(0.4);
+  });
+
   it('serializes the same workbook to an ArrayBuffer suitable for browser downloads', async () => {
     const XLSX = await import('xlsx');
-    const workbook = buildStackingWorkbook(XLSX, { ...common, scope: 'all' });
-    const bytes = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', compression: true }) as ArrayBuffer;
-    const blob = new Blob([bytes], {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    });
+    const workbook = buildStackingWorkbook({ ...common, scope: 'all' });
+    const bytes = await workbookBytes(workbook);
+    const blob = await workbookBlob(workbook);
+    expect(blob.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(blob.size).toBeGreaterThan(1000);
     const parsed = XLSX.read(new Uint8Array(bytes), { type: 'array' });
     expect(parsed.SheetNames).toContain('口径与来源');
@@ -184,15 +219,18 @@ describe('Stacking Plan executive export data fidelity', () => {
   it('produces styled native Excel cells with no embedded screenshot and two editable towers', async () => {
     const XLSX = await import('xlsx');
     const input = { ...common, scope: 'all' as const };
-    const wb = buildStackingWorkbook(XLSX, input);
-    const layout = createStackingDiagramLayout(input);
-    const original = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true }) as ArrayBuffer;
-    const final = await styleStackingWorkbook(original, layout.styles);
+    const wb = buildStackingWorkbook(input);
+    const final = await workbookBytes(wb);
+    const restored = createWorkbook();
+    await restored.xlsx.load(final.buffer);
+    const sheet = restored.worksheets[0];
+    expect(sheet.pageSetup.orientation).toBe('landscape');
+    expect(sheet.pageSetup.paperSize).toBe(8);
+    expect(sheet.getCell('D6').fill).toMatchObject({ fgColor: { argb: 'FFDCEAF4' } });
+    expect(sheet.getCell('AE6').fill).toMatchObject({ fgColor: { argb: 'FFEEF1F5' } });
     const archive = await JSZip.loadAsync(final);
     const xml = await archive.file('xl/worksheets/sheet1.xml')?.async('string');
     const styles = await archive.file('xl/styles.xml')?.async('string');
-    expect(xml).toContain(' s="5"');
-    expect(xml).toContain(' s="6"');
     expect(xml).toContain('pageSetup');
     expect(styles).toContain('DCEAF4');
     expect(Object.keys(archive.files).some(file => file.includes('/media/'))).toBe(false);

@@ -4,9 +4,9 @@ import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 
 import { ArrowLeft, ArrowRight, Maximize, Minimize, PanelsTopLeft, StickyNote, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
-import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, useShareTelemetry } from './ClientPitchTools';
+import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, shareAccessDenied, useShareTelemetry } from './ClientPitchTools';
 import { PresenterView, usePitchPresenter } from './PitchPresenter';
 import { SlideFrame } from './SlideFrame';
 import styles from './presentation.module.css';
@@ -17,14 +17,27 @@ type Props = { deck: PresentationDeck; initialIndex?: number } & (
 );
 const numberLabel = (index: number) => String(index).padStart(2, '0');
 
-export function PitchShareMessage({ temporary = false, language }: { temporary?: boolean; language?: PitchLanguage }) {
+export function PitchShareMessage({ temporary = false, status, language }: { status?: 'expired' | 'revoked'; temporary?: boolean; language?: PitchLanguage }) {
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   return <main className={styles.unavailable}>
     <span>{tr('高力国际', 'Colliers')}</span>
-    <h1>{temporary ? tr('暂时无法打开演示', 'Presentation unavailable') : tr('此分享链接已失效', 'This share link has expired')}</h1>
+    <h1>{temporary ? tr('暂时无法打开演示', 'Presentation unavailable') : status === 'revoked' ? tr('此分享已撤销', 'This presentation is no longer shared')
+      : status === 'expired' ? tr('此分享链接已过期', 'This share link has expired') : tr('此分享链接已失效', 'This link is unavailable')}</h1>
     <p>{temporary ? tr('请稍后刷新页面重试。', 'Refresh and try again shortly.')
       : tr('请联系项目顾问获取新的演示链接。', 'Contact your advisor for a fresh link.')}</p>
   </main>;
+}
+
+function MobileReading({ page }: { page: PresentationDeck['slides'][number] }) {
+  if (!page.reading?.length) return null;
+  return <div className={styles.mobileReading}>
+    <h2>{page.title}</h2>
+    {page.reading.map((block, i) => 'text' in block ? <p key={i}>{block.text}</p> : <div key={i}>
+      {block.rows.map((row, j) => <dl key={j}>
+        {block.columns.map((label, k) => <div key={k}><dt>{label}</dt><dd>{row[k]}</dd></div>)}
+      </dl>)}
+    </div>)}
+  </div>;
 }
 
 export function PitchPresentation(props: Props) {
@@ -32,12 +45,26 @@ export function PitchPresentation(props: Props) {
   const [index, setIndex] = useState(() => Math.max(0, Math.min(props.initialIndex ?? 0, deck.slides.length - 1)));
   const [notesOpen, setNotesOpen] = useState(false);
   const [trials, setTrials] = useState<Record<string, { areaSqm: number; freeMonths: number } | undefined>>({});
+  const bookingPanel = useRef<HTMLDivElement>(null);
+  const jumpToBooking = useRef(false);
   const tourAttempts = useRef(new Map<string, string>());
   const [booked, setBooked] = useState(false);
   const [clientPlaying, setClientPlaying] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const [theater, setTheater] = useState(false);
-  const [expired, setExpired] = useState(false);
+  const [timedOut, setExpired] = useState(false);
+  const [revoked, setRevoked] = useState(false);
+  const [downloadError, setDownloadError] = useState(false);
+  const pendingDownload = useRef<AbortController | null>(null);
+  const expired = timedOut || revoked;
+  const onRevoked = useCallback(() => {
+    pendingDownload.current?.abort();
+    setRevoked(true);
+  }, []);
+  useEffect(() => {
+    if (expired) pendingDownload.current?.abort();
+    return () => pendingDownload.current?.abort();
+  }, [expired]);
   const frame = useRef<HTMLElement>(null);
   const wasFullscreen = useRef(false);
   const usingFullscreenButton = useRef(false);
@@ -49,12 +76,47 @@ export function PitchPresentation(props: Props) {
   const interaction = mode === 'client' && !playback ? page.interaction : undefined;
   const floor = interaction?.kind === 'stacking-plan' ? interaction : undefined;
   const model = interaction && 'candidates' in interaction ? interaction : undefined;
-  const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length;
+  const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length
+    && deck.slides.some(s => s.interaction?.kind === 'closing-contact');
   const booking = bookingEnabled && interaction?.kind === 'closing-contact';
   const presentation = usePitchPresenter(deck, mode === 'present' ? props.notes : undefined, index, setIndex);
-  useShareTelemetry(shareId, index + 1, expired);
+  useShareTelemetry(shareId, index + 1, expired, onRevoked);
+
+  async function downloadPdf(url: string) {
+    if (pendingDownload.current || expired) return;
+    const controller = new AbortController();
+    pendingDownload.current = controller;
+    setDownloadError(false);
+    try {
+      const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
+      if (shareAccessDenied(response)) return onRevoked();
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('application/pdf')) throw Error();
+      const file = await response.blob();
+      if (controller.signal.aborted) return;
+      const link = document.createElement('a');
+      const objectUrl = URL.createObjectURL(file);
+      link.href = objectUrl;
+      link.download = 'presentation.pdf';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch {
+      if (!controller.signal.aborted) setDownloadError(true);
+    } finally {
+      pendingDownload.current = null;
+    }
+  }
 
   useEffect(() => { frame.current?.focus(); }, [playback]);
+  useEffect(() => {
+    if (jumpToBooking.current && booking && bookingPanel.current) {
+      jumpToBooking.current = false;
+      const details = bookingPanel.current.querySelector('details');
+      if (details) details.open = true;
+      bookingPanel.current.scrollIntoView?.({ block: 'start' });
+      return;
+    }
+    if (mode === 'client' && window.innerWidth <= 700) frame.current?.scrollIntoView?.({ block: 'start' });
+  }, [booking, index, mode]);
   useEffect(() => {
     if (!playback || expired) return;
     const previous = document.body.style.overflow;
@@ -150,7 +212,7 @@ export function PitchPresentation(props: Props) {
     };
   });
 
-  if (expired) return <PitchShareMessage language={deck.language} />;
+  if (expired) return <PitchShareMessage status={revoked ? 'revoked' : undefined} language={deck.language} />;
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
   const fullscreenActive = nativeFullscreen || theater || (mode === 'client' && clientPlaying);
   return <section ref={frame} tabIndex={-1} role={mode === 'present' ? 'dialog' : undefined} aria-modal={mode === 'present' || undefined}
@@ -160,15 +222,17 @@ export function PitchPresentation(props: Props) {
     </header>}
     {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter}>
       <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
-    </div> : <div className={model || booking ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
+    </div> : <div data-reflow={Boolean(page.reading?.length && !page.hasVisual && !floor && !model)}
+      className={model || booking ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
       <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[page.id], deck.language) : page}>
         {floor && <ClientFloorDetails floors={floor.floors} language={deck.language} />}
       </SlideFrame>
+      {!playback && !trials[page.id] && <MobileReading page={page} />}
       {model && <ClientTrialControls model={model} trial={trials[page.id]} language={deck.language}
         onChange={trial => setTrials(current => ({ ...current, [page.id]: trial }))} />}
-      {bookingEnabled && shareId && deck.tourBuildings && <div hidden={!booking}>
+      {bookingEnabled && shareId && deck.tourBuildings && <div ref={bookingPanel} hidden={!booking}>
         <TourBooking shareId={shareId} buildings={deck.tourBuildings} language={deck.language}
-          booked={booked} attempts={tourAttempts} onBooked={() => setBooked(true)} />
+          booked={booked} onRevoked={onRevoked} attempts={tourAttempts} onBooked={() => setBooked(true)} />
       </div>}
     </div>}
     {mode === 'present' && !presentation.inline && notesOpen && <aside className={styles.notes} aria-label="当前页讲稿备注">{note || tr('本页没有讲稿备注', 'No notes for this slide')}</aside>}
@@ -180,8 +244,16 @@ export function PitchPresentation(props: Props) {
         <button type="button" aria-label={tr('下一页', 'Next slide')} title={tr('下一页', 'Next slide')} disabled={index === deck.slides.length - 1}
           onClick={() => { move(1); frame.current?.focus(); }}><ArrowRight size={17} aria-hidden="true" /></button>
       </div>
+      {bookingEnabled && !booking && !playback && <button type="button" className={styles.tourJump}
+        onClick={() => {
+          jumpToBooking.current = true;
+          setIndex(deck.slides.findIndex(s => s.interaction?.kind === 'closing-contact'));
+        }}>
+        {tr('预约看房', 'Book a tour')}</button>}
       {mode === 'client' && !playback && props.allowPdf && shareId &&
-        <a className={styles.downloadPdf} href={`/api/intelligence/pitch/shared/${shareId}/pdf`} download>{tr('下载 PDF', 'Download PDF')}</a>}
+        <a className={styles.downloadPdf} href={`/api/intelligence/pitch/shared/${shareId}/pdf`} download
+          onClick={event => { event.preventDefault(); void downloadPdf(event.currentTarget.href); }}>{tr('下载 PDF', 'Download PDF')}</a>}
+      {downloadError && !playback && <span role="alert">{tr('下载失败，请重试', 'Download failed. Try again.')}</span>}
       {playback && <div className={styles.playbackActions}>
         {mode === 'present' && !presentation.inline && <button type="button" aria-pressed={notesOpen} onClick={() => setNotesOpen(open => !open)}>
           <StickyNote size={16} aria-hidden="true" />{tr('讲稿备注', 'Speaker notes')}

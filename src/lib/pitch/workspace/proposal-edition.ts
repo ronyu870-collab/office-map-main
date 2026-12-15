@@ -1,3 +1,5 @@
+import { layoutSlides } from '../layout/engine';
+import type { DesignTheme } from '../design/theme';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
@@ -205,4 +207,18 @@ export async function prepareProposalEdition({ current, baseline, nextPeriod, fr
   }
   if (!output.length || output.length > 50) throw new Error('PITCH_PAGE_LIMIT');
   return { pages: output, settings, preserved, activeSlide: preserved.get(current.workspace.active_slide ?? '') ?? output[0].id };
+}
+
+export async function layoutMarketEditionPage(content: SlideContent, previous: SlideScene, fresh: SlideScene,
+  original: SlideContent, theme: DesignTheme, projectPages: boolean) {
+  const sameLayout = previous.layoutId === fresh.layoutId &&
+    (previous.variant ?? "standard") === (fresh.variant ?? "standard");
+  const candidates = projectPages && sameLayout && JSON.stringify(content) === JSON.stringify(original)
+    ? [fresh] : await layoutSlides(content, theme, previous.layoutId, previous.variant);
+  const pagination = projectPages ? fresh.pagination : previous.pagination;
+  const isolated = projectPages && candidates.length === 1;
+  if (!isolated && candidates.length !== (pagination?.count ?? 1)) throw new Error("PITCH_EDITION_LAYOUT");
+  const candidate = candidates[isolated ? 0 : pagination?.index ?? 0];
+  if (!candidate) throw new Error("PITCH_EDITION_LAYOUT");
+  return carryPageGeometry(previous, projectPages ? { ...candidate, pagination: fresh.pagination } : candidate);
 }

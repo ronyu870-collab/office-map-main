@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
-import { canViewLeaseTeamSubmissions } from '@/src/utils/accessControl';
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { annotateSubmitterActivity } from '@/src/utils/leaseSubmitterPrivacy';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { readTeamTransactions } from './readTeamTransactions';
@@ -10,6 +10,11 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
 
 const SUPABASE_REQUEST_TIMEOUT_MS = 10_000;
+const noStore = { headers: { 'Cache-Control': 'private, no-store' } };
+const readDenied = () => NextResponse.json(
+  { error: '当前账号无权查看团队成交汇总', code: 'LEASE_TEAM_ACCESS_DENIED' },
+  { ...noStore, status: 403 },
+);
 
 function timedFetch(input: RequestInfo | URL, init?: RequestInit) {
   return fetch(input, {
@@ -50,25 +55,15 @@ export async function GET(req: NextRequest) {
     if ('response' in identityResult) return identityResult.response;
     const { identity } = identityResult;
 
-    // This endpoint uses the service role and therefore bypasses RLS. Authorization
-    // must be checked against the effective (possibly impersonated) role before any
-    // team-wide data is queried. Viewer and Editor intentionally share the same
-    // live-team read scope; their only role difference is business write capability.
-    const canAccessTeamSubmissions = canViewLeaseTeamSubmissions(identity.effectiveRole);
+    // The service role bypasses database row-level security. Recheck after pagination.
+    const canAccessTeamSubmissions = () => canReadBusiness(req, identity, supabaseAdmin);
+    const canViewTeamSubmissions = await canAccessTeamSubmissions();
 
     if (req.nextUrl.searchParams.get('access') === '1') {
-      return NextResponse.json(
-        { canViewTeamSubmissions: canAccessTeamSubmissions },
-        { headers: { 'Cache-Control': 'no-store' } },
-      );
+      return NextResponse.json({ canViewTeamSubmissions }, noStore);
     }
 
-    if (!canAccessTeamSubmissions) {
-      return NextResponse.json(
-        { error: '当前角色无权查看团队成交汇总', code: 'LEASE_TEAM_ACCESS_DENIED' },
-        { status: 403, headers: { 'Cache-Control': 'no-store' } },
-      );
-    }
+    if (!canViewTeamSubmissions) return readDenied();
 
     // Keep Supabase's standard Auth transport for getUser(token). A forced fetch
     // signal on that client can interfere with the caller-token validation path.
@@ -101,6 +96,8 @@ export async function GET(req: NextRequest) {
       activeUserIdsPromise,
     ]);
 
+    if (!await canAccessTeamSubmissions()) return readDenied();
+
     const submissions = annotateSubmitterActivity(
       transactions,
       activeUserIds ?? new Set<string>(),
@@ -114,7 +111,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       submissions,
       submitterIdentityStatus: activeUserIds ? 'verified' : 'unverified',
-    });
+    }, noStore);
   } catch (error) {
     const timedOut = isTimeoutError(error);
     console.error('[team-submissions] 异常:', {

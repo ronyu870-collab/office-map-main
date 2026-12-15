@@ -15,7 +15,15 @@ export function dbGradeToFormGrade(value: string | null | undefined): '' | '甲�
   return '其他';
 }
 
-export function getAvailableLeasePeriods(now: Date, selectedYear?: number) {
+export function matchesLeasePeriod(date?: string | null, year?: number | null, quarter?: string | null) {
+  if (!date) return true;
+  const parsed = new Date(date + 'T00:00:00Z');
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0,10) === date
+    && parsed.getUTCFullYear() === year && 'Q' + (Math.floor(parsed.getUTCMonth()/3) + 1) === quarter;
+}
+
+export function getAvailableLeasePeriods(now: Date, selectedYear?: number,
+  original?: Pick<LeaseTransaction,'transaction_year' | 'transaction_quarter'>) {
   const currentYear = now.getFullYear();
   const currentQuarter = Math.ceil((now.getMonth() + 1) / 3);
   const currentIndex = (currentYear - 2020) * 4 + currentQuarter;
@@ -33,7 +41,12 @@ export function getAvailableLeasePeriods(now: Date, selectedYear?: number) {
       if (index >= minIndex && index <= maxIndex) quarters.push(`Q${quarter}`);
     }
   }
-  return { years, quarters };
+  if (original && Number.isInteger(original.transaction_year) && /^Q[1-4]$/.test(original.transaction_quarter)) {
+    if (!years.includes(original.transaction_year)) years.push(original.transaction_year);
+    if (selectedYear === original.transaction_year && !quarters.includes(original.transaction_quarter))
+      quarters.push(original.transaction_quarter);
+  }
+  return { years: years.sort((a,b) => a-b), quarters: quarters.sort() };
 }
 
 export function mapLeaseRecordToFormDefaults(record: LeaseTransaction): Partial<LeaseTransactionFormData> {
@@ -70,6 +83,7 @@ export function mapLeaseRecordToFormDefaults(record: LeaseTransaction): Partial<
     rent_free_months: record.rent_free_months ?? undefined,
     effective_rent: record.effective_rent ?? undefined,
     is_effective_rent_estimated: record.is_effective_rent_estimated === true,
+    transaction_date: record.transaction_date ?? null,
     transaction_year: record.transaction_year ?? undefined,
     transaction_quarter: record.transaction_quarter || '',
     remarks: record.remarks || '',

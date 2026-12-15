@@ -37,7 +37,7 @@ try {
     await context.route('**/*', async route => {
       const req = route.request(); const u = new URL(req.url()); calls.push({ path: u.pathname, method: req.method() });
       if (u.origin === new URL(base).origin) {
-        if (u.pathname === '/api/intelligence/query/capabilities') return route.fulfill({ json: { enabled: false, examples: [] } });
+        if (u.pathname === '/api/v2/ai/status') return route.fulfill({ json: { enabled: false, examples: [] } });
         if (u.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [], data: [] } });
         return route.continue();
       }
@@ -78,7 +78,8 @@ try {
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
       const pitch = role === 'admin' && businessOrder.includes('/intelligence/pitch') ? ['/intelligence/pitch'] : [];
-      assert.deepEqual(businessOrder, ['/map', ...pitch, '/lease-submission', '/update', '/oss', '/research']);
+      const expiry = role === 'admin' && businessOrder.includes('/lease-submission/expiry') ? ['/lease-submission/expiry'] : [];
+      assert.deepEqual(businessOrder, ['/map', '/compare', ...pitch, '/lease-submission', ...expiry, '/update', '/research', '/oss']);
       await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
       assert.equal(await nav.getByRole('link', { name: 'AI 选址', exact: true }).count(), 0, 'AI 选址');
       for (const consolidatedName of ['北京写字楼季度研究', '企业选址洞察报告']) {
@@ -114,14 +115,14 @@ try {
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('button', { name: '用户菜单' }).evaluate(e => e === document.activeElement), true);
     if (variant === 'after') {
-      const query = page.getByRole('textbox', { name: '向 Colliers AI 提问' });
+      const query = page.locator('#home-query');
       const send = page.getByRole('button', { name: '发送问题' });
       if (role === 'admin') {
-        assert.equal(await query.isDisabled(), true);
-        assert.equal(await send.isDisabled(), true);
+        assert.equal(await query.count(), 0);
+        assert.equal(await send.count(), 0);
       } else {
         assert.equal(await query.count() + await send.count(), 0);
-        assert.ok(!calls.some(c => c.path === '/api/intelligence/query/capabilities'), 'ordinary accounts do not probe query capabilities');
+        assert.ok(!calls.some(c => c.path === '/api/v2/ai/status'), 'ordinary accounts do not probe query capabilities');
       }
       assert.ok(!calls.some(c => c.method === 'POST' && /^\/api\/(ai|intelligence)/.test(c.path)), 'homepage visit never submits an AI question');
     }
@@ -140,7 +141,7 @@ try {
       }
     }
     assert.equal(errors.length, 0, errors.join('\n'));
-    records.push({ width, role, mode, businessOrder, initialScrollTop, browser: browser.version(), metrics, checks: [...(mode === 'empty' ? ['empty activity state'] : ['notice expand/collapse']), ...(mode === 'error' ? ['notice and communication failure recovery'] : []), ...(mode === 'long' ? ['bounded internal message scrolling'] : []), 'communication open/close', 'account menu escape focus', 'no horizontal overflow', ...(variant === 'after' ? [role === 'admin' ? 'ungranted query disabled' : 'AI form absent', 'no new AI request', 'initial page scroll remains zero', ...(role === 'admin' ? ['report navigation and browser back'] : ['restricted entries absent'])] : [])], errors });
+    records.push({ width, role, mode, businessOrder, initialScrollTop, browser: browser.version(), metrics, checks: [...(mode === 'empty' ? ['empty activity state'] : ['notice expand/collapse']), ...(mode === 'error' ? ['notice and communication failure recovery'] : []), ...(mode === 'long' ? ['bounded internal message scrolling'] : []), 'communication open/close', 'account menu escape focus', 'no horizontal overflow', ...(variant === 'after' ? [role === 'admin' ? 'ungranted query hidden' : 'AI form absent', 'no new AI request', 'initial page scroll remains zero', ...(role === 'admin' ? ['report navigation and browser back'] : ['restricted entries absent'])] : [])], errors });
     await context.close();
   }
   await writeFile(new URL(`${variant}-browser.json`, out), JSON.stringify(records, null, 2));

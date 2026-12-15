@@ -337,7 +337,7 @@ export function createSampleSiteSelectionDeck(): PitchDeck {
 export const pitchPresets = [
   { id: 'law-firm', title: '国际律所 CBD 升级选址', description: '三楼对标 · 谈判与交付', scenario: 'site-selection', photo: pitchPhotos.law },
   { id: 'tech-relocation', title: '科技企业降本搬迁', description: '三年总成本 · 搬迁时间表', scenario: 'site-selection', photo: pitchPhotos.tech },
-  { id: 'leasing-agency', title: '业主大宗招商代理', description: '资产定位 · 去化与销控', scenario: 'leasing-agency', photo: pitchPhotos.headquarters },
+  { id: 'leasing-agency', title: '业主大宗招商代理', description: '资产定位 · 去化与销控', scenario: 'landlord-leasing', photo: pitchPhotos.headquarters },
   { id: 'quarterly-brief', title: '北京甲级写字楼季报', description: '租金与空置 · 商圈对比', scenario: 'quarterly-brief', photo: pitchPhotos.twilight },
 ] as const satisfies readonly { id: string; title: string; description: string; scenario: PitchScenario; photo: PitchMedia }[];
 

@@ -1,3 +1,4 @@
+import { readEditPeriod } from '@/src/app/update/quarterlyEditLinks';
 import * as React from 'react';
 import { supabase } from '@/src/services/supabaseClient';
 import { parseSubmissionPeriod } from './submissionReliability';
@@ -26,7 +27,8 @@ export function useSubmissionPeriod() {
     const now = new Date();
     return { year: now.getFullYear(), quarter: Math.ceil((now.getMonth() + 1) / 3) };
   });
-  const [manualPeriod, setManualPeriod] = React.useState<typeof calendarPeriod | null>(null);
+  const [manualPeriod, setManualPeriod] = React.useState<typeof calendarPeriod | null>(() =>
+    typeof window === 'undefined' ? null : readEditPeriod(new URLSearchParams(window.location.search),true));
   const configured = useSubmissionRead('configured-quarter', async () => {
     const { data, error } = await supabase.from('app_settings').select('key,value').in('key', ['current_submission_year', 'current_submission_quarter']);
     if (error) throw error;

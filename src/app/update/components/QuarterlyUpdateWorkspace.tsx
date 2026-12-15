@@ -1,7 +1,11 @@
 'use client';
 
+import { baselineComparator } from '@/src/lib/buildings/baselineSort';
+import { evaluatePermission } from '@/src/lib/permissions';
+import { AdminQuarterlyEditor, AdminScope, categoryForGrade, draftFields, formalDraft } from './AdminQuarterlyEditor';
+import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/client';
 import { QuarterlyBatchEditor } from './QuarterlyBatchEditor';
-import { BATCH_COLUMNS, cellNoteKey, planQuarterlyBatch, restoreQuarterlyNotes } from '../quarterlyBatch';
+import { BATCH_COLUMNS, cellNoteKey, planQuarterlyBatch } from '../quarterlyBatch';
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -29,6 +33,7 @@ import {
 
 import { quarterlyPresentation } from '../quarterlyPresentation';
 
+import { editReturnPath, readEditPeriod } from '../quarterlyEditLinks';
 import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, type DraftPayload, type DraftStorage } from '../quarterlyDraftStore';
 import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
@@ -36,11 +41,6 @@ import { readQuarterlyPages } from '../quarterlyReadPages';
 import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt } from '../quarterlySubmissionAttempt';
 import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
-const SUBMARKET_ORDER: Record<string, string[]> = {
-  GradeA: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽', '其他', '通州'],
-  GradeB: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '其他'],
-  BP: ['望京-酒仙桥', '丰台科技园', '上地', '亦庄', '北清路', '通惠河传媒走廊', '其他'],
-};
 
 const TAB_LABELS: Record<string, string> = {
   GradeA: '甲级',
@@ -124,13 +124,6 @@ function safeNum(value: unknown) {
   return parseFloat(String(value)) || 0;
 }
 
-function categoryForGrade(grade: unknown) {
-  const value = String(grade ?? '').trim().toUpperCase();
-  if (value === 'BP' || value.includes('BP') || value === 'BUSINESS PARK') return 'BP';
-  if (value === 'B' || value === 'B+' || (value.startsWith('B') && !value.startsWith('BP'))) return 'GradeB';
-  return 'GradeA';
-}
-
 interface CompletionNotice {
   total: number;
   regular: number;
@@ -201,6 +194,7 @@ function RowField({ value, onChange, field, readOnly, issue, type = 'text', step
 }
 
 export function QuarterlyUpdateWorkspace() {
+  const orders = useSystemConfig().submarket_order;
   const router = useRouter();
   const searchParams = useSearchParams();
   const { isImpersonating, targetUserId } = useImpersonation();
@@ -211,10 +205,11 @@ export function QuarterlyUpdateWorkspace() {
   const [currentUser, setCurrentUser] = React.useState<any>(null);
   const operatorUserId = React.useRef<string | null>(null);
   const [userRole, setUserRole] = React.useState('viewer');
+  const permissions = usePermissionContext(userRole);
   const [matchName, setMatchName] = React.useState('');
   const [draftUserName, setDraftUserName] = React.useState('');
   const [draftUserId, setDraftUserId] = React.useState('');
-  const [isPreview, setIsPreview] = React.useState(false);
+  const isPreview = isImpersonating || previewAsUserId !== null;
   const [previewUserName, setPreviewUserName] = React.useState('');
   const [currentTab, setCurrentTab] = React.useState('GradeA');
   const [mobileSelection, setMobileSelection] = React.useState<Record<string, string>>({});
@@ -224,6 +219,10 @@ export function QuarterlyUpdateWorkspace() {
   const [assignedBuildingIds, setAssignedBuildingIds] = React.useState<string[] | null>(null);
   const [metricsMap, setMetricsMap] = React.useState<Record<string, any[]>>({});
   const [referenceStatus, setReferenceStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const admin = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null
+    && evaluatePermission(permissions,'manage') && evaluatePermission(permissions,'business_write');
+  const noTasks = assignedBuildingIds?.length === 0 && futureSupplyAssignments.length === 0;
+  const allMode = admin && (searchParams.get('mode') === 'all' || (noTasks && searchParams.get('mode') !== 'mine'));
   const referencePending = referenceStatus === 'loading';
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
@@ -257,6 +256,10 @@ export function QuarterlyUpdateWorkspace() {
   const now = React.useMemo(() => new Date(), []);
   const [submitYear, setSubmitYear] = React.useState(now.getFullYear());
   const [submitQuarter, setSubmitQuarter] = React.useState(Math.ceil((now.getMonth() + 1) / 3));
+  const sourcePeriod = readEditPeriod(searchParams);
+  const directRequest = searchParams.get('mode') === 'all' && (searchParams.get('buildingId') !== null
+    || searchParams.get('year') !== null || searchParams.get('quarter') !== null);
+  const periodMismatch = directRequest && (sourcePeriod?.year !== submitYear || sourcePeriod?.quarter !== submitQuarter);
   const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
   const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
 
@@ -315,21 +318,8 @@ export function QuarterlyUpdateWorkspace() {
           copy['总面积'] = area ?? 0;
         }
         copy._category = categoryForGrade(building.grade);
-        copy._sort_order = building.sort_order ?? 0;
         return copy;
       });
-
-    result.sort((left: any, right: any) => {
-      if (left._category !== right._category) return 0;
-      const order = SUBMARKET_ORDER[left._category] ?? [];
-      const leftIndex = order.indexOf(left.submarket);
-      const rightIndex = order.indexOf(right.submarket);
-      const normalizedLeft = leftIndex >= 0 ? leftIndex : order.length;
-      const normalizedRight = rightIndex >= 0 ? rightIndex : order.length;
-      return normalizedLeft !== normalizedRight
-        ? normalizedLeft - normalizedRight
-        : (left._sort_order ?? 0) - (right._sort_order ?? 0);
-    });
 
     for (const assignment of futureSupplyAssignments) {
       const supply = futureSupplyData[assignment.future_supply_id];
@@ -343,8 +333,8 @@ export function QuarterlyUpdateWorkspace() {
         total_area: supply.total_area || 0,
       });
     }
-    return result;
-  }, [protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
+    return result.sort(baselineComparator(orders));
+  }, [orders, protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -353,7 +343,6 @@ export function QuarterlyUpdateWorkspace() {
     setResolvedScope(null);
     setDraftUserId('');
     setDraftUserName('');
-    setIsPreview(false);
     setPreviewUserName('');
     setAssignedBuildingIds(null);
     setMetricsMap({});
@@ -401,10 +390,10 @@ export function QuarterlyUpdateWorkspace() {
 
         let assignmentUserId = user.id;
         if (isImpersonating) {
-          setIsPreview(true);
           setPreviewUserName(session.displayName || name);
+        } else if (previewAsUserId !== null && (!previewAsUserId || role !== 'admin')) {
+          setPreviewUserName(name);
         } else if (previewAsUserId && role === 'admin') {
-          setIsPreview(true);
           assignmentUserId = previewAsUserId;
           setDraftUserId(previewAsUserId);
           const { data: previewUser, error: previewError } = await supabase
@@ -536,7 +525,6 @@ export function QuarterlyUpdateWorkspace() {
         setDraftUserId('');
         setAssignedBuildingIds(null);
         setFormalRows([]);
-        setIsPreview(false);
         setAssignmentsRetryKey((value) => value + 1);
       }
     });
@@ -610,16 +598,39 @@ export function QuarterlyUpdateWorkspace() {
   const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? (draftSnapshot.locallyPersisted ? 'staged' : 'unsaved') : draftSnapshot.loaded && draftSnapshot.updatedAt ? 'saved' : 'idle';
 
   React.useEffect(() => {
-    if (!draftUserId || !periodReady || !scopeReady) return;
+    if (periodMismatch || allMode || !draftUserId || !periodReady || !scopeReady) return;
     void draftStore.load();
     return () => draftStore.cancelLoad();
-  }, [draftStore, draftUserId, periodReady, scopeReady]);
+  }, [periodMismatch, allMode, draftStore, draftUserId, periodReady, scopeReady]);
 
+  const staleOverrides = !allMode && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && draftSnapshot.loaded && !draftSnapshot.conflict && !draftSnapshot.remoteMissing
+    ? formalRows.flatMap(row => {
+      if (row.submission_source !== 'admin_override') return [];
+      const kind = row.building_id ? 'regular' as const : 'future' as const;
+      const id = row.building_id ?? row.future_supply_id;
+      const project = myBuildings.find(b => b.id === id && b._category === currentTab && Boolean(b._isFutureSupply) === (kind === 'future'));
+      if (!project) return [];
+      const before = draftSnapshot.payload[kind][id] ?? draftSnapshot.payload[kind][project._assignmentId];
+      if (!before || (row.id && draftSnapshot.payload.acknowledgedOverrideIds?.[id] === row.id)) return [];
+      const after = formalDraft(row);
+      const diffs = draftFields.filter(c => String(before[c.field] ?? '') !== String(after[c.field] ?? ''));
+      return [{id, kind, row, before, after, diffs, legacyId:project._assignmentId, name:project.name ?? project['写字楼名称']}];
+    }).slice(0,1) : [];
+  const conflictPending = staleOverrides.length > 0;
+  const resolveOverride = (sync:boolean) => {
+    const change = staleOverrides[0];
+    if (!change) return;
+    if (!draftStore.acknowledgeOverride(change.kind, change.id, change.row.id, sync ? change.after : undefined, change.legacyId)) {
+      setSubmitError('本机无法保存原草稿，请先导出备份。');
+      return;
+    }
+    setSubmitError(null);
+  };
   const manualSave = React.useCallback(async () => {
-    if (!scopeReady || referencePending) return false;
+    if (periodMismatch || allMode || conflictPending || formalLoading || !scopeReady || referencePending) return false;
     if (!periodReady || !editingAcknowledged || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return false;
     return draftStore.flush();
-  }, [draftStore, editingAcknowledged, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
+  }, [periodMismatch, allMode, conflictPending, formalLoading, draftStore, editingAcknowledged, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
 
   React.useEffect(() => {
     if (!scopeReady || !periodReady || referencePending || !editingAcknowledged || !draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return;
@@ -789,7 +800,7 @@ export function QuarterlyUpdateWorkspace() {
   const submittedCount = categoryFormalRows.length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
   const incompleteBuildings = filteredBuildings.filter((building: any) => !isQuarterlyRowComplete(rowState(building)));
-  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
+  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || periodMismatch || conflictPending || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
   const periodLag = React.useMemo(() => assessSubmissionPeriodLag(submitYear, submitQuarter, now), [now, submitQuarter, submitYear]);
   const hasUnsentDraft = !formalLoading && !formalError && filledDraftCount > 0 && submittedCount === 0;
   const showFormalRestoreBanner = draftSnapshot.loaded && !formalLoading && !formalError && submittedCount > 0 && filledDraftCount === 0 && !draftSnapshot.conflict && !draftSnapshot.remoteMissing && !draftSnapshot.quarantined;
@@ -861,7 +872,7 @@ export function QuarterlyUpdateWorkspace() {
   }, [draftStore, isImpersonating, isPreview, storage]);
 
   const hasPendingSubmission = Boolean(attemptState.attempt?.hasPending());
-  const canRetrySubmission = scopeReady && periodReady && currentUser?.id === draftUserId
+  const canRetrySubmission = !periodMismatch && !conflictPending && scopeReady && periodReady && currentUser?.id === draftUserId
     && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
     rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
@@ -894,6 +905,12 @@ export function QuarterlyUpdateWorkspace() {
       if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
       const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
       const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
+      const override = categoryFormalRows.find(r => r.submission_source === 'admin_override' && (building._isFutureSupply ? r.future_supply_id : r.building_id) === building.id);
+      if (override) {
+        const acknowledged = snapshot.acknowledgedOverrideIds?.[building.id];
+        if (!acknowledged || acknowledged !== override.id) throw new Error('请先核对管理员修改后再提交。');
+        Object.assign(payload,{seen_override_id:acknowledged});
+      }
       if (building._isFutureSupply) futureRows.push({ ...payload, future_supply_id: building.id });
       else regularRows.push({ ...payload, building_id: building.id });
     }
@@ -941,6 +958,11 @@ export function QuarterlyUpdateWorkspace() {
       });
       if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
+      if ((error as {message?:string})?.message === 'quarterly_override_conflict') {
+        setFormalRefresh(value=>value+1);
+        setSubmitError('管理员已更新本楼数据，请核对新版后重新提交。');
+        return;
+      }
       const message = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? '未知错误');
       setSubmitError(attemptState.attempt?.hasPending() ? `提交未确认：${message}。草稿已保留；重试会核验原请求，避免重复写入。` : `提交未完成：${message}。草稿已保留，请修正后重新提交。`);
     } finally { submissionLock.current = false; setSubmitting(false); }
@@ -968,9 +990,7 @@ export function QuarterlyUpdateWorkspace() {
     for (const building of filteredBuildings) {
       const row = categoryFormalRows.find((item) => building._isFutureSupply ? item.future_supply_id === building.id : item.building_id === building.id);
       if (!row) continue;
-      const draft: QuarterlyDraftRow = {};
-      Object.assign(draft, restoreQuarterlyNotes(String(row.notes ?? '')));
-      for (const [field, column] of Object.entries({ qQuote: 'asking_rent', qProp: 'management_fee', qFace: 'face_rent', qFree: 'rent_free_period', qVacArea: 'vacant_area', qOwner: 'owner', qPropMan: 'property_management' })) draft[field] = row[column] == null ? '' : String(row[column]);
+      const draft = formalDraft(row);
       payload[building._isFutureSupply ? 'future' : 'regular'][building.id] = draft;
     }
     if (!draftStore.replaceFromFormal(payload)) setSubmitError('本机恢复版本无法保存。请先导出草稿，再尝试载入正式记录。');
@@ -1015,7 +1035,19 @@ export function QuarterlyUpdateWorkspace() {
     return <QuarterlyStateShell><LoadingState rows={0} label="正在加载季度填报任务" /></QuarterlyStateShell>;
   }
 
-  if (assignedBuildingIds.length === 0 && futureSupplyAssignments.length === 0) {
+  if (userRole==='admin' && !isPreview && !isImpersonating && !permissions.active && (noTasks || searchParams.get('mode')==='all'))
+    return <QuarterlyStateShell><LoadingState rows={0} label="正在核对管理员权限"/></QuarterlyStateShell>;
+  if (periodMismatch) return <QuarterlyStateShell>
+    <div role="alert" className="mx-auto max-w-xl space-y-3 border-l-4 border-amber-600 bg-amber-50 p-5 text-amber-950">
+      <h2 className="text-lg font-semibold">季度不一致，已停止直改</h2>
+      <p>{sourcePeriod ? `来源季度为 ${sourcePeriod.year} Q${sourcePeriod.quarter}` : '链接缺少有效来源季度'}，当前开放季度为 {submitYear} Q{submitQuarter}。</p>
+      <a className="inline-block py-2 font-medium text-[#003e7e] underline" href={editReturnPath(searchParams)}>返回填报管理</a>
+    </div>
+  </QuarterlyStateShell>;
+  if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
+    actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
+  if (admin && noTasks) return <div><AppHeader title="季度数据填报" homeHref="/"/><AdminScope/><p className="p-5 text-sm">当前没有指派给您的楼宇。</p></div>;
+  if (noTasks) {
     return (
       <QuarterlyStateShell>
         <EmptyState title="暂无填报任务" description={isPreview ? `${previewUserName} 当前没有分配到本季度的填报任务。` : '目前没有分配给您的填报任务，请联系管理员。'} />
@@ -1036,17 +1068,27 @@ export function QuarterlyUpdateWorkspace() {
               </button>
             ) : <Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>}
           </span>}
-          status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
+          status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `${userRole === 'admin' || isImpersonating ? '管理员预览' : '只读预览'} · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
+        {admin && <AdminScope/>}
+        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
       <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"
-        footer={<Button onClick={() => setShowPeriodLag(false)}>知道了</Button>}>
+        footer={<>{admin && <Link href="/admin?section=submissions">进入填报管理 →</Link>}<Button onClick={() => setShowPeriodLag(false)}>知道了</Button></>}>
         <p className="text-sm leading-relaxed text-zinc-700">当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍在 {submitYear} Q{submitQuarter}。请联系管理员切换后再填报。</p>
       </Dialog>
 
+      <Dialog open={conflictPending} onOpenChange={()=>{}} dismissible={false} title="管理员已更新本楼数据，是否同步新版"
+        footer={<><Button variant="secondary" onClick={()=>resolveOverride(false)}>保留草稿核对</Button><Button onClick={()=>resolveOverride(true)}>同步管理员新版</Button></>}>
+        {staleOverrides.map(change=><section key={change.row.id} className="mb-4 text-sm">
+          <strong>{change.name} · {change.row.actual_operator_name} · {formatShanghaiDateTime(change.row.created_at)}</strong>
+          <p className="my-2">{change.diffs.length ? '原草稿 → 管理员新版' : '填报字段一致，请确认已核对本次修改。'}</p>
+          {change.diffs.map(({field,label})=><p key={field} className="break-words">{label}　{String(change.before[field]??'')||'—'} → {String(change.after[field]??'')||'—'}</p>)}
+        </section>)}
+        {submitError&&<p role="alert">{submitError}</p>}
+      </Dialog>
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
         initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
         onClose={() => setBatch(null)} onApply={applyBatch} />}

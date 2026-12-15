@@ -42,12 +42,12 @@ export function resolveLeaseReadAccess(
     return {
       authorized: true,
       canReadHistory: true,
-      enforcedSource: requestedSource,
+      enforcedSource: requestedSourceValue === 'all' ? null : requestedSource ?? 'live',
       denialReason: null,
     };
   }
 
-  if (requestedSource === 'history') {
+  if (requestedSource === 'history' || requestedSourceValue === 'all') {
     return {
       authorized: false,
       canReadHistory: false,

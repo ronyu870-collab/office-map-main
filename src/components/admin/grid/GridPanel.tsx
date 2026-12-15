@@ -120,6 +120,7 @@ import { ActionCellRenderer } from './renderers/ActionCellRenderer'
 // Modals
 import { HistoryModal } from './modals/HistoryModal'
 import { UploadGuideModal } from './modals/UploadGuideModal'
+import { ImportPreviewModal } from './modals/ImportPreviewModal'
 import { ImportErrorsModal } from './modals/ImportErrorsModal'
 import { LockManagerModal } from './modals/LockManagerModal'
 import { UnlockConfirmModal } from './modals/UnlockConfirmModal'
@@ -221,7 +222,7 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
   } = useGridStats(config, resultRows)
 
   const {
-    uploading, importErrors, setImportErrors,
+    uploading, importErrors, setImportErrors, preview, confirmImport, cancelImport,
     fileInputRef,
     downloadTemplate, triggerUpload, handleFileSelect,
   } = useXlsxImport(config, dicts, fetchRows, showToast, onRefreshDicts)
@@ -441,7 +442,9 @@ export function GridPanel({ config, dicts = {}, onRefreshDicts, active = true, o
       )}
 
       {/* 导入错误弹窗 */}
-      {importErrors.length > 0 && (
+      {preview && <ImportPreviewModal preview={preview} config={config} dicts={dicts}
+        uploading={uploading} cancelImport={cancelImport} confirmImport={confirmImport} />}
+      {!preview && importErrors.length > 0 && (
         <ImportErrorsModal errors={importErrors} onClose={() => setImportErrors([])} />
       )}
 

@@ -26,8 +26,7 @@ export function mayDiscloseToModel(input: {
   const { actor, dataClassification, provider, role, modelId, approval, now } = input;
   if (!actor.id.trim() || input.externalModelForbidden || !DATA_CLASSIFICATIONS.includes(dataClassification)
     || dataClassification === 'restricted') return false;
-  if (provider === 'openai' && (env.AI_OPENAI_ENABLED !== 'true'
-    || !(env.AI_OPENAI_ACTOR_IDS ?? '').split(',').some(id => id.trim() === actor.id))) return false;
+  if (provider === 'openai' && env.AI_OPENAI_ENABLED !== 'true') return false;
   if (dataClassification !== 'confidential') return true;
   return !!approval && approval.actorId === actor.id && approval.provider === provider && approval.role === role
     && approval.modelId === modelId && Number.isFinite(approval.expiresAt) && approval.expiresAt > now;

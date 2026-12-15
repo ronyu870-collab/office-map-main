@@ -1,10 +1,13 @@
-import { hasRestrictedPublishedPitchCopy, pitchSlideHasRestrictedData, unsafeClientCopy } from './published-copy';
-import { requiresPitchSourceReplay } from './source-replay';
+import 'server-only';
 import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
+import { clientExportDeck, type PitchExportOptions } from './export-content';
 import { exportPitchV2Pdf } from '@/src/lib/pitch-v2/export-pdf';
 import { exportPitchV2Pptx } from '@/src/lib/pitch-v2/export-pptx';
-import { isPitchExportImageSource, pitchSlideImages, UnsafePitchImagePath } from './image-source';
+import { loadMediaCatalog, mediaSnapshot } from '@/src/lib/media-library/catalog';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
+import type { AuthorizedPitchPhoto } from './authorized-photos';
+import { isPitchExportImageSource, pitchSlideImages, UnsafePitchImagePath, type PitchClientImages } from './image-source';
 const mime = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
@@ -22,32 +25,43 @@ function attachment(title: string, format: keyof typeof mime) {
   return `attachment; filename="${ascii}.${format}"; filename*=UTF-8''${encoded}.${format}`;
 }
 
-// Only personal, unbound decks qualify. Source-bound projects must use the
-// approved project share path; no data receipt is stripped to make one eligible.
-export function prepareClientFile(deck: PitchDeck): PitchDeck | undefined {
-  if (requiresPitchSourceReplay(deck) || deck.privateBrief || deck.modelWithheld
-    || unsafeClientCopy(deck.title) || hasRestrictedPublishedPitchCopy(deck.title)) return;
-  const slides = deck.slides.map(page => {
-    const copy = { ...page };
-    delete copy.speakerNotes;
-    return copy;
-  });
-  if (slides.some(page => unsafeClientCopy(page) || hasRestrictedPublishedPitchCopy(page) || pitchSlideHasRestrictedData(page))) return;
-  return { title: deck.title, themeId: deck.themeId, language: deck.language, scenario: deck.scenario, tone: deck.tone, slides };
+export function prepareClientFile(deck: PitchDeck, images?: PitchClientImages): PitchDeck | undefined {
+  return clientExportDeck(deck, images);
 }
 
-export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf') {
-  const images = deck.slides.flatMap(pitchSlideImages);
+export async function readClientFileImages(deck: PitchDeck,
+  readBuildingPhotos: (buildingIds: readonly string[]) => Promise<AuthorizedPitchPhoto[]>): Promise<PitchClientImages> {
+  const images = deck.slides.flatMap(pitchSlideImages).filter(media => media !== undefined)
+    .filter(media => media.origin !== 'client-upload');
+  const buildingIds = [...new Set(images.flatMap(media =>
+    media.buildingId && /^data:image\//i.test(media.src) ? [media.buildingId] : []))];
+  const [assets, buildingPhotos] = await Promise.all([
+    images.some(media => isMediaImageUrl(media.src)) ? loadMediaCatalog() : mediaSnapshot,
+    buildingIds.length ? readBuildingPhotos(buildingIds) : [],
+  ]);
+  return { library: new Map(assets.map(asset => [asset.publicUrl, asset])), buildingPhotos };
+}
+
+export function clientFileImagesStillApproved(deck: PitchDeck, current: PitchClientImages) {
+  return deck.slides.flatMap(pitchSlideImages).every(media => !media || (
+    current.library.has(media.src) || current.buildingPhotos.some(photo =>
+      photo.buildingId === media.buildingId && photo.dataUrl === media.src)));
+}
+
+export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf', options: PitchExportOptions = {}) {
+  const visible = options.edition === 'client' ? prepareClientFile(deck, options.clientImages) : deck;
+  if (!visible) return Response.json({ error: '没有可供对客导出的页面。' }, { status: 422, headers: noStore });
+  const images = visible.slides.flatMap(pitchSlideImages);
   if (images.some(image => image && !isPitchExportImageSource(image.src))) {
     return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });
   }
   try {
-    const bytes = await (format === 'pptx' ? exportPitchV2Pptx(deck) : exportPitchV2Pdf(deck));
+    const bytes = await (format === 'pptx' ? exportPitchV2Pptx(visible, options) : exportPitchV2Pdf(visible, options));
     return new Response(Uint8Array.from(bytes), {
       headers: {
         ...noStore,
         'Content-Type': mime[format],
-        'Content-Disposition': attachment(plainPitchText(deck.title), format),
+        'Content-Disposition': attachment(plainPitchText(visible.title), format),
         'X-Content-Type-Options': 'nosniff',
       },
     });

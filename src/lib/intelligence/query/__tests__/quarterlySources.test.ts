@@ -1,3 +1,4 @@
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { readQuarterlyCoverage, describeQuarterlyCoverage } from '../quarterlySources';
@@ -30,7 +31,7 @@ function response() {
 function client(data: unknown = response(), error: unknown = null) {
   const rpc = vi.fn((name: string) => ({
     abortSignal: async () => name === 'ai_query_authority' ? { data: {
-      allowed: true, access_policy: 'admin-only/1', actor_id: id, effective_user_id: id,
+      allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: id, effective_user_id: id,
       session_id: authority.sessionId, policy_version: 'test', permission_revision: revision,
       capabilities: ['query:catalog', 'query:quarter'], fields: ['totalArea', 'netEffectiveRent'],
       all_submarkets: false, submarkets: ['CBD'], all_buildings: false, building_ids: [id],

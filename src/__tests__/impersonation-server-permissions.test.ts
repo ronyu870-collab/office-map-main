@@ -23,13 +23,12 @@ describe('server-side impersonation permission inheritance', () => {
     const leasePage = source('src/app/lease-submission/history/page.tsx');
     const mapBridge = source('src/app/map/MapLeaseTransactionsBridge.tsx');
     const leaseService = source('src/services/leaseTransactionSubmitService.ts');
-    const intelligenceApi = source('src/services/intelligenceApi.ts');
     const oss = source('src/components/OSSManager.tsx');
     const apiClient = source('src/services/apiClient.ts');
 
     expect(headers).toContain("sessionStorage.getItem(STORAGE_KEY)");
     expect(headers).toContain("IMPERSONATION_REQUEST_HEADER = 'X-Colliers-Impersonate-User'");
-    for (const client of [leasePage, mapBridge, leaseService, intelligenceApi, apiClient]) {
+    for (const client of [leasePage, mapBridge, leaseService, apiClient]) {
       expect(client).toContain('withImpersonationHeaders');
     }
     expect(oss).toContain('getImpersonationRequestHeaders');
@@ -41,21 +40,17 @@ describe('server-side impersonation permission inheritance', () => {
     const teamSubmissions = source('src/app/api/lease-submission/team-submissions/route.ts');
     const leaseExport = source('src/app/api/lease-submission/export/route.ts');
     const brokers = source('src/app/api/brokers/route.ts');
-    const intelligence = source('src/lib/intelligence/serverContext.ts');
     const queryAuthority = source('src/lib/intelligence/query/serverAuthority.ts');
 
     expect(leaseRead).toContain('resolveLeaseReadAccess(identity.effectiveRole');
     expect(submissions).toContain("identity.effectiveRole === 'admin'");
     expect(submissions).toContain("query.eq('submitter_id', identity.effectiveUserId)");
-    expect(teamSubmissions).toContain('canViewLeaseTeamSubmissions(identity.effectiveRole)');
+    expect(teamSubmissions).toContain('canReadBusiness(req, identity, supabaseAdmin)');
     expect(leaseExport).toContain("identity.effectiveRole !== 'admin'");
-    expect(brokers).toContain('resolveEffectiveRequestIdentity(req, supabaseAdmin)');
-    expect(intelligence).toContain('verifyQueryIdentity(request, client)');
-    expect(intelligence).toContain('identity.actorId !== identity.effectiveUserId');
-    expect(intelligence).toContain('loadDataAuthority(client, identity, signal)');
+    expect(brokers).toContain("resolveEffectiveRequestIdentity(req, supabaseAdmin, 'business-read')");
     expect(queryAuthority).toContain('request.headers.has(IMPERSONATION_REQUEST_HEADER)');
     expect(queryAuthority).toContain("client.rpc('ai_query_authority'");
-    expect(queryAuthority).toContain("access_policy: z.literal('admin-only/1')");
+    expect(queryAuthority).toContain("access_policy: z.literal('unified-role/1')");
   });
 
   it('prevents the real admin JWT from mutating privileged data while simulation is active', () => {

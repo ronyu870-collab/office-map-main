@@ -23,10 +23,14 @@ import {
   X,
 } from 'lucide-react';
 
+import dynamic from 'next/dynamic';
+import type { LeaseTransaction } from '@/src/types/lease-transaction';
+import { leaseVersions, LeaseVersions, VoidLease, VoidedLeases } from '../components/LeaseAdminActions';
 import { getSessionFast } from '@/src/services/Auth';
 import { IMPERSONATION_REQUEST_HEADER, getImpersonationTargetUserId, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { AppHeader, Button, LoadingState } from '@/src/components/ui';
 
+const LeaseForm=dynamic(()=>import('../components/LeaseTransactionForm').then(m=>m.LeaseTransactionForm),{ssr:false});
 type LeaseReadRecord = {
   read_id: string;
   record_source: 'live' | 'history';
@@ -111,6 +115,13 @@ function DetailItem({ label, value, numeric = false }: { label: string; value: R
 const touchTarget = 'max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11';
 const touchHeight = 'max-sm:min-h-11 pointer-coarse:min-h-11';
 
+function historyEndpoint(params: URLSearchParams | string) {
+  const filters = new URLSearchParams(params);
+  const endpoint = filters.has('company') || filters.has('building')
+    ? '/api/lease-submission/fuzzy-search' : '/api/lease-transactions/read';
+  return endpoint+'?'+filters;
+}
+
 export default function LeaseHistoryPage() {
   const [back, setBack] = React.useState<string>();
   const [preferenceKey, setPreferenceKey] = React.useState('');
@@ -129,6 +140,11 @@ export default function LeaseHistoryPage() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [manager,setManager]=React.useState<{id:string;name:string}|null>(null);
+  const [voided,setVoided]=React.useState(false);
+  const [voidRow,setVoidRow]=React.useState<LeaseReadRecord|null>(null);
+  const [editing,setEditing]=React.useState<LeaseTransaction|null>(null);
+  const [editError,setEditError]=React.useState('');
   const [selectedRecord, setSelectedRecord] = React.useState<LeaseReadRecord | null>(null);
   const [canReadHistory, setCanReadHistory] = React.useState<boolean | null>(null);
   const knownCount = React.useRef<{ key: string; count: number; savedAt: number } | null>(null);
@@ -141,7 +157,7 @@ export default function LeaseHistoryPage() {
     if (signal.aborted) return;
     setCountStatus('loading');
     try {
-      const response = await fetch(`/api/lease-transactions/read?${task.params}`, { headers: task.headers, signal });
+      const response = await fetch(historyEndpoint(task.params), { headers: task.headers, signal });
       const body = await response.json().catch(() => ({}));
       if (signal.aborted) return;
       if (response.status === 401 || response.status === 403 ||
@@ -197,7 +213,7 @@ export default function LeaseHistoryPage() {
         include_count: '0',
       });
       filters.forEach((value, key) => params.set(key, value));
-      const response = await fetch(`/api/lease-transactions/read?${params}`, { headers, signal });
+      const response = await fetch(historyEndpoint(params), { headers, signal });
       const body = await response.json().catch(() => ({}));
       if (signal.aborted) return;
       if (!response.ok || !body.access || !Array.isArray(body.records)) {
@@ -205,6 +221,8 @@ export default function LeaseHistoryPage() {
         throw new Error(body.error || '查询失败');
       }
       const scope: LeaseReadScope = body.access;
+      setManager(session.role==='admin' && scope.effectiveRole==='admin' && !scope.impersonating && !getImpersonationTargetUserId()
+        ? {id:session.user.id,name:session.displayName||'管理员'} : null);
       setCanReadHistory(body?.access?.canReadHistory === true);
       setRecords(body.records);
       observeBusinessReading('LEASE_HISTORY_QUERY','lease-submission',{filters:Object.fromEntries(filters),offset:pageIndex*PAGE_SIZE,record_count:body.records.length,scope:{canReadHistory:scope.canReadHistory},observation:'results_displayed'},'lease_history');
@@ -238,9 +256,10 @@ export default function LeaseHistoryPage() {
     let alive = true;
     const params = new URLSearchParams(window.location.search);
     const context = readHistoryContext(params);
-    setBack(brokerReturn(params.get('back')));
+    const returnPath = brokerReturn(params.get('back'));
     void getSessionFast().then(session => {
       if (!alive) return;
+      setBack(returnPath);
       const target = withImpersonationHeaders().get(IMPERSONATION_REQUEST_HEADER) ?? '';
       const key = session ? `broker-deals:v1:${JSON.stringify([session.user.id, session.role, target])}` : '';
       const saved = key && !context ? readSavedHistory(window.sessionStorage, key + ':recent', session?.role === 'admin' && !target) : null;
@@ -250,7 +269,11 @@ export default function LeaseHistoryPage() {
       setFilters(initial);
       setAppliedFilters(initial);
       void load(starting?.page ?? 0, initial, starting?.detail);
-    }).catch(() => { if (alive) void load(0, context?.filters ?? DEFAULT_FILTERS); });
+    }).catch(() => {
+      if (!alive) return;
+      setBack(returnPath);
+      void load(0, context?.filters ?? DEFAULT_FILTERS);
+    });
     return () => { alive = false; activeRead.current?.abort(); };
   }, [load]);
 
@@ -280,7 +303,7 @@ export default function LeaseHistoryPage() {
     const items: Array<{ key: keyof FilterState | 'years'; label: string }> = [];
     if (appliedFilters.company) items.push({ key: 'company', label: `${appliedFilters.exactCompany ? '同名企业' : '企业'} ${appliedFilters.company}` });
     if (appliedFilters.building) items.push({ key: 'building', label: `楼宇 ${appliedFilters.building}` });
-    if (appliedFilters.source) items.push({ key: 'source', label: sourceLabel(appliedFilters.source) });
+    if (appliedFilters.source !== DEFAULT_FILTERS.source) items.push({ key: 'source', label: sourceLabel(appliedFilters.source) });
     if (appliedFilters.areaMin || appliedFilters.areaMax) {
       items.push({
         key: 'areaMin',
@@ -373,7 +396,7 @@ export default function LeaseHistoryPage() {
         const params = new URLSearchParams(base);
         params.set('limit', String(EXPORT_PAGE));
         params.set('offset', String(offset));
-        const response = await fetch(`/api/lease-transactions/read?${params}`, { headers, signal: controller.signal, cache: 'no-store' });
+        const response = await fetch(historyEndpoint(params), { headers, signal: controller.signal, cache: 'no-store' });
         const body = await response.json();
         if (!response.ok || body.access?.canReadHistory !== true || body.access?.impersonating ||
           body.count !== count || !Array.isArray(body.records) || body.records.length !== Math.min(EXPORT_PAGE, count - offset)) {
@@ -386,12 +409,14 @@ export default function LeaseHistoryPage() {
         }
       }
       const { createHistoryWorkbook } = await import('./exportWorkbook');
-      const { XLSX, book } = await createHistoryWorkbook(records, exportScope);
+      const { workbookBlob } = await import('@/src/lib/excel');
+      const book = await createHistoryWorkbook(records, exportScope);
+      const [file, { default: saveAs }] = await Promise.all([workbookBlob(book), import('file-saver')]);
       controller.signal.throwIfAborted();
       const filename = '筛选成交.xlsx';
       await authorizeCriticalExport('EXPORT_LEASE_TRANSACTIONS', 'lease_history', records.length);
       controller.signal.throwIfAborted();
-      XLSX.writeFile(book, filename, { compression: true });
+      saveAs(file, filename);
       logAction(session.user.email, 'EXPORT_LEASE_TRANSACTIONS', { record_count: records.length, file_name: filename, target_name: filename });
       setExportReview(false);
     } catch (cause) {
@@ -401,6 +426,21 @@ export default function LeaseHistoryPage() {
       if (!controller.signal.aborted) setExportBusy(false);
     }
   };
+  const canManage=manager && canReadHistory && !getImpersonationTargetUserId();
+  const refresh=()=>{
+    knownCount.current=null;
+    setSelectedRecord(null);setRecords([]);
+    void load(page,appliedFilters);
+  };
+  async function editRecord(row:LeaseReadRecord){
+    setEditError('');
+    try {
+      const id=row.read_id.slice(5);
+      const active=(await leaseVersions(id)).find(r=>r.id===id&&r.record_status==='active');
+      if(!active) throw new Error('记录已更新，请刷新列表。');
+      setEditing(active);setSelectedRecord(null);
+    } catch(cause) {setEditError(cause instanceof Error?cause.message:'无法打开记录。')}
+  }
   const headerStatus = loading
     ? '正在读取'
     : error
@@ -424,7 +464,12 @@ export default function LeaseHistoryPage() {
       </header>
 
       <main className="mx-auto max-w-[1800px] px-4 py-4 sm:px-6 sm:py-5">
-        {canReadHistory === true && !getImpersonationTargetUserId() && <div className="mb-2 flex flex-wrap items-center gap-3">
+        {canManage && <div className="mb-2 mr-3 inline-flex flex-wrap items-center gap-3 text-sm">
+          <Button variant="secondary" onClick={()=>setVoided(v=>!v)}>{voided?'返回当前生效':'已作废'}</Button>
+          {editError&&<p role="alert" className="text-red-800">{editError}</p>}
+        </div>}
+        {canManage&&voided?<VoidedLeases onChange={refresh}/>:<>
+        {canReadHistory === true && !getImpersonationTargetUserId() && <div className="mb-2 inline-flex flex-wrap items-center gap-3">
           <LeaseExpiryLink />
           <Button type="button" variant="secondary" disabled={loading || Boolean(error) || !count || count > EXPORT_LIMIT}
             onClick={() => { setExportError(''); setExportReview(true); }}>导出筛选结果</Button>
@@ -460,7 +505,7 @@ export default function LeaseHistoryPage() {
                 <input
                   value={filters.company}
                   onChange={(event) => updateFilter('company', event.target.value)}
-                  placeholder="公司"
+                  placeholder="公司、区域或备注"
                   aria-label="搜索公司名称"
                   className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[13px] outline-none transition-colors placeholder:text-[var(--cd-color-text-secondary)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                 />
@@ -470,7 +515,7 @@ export default function LeaseHistoryPage() {
                 <input
                   value={filters.building}
                   onChange={(event) => updateFilter('building', event.target.value)}
-                  placeholder="楼宇"
+                  placeholder="楼宇或曾用名"
                   aria-label="搜索楼宇名称"
                   className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-8 pr-3 text-[13px] outline-none transition-colors placeholder:text-[var(--cd-color-text-secondary)] focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                 />
@@ -641,6 +686,7 @@ export default function LeaseHistoryPage() {
                       role="button"
                       onClick={() => openAuditedRecord(row)}
                       onKeyDown={(event) => {
+                        if (event.currentTarget!==event.target) return;
                         if (event.key === 'Enter' || event.key === ' ') {
                           event.preventDefault();
                           openAuditedRecord(row);
@@ -656,6 +702,10 @@ export default function LeaseHistoryPage() {
                       </td>
                       <td className="order-1 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] font-semibold text-[var(--cd-color-text-primary)]">{row.company || '—'}</div>
+                        {canManage && row.record_source==='live' && row.read_id.startsWith('live:') && <div className="flex flex-wrap gap-x-3 text-sm font-medium text-[#003e7e] [&_button]:min-h-9 max-md:[&_button]:min-h-11">
+                          <button onClick={event=>{event.stopPropagation();void editRecord(row)}}>编辑</button>
+                          <button className="text-red-800" onClick={event=>{event.stopPropagation();setVoidRow(row)}}>作废 / 删除</button>
+                        </div>}
                       </td>
                       <td className="order-3 col-span-2 min-w-0 align-top md:px-3.5 md:py-3.5">
                         <div className="[overflow-wrap:anywhere] text-[var(--cd-color-text-primary)]">{row.new_building || '—'}</div>
@@ -704,7 +754,10 @@ export default function LeaseHistoryPage() {
             </div>
           </div>
         </section>
+        </>}
       </main>
+      {canManage&&manager&&editing&&<LeaseForm isOpen mode="edit" userId={manager.id} userName={manager.name} initialData={editing} onClose={()=>setEditing(null)} onSubmitSuccess={refresh}/>}
+      {canManage&&voidRow&&<VoidLease id={voidRow.read_id.slice(5)} name={voidRow.company||'成交记录'} onClose={()=>setVoidRow(null)} onChange={refresh}/>}
 
       {selectedRecord ? (
         <>
@@ -736,6 +789,7 @@ export default function LeaseHistoryPage() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
+              {canManage&&selectedRecord.record_source==='live'&&selectedRecord.read_id.startsWith('live:')&&<LeaseVersions key={selectedRecord.read_id} sourceId={selectedRecord.read_id.slice(5)}/>}
               <div className="border-b border-[var(--cd-color-border)] px-5 py-5">
                 <div className="text-[17px] font-semibold tracking-[-0.02em]">{selectedRecord.company || '未标注公司'}</div>
                 <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[13px] text-[var(--cd-color-text-secondary)]">

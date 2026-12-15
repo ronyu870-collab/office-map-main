@@ -75,7 +75,7 @@ describe('core module events in plain Chinese', () => {
     'PPT_STUDIO_EXPORT', 'PITCH_EXPORT', 'PITCH_SHARE_CREATE', 'PITCH_SHARE_UPDATE', 'PITCH_SHARE_REVOKE',
     'PPT_TEAM_SLIDE_MUTATION', 'PPT_TEAM_SLIDE_DELETE', 'PITCH_WORKSPACE_MUTATION', 'PITCH_WORKSPACE_DELETE',
     'RESEARCH_REPORT_EXPORT', 'RESEARCH_AI_GENERATE', 'AI_CONFIG_UPDATE', 'AI_GRANT_UPDATE', 'AI_ARTIFACT_DOWNLOAD',
-    'AI_KNOWLEDGE_MUTATION',
+    'AI_KNOWLEDGE_MUTATION', 'AI_FEEDBACK_REVIEW_UPDATE',
   ])('describes %s in Chinese with and without summary fields', action => {
     for (const outcome of ['success', 'failed', 'denied']) {
       const wording = parseAuditLog(action, { outcome });

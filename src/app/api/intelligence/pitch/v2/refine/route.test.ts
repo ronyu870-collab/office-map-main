@@ -7,6 +7,7 @@ import { layoutPitchPage } from '@/src/lib/pitch-v2/themes';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 
+const traceRpc = vi.fn(() => ({ abortSignal: async () => ({ error: null }) }));
 vi.mock('server-only', () => ({}));
 
 const { write, coordinate, selectEvidence, getMarketTrends, readEvidence, checkPitchAuthority, searchBuildings, readBuildingPhotos, loadMediaCatalog } = vi.hoisted(() => ({
@@ -24,7 +25,7 @@ vi.mock('@/src/lib/pitch-v2/http', () => ({
   pitchVisualWriting: () => ({}),
   pitchFailure: (error: Error) => Response.json({ error: '资料已变化', code: error.message }, { status: 409 }),
   withPitchRequest: (handler: (context: unknown) => Promise<Response>) => (request: Request) => handler({
-    request, actor: { actorId: 'fixture-actor' }, authority: { permissionRevision },
+    request, client: { rpc: traceRpc }, actor: { actorId: 'fixture-actor' }, authority: { permissionRevision },
     ports: () => ({ getMarketTrends, readEvidence, searchBuildings, readBuildingPhotos }),
   }),
 }));
@@ -54,6 +55,9 @@ it('只修改选中的文案块，私密稿件仅送这一槽位', async () => {
     { ...first, points: [{ ...first.points[0], body: '交付后复核验收范围' }, first.points[1]] }, deck.slides[1],
   ] } });
   expect(write).toHaveBeenCalledOnce();
+  expect(traceRpc).toHaveBeenCalledWith('record_ai_trace_v1', { p_run: expect.objectContaining({
+    request_kind: 'ppt_refine', status: 'ok', slide_count: 1, failed_slide_count: 0,
+  }) });
   expect(write.mock.calls[0][0].slots).toEqual([expect.objectContaining({ path: 'points.0.body' })]);
   expect(JSON.stringify(write.mock.calls)).not.toMatch(/未披露|仅供内部核对/);
 });
@@ -112,7 +116,7 @@ it('替换原稿未保存 image 字段的项目默认配图，并保留其他页
     ...payload(), deck: draft, instruction: '更换项目配图', block: { path: 'image', action: 'replace-image' },
   }) }));
   expect(deck.slides[0]).not.toHaveProperty('image');
-  expect(layoutPitchPage(deck, deck.slides[0], 0).marks).toContainEqual(expect.objectContaining({
+  expect(layoutPitchPage(deck, deck.slides[0], 0).marks).not.toContainEqual(expect.objectContaining({
     kind: 'image', media: expect.objectContaining({ src: '/brand/colliers/arch-curved-sky.jpg' }),
   }));
   searchBuildings.mockResolvedValue([{ id: 'approved', name: '云廊中心' }, { id: 'unrelated', name: '云廊二期' }]);
@@ -130,9 +134,7 @@ it('替换原稿未保存 image 字段的项目默认配图，并保留其他页
     expect(checkPitchAuthority).toHaveBeenCalledOnce();
 
     readBuildingPhotos.mockResolvedValue([]);
-    expect(await (await post()).json()).toMatchObject({ affectedSlideIds: ['first'], deck: { slides: [
-      { ...first, image: { src: expect.stringMatching(/^https:/), illustrative: true } }, deck.slides[1],
-    ] } });
+    expect(await (await post()).json()).toMatchObject({ rejected: true, deck: { slides: [first, deck.slides[1]] } });
     expect(loadMediaCatalog).toHaveBeenCalledTimes(2);
 
     expect(await (await post({ ...deck, slides: [{ ...deck.slides[0], locked: true }, deck.slides[1]] })).json()).toMatchObject({ rejected: true });
@@ -291,3 +293,26 @@ it.each(['verified', 'historical', 'tampered-deck', 'hallucinated', 'unauthorize
     }
   },
 );
+
+it('整套精修仅统计失败批次中的可编辑页，区分未开始、已完成及锁页', async () => {
+  const slides = Array.from({ length: 16 }, (_, i) => ({ ...page(i ? 'p' + i : 'first'), ...(i === 1 && { locked: true }) }));
+  coordinate.mockImplementation(({ pages }) => ({ audienceFocus: '管理层', terminology: [],
+    pages: pages.filter((p: { protected: boolean }) => !p.protected).map(({ index }: { index: number }) => ({ index, role: '交付' })) }));
+  write.mockImplementation(async ({ pageIds, onFailure, slots }) => {
+    if (pageIds.includes('first')) { onFailure('json_parse'); return null; }
+    await new Promise(resolve => setTimeout(resolve, 15));
+    return { [slots[0].path]: '确认交付进展' };
+  });
+  const result = await POST(new Request('https://example.test/refine', { method: 'POST', body: JSON.stringify({
+    ...payload(slides), scope: 'deck',
+  }) }));
+  expect(await result.json()).toMatchObject({ rejected: true, deck: { slides } });
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(traceRpc).toHaveBeenCalledWith('record_ai_trace_v1', { p_run: expect.objectContaining({
+    request_kind: 'ppt_refine', status: 'failed', failed_slide_count: 3, retry_count: 0,
+    retry_reasons: [
+      ...[0, 2, 3].map(i => ({ event: 'failed', page_id: slides[i].id, page_number: i + 1, reason: 'json_parse' })),
+      ...[12, 13, 14, 15].map(i => ({ event: 'not_executed', page_id: slides[i].id, page_number: i + 1, reason: 'batch_stopped' })),
+    ],
+  }) });
+});

@@ -1,20 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HomeAiEntry } from '../HomeAiEntry';
 import { readQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
 
-const mocks = vi.hoisted(() => ({ capabilities: vi.fn(), navigate: vi.fn(), legacyLoaded: vi.fn() }));
+const mocks = vi.hoisted(() => ({ capabilities: vi.fn(), navigate: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.navigate }) }));
-vi.mock('@/src/services/trustedQueryClient', () => ({ trustedQueryClient: { capabilities: mocks.capabilities }, queryScopeKey: () => 'session' }));
-vi.mock('../HomeQuery', () => {
-  mocks.legacyLoaded();
-  return { HomeQuery: ({ restoreRequestId }: { restoreRequestId?: string }) => <p>历史会话 {restoreRequestId}</p> };
-});
+vi.mock('@/src/features/colliers-ai/client/http', async importOriginal => ({
+  ...await importOriginal<typeof import('@/src/features/colliers-ai/client/http')>(), fetchAiStatus: mocks.capabilities,
+}));
 const scope = { actorId: 'admin', effectiveId: 'admin', sessionId: 'session', targetId: null };
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
-  mocks.capabilities.mockReset().mockResolvedValue({ enabled: true, newSessionV2: true, permissionRevision: 'first' });
+  mocks.capabilities.mockReset().mockResolvedValue({ enabled: true });
   mocks.navigate.mockReset();
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); });
@@ -38,13 +36,49 @@ it('keeps the modern homepage input focused through renewal and IME and hands of
   const href = new URL(mocks.navigate.mock.calls[0][0], 'https://office.example');
   expect(href.pathname).toBe('/ai');
   expect(readQuestionHandoff(href.searchParams.get('handoff'), scope)).toBe('比较北京办公租金');
-  expect(mocks.legacyLoaded).not.toHaveBeenCalled();
 });
 
-it('loads the older panel when the user explicitly restores a saved request', async () => {
-  const requestId = 'a1234567-1234-4123-8123-123456789abc';
-  sessionStorage.setItem('trusted-query:last:session', requestId);
+it('closes the entry on revocation and never restores old requests', async () => {
   render(<HomeAiEntry scope={scope} />);
-  fireEvent.click(await screen.findByRole('button', { name: '恢复上次' }));
-  expect(await screen.findByText('历史会话 ' + requestId)).toBeVisible();
+  await screen.findByRole('textbox', { name: '输入研究问题' });
+  expect(screen.queryByRole('button', { name: '恢复上次' })).toBeNull();
+  mocks.capabilities.mockResolvedValueOnce({ enabled: false });
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument());
+  expect(screen.queryByText('今天想研究什么？')).not.toBeInTheDocument();
+  expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it('retains the draft on transient errors and prevents submission until access is verified', async () => {
+  render(<HomeAiEntry scope={scope} />);
+  const input = await screen.findByRole('textbox', { name: '输入研究问题' });
+  fireEvent.change(input, { target: { value: '租金走势' } });
+  mocks.capabilities.mockRejectedValueOnce(new Error('offline'));
+  fireEvent.focus(window);
+  await waitFor(() => expect(input).toBeDisabled());
+  expect(input).toHaveValue('租金走势');
+  fireEvent.focus(window);
+  await waitFor(() => expect(input).toBeEnabled());
+  expect(input).toHaveValue('租金走势');
+});
+
+it('keeps character input, focus, selection and IME across pending and result updates', async () => {
+  render(<HomeAiEntry scope={scope} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '输入研究问题' });
+  input.focus();
+  let finish!: (value: { enabled: boolean }) => void;
+  mocks.capabilities.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  fireEvent.focus(window);
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: '北京租金' } });
+  input.setSelectionRange(2, 4);
+  expect(input).toHaveFocus();
+  await act(async () => { finish({ enabled: true }); });
+  expect(screen.getByRole('textbox', { name: '输入研究问题' })).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('北京租金');
+  expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input);
 });

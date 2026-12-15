@@ -35,7 +35,7 @@ jobs:
       full_only: ${{ steps.scope.outputs.full_only }}
       map_browser: ${{ steps.scope.outputs.map_browser }}
       ai_browser: ${{ steps.scope.outputs.ai_browser }}
-      legacy_ai_browser: ${{ steps.scope.outputs.legacy_ai_browser }}
+      home_ai_browser: ${{ steps.scope.outputs.home_ai_browser }}
       ai_v2_browser: ${{ steps.scope.outputs.ai_v2_browser }}
       ai_v2_scenarios: ${{ steps.scope.outputs.ai_v2_scenarios }}
       browser_mode: ${{ steps.scope.outputs.browser_mode }}
@@ -145,6 +145,8 @@ jobs:
       - name: Typecheck
         if: ${{ needs.changes.outputs.affected_only != 'true' }}
         run: npm run typecheck
+      - name: Check business copy
+        run: node scripts/verification/copy-hygiene-scan.mjs
       - name: Check schema dictionary catalog and search index
         run: node scripts/generate-schema-dictionary.mjs --check
       - name: Lint
@@ -154,7 +156,7 @@ jobs:
         if: ${{ needs.changes.outputs.affected_only != 'true' }}
         run: npm run test
       - name: Offline AI evaluation (affected module)
-        if: ${{ needs.changes.outputs.legacy_ai_browser == 'true' }}
+        if: ${{ needs.changes.outputs.home_ai_browser == 'true' }}
         run: npm run test:ai-eval
       - name: Cache Next.js compiler
         if: ${{ needs.changes.outputs.post_merge != 'true' }}
@@ -180,7 +182,7 @@ jobs:
         shell: bash
         env:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
-          LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
+          HOME_AI_BROWSER: ${{ needs.changes.outputs.home_ai_browser }}
           AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
           AI_V2_SCENARIOS: ${{ needs.changes.outputs.ai_v2_scenarios }}
           LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
@@ -200,9 +202,8 @@ jobs:
             node scripts/verification/verify-map-workspace.mjs http://127.0.0.1:3210
             node scripts/verification/verify-map-continuity.mjs http://127.0.0.1:3210
           fi
-          if [ "$LEGACY_AI_BROWSER" = true ]; then
+          if [ "$HOME_AI_BROWSER" = true ]; then
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
-            HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           fi
           if [ "$AI_V2_BROWSER" = true ] || [ -n "$AI_V2_SCENARIOS" ]; then
             bash scripts/verification/install-postgrest.sh
@@ -292,7 +293,6 @@ jobs:
           node supabase/tests/pitch-studio/library.mjs
           node supabase/tests/pitch-studio/business.mjs
           node supabase/tests/pitch-studio/workspace.mjs
-          node supabase/tests/pitch-studio/ai.mjs
           node supabase/tests/pitch-studio/admin-default.mjs
         env:
           PITCH_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
@@ -319,6 +319,11 @@ jobs:
 
       - name: Real PostgreSQL 17 atomic lease transfer and audit regressions
         run: node supabase/tests/lease-transfer-safety/run.mjs
+        env:
+          LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
+      - name: Real PostgreSQL 17 quarterly publication and lease version regressions
+        run: node supabase/tests/phase0-foundations/run.mjs
         env:
           LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
 
@@ -352,6 +357,12 @@ jobs:
 
       - name: Install isolated backup regression tools
         run: bash scripts/backup/install-ci-tools.sh server
+
+      - name: Isolated PostgreSQL 17 share and legacy cleanup contracts
+        run: node --test scripts/verification/phase27-pg17.node-test.mjs
+
+      - name: Isolated PostgreSQL 17 company registry and quarterly publication contracts
+        run: node --test scripts/verification/phase6-pg17.node-test.mjs
 
       - name: Encrypted backup and fresh PostgreSQL 17 restore regressions
         run: |
@@ -562,6 +573,13 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Unified system configuration and role permissions on PostgreSQL 17
+        run: node supabase/tests/pitch-studio/unified.mjs
+        env:
+          PITCH_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+
+      - name: Check business copy
+        run: node scripts/verification/copy-hygiene-scan.mjs
       - name: Check schema dictionary catalog and search index
         run: node scripts/generate-schema-dictionary.mjs --check
 
@@ -612,7 +630,6 @@ jobs:
           node scripts/performance/verify-summary.mjs
           node scripts/performance/verify-capture.mjs
           node scripts/performance/verify-api-server-timing.mjs
-          node scripts/performance/verify-intelligence-pipeline.mjs
           node --experimental-strip-types scripts/performance/verify-auth-transitions.mjs
           node scripts/verification/verify-building-photos.mjs
           node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3210 > "$RUNNER_TEMP/performance-server.log" 2>&1 &
@@ -626,7 +643,6 @@ jobs:
           node scripts/performance/verify-anonymous.mjs http://127.0.0.1:3210
           node scripts/performance/verify-home-cold-start.mjs http://127.0.0.1:3210
           node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
-          HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           COLLIERS_AI_V2_PREVIEW_DIR="$RUNNER_TEMP/colliers-ai-v2-preview" node scripts/verification/colliers-ai-v2-browser.mjs http://127.0.0.1:3210
           (
             export COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1
@@ -638,10 +654,6 @@ jobs:
             npm install --prefix "$RUNNER_TEMP/promptfoo" --no-save --no-package-lock --no-audit --no-fund promptfoo@0.126.0
             OPS_PROMPTFOO_BIN="$RUNNER_TEMP/promptfoo/node_modules/.bin/promptfoo" node scripts/verification/colliers-ai-v2-e2e.mjs --operations
           )
-          HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
-          for zoom in 1.25 2; do
-            HOME_QUERY_MENU_ONLY=1 HOME_QUERY_P2_WIDTHS=1280 HOME_QUERY_P2_BROWSER_ZOOM="$zoom" HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-menus/zoom-$zoom" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
-          done
           node scripts/performance/verify-admin-ledger-first-open.mjs http://127.0.0.1:3210
           node scripts/performance/verify-home-cold-start.mjs --prefetch-policy http://127.0.0.1:3210
           node scripts/performance/verify-compare-read.mjs http://127.0.0.1:3210
@@ -674,7 +686,6 @@ jobs:
           node scripts/performance/verify-admin-user-directory.mjs http://127.0.0.1:3210
           node scripts/performance/verify-display-overrides.mjs http://127.0.0.1:3210
           node scripts/performance/verify-quarterly-reference.mjs http://127.0.0.1:3210
-          node scripts/performance/verify-proposal-read.mjs http://127.0.0.1:3210
           node scripts/verification/verify-occupier-report.mjs http://127.0.0.1:3210
           node scripts/verification/verify-lease-expiry.mjs http://127.0.0.1:3210
           node scripts/verification/lease-expiry-timeline-browser.mjs http://127.0.0.1:3210
@@ -684,7 +695,7 @@ jobs:
         shell: bash
         env:
           MAP_BROWSER: ${{ needs.changes.outputs.map_browser }}
-          LEGACY_AI_BROWSER: ${{ needs.changes.outputs.legacy_ai_browser }}
+          HOME_AI_BROWSER: ${{ needs.changes.outputs.home_ai_browser }}
           AI_V2_BROWSER: ${{ needs.changes.outputs.ai_v2_browser }}
           AI_V2_SCENARIOS: ${{ needs.changes.outputs.ai_v2_scenarios }}
           LEASE_TEST_PG_PORT: ${{ job.services.postgres.ports[5432] }}
@@ -704,9 +715,8 @@ jobs:
             node scripts/verification/verify-map-workspace.mjs http://127.0.0.1:3210
             node scripts/verification/verify-map-continuity.mjs http://127.0.0.1:3210
           fi
-          if [ "$LEGACY_AI_BROWSER" = true ]; then
+          if [ "$HOME_AI_BROWSER" = true ]; then
             node scripts/verification/home-entry-browser.mjs after http://127.0.0.1:3210
-            HOME_QUERY_P2_BUILD_MODE=production HOME_QUERY_P2_EVIDENCE_DIR="$RUNNER_TEMP/colliers-ai-experience-p2" node scripts/verification/home-query-experience-p2-browser.mjs after http://127.0.0.1:3210
           fi
           if [ "$AI_V2_BROWSER" = true ] || [ -n "$AI_V2_SCENARIOS" ]; then
             export COLLIERS_AI_V2_LIVE_MODEL=0 COLLIERS_AI_V2_USE_CI_PG=1 POSTGREST_PATH="$RUNNER_TEMP/permission-gateway/postgrest"
@@ -810,7 +820,7 @@ jobs:
           supabase start --workdir "$RUNNER_TEMP/ai-query-auth-integration" -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/ai-query-auth-start.log" 2>&1
           supabase status --workdir "$RUNNER_TEMP/ai-query-auth-integration" -o json > "$RUNNER_TEMP/ai-query-auth-status.json"
           chmod 600 "$RUNNER_TEMP/ai-query-auth-status.json"
-      - name: Verify real login, HTTP audit, query and revocation
+      - name: Verify real login, HTTP audit, management and revocation
         shell: bash
         run: |
           AI_QUERY_AUTH_ALLOW_LOCAL=disposable AI_QUERY_AUTH_STATUS="$RUNNER_TEMP/ai-query-auth-status.json" node scripts/verification/verify-ai-query-auth.mjs

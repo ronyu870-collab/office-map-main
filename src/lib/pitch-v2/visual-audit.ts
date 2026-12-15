@@ -450,8 +450,8 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
       });
     }
     const missingEditorialImage = (slide.kind === 'cover' && slide.variant === 'atelier-editorial' && !slide.image)
-      || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image))
-      || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => !slide[key]));
+      || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => slide[key])
+        && monographImageSlots.some(key => !slide[key]));
     const brokenImage = [...pitchSlideImages(slide), ...(slide.kind === 'cover' ? [deck.clientLogo] : [])]
       .some(image => image && (!isPlausiblePitchImage(image.src) || failedImages?.has(image.src) || failedImages?.has(pitchImageProbeKey(image))));
     if (missingEditorialImage || brokenImage) {
@@ -894,7 +894,7 @@ function visualAlternatives(slide: PitchSlide): readonly string[] {
 }
 
 function textOnlyDocumentScenarios(deck: PitchDeck, slide: PitchSlide) {
-  if (deck.scenario !== 'general-document' || slide.kind !== 'scenario-options' || slide.criteria?.length
+  if (deck.scenario !== 'general-business' && deck.scenario !== 'general-document' || slide.kind !== 'scenario-options' || slide.criteria?.length
     || slide.scenarios.some(item => item.recommended || visiblePitchCopy(item.metric) || visiblePitchCopy(item.timing)
       || [...item.benefits, ...item.considerations].some(visiblePitchCopy))) return;
   return slide.scenarios.map(({ name, headline }) => ({ heading: name, body: headline }));

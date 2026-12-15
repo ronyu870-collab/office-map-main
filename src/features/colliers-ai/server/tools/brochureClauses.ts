@@ -162,6 +162,13 @@ export function buildBrochureMatrix(
   };
 }
 
+export function modelBrochureCitations(citations: readonly KnowledgeCitation[]): KnowledgeCitation[] {
+  return citations.flatMap(citation => {
+    const passages = citation.passages.filter(passage => passage.modelAllowed);
+    return passages.length ? [{ ...citation, passages }] : [];
+  });
+}
+
 export async function resolveBrochureBuildingNames(
   context: BusinessQueryContext,
   input: ToolInput,

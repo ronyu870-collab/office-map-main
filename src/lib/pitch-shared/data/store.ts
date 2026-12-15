@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { verifyQueryIdentity, type VerifiedQueryIdentity } from '@/src/lib/intelligence/query/serverAuthority';
+import { loadDataAuthority, verifyQueryIdentity, type VerifiedQueryIdentity } from '@/src/lib/intelligence/query/serverAuthority';
 import { fileReferenceSchema, type FileReference } from '../contracts/file-reference';
 import { createHash } from 'node:crypto';
 
@@ -10,7 +10,7 @@ export function pitchDependencies(): PitchDependencies {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) throw new Error('PITCH_UNAVAILABLE');
   return { client: createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false },
-    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(15000)]) }) } }), enabled: process.env.PITCH_STUDIO_ENABLED === 'true' };
+    global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), AbortSignal.timeout(15000)]) }) } }), enabled: true };
 }
 export async function authorizePitch(request: Request, dependencies: PitchDependencies, onVerified?: (identity: VerifiedQueryIdentity) => void): Promise<PitchContext> {
   // Reject all simulation headers, including self-targeting. A pilot must never
@@ -18,6 +18,7 @@ export async function authorizePitch(request: Request, dependencies: PitchDepend
   const identity = await verifyQueryIdentity(request, dependencies.client);
   onVerified?.(identity);
   if (!dependencies.enabled) throw new Error('PITCH_DENIED');
+  await loadDataAuthority(dependencies.client, identity, request.signal, 'pitch');
   return { client: dependencies.client, identity, signal: AbortSignal.any([request.signal, AbortSignal.timeout(30000)]) };
 }
 export async function pitchRpc(ctx: PitchContext, input: Record<string, unknown>): Promise<unknown> {

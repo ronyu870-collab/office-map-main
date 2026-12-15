@@ -108,7 +108,7 @@ export async function inspectPitchVisuals(context: InspectionContext, deck: Pitc
     const readiness = briefImageModelStatus(control, actor.actorId);
     if (readiness !== 'ready') return { status: 'unavailable', reason: readiness, ...empty };
     const model = controlledSdkModel({ client, identity: actor, control, requestId, signal, checkAuthority,
-      classification: 'internal', visionOnly: true, workload: 'pitch-writing', pitchPermissionRevision: authority.permissionRevision });
+      classification: 'internal', visionOnly: true, nativeJson: true, workload: 'pitch-writing', pitchPermissionRevision: authority.permissionRevision });
     const { image, maskedPhotos } = await buildPitchVisualInspectionMosaic(deck, samples);
     signal.throwIfAborted();
     await audit.receive({ requestId, submittedText: '', plan: { operation: 'pitch_visual_inspect' }, authority,

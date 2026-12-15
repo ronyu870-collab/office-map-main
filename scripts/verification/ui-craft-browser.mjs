@@ -22,7 +22,7 @@ try {
       const url = new URL(route.request().url());
       if (url.origin === base.origin) {
         if (url.pathname === '/api/lease-transactions/read') return route.fulfill({ json: { records: [], count: 0, access: { canReadHistory: true, effectiveRole: 'admin', effectiveSource: 'all', impersonating: false } } });
-        if (url.pathname === '/api/intelligence/query/capabilities') return route.fulfill({ json: { enabled: false } });
+        if (url.pathname === '/api/v2/ai/status') return route.fulfill({ json: { enabled: false } });
         return url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
       }
       if (url.origin !== 'https://example.supabase.co') return route.abort();

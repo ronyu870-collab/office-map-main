@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const services = vi.hoisted(() => ({
-  session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(), older: vi.fn(),
+  search: vi.fn(), session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(), older: vi.fn(),
 }));
 vi.mock('next/navigation', () => {
   const router = { replace: services.replace };
@@ -14,7 +14,7 @@ vi.mock('next/dynamic', () => ({ default: () => ({ onSubmitSuccess }: { onSubmit
 ) }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: services.session }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({
-  getWeeklyProgress: services.progress, getMySubmissions: services.submissions,
+  searchMySubmissions:services.search, getWeeklyProgress: services.progress, getMySubmissions: services.submissions,
   getAllSubmissions: services.team, getAllBrokers: vi.fn(), readOwnLeaseForRecovery: services.older,
 }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
@@ -40,6 +40,32 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('租赁成交工作区独立读取', () => {
+  it('keeps personal search focused through fuzzy results, clearing and tab changes', async () => {
+    services.search.mockResolvedValueOnce([{ ...record, company:'数据库匹配' }]).mockResolvedValueOnce([]);
+    render(<LeaseSubmissionPage />);
+    await screen.findByText(record.company);
+    const input = screen.getByRole('searchbox',{name:'搜索我的提交'}) as HTMLInputElement;
+    input.focus();
+    fireEvent.compositionStart(input);
+    fireEvent.change(input,{target:{value:'合'}});
+    fireEvent.compositionEnd(input);
+    input.setSelectionRange(1,1);
+    expect(await screen.findByText('数据库匹配')).toBeVisible();
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(1);
+    fireEvent.change(input,{target:{value:'合并'}});
+    expect(await screen.findByText('没有匹配的成交')).toBeVisible();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('合并');
+    fireEvent.change(input,{target:{value:''}});
+    expect(screen.getByText(record.company)).toBeVisible();
+    fireEvent.keyDown(screen.getByRole('tab',{name:'我的提交'}),{key:'ArrowRight'});
+    expect(screen.getByRole('tab',{name:'团队汇总'})).toHaveFocus();
+    expect(screen.getByText('Team rows')).toBeVisible();
+    fireEvent.click(screen.getByRole('tab',{name:'我的提交'}));
+    expect(screen.getByRole('searchbox')).toBe(input);
+  });
+
   it('renders a team monitoring link in the mobile header for admins', async () => {
     services.session.mockResolvedValue({ user: { id: 'synthetic-user' }, displayName: '合成账号', role: 'admin' });
     render(<LeaseSubmissionPage />);
@@ -121,7 +147,9 @@ describe('租赁成交工作区独立读取', () => {
     services.team.mockReturnValue(held.promise);
     render(<LeaseSubmissionPage />);
     expect(await screen.findByText(record.company)).toBeInTheDocument();
-    expect(screen.getByText('正在加载团队成交数据…')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab',{name:'团队汇总'}));
+    expect(screen.getByText('正在加载团队成交数据…')).toBeVisible();
+    expect(screen.getByText(record.company)).not.toBeVisible();
     await act(async () => held.resolve([]));
     expect(screen.getByText('Team rows')).toBeInTheDocument();
   });

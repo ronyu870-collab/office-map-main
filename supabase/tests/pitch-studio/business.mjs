@@ -374,7 +374,7 @@ try {
    const { loadDataAuthority } = require('../../../src/lib/intelligence/query/serverAuthority.ts');
    const { readQuerySnapshots } = require('../../../src/lib/intelligence/query/snapshotReader.ts');
    const { createRpcAuditPort } = require('../../../src/lib/intelligence/query/auditStore.ts');
-   const { queryHttpDependencies } = require('../../../src/lib/intelligence/query/http.ts');
+   const { queryHttpDependencies } = require('../../../src/lib/intelligence/query/dependencies.ts');
    const { reviewHandoff, startHandoff } = require('../../../src/lib/pitch/workspace/handoff.ts');
    const { runWorkspaceTask, getWorkspace } = require('../../../src/lib/pitch/workspace/workflow.ts');
    const { readDocumentBindings, previewDataRefresh, applyDataRefresh } = require('../../../src/lib/pitch/workspace/documentBindings.ts');

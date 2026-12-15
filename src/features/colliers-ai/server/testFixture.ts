@@ -1,3 +1,4 @@
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { createHash } from 'node:crypto';
 import type { KnowledgePassage } from '@/src/lib/shared-intelligence/knowledge';
 import { vi } from 'vitest';
@@ -39,7 +40,7 @@ export function requestFor(path: string, value?: unknown, options: { actor?: str
 }
 
 export const dataAuthority: DataAuthority = {
-  ...identity(), policyVersion: 'v2-test-policy', permissionRevision: revision,
+  ...identity(), permissions: { ...permissionFixture(), isImpersonating: false }, policyVersion: 'v2-test-policy', permissionRevision: revision,
   sessionActive: true, grants: ['query:catalog', 'query:quarter', 'query:brochure', 'export:internal'],
   fields: ['height', 'totalArea', 'netEffectiveRent', 'vacantArea'], allBuildings: true, allSubmarkets: true, buildingIds: [], submarkets: [],
 };
@@ -69,7 +70,7 @@ function makeKnowledgeFixture() {
 }
 
 export function fixture() {
-  const settings: { revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
+  const settings: { role?: 'admin' | 'editor'; leaseOff?: boolean; revoke: boolean; revision: string; detail: boolean; export: boolean; catalog: boolean; height: string;
     statusRevision?: string; failAuditKind?: string; indexUpsert: boolean; failIndexWrite: boolean;
     failTitleWrite?: boolean; missingCbdRent?: boolean;
     beforeTurnUpload?: () => Promise<void>; singleMetricPeriod?: boolean; missingMetricPeriod?: typeof q2; submarketProfileMarkets?: string[];
@@ -79,7 +80,7 @@ export function fixture() {
     noFormalPeriods?: boolean; truncatedPeriods?: boolean; stackingDenied?: boolean; stackingMaxBuildings?: number;
     stackingAuthorizedBuildings?: string[];
     stackingPolicy?: (ids: string[]) => { revision?: string; export?: boolean };
-    expiryItems?: Record<string, unknown>[];
+    expiryItems?: Record<string, unknown>[]; includeHistoricalDeals?: boolean; historicalDealsOverLimit?: boolean;
     coverageCounts?: { rent: number; vacancy: number; combined: number } } =
     { revoke: false, revision, detail: true, export: true, catalog: true, height: '210', indexUpsert: true, failIndexWrite: false };
   const knowledge = makeKnowledgeFixture();
@@ -97,6 +98,7 @@ export function fixture() {
   const rpc = vi.fn((name: string, args: Record<string, unknown>) => {
     calls.push({ name, args });
     const response = (data: unknown) => ({ abortSignal: async () => ({ data, error: null }) });
+    if (name === 'record_ai_trace_v1') return response(null);
     if (name === 'save_ai_turn_feedback') {
       const key = JSON.stringify([args.p_actor, args.p_message]);
       const previous = feedback.get(key);
@@ -106,7 +108,9 @@ export function fixture() {
     }
     if (name === 'pitch_v2_team_has_access') return response(true);
     if (name === 'ai_query_authority' || name === 'pitch_query_authority') {
-      return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'admin-only/1',
+      const permission_context = permissionFixture(settings.role, true);
+      if (settings.leaseOff) permission_context.config.module_flags.lease_expiry = 'off';
+      return response(settings.revoke ? { allowed: false } : { allowed: true, access_policy: 'unified-role/1', permission_context,
         actor_id: args.p_actor, effective_user_id: args.p_effective, session_id: args.p_session,
         policy_version: dataAuthority.policyVersion, permission_revision: settings.revision, capabilities: dataAuthority.grants.filter(grant =>
           (settings.export || grant !== 'export:internal') && (settings.catalog || grant !== 'query:catalog')),
@@ -128,7 +132,7 @@ export function fixture() {
         .map(row => ({ ...row, grade: 'A', is_active: true, tracking_scope: 'tracked', version: revision,
           metrics: fields.some(field => field !== 'height') ? periods.filter(period =>
             (period.year !== settings.missingMetricPeriod?.year || period.quarter !== settings.missingMetricPeriod.quarter)
-            && (!settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter)).map(period => ({ id: row.id + '-q' + period.quarter,
+            && (!settings.singleMetricPeriod || period.year === q2.year && period.quarter === q2.quarter)).map(period => ({ id: row.id + '-' + period.year + '-q' + period.quarter,
             year: period.year, quarter: period.quarter, version: revision, recorded_at: null, values: project(fields.filter(field => field !== 'height'), row.id, period) })) : [],
           brochures: fields.includes('height') ? [{ id: row.id + '-brochure', version: revision, recorded_at: null, values: project(['height'], row.id) }] : [],
         }));
@@ -148,9 +152,19 @@ export function fixture() {
         read_at: date, inventory_time: 'current_catalog', fields, truncated: settings.truncatedPeriods ?? false,
         periods: settings.noFormalPeriods ? [] : rentPeriods ?? (settings.singleMetricPeriod && !fields.includes('vacantArea') ? [q2, q3] : [q2]) });
     }
-    if (name === 'ai_lease_research_snapshot') return response({ allowed: true, version: 'lease-research/1',
-      permission_revision: settings.revision, sources: ['live', 'history'], details: settings.detail, financials: false,
-      export: settings.export, minGroupSize: 3, rows: leaseRecords, links: [] });
+    if (name === 'ai_lease_research_snapshot') {
+      const source = args.p_source;
+      if (source !== 'live' && source !== 'history' && source !== 'combined') return response({ allowed: false });
+      if (source !== 'live' && settings.role === 'editor') return response({ allowed: false });
+      if (source !== 'live' && settings.historicalDealsOverLimit) return response({ allowed: true, over_limit: true });
+      const live = source === 'history' ? [] : leaseRecords;
+      const history = source !== 'live' && settings.includeHistoricalDeals
+        ? [{ ...leaseRecords[0], id: 'history:' + uuid(300), source: 'history', area: '1700' }] : [];
+      return response({ allowed: true, version: 'lease-research/1', permission_revision: settings.revision,
+        sources: source === 'combined' ? ['live', 'history'] : [source],
+        details: settings.role !== 'editor' && settings.detail, financials: false,
+        export: settings.export, minGroupSize: 3, rows: [...live, ...history], links: [] });
+    }
     if (name === 'ai_lease_expiry_leads') return response(settings.detail
       ? { allowed: true, leaseRevision: settings.revision, windowEnd: '2027-01-31', items: settings.expiryItems ?? [] }
       : { allowed: false });
@@ -175,6 +189,7 @@ export function fixture() {
       const dossier = buildings.filter(row => buildingIds?.includes(row.id)).map(row => ({
         id: row.id, buildingId: row.id, name: row.name,
         data: [record('buildings', { name: row.name, submarket: row.submarket, grade: 'A' }, row.id),
+          ...(fields?.includes('metro') ? [record('building_brochure_data', { metro: '地铁2号线', leed: '金级', delivery: '精装' }, row.id)] : []),
           ...(fields?.includes('height') ? [record('building_brochure_data', { height: '210' }, row.id)] : [])],
       }));
       const profiles = submarketProfiles.filter(row => submarkets?.includes(String(row.submarket))).map(row => ({
@@ -236,7 +251,7 @@ export function fixture() {
     if (name === 'ai_knowledge_access') return response({ allowed: true, revision: settings.revision,
       documents: [{ id: documentId, buildingId, title: '合成楼书', version: revision, sha256: revision, mime: 'application/pdf',
         size: 512, date: null, updatedAt: date, online: true, indexed: false }] });
-    if (name === 'ai_control_runtime') return response(control);
+    if (name === 'ai_control_runtime') return response({ ...control, permission_context: { ...permissionFixture(), aiPaused: control.paused } });
     if (name === 'pitch_model_budget') return response({
       allowed: args.p_action !== 'reserve' || settings.pitchExternalAi !== false,
     });

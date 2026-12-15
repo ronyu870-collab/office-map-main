@@ -1,5 +1,8 @@
 'use client';
 
+import ui from './studio.module.css';
+import { layoutGuide, pitchLayoutCatalog } from '@/src/lib/pitch-v2/layout-catalog';
+import { designSpec, themeIds } from '@/src/lib/shared-intelligence/design/spec';
 import { visionReadinessMessage, visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
 
 import { isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
@@ -22,6 +25,7 @@ import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/c
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
+import { retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
 import { pitchMediaBlock, pitchMediaBlockPaths } from '@/src/lib/pitch-v2/deck-media';
 import { currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -36,7 +40,7 @@ import { auditPitchDeck, hasPitchVisualRegression, healPitchDeckSync, splitPitch
 import { SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
 import { CanvasIntelligence, type CanvasBlock, type CanvasBlockAction } from './CanvasIntelligence';
 import { DeckOverview } from './DeckOverview';
-import { createSlide, illustrateSlideTemplates, variantSlide } from './slide-templates';
+import { classicSlideChoice, createSlide, illustrateSlideTemplates, variantSlide } from './slide-templates';
 import { LayoutThumbnail } from './LayoutThumbnail';
 import { deliveryComparison, applyPitchCriticPatch, inspectPitchDelivery, inspectPitchBeforeSend, type PitchCriticResult } from '@/src/lib/pitch-v2/executive-critic';
 import { pitchVisualInspectionLabel, pitchVisualInspectionResultSchema, type PitchVisualInspectionFinding, type PitchVisualInspectionResult } from '@/src/lib/pitch-v2/visual-inspection-contract';
@@ -55,11 +59,10 @@ import { applyPitchTheme } from '@/src/lib/pitch-v2/theme-covers';
 import { themeNames, slideNames } from './labels';
 
 const slideGroups = [
-  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'value-proposition', 'key-points', 'timeline', 'workstream-roadmap', 'team-roster', 'credentials-team', 'closing-contact'] },
-  { name: '数据与决策', kinds: ['executive-summary', 'market-overview', 'scenario-options', 'chart-insight', 'kpi-showcase', 'decision-matrix', 'positioning-matrix'] },
-  { name: '项目展示', kinds: ['project-highlights', 'spotlight', 'dual-showcase', 'case-study', 'property-gallery', 'comparison', 'location-schematic', 'stacking-plan', 'mep-esg', 'monograph-spread'] },
-  { name: '财务与自由', kinds: ['cost-model', 'fee-structure', 'freeform', 'cost-waterfall', 'renewal-relocation'] },
-  { name: '咨询图示', kinds: ['process-flow', 'funnel-stages', 'matrix-2x2', 'layered-architecture', 'pros-cons-split'] },
+  { name: '开篇与结构', kinds: ['cover', 'agenda', 'key-points', 'timeline', 'closing-contact'] },
+  { name: '数据与决策', kinds: ['executive-summary', 'chart-insight'] },
+  { name: '项目展示', kinds: ['spotlight', 'comparison'] },
+  { name: '财务与自由', kinds: ['cost-model', 'freeform', 'cost-waterfall'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
 const isRetrievedPage = (id: string) => id.startsWith(PITCH_EVIDENCE_PAGE_ID);
@@ -337,10 +340,10 @@ function ThemeMenu({ themeId, onChange }: { themeId: PitchThemeId; onChange: (id
     {themeNames[themeId]}<ChevronDown size={14} aria-hidden="true" />
   </>}><div role="group" aria-label="方案配色">
     {pitchThemeIds.map(id => {
-      const { accent, darkSurface, darkAccent } = pitchThemes[id];
+      const { accent, soft, canvas } = pitchThemes[id];
       return <button type="button" key={id} aria-pressed={themeId === id} onClick={() => onChange(id)}>
         <span className={styles.swatches} aria-hidden="true">
-          {[darkSurface, accent, darkAccent].map(color => <span key={color} className={styles.swatch} style={{ background: color }} />)}
+          {[canvas, soft, accent].map(color => <span key={color} className={styles.swatch} style={{ background: color }} />)}
         </span>
         {themeNames[id]}
         {themeId === id && <Check size={16} aria-hidden="true" />}
@@ -790,7 +793,7 @@ export function PitchGenerationPreview({ outline, pages, writing, retrying, navi
     '--work-bg': theme.canvas, '--work-surface': theme.surface, '--work-ink': theme.ink,
     '--work-muted': theme.secondary, '--work-line': theme.line, '--brand': theme.accent, '--selected': theme.highlightSoft,
   } as CSSProperties;
-  return <main className={styles.studio} style={colors} data-editorial="true">
+  return <main className={styles.studio+" "+ui.streaming} style={colors} data-editorial="true">
     <div className={styles.workspace} data-draft>
       <div className={styles.workspaceTools}>
         {navigation}
@@ -818,9 +821,10 @@ export function PitchGenerationPreview({ outline, pages, writing, retrying, navi
                 <button type="button" className={styles.pageLink} aria-current={id === active ? 'page' : undefined}
                   onClick={() => { setSelected(id); setDirectoryOpen(false); onSelect?.(id); }}>
                   <span className={styles.pageIndex}>{index + 1}</span>
+                  {ready && <div className={ui.mini}><SlideFrame thumbnail page={presentationPageFromSlide({...outline,slides:[ready.slide]},index,ready.slide)}/></div>}
                   <span className={styles.pageDescription}>
                     <strong>{plainPitchText(ready?.slide.title ?? title)}</strong>
-                    <span>{ready ? ready.fallback ? '保留原稿 · 可重试' : '已就绪' : retrying?.has(id) ? '局部自愈中' : writing?.has(id) ? '并发撰写中' : '待生成'}</span>
+                    <span>{ready ? ready.fallback ? '异常 · 可重试' : '已完成' : retrying?.has(id) ? '正在重试' : writing?.has(id) ? '生成中' : '待生成'}</span>
                   </span>
                 </button>
                 {ready?.fallback && onRetryPage && <button type="button" className={styles.button} disabled={requestedRetries.has(id)}
@@ -896,6 +900,13 @@ export function PitchStudioV2Preview({
   const returningFromPresentation = useRef(false);
   const [busy, setBusy] = useState<ExportFormat | 'sync' | 'refine' | 'retry' | null>(null);
   const [message, setMessage] = useState('');
+  const [retryTask, setRetryTask] = useState<{ deck: PitchDeck; message: string; run: () => void }>();
+  function reportFailure(error: unknown, fallback: string, run: () => void) {
+    const message = error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)
+      && !/[a-f0-9]{32,}|\b(?:SQL|RPC|HTTP)\b/i.test(error.message) ? error.message : fallback;
+    setMessage(message);
+    setRetryTask({ deck, message, run });
+  }
   const [notice, setNotice] = useState('');
   const retryRequest = useRef<AbortController | null>(null);
   const [retryScope, setRetryScope] = useState<'slide' | 'deck'>('slide');
@@ -951,7 +962,7 @@ export function PitchStudioV2Preview({
   useEffect(() => { onActiveSlideChange?.(active.id); }, [active.id, onActiveSlideChange]);
   const pendingRefine = refinePreview?.sourceSlideId === active.id ? refinePreview : null;
   const improvements = useMemo(() => pendingRefine?.visualRepair ? deliveryComparison(deck, pendingRefine.deck,
-    downloadPlan?.scenario === 'general-document' ? downloadPlan.prompt : undefined) : undefined, [deck, pendingRefine, downloadPlan]);
+    (downloadPlan?.scenario === 'general-document' || downloadPlan?.scenario === 'general-business') ? downloadPlan.prompt : undefined) : undefined, [deck, pendingRefine, downloadPlan]);
   const structuralPreview = pendingRefine && pageChanges(deck, pendingRefine.deck);
 
   const staleRefine = pendingRefine !== null && pendingRefine.revision !== revision;
@@ -988,16 +999,19 @@ export function PitchStudioV2Preview({
     });
     return () => images.forEach(image => { image.onload = image.onerror = null; });
   }, [imageSources]);
-  const auditIssues = useMemo(() => auditPitchDeck(deck, failedImages), [deck, failedImages]);
+  const auditIssues = useMemo(() => navigation ? [] : auditPitchDeck(deck, failedImages), [deck, failedImages, navigation]);
+  const [dataPanel, setDataPanel] = useState(false);
+  const [clientEdition, setClientEdition] = useState(false);
+  const [mobileEdit, setMobileEdit] = useState(false);
   const [showFormatPreview, setShowFormatPreview] = useState(false);
   const review = useMemo(() => editorialReview && inspectPitchDelivery(deck, editorialReview, auditIssues,
-    downloadPlan?.scenario === 'general-document' ? downloadPlan.prompt : undefined), [deck, editorialReview, auditIssues, downloadPlan]);
+    (downloadPlan?.scenario === 'general-document' || downloadPlan?.scenario === 'general-business') ? downloadPlan.prompt : undefined), [deck, editorialReview, auditIssues, downloadPlan]);
   const faithful = downloadPlan?.documentMode === 'faithful';
   const formatPreview = useMemo(() => showFormatPreview ? presentationPageFromSlide(deck, activeIndex) : undefined,
     [showFormatPreview, activeIndex, deck]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
   const retrievedPage = isRetrievedPage(active.id);
-  const splitDeck = useMemo(() => retrievedPage ? deck : splitPitchDeckPage(deck, active.id), [active.id, deck, retrievedPage]);
+  const splitDeck = useMemo(() => navigation || retrievedPage ? deck : splitPitchDeckPage(deck, active.id), [active.id, deck, retrievedPage, navigation]);
   const activeGap = !activeProtected && refineScope === 'slide' && gapTarget?.slideId === active.id
     ? gaps.find(gap => !gap.blocked && gap.id === gapTarget.id && gap.label === gapTarget.label && gap.value === gapTarget.value)
     : undefined;
@@ -1312,8 +1326,14 @@ export function PitchStudioV2Preview({
         setNotice('已生成可更新的页面。');
         return;
       }
-      if (result.generation?.pageSources?.[target.id] !== 'ai' || pitchFallbackPageIds(result).includes(target.id)) {
-        setNotice('重试未获得新的 AI 稿件，当前编辑已保留。');
+      // Revocations are independent of whether the requested rewrite succeeded, and cannot be undone.
+      const clean = retryPropertyCleanup(deck, result, target.id);
+      if (clean) setHistory(current => current.deck.sourceReceipt !== deck.sourceReceipt ? current : {
+        ...current, deck: clean(current.deck), past: current.past.map(clean), future: current.future.map(clean),
+        turns: current.turns.map(turn => turn.refinedDeck ? { ...turn, refinedDeck: clean(turn.refinedDeck) } : turn),
+      });
+      if (pitchFallbackPageIds(result).includes(target.id) || target.generationStatus !== 'failed' && result.generation?.pageSources?.[target.id] !== 'ai') {
+        setNotice('本页仍未生成，当前编辑已保留。');
         return;
       }
       const updated = result.slides.find(page => page.id === target.id);
@@ -1335,7 +1355,7 @@ export function PitchStudioV2Preview({
       });
       setNotice('此页已重新生成。');
     } catch (error) {
-      if (!signal.aborted) setMessage(error instanceof Error ? error.message : wholeDeck ? '整套未能重新生成，请再试一次。' : '此页未能重新生成，请再试一次。');
+      if (!signal.aborted) reportFailure(error, wholeDeck ? '没能重新生成整套提案。' : '没能重新生成这一页。', () => void regenerate(scope, target));
     } finally {
       retryRequest.current = null;
       if (!lifetime.current.signal.aborted) setBusy(null);
@@ -1353,7 +1373,7 @@ export function PitchStudioV2Preview({
       commitDeck(synced.deck);
       setNotice(synced.summary);
     } catch (err) {
-      if (!signal.aborted) setMessage(err instanceof Error ? err.message : '同步楼宇失败，请重试。');
+      if (!signal.aborted) reportFailure(err, '没能更新楼宇资料。', () => void handleSyncBuildings(buildingIds));
     } finally {
       if (!signal.aborted) setBusy(null);
     }
@@ -1675,7 +1695,7 @@ export function PitchStudioV2Preview({
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (error) {
-      if (!signal.aborted) setMessage(error instanceof Error ? error.message : '下载失败，请重试。');
+      if (!signal.aborted) reportFailure(error, '文件未能下载，请重试。', () => void download(format, clientFile));
     } finally {
       if (!signal.aborted) setBusy(null);
     }
@@ -1694,6 +1714,136 @@ export function PitchStudioV2Preview({
       setActiveId(deck.slides[index]?.id ?? active.id);
       setPresenting(false);
     }} />;
+
+  if (navigation && !personal) {
+    const restricted = Boolean(downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
+      || downloadPlan?.candidates.length || requiresPitchSourceReplay(deck));
+    const movable = (from:number,to:number) => to>=0 && to<deck.slides.length && !busy &&
+      !deck.slides.slice(Math.min(from,to),Math.max(from,to)+1).some(page=>page.locked || isPinnedPitchSourcePage(page));
+    return <main ref={studio} className={styles.studio+' '+ui.root} style={workspaceColors}>
+      {navigation}
+      <header className={ui.bar}>
+        <input className={ui.title} aria-label="方案标题" value={plainPitchText(deck.title)}
+          onChange={e=>commitDeck({...deck,title:e.target.value})}/>
+        <button type="button" disabled={!past.length || !!busy} onClick={undo}><Undo2 size={16}/>撤销上一步</button>
+        <button type="button" ref={presentationButton} onClick={()=>setPresenting(true)}><Play size={16}/>演示预览</button>
+        <details className={ui.exportMenu} data-pitch-layer>
+          <summary className={ui.primary}>一键导出<ChevronDown size={16}/></summary>
+          <div>
+            <div className={ui.tabs} role="group" aria-label="导出版本">
+              <button type="button" aria-pressed={!clientEdition} onClick={()=>setClientEdition(false)}>内部版</button>
+              <button type="button" aria-pressed={clientEdition} onClick={()=>setClientEdition(true)}>客户版</button>
+            </div>
+            {clientEdition && restricted ? <button type="button" onClick={onOpenApprovedProjects}>选择已保存的客户稿</button> :
+              (['pptx','pdf'] as const).map(format=><button type="button" key={format}
+                disabled={!!busy} onClick={()=>void download(format,clientEdition)}>{busy===format?'正在导出…':format.toUpperCase()}</button>)}
+            <ClientShareMenu label="客户分享链接" disabled={!!busy} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects}/>
+          </div>
+        </details>
+      </header>
+      {message && <p role="alert">{message}{retryTask?.deck===deck && <button type="button" onClick={retryTask.run}>重试</button>}</p>}
+      {notice && <p role="status">{notice}</p>}
+      <div className={ui.columns}>
+        <nav aria-label="切换页面" className={ui.rail}>
+          {deck.slides.map((slide,i)=>{
+            const failed = failedPages.some(({page})=>page.id===slide.id);
+            return <div key={slide.id} draggable={movable(i,i)} onDragStart={e=>{
+              dragging.current=slide.id; e.dataTransfer.setData('text/plain',slide.id);
+            }} onDragEnd={clearDrag} onDragOver={e=>{if(dragging.current)e.preventDefault();}}
+              onDrop={e=>{
+                e.preventDefault();
+                const from = deck.slides.findIndex(page=>page.id===dragging.current);
+                if(from>=0 && movable(from,i)) movePage(deck.slides[from].id,slide.id,from<i);
+                clearDrag();
+              }}>
+              <button type="button" ref={slide.id===active.id?selectedPage:undefined} aria-current={slide.id===active.id?'page':undefined}
+                aria-label={'第 '+(i+1)+' 页 '+slide.title} onClick={()=>setActiveId(slide.id)}>
+                <div className={ui.mini}><SlideFrame thumbnail page={presentationPageFromSlide(deck,i)}/></div>
+                <span>{String(i+1).padStart(2,'0')} · {failed?'异常':'已完成'}</span>
+              </button>
+              {failed && canRegenerate(slide) && <button type="button" disabled={!!busy} onClick={()=>void regenerate('slide',slide)}>重试第 {i+1} 页</button>}
+            </div>;
+          })}
+        </nav>
+        <section className={ui.stage} aria-label={'第 '+(activeIndex+1)+' 页'}>
+          <button className={ui.mobileFrame} type="button" aria-label="编辑画布" onClick={()=>setMobileEdit(!mobileEdit)}>
+            <SlideFrame thumbnail page={presentationPageFromSlide(deck,activeIndex)}/>
+          </button>
+          <div key={active.id} className={ui.sheet} data-editing={mobileEdit} data-sheet
+            onClick={e=>{if(active.kind==='cost-model' && (e.target as Element).closest('td,th,canvas'))setDataPanel(true);}}>
+            {retrievedPage && active.kind==='freeform'? <RetrievedEvidenceView slide={active}/> :
+              <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId}
+                deckTitle={deck.title} pageNumber={activeIndex+1} buildingPhotos={buildingPhotos} onChange={updateSlide}
+                clientLogo={deck.clientLogo} otherPhotoUrls={deck.slides.filter(p=>p.id!==active.id).flatMap(pitchSlideImageUrls)}
+                onLogoChange={clientLogo=>commitDeck({...deck,clientLogo})}/>}
+          </div>
+          <div className={ui.pageBar}>
+            <span>第 {activeIndex+1} / {deck.slides.length} 页</span>
+            <button type="button" className={ui.mobileToggle} onClick={()=>setMobileEdit(!mobileEdit)}>{mobileEdit?'收起编辑':'编辑本页'}</button>
+            <button type="button" disabled={!movable(activeIndex,activeIndex-1)} onClick={()=>move(activeIndex,-1)}><ArrowUp size={15}/>上移</button>
+            <button type="button" disabled={!movable(activeIndex,activeIndex+1)} onClick={()=>move(activeIndex,1)}><ArrowDown size={15}/>下移</button>
+            <button type="button" disabled={!!busy || !mayRegeneratePage} onClick={()=>void regenerate('slide')}>{busy==='retry'?'生成中…':'重新生成本页'}</button>
+          </div>
+          {active.failureMessage && <p role="alert">{active.failureMessage}</p>}
+        </section>
+        <aside className={ui.panel} ref={refineBar}>
+          <div className={ui.tabs} role="group" aria-label="编辑工具">
+            <button type="button" aria-pressed={!dataPanel} onClick={()=>setDataPanel(false)}>AI 改稿</button>
+            <button type="button" aria-pressed={dataPanel} onClick={()=>setDataPanel(true)}>版式与数据</button>
+          </div>
+          {dataPanel ? <>
+            <label>经典版式<select aria-label="经典版式" disabled={activeProtected || !!busy} value={active.kind}
+              onChange={event => {
+                const next = classicSlideChoice(active, event.target.value as PitchSlide['kind']);
+                if (next) updateSlide(next);
+              }}>
+              {!Object.hasOwn(pitchLayoutCatalog, active.kind) && <option value={active.kind}>{slideNames[active.kind]}</option>}
+              {Object.values(pitchLayoutCatalog).map(({ kind }) => <option key={kind} value={kind}
+                disabled={!classicSlideChoice(active, kind)}>{slideNames[kind]}</option>)}
+            </select></label>
+            <label>本页版式<select aria-label="本页版式" disabled={activeProtected || !!busy} value={active.variant}
+              onChange={e=>updateSlide(variantSlide(active,e.target.value as PitchSlide['variant']))}>
+              {layoutGuide(active.kind).variants.map(id=><option key={id} value={id}
+                disabled={active.kind === 'spotlight' && !active.image && id !== 'data-only'
+                  || !pitchSlideSchema.safeParse({ ...active, variant: id }).success}>{layoutNames[id as PitchSlide['variant']] ?? '原版式'}</option>)}
+            </select></label>
+            <label>主题<select value={deck.themeId} onChange={e=>commitDeck(applyPitchTheme(deck,e.target.value as PitchThemeId))}>
+              {themeIds.map(id=><option key={id} value={id}>{designSpec.themes[id].name}</option>)}
+            </select></label>
+            {active.kind==='cost-model' && <CostParameters slide={active} onChange={updateSlide}/>}
+            {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={!!busy} onSync={handleSyncBuildings}/>}
+            <button type="button" disabled={!!busy || isPinnedPitchSourcePage(active)} onClick={togglePageLock}>{active.locked?'解除本页锁定':'锁定本页'}</button>
+            <label>演讲备注<textarea aria-label="当前页演讲备注" rows={4} value={plainPitchText(active.speakerNotes??'')}
+              onChange={e=>updateSlide({...active,speakerNotes:e.target.value||undefined})}/></label>
+          </> : <>
+            <div className={ui.scope} role="group" aria-label="改稿范围">
+              <button type="button" aria-pressed={refineScope==='slide'} onClick={()=>setRefineScope('slide')}>改当前页</button>
+              <button type="button" aria-pressed={refineScope==='deck'} onClick={()=>setRefineScope('deck')}>改整套</button>
+            </div>
+            <form onSubmit={e=>{e.preventDefault();void submitRefine();}}>
+              <textarea aria-label="一句话改稿要求" placeholder="例如，把标题改成客户能直接判断的结论" maxLength={600} rows={5} value={refineInput}
+                readOnly={!!busy || refineProtected} onChange={e=>{onLocalWork?.();setRefineInput(e.target.value);}}/>
+              {busy==='refine'?<button type="button" onClick={cancelRefine}>取消改稿</button>:
+                <button className={ui.primary} disabled={!!busy || refineProtected || refineInput.trim().length<2}>{refineFeedback?.error?'重试':'调整'}</button>}
+            </form>
+            {busy==='refine' && <p role="status">{refineProgressText(refineProgress,refineLabel)}</p>}
+            {refineFeedback && <p role={refineFeedback.error?'alert':'status'}>{refineFeedback.text}</p>}
+            {pendingRefine && <section aria-label="改稿预览">
+              <p>{staleRefine?'稿件已更新，请重新生成预览':pendingRefine.turn.summary}</p>
+              {!staleRefine && structuralPreview?.length ? <ul>
+                {structuralPreview.map(change=><li key={change.id}>{change.text}</li>)}
+              </ul> : null}
+              {!staleRefine && pendingRefine.previewPageIds?.length ? <RefinePagePreview deck={pendingRefine.deck}
+                ids={pendingRefine.previewPageIds} focusSlideId={pendingRefine.focusSlideId} openInitially={pendingRefine.showPagePreview}/> : null}
+              <button type="button" disabled={staleRefine} onClick={applyPendingRefine}>应用改动</button>
+              <button type="button" onClick={discardRefine}>放弃</button>
+            </section>}
+            {latestTurn && <p>{latestTurn.summary}</p>}
+          </>}
+        </aside>
+      </div>
+    </main>;
+  }
 
   return <main ref={studio} className={styles.studio} style={workspaceColors} data-editorial={editorial}>
     <div className={styles.workspace} data-draft={Boolean(navigation) || undefined}>
@@ -1736,19 +1886,22 @@ export function PitchStudioV2Preview({
       <InterviewNotices notices={intakeNotices} />
       {failedPages.length > 0 && <div className={styles.generationNotice}>
         <p role="status">{pitchCopy(deck.language,
-          `第 ${failedPages.map(({ number }) => number).join('、')} 页已保留原稿，可单独重试。`,
-          `Source content kept on slides ${failedPages.map(({ number }) => number).join(', ')}. Retry any of these slides.`)}</p>
+          `第 ${failedPages.map(({ number }) => number).join('、')} 页未完成，可单独重试。`,
+          `Generation failed for slides ${failedPages.map(({ number }) => number).join(', ')}. Retry any of these slides.`)}</p>
         {downloadPlan && failedPages.filter(({ page }) => canRegenerate(page)).map(({ page, number }) =>
           <button key={page.id} type="button" className={styles.button} disabled={busy !== null}
             onClick={() => void regenerate('slide', page)}>
             {page.id === active.id ? '重试本页' : `重试第 ${number} 页`}
           </button>)}
       </div>}
+      {active.generationStatus === 'failed' && <p role="alert">{active.failureMessage}</p>}
       {busy === 'retry' && <div className={styles.retryPage}>
         <span role="status">{retryScope === 'deck' ? '正在重新生成未锁定的页面…' : '正在重新生成页面…'}</span>
         <button type="button" className={styles.button} onClick={() => retryRequest.current?.abort()}>{retryScope === 'deck' ? '取消生成' : '取消重试'}</button>
       </div>}
-      {message && <p role="alert" className={styles.error}>{message}</p>}
+      {message && <p role="alert" className={styles.error}>{message}
+        {retryTask?.deck === deck && retryTask.message === message &&
+          <button type="button" disabled={!!busy} className={styles.button} onClick={retryTask.run}>重试</button>}</p>}
       {notice && <p role="status" className={styles.notice}><span>{notice}</span>
         <button type="button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></p>}
       <div className={styles.editor}>

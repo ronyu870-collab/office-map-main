@@ -1174,11 +1174,10 @@ async function revocations(ctx) {
     const bge = ctx.lib.createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal',
       async fetcher() { externalRequests++; throw new Error('受限原件不得发送给 BGE-M3'); } });
     const identity = await ctx.lib.verifyQueryIdentity(new Request(ctx.gateway, { headers: { Authorization: 'Bearer ' + indexer.token } }), ctx.client);
-    await assert.rejects(ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
-      { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, bge), /KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED/);
+    const replacement = await ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
+      { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, bge);
+    assert.equal(replacement.allowed, true);
     assert.equal(externalRequests, 0);
-    // Use a local provider for this replacement even when the ranking run uses BGE-M3.
-    await indexDocument({ ...ctx, provider: ctx.lib.createDeterministicLocalEmbeddingProvider() }, doc);
     assert.equal((await readPassage(ctx, owner, reference(doc))).passage.classification, 'restricted');
     const review = await ctx.sql.query("update private.ai_knowledge_document_classifications set source_sha256=$2,classification='public' where document_id=$1",
       [doc.id, doc.digest]);

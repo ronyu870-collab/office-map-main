@@ -1,9 +1,10 @@
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { reviewHandoff } from '../workspace/handoff';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PitchContext } from '../../pitch-shared/data/store';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { loadPitchDemoContext, loadUnifiedPitchContext } from './adapter';
-import { createProposalDirectorPorts } from '../ai/proposal-runtime';
 import { profileFieldNames } from '@/src/lib/intelligence/business/protocol';
 
 const id = (n: number) => '10101010-1010-4010-8010-' + String(n).padStart(12, '0');
@@ -12,6 +13,9 @@ const q2 = { year: 2026, quarter: 2 };
 const q3 = { year: 2026, quarter: 3 };
 const source = '2026-07-01T09:00:00.000Z';
 const allFields = ['height', 'floors', 'parking', 'totalArea', 'netEffectiveRent', 'vacantArea'];
+// The protocol knows clearHeight, but the stage-0 database does not grant it.
+const grantedProfileFields = profileFieldNames.filter(field => field !== 'clearHeight');
+const restrictedProfileFields = new Set(['height', 'floors', 'parking']);
 const catalog = [
   { id: id(1), name: '霄云路33号', submarket: '燕莎', grade: 'A', city: '北京市', former_names: ['合成旧名'], location_lng: 116.45, location_lat: 39.93 },
   { id: id(2), name: '合成燕莎同级', submarket: '燕莎', grade: 'A', city: '北京', former_names: [], location_lng: 116.46, location_lat: 39.93 },
@@ -37,7 +41,13 @@ function fixture(options: Options = {}) {
   const business = (args: Args) => {
     const plan = args.p_plan!;
     if (options.denyBusiness) return { allowed: false };
-    if (plan.tool === 'capabilities') return { allowed: true, modules: ['profile', 'submarket', 'stacking'], profileFields: profileFieldNames, submissions: false, export: true };
+    if (plan.tool === 'capabilities') return {
+      allowed: true,
+      modules: ['profile', 'submarket', 'stacking'],
+      profileFields: grantedProfileFields.filter(field => !options.restrictedFactual || !restrictedProfileFields.has(field)),
+      submissions: false,
+      export: true,
+    };
     const evidence = (table: string, record: string, values: Record<string, string | null>) =>
       ({ table, id: record, values, version: v, recordedAt: source, asOf: null, period: null });
     let records;
@@ -68,7 +78,7 @@ function fixture(options: Options = {}) {
     let data: unknown;
     if (queryMethod === 'ai_query_authority') {
       authorityReads++;
-      data = { allowed: true, access_policy: 'admin-only/1', actor_id: id(1000), effective_user_id: id(1000), session_id: id(1001),
+      data = { allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: id(1000), effective_user_id: id(1000), session_id: id(1001),
         policy_version: 'policy/1', permission_revision: options.revokeOnDelivery && authorityReads > 1 ? 'b'.repeat(64) : v,
         capabilities: ['query:catalog', 'query:brochure', 'query:quarter', ...(!options.noExport ? ['export:internal'] : [])],
         fields: options.restrictedFactual ? ['totalArea', 'vacantArea'] : allFields,
@@ -118,6 +128,14 @@ function fixture(options: Options = {}) {
 }
 
 describe('Unified Pitch Context from the real query adapters', () => {
+  it('models the database profile capability grant', () => {
+    const migration = readFileSync('supabase/migrations/20261215060000_unified_system_config_and_role_permissions.sql', 'utf8');
+    const grant = migration.match(/g\.profile_fields\s*:=\s*array\[([^\]]+)\]/);
+    expect(grant).not.toBeNull();
+    const actual = [...(grant?.[1] ?? '').matchAll(/'([^']+)'/g)].map(match => match[1]);
+    expect(actual.sort()).toEqual([...grantedProfileFields].sort());
+  });
+
   it('retains target, mixed source quarters, and unexportable comparison fields in the final methodology', async () => {
     const { ctx } = fixture({ restrictedFactual: true });
     const ids = [id(1), id(10)];
@@ -134,24 +152,13 @@ describe('Unified Pitch Context from the real query adapters', () => {
     expect(JSON.stringify(result.pages)).toContain('须另行核验：净有效租金、地铁通达');
     expect(result).toMatchObject({ parameters: { comparison: { periods: ['2026-Q2', '2025-Q4'] } } });
   });
-  it('reconciles authorized future rows before narrowing both selection and composition to current stock', async () => {
-    const { ctx } = fixture({ future: true });
-    const initial = await createProposalDirectorPorts(ctx).buildings({ city: '北京', submarkets: ['CBD'], matching: true }, ctx.signal);
-    expect(initial.map(row => row.id)).toContain(id(10));
-    expect(initial.map(row => row.id)).not.toContain(future.id);
-    const fresh = await loadUnifiedPitchContext(ctx, { scenario: 'site-selection', city: '北京', submarkets: ['CBD'], period: q2 });
-    expect(fresh.buildings.map(row => row.buildingId)).not.toContain(future.id);
-    expect(fresh.candidates.map(row => row.buildingId)).toContain(id(10));
-
-    const changed = fixture({ future: true, omitMetadata: id(10) }).ctx;
-    await expect(createProposalDirectorPorts(changed).buildings({ city: '北京', submarkets: ['CBD'], matching: true }, changed.signal))
-      .rejects.toThrow('QUERY_SCOPE_CHANGED');
-  });
-
   it('resolves the agency project, preserves distinct tower IDs, formal zeros, source conflicts and permitted research', async () => {
     const { ctx, rpc } = fixture();
     const result = await loadPitchDemoContext(ctx, 'xiaoyun-agency');
     const target = result.buildings[0];
+    const dossier = result.results.find(item => item.id === 'building-dossier');
+    expect(dossier?.result.table.columns.map(column => column.key))
+      .toEqual(['name', ...grantedProfileFields.filter(field => field !== 'availablePeriods')]);
     expect(result.period).toEqual(q2);
     expect(target.buildingId).toBe(id(1));
     expect(target.towers.map(tower => [tower.buildingId, tower.code.value])).toEqual([[id(1), 'A'], [id(1), 'B']]);
@@ -191,6 +198,18 @@ describe('Unified Pitch Context from the real query adapters', () => {
     expect(result.buildings[0].history.at(-2)?.totalArea.value).toBe(30000);
     expect(result.gaps).toContainEqual({ section: 'period', reason: 'no_formal_records_for_requested_period' });
     expect(rpc.mock.calls.some(([name]) => name === 'ai_query_available_periods')).toBe(false);
+  });
+
+  it('defaults pitch statistics and representative deals to live, including when only dates are supplied', async () => {
+    const dates = { from: '2026-01-01', to: '2026-09-30' };
+    for (const lease of [undefined, dates, { ...dates, source: 'combined' }]) {
+      const result = await loadUnifiedPitchContext(fixture().ctx, { scenario: 'market-report', period: q2, lease });
+      const jobs = result.results.filter(row => row.id.startsWith('lease-'));
+      expect(jobs.map(row => row.id)).toContain('lease-representatives');
+      for (const job of jobs) expect(job.result.parameters.scope).toMatchObject({
+        source: lease && 'source' in lease ? lease.source : 'live',
+      });
+    }
   });
 
   it('uses tracked Beijing offices, compares market periods with shared arithmetic and returns trusted lease distributions', async () => {

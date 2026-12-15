@@ -4,11 +4,15 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import SearchPage from './page';
 
 const mock = vi.hoisted(() => ({ companies: vi.fn(), buildings: vi.fn(), future: vi.fn(), status: 'authenticated', token: 'token-1' }));
+vi.mock('next/navigation', async original => ({
+  ...await original<typeof import('next/navigation')>(),
+  useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock('@/src/services/apiClient', () => ({ getBuildings: mock.buildings }));
 vi.mock('@/src/services/mapDataClient', () => ({ fetchFutureSupplyPayload: mock.future }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({ searchLeaseCompanies: mock.companies }));
 vi.mock('@/src/components/SessionProvider', () => ({
-  useAppSession: () => ({ status: mock.status, session: { role: 'editor', user: { id: 'test', app_metadata: {} }, session: { access_token: mock.token } } }),
+  useAppSession: () => ({ status: mock.status, session: { role: 'editor', user: { id: 'test', app_metadata: {} }, session: { access_token: mock.token, user: { id: 'test' } } } }),
 }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ targetUserId: null, targetRole: null }) }));
 

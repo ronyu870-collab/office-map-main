@@ -4,7 +4,7 @@ import {
   accessPolicy, authorizeScopedPlan, delivery, loadDataAuthority, numericFields, projectResultRows, queryLatestFormalPeriods, queryMarket, queryProject,
   type BusinessQueryContext, type NumericField, type Quarter, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
-import { profileFields } from '@/src/lib/intelligence/business/protocol';
+import { profileFields, profileFieldNames } from '@/src/lib/intelligence/business/protocol';
 import { businessCapabilities } from '@/src/lib/intelligence/business/research';
 import { buildListResult, type ResultCell } from '@/src/lib/intelligence/query/result';
 import { quarterRange } from '@/src/lib/intelligence/query/plan';
@@ -16,7 +16,7 @@ import { readDigest, requireCatalog } from './project';
 import { asNumber, exactValue, numberCell } from './quarterlyAnalysis';
 import type { toolSchemas } from './schemas';
 
-const coreFields = ['submarket', 'grade', 'completionYear', 'standardFloorArea', 'height', 'floors', 'parking',
+const coreFields = ['submarket', 'grade', 'completionYear', 'standardFloorArea', 'clearHeight', 'elevators', 'height', 'floors', 'parking',
   'metro', 'leed', 'propertyManagement', 'hvac', 'delivery'] as const;
 const quarterFields: NumericField[] = ['netEffectiveRent', 'totalArea', 'vacantArea'];
 const missing: ResultCell = { kind: 'unknown', state: 'missing', reason: 'comparison_field_missing', sourceIds: [] };
@@ -31,6 +31,7 @@ function change(first: ResultCell, last: ResultCell, relative: boolean): ResultC
   const sourceIds = [...new Set([...first.sourceIds, ...last.sourceIds])];
   if (first.kind !== 'number' || last.kind !== 'number') return numberCell(null, sourceIds, 'comparison_endpoint_missing');
   const base = exactValue(first.value);
+  if (relative && base.compare(Decimal.zero()) === 0) return numberCell(null, sourceIds, 'comparison_zero_base');
   const difference = exactValue(last.value).subtract(base);
   return numberCell(asNumber(relative ? difference.divide(base) : difference.multiply(Decimal.parse(100)!)), sourceIds);
 }
@@ -40,18 +41,27 @@ async function compareAcrossQuarters(context: BusinessQueryContext, buildingIds:
   const { client, request: { signal } } = context;
   const plan = { operation: 'list', scope: { inventory: 'tracked', buildingIds }, fields: quarterFields, period: periods[0] } as const;
   authorizeScopedPlan(plan, authority);
+  const profile = [...new Set(input.fields ?? [])];
+  if (!input.fields) {
+    const grants = await businessCapabilities(client, actor, signal);
+    if ('modules' in grants && grants.modules.includes('profile')) {
+      const hardware = ['clearHeight', 'elevators', 'hvac', 'parking', 'leed', 'metro', 'delivery', 'standardFloorArea', 'height', 'submarket'] as const;
+      profile.push(...hardware.filter(field => grants.profileFields.includes(field)));
+    }
+  }
   const [snapshots, dossiers] = await Promise.all([
     readComparisonSnapshots(client, actor, authority, plan, periods, signal),
-    input.fields && queryProject(context, { tool: 'query_building_dossier', buildingIds, fields: [...new Set(input.fields)] }),
+    profile.length ? queryProject(context, { tool: 'query_building_dossier', buildingIds, fields: profile }) : undefined,
   ]);
   const current = await loadDataAuthority(client, actor, signal);
   const dossierPolicy = dossiers?.evidence.evidence[0].accessPolicy;
   if (current.permissionRevision !== authority.permissionRevision || current.policyVersion !== authority.policyVersion
-    || dossierPolicy && dossierPolicy.permissionRevision !== authority.permissionRevision) throw new Error('QUERY_DENIED');
+    // The dossier revision includes the business grant hash and differs from the base scope revision.
+    || dossierPolicy && (dossierPolicy.actorId !== actor.actorId || dossierPolicy.effectiveUserId !== actor.effectiveUserId
+      || dossierPolicy.sessionId !== actor.sessionId)) throw new Error('QUERY_DENIED');
   const reads = snapshots.map(snapshot => buildListResult(snapshot, quarterFields, true));
   const byPeriod = reads.map(result => new Map(result.table.rows.map(row => [row.entityId, row.cells])));
   const dossierById = new Map(dossiers?.result.table.rows.map(row => [row.entityId, row.cells]));
-  const profile = [...new Set(input.fields ?? [])];
   const columns = [
     { key: 'name', label: '楼宇', unit: null },
     { key: 'rentChange', label: '首末季租金变化', unit: 'ratio' },
@@ -107,6 +117,7 @@ export async function compareBuildings(context: BusinessQueryContext, input: Com
       const { actor } = await requireCatalog(context);
       const grants = await businessCapabilities(context.client, actor, context.request.signal);
       if (!('modules' in grants) || !grants.modules.includes('profile')) throw new Error('QUERY_DENIED');
+      if (input.fullProfile) requestedFields.splice(0, requestedFields.length, ...profileFieldNames.filter(field => grants.profileFields.includes(field)));
       fields = requestedFields.filter(field => grants.profileFields.includes(field));
     }
     if (!fields.length) throw new Error('QUERY_DENIED');

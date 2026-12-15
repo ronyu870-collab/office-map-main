@@ -14,7 +14,8 @@ describe('map data authorization boundary', () => {
     const compare = source('src/app/compare/BuildingCompareWorkspace.tsx');
     const compareRead = source('src/app/compare/useComparePayload.ts');
 
-    expect(route).toContain('resolveEffectiveRequestIdentity(request, admin)');
+    expect(route).toContain("resolveEffectiveRequestIdentity(request, admin, 'business-read')");
+    expect(route).toContain('if (!await canReadBusiness(request, identity, admin))');
     expect(route).toContain("mode === 'map'");
     expect(route).toContain("mode === 'future'");
     expect(route).toContain("mode === 'compare'");

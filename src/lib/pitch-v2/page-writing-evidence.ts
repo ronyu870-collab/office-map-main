@@ -542,6 +542,11 @@ const topics: [RegExp, PageField[]][] = [
 ];
 
 export function preferredPageFields(draft: OutlineSlideDraft) {
+  if (draft.kind === 'key-points') {
+    if (draft.id === 'team') return kindFields['team-roster']!;
+    if (draft.id === 'case') return kindFields['case-study']!;
+    if (draft.id === 'highlights') return kindFields['project-highlights']!;
+  }
   if (kindFields[draft.kind]) return kindFields[draft.kind]!;
   if (draft.kind === 'executive-summary') return generalFields;
   const manual = [draft.customTopic, draft.manualPurpose ? draft.purpose : undefined].flatMap(value =>

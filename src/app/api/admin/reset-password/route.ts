@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { validatePassword } from '@/src/utils/passwordPolicy';
+import { managementClient, temporaryPassword as generatePassword } from '../managementAccess';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 
@@ -31,26 +31,28 @@ export async function POST(req: NextRequest) {
     }
     const impersonationBlock = denyImpersonatedMutation(identity);
     if (impersonationBlock) return impersonationBlock;
+    if (!await managementClient(req)) return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 });
     const caller = identity.caller;
 
     // 6. 解析请求体，获取目标用户 ID
     const body = await req.json();
-    const { userId, password } = body as { userId?: string; password?: string };
+    const { userId } = body as { userId?: string };
 
     if (!userId || typeof userId !== 'string') {
       return NextResponse.json({ error: '缺少 userId 参数' }, { status: 400 });
     }
-    const passwordError = validatePassword(password);
-    if (passwordError) {
-      return NextResponse.json({ error: passwordError }, { status: 400 });
-    }
-    const temporaryPassword = password as string;
+    const temporaryPassword = generatePassword();
 
     // 7. 不允许管理员重置自己的密码（防止误操作）
-    if (userId === caller.id) {
+    if (userId.trim().toLowerCase() === caller.id) {
       return NextResponse.json({ error: '不能重置自己的密码，请通过"修改密码"功能操作' }, { status: 400 });
     }
 
+    const { data: profile, error: profileError } = await supabaseAdmin.from('user_roles')
+      .select('is_offboarded').eq('user_id', userId).maybeSingle();
+    if (profileError || !profile || profile.is_offboarded) {
+      return NextResponse.json({ error: '账号不可用或已离职' }, { status: 409 });
+    }
     const { data: targetUserData, error: targetUserError } =
       await supabaseAdmin.auth.admin.getUserById(userId);
     if (targetUserError || !targetUserData.user) {
@@ -73,7 +75,7 @@ export async function POST(req: NextRequest) {
 
 
 
-    return NextResponse.json({ success: true, message: '临时密码已生成' });
+    return NextResponse.json({ success: true, message: '临时密码已生成', temporaryPassword }, { headers: { 'Cache-Control': 'private, no-store' } });
     });
   } catch (err: unknown) {
     console.error('[reset-password] 未预期的错误:', err);

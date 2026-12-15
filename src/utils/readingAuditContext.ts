@@ -6,16 +6,14 @@ export function readingEntry(value: unknown): ReadingEntry {
   return READING_ENTRIES.includes(value as ReadingEntry) ? value as ReadingEntry : 'unknown';
 }
 export function createReadingContext(entry?: ReadingEntry): ReadingContext {
-  let origin:string|undefined;
   if (typeof window !== 'undefined') {
     const url=new URL(window.location.href);
-    const request=url.searchParams.get('aiRequest');
-    if(request && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(request))origin=request;
-    if(!entry)entry=origin?'ai_query':url.searchParams.get('back')?.startsWith('/search')?'search':url.pathname==='/map'?'map_detail':'unknown';
+    const aiMap = url.pathname === '/map' && url.searchParams.get('source') === 'intelligence' && url.searchParams.get('v') === '1';
+    if(!entry)entry=aiMap?'ai_query':url.searchParams.get('back')?.startsWith('/search')?'search':url.pathname==='/map'?'map_detail':'unknown';
     if(entry==='lease_history')entry=url.searchParams.get('back')?.startsWith('/search')?'search':url.searchParams.get('back')?.startsWith('/map')?'map_detail':entry;
   }
   let correlation='';try{correlation=globalThis.crypto?.randomUUID?.() ?? '';}catch{}
-  return {entry:entry ?? 'unknown',correlation_id:correlation,...(origin?{origin_request_id:origin}:{})};
+  return {entry:entry ?? 'unknown',correlation_id:correlation};
 }
 
 export function readingHeaders(context: ReadingContext): Record<string,string> {

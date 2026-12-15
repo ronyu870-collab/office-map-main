@@ -146,7 +146,7 @@ try {
   assert.equal(directory.headers.get('cache-control'), 'private, no-store');
   const { users } = await directory.json();
   assert.equal(users.length, 1);
-  assert.deepEqual([users[0].email, users[0].role, users[0].disabled], ['directory@example.test', 'user', true]);
+  assert.deepEqual([users[0].email, users[0].role, users[0].disabled], ['directory@example.test', 'viewer', true]);
   assert.ok(!Object.hasOwn(users[0], 'stock_assignment_count'));
   assert.deepEqual(Object.keys(parseServerTiming(adminRoute, directory.headers.get('server-timing'))).sort(), ['auth', 'auth-directory', 'handler', 'json', 'profiles']);
   assert.deepEqual(directoryCalls, { profiles: 1, authDirectory: 1, stock: 1, future: 1 });

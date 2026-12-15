@@ -106,7 +106,7 @@ describe('高力国际官方品牌底座与八款外衣集成', () => {
     }
     expect(pitchThemeIds[0]).toBe('colliers-official');
     expect(isFlagshipTheme('colliers-official')).toBe(true);
-    expect(pitchThemes['colliers-official'].accent).toBe('#1C54F4');
+    expect(pitchThemes['colliers-official'].accent).toBe('#276187');
   });
 
   it('八款官方外衣布局包含官方徽标、Accelerating success. 与极简数字且零溢出', () => {

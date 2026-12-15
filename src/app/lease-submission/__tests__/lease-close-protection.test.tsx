@@ -12,7 +12,12 @@ vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, i
 vi.mock('@/src/services/leaseTransactionDraftService', async importOriginal => ({ ...await importOriginal<typeof import('@/src/services/leaseTransactionDraftService')>(), getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: state.remove }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
-vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => ({ select: async () => ({ data: [], error: null }) }) } }));
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => {
+  const rows = [{ industry_level1: '专业服务', sub_industry: '咨询', sort_order: 1, is_active: true, aliases: ['顾问服务'] }];
+  const query = { select: () => query, eq: () => query, order: () => query, range: () => query,
+    then: (resolve: (value: unknown) => void) => Promise.resolve({ data: rows, count: rows.length, error: null }).then(resolve) };
+  return query;
+} } }));
 vi.mock('@/src/services/leaseCompanyLookupClient', () => ({
   searchLeaseCompanies: (...args: unknown[]) => state.companySearch(...args),
   readRecentCompanyDeals: (...args: unknown[]) => state.companyDeals(...args),
@@ -41,6 +46,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('selects a canonical sub-industry by its active alias', async () => {
+    openForm(); await ready();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox', { name: /所属行业/ }));
+    await user.keyboard('专业服务{Enter}');
+    const sub = screen.getByRole('combobox', { name: /所属子行业/ });
+    await user.click(sub);
+    await user.keyboard('顾问服务{Enter}');
+    expect(sub).toHaveValue('咨询');
+  });
+
   it('keeps the demand type keyboard-operable with the new-lease definition open', async () => {
     openForm(); await ready();
     const user = userEvent.setup();
@@ -332,6 +348,21 @@ describe('existing lease edit payload', () => {
     expect(await screen.findByRole('heading', { name: '修改已保存' })).toBeInTheDocument();
   }
 
+  it('保留历史 Q2 并在日期跨季时禁止保存',async()=>{
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(new Date(2026,11,15));
+    try {
+      const initialData={...record,transaction_year:2026,transaction_quarter:'Q2',transaction_date:'2026-07-01'};
+      render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData}/>);
+      fireEvent.change(screen.getByLabelText('备注'),{target:{value:'核对'}});
+      fireEvent.click(screen.getByRole('button',{name:'更新记录'}));
+      await screen.findByText('成交日期须落在所选年份和季度内');
+      expect(state.update).not.toHaveBeenCalled();
+      fireEvent.change(document.querySelector('input[type=date]')!,{target:{value:'2026-06-30'}});
+      await saveRemarks(initialData);
+      expect(state.update.mock.calls[0][1]).toMatchObject({transaction_year:2026,transaction_quarter:'Q2',transaction_date:'2026-06-30'});
+    } finally { vi.useRealTimers(); }
+  });
   it('keeps the exact date when only remarks are edited', async () => {
     const initialData = { ...record, building_grade: '甲级', transaction_date: '2024-03-15', transaction_year: 2024, transaction_quarter: 'Q1', updated_at: '2024-03-16T00:00:00Z' };
     render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={initialData} />);
@@ -358,13 +389,16 @@ describe('existing lease edit payload', () => {
 
 describe('duplicate confirmation preserves validated values', () => {
   it('keeps cleared optional numbers null after duplicate and edit confirmation', async () => {
-    state.duplicate.mockResolvedValue({ hasDuplicate: true, duplicates: [record] });
+    state.duplicate.mockResolvedValue({ hasDuplicate: true, duplicates: [{...record,reasons:['相邻季度','面积接近']}] });
     state.update.mockResolvedValue({ success: false, error: 'synthetic persistence stop' });
     render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={() => {}} userId="synthetic-user" userName="Synthetic" mode="edit" initialData={{ ...record, lease_term_months: 3, fit_out_months: 2, rent_free_months: 1 }} />);
     await waitFor(() => expect(company()).toHaveValue('Saved company'));
     for (const label of ['租期 (月)', '装修期 (月)', '免租期 (月)']) fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
-    fireEvent.click(await screen.findByRole('button', { name: '确认不是同一笔并提交' }));
+    expect(await screen.findByText('本次填写')).toBeVisible();
+    expect(screen.getByText('已有相似成交')).toBeVisible();
+    expect(screen.getByText('相邻季度 · 面积接近')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '仍要继续提交' }));
     fireEvent.click(await screen.findByRole('button', { name: '保存修改' }));
     await waitFor(() => expect(state.update).toHaveBeenCalledTimes(1));
     expect(state.update.mock.calls[0][1]).toEqual(expect.objectContaining({ lease_term_months: null, fit_out_months: null, rent_free_months: null }));
@@ -485,6 +519,7 @@ describe('新增成交的企业联想与近期成交', () => {
     expect(screen.queryByRole('button', { name: '查看近期成交' })).not.toBeInTheDocument();
   });
 
+  // The registered case name identifies the original timing scenario. It now guards against automatic paid requests.
   it('waits for settled input before a silent assessment and cancels it on continued editing', async () => {
     state.companySearch.mockResolvedValue({ suggestions: [{ company: '样本证券' }], hasRecentDeals: false, canAssessSimilar: true });
     openForm(); await ready();
@@ -501,7 +536,7 @@ describe('新增成交的企业联想与近期成交', () => {
       input.setSelectionRange(3, 3);
       await act(async () => { await vi.advanceTimersByTimeAsync(280); });
       await act(async () => { await vi.advanceTimersByTimeAsync(900); });
-      expect(state.companyAssessment).toHaveBeenCalledExactlyOnceWith('样本证券', expect.any(AbortSignal));
+      expect(state.companyAssessment).not.toHaveBeenCalled();
       expect(state.companySearch).toHaveBeenCalledTimes(2); // No polling or hidden refresh.
       expect(input).toHaveFocus();
       expect(input.selectionStart).toBe(3);

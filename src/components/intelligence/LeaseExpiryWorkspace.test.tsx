@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Candidate, CandidatePage, Review } from '@/src/lib/leaseExpiry/contracts';
 const state = vi.hoisted(() => ({ role: 'admin', user: 'synthetic-admin', impersonating: false, list: vi.fn(), save: vi.fn() }));
-vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: 'authenticated', session: { role: state.role, user: { id: state.user }, session: { access_token: 'synthetic-token' } } }) }));
+vi.mock('next/navigation', async original => ({
+  ...await original<typeof import('next/navigation')>(),
+  useRouter: () => ({ push: vi.fn() }),
+}));
+vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: 'authenticated', session: { role: state.role, user: { id: state.user }, session: { access_token: 'synthetic-token', user: { id: state.user } } } }) }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating }) }));
 vi.mock('@/src/services/leaseExpiryApi', async original => ({ ...await original<object>(), listLeaseReviews: state.list, saveLeaseReview: state.save }));
 import { LeaseExpiryWorkspace } from './LeaseExpiryWorkspace';

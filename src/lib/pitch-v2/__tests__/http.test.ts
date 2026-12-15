@@ -1,3 +1,4 @@
+import { startAiTrace } from '../../intelligence/aiTrace';
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { dataAuthority, fixture, identity } from '@/src/features/colliers-ai/server/testFixture';
@@ -47,7 +48,7 @@ function completion(text: string) {
 
 it.each(['outline', 'pages'] as const)('仅允许固定结构范例进入 %s 模型请求', async stage => {
   const { response, bodies, context } = setup();
-  const scenario = 'executive-report' as const;
+  const scenario = 'general-business' as const;
   const reference = extractPitchReference({ kind: 'cover', variant: 'minimal-center', id: 'historical-page',
     title: '青屿资本入驻栖湖中心', recommendation: '按上次报价 739.12 元' }, scenario, 100)!;
   const styleReferences = pitchReferenceHints([reference], scenario, '管理层汇报');
@@ -85,10 +86,10 @@ it('纠正一次不完整 JSON，接受单个有围栏的对象，每次发送�
   const { db, response, bodies, context } = setup();
   const valid = { insights: { 'opening.summary': '按机房配电条件筛选。' }, actions: [] };
   response.mockImplementationOnce(completion('{"insights":'))
-    .mockImplementationOnce(completion('写作结果\n```json\n' + JSON.stringify(valid) + '\n```'));
+    .mockImplementationOnce(completion('```json\n' + JSON.stringify(valid) + '\n```'));
   await expect(pitchWriting(context)({ stage: 'insights', brief: '{}' })).resolves.toEqual(valid);
   expect(bodies).toHaveLength(2);
-  expect(bodies[0]).toMatchObject({ max_tokens: 4096, reasoning_effort: 'low', thinking: { type: 'enabled' } });
+  expect(bodies[0]).toMatchObject({ response_format: { type: 'json_object' }, max_tokens: 4096, reasoning_effort: 'high', thinking: { type: 'enabled' } });
   expect(bodies[1].messages[0].content).toContain('上次结果未通过核验');
   expect(bodies[1].messages.slice(1)).toEqual(bodies[0].messages.slice(1));
   const budget = db.calls.filter(call => call.name === 'pitch_model_budget');
@@ -100,10 +101,17 @@ it('形状持续错误时停止纠偏，预算上限继续约束整稿慢脑', a
   const { response, bodies, context } = setup();
   vi.stubEnv('AI_AGENT_MAX_OUTPUT_TOKENS', '1700');
   response.mockImplementation(completion('{"s0.title":{"nested":true}}'));
-  await expect(pitchRefineWriting(context)({
+  const trace = startAiTrace(context, 'ppt_refine');
+  trace.target([{ id: 'first' }, { id: 'second' }, { id: 'third' }]);
+  const retry = vi.spyOn(trace, 'retry');
+  const onFailure = vi.fn();
+  await expect(pitchRefineWriting({ ...context, trace })({
+    pageIds: ['first', 'third'], onFailure,
     scope: 'deck', instruction: '突出交付风险', slots: [{ path: 's0.title', text: '租赁建议', maxLength: 32 }],
   })).resolves.toBeNull();
-  expect(bodies.map(body => [body.max_tokens, body.reasoning_effort])).toEqual([[1700, 'low'], [1700, 'low']]);
+  expect(retry.mock.calls).toEqual([['first', 'schema_invalid'], ['third', 'schema_invalid']]);
+  expect(onFailure).toHaveBeenCalledWith('schema_invalid');
+  expect(bodies.map(body => [body.max_tokens, body.reasoning_effort])).toEqual([[1700, 'high'], [1700, 'high']]);
 });
 
 it('线上写作端拒绝其他批次的槽位', async () => {
@@ -145,7 +153,7 @@ it('保留慢脑整稿和语言语气，并在构造模型请求时再次剔除�
   expect(bodies[0].messages[0].content).toContain('commercial real estate English');
   expect(bodies[0].messages[0].content).toContain('phased cutover');
   expect(JSON.stringify(bodies[0].messages)).not.toMatch(/speakerNotes|Private presenter text/);
-  expect(bodies[0].reasoning_effort).toBe('low');
+  expect(bodies[0].reasoning_effort).toBe('high');
 });
 
 it('访谈接受原文依据与问题编号，成稿只能接受页面与事实编号', async () => {
@@ -263,9 +271,9 @@ it('结构化提取用单次小模型请求，读取层用原生工具协议并�
 });
 
 
-it('正文批次经写作接口接受带围栏、解说、辅助字段、BOM 和尾逗号的 JSON', async () => {
+it('正文批次经写作接口接受带围栏、辅助字段和 BOM的 JSON', async () => {
   const { context, response, fetchProvider } = setup();
-  response.mockImplementation(completion('\ufeff结果如下\n```json\n{"pages":[{"pageId":"budget","title":"复核目标","extra":true,},],"analysis":"说明",}\n```\n编辑说明'));
+  response.mockImplementation(completion('\ufeff```json\n{"pages":[{"pageId":"budget","title":"复核目标","extra":true}],"analysis":"说明"}\n```'));
   const write = pitchWriting(context);
   await expect(write({ stage: 'document-enrich', language: 'zh', scenario: 'general-document', batch: { deep: false },
     brief: JSON.stringify({ language: 'zh', markdown: '# 预算核对', pages: [{ pageId: 'budget', kind: 'key-points',

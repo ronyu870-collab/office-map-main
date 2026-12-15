@@ -13,7 +13,7 @@ vi.mock('@/src/services/supabaseClient', () => ({
     from(table: string) {
       const query = {
         select: () => query,
-        eq: () => query,
+        eq: () => query, in: () => query,
         order: () => query,
         limit: () => query,
         then(resolve: (value: unknown) => unknown) {

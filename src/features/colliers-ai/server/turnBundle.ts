@@ -3,9 +3,12 @@ import JSZip from 'jszip';
 import { isTextUIPart, type UIMessage } from 'ai';
 import type { BusinessQueryContext, QueryResult } from '@/src/lib/business-core';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import { renderChartPng } from '@/src/lib/intelligence/query/chartPng';
+import { renderChartPng } from './chartExport';
 import { buildXlsx } from '@/src/lib/intelligence/query/exports';
-import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
+import { TOOL_LABELS } from '../tool-labels';
+import { clientDeliveryChart } from './briefPdfHtml';
+import { commercialData, commercialExcel, deliverable } from './commercialExcel';
+import { clientEvidenceAllowed, confirmStackingDelivery } from './deliveryPolicy';
 import type { Turn } from './conversations';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { ColliersError, errorDetails } from './errors';
@@ -39,13 +42,14 @@ async function recheckKnowledge(context: BusinessQueryContext, receipts: ToolRec
   return reads;
 }
 
-async function verifyIncludedKnowledge(context: BusinessQueryContext, included: Map<ToolReceipt, KnowledgeRead>) {
+async function verifyIncludedKnowledge(context: BusinessQueryContext, included: Map<ToolReceipt, KnowledgeRead>, clientReady: boolean) {
   const latest = await recheckKnowledge(context, [...included.keys()]);
   for (const [receipt, read] of latest) {
     const previous = included.get(receipt)!;
     const { liveEvidence, citations, unavailable } = read;
     if (unavailable) throw new ColliersError('CONFLICT');
-    if (liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new ColliersError('FORBIDDEN');
+    if (liveEvidence.some(item => item.accessPolicy.classification === 'restricted') ||
+      (clientReady && !clientEvidenceAllowed(receipt.name, [...receipt.evidence, ...liveEvidence]))) throw new ColliersError('FORBIDDEN');
     // Each digest binds the live document version, content and access policy used to build the ZIP.
     if (liveEvidence.length !== previous.liveEvidence.length
       || liveEvidence.some(({ digest }, index) => digest !== previous.liveEvidence[index].digest)) throw new ColliersError('CONFLICT');
@@ -67,11 +71,10 @@ function policySkip(receipt: ToolReceipt, clientReady: boolean): SkipReason | un
     ? receipt.evidence.filter(item => item.sourceType === 'compare_brochure_clauses') : receipt.evidence;
   if (receipt.name === 'query_lease_expiry_leads' || !exportEvidence.length
     || exportEvidence.some(item => item.accessPolicy.exportAllowedAtRead !== true)) return 'controlled';
-  if (clientReady && (INTERNAL_ONLY_EXPORT_TOOLS.has(receipt.name)
-    || receipt.evidence.some(item => item.accessPolicy.classification === 'restricted'))) return 'client';
+  if (clientReady && !clientEvidenceAllowed(receipt.name, receipt.evidence, receipt.result)) return 'client';
 }
 
-export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn, history: Turn[], variant: 'internal' | 'client') {
+export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn, history: Turn[], variant: 'internal' | 'client', permissionRevision: string) {
   const clientReady = variant === 'client';
   const chartFooter = `${clientReady ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。`;
   const zip = new JSZip();
@@ -79,9 +82,10 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
   const skipped = new Set<SkipReason>();
   const evidenceIds = new Set<string>();
   const includedKnowledge = new Map<ToolReceipt, KnowledgeRead>();
+  const includedResults = new Map<ToolReceipt, QueryResult>();
   const addFile = (path: string, bytes: Uint8Array, limitations: readonly string[]) => {
     zip.file(path, bytes);
-    files.push({ path, limitations });
+    files.push({ path, limitations: clientReady ? limitations.filter(line => deliverable(line, 'client')) : limitations });
   };
 
   async function addReceipt(receipt: ToolReceipt, index: number, knowledge?: KnowledgeRead) {
@@ -93,30 +97,44 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
     const stem = `${String(index + 1).padStart(2, '0')}-${slug}`;
     const fileCount = files.length;
     try {
+      await confirmStackingDelivery(context, receipt.name, receipt.result, permissionRevision);
       let result: QueryResult | undefined;
       let charts: ResultChart[] = [];
       if (receipt.name === 'compare_brochure_clauses' && knowledge) {
         const { liveEvidence, citations, unavailable } = knowledge;
+        if (clientReady && !clientEvidenceAllowed(receipt.name, [...receipt.evidence, ...liveEvidence])) {
+          skipped.add('client');
+          return;
+        }
         if (!canExportBrochureMatrix(liveEvidence, citations, true, unavailable)) throw new ColliersError('FORBIDDEN');
         const buildingNames = await resolveBrochureBuildingNames(context, receipt.input, citations);
         result = brochureMatrixToQueryResult(receipt.input, buildBrochureMatrix(receipt.input, citations, buildingNames), citations, liveEvidence);
       } else if (receipt.result) {
         validateStoredReceipt(context, receipt, true);
         const current = await refreshReceipt(context, receipt, true);
-        if (clientReady && current.evidence.some(item => item.accessPolicy.classification === 'restricted')) {
+        if (clientReady && !clientEvidenceAllowed(receipt.name, current.evidence, current.result)) {
           skipped.add('client');
           return;
         }
         result = current.result;
         charts = current.charts?.length ? current.charts.slice(0, 6) : current.chart ? [current.chart] : [];
       }
-      if (result?.table.rows.length) addFile(`tables/${stem}.xlsx`, await buildXlsx(result, { clientReady }), result.limitations);
+      if (!result) return;
+      const clientData = clientReady ? commercialData(result, 'client') : undefined;
+      if (clientData ? clientData.rows.length : result.table.rows.length) {
+        const bytes = clientReady ? await commercialExcel(result, 'client', TOOL_LABELS[receipt.name])
+          : await buildXlsx(result);
+        addFile('tables/' + stem + '.xlsx', bytes, clientData?.notes ?? result.limitations);
+      }
       for (const [chartIndex, chart] of charts.entries()) {
         context.request.signal.throwIfAborted();
-        const { bytes } = await renderChartPng(chart, { footer: chartFooter });
-        addFile(`charts/${stem}-chart-${chartIndex + 1}.png`, bytes,
-          [...new Set([...result?.limitations ?? [], ...chart.limitations])]);
+        const visible = clientReady ? clientDeliveryChart(result, chart) : chart;
+        if (!visible) continue;
+        const { bytes } = await renderChartPng(visible, { footer: chartFooter });
+        addFile('charts/' + stem + '-chart-' + (chartIndex + 1) + '.png', bytes,
+          clientData?.notes ?? [...new Set([...result.limitations, ...chart.limitations])]);
       }
+      if (files.length > fileCount) includedResults.set(receipt, result);
     } catch (error) {
       const { code } = errorDetails(error).error;
       if (code === 'FORBIDDEN') skipped.add('forbidden');
@@ -135,7 +153,8 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
     if (!isKnowledgeTool(receipt.name)) await addReceipt(receipt, index);
   }
   const historyReceipts = history.flatMap(item => item.evidence);
-  const knowledgeReads = await recheckKnowledge(context, historyReceipts.filter(receipt => isKnowledgeTool(receipt.name)));
+  const knowledgeReads = await recheckKnowledge(context, (clientReady ? turn.evidence : historyReceipts)
+    .filter(receipt => isKnowledgeTool(receipt.name) && (!clientReady || !policySkip(receipt, true))));
   for (const [index, receipt] of indexed) {
     if (isKnowledgeTool(receipt.name)) await addReceipt(receipt, index, knowledgeReads.get(receipt));
   }
@@ -144,12 +163,8 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
   const knowledgeUnavailable = [...knowledgeReads.values()].some(read => read.unavailable > 0);
   const readOnly = skipped.has('controlled') || historyReceipts.some(isReadOnlySource);
   const sourcesChanged = skipped.has('forbidden') || skipped.has('changed');
-  const restrictedKnowledge = [...knowledgeReads.values()].some(read =>
-    read.liveEvidence.some(item => item.accessPolicy.classification === 'restricted'));
-  const clientRestricted = clientReady && (readOnly || skipped.size > 0 || restrictedKnowledge
-    || historyReceipts.some(receipt => !!policySkip(receipt, true)));
-  const hideAnswer = knowledgeUnavailable || readOnly || sourcesChanged || clientRestricted;
-  const answer = hideAnswer ? '' : messageText(turn.assistant).trim();
+  const hideAnswer = knowledgeUnavailable || readOnly || sourcesChanged;
+  const answer = clientReady || hideAnswer ? '' : messageText(turn.assistant).trim();
   if (answer) {
     for (const [receipt, read] of knowledgeReads) {
       if (!read.liveEvidence.length) continue;
@@ -166,15 +181,15 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
     ...(clientReady ? [] : ['## 提问', '', messageText(turn.user), '']),
     '## 已导出文件', '',
     ...files.flatMap(({ path, limitations }) => [`- \`${path}\``, ...limitations.map(line => `  - ${line}`)]), '',
-    ...(skipped.size ? ['## 跳过项', '', ...[...skipped].map(reason => `- ${skipNotes[reason]}`), ''] : []),
-    ...(hideAnswer ? ['## 回答', '',
+    ...(!clientReady && skipped.size ? ['## 跳过项', '', ...[...skipped].map(reason => '- ' + skipNotes[reason]), ''] : []),
+    ...(!clientReady && hideAnswer ? ['## 回答', '',
       ...(knowledgeUnavailable ? ['因引用资料已撤权或不可用，回答正文未随包导出。'] : []),
-      ...(clientReady ? ['因含内部受限内容，客户版仅提供已脱敏的图表与表格。']
-        : readOnly ? ['因引用系统内只读资料，回答正文未随包导出。']
+      ...(readOnly ? ['因引用系统内只读资料，回答正文未随包导出。']
           : knowledgeUnavailable ? [] : ['因来源权限或数据已变化，回答正文未随包导出。'])]
       : answer ? ['## 回答', '', answer] : []),
   ].join('\n') + '\n');
   const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-  await verifyIncludedKnowledge(context, includedKnowledge);
+  await verifyIncludedKnowledge(context, includedKnowledge, clientReady);
+  for (const [receipt, result] of includedResults) await confirmStackingDelivery(context, receipt.name, result, permissionRevision);
   return { bytes, filename: `colliers-ai-bundle${clientReady ? '-client' : ''}-${date}.zip`, artifactCount: files.length, evidenceIds: [...evidenceIds] };
 }

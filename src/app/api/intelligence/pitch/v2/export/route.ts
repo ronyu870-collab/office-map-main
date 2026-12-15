@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { prepareClientFile, renderDownload } from '@/src/lib/pitch-v2/download';
+import { clientFileImagesStillApproved, prepareClientFile, readClientFileImages, renderDownload } from '@/src/lib/pitch-v2/download';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { requiresPitchSourceReplay } from '@/src/lib/pitch-v2/source-replay';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
@@ -10,9 +10,10 @@ export const maxDuration = 60;
 const requestSchema = z.strictObject({
   deck: pitchDeckSchema,
   audience: z.literal('client').optional(),
+  edition: z.enum(['internal', 'client']).optional(),
   format: z.enum(['pptx', 'pdf']),
 });
-export const POST = withPitchRequest(async ({ request, actor, client }, summarize) => {
+export const POST = withPitchRequest(async ({ request, actor, client, ports }, summarize) => {
   const input = requestSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) {
     return pitchJson({ error: '请填写完整的方案内容，并选择 PPT 或 PDF 格式。' }, 400);
@@ -22,7 +23,7 @@ export const POST = withPitchRequest(async ({ request, actor, client }, summariz
   if (requiresPitchSourceReplay(input.data.deck)) {
     return pitchJson({ error: '请从原方案工作台下载，以复核引用资料。' }, 409);
   }
-  if (input.data.audience !== 'client') return renderDownload(input.data.deck, input.data.format);
+  if (input.data.audience !== 'client' && input.data.edition !== 'client') return renderDownload(input.data.deck, input.data.format);
 
   const authorized = async () => {
     const identity = { p_actor: actor.actorId, p_session: actor.sessionId };
@@ -37,10 +38,12 @@ export const POST = withPitchRequest(async ({ request, actor, client }, summariz
   };
   const denied = () => pitchJson({ error: '当前账号没有对客导出权限。' }, 403);
   if (!await authorized()) return denied();
-  const safe = prepareClientFile(input.data.deck);
+  const readPhotos = (ids: readonly string[]) => ports().readBuildingPhotos?.(ids) ?? Promise.resolve([]);
+  const images = await readClientFileImages(input.data.deck, readPhotos);
+  const safe = prepareClientFile(input.data.deck, images);
   if (!safe) return pitchJson({ error: '对客内容仍有受限资料或隐私信息，请先完成发前检查。' }, 422);
-  const response = await renderDownload(safe, input.data.format);
-  if (response.ok && !await authorized()) {
+  const response = await renderDownload(safe, input.data.format, { edition: 'client', clientImages: images });
+  if (response.ok && (!await authorized() || !clientFileImagesStillApproved(safe, await readClientFileImages(safe, readPhotos)))) {
     await response.body?.cancel();
     return denied();
   }

@@ -20,7 +20,7 @@ export async function POST(request: Request): Promise<Response> {
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.SUPABASE_SECRET_KEY;
     if (!url || !key) return Response.json({error:'服务配置不完整'},{status:503,headers});
     const client = createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false}});
-    const resolved = await resolveEffectiveRequestIdentity(request,client);
+    const resolved = await resolveEffectiveRequestIdentity(request,client, 'business-read');
     if ('response' in resolved) return resolved.response;
     const {identity} = resolved;
     const blocked = denyImpersonatedMutation(identity); if (blocked) return blocked;

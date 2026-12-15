@@ -768,3 +768,9 @@ it('marks a cross-quarter KPI scope once and suppresses a one-project office ave
   expect(kpis.getByText('200.0')).toBeVisible();
   expect(kpis.getByText('平均空置率').closest('div')).toHaveTextContent('—');
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

@@ -1,5 +1,8 @@
+vi.mock('@/src/app/api/admin/managementAccess', () => ({
+ managementClient: async () => fixture.revoked && fixture.calls.some(call => call[0] === 'audit_logs') ? null : {},
+}));
 import { beforeEach, expect, it, vi } from 'vitest';
-import * as XLSX from 'xlsx';
+import { createWorkbook } from '@/src/lib/excel';
 const fixture=vi.hoisted(()=>({role:'admin',impersonating:false,revoked:false,intentError:false,completionError:false,readError:false,rows:[] as Record<string,unknown>[],calls:[] as unknown[][],complete:vi.fn()}));
 vi.mock('@supabase/supabase-js',()=>({createClient:()=>({
  from:(table:string)=>{
@@ -47,7 +50,14 @@ it('bounds the result and neutralizes CSV formulas while generating a readable E
  fixture.rows.push({id:2});expect((await POST(request('json',{},1))).status).toBe(413);fixture.rows.pop();
  const csv=await POST(request('csv'));expect(await csv.text()).toContain("\"'=HYPERLINK");
  const excel=await POST(request('xlsx'));expect(excel.status).toBe(200);
- const book=XLSX.read(new Uint8Array(await excel.arrayBuffer()),{type:'array'});
- const rows=XLSX.utils.sheet_to_json<Record<string,unknown>>(book.Sheets[book.SheetNames[0]]);
- expect(rows).toHaveLength(1);expect(rows[0].target_name).toBe('=HYPERLINK("unsafe")');expect(rows[0].error_message).toBe('Bearer [REDACTED]');
+ const book = createWorkbook();
+ await book.xlsx.load(await excel.arrayBuffer());
+ const sheet = book.getWorksheet('业务审计')!;
+ expect(sheet.rowCount).toBe(2);
+ expect(sheet.views[0].state).toBe('frozen');
+ const headers = sheet.getRow(1).values as string[];
+ const target = sheet.getCell(2, headers.indexOf('target_name'));
+ expect(target.value).toBe('=HYPERLINK("unsafe")');
+ expect(target.formula).toBeUndefined();
+ expect(sheet.getCell(2, headers.indexOf('error_message')).value).toBe('Bearer [REDACTED]');
 });

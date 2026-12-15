@@ -14,23 +14,8 @@ describe('租赁成交期间一致性', () => {
     expect(page).toContain("'成交年份','成交季度'");
     expect(page).toContain("{item.transaction_year || '-'}");
     expect(page).toContain("{item.transaction_quarter || '-'}");
-    expect(form).toContain("'成交年份','成交季度','提交时间'");
-    expect(form).toContain("{item.transaction_year || '-'}");
-    expect(form).toContain("{item.transaction_quarter || '-'}");
-  });
-
-  it('疑似重复检测按成交年份与成交季度共同限定', () => {
-    const service = readFileSync('src/services/leaseTransactionSubmitService.ts', 'utf8');
-    const form = readFileSync(
-      'src/app/lease-submission/components/LeaseTransactionWorkspaceForm.tsx',
-      'utf8',
-    );
-
-    expect(service).toContain('transaction_year, transaction_quarter');
-    expect(service).toContain('.eq("transaction_year", year)');
-    expect(service).toContain('transaction_year: row.transaction_year ?? year ?? 0');
-    expect(service).not.toContain('transaction_year: 0,');
-    expect(form).toContain('data.transaction_year,');
+    expect(form).toContain('current.transaction_year,item.transaction_year');
+    expect(form).toContain('current.transaction_quarter,item.transaction_quarter');
   });
 
   it('导出仍然把成交年份紧邻放在成交季度之前', () => {

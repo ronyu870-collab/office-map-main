@@ -88,6 +88,20 @@ describe('market communication on homepage', () => {
 
   const editor = () => screen.getByRole('textbox', { name: '市场交流消息内容' });
 
+  it('opens the specific post from an inbox link, even when it is not the last message', async () => {
+    state.loadResult.data = [2, 1].map(id => ({
+      id, user_name: '同事', user_email: 'user@example.test', content: '动态' + id, created_at: '2026-12-15T06:00:00Z',
+    }));
+    state.notificationLoad.mockResolvedValue({ data: [{ message_id: 2 }], error: null });
+    window.history.replaceState({}, '', '/?message=1');
+    render(<CommunicationBoard userEmail="me@colliers.com" userName="Me" messageId={1} />);
+    await screen.findByRole('dialog', { name: '市场交流' });
+    expect(screen.getByText('动态1').closest('[data-target]')).toHaveAttribute('data-target', 'true');
+    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'center' }));
+    expect(window.location.search).toBe('');
+    expect(state.notificationUpdate).not.toHaveBeenCalled();
+  });
+
   it('allows direct homepage editing; Enter starts newline and Ctrl+Enter sends once', async () => {
     const user = userEvent.setup();
     render(<CommunicationBoard userEmail="me@colliers.com" userName="Me" />);

@@ -1,3 +1,4 @@
+import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { denyImpersonatedMutation,resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
@@ -19,7 +20,7 @@ export async function POST(request:Request):Promise<Response>{
   if('response' in resolved)return resolved.response;
   const {identity}=resolved;
   const blocked=denyImpersonatedMutation(identity);if(blocked)return blocked;
-  if(identity.effectiveRole!=='admin')return Response.json({error:'无权导出审计'},{status:403,headers});
+  if(identity.effectiveRole!=='admin' || !await managementClient(request))return Response.json({error:'无权导出审计'},{status:403,headers});
   if(Number(request.headers.get('content-length'))>16384)return Response.json({error:'请求过大'},{status:413,headers});
   const raw=await request.text();if(new TextEncoder().encode(raw).byteLength>16384)return Response.json({error:'请求过大'},{status:413,headers});
   let input:unknown;try{input=JSON.parse(raw);}catch{return Response.json({error:'导出范围无效'},{status:400,headers});}
@@ -31,22 +32,22 @@ export async function POST(request:Request):Promise<Response>{
       .order('occurred_at',{ascending:false}).order('id',{ascending:false}).limit(limit+1).abortSignal(AbortSignal.timeout(10000));
     if(error)return Response.json({error:'审计读取失败'},{status:503,headers});
     if(data.length>limit)return Response.json({error:`当前筛选超过 ${limit} 条，请缩小范围。`},{status:413,headers});
-    // A second live profile lookup prevents delivery if privileges changed while preparing.
-    const profile=await client.from('user_roles').select('role').eq('user_id',identity.caller.id).maybeSingle();
-    if(profile.error||profile.data?.role!=='admin')return Response.json({error:'读取权限已变更'},{status:403,headers});
     const columns=fields.split(',').map(field=>field.split(':')[0]);
     const records=data.map(value=>{const row=value as Record<string,unknown>;return Object.fromEntries(columns.map(column=>[column,typeof row[column]==='string'?sanitizeAuditText(row[column]):row[column]??null]));});
     let body:Uint8Array;let contentType:string;
     if(format==='xlsx'){
-      const XLSX=await import('xlsx');const book=XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(records),'业务审计');
-      body=new Uint8Array(XLSX.write(book,{type:'buffer',bookType:'xlsx'}));contentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const { createWorkbook, addRecords, workbookBytes, XLSX_MIME } = await import('@/src/lib/excel');
+      const book = createWorkbook();
+      addRecords(book, '业务审计', records, columns);
+      body = await workbookBytes(book);
+      contentType = XLSX_MIME;
     }else{
       const text=format==='csv'?'\uFEFF'+[columns,...records.map((row:Record<string,unknown>)=>columns.map(column=>row[column]))].map(row=>row.map(csvCell).join(',')).join('\r\n')
         :JSON.stringify({schema:'audit-summary/3',coverage:'filtered_summary_only',count:records.length,records});
       body=new TextEncoder().encode(text);contentType=format==='csv'?'text/csv; charset=utf-8':'application/json; charset=utf-8';
     }
     if(body.byteLength>2*1024*1024)return Response.json({error:'文件过大，请缩小范围。'},{status:413,headers});
+    if (!await managementClient(request)) return Response.json({ error: '读取权限已变更' }, { status: 403, headers });
     return new Response(body as BodyInit,{headers:{...headers,'Content-Type':contentType,'Content-Disposition':`attachment; filename="business-audit.${format}"`,'X-Audit-Row-Count':String(records.length)}});
    },true);
  }catch{return Response.json({error:'导出失败，请重试。'},{status:503,headers});}

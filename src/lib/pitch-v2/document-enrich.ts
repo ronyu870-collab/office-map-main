@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { publicPitchModelText, redactPitchForModel, restorePitchPlaceholders, type PitchPlaceholderMap } from './model-input';
-import { groundedDocumentCopy } from './copy-guard';
+import { groundedDocumentCopy, repairPitchSentences } from './copy-guard';
 import { pitchSectionTitle } from './document-copy';
 import { cleanPitchText } from './intake';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
@@ -10,7 +10,7 @@ import type { PitchWritingPort } from './planner';
 import { isConsultingDiagramKind, slideKindSchema, type ConsultingDiagramKind, type PitchDeck, type PitchSlide } from './types';
 import { consultingDiagramGuidance } from './consulting-diagram';
 import { buildVerifiedFactLedger } from './fact-ledger';
-import { pitchLayoutCatalog } from './layout-catalog';
+import { layoutGuide } from './layout-catalog';
 import { buildStructuredPage, pitchBoundedCopy, structuredPageFields } from './structured-page';
 import { documentSourceNotes, isDocumentBodyPage } from './document-speaker-notes';
 
@@ -112,7 +112,7 @@ export function sanitizeDocumentEnrichmentBrief(input: string, placeholders?: Pi
     if (!safeMarkdown) return;
     return JSON.stringify({
       language, markdown: safeMarkdown, storyline, layoutCatalog: Object.entries(documentLayouts).map(([kind, variant]) => {
-        const { slots, charsPerSlot } = pitchLayoutCatalog[kind as keyof typeof documentLayouts];
+        const { slots, charsPerSlot } = layoutGuide(kind as keyof typeof documentLayouts);
         return { kind, variant, slots, charsPerSlot, ...(visualVariants[kind as PitchSlide['kind']] && { variants: [variant, ...visualVariants[kind as PitchSlide['kind']]!] }),
           ...(isConsultingDiagramKind(kind) && { diagram: consultingDiagramGuidance[kind] }) };
       }),
@@ -139,7 +139,7 @@ function pageEvidence(page: ModelPage) {
 }
 
 function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPage,
-  language: PitchOutlinePlan['language'], placeholders: PitchPlaceholderMap) {
+  language: PitchOutlinePlan['language']) {
   const evidence = restorePitchPlaceholders(pageEvidence(original));
   const factLedger = buildVerifiedFactLedger({ sourceText: evidence });
   const { items = [], insight, title, speakerNotes } = proposed;
@@ -151,15 +151,17 @@ function applyPageCopy(slide: PitchSlide, proposed: PageCopy, original: ModelPag
       rejected = true;
       return;
     }
-    const masked = restorePitchPlaceholders(value);
-    const clean = cleanPitchText(masked);
     const scopedLedger = source === evidence ? factLedger : buildVerifiedFactLedger({ sourceText: source });
-    if (!masked || clean.redactedContact || clean.privateMaterial || publicDocumentText(masked) !== masked
-      || !multiline && /[\r\n]/.test(masked) || !groundedDocumentCopy(masked, source, language, { factLedger: scopedLedger, allowOfficeTerms: true })) {
+    const restored = repairPitchSentences(restorePitchPlaceholders(value), source, text => {
+      const clean = cleanPitchText(text);
+      return !clean.redactedContact && !clean.privateMaterial && publicDocumentText(text) === text
+        && (multiline || !/[\r\n]/.test(text))
+        && groundedDocumentCopy(text, source, language, { factLedger: scopedLedger, allowOfficeTerms: true });
+    });
+    if (!restored) {
       rejected = true;
       return;
     }
-    const restored = restorePitchPlaceholders(value, placeholders);
     const restoredClean = cleanPitchText(restored);
     if (!restoredClean.redactedContact && !restoredClean.privateMaterial) return restored;
     rejected = true;
@@ -246,7 +248,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
   write?: PitchWritingPort, manualTitles?: ReadonlySet<string>, lockedPages = manualTitles,
   requestedDiagrams?: ReadonlyMap<string, ConsultingDiagramKind>, options: {
     signal?: AbortSignal;
-    onStart?: (id: string) => void | Promise<void>; onRetry?: (id: string) => void | Promise<void>;
+    onStart?: (id: string) => void | Promise<void>; onRetry?: (id: string, reason: PitchWriteFailureCode) => void | Promise<void>;
     onPage?: (original: PitchSlide, pages: PitchSlide[], ai: boolean, failure?: PitchWriteFailureCode) => Promise<void>;
   } = {}) {
   const pageSources: NonNullable<NonNullable<PitchDeck['generation']>['pageSources']> = {};
@@ -272,7 +274,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
     signal: options.signal,
     retryable: eligible,
     onStart: slide => options.onStart?.(slide.id),
-    onRetry: slide => options.onRetry?.(slide.id),
+    onRetry: (slide, reason) => options.onRetry?.(slide.id, reason),
     deep: slide => kinds.get(slide.id) ?? false,
     async attempt(batch, signal, deep, retry) {
       const missing = (reason: PitchWriteFailureCode) => new Map(batch.filter(eligible).map(slide => [slide, reason]));
@@ -307,7 +309,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
       const result = pitchDocumentEnrichmentSchema.safeParse(output);
       if (!result.success) return missing(output === undefined ? 'model_unavailable' : 'schema_invalid');
       const originals = new Map(source.pages.map(page => [page.pageId, page]));
-      const revised = applyDocumentBatch(batch, result.data.pages, originals, plan, placeholders, manualTitles,
+      const revised = applyDocumentBatch(batch, result.data.pages, originals, plan, manualTitles,
         requestedDiagrams, availableExtraPages);
       const rejected = new Map<PitchSlide, PitchWriteFailureCode>();
       for (const slide of batch) {
@@ -351,7 +353,7 @@ export async function enrichPitchDocument(slides: PitchSlide[], document: { sour
 type DocumentOutcome = { pages: PitchSlide[]; ai?: boolean; failure?: PitchWriteFailureCode };
 
 function applyDocumentBatch(slides: PitchSlide[], output: unknown[], originals: Map<string, ModelPage>,
-  plan: Pick<PitchOutlinePlan, 'documentMode' | 'language'>, placeholders: PitchPlaceholderMap,
+  plan: Pick<PitchOutlinePlan, 'documentMode' | 'language'>,
   manualTitles: ReadonlySet<string> | undefined, requestedDiagrams: ReadonlyMap<string, ConsultingDiagramKind> | undefined,
   availableExtraPages: number) {
   const proposals = new Map<string, PageCopy>();
@@ -462,7 +464,7 @@ function applyDocumentBatch(slides: PitchSlide[], output: unknown[], originals: 
       continue;
     }
     const result = applyPageCopy(slide, manualTitles?.has(slide.id) ? { ...proposal, title: undefined } : proposal,
-      original, plan.language, placeholders);
+      original, plan.language);
     if (result.rejected && result.page === slide) fail([slide.id]);
     else outcomes.set(slide.id, { pages: [result.page], ai: result.page !== slide });
   }

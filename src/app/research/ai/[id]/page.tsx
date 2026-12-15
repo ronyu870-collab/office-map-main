@@ -1,4 +1,3 @@
-import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { AiWebReportPage } from './AiWebReportPage';
@@ -14,9 +13,8 @@ export default async function AiWebReportRoute({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const enabled = pitchStudioEnabled();
   return (
-    <PitchHandoffProvider enabled={enabled}>
+    <PitchHandoffProvider>
       <AiWebReportPage reportId={id} />
     </PitchHandoffProvider>
   );

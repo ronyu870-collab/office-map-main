@@ -188,10 +188,11 @@ try {
       assert.ok(await original.evaluate(element => element.scrollWidth <= element.clientWidth &&
         element.getBoundingClientRect().right <= innerWidth));
       const tableRegion = page.getByRole('region', { name: '楼层与单元分布数据表' });
-      for (const state of ['受控不披露', '来源冲突', '未核验']) await tableRegion.getByRole('cell', { name: state, exact: true }).waitFor();
+      await tableRegion.getByRole('cell', { name: '—', exact: true }).first().waitFor();
+      for (const state of ['来源冲突', '未核验']) await tableRegion.getByRole('cell', { name: state, exact: true }).waitFor();
       const methodology = page.getByRole('region', { name: '统计口径' });
       assert.equal(await methodology.isVisible(), false);
-      await page.getByText('查看口径', { exact: true }).click();
+      await page.getByText('口径与数据来源', { exact: true }).click();
       await methodology.getByText(limitation, { exact: true }).waitFor();
       const canvas = page.getByRole('img', { name: '季度与空置率趋势图' }).locator('canvas');
       await canvas.waitFor();

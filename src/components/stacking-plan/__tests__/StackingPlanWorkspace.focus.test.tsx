@@ -86,6 +86,18 @@ describe('Stacking Plan detail modality', () => {
     });
   }
 
+  it.each([
+    { spaces: [fixture.spaces[0]], expected: '叠楼图空置单元 0㎡' },
+    { spaces: [], expected: '叠楼图空置单元 —' },
+    { spaces: [{ ...fixture.spaces[0], occupancy_status: 'vacant', area_sqm: null }, fixture.spaces[1]],
+      expected: '叠楼图已知空置面积 1,716.47㎡' },
+  ])('distinguishes known and missing vacancy totals: $expected', async ({ spaces, expected }) => {
+    viewport(1440);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ ...fixture, spaces }) })));
+    render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    expect((await screen.findByLabelText('空置面积互校')).textContent).toContain(expected);
+  });
+
   it.each([640, 700, 1280])('keeps in-page details non-modal at %spx', async width => {
     viewport(width);
     const overflow = document.body.style.overflow;
@@ -362,3 +374,9 @@ describe('Stacking Plan actual workspace focus continuity', () => {
   });
 
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

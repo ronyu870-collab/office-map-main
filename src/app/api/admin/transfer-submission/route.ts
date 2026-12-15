@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { denyImpersonatedMutation, IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { canWriteBusinessData } from '@/src/utils/accessControl';
 
 export const dynamic = 'force-dynamic';
@@ -25,7 +25,8 @@ export async function POST(req: NextRequest) {
     const { identity } = identityResult;
     const impersonationBlock = denyImpersonatedMutation(identity);
     if (impersonationBlock) return impersonationBlock;
-    if (!canWriteBusinessData(identity.effectiveRole)) {
+    if (req.headers.has(IMPERSONATION_REQUEST_HEADER) || identity.caller.app_metadata?.must_change_password
+      || !canWriteBusinessData(identity.effectiveRole)) {
       return failure('当前账号为只读模式，不能转交成交记录', 'TRANSFER_ACTOR_FORBIDDEN', 403);
     }
 

@@ -1,23 +1,19 @@
 /* eslint-disable @next/next/no-img-element -- staged photos already have slide-specific crop geometry. */
 
+import { boxStyle, displaySize, slideTextLayout } from '@/src/lib/pitch-v2/slide-style';
 import { pitchMediaFallback } from '@/src/lib/pitch-v2/image-source';
 import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { pitchPhotoPosition } from '@/src/lib/pitch-v2/photo-framing';
-import { estimatePitchTextWidth, pitchTextLeading, wrapPitchTextRuns } from '@/src/lib/pitch-v2/text-layout';
-import { encodePitchRuns, pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
+import { pitchTextRuns } from '@/src/lib/pitch-v2/emphasis';
 import type { CSSProperties, ReactNode } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
-import { pitchAtelierShade, pitchCanvas, pitchHeroBrand, pitchHeroShade, pitchTypography, type PitchBox } from '@/src/lib/pitch-v2/themes';
+import { pitchAtelierShade, pitchCanvas, pitchHeroBrand, pitchHeroShade, pitchTypography } from '@/src/lib/pitch-v2/themes';
 import styles from './presentation.module.css';
 
 type Page = PresentationDeck['slides'][number];
 const viewBox = `0 0 ${pitchCanvas.width} ${pitchCanvas.height}`;
 const displayImage = /^(?:\/(?!\/)[a-z0-9/_-]+\.(?:webp|png|jpe?g|avif)|data:image\/(?:webp|png|jpeg);base64,[a-z0-9+/]+=*)$/i;
-export const boxStyle = ({ x, y, w, h }: PitchBox): CSSProperties => ({
-  left: `${x / pitchCanvas.width * 100}%`, top: `${y / pitchCanvas.height * 100}%`,
-  width: `${w / pitchCanvas.width * 100}%`, height: `${h / pitchCanvas.height * 100}%`,
-});
-const displaySize = (size: number) => `${size / pitchCanvas.width * 100}cqw`;
+export { boxStyle };
 
 function DisplayText({ value, accent }: { value: string; accent: string }) {
   return pitchTextRuns(value).map((run, index) => run.emphasis
@@ -34,13 +30,9 @@ export function SlideFrame({ page, thumbnail = false, children }: {
       const box = 'box' in mark ? boxStyle(mark.box) : undefined;
       switch (mark.kind) {
         case 'text': {
-          const text = mark.fixedLines || mark.balanced ? wrapPitchTextRuns(mark.text, mark.box.w - (mark.bold ? .5 : .1),
-            line => estimatePitchTextWidth(line, mark.size), mark.balanced).map(encodePitchRuns).join('\n') : mark.text;
-          const lineCount = text.split('\n').length;
-          // Leave room for the descenders of CJK serif fallbacks at large viewport scales.
-          const leading = Math.min(pitchTextLeading, (mark.box.h / mark.size - (mark.serif ? .08 : 0)) / lineCount);
+          const { text, leading } = slideTextLayout(mark);
           return <div key={i} className={styles.slideText} style={{ ...box, color: mark.color, textAlign: mark.align,
-            fontSize: displaySize(mark.size), ...(lineCount > 1 && { lineHeight: leading }), fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
+            fontSize: displaySize(mark.size), lineHeight: leading, fontWeight: mark.bold ? 600 : 400, fontFamily: mark.serif ? pitchTypography.fonts.serifWeb : undefined,
           }}><DisplayText value={text} accent={mark.emphasisColor ?? page.palette.accent} /></div>;
         }
         case 'surface':

@@ -87,6 +87,7 @@ describe('lease form deferred mounting', () => {
     await act(async () => resolveProgress({ targetCount: 2, submittedCount: 1 }));
     expect(status.getByText('还需 1 条')).toBeVisible();
     expect(status.getByText('0')).toBeVisible();
+    fireEvent.click(screen.getByRole('tab',{name:'团队汇总'}));
     expect(screen.getByText('正在加载团队成交数据…')).toBeVisible();
     await act(async () => resolveTeam([]));
   });

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { adminPermissions } from '@/src/lib/permissions/testing';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DELETE, GET, POST } from './route';
@@ -9,6 +10,7 @@ vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.create }));
 vi.mock('@/src/lib/business-core', async original => ({
   ...await original<typeof import('@/src/lib/business-core')>(),
   verifyQueryIdentity: mocks.verify,
+  loadDataAuthority: async () => ({ permissions: adminPermissions }),
 }));
 
 // Keep fixture UUIDs stable: the whole RPC is checked for the source price, including identifiers.

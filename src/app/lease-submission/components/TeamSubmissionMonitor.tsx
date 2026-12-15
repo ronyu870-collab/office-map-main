@@ -5,7 +5,8 @@ import { Users, TrendingUp, AlertCircle, ChevronDown, X } from 'lucide-react';
 import { getAllBrokers, getAllSubmissions } from '@/src/services/leaseTransactionSubmitService';
 import { SubmissionDetailTable } from './SubmissionDetailTable';
 import { MaskedText } from '@/src/components/demo';
-import { isExcludedFromTeamView } from '@/src/config/demoMode';
+import { isExcludedFromTeamView } from '@/src/lib/system-config/defaults';
+import { useSystemConfig } from '@/src/lib/system-config/client';
 import { aggregateTeamWeeks, calculateTeamWeeks, type BrokerWeeklyStats, type WeekRange } from '../teamMonitoringStats';
 import { Button, LoadingState } from '@/src/components/ui';
 
@@ -71,11 +72,12 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
   const scrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => () => { if (scrollTimer.current !== null) clearTimeout(scrollTimer.current); }, []);
 
+  const exclusions = useSystemConfig().team_monitor_exclusions;
   const brokers = directory.status === 'ready' ? directory.data : null;
   const allSubmissions = records.status === 'ready' ? records.data : null;
   const stats = React.useMemo(() => brokers && allSubmissions
-    ? aggregateTeamWeeks(brokers, allSubmissions, weeks, currentWeekNumber) : null,
-  [brokers, allSubmissions, weeks, currentWeekNumber]);
+    ? aggregateTeamWeeks(brokers, allSubmissions, weeks, currentWeekNumber, exclusions) : null,
+  [brokers, allSubmissions, weeks, currentWeekNumber, exclusions]);
 
   const filterByBroker = (broker: BrokerWeeklyStats) => {
     setFilteredUserId(broker.user_id);
@@ -93,8 +95,8 @@ export function TeamSubmissionMonitor({ userRole }: TeamSubmissionMonitorProps) 
   };
 
   const displayedSubmissions = React.useMemo(() => allSubmissions?.filter((submission) => (
-    (!filteredUserId || submission.submitter_id === filteredUserId) && !isExcludedFromTeamView(submission.submitter_name)
-  )) ?? [], [allSubmissions, filteredUserId]);
+    (!filteredUserId || submission.submitter_id === filteredUserId) && !isExcludedFromTeamView(submission.submitter_name, submission.submitter_id, exclusions)
+  )) ?? [], [allSubmissions, filteredUserId, exclusions]);
 
   const detailTableTitle = filteredUserId
     ? `${filteredUserName} 的成交填报明细`

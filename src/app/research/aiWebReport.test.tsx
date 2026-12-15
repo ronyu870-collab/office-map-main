@@ -170,6 +170,7 @@ let activeReport: AiWebReportPayload = aiReportFixture;
 
 beforeEach(() => {
   ctx.status = 'authenticated';
+  ctx.session.role = 'admin';
   activeHubFixture = hubAdminFixture;
   activeReport = aiReportFixture;
   ctx.session.user.id = 'admin-1';
@@ -202,6 +203,31 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByRole('heading', { name: page === 'hub' ? '北京写字楼市场季度研究' : aiReportFixture.headline })).toBeVisible();
+  });
+
+  it.each(['admin', 'viewer'])('按 %s 可见范围合并季报，切换时同步标题、封面和链接', async role => {
+    ctx.session.role = role;
+    activeHubFixture = {
+      ...hubAdminFixture, userRole: role,
+      quarterlyEditions: [{
+        edition: '2026Q4', periodLabel: '2026 Q4', publicationSource: 'dynamic', title: '北京四季度租赁观察',
+        headline: '核心商圈', summary: '空置率小幅回落。', metrics: [{ label: '空置率', value: '12.6%' }],
+        coverImageUrl: 'https://example.org/cover.webp',
+      }, ...(hubAdminFixture.quarterlyEditions ?? [])],
+    };
+    render(<ResearchHubPage />);
+    expect(await screen.findByRole('heading', { name: '北京四季度租赁观察' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '阅读本期季报' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q4');
+    expect(screen.getByRole('img', { name: '北京四季度租赁观察' })).toHaveAttribute('src', 'https://example.org/cover.webp');
+    if (role === 'viewer') {
+      expect(screen.queryByRole('button', { name: '2026 Q3' })).toBeNull();
+      expect(screen.queryByText('历史版本与对照')).toBeNull();
+      return;
+    }
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q3' }));
+    expect(screen.getByRole('heading', { name: '北京写字楼市场季度研究' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '阅读 2026 Q3 季报' })).toHaveAttribute('href', '/quarterly-research/v2');
+    expect(screen.queryByRole('img', { name: '北京四季度租赁观察' })).toBeNull();
   });
 
   it('renders ResearchHubPage with dynamic spotlight, unified extensible catalog, edition switching, and submarket shortcuts', async () => {
@@ -484,3 +510,9 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(await screen.findByText('报告不存在，或当前账号没有查看权限。')).toBeVisible();
   });
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

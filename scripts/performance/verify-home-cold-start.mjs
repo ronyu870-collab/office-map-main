@@ -37,7 +37,7 @@ async function measure([variant, base], spec, round) {
     roleRequests: 0, refreshRequests: 0, homeDocuments: 0, loginDocuments: 0, mapDataRequests: 0,
     mapSdkRequests: 0, activityRequests: 0, earlyProtectedRequests: 0, roleComplete: false };
   const localEpoch = Date.now();
-  const routePaths = new Set(['/map', '/intelligence', '/update', '/lease-submission', '/oss', '/occupier-insights', '/settings', '/admin']);
+  const routePaths = new Set(['/map', '/ai', '/intelligence/pitch', '/update', '/lease-submission', '/oss', '/occupier-insights', '/settings', '/admin']);
   const routeRequests = [];
   const preNavigationBusinessReads = [];
   const queryCapabilityChecks = [];
@@ -59,7 +59,7 @@ async function measure([variant, base], spec, round) {
         }
         // Bootstrap checks only eligibility; all protected business reads retain
         // the existing pre-navigation prohibition.
-        if (u.pathname === '/api/intelligence/query/capabilities') {
+        if (u.pathname === '/api/v2/ai/status') {
           queryCapabilityChecks.push({ method, afterProfile: row.roleComplete, bearer: /^Bearer .+/.test(request.headers().authorization ?? '') });
           return route.fulfill({ json: { enabled: false, examples: [] } });
         }
@@ -163,7 +163,7 @@ async function measure([variant, base], spec, round) {
       await mark('mapLink');
       row.roleCompleteAtMapLink = row.roleComplete;
       if (spec.click) {
-        const map = page.getByRole('link', { name: '北京办公楼市场地图', exact: true });
+        const map = page.getByRole('link', { name: /^(?:地图探索，)?北京办公楼市场地图$/ });
         const protectedRead = spec.behavior ? page.waitForRequest(request =>
           new URL(request.url()).pathname === '/api/map/data', { timeout: 10_000 }).catch(() => null) : null;
         const progress = spec.verifyProgress

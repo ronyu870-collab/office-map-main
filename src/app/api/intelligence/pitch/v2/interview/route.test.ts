@@ -51,7 +51,7 @@ it('在耗用输入和查询前验证身份与权限，成功响应不缓存', a
     body: JSON.stringify({ prompt: '项目复盘', skip: true }) }));
   expect(ready.status).toBe(200);
   expect(ready.headers.get('cache-control')).toBe('private, no-store');
-  expect(await ready.json()).toMatchObject({ status: 'ready', planInput: { scenario: 'project-review' } });
+  expect(await ready.json()).toMatchObject({ status: 'ready', planInput: { scenario: 'general-business' } });
   expect(mocks.check).toHaveBeenCalledOnce();
   expect(mocks.ports).not.toHaveBeenCalled();
 });
@@ -90,7 +90,7 @@ it('拒绝超限与畸形请求，保留同批未超限的完整附件', async (
   expect(response.status).toBe(200);
   const body = await response.json();
   expect(body.notices).toContainEqual(expect.objectContaining({ code: 'material-limited' }));
-  expect(body.planInput.intake.materials).toEqual([{ name: '现场.txt', text: '现场记录：已对齐验收条件。' }]);
+  expect(body.planInput.intake.materials).toEqual([{ name: '长纪要.txt', text: expect.stringMatching(/^开头：项目成果。[\s\S]*末尾：改进计划。$/) }, { name: '现场.txt', text: '现场记录：已对齐验收条件。' }]);
 });
 
 it('先移除私密段落再截取长附件，尾部保密内容不会进入大纲资料', async () => {
@@ -138,13 +138,12 @@ it('真实 CSV 的公开团队列进入成稿，空值不移列，私密列及�
   expect(JSON.stringify(planInput)).not.toMatch(/王某[甲乙丙]|应排除/);
   const ports = {} as PitchDataPort;
   const deck = await generateDeckFromOutline(await planPitchOutline(planInput, ports), ports);
-  expect(deck.slides.find(slide => slide.kind === 'team-roster')).toMatchObject({
-    members: expect.arrayContaining([
-      expect.objectContaining({ name: '林雨', title: '项目经理', roleTag: '—' }),
-      expect.objectContaining({ name: '唐沐', title: '—', roleTag: '合同审核' }),
-      expect.objectContaining({ name: '高青', title: '分析员', roleTag: '复核数据' }),
-    ]),
-  });
+  const team = deck.slides.find(slide => slide.id === 'team');
+  expect(team).toMatchObject({ kind: 'key-points', points: expect.arrayContaining([
+    { heading: '林雨', body: '项目经理' }, { heading: '唐沐', body: '合同审核' },
+    { heading: '高青', body: '复核数据 · 分析员' },
+  ]) });
+  expect(JSON.stringify(deck)).not.toMatch(/王某[甲乙丙]|应排除|待补充/);
 });
 
 it('Excel 隐藏个人联系列、正文邮箱和含邮箱的文件名，保留其他单元格', async () => {

@@ -1,3 +1,4 @@
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadDataAuthority, verifyQueryIdentity } from '../serverAuthority';
@@ -9,7 +10,7 @@ const identity = {
   expiresAt: Date.now() + 3600000,
 };
 const allowed = {
-  allowed: true, access_policy: 'admin-only/1', actor_id: identity.actorId,
+  allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: identity.actorId,
   effective_user_id: identity.effectiveUserId, session_id: identity.sessionId,
   policy_version: 'test', permission_revision: 'a'.repeat(64),
   capabilities: ['query:catalog'], fields: ['height'], all_submarkets: true,
@@ -17,7 +18,7 @@ const allowed = {
 };
 const clientWith = (data: unknown) => ({ rpc: vi.fn(() => ({ abortSignal: async () => ({ data, error: null }) })) }) as unknown as SupabaseClient;
 
-describe('admin-only authority protocol', () => {
+describe('unified role authority protocol', () => {
   it('accepts the current policy while preserving the independent capability subset', async () => {
     const result = await loadDataAuthority(clientWith(allowed), identity, new AbortController().signal);
     expect(result.grants).toEqual(['query:catalog']);
@@ -29,7 +30,7 @@ describe('admin-only authority protocol', () => {
   });
   it('refuses even self-targeted simulation before consulting Auth', async () => {
     const client = clientWith(allowed);
-    await expect(verifyQueryIdentity(new Request('http://localhost/api/intelligence/query', {
+    await expect(verifyQueryIdentity(new Request('http://localhost/api/v2/ai/chat', {
       headers: { 'x-colliers-impersonate-user': identity.actorId },
     }), client)).rejects.toThrow('QUERY_UNAUTHENTICATED');
     expect(client.rpc).not.toHaveBeenCalled();

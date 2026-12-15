@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
-import { loadQuarterlyEditionSummaries } from '@/src/lib/quarterly-research/flagshipAdapter';
+import {
+  loadMergedQuarterlyEditionSummaries, quarterlyReadContext,
+} from '@/src/lib/quarterly-research/dynamicPublications';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { parseUserRole } from '@/src/types/auth';
 import { listAiWebReports } from '@/src/lib/research-studio/aiReportService';
@@ -47,7 +48,8 @@ export async function GET(request: NextRequest) {
     NextResponse.json({ error }, { status, headers: privateHeaders });
 
   const authHeader = request.headers.get('authorization') || '';
-  if (!/^Bearer\s+\S+$/i.test(authHeader)) return reject('请先登录平台账号', 401);
+  const token = authHeader.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) return reject('请先登录平台账号', 401);
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const secret = process.env.SUPABASE_SECRET_KEY;
@@ -67,9 +69,9 @@ export async function GET(request: NextRequest) {
       return reject('当前账号无权访问报告中心', 403);
     }
 
-    const canAccessQuarterly =
-      canReadQuarterlyResearch(identity.callerRole, identity.isImpersonating)
-      && canReadQuarterlyResearch(identity.effectiveRole);
+    const access = await quarterlyReadContext(token, identity);
+    if (!access?.canRead) return reject('当前账号无权访问报告中心', 403);
+    const canAccessStaticQuarterly = access.canManage;
 
     const tokenDigest = createHash('sha256').update(authHeader).digest('hex').slice(0, 16);
     const [aiReports, quarterlyEditions, latestDataPeriod] = await Promise.all([
@@ -79,13 +81,15 @@ export async function GET(request: NextRequest) {
         sessionId: `hub-${tokenDigest}`,
         role,
       }),
-      canAccessQuarterly ? loadQuarterlyEditionSummaries() : Promise.resolve([]),
+      loadMergedQuarterlyEditionSummaries(access.client, client, canAccessStaticQuarterly),
       readLatestFormalQuarter(client),
     ]);
 
+    const canAccessQuarterly = canAccessStaticQuarterly || quarterlyEditions.length > 0;
     const publications = buildResearchPublications({
       canAccessQuarterly,
-      quarterlyEditions: canAccessQuarterly ? quarterlyEditions : [],
+      canAccessStaticQuarterly,
+      quarterlyEditions,
     });
 
     const payload: ResearchHubPayload = {

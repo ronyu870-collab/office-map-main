@@ -107,6 +107,8 @@ try {
           data = pageRows(select === 'building_id' ? assignments.map(({ building_id }) => ({ building_id })) : assignments);
         } else if (table === 'future_supplies' && select === 'id,name') {
           requests.futureNames++;
+        } else if (table === 'rpc/project_assignment_snapshot_v1') {
+          data = {people:[{id:user.id,name:'隔离管理员'},{id:colleague,name:'隔离同事'}],projects:[]};
         } else if (table === 'rpc/get_quarterly_submission_summary') {
           const params = req.postDataJSON();
           requests.summary.push({ ...params, offset });
@@ -134,7 +136,7 @@ try {
       const page = await context.newPage();
       page.setDefaultTimeout(9000);
       await page.goto(new URL('/admin?section=submissions', base).href, { waitUntil: 'domcontentloaded' });
-      const progress = page.getByRole('button', { name: '填报进度', exact: true });
+      const progress = baseline ? page.getByRole('button', { name: '填报进度', exact: true }) : page.getByRole('tab', { name: '收数总览' });
       if (role === 'viewer') {
         await page.waitForURL(new URL('/', base).href);
         assert.equal(await progress.count(), 0);
@@ -146,7 +148,7 @@ try {
       await until(page, () => requests.settings > 0 && requests.names.length > 0 && requests.buildingNames > 0, 'initial directories and settings requested');
       await progress.click();
       const card = page.getByText('记录覆盖率', { exact: true }).first().locator('..');
-      const settingsControl = baseline ? page.locator('select').last() : page.getByLabel('查看填报季度');
+      const settingsControl = baseline ? page.locator('select').last() : page.getByLabel('统计季度');
       await settingsControl.waitFor();
       if (baseline) {
         await until(page, () => requests.assignments.filter(req => req.offset === assignments.length).length === 2, 'old progress paginates both assignment streams before settings');
@@ -173,6 +175,7 @@ try {
       await card.getByText('50%', { exact: true }).waitFor();
       const configuredCoverageMs = Math.round(performance.now() - settingsReleasedAt);
       const expand = page.getByRole('button', { name: '查看 隔离管理员 的上传记录' });
+      if (!baseline && width < 1024) await page.getByRole('button', { name: /负责人进度/ }).click();
       await expand.waitFor();
       const assignmentRequests = requests.assignments.length;
       const directoryRequests = requests.names.length;
@@ -180,7 +183,8 @@ try {
       assert.equal(assignmentRequests, baseline ? 24 : 6, 'only one complete capped assignment stream for the configured quarter');
       assert.equal(directoryRequests, baseline ? 6 : 2, 'a single paginated directory is shared');
       assert.equal(initialFutureNamesRequests, baseline ? 1 : 0, 'future names are only needed on relevant tabs');
-      assert.deepEqual(await expand.locator('xpath=../..').getByRole('cell').allTextContents().then(cells => cells.slice(2, 5)), ['2', '2', '100%']);
+      if (baseline) assert.deepEqual(await expand.locator('xpath=../..').getByRole('cell').allTextContents().then(cells => cells.slice(2, 5)), ['2', '2', '100%']);
+      else assert.match(await expand.locator('xpath=../..').innerText(), /已交 2\/2 · 100%/);
       const observation = { width, role, speculativeAssignmentRequests, assignmentRequests, directoryRequests, initialFutureNamesRequests,
         coverageVisibleWhileNamesPending: !baseline, configuredCoverageMs };
       if (baseline && width === 390) {
@@ -215,8 +219,8 @@ try {
         await settingsControl.selectOption(String(calendarQuarter));
         await card.getByText('0%', { exact: true }).waitFor();
         assert.equal(await downloadButton.count(), 0, 'changing the quarter closes upload history');
-        await page.getByRole('button', { name: '草稿管理', exact: true }).click();
-        await until(page, () => requests.futureNames > 0, 'drafts load the future project names on demand');
+        await page.getByRole('button', { name: /未来供应 ·/ }).click();
+        await page.getByText('没有符合条件的项目', { exact: true }).waitFor();
       }
       results.push({ ...observation, historyReachable: true, workbookRows: 2 });
     } finally {

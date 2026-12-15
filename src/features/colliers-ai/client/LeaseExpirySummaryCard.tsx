@@ -9,12 +9,16 @@ export function LeaseExpirySummaryCard({ summary, onAskFollowUp }: {
   onAskFollowUp?: (question: string) => void;
 }) {
   const { total, truncated, disclosedAreaSqm, peakMonth, submarkets, industries, priorityCount, followUps } = summary;
+  if (total < 3) return <section className={styles.expirySummary} aria-label="租约到期聚合">
+    <h3>到期线索{truncated ? '样本' : ''} {total} 条</h3>
+    <p>样本较少，仅显示数量。</p>
+  </section>;
   return <section className={styles.expirySummary} aria-label="租约到期聚合">
     <h3>租约到期聚合{truncated && `（前 ${total} 条样本）`}</h3>
     <dl className={styles.expiryMetrics}>
       <div><dt>{truncated ? '样本线索' : '获权线索'}</dt><dd>{total} 条</dd></div>
       {disclosedAreaSqm !== null && <div><dt>{truncated ? '样本已披露面积' : '已披露面积'}</dt><dd>{areaFormat.format(disclosedAreaSqm)} ㎡</dd></div>}
-      <div><dt>面积 ≥1,000 ㎡</dt><dd>{priorityCount} 条</dd></div>
+      {priorityCount !== null && <div><dt>面积 ≥1,000 ㎡</dt><dd>{priorityCount} 条</dd></div>}
     </dl>
     {truncated && <p className={styles.muted}>下方分布与高峰按预计到期先后选取的前 {total} 条样本计算。</p>}
     <dl className={styles.expiryHighlights}>

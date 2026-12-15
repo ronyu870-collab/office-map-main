@@ -450,6 +450,12 @@ it('uses a compact filter badge and shows the active conditions above the drawer
   expect(trigger).not.toHaveAttribute('title');
 });
 
+it('returns candidate selections to Colliers AI without mounting a proposal basket', () => {
+  renderWorkbench({ intelligenceContext: { candidateCount: 2, appliedCapabilities: [] } });
+  expect(screen.getByRole('link', { name: '返回 Colliers AI' })).toHaveAttribute('href', '/ai');
+  expect(screen.queryByText('加入提案篮')).not.toBeInTheDocument();
+});
+
 it('keeps the AI return link visible on a narrow toolbar with the filter drawer closed', () => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
   renderWorkbench({ intelligenceContext: { caseProject: 'test-project', candidateCount: 2, appliedCapabilities: [] } });

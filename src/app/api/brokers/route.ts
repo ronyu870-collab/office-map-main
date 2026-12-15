@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
     // Broker discovery is role-neutral, but an active simulation context still
     // has to be valid. This prevents a stale or forged simulation header from
     // silently falling back to the administrator identity.
-    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin);
+    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin, 'business-read');
     if ('response' in identityResult) return identityResult.response;
 
     const [{ data, error }, { data: authUsers, error: authUsersError }] = await Promise.all([

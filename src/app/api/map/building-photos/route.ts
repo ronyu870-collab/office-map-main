@@ -1,3 +1,5 @@
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
+import { getSystemConfig } from '@/src/lib/system-config/service';
 import { buildingPhotoPreviewMode } from '@/src/config/runtimeModuleFlags';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
@@ -25,13 +27,15 @@ export async function GET(request: Request): Promise<Response> {
     const secret = process.env.SUPABASE_SECRET_KEY;
     if (!url || !secret) return json({ error: '楼宇图片服务配置不完整' }, 503);
     const admin = createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
-    const resolved = await resolveEffectiveRequestIdentity(request, admin);
+    const resolved = await resolveEffectiveRequestIdentity(request, admin, 'business-read');
     if ('response' in resolved) {
       resolved.response.headers.set('Cache-Control', privateCache);
       return resolved.response;
     }
     const { identity } = resolved;
-    if (!parseUserRole(identity.effectiveRole)) return json({ error: '无权查看楼宇图片' }, 403);
+    const readDenied = () => json({ error: '无权查看楼宇图片' }, 403);
+    const canStillRead = () => canReadBusiness(request, identity, admin);
+    if (!parseUserRole(identity.effectiveRole)) return readDenied();
 
     const params = new URL(request.url).searchParams;
     const buildingId = params.get('building_id') || '';
@@ -80,7 +84,8 @@ export async function GET(request: Request): Promise<Response> {
       if (!isBuildingPhotoPath(photo.storage_path, buildingId, photoId)) {
         return json({ error: '图片路径无效，请联系管理员核对' }, 502);
       }
-      const mode = buildingPhotoPreviewMode();
+      const mode = buildingPhotoPreviewMode({ config: await getSystemConfig(admin), role: identity.effectiveRole,
+        active: true, isImpersonating: identity.isImpersonating, aiPaused: true, budgetExhausted: true });
       const usePreview = !download && params.get('preview') === '1' && mode !== 'original'
         && Number(photo.file_size) > PREVIEW_MIN_BYTES;
       const useInline = usePreview && request.headers.get('accept') === 'image/webp'
@@ -88,6 +93,7 @@ export async function GET(request: Request): Promise<Response> {
       if (useInline) {
         const preview = await loadInlineBuildingPhoto(url, secret, photo.storage_path, photo.sha256, metadata, request.signal);
         if (preview) {
+          if (!await canStillRead()) return readDenied();
           scheduleAuditBestEffort(admin, audit, 'map/building-photos');
           return new NextResponse(preview.bytes, { headers: {
             'Content-Type': 'image/webp', 'Cache-Control': privateCache, 'X-Content-Type-Options': 'nosniff',
@@ -116,9 +122,18 @@ export async function GET(request: Request): Promise<Response> {
     }
     if (!assetUrl) return json({ error: '图片链接无效，请联系管理员核对' }, 502);
 
-    if(download)return withCriticalAudit(admin,audit,'map/building-photos/download',async record=>{record({phase:'download_link_issued',target_name:building.name});return json({url:assetUrl,is_preview:isPreview,...metadata});},true);
+    const assetResponse = () => json({ url: assetUrl, is_preview: isPreview, ...metadata });
+    if (download) {
+      const response = await withCriticalAudit(admin, audit, 'map/building-photos/download', async record => {
+        if (!await canStillRead()) return readDenied();
+        record({ phase: 'download_link_issued', target_name: building.name });
+        return assetResponse();
+      }, true);
+      return response.ok && !await canStillRead() ? readDenied() : response;
+    }
+    if (!await canStillRead()) return readDenied();
     scheduleAuditBestEffort(admin, audit, 'map/building-photos');
-    return json({ url: assetUrl, is_preview: isPreview, ...metadata });
+    return assetResponse();
   } catch (error) {
     console.error('[map/building-photos] GET failed', error);
     return json({ error: '楼宇图片读取失败，请稍后重试' }, 500);

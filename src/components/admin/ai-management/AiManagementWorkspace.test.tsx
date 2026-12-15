@@ -18,8 +18,8 @@ const ready = {
     knowledge: 'local',
   },
   modules: {
-    ai: { scope: 'limited', listedCount: 12, percent: 20, access: 'available', paidPaused: false, queryGate: 'open' },
-    pitch: { enabled: true, classicEnabled: true, access: 'available', teamAccess: 'available' },
+    ai: { scope: 'limited', access: 'available', paidPaused: false, queryGate: 'open' },
+    pitch: { enabled: true, access: 'available', teamAccess: 'available' },
     leaseReview: false,
     photoPreview: 'inline',
   },
@@ -29,6 +29,7 @@ afterEach(()=>{cleanup();vi.useRealTimers();vi.clearAllMocks();Object.defineProp
 describe('AI management workspace lifecycle and safe states',()=>{
  it('shows five primary views and a separate more control, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
   render(<ManagementConsole scope={scope}/>);await screen.findByText('AI 请求');expect(screen.getByRole('navigation',{name:'AI 管理标签'}).querySelector('.cc-tabs')?.querySelectorAll('button')).toHaveLength(6);
+  expect(screen.getByRole('button',{name:'追踪与差评复盘'})).toBeInTheDocument();
   expect(request.mock.calls.map(c=>c[1].action)).toEqual(['read','overview','budget']);expect(screen.getAllByText(/未配置/).length).toBeGreaterThan(0);expect(screen.queryByText('正常')).toBeNull();
  });
  it('renders the read-only status and role boundaries even without an operations grant', async () => {
@@ -40,7 +41,7 @@ describe('AI management workspace lifecycle and safe states',()=>{
   expect(screen.getByText('未配置可用模型')).toBeVisible();
   expect(screen.getByText('本地关键词与同义词检索')).toBeVisible();
   expect(screen.getByRole('heading', { name: '全站功能开放状态总览' })).toBeVisible();
-  expect(screen.getByText('按范围灰度（名单 12 人、20% 灰度）')).toBeVisible();
+  expect(screen.getByText('管理员开放')).toBeVisible();
   expect(screen.getByText('管理权限已失效。')).toBeVisible();
  });
  it('does not fetch operational statistics for a model-only operator',async()=>{
@@ -98,25 +99,11 @@ describe('AI management workspace lifecycle and safe states',()=>{
 
 });
 
-it('preselects only the linked account after the grants permission is verified', async () => {
- const target='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
- request.mockImplementation(async (_scope,input) => input.action==='read' ? {...read(),capabilities:['operations:read','grants:write']} : {
-  allowed:true,users:[{id:target,name:'合成同事',role:'editor',management:null,query:null,audit_read:null,audit_export:null,lease:null,business:null,knowledge:null}],
- });
- render(<ManagementConsole scope={scope} initialGrantsSearch={target}/>);
- await screen.findByRole('group',{name:'合成同事 的独立资格'});
- expect(screen.getByRole('button',{name:'权限管理'})).toHaveAttribute('aria-current','page');
- expect(screen.getByLabelText('姓名或完整用户 ID')).toHaveValue(target);
- expect(screen.getByRole('heading', { name: 'AI 能力就绪体检' })).toBeVisible();
- expect(screen.queryByRole('heading', { name: '全站功能开放状态总览' })).toBeNull();
- expect(screen.queryByLabelText('统计范围')).toBeNull();
- expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'},{action:'grants',search:target}]);
-});
-
-it('does not send the linked-account query without grants permission', async () => {
- request.mockResolvedValue({...read(),capabilities:['operations:read']});
- render(<ManagementConsole scope={scope} initialGrantsSearch={scope.actorId}/>);
- await screen.findByText('无权限管理 AI 授权。');
+it('does not offer account-specific grants in AI management', async () => {
+ request.mockResolvedValue({...read(),capabilities:[]});
+ render(<ManagementConsole scope={scope}/>);
+ await screen.findByRole('heading', { name: 'AI 能力就绪体检' });
+ expect(screen.queryByRole('button',{name:'权限管理'})).toBeNull();
  expect(request.mock.calls.map(([,input])=>input)).toEqual([{action:'read'}]);
 });
 

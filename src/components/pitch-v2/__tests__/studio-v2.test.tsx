@@ -52,12 +52,12 @@ describe('方案工作台', () => {
     const prompt = await screen.findByLabelText('演示需求');
     vi.useFakeTimers();
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
-    fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
-    expect(screen.getByRole('button', { name: '正在阅读资料…' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
+    expect(screen.getByRole('button', { name: '正在整理大纲…' })).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
-    expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
-    expect(screen.getByRole('button', { name: '查看蓝图' })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('生成时间较长，草稿已保留');
+    expect(screen.getByRole('button', { name: '生成大纲' })).toBeEnabled();
   });
 
   it('下载响应体挂起时解除按钮锁定，并在卸载时中止后续下载', async () => {
@@ -70,6 +70,7 @@ describe('方案工作台', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
     expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -95,8 +96,8 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['高力官方', '国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '科技浅银蓝', '城市暮色深蓝', '律所大理石', '洁净生命绿', '现代人才暖杏', '暖石金画册'];
-    let current = '暖石金画册';
+    const choices = ['高力浅雾', '浅青石韵', '柔沙画册', '暖雅米白'];
+    let current = '暖雅米白';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));
       const palette = within(screen.getByRole('group', { name: '方案配色' }));
@@ -162,11 +163,11 @@ describe('方案工作台', () => {
     expect(screen.getByRole('img', { name: /^CBD$/ }).querySelector('polygon')).toBeInTheDocument();
   });
 
-  it('四组页面菜单能添加全部二十九种模板并切到新页', () => {
+  it('四组页面菜单能添加十二种商业模板并切到新页', () => {
     const sample = createSampleSiteSelectionDeck();
     render(<PitchStudioV2Preview initialDeck={sample} />);
-    const names = ['方案封面', '方案目录', '章节扉页', '项目理解与优势', '关键要点', '执行时间轴', '跨条线协同', '专属团队', '图表洞察', '市场概览', '指标大屏', '决策矩阵', '三情景策略', '项目亮点', '楼宇精讲',
-      '多楼画廊', '业绩案例卡', '候选对比', '成本测算', '服务收费方案', '自由图文', '执行摘要', '楼宇深度对标', '租赁成本瀑布', '双维定位矩阵', '区位交通核验', '楼层可租分布', '顾问团队与方法', '封底与联系'];
+    const names = ['方案封面', '方案目录', '关键要点', '执行时间轴', '图表洞察', '楼宇精讲',
+      '候选对比', '成本测算', '自由图文', '执行摘要', '租赁成本瀑布', '封底与联系'];
     const directory = within(screen.getByRole('navigation', { name: '切换页面' }));
     expect(directory.getAllByRole('button', { current: 'page' })).toHaveLength(1);
     expect(directory.getAllByRole('listitem')).toHaveLength(19);
@@ -180,11 +181,10 @@ describe('方案工作台', () => {
       const inserted = within(screen.getByRole('region', { name: `第 ${20 + index} 页` }));
       expect((inserted.getByLabelText('页面标题') as HTMLTextAreaElement).value).toBe(name);
       if (name === '租赁成本瀑布') expect(inserted.getByLabelText('起点金额')).toHaveValue(1980);
-      if (name === '楼层可租分布') expect(within(inserted.getByRole('img', { name })).getByText('24F')).toBeInTheDocument();
       change('页面标题', `新增${name}`, inserted);
       expect(directory.getByRole('button', { name: new RegExp(`新增${name}`), current: 'page' })).toBeTruthy();
     }
-    expect(directory.getAllByRole('listitem')).toHaveLength(48);
+    expect(directory.getAllByRole('listitem')).toHaveLength(19 + names.length);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
   }, 60_000);
 
@@ -222,7 +222,7 @@ describe('方案工作台', () => {
     expect(addCover()).not.toBe(addCover());
   });
 
-  it('reserves gallery backups for inserted pages and reuses them after the pool runs out', () => {
+  it('reserves cover backups for inserted pages and reuses them after the pool runs out', () => {
     const changed = vi.fn();
     const sample = createSampleSiteSelectionDeck();
     const approved = new Set(pitchMediaCatalog.map(photo => photo.src));
@@ -234,10 +234,10 @@ describe('方案工作台', () => {
       const freeBeforeInsert = [...approved].filter(src => !previousBackups.has(src)).length;
       fireEvent.click(screen.getByRole('button', { name: '加一页' }));
       const gallery = within(screen.getByRole('dialog', { name: '选择页面模板' }));
-      fireEvent.click(gallery.getByRole('button', { name: '多楼画廊' }));
+      fireEvent.click(gallery.getByRole('button', { name: '方案封面' }));
       const deck = pitchDeckSchema.parse(changed.mock.lastCall?.[0]);
       const images = pitchSlideImages(deck.slides.at(-1)!);
-      expect(images).toHaveLength(3);
+      expect(images).toHaveLength(1);
       for (const image of images) {
         expect(image?.src).toContain('/colliers-media-library/');
         expect(insertedUrls.has(image!.src)).toBe(false);
@@ -245,20 +245,24 @@ describe('方案工作台', () => {
         expect(approved.has(image!.fallbackSrc!)).toBe(true);
       }
       const fresh = images.map(image => image?.fallbackSrc).filter(src => !previousBackups.has(src));
-      expect(new Set(fresh).size).toBe(Math.min(3, freeBeforeInsert));
+      expect(new Set(fresh).size).toBe(Math.min(1, freeBeforeInsert));
     }
   }, 30_000);
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();
-    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    const buildingId = '11111111-1111-4111-8111-111111111111';
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()}
+      candidates={[{id:buildingId,name:'首看楼宇',grade:'A',submarket:'CBD',matchStatus:'pinned',matchReason:'已选择'}]}
+      loadBuildingPhotos={async()=>[{id:'lobby',buildingId,buildingName:'首看楼宇',caption:'电梯厅与垂直动线',
+        dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}]}/>);
     selectPage('首轮并看两栋');
     change('候选楼宇 1 名称', '首看楼宇');
     const photo = screen.getByLabelText('更换首看楼宇图片');
     await user.click(photo);
     const picker = photo.closest('details')!;
     expect(picker.open).toBe(true);
-    await user.click(within(picker).getByRole('button', { name: '内置图库' }));
+    expect(within(picker).queryByRole('button',{name:'内置图库'})).toBeNull();
     await user.type(within(picker).getByRole('searchbox', { name: '搜索图片' }), '电梯');
     await user.click(within(picker).getByRole('button', { name: '电梯厅与垂直动线' }));
     const image = screen.getByRole('img', { name: '电梯厅与垂直动线' });

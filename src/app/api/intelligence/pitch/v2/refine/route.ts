@@ -1,3 +1,4 @@
+import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
 import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
 import { configuredMediaPrefix } from '@/src/lib/media-library/urls';
@@ -25,6 +26,16 @@ export const POST = withPitchRequest(async context => {
   if (!input.success) return pitchJson({ error: '请填写具体的调整要求，并检查当前方案内容。' }, 400);
   const { deck, block, visualRepair } = input.data;
   const source = readPitchSourceReceipt(deck, context.actor.actorId);
+  const trace = context.trace = startAiTrace(context, 'ppt_refine');
+  const target = input.data.scope === 'slide' ? input.data.activeSlideId : undefined;
+  trace.target(deck.slides, target);
+  const completed = async (result: Awaited<ReturnType<typeof refinePitchDeck>>) => {
+    if (!result.rejected) {
+      trace.target(result.deck.slides, result.appliedScope === 'deck' ? undefined : target);
+      // Pre-existing generation failures are not failures of this refinement.
+    }
+    await trace.finish(result.rejected ? 'failed' : 'ok');
+  };
   const run = async (signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => Promise<void>) => {
     const references: PitchEvidenceReference[] = [];
     const loadFactLedger = async (options?: { noteSlides: readonly PitchSlide[] }) => {
@@ -36,7 +47,7 @@ export const POST = withPitchRequest(async context => {
         const batch = source.buildingIds.slice(offset, offset + MAX_PITCH_CANDIDATES);
         const rows = await readPitchCandidates(ports, batch);
         if (batch.some(id => !rows.some(row => row.id.toLowerCase() === id.toLowerCase()))) throw new Error('PITCH_SOURCE_CHANGED');
-        if (options) confirmedBuildings.push(...rows);
+        confirmedBuildings.push(...rows);
       }
       if (options && confirmedBuildings.length) {
         const requested = noteBuildingPeriods(options.noteSlides);
@@ -92,13 +103,18 @@ export const POST = withPitchRequest(async context => {
             && (!source?.buildingIds.length || source.buildingIds.includes(row.id))).map(row => row.id);
           if (ids.length !== 1) return [];
           return (await ports.readBuildingPhotos(ids)).filter(photo => ids.includes(photo.buildingId))
-            .map(photo => ({ src: photo.dataUrl, alt: photo.caption }));
+            .map(photo => ({ src: photo.dataUrl, alt: photo.caption, buildingId: photo.buildingId }));
         })();
         signal.throwIfAborted();
         await checkPitchAuthority(context, signal);
         return recommendPitchBlockMedia(deck, slide, path, await assets, photos);
       },
       coordinate: pitchRefineCoordinating(context), signal, loadFactLedger, onProgress,
+      onBatchPlan: ids => {
+        trace.target(deck.slides, ids.length === 1 ? ids[0] : undefined);
+        trace.schedule(ids);
+      },
+      onBatchStart: trace.started, onPageFailure: trace.fail, onPageRetry: trace.retry,
       selectEvidence: pitchRefineEvidenceSelection(context), fetchEvidence: evidencePorts?.readEvidence,
       captureEvidence: reference => { references.push(reference); },
     });
@@ -113,9 +129,11 @@ export const POST = withPitchRequest(async context => {
   if (!acceptsStream) {
     try {
       const result = await run(request.signal);
+      await completed(result);
       if (result.rejected && !result.focusSlideId) return pitchJson({ error: result.summary }, 400);
       return pitchJson(result);
     } catch (error) {
+      await trace.finish('failed');
       if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
       throw error;
     }
@@ -141,7 +159,9 @@ export const POST = withPitchRequest(async context => {
       signal.throwIfAborted();
       if (result.rejected && !result.focusSlideId) await send({ type: 'error', error: result.summary, status: 400 });
       else await send({ type: 'done', result });
+      await completed(result);
     } catch (error) {
+      await trace.finish('failed');
       if (!request.signal.aborted && !disconnected.signal.aborted) {
         const failure = pitchFailure(error);
         const body = await failure.json();

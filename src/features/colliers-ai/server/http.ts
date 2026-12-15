@@ -1,8 +1,8 @@
+import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
 import { auditCoreResponse, coreFileFormat, type CoreAuditEvent } from '@/src/lib/audit/coreEvents';
 import 'server-only';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { after } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { convertToModelMessages, createUIMessageStreamResponse, isStepCount, streamText, toUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai';
 import { z } from 'zod';
@@ -13,8 +13,10 @@ import { createRpcAuditPort, type AuditKeys } from '@/src/lib/intelligence/query
 import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCrypto';
 import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifactFilename';
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
-import { buildXlsx } from '@/src/lib/intelligence/query/exports';
-import { renderChartPng } from '@/src/lib/intelligence/query/chartPng';
+import { commercialExcel } from './commercialExcel';
+import { renderChartPng } from './chartExport';
+import { TOOL_LABELS } from '../tool-labels';
+import { briefPdf, clientDeliveryChart } from './briefPdfHtml';
 import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
 import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
@@ -27,14 +29,14 @@ import { conversationMemory, structuredWorkingState, workingScope } from './memo
 import { briefImageModelStatus, controlledSdkModel, modelRoleSummary, readModelControl } from './modelControl';
 import { buildColliersAiSystemPrompt } from './prompt';
 import { suppressPreToolNarration } from './streamFilter';
-import { createBusinessTools, type ToolReceipt } from './tools';
+import { createBusinessTools, expandBusinessResults, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
-import { isKnowledgeTool, mapComparisonTools, mapContextTools, mapGroupTools, mapSingleTools } from './tools/schemas';
+import { isKnowledgeTool } from './tools/schemas';
 import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
 import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
 import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
-import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
+import { assertClientEvidence, confirmStackingDelivery } from './deliveryPolicy';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { buildTurnBundle } from './turnBundle';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
@@ -64,7 +66,7 @@ const evidenceExportSchema = z.strictObject({
   conversationId: z.uuid(),
   evidence: z.object({ evidenceId: evidenceIdSchema, digest: digestSchema }).passthrough(),
   format: z.enum(['xlsx', 'png']).default('xlsx'),
-  variant: z.enum(['internal', 'client']).default('internal'),
+  variant: z.enum(['internal', 'client']).default('client'),
   chartIndex: z.number().int().min(0).max(5).default(0),
 });
 const turnBundleSchema = z.strictObject({
@@ -73,7 +75,10 @@ const turnBundleSchema = z.strictObject({
   format: z.literal('zip'),
   variant: z.enum(['internal', 'client']).default('internal'),
 });
-const exportSchema = z.union([evidenceExportSchema, turnBundleSchema]);
+const pdfSchema = evidenceExportSchema.extend({
+  format: z.literal('pdf'), messageId: z.string().min(1).max(128),
+});
+const exportSchema = z.union([evidenceExportSchema, turnBundleSchema, pdfSchema]);
 const feedbackSchema = z.strictObject({
   conversationId: z.uuid(),
   messageId: z.string().min(1).max(128),
@@ -127,9 +132,9 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
           target: research ? '研究报告底稿' : original ? '知识库文档原件' : 'AI 产物文件',
         } };
       }
-      const feature = getColliersAiV2Status(actor);
       const authority = await loadDataAuthority(client, actor, request.signal);
-      if (!authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
+      if (!authority.permissions || !authority.grants.includes('query:catalog')) throw new ColliersError('FORBIDDEN');
+      const feature = getColliersAiV2Status(authority.permissions);
       if (!options.always && !feature.enabled) throw new ColliersError('FEATURE_DISABLED');
       const response = await handler({ request, startedAt, client, keys, actor, authority, feature,
         setFileAudit: summary => { if (fileAudit) Object.assign(fileAudit.event, summary); },
@@ -218,7 +223,12 @@ export const submitFeedback = withAiRequest(async data => {
   if (!await confirmStoredTurn(data, conversationId, turn)) throw new ColliersError('TURN_CONFIRMATION_PENDING');
   const safeNote = note === undefined ? null
     : Array.from(redactSubmittedCredentials(note.replaceAll('\0', '').normalize('NFKC').trim()).text).slice(0, 280).join('') || null;
+  const snapshot = (message: UIMessage) => redactSubmittedCredentials(message.parts
+    .flatMap(part => part.type === 'text' ? [part.text] : []).join('\n').replaceAll('\0', '').trim()).text;
   const { data: saved, error } = await client.rpc('save_ai_turn_feedback', {
+    p_trace_id: turnRequestId(actor.actorId, conversationId, turn.user.id),
+    p_question: rating === 'needs_fix' ? snapshot(turn.user) : null,
+    p_answer_summary: rating === 'needs_fix' ? Array.from(snapshot(turn.assistant)).slice(0, 600).join('') : null,
     p_actor: actor.actorId, p_conversation: conversationId, p_message: messageId,
     p_rating: rating, p_reason: reasonTag ?? null, p_note: safeNote,
   }).abortSignal(request.signal);
@@ -344,12 +354,9 @@ export const chat = withAiRequest(async data => {
   const checkAuthority = (signal: AbortSignal) => mayReadBusinessEvidence(
     context(client, new Request(request.url, { signal }), actor), authority.permissionRevision);
   const disclosureMode = conversationDisclosureMode();
-  const disclosed = knowledgeDisclosureLedger(disclosureMode);
+  const disclosed = knowledgeDisclosureLedger();
   const queryText = redactedParts.map(part => part.text).join('\n');
-  const complexity = mapAction ? { mode: 'fast' as const }
-    : payload.reasoningMode === 'fast' ? { mode: 'fast' as const }
-      : payload.reasoningMode === 'deep' ? { mode: 'deep' as const, reasoningEffort: 'high' as const }
-        : routeComplexity(queryText, { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
+  const complexity = routeComplexity(queryText, { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
     control, signal: request.signal, checkAuthority, complexity,
     checkKnowledgeDisclosure: (signal, destination) => disclosed.check(context(client, new Request(request.url, { signal }), actor), destination),
@@ -362,11 +369,13 @@ export const chat = withAiRequest(async data => {
   // Inherited filters are query inputs. The tool checks them against live grants before reading data.
   const priorState = isolatePriorScope ? undefined : memory.businessState;
   let state = priorState;
-  const workingState = structuredWorkingState(history.turns, memory.messages, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision);
+  const workingState = structuredWorkingState(history.turns, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision);
   const text = submitted.parts.map(part => part.text).join('\n');
   const conversationId = history.conversation.id;
   const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
     { buildingSelection: selection ?? null, dataClassification: payload.dataClassification });
+  const trace = startAiTrace(data, 'qa', requestId);
+  trace.model(runtime, complexity.mode);
   const evidence: ToolReceipt[] = [];
   const sourceNames = new Set<string>();
   let permissionDenied = false;
@@ -381,7 +390,7 @@ export const chat = withAiRequest(async data => {
     await audit.append(requestId, 'failed', detail);
   }
   const disabledTools = new Set(control.config?.disabledTools ?? []);
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, scheduleKnowledge: after, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
+  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
     onModelEvidence(disclosedResult) {
       disclosedResult.sources?.forEach(source => sourceNames.add(source));
       permissionDenied ||= !!disclosedResult.permissionDenied;
@@ -396,7 +405,7 @@ export const chat = withAiRequest(async data => {
     },
   });
   try {
-    const messages = await convertToModelMessages([...conversationMemory(memory.messages, disclosureMode), current], { tools });
+    const messages = await convertToModelMessages([...conversationMemory(memory.messages), current], { tools });
     const system = buildColliersAiSystemPrompt(queryText) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
@@ -408,20 +417,12 @@ export const chat = withAiRequest(async data => {
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
       abortSignal: request.signal, timeout: { totalMs, stepMs: runtime.timeout },
       prepareStep: ({ stepNumber, steps }) => {
-        if (mapAction) return stepNumber === 0 && !disabledTools.has('query_map_selection')
-          ? { activeTools: ['query_map_selection'], toolChoice: { type: 'tool', toolName: 'query_map_selection' } }
+        if (mapAction) return stepNumber === 0 && !disabledTools.has('query_map_selection') && !disabledTools.has('find_buildings_and_vacancies')
+          ? { activeTools: ['find_buildings_and_vacancies'], toolChoice: { type: 'tool', toolName: 'find_buildings_and_vacancies' } }
           : { activeTools: [], toolChoice: 'none' };
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
-        const scopedTools = selection
-          ? [
-              ...mapGroupTools.filter(name => !mapComparisonTools.some(tool => tool === name) || selection.ids.length >= 2 && selection.ids.length <= 10),
-              ...(selection.ids.length === 1 ? mapSingleTools : []),
-              ...mapContextTools,
-            ]
-          : disabledTools.size > 0
-            ? (Object.keys(tools) as (keyof typeof tools)[])
-            : undefined;
+        const scopedTools = Object.keys(tools) as (keyof typeof tools)[];
         const activeTools = scopedTools?.filter(name => !disabledTools.has(name));
         return {
           ...(activeTools && { activeTools }),
@@ -440,45 +441,51 @@ export const chat = withAiRequest(async data => {
       onError: () => { streamFailure = true; },
     });
     const stream = toUIMessageStream({
-      stream: suppressPreToolNarration(response.stream), tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
+      stream: expandBusinessResults(suppressPreToolNarration(response.stream)), tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
       messageMetadata: ({ part }) => part.type === 'start' ? { conversationId: history.conversation.id } : undefined,
       // toUIMessageStream also calls onError to redact recoverable tool-input-error / tool-output-error chunks.
       // Fatal stream errors are already flagged via streamText's onError and outcome.status === 'failed'.
       onError: turnErrorText,
       async onEnd({ responseMessage, isAborted, isCancelled, finishReason, outcome }) {
-        if (generationTimedOut) {
-          try {
-            await recordFailure({ failureCode: 'TIMEOUT' });
-          } finally {
-            await runtime.settle();
-          }
-          return;
-        }
-        let deliveryIssues: string[] = [];
+        let traceStatus: 'ok' | 'partial' | 'failed' = 'failed';
         try {
-          await runtime.settle();
-          if (isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted') {
-            if (isAborted || isCancelled || request.signal.aborted) await audit.append(requestId, 'cancelled', { status: 'incomplete' });
-            else await recordFailure({ status: 'incomplete' });
+          if (generationTimedOut) {
+            try {
+              await recordFailure({ failureCode: 'TIMEOUT' });
+            } finally {
+              await runtime.settle();
+            }
             return;
           }
-          await checkAuthority(request.signal);
-          deliveryIssues = checkDeliveryConsistency(responseMessage.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'),
-            { sources: [...sourceNames], permissionDenied, conflicting });
-          savedTitle = await store.append(history.conversation.id, history.turns.length, {
-            user: current, assistant: responseMessage, evidence, businessState: state,
-          }, () => { writeStarted = true; });
-        } catch (error) {
-          if (error instanceof UnwrittenTurnConflict) writeStarted = false;
-          // An interrupted upload may already be durable. Only an owned read can resolve it.
-          if (!writeStarted) await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
-          throw error;
-        }
-        try {
-          await audit.append(requestId, 'succeeded', { ...completedTurn(evidence.length), ...(deliveryIssues.length && { deliveryIssues }) });
-          confirmed = true;
-        } catch {
-          throw new ColliersError('TURN_CONFIRMATION_PENDING');
+          let deliveryIssues: string[] = [];
+          try {
+            await runtime.settle();
+            if (isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted') {
+              if (isAborted || isCancelled || request.signal.aborted) await audit.append(requestId, 'cancelled', { status: 'incomplete' });
+              else await recordFailure({ status: 'incomplete' });
+              return;
+            }
+            await checkAuthority(request.signal);
+            deliveryIssues = checkDeliveryConsistency(responseMessage.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'),
+              { sources: [...sourceNames], permissionDenied, conflicting });
+            savedTitle = await store.append(history.conversation.id, history.turns.length, {
+              user: current, assistant: responseMessage, evidence, businessState: state,
+            }, () => { writeStarted = true; });
+          } catch (error) {
+            if (error instanceof UnwrittenTurnConflict) writeStarted = false;
+            // An interrupted upload may already be durable. Only an owned read can resolve it.
+            if (!writeStarted) await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
+            throw error;
+          }
+          try {
+            await audit.append(requestId, 'succeeded', { ...completedTurn(evidence.length), ...(deliveryIssues.length && { deliveryIssues }) });
+            confirmed = true;
+            traceStatus = deliveryIssues.length ? 'partial' : 'ok';
+          } catch {
+            throw new ColliersError('TURN_CONFIRMATION_PENDING');
+          }
+        } finally {
+          await trace.finish(traceStatus);
         }
       },
     });
@@ -494,6 +501,7 @@ export const chat = withAiRequest(async data => {
         'X-Accel-Buffering': 'no', 'X-Colliers-Conversation-Id': history.conversation.id },
     });
   } catch (error) {
+    await trace.finish('failed');
     await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;
   }
@@ -574,13 +582,10 @@ async function exportEvidenceFile(data: RequestContext) {
   if (!isBrochureMatrix && !receipt.result) {
     throw new ColliersError('INVALID_EVIDENCE');
   }
-  if (format === 'xlsx' && variant === 'client') {
-    if (INTERNAL_ONLY_EXPORT_TOOLS.has(receipt.name)
-      || receipt.evidence.some(item => item.accessPolicy.classification === 'restricted')) {
-      throw new ColliersError('FORBIDDEN');
-    }
-  }
+  const clientEdition = variant === 'client';
+  if (clientEdition) assertClientEvidence(receipt.name, receipt.evidence, receipt.result);
   const businessContext = context(client, request, actor);
+  await confirmStackingDelivery(businessContext, receipt.name, receipt.result, authority.permissionRevision);
   if (isBrochureMatrix) {
     validateStoredReceipt(businessContext, receipt, false);
     if (receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').length === 0) {
@@ -592,27 +597,48 @@ async function exportEvidenceFile(data: RequestContext) {
   const requestId = randomUUID();
   const audit = await auditRequest(data, requestId, '', 'export');
   try {
-    if (format === 'png') {
-      const refreshed = await refreshReceipt(businessContext, receipt, true);
-      const available = refreshed.charts?.length ? refreshed.charts : refreshed.chart ? [refreshed.chart] : [];
-      const targetChart = available[chartIndex];
-      if (!targetChart) throw new ColliersError('INVALID_EVIDENCE');
-      const { bytes } = await renderChartPng(targetChart, { provenance: 'attachment' });
-      await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
+    const finalAuthority = async () => {
+      const current = await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
+      if (!current.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
+      await confirmStackingDelivery(businessContext, receipt.name, receipt.result, authority.permissionRevision);
       await account(data, actor).read(conversationId);
+    };
+    const fresh = !isBrochureMatrix && (clientEdition || format !== 'xlsx' || needsCurrentResult(receipt.name))
+      ? await refreshReceipt(businessContext, receipt, true) : undefined;
+    if (clientEdition && fresh) assertClientEvidence(receipt.name, fresh.evidence, fresh.result);
+    if (fresh) await confirmStackingDelivery(businessContext, receipt.name, fresh.result, authority.permissionRevision);
+    if (format === 'png') {
+      const available = fresh?.charts?.length ? fresh.charts : fresh?.chart ? [fresh.chart] : [];
+      const chart = available[chartIndex];
+      if (!chart || !fresh?.result) throw new ColliersError('INVALID_EVIDENCE');
+      const targetChart = clientEdition ? clientDeliveryChart(fresh.result, chart) : chart;
+      if (!targetChart) throw new ColliersError('FORBIDDEN');
+      const { bytes } = await renderChartPng(targetChart);
+      await finalAuthority();
       await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'png', chartIndex });
       return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
         'Content-Type': 'image/png',
         'Content-Disposition': artifactContentDisposition(exportFilename(receipt.name, 'internal', 'png')) } });
     }
-    let result = isBrochureMatrix ? undefined
-      : needsCurrentResult(receipt.name) ? (await refreshReceipt(businessContext, receipt, true)).result : receipt.result;
+    let finalKnowledgeCheck: (() => Promise<void>) | undefined;
+    let result = isBrochureMatrix ? undefined : fresh?.result ?? receipt.result;
     if (isBrochureMatrix) {
-      const read = await restoreKnowledgeCitations(businessContext, receipt.evidence, receipt.knowledgeRevision, {
-        mode: conversationDisclosureMode(), historical: true,
-      });
-      if (read.unavailable > 0) throw new ColliersError('CONFLICT');
-      if (read.liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new ColliersError('FORBIDDEN');
+      const readLatest = () => restoreKnowledgeCitations(businessContext, receipt.evidence, receipt.knowledgeRevision,
+        { historical: true });
+      const read = await readLatest();
+      const authorizeKnowledge = (latest: typeof read) => {
+        if (latest.unavailable > 0) throw new ColliersError('CONFLICT');
+        if (latest.liveEvidence.some(item => item.accessPolicy.classification === 'restricted')) throw new ColliersError('FORBIDDEN');
+        if (clientEdition) assertClientEvidence(receipt.name, [...receipt.evidence, ...latest.liveEvidence]);
+      };
+      authorizeKnowledge(read);
+      finalKnowledgeCheck = async () => {
+        const latest = await readLatest();
+        authorizeKnowledge(latest);
+        if (!isDeepStrictEqual(latest.liveEvidence.map(item => item.digest), read.liveEvidence.map(item => item.digest))) {
+          throw new ColliersError('CONFLICT');
+        }
+      };
       if (!canExportBrochureMatrix(read.liveEvidence, read.citations, true, read.unavailable)) {
         throw new ColliersError('INVALID_EVIDENCE');
       }
@@ -622,9 +648,28 @@ async function exportEvidenceFile(data: RequestContext) {
       );
     }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
-    const bytes = await buildXlsx(result, { clientReady: variant === 'client' });
-    await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
-    await account(data, actor).read(conversationId);
+    if (input.format === 'pdf') {
+      const turn = turns.find(t => t.assistant.id === input.messageId && t.evidence.includes(receipt));
+      if (!turn) throw new ColliersError('INVALID_EVIDENCE');
+      // Customer documents derive their content exclusively from the refreshed,
+      // projected result. Assistant prose can also repeat private brief text.
+      const prose = !clientEdition && turn.evidence.length === 1 && !isBrochureMatrix
+        ? turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') : '';
+      const chart = fresh?.chart ?? fresh?.charts?.[0];
+      const publicEvidence = Boolean(fresh?.evidence.length && [...receipt.evidence, ...fresh.evidence].every(item =>
+        item.accessPolicy.classification === 'public' && item.accessPolicy.exportAllowedAtRead
+        && item.accessPolicy.externalModel !== 'prohibited'));
+      const heading = (!clientEdition ? chart?.title : undefined) ?? TOOL_LABELS[receipt.name] ?? '选址简报';
+      const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence);
+      await finalKnowledgeCheck?.();
+      await finalAuthority();
+      await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format, variant });
+      return new Response(Buffer.from(bytes), { headers: { ...privateHeaders, 'Content-Type': 'application/pdf',
+        'Content-Disposition': artifactContentDisposition('colliers-brief-' + variant + '.pdf') } });
+    }
+    const bytes = await commercialExcel(result, variant, TOOL_LABELS[receipt.name]);
+    await finalKnowledgeCheck?.();
+    await finalAuthority();
     await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx', variant });
     return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -650,7 +695,7 @@ async function exportTurnBundle(data: RequestContext, { conversationId, messageI
     const index = turns.findIndex(({ assistant }) => assistant.id === messageId);
     if (index < 0) throw new ColliersError('NOT_FOUND');
     const businessContext = context(client, request, actor);
-    const { bytes, filename, artifactCount, evidenceIds } = await buildTurnBundle(businessContext, turns[index], turns.slice(0, index + 1), variant);
+    const { bytes, filename, artifactCount, evidenceIds } = await buildTurnBundle(businessContext, turns[index], turns.slice(0, index + 1), variant, authority.permissionRevision);
     const current = await mayReadBusinessEvidence(businessContext, authority.permissionRevision);
     if (!current.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
     await store.read(conversationId);

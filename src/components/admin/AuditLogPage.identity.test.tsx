@@ -7,6 +7,7 @@ vi.mock('@/src/components/demo', () => ({ MaskedText: ({children}: {children: Re
 vi.mock('./AuthAuditLogPanel', () => ({ AuthAuditLogPanel: () => null }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string) {
   let head = false;
+  let overrides = false;
   let rowId: number | undefined;
   let selectedUsers: string[] | undefined;
   const excludedUsers = new Set<string>();
@@ -14,11 +15,18 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
     eq(field:string,value:unknown) { if(field==='id') rowId=Number(value); return query; },
     maybeSingle() { return { then: (resolve:(value:unknown)=>unknown) => (query.then as (resolve:(value:any)=>unknown)=>unknown)((result:any)=>resolve({...result,data:result.data?.find((row:any)=>row.id===rowId)})) }; },
     select(_fields: string, options?: {head?: boolean}) { head = Boolean(options?.head); return query; },
-    or(filter: string) { fixture.filters.push(filter); return query; },
+    or(filter: string) { if (filter.includes('is_admin_override')) overrides = true; fixture.filters.push(filter); return query; },
     neq(field: string, value: string) { if (field === 'user_id') excludedUsers.add(value); return query; },
     in(field: string, values: string[]) { if (field === 'user_id') selectedUsers = values; return query; },
     then(resolve: (value: unknown) => unknown) {
-      const rows = [
+      const overridesRows = [
+        {id: 8001, action_type:'ADMIN_QUARTERLY_OVERRIDE', details:{owner_user_name:'原同事',reason:'核对报价'},old_values:{asking_rent:78},new_values:{asking_rent:80}},
+        {id: 8002, action_type:'LEASE_TRANSACTION_REVISE', details:{original_submitter_name:'录入同事',is_admin_override:true,reason:'核对面积'},old_values:{area_sqm:452},new_values:{area_sqm:562}},
+        {id: 8003, action_type:'LEASE_TRANSACTION_VOID', details:{reason:'重复登记'},old_values:{record_status:'active'},new_values:{record_status:'voided'}},
+        {id: 8004, action_type:'LEASE_TRANSACTION_RESTORE', details:{},old_values:{record_status:'voided'},new_values:{record_status:'active'}},
+        {id: 8005, action_type:'USER_OFFBOARDED_AND_RELEASED',details:{stockCount:1,futureCount:3}},
+      ].map(row=>({...row,user_id:'admin-uuid',actor_kind:'user',actor_name:'测试管理员',created_at:'2026-12-15T02:00:00Z'}));
+      const rows = overrides || (rowId && rowId>=8001) ? overridesRows : [
         {id: 7471, user_id: 'codex', action_type: 'SALES_MATERIAL_IMPORT', created_at: '2026-10-31T10:52:55Z', target_name: '2026-10-31原页补核', details: {batch: 'fixture-batch', material_count: 2, parameter_and_note_count: 8}},
         {id: 7472, user_id: 'removed-user', actor_kind: 'user', actor_name: '历史操作人', action_type: 'EXPORT_DATA', created_at: '2026-10-31T10:53:55Z', details: {}},
         {id: 7473, user_id: 'unregistered-tool', actor_kind: 'unknown', action_type: 'EXPORT_DATA', created_at: '2026-10-31T10:54:55Z', details: {}},
@@ -140,4 +148,26 @@ test('keeps historical attribution and record payloads masked while in demo mode
   expect(screen.getByRole('button', { name: /导出当前筛选/ })).toBeDisabled();
   fireEvent.click(screen.getByRole('tab', { name: 'AI 使用审计' }));
   expect(screen.getByRole('status')).toHaveTextContent('退出模拟后可查看 AI 使用审计');
+});
+
+
+test('管理员代改记录按归属和操作人显示季度与成交改前改后、作废原因和恢复',async()=>{
+  fixture.withAdmin=true;
+  render(<AuditLogPage/>);
+  fireEvent.click(screen.getByRole('tab',{name:'管理员代改记录'}));
+  fireEvent.click(await screen.findByRole('button',{name:'代改季度填报 · 原同事'}));
+  expect(await screen.findByText('核对报价')).toBeInTheDocument();
+  expect(screen.getByText(/原归属人.*原同事/)).toBeInTheDocument();
+  expect(screen.getByText('78')).toBeInTheDocument();
+  expect(screen.getByText('80')).toBeInTheDocument();
+  expect(screen.getAllByText('测试管理员').length).toBeGreaterThanOrEqual(5);
+  fireEvent.click(screen.getByRole('button',{name:/管理员代改成交.*录入同事/}));
+  expect(await screen.findByText('核对面积')).toBeInTheDocument();
+  expect(screen.getByText('452')).toBeInTheDocument();
+  expect(screen.getByText('562')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:/作废租赁成交.*重复登记/}));
+  expect(await screen.findByText('重复登记')).toBeInTheDocument();
+  expect(screen.getByText('已作废')).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'恢复租赁成交'})).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:/员工离职，释放存量楼宇 1 栋、未来供应 3 项/})).toBeInTheDocument();
 });

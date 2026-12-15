@@ -27,7 +27,7 @@ test('atomic lease transfer requires its awaited audited RPC and ambiguous-resul
 test('cloud drafts require both audited mutations with matching revision receipts',()=>{
  const path='src/app/api/intelligence/pitch/v2/drafts/route.ts';
  const save="await client.rpc('pitch_v2_draft_save',p); draftReceiptSchema.safeParse(data);";
- const remove="await client.rpc('pitch_v2_draft_remove',p);";
+ const remove="canDeleteDraft(permissions, actor.actorId, owner); await client.rpc('pitch_v2_draft_remove',p); await client.rpc('pitch_v2_admin_draft_remove',p);";
  assert.equal(reliableSourceGaps(path,save+remove).length,1);
  assert.deepEqual(reliableSourceGaps(path,save+remove+'receipt.data.revision === input.revision + 1'),[]);
 });
@@ -41,10 +41,9 @@ test('team slides require awaited audited mutations, reference metadata and vali
  assert.equal(reliableSourceGaps(path,save+remove.replace('await','void')).length,1);
  assert.deepEqual(reliableSourceGaps(path,save+remove),[]);
 });
-test('personal delivery requires the scoped export wrapper, summary, rendering and revision recheck',()=>{
+test('legacy personal requests delegate to the standard audited download handler',()=>{
  const route='src/app/api/intelligence/pitch/v2/personal/route.ts';
- const signals=['export const POST = withPersonalPitch(', "user.rpc('pitch_v2_visible_drafts')",
-   'summarize({ title: deck.data.title', 'await renderDownload(deck.data, format)', "await read('revision')"];
+ const signals=['export const GET = withPitchRequest(', "import { POST as download } from '../download/route'", "case 'export': return download(request)"];
  assert.deepEqual(reliableSourceGaps(route,signals.join('\n')),[]);
  for(const required of signals){
    assert.deepEqual(reliableSourceGaps(route,signals.filter(value=>value!==required).join('\n')),[required]);

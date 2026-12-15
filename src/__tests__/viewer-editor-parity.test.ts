@@ -67,13 +67,13 @@ describe('viewer/editor parity contract', () => {
     );
   });
 
-  it('keeps the service-role team API permanently open to viewer/editor reads', () => {
+  it('uses the same unified business read capability for Viewer and Editor team data', () => {
     const source = fs.readFileSync(
       path.join(process.cwd(), 'src/app/api/lease-submission/team-submissions/route.ts'),
       'utf8',
     );
     expect(source).toContain(
-      'const canAccessTeamSubmissions = canViewLeaseTeamSubmissions(identity.effectiveRole)',
+      'canReadBusiness(req, identity, supabaseAdmin)',
     );
     expect(source).not.toContain('editor_can_view_lease_team_submissions');
     expect(source).not.toContain("from('system_settings')");

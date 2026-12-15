@@ -9,9 +9,9 @@ it('keeps one correlation for stock/future and their linked resources and bounds
  expect(buildingReadingContext('stock99')).toEqual(buildingReadingContext('future99'));
 });
 it('retains controlled search / AI / history origins without copying a URL or user query',()=>{
- window.history.replaceState(null,'','/map?aiRequest=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&private=secret');
- const context=createReadingContext();expect(context).toMatchObject({entry:'ai_query',origin_request_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});
- expect(JSON.stringify(context)).not.toMatch(/private|secret|\/map/);expect(readingHeaders(context)['x-reading-origin-id']).toBe(context.origin_request_id);
+ window.history.replaceState(null,'','/map?source=intelligence&v=1&candidate=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&private=secret');
+ const context=createReadingContext();expect(context).toMatchObject({entry:'ai_query'});
+ expect(JSON.stringify(context)).not.toMatch(/private|secret|aaaaaaaa|\/map/);expect(readingHeaders(context)['x-reading-origin-id']).toBeUndefined();
  window.history.replaceState(null,'','/lease-submission/history?back=%2Fsearch%3Fq%3Dsecret');expect(createReadingContext('lease_history').entry).toBe('search');
  expect(readingEntry('/unknown-secret')).toBe('unknown');window.history.replaceState(null,'','/');
 });

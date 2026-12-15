@@ -105,7 +105,11 @@ export function ClientFloorDetails({ floors, language }: { floors: ClientFloors;
   </div>;
 }
 
-export function useShareTelemetry(shareId: string | undefined, page: number, expired: boolean) {
+export function shareAccessDenied(response: Response) {
+  return [403, 404, 410].includes(response.status);
+}
+
+export function useShareTelemetry(shareId: string | undefined, page: number, expired: boolean, onRevoked: () => void) {
   const visit = useRef<string>(undefined);
   const remainder = useRef(new Map<number, number>());
   useEffect(() => {
@@ -127,9 +131,9 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
       recorded = true;
       try {
         void fetch(`/api/intelligence/pitch/shared/${shareId}/telemetry`, {
-          method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ visitId, requestId: crypto.randomUUID(), page, seconds }), keepalive: true,
-        }).catch(() => {});
+        }).then(response => { if (shareAccessDenied(response)) onRevoked(); }).catch(() => {});
       } catch { /* A heartbeat must never interrupt the reader. */ }
     }
     function visibility() {
@@ -160,11 +164,11 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', restore);
     };
-  }, [shareId, page, expired]);
+  }, [shareId, page, expired, onRevoked]);
 }
 
-export function TourBooking({ shareId, buildings, language, booked, onBooked, attempts }: {
-  shareId: string; buildings: string[]; language?: PitchLanguage; booked: boolean; onBooked: () => void; attempts: RefObject<Map<string, string>>;
+export function TourBooking({ shareId, buildings, language, booked, onBooked, onRevoked, attempts }: {
+  shareId: string; buildings: string[]; language?: PitchLanguage; booked: boolean; onBooked: () => void; onRevoked: () => void; attempts: RefObject<Map<string, string>>;
 }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -178,6 +182,7 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, at
     setError('');
     const form = new FormData(event.currentTarget);
     const payload = { buildings: [...selected].sort(), slot: form.get('slot'),
+      company: String(form.get('company') ?? '').trim() || undefined,
       name: String(form.get('name') ?? '').trim(), contact: String(form.get('contact') ?? '').trim() };
     const key = JSON.stringify(payload);
     const defaultError = tr('暂时无法提交，请重试', 'Could not submit. Try again.');
@@ -193,13 +198,12 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, at
       setBusy(true);
       const response = await withRequestTimeout(10_000, undefined, signal =>
         fetch(`/api/intelligence/pitch/shared/${shareId}/tour-request`, {
-          method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(parsed.data), signal,
         }));
       if (response.ok) { attempts.current.clear(); onBooked(); }
-      else setError(response.status === 403 || response.status === 404
-        ? tr('预约已关闭，请联系项目顾问', 'Booking is closed. Contact your advisor.')
-        : response.status === 429 ? tr('预约提交过于频繁，请稍后重试', 'Too many tour requests. Try again later.') : defaultError);
+      else if (shareAccessDenied(response)) onRevoked();
+      else setError(response.status === 429 ? tr('预约提交过于频繁，请稍后重试', 'Too many tour requests. Try again later.') : defaultError);
     } catch {
       setError(defaultError);
     } finally {
@@ -208,9 +212,9 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, at
     }
   }
 
-  if (booked) return <p role="status" className={styles.tourConfirmation}>{tr('已收到，顾问将尽快联系', 'Received. Your advisor will be in touch.')}</p>;
+  if (booked) return <p role="status" className={styles.tourConfirmation}>{tr('已收到您的看房预约，顾问将与您确认时间。', 'Received. Your advisor will be in touch.')}</p>;
   return <details className={styles.tourBooking}>
-    <summary>{tr('预约带看', 'Book a tour')}</summary>
+    <summary>{tr('预约看房', 'Book a tour')}</summary>
     <form onSubmit={submit} className={styles.tourForm}>
       <fieldset disabled={busy}>
         <legend>{tr('候选楼宇（选 1–2 栋）', 'Buildings (choose 1–2)')}</legend>
@@ -225,8 +229,9 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, at
           <option value="" disabled>{tr('选择时段', 'Choose a time')}</option>
           {tourSlots.map(slot => <option key={slot} value={slot}>{tr(tourSlotLabels[slot][0], tourSlotLabels[slot][1])}</option>)}
         </select></label>
-        <label>{tr('称呼', 'Name')}<input name="name" autoComplete="name" maxLength={60} required disabled={busy} /></label>
-        <label>{tr('联系方式', 'Contact')}<input name="contact" minLength={3} maxLength={120} required disabled={busy} /></label>
+        <label>{tr('姓名', 'Name')}<input name="name" autoComplete="name" maxLength={60} required disabled={busy} /></label>
+        <label>{tr('公司（选填）', 'Company (optional)')}<input name="company" autoComplete="organization" maxLength={100} disabled={busy} /></label>
+        <label>{tr('手机号或微信', 'Phone or WeChat')}<input name="contact" minLength={3} maxLength={120} required disabled={busy} /></label>
       </div>
       {error && <p role="alert">{error}</p>}
       <button type="submit" disabled={!selected.length || busy}>{busy ? tr('提交中…', 'Sending…') : tr('提交预约', 'Request tour')}</button>

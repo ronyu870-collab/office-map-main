@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
 import { photoSummaries, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
 import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
-import { Check, ChevronDown, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Download, Search, SlidersHorizontal, X } from 'lucide-react';
 
 import { useIsDemo } from '@/src/components/demo';
 import { PageErrorBoundary } from '@/src/components/ErrorBoundary/PageErrorBoundary';
@@ -190,6 +190,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   const [value, setValue] = useState('1');
   const [valueTo, setValueTo] = useState('');
   const [rangeError, setRangeError] = useState('');
+  const [exportState, setExportState] = useState<'idle' | 'busy' | 'error'>('idle');
   const [selectionNotice, setSelectionNotice] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [retry, setRetry] = useState(0);
@@ -367,6 +368,21 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
     return String(raw);
   };
 
+  const exportComparison = async () => {
+    setExportState('busy');
+    try {
+      const { exportCompareExcel } = await import('@/src/lib/compare/exportCompareExcel');
+      await exportCompareExcel(selectedRows.map(row => ({
+        name: row.name, metricPeriod: row.metricPeriod,
+        values: Object.fromEntries(FIELDS.map(field => [field.key, field.key === 'grade'
+          ? GRADE[row.grade] || row.grade : valueFor(row, field)])),
+      })));
+      setExportState('idle');
+    } catch {
+      setExportState('error');
+    }
+  };
+
   const operatorOptions: Operator[] = field.kind === 'boolean' ? ['yes', 'no']
     : field.kind === 'number' || field.kind === 'percent' ? ['gt', 'gte', 'lt', 'lte', 'equals', 'between']
       : field.kind === 'date' ? ['after', 'before', 'equals', 'between'] : ['contains', 'equals'];
@@ -431,6 +447,12 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
           <label className="flex min-h-11 cursor-pointer items-center gap-1.5 has-[:disabled]:cursor-default lg:min-h-0"><input type="checkbox" disabled={!canCompareDifferences} checked={canCompareDifferences && onlyDiff} onChange={(e) => updatePreferences(previous => ({ ...previous, onlyDiff: e.target.checked }))} className="accent-[#003e7e]" />仅看差异</label>
           <label className="flex min-h-11 cursor-pointer items-center gap-1.5 lg:min-h-0"><input type="checkbox" checked={hideEmpty} onChange={(e) => updatePreferences(previous => ({ ...previous, hideEmpty: e.target.checked }))} className="accent-[#003e7e]" />隐藏空指标</label>
           {commonPeriod ? <span className="ml-auto py-1 tabular-nums">数据期 {commonPeriod}</span> : null}
+          <button type="button" onClick={exportComparison}
+            disabled={!selectedRows.length || missingDetails || loading || detail.loading || !!error || exportState === 'busy'}
+            className="my-1 inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--cd-color-brand-soft)] px-3 font-medium text-[var(--cd-color-brand)] hover:underline disabled:opacity-60 lg:my-0 lg:min-h-9">
+            <Download size={16} aria-hidden="true" />{exportState === 'busy' ? '正在导出…' : '导出对比表 Excel'}
+          </button>
+          {exportState === 'error' ? <span role="alert">导出失败，请重试</span> : null}
           {refreshing ? <span role="status" className="basis-full pb-2 lg:pb-0 lg:pt-2">当前显示上次结果，联网时自动更新</span> : null}
           {missingDetails && detail.loading && !error ? <span role="status" className="basis-full pb-2 lg:pb-0 lg:pt-2">正在读取所选楼宇详情…</span> : null}
         </div>
@@ -444,7 +466,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
               }}>恢复全部指标</button>
             </div> : null}
             <table
-              className="w-full table-fixed border-separate border-spacing-0 text-sm [--compare-metric-width:7.5rem] [--compare-project-width:10rem] lg:[--compare-metric-width:11.25rem] lg:[--compare-project-width:12rem] xl:[--compare-metric-width:13rem]"
+              className="w-full table-fixed border-separate border-spacing-0 text-sm [--compare-metric-width:7.5rem] [--compare-project-width:max(7.5rem,calc((100vw-7.5rem)/2))] sm:[--compare-project-width:10rem] lg:[--compare-metric-width:11.25rem] lg:[--compare-project-width:12rem] xl:[--compare-metric-width:13rem]"
               style={{ minWidth: `calc(var(--compare-metric-width) + ${selectedRows.length} * var(--compare-project-width))` }}
             >
               <thead className="sticky top-0 z-20">
@@ -492,7 +514,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
                         return (
                           <tr key={item.key} className="hover:bg-[var(--cd-color-surface-alt)]">
                             <th scope="row" className="sticky left-0 z-10 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-4 py-2.5 text-left font-medium text-[var(--cd-color-text-primary)] [overflow-wrap:anywhere] lg:px-6">
-                              {item.label}{item.unit ? <span className="ml-1 font-normal text-[var(--cd-color-text-secondary)]">({item.unit})</span> : null}
+                              {item.label}{item.unit ? <span className="block whitespace-nowrap font-normal text-[var(--cd-color-text-secondary)] sm:ml-1 sm:inline">({item.unit})</span> : null}
                             </th>
                             {selectedRows.map(row => {
                               const raw = valueFor(row, item);

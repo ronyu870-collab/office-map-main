@@ -25,14 +25,14 @@ export async function GET(req: NextRequest) {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin);
+    const identityResult = await resolveEffectiveRequestIdentity(req, supabaseAdmin, 'business-read');
     if ('response' in identityResult) return identityResult.response;
     const { identity } = identityResult;
     const isAdmin = identity.effectiveRole === 'admin';
 
     // 构建查询
     let query = supabaseAdmin
-      .from('lease_transactions')
+      .from('lease_transactions_active_v1')
       .select('*')
       .gte('created_at', '2026-04-23T00:00:00Z')
       .order('created_at', { ascending: false })

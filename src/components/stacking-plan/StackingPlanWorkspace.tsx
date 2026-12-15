@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { brokerReturn, mapBuildingHref } from '@/src/lib/broker/links';
 import { useUnsavedNavigation } from '@/src/lib/broker/useUnsavedNavigation';
@@ -8,7 +8,7 @@ import { animateWorkspace } from '@/src/app/map/runtime/workspaceMotion';
 import {
   AlertTriangle, ArrowDownToLine, ArrowLeft, Check, ChevronRight,
   Download, Edit3, FileImage, FileSpreadsheet, FileUp, Link2,
-  RefreshCw, Search, X,
+  Plus, RefreshCw, Search, X,
 } from 'lucide-react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
@@ -22,8 +22,7 @@ import {
   type OccupancyStatus, type PlanFloor, type PlanSpace, type SpaceFilter,
 } from './stackingPlanModel';
 import { createStackingPresentationSvg } from './stackingPlanPresentation';
-import { buildStackingWorkbook, createStackingDiagramLayout } from './stackingPlanExcel';
-import { styleStackingWorkbook } from './stackingPlanExcelStyles';
+import { StackingPlanInitialization } from './StackingPlanInitialization';
 import { StackingPlanOverview } from './StackingPlanOverview';
 import styles from './StackingPlanWorkspace.module.css';
 
@@ -47,6 +46,8 @@ type Payload = {
   building: { id: string; name: string }; towers: Tower[];
   floors: Floor[]; spaces: Space[]; sources: Source[]; basis: string;
   evidence_storage_ready?: boolean;
+  quarterly_reference?: { quarter: string; vacant_area: number | null; vacancy_rate: number | null } | null;
+  quarterly_reference_unavailable?: boolean;
 };
 type ExportScope = 'visible' | 'all';
 
@@ -74,10 +75,23 @@ function saveBlob(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: string; backHref?: string }) {
+type WorkspaceProps = { buildingId: string; backHref?: string };
+
+export function StackingPlanWorkspace(props: WorkspaceProps) {
   const { session, status } = useAppSession();
+  const allowed = status === 'authenticated' && isUserAdmin(session?.role);
+  // Remount before painting another account's or building's data, including open drafts.
+  const identity = JSON.stringify([session?.user?.id, session?.sessionId, session?.role,
+    getImpersonationTargetUserId(), status, props.buildingId]);
+  return <BuildingWorkspace key={identity} {...props} allowed={allowed} loading={status === 'loading'} />;
+}
+
+function BuildingWorkspace({ buildingId, backHref, allowed, loading }: WorkspaceProps & {
+  allowed: boolean; loading: boolean;
+}) {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const exportMenu = useRef<HTMLDetailsElement | null>(null);
+  const [setupMode, setSetupMode] = useState<'tower' | 'import' | null>(null);
   const [payload, setPayload] = useState<Payload | null>(null);
   const [towerCode, setTowerCode] = useState('A');
   const [view, setView] = useState<'overview' | 'detail'>('overview');
@@ -91,7 +105,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing, setRefreshing] = useState(allowed);
   const content = useRef<HTMLDivElement>(null);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const drawer = useRef<HTMLElement>(null);
@@ -103,21 +117,16 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
   const [edit, setEdit] = useState({
     tenant_name: '', occupancy_status: 'unknown' as OccupancyStatus, area_sqm: '', notes: '',
   });
-  const allowed = status === 'authenticated' && isUserAdmin(session?.role);
-  const unauthorized = status === 'unauthenticated' || (status === 'authenticated' && !allowed);
-
-  const identity = JSON.stringify([session?.user?.id, session?.sessionId, session?.role, getImpersonationTargetUserId(), buildingId]);
-  const loadedIdentity = useRef(identity);
-  useEffect(() => {
-    if (loadedIdentity.current !== identity) {
-      loadedIdentity.current = identity; setPayload(null); setSelectedId(null); setIsEditing(false);
-      closeAnimation.current?.cancel(); closeAnimation.current = null; setClosingUnit(false);
-    }
-    if (!allowed) { setPayload(null); return; }
-    let cancelled = false;
-    const abort = new AbortController();
+  function reload() {
     setError(null);
     setRefreshing(true);
+    setRefreshKey(n => n + 1);
+  }
+
+  useEffect(() => {
+    if (!allowed) return;
+    let cancelled = false;
+    const abort = new AbortController();
     (async () => {
       const current = await getSessionFast();
       const accessToken = current?.session.access_token;
@@ -130,7 +139,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
     })().catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : '加载失败'); })
       .finally(() => { if (!cancelled) setRefreshing(false); });
     return () => { cancelled = true; abort.abort(); };
-  }, [allowed, buildingId, refreshKey, identity]);
+  }, [allowed, buildingId, refreshKey]);
 
   useEffect(() => {
     const closeOnOutside = (event: PointerEvent) => {
@@ -171,6 +180,17 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
     return (payload?.spaces ?? []).filter(s => floorIds.has(s.floor_id));
   }, [payload, floors]);
   const source = payload?.sources[0] ?? null;
+  const vacancy = payload?.quarterly_reference;
+  const allSpaces = payload?.spaces ?? [];
+  const vacantAreas = allSpaces.filter(space => space.occupancy_status === 'vacant')
+    .map(space => areaNumber(space.area_sqm));
+  const knownAreas = vacantAreas.filter(value => value !== null);
+  const partialVacancy = knownAreas.length !== vacantAreas.length
+    || allSpaces.some(space => space.occupancy_status === 'unknown');
+  const stackedVacancy = knownAreas.length || (allSpaces.length && !partialVacancy)
+    ? knownAreas.reduce((sum, area) => sum + area, 0) : null;
+  const areaText = (value: number | null) => value === null ? '—' : fmt(value) + '㎡';
+  const rateText = vacancy?.vacancy_rate == null ? '—' : fmt(vacancy.vacancy_rate * 100) + '%';
   const rows = useMemo(() => selectFloorRows(floors, unitList, filter, search),
     [floors, unitList, filter, search]);
   const selected = unitList.find(s => s.id === selectedId) ?? null;
@@ -193,7 +213,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
     const animation = animateWorkspace(detailBody.current, [{ opacity: .65 }, { opacity: 1 }], 140);
     return () => animation?.cancel();
   }, [selectedId]);
-  const closeUnit = () => {
+  const closeUnit = useCallback(() => {
     if (closingUnit || dirty && !window.confirm('编辑内容尚未保存，确定关闭吗？')) return;
     const finish = () => {
       returnToUnit.current = selectedId;
@@ -213,7 +233,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       closeAnimation.current = null;
       finish();
     }).catch(() => {});
-  };
+  }, [closingUnit, dirty, mobileDrawer, selectedId]);
   useEffect(() => {
     if (!selected) return;
     const keyboard = (event: KeyboardEvent) => {
@@ -232,7 +252,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       window.removeEventListener('keydown', keyboard);
       if (modalDrawerOpen) document.body.style.overflow = previous;
     };
-  }, [selectedId, dirty, closingUnit, modalDrawerOpen]);
+  }, [selected, closeUnit, modalDrawerOpen]);
   useEffect(() => { if (modalDrawerOpen) drawer.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }); }, [selectedId, modalDrawerOpen]);
   useEffect(() => () => closeAnimation.current?.cancel(), []);
   const selectedFloor = floors.find(f => f.id === selected?.floor_id);
@@ -283,7 +303,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
     if (dirty && !window.confirm('当前编辑尚未保存，确定刷新数据吗？')) return;
     setSelectedId(null);
     setIsEditing(false);
-    setRefreshKey(n => n + 1);
+    reload();
   }
 
   function selectTower(code: string) {
@@ -325,7 +345,6 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
           area_sqm: parsedArea, notes: edit.notes,
         },
       });
-      if (loadedIdentity.current !== identity) return;
       setPayload(previous => previous && ({
         ...previous, spaces: previous.spaces.map(s => s.id === selected.id ? next.space as Space : s),
       }));
@@ -354,11 +373,13 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
         throw new Error('当前筛选没有可导出的单元，请调整筛选或选择“全部单元”。');
       }
       const name = payload.building.name + '-' +
-        (towersToExport.length > 1 ? 'AB双楼' : tower.display_name) +
+        (towersToExport.length > 1 ? '多楼座' : tower.display_name) +
         '-StackingPlan-' + (source?.source_as_of ?? 'date-unknown') +
         '-' + (scope === 'all' ? '全部' : '筛选');
       if (format === 'xlsx') {
-        const XLSX = await import('xlsx');
+        const [{ buildStackingWorkbook }, { workbookBlob }] = await Promise.all([
+          import('./stackingPlanExcel'), import('@/src/lib/excel'),
+        ]);
         const excelInput = {
           projectName: payload.building.name,
           towers: towersToExport, floors: payload.floors, spaces: payload.spaces,
@@ -367,12 +388,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
           originalArchived: Boolean(source?.evidence_storage_path),
           scope, filter, search,
         };
-        const workbook = buildStackingWorkbook(XLSX, excelInput);
-        const raw = XLSX.write(workbook, { bookType: 'xlsx', type: 'array', compression: true }) as ArrayBuffer;
-        const bytes = await styleStackingWorkbook(raw, createStackingDiagramLayout(excelInput).styles);
-        const file = new Blob([bytes], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        });
+        const file = await workbookBlob(buildStackingWorkbook(excelInput));
         await authenticatedFetch('POST', { action: 'export', format: 'xlsx' });
         saveBlob(file, name + '.xlsx');
       } else {
@@ -443,7 +459,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '原件上传失败');
       setFeedback(result.duplicate ? '文件已归档' : '文件已上传');
-      setRefreshKey(n => n + 1);
+      reload();
     } catch (e) { setError(e instanceof Error ? e.message : '原件上传失败'); }
     finally { setBusy(null); if (fileInput.current) fileInput.current.value = ''; }
   }
@@ -482,19 +498,52 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
             className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
         </div>
 
-        {status === 'loading' ? <div className={styles.state}>正在校验管理员身份…</div>
-          : unauthorized ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
+        {loading ? <div className={styles.state}>正在校验管理员身份…</div>
+          : !allowed ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
           : !payload && !error ? <div className={styles.state}>正在读取楼层资料…</div>
-          : !payload ? <div className={styles.state}>{error}<button type="button" onClick={() => setRefreshKey(n => n + 1)}>重试</button></div>
+          : !payload ? <div className={styles.state}>{error}<button type="button" onClick={reload}>重试</button></div>
           : (
           <>
 
+            <div className={styles.setupToolbar}>
+              <p className={styles.quarterCheck} aria-label="空置面积互校">
+                <span>{vacancy ? <>季报 {vacancy.quarter} <strong>{areaText(vacancy.vacant_area)} · {rateText}</strong></>
+                  : payload.quarterly_reference_unavailable ? '暂未取得季报数据' : '暂无已发布季报'}</span>
+                <span>{partialVacancy ? '叠楼图已知空置面积' : '叠楼图空置单元'} <strong>{areaText(stackedVacancy)}</strong></span>
+              </p>
+              {!getImpersonationTargetUserId() && <div className={styles.setupActions}>
+                <button type="button" className={styles.lightButton} disabled={refreshing} onClick={() => {
+                  if (dirty && !window.confirm('编辑内容尚未保存，确定关闭吗？')) return;
+                  setSelectedId(null); setIsEditing(false); setSetupMode('tower');
+                }}><Plus size={16}/> 新建楼座</button>
+                <button type="button" className={styles.lightButton} disabled={refreshing} onClick={() => {
+                  if (dirty && !window.confirm('编辑内容尚未保存，确定关闭吗？')) return;
+                  setSelectedId(null); setIsEditing(false); setSetupMode('import');
+                }}><FileUp size={16}/> 批量导入</button>
+              </div>}
+            </div>
+            {setupMode && <StackingPlanInitialization mode={setupMode} existing={payload}
+              onClose={() => setSetupMode(null)}
+              onSave={async operation => (await authenticatedFetch('POST', operation)).result}
+              onSaved={result => {
+                setSetupMode(null);
+                setFilter('all');
+                setSearch('');
+                if (setupMode === 'tower' && result.towerCode) {
+                  setTowerCode(result.towerCode);
+                  setView('detail');
+                }
+                setFeedback(setupMode === 'tower' ? '已生成 ' + result.floors + ' 层'
+                  : '已导入 ' + result.spaces + ' 个单元');
+                reload();
+              }}/>}
+            {payload.towers.length === 0 ? <p className={styles.state}>还没有楼座，可新建楼座或从表格导入。</p> : <>
             <section className={styles.toolbar} aria-label="楼宇租赁查询与导出">
               <div className={styles.navigationControls}>
                 <div className={styles.viewTabs} role="group" aria-label="视图模式">
                   <button type="button" aria-pressed={view === 'overview'}
                     className={view === 'overview' ? styles.activeTab : ''}
-                    onClick={() => switchView('overview')}>双楼总览</button>
+                    onClick={() => switchView('overview')}>{payload.towers.length === 2 ? '双楼总览' : '楼座总览'}</button>
                   <button type="button" aria-pressed={view === 'detail'}
                     className={view === 'detail' ? styles.activeTab : ''}
                     onClick={() => switchView('detail')}>分层详情</button>
@@ -539,8 +588,8 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
                           <option value="visible">当前筛选</option>
                         </select>
                       </div>
-                      <button type="button" onClick={() => void exportPlan('report-png')} disabled={!!busy}>
-                        <FileImage size={16}/> 双楼高清 PNG</button>
+                      {payload.towers.length === 2 && <button type="button" onClick={() => void exportPlan('report-png')} disabled={!!busy}>
+                        <FileImage size={16}/> 双楼高清 PNG</button>}
                       <button type="button" onClick={() => void exportPlan('png')} disabled={!!busy}>
                         <FileImage size={16}/> {tower?.display_name}高清 PNG</button>
                       <button type="button" onClick={() => void exportPlan('xlsx')} disabled={!!busy}>
@@ -698,6 +747,7 @@ export function StackingPlanWorkspace({ buildingId, backHref }: { buildingId: st
             </div>}
             </div>
 
+            </>}
             <details className={styles.sourceDetails}>
               <summary>原始资料 <ChevronRight size={15}/></summary>
               <div className={styles.sourceDetailsBody}>

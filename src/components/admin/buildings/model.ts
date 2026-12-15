@@ -1,0 +1,57 @@
+import { useEffect, useState } from 'react'
+import useSWR from 'swr'
+import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
+import { usePermissionContext } from '@/src/lib/system-config/client'
+import { evaluatePermission } from '@/src/lib/permissions'
+import { useAdminEditProtection } from '../AdminEditProtection'
+import { authFetch } from '../adminRequest'
+
+export const root = '/api/admin/buildings'
+export const ledger = '/api/admin/knowledge-ledger'
+export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' }
+export type Building = {
+  id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
+  project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
+  location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
+  brochure_revision: string | null; address: string | null; city: string | null
+} & Record<string, string | number | string[] | null>
+export type Directory = { buildings: Building[]; people: { id: string; name: string }[] }
+export type Material = {
+  id: string; revision: string; original_name: string; building_name: string; mime_type: string
+  original_location: string; status: 'ready' | 'pending' | 'archived'; linked: boolean
+  markdown_filename: string | null; ai_index_status: 'indexed' | 'indexing' | 'failed' | 'not_indexed'
+  ai_index_source: 'markdown_direct' | 'offline_converted_markdown' | 'raw_document' | null
+  ai_enabled: boolean; ai_visibility: string; ai_chunk_count: number; ai_last_synced_at: string | null; ai_last_error: string | null
+}
+export function useRead<T>(path: string | null) {
+  const operator = useAdminOperator()
+  const allowed = evaluatePermission(usePermissionContext(), 'manage') && !!operator
+  return useSWR<T>(allowed && path ? [path, operator.userId, operator.sessionId] : null, () => authFetch(path!),
+    { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false, revalidateOnMount: true })
+}
+export function useOperation() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function run(action: () => Promise<void>) {
+    if (busy) return
+    setError(''); setBusy(true)
+    try { await action() }
+    catch (e) { setError(e instanceof Error ? e.message : '操作未完成，请刷新核对') }
+    finally { setBusy(false) }
+  }
+  return { busy, error, run }
+}
+export function useGuard(dirty: boolean, busy: boolean) {
+  const { register } = useAdminEditProtection()
+  useEffect(() => {
+    if (!dirty && !busy) return
+    const unload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', unload)
+    const unregister = register(Symbol(), async () => !busy && window.confirm('放弃尚未保存的修改？'))
+    return () => { unregister(); window.removeEventListener('beforeunload', unload) }
+  }, [dirty, busy, register])
+}
+export function send(path: string, data: object, method = 'PATCH') {
+  return authFetch(path, { method, body: data instanceof FormData ? data : JSON.stringify(data) })
+}
+export const bound = (item: Material) => ({ id: item.id, revision: item.revision })

@@ -81,12 +81,16 @@ describe('controlled business research',()=>{
   const empty={...stack,table:{...stack.table,rows:[]}};
   expect(resultBuildingRows(resultViewSchema.parse(empty))).toHaveLength(0);
  });
- it('maps selected source-bound buildings without arbitrary IDs, coordinate inputs or 20-row clipping',async()=>{
+ it('rejects oversized map links without clipping and supports any authorized subset of up to 20',async()=>{
   const s=snap();s.records=Array.from({length:25},(_,i)=>{const key='aaaaaaaa-aaaa-4aaa-8aaa-'+String(i+1).padStart(12,'0');return {id:key,name:'合成楼'+i,buildingId:key,data:[evidence('buildings',{name:'合成楼'+i},key)]};});
   const p=businessPlanSchema.parse({tool:'query_building_dossier',buildingIds:[id],fields:['district']});const r=buildBusinessResult(s,p);
   const chosen=runResultPresentationTool('prepare_map_selection',requestId,r,{intent:'only',buildingIds:[s.records[24].id,s.records[1].id]}).result!;
   expect(chosen.parameters.agentMap).toMatchObject({intent:'only',buildingIds:[s.records[24].id,s.records[1].id]});
-  expect(JSON.parse(runResultPresentationTool('prepare_map_selection',requestId,r).content).buildingCount).toBe(25);
+  expect(()=>runResultPresentationTool('prepare_map_selection',requestId,r)).toThrow('BUSINESS_SCOPE_TOO_LARGE');
+  const ids=s.records.slice(5).map(row=>row.id);
+  const link=JSON.parse(runResultPresentationTool('prepare_map_selection',requestId,r,{buildingIds:ids}).content);
+  expect(link.buildingCount).toBe(20);
+  expect(new URL(link.mapHref,'https://example.invalid').searchParams.getAll('candidate')).toEqual(ids);
   expect(()=>runResultPresentationTool('prepare_map_selection',requestId,r,{buildingIds:[randomUUID()]})).toThrow('QUERY_DENIED');
   expect(()=>runResultPresentationTool('prepare_map_selection',requestId,r,{intent:'focus'})).toThrow();
   const client={from:()=>({select:()=>({in:()=>({eq:()=>({eq:()=>({is:()=>({or:()=>({abortSignal:async()=>({data:[],error:null})})})})})})})})} as unknown as SupabaseClient;

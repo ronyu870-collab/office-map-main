@@ -4,14 +4,13 @@ import { useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { ChevronDown } from 'lucide-react'
 import { applyAuditFilters, auditFiltersSchema } from '@/src/lib/audit/query'
-import { grantsPageSchema } from '@/src/lib/intelligence/control/administrationView'
-import { requestAiManagement, ManagementError, type ManagementScope } from '@/src/services/aiManagementClient'
+import { usePermissionContext } from '@/src/lib/system-config/client'
+import { evaluatePermission } from '@/src/lib/permissions'
 import { supabase } from '@/src/services/supabaseClient'
 import { auditOutcome } from '@/src/utils/auditRegistry'
 import { parseAuditLog } from '@/src/utils/auditTranslator'
 import { AUDIT_MODULE_NAMES } from './AuditLogRecord'
 import { getUserRoleLabel } from '@/src/types/auth'
-import type { z } from 'zod'
 
 export const profileActionClass = 'inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]'
 const profileSectionClass = 'border-t border-slate-200 py-3 [&_summary]:min-h-11 [&_label:has(input[type=checkbox])]:min-h-11 [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11 [&_button]:min-h-11'
@@ -29,33 +28,11 @@ export function ProfileSection({ title, children, initialOpen = false }: { title
   </details>
 }
 
-type GrantRow = z.infer<typeof grantsPageSchema>['users'][number]
-const grants = [
-  ['query', 'AI 数据访问'], ['management', 'AI 管理'], ['lease', '租赁研究'],
-  ['business', '业务资料'], ['knowledge', '知识检索'],
-] as const
-const expiryFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Shanghai' })
+const capabilities = [['ai_chat','Colliers AI'], ['ppt_studio','PPT Studio'], ['knowledge','知识检索']] as const
 const activityTime = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })
 
-function grantStatus(policy: Record<string, unknown> | null, now: number) {
-  if (!policy) return '未授予'
-  const expiration = typeof policy.valid_until === 'string' ? Date.parse(policy.valid_until) : NaN
-  if (!Number.isFinite(expiration)) return '待核对'
-  const status = policy.enabled === false ? '已停用' : expiration <= now ? '已到期' : '有效'
-  return `${status} · ${expiryFormat.format(expiration)}${status === '有效' ? ' 到期' : ''}`
-}
-
-type Permissions = { state: 'loading' | 'denied' | 'failed' } | { state: 'ready'; row: GrantRow; checkedAt: number }
 type RecentRow = { id: string; at: string; summary: string; module: string; outcome: string }
 type Recent = { state: 'loading' | 'failed' } | { state: 'ready'; rows: RecentRow[]; incomplete: boolean }
-
-async function readPermissions(scope: ManagementScope | null, userId: string, signal: AbortSignal) {
-  if (!scope) throw new ManagementError('denied')
-  const value = await requestAiManagement(scope, { action: 'grants', search: userId }, signal)
-  const row = grantsPageSchema.parse(value).users.find(user => user.id === userId)
-  if (!row) throw new Error('用户资格暂时无法核对')
-  return row
-}
 
 const RECENT_LIMIT = 10
 // Select only the same allowed business metadata used by the audit center.
@@ -104,21 +81,11 @@ async function readRecent(userId: string, email: string | null, signal: AbortSig
   return { state: 'ready', rows, incomplete: available.length !== results.length }
 }
 
-export function UserActivityOverview({ userId, role, email, operatorId, sessionId, revision }: {
+export function UserActivityOverview({ userId, role, email, revision }: {
   userId: string; role: string | null; email: string | null; operatorId: string; sessionId: string | null; revision: number
 }) {
-  const [permissions, setPermissions] = useState<Permissions>({ state: 'loading' })
+  const permissions = { ...usePermissionContext(role), role }
   const [recent, setRecent] = useState<Recent>({ state: 'loading' })
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const signal = controller.signal
-    void readPermissions(sessionId ? { actorId: operatorId, sessionId } : null, userId, signal).then(
-      row => { if (!signal.aborted) setPermissions({ state: 'ready', row, checkedAt: Date.now() }) },
-      error => { if (!signal.aborted) setPermissions({ state: error instanceof ManagementError && error.reason === 'denied' ? 'denied' : 'failed' }) },
-    )
-    return () => controller.abort()
-  }, [operatorId, sessionId, userId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -127,19 +94,15 @@ export function UserActivityOverview({ userId, role, email, operatorId, sessionI
     return () => controller.abort()
   }, [email, userId, revision])
 
-  const aiHref = `/admin?section=ai-management&tab=grants&q=${encodeURIComponent(userId)}`
-  const permissionsMessage = { loading: '正在读取 AI 资格…', denied: '当前账号没有查看 AI 资格的权限。', failed: '暂时无法读取 AI 资格。' }
   return <>
     <ProfileSection title="功能权限一览" initialOpen>
       <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
         <div><dt className="font-medium text-slate-800">系统角色</dt><dd className="mt-1 text-slate-600">{getUserRoleLabel(role)}</dd></div>
-        {permissions.state === 'ready' && grants.map(([key, label]) => <div key={key}>
+        {capabilities.map(([key, label]) => <div key={key}>
           <dt className="font-medium text-slate-800">{label}</dt>
-          <dd className="mt-1 text-slate-600">{grantStatus(permissions.row[key], permissions.checkedAt)}</dd>
+          <dd className="mt-1 text-slate-600">{evaluatePermission(permissions, key) ? '开放' : '未开放'}</dd>
         </div>)}
       </dl>
-      {permissions.state !== 'ready' && <p role="status" className="mt-3 text-sm text-slate-600">{permissionsMessage[permissions.state]}</p>}
-      <Link href={aiHref} prefetch={false} className={`mt-2 -ml-2 ${profileActionClass}`}>去 AI 管理调整细项权限</Link>
     </ProfileSection>
     <ProfileSection title="近期关键操作" initialOpen>
       {recent.state === 'loading' && <p role="status" className="text-sm text-slate-600">正在读取近期操作…</p>}

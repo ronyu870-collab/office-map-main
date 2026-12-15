@@ -20,7 +20,7 @@ import { WorkspaceState } from './ColliersAiErrorBoundary';
 import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
 import { isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
-import { MessageContent, toolProgress, toolProgressSteps } from './MessageContent';
+import { MessageContent, toolProgress } from './MessageContent';
 import { activeMentionQuery, appendImageBriefPrompt, applyMention, collectMentionCandidates, filterMentionCandidates, formatBriefMaterialPrompt } from './composerHelpers';
 import { followUps } from './followUps';
 import { EMPTY_DRAFT, STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary } from './types';
@@ -34,12 +34,6 @@ const shanghaiDay = (date: Date) => Date.parse(SHANGHAI_DATE.format(date)) / 86_
 const MAP_LABELS = { profile: '楼宇概况', compare: '楼宇对比', rent_trend: '租金趋势', peers: '同类楼宇' };
 const WIDE = '(min-width: 60rem)';
 const RECONCILE_DELAY_MS = 1200;
-const REASONING_MODES = [
-  { id: 'auto', label: '自动' },
-  { id: 'fast', label: '极速' },
-  { id: 'deep', label: '深度' },
-] as const;
-type ReasoningMode = (typeof REASONING_MODES)[number]['id'];
 const BRIEF_IMPORT_ACCEPT = '.xlsx,.xls,.csv,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.gif';
 const BRIEF_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 const BRIEF_IMAGE_EXTENSION = /\.(?:png|jpe?g|webp|gif)$/i;
@@ -101,7 +95,7 @@ function AccessGate({ draftScope, identity }: { draftScope: string | null; ident
     case 'loading': return <WorkspaceState title="正在检查访问权限" loading />;
     case 'login': return <WorkspaceState title="请登录后使用 Colliers AI" action={<Link href="/login">前往登录</Link>} />;
     case 'forbidden': return <WorkspaceState title="暂未开通 AI 助手权限" description="请联系管理员核对账号及业务数据权限。" />;
-    case 'disabled': return <WorkspaceState homeQuery title="AI 助手暂未开放" description="当前账号未纳入新版开放范围，或新版已暂停。"
+    case 'disabled': return <WorkspaceState title="AI 助手暂未开放" description="当前账号暂时无法使用 Colliers AI。"
       action={<button type="button" onClick={() => { setAccess('loading'); setAttempt(value => value + 1); }}>重新检查</button>} />;
     case 'unavailable': return <WorkspaceState title="暂时无法检查访问权限" action={<button onClick={() => {
       setAccess('loading');
@@ -154,7 +148,6 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const [busy, setBusy] = useState<WorkspaceOperation | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<UnconfirmedTurn | null>(null);
-  const [reasoningMode, setReasoningMode] = useState<ReasoningMode>('auto');
   const [mention, setMention] = useState<{ slotKey: string; start: number; caret: number; query: string } | null>(null);
   const [importingBrief, setImportingBrief] = useState(false);
   const [imagePreview, setImagePreview] = useState<BriefImagePreview | null>(null);
@@ -434,7 +427,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
         pending = { id: questionId };
         updateDraft(target.reference.id, { ...draft, pending });
       }
-      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection, reasoningMode);
+      const confirmation = await target.send({ id: questionId, role: 'user', parts: [{ type: 'text', text }] }, selection);
       if (!confirmation) {
         signal.throwIfAborted();
         const error = target.chat.error;
@@ -517,7 +510,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
           if (partial) setUnconfirmed({ conversationId: thread.reference.id, assistant: partial, stopped: code === 'ABORTED' });
         }
         setNotice({ message: code === 'CONFLICT' && pending
-          ? '本轮提交尚未确认，可重试核实原请求。' : friendlyError(error), stopped: code === 'ABORTED' });
+          ? '还没确认问题是否发出，请重试。' : friendlyError(error), stopped: code === 'ABORTED' });
       }
     } finally {
       end(controller);
@@ -738,7 +731,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
           {(!wide || !sidebar) && <div className={styles.brandGroup}>
             <button type="button" className={styles.iconButton} ref={historyButton} aria-label="会话历史" aria-expanded={showHistory}
               aria-controls={showHistory ? 'ai-history' : undefined} onClick={() => wide ? toggleSidebar() : setDrawer(true)}><PanelLeft aria-hidden /></button>
-            {(wide || !active?.reference.title) && <Brand />}
+            <Brand />
           </div>}
           {active?.reference.title && <h1 className={styles.threadTitle} title={active.reference.title}>{active.reference.title}</h1>}
           <div className={styles.headerActions}>
@@ -774,7 +767,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                 <span>AI 助手暂时无法回答。</span>
                 <button type="button" disabled={checkingModel} onClick={onCheckModel}>{checkingModel ? '正在检查…' : '重新检查'}</button>
               </div>}
-              {draft.pending && !notice && !busy && <p className={styles.muted} role="status">上一轮等待确认，可重试核实。</p>}
+              {draft.pending && !notice && !busy && <p className={styles.muted} role="status">上次发送还没确认，请重试。</p>}
               {listState !== 'loading' && orphanDrafts.length > 0 && <details className={styles.orphanDrafts}>
                 <summary>无法打开的会话草稿（{orphanDrafts.length}）</summary>
                 <div className={styles.orphanDraftList}>
@@ -796,7 +789,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                     ))}
                   </div>
                 )}
-                <textarea ref={input} rows={2} aria-label="输入问题" placeholder="输入查询问题（输入 @ 可快捷引用商圈或楼宇）" maxLength={8000}
+                <textarea ref={input} rows={2} aria-label="输入问题" placeholder="描述选址需求、租赁条件或市场问题" maxLength={8000}
                   readOnly={busy === 'chat'} value={draft.text} onChange={event => {
                     const text = event.target.value;
                     updateDraft(draftKey, { ...draft, text,
@@ -844,14 +837,6 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   <p role="status" className={styles.visionNote}>{visionNote}</p>}
                 <div className={styles.composerActions}>
                   <div className={styles.composerToolbar}>
-                    <div className={styles.modeSwitch} role="group" aria-label="思考深度">
-                      {REASONING_MODES.map(mode => (
-                        <button key={mode.id} type="button" aria-pressed={reasoningMode === mode.id}
-                          disabled={busy === 'chat'}
-                          className={reasoningMode === mode.id ? styles.modeButtonActive : styles.modeButton}
-                          onClick={() => setReasoningMode(mode.id)}>{mode.label}</button>
-                      ))}
-                    </div>
                     <button type="button" className={styles.toolTrigger} disabled={busy === 'chat'}
                       onPointerDown={event => event.preventDefault()} onClick={triggerMention}>
                       <AtSign aria-hidden />引用
@@ -870,7 +855,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
                   <div className={styles.composerSubmit}>
                     {draft.buildingSelection && <button type="button" disabled={!!busy} onClick={() => { updateDraft(draftKey, { text: draft.text === buildingIntentQuestions[draft.buildingSelection!.intent] ? '' : draft.text }); input.current?.focus(); }}>移除选区</button>}
                     {busy === 'chat' ? <button key="stop" type="button" className={styles.primary} aria-label="停止" title="停止生成" onClick={() => operation.current?.abort()}><Square aria-hidden /></button>
-                      : <button key="submit" type="submit" className={styles.primary} disabled={!canSend} aria-label={draft.pending ? '重试' : '发送'} title={draft.pending ? '重试' : '发送'}><ArrowUp aria-hidden /></button>}
+                      : <button key="submit" type="submit" className={styles.primary} disabled={!canSend} aria-label={draft.pending ? '重试' : '发送'} title={draft.pending ? '重试' : '发送'}>{draft.pending ? '重试' : <ArrowUp aria-hidden />}</button>}
                   </div>
                 </div>
               </form>
@@ -999,8 +984,6 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
           </ul>
         </section>)}
       </div>
-      <Link href="/?aiLegacy=1" prefetch={false} className={`${styles.control} ${styles.legacyHistory}`}
-        aria-disabled={busy === 'rename' || undefined} onClick={event => { if (busy === 'rename') event.preventDefault(); }}>查看旧版历史</Link>
     </div>
   );
 }
@@ -1099,6 +1082,9 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
   }}>
     <div className={`${styles.reading} ${styles.transcript}`}>
       {messages.map((message, index) => <MessageContent key={message.id} message={message} conversationId={active.reference.id}
+        suggestions={recent?.id === message.id && suggestions.length > 0 && <div className={styles.followUps} role="group" aria-label="下一步追问">
+        {suggestions.map(question => <button key={question} type="button" onClick={() => onFollowUp?.(question)}>{question}</button>)}
+      </div>}
         confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAskFollowUp={onAskFollowUp} />)}
@@ -1114,20 +1100,9 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
           confirmed={false} unconfirmed streaming={false} onAccessError={onAccessError}
           revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} />
       </section>}
-      {suggestions.length > 0 && <div className={styles.followUps} role="group" aria-label="下一步追问">
-        {suggestions.map(question => <button key={question} type="button" onClick={() => onFollowUp?.(question)}>{question}</button>)}
-      </div>}
       {streaming && <div className={styles.progressWrap}>
-        {recent && toolProgressSteps(recent).length > 0 && (
-          <ol className={styles.progressSteps} aria-label="本轮执行步骤">
-            {toolProgressSteps(recent).map(step => (
-              <li key={step.id} className={step.state === 'running' ? styles.stepRunning : step.state === 'error' ? styles.stepError : styles.stepDone}>
-                {step.state === 'done' ? '✓ ' : step.state === 'error' ? '× ' : '· '}{step.label}
-              </li>
-            ))}
-          </ol>
-        )}
-        <p className={styles.muted} role="status">{recent ? toolProgress(recent) : '正在提交问题…'}</p>
+        <progress aria-label="查数进度" />
+        <p role="status">{recent ? toolProgress(recent) : '正在提交问题…'}</p>
       </div>}
     </div>
   </div>;

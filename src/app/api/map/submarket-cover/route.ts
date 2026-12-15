@@ -1,3 +1,4 @@
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import type { NextRequest } from 'next/server';
 import { publicBriefReviewErrors } from '@/src/app/map/model/submarketPublication';
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
@@ -22,7 +23,7 @@ export async function GET(request: NextRequest) {
   if (!admin) return json('服务器数据连接未配置', 500);
 
   try {
-    const result = await resolveEffectiveRequestIdentity(request, admin);
+    const result = await resolveEffectiveRequestIdentity(request, admin, 'business-read');
     if ('response' in result) return result.response;
     if (!parseUserRole(result.identity.effectiveRole)) return json('无权读取子市场', 403);
 
@@ -42,10 +43,11 @@ export async function GET(request: NextRequest) {
 
     const { data: image, error: storageError } = await admin.storage.from(SUBMARKET_COVER_BUCKET).download(path);
     if (storageError || !image?.size) return notFound();
+    if (!await canReadBusiness(request, result.identity, admin)) return json('无权读取子市场', 403);
     const extension = path.slice(path.lastIndexOf('.') + 1) as keyof typeof SUBMARKET_COVER_CONTENT_TYPES;
     return new Response(image.stream(), { headers: {
       'Content-Type': SUBMARKET_COVER_CONTENT_TYPES[extension],
-      'Cache-Control': 'private, max-age=3600',
+      'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
       Vary: 'Authorization, ' + IMPERSONATION_REQUEST_HEADER,
     } });

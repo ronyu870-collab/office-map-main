@@ -185,9 +185,11 @@ it('流式实稿分拆页插在原页后，目录与预览采用相同页码', (
   const pages = new Map([[chart.id, ready(chart, 1)], [points.id, ready(points, 0)], [continuation.id, ready(continuation, 0, points.id)]]);
   render(<PitchGenerationPreview outline={outline} pages={pages} navigation={null} onCancel={() => undefined} />);
   const buttons = within(screen.getByRole('navigation', { name: '生成进度' })).getAllByRole('button');
-  expect(buttons.map(button => button.textContent)).toEqual([
-    `1${points.title}已就绪`, `2${continuation.title}已就绪`, `3${chart.title}已就绪`,
-  ]);
+  expect(buttons).toHaveLength(3);
+  [points, continuation, chart].forEach((page,i)=>{
+    expect(buttons[i]).toHaveAccessibleName(new RegExp(`^${i+1}\\s*.*${page.title}.*已完成$`));
+    expect(buttons[i].querySelector('[data-thumbnail=true]')).toBeInTheDocument();
+  });
   fireEvent.click(buttons[1]);
   expect(within(screen.getByRole('region', { name: '页面预览' })).getByRole('article', { name: continuation.title })).toBeVisible();
 });

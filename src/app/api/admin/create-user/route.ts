@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { validatePassword } from '@/src/utils/passwordPolicy';
+import { managementClient, temporaryPassword as generatePassword } from '../managementAccess';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 
 export const dynamic = 'force-dynamic';
 
-const ADMIN_FORM_ROLES = new Set(['admin', 'editor', 'user']);
+const ADMIN_FORM_ROLES = new Set(['admin', 'editor', 'viewer', 'user']);
 
 function toDatabaseRole(value: unknown) {
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : 'user';
@@ -41,10 +41,11 @@ export async function POST(req: NextRequest) {
     }
     const impersonationBlock = denyImpersonatedMutation(identity);
     if (impersonationBlock) return impersonationBlock;
+    if (!await managementClient(req)) return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 });
     const caller = identity.caller;
 
     const body = await req.json();
-    const { email, password, chinese_name, full_name, role, phone, gender, title, internal_number, seq_no } = body;
+    const { email, chinese_name, full_name, role, phone, gender, title, internal_number, seq_no } = body;
 
     if (!email || typeof email !== 'string' || !email.trim()) {
       return NextResponse.json({ error: '邮箱不能为空' }, { status: 400 });
@@ -60,11 +61,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '无效的用户角色' }, { status: 400 });
     }
 
-    const passwordError = validatePassword(password);
-    if (passwordError) {
-      return NextResponse.json({ error: passwordError }, { status: 400 });
-    }
-    const userPassword = password as string;
+    const userPassword = generatePassword();
     const normalizedEmail = email.trim();
 
     return await withCriticalAudit(supabaseAdmin, { user_id:caller.id,action_type:'CREATE_USER',module:'admin',target_table:'user_roles',target_id:normalizedEmail,details:{role:databaseRole,email:normalizedEmail} }, 'admin/create-user', async recordResult => {
@@ -113,8 +110,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: '用户创建成功',
-      userId,
-    });
+      userId, temporaryPassword: userPassword,
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
     });
   } catch (err: unknown) {
     console.error('[create-user] 未预期的错误:', err);

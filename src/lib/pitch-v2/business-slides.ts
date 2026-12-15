@@ -36,7 +36,7 @@ export const pitchTeamLeadRole = /(?:^|[ /·])(?:团队负责人|本?项目负�
 
 export function isBusinessPitchDeck(deck: Pick<PitchDeck, 'scenario' | 'title'>) {
   return deck.scenario ? isNonOfficePitchScenario(deck.scenario)
-    : /^商务汇报(?:\s|$)/.test(deck.title) || isNonOfficePitchScenario(resolvePitchScenario(deck.title));
+    : /^商务汇报(?:\s|$)/.test(deck.title) || /季度汇报|复盘|培训|经营|招聘|business update|project review/i.test(deck.title) && isNonOfficePitchScenario(resolvePitchScenario(deck.title));
 }
 
 const businessTitles = {

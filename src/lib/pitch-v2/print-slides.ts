@@ -1,0 +1,176 @@
+import { PDFDocument } from 'pdf-lib';
+import { pitchChartPointColor, stackedLegendColors } from './commercial-graphics';
+import { boxStyle, displaySize, slideTextLayout } from './slide-style';
+import { pitchTextRuns, plainPitchText } from './emphasis';
+import { wysiwygPdf } from '@/src/lib/pdf/wysiwygPdf';
+import { pitchCanvas, pitchTypography, type PitchPage, type PitchMark, type PitchBox } from './themes';
+import { presentationPageFromSlide, type PresentationDeck } from './presentation';
+import { createPitchRemoteImageBudget, preparePitchImageMark } from './export-pptx';
+import type { PitchDeck } from './types';
+import { layoutPitchExportPage, type PitchExportOptions } from './export-content';
+
+const css = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0}' +
+  'article{position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
+  '.mark,.copy{position:absolute;overflow:hidden}.copy{white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
+  'article img,article>svg{position:absolute;inset:0;width:100%;height:100%}img{object-fit:contain}' +
+  'table{width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.2;white-space:pre-line}' +
+  'td,th{text-align:left;padding:0 .6cqw;border-bottom:.075cqw solid var(--page-rule);overflow-wrap:anywhere}' +
+  '[data-numeric=true]{text-align:right}tr[data-highlight=true] td:first-child{color:var(--page-accent);font-weight:600}' +
+  '.plot>svg{width:100%;height:100%}</style>';
+
+const escape = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+const position = (box: PitchBox) => Object.entries(boxStyle(box)).map(([key, value]) => key + ':' + value).join(';');
+function frame(page: PresentationDeck['slides'][number], charts = '') {
+  const { palette } = page;
+  const copy = (value: string, accent = palette.accent) => pitchTextRuns(value).map(run => run.emphasis
+    ? '<strong style="color:' + accent + '">' + escape(run.text) + '</strong>' : escape(run.text)).join('');
+  const html = page.marks.map(mark => {
+    if (mark.kind === 'line' || mark.kind === 'polygon') {
+      const svg = mark.kind === 'line' ? '<line x1="' + mark.x1 + '" y1="' + mark.y1 + '" x2="' + mark.x2
+        + '" y2="' + mark.y2 + '" stroke="' + mark.color + '" stroke-width="' + (mark.thickness ?? .75)
+        + '"' + (mark.dashed ? ' stroke-dasharray="4 3"' : '') + '/>' :
+        '<polygon fill="' + mark.color + '" points="' + mark.points.map(p => p.x + ',' + p.y).join(' ') + '"/>';
+      return '<svg viewBox="0 0 960 540">' + svg + '</svg>';
+    }
+    const style = position(mark.box);
+    if (mark.kind === 'text') {
+      const { text, leading } = slideTextLayout(mark);
+      return '<div class="copy" style="' + style + ';font-size:' + displaySize(mark.size) + ';line-height:' + leading
+        + ';color:' + mark.color + ';text-align:' + mark.align + ';font-weight:' + (mark.bold ? 600 : 400) + '">'
+        + copy(text, mark.emphasisColor) + '</div>';
+    }
+    if (mark.kind === 'image') {
+      if (!/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+=*$/i.test(mark.media.src)) throw Error('INVALID_PRINT_IMAGE');
+      return '<div class="mark" style="' + style + '"><img alt="" src="' + mark.media.src + '"></div>';
+    }
+    if (mark.kind === 'surface') return '<div class="mark" style="' + style + ';background:' + mark.color
+      + ';opacity:' + (mark.opacity ?? 1) + (mark.stroke ? ';outline:1px solid ' + mark.stroke + ';outline-offset:-1px' : '')
+      + (mark.shape === 'circle' ? ';border-radius:50%' : '') + '"></div>';
+    const row = (cells: string[], i: number) => {
+      const tag = i < 0 ? 'th' : 'td';
+      return '<tr data-highlight="' + !!mark.highlightRows?.includes(i) + '" style="height:' + displaySize(mark.rowHeight) + '">'
+        + cells.map((v, j) => '<' + tag + ' data-numeric="' + !!mark.columns[j]?.numeric + '">' + copy(v) + '</' + tag + '>').join('') + '</tr>';
+    };
+    return '<div class="mark" style="' + style + ';font-size:' + displaySize(pitchTypography.table) + '"><table><colgroup>'
+      + mark.columns.map(c => '<col style="width:' + c.width / mark.box.w * 100 + '%">').join('') + '</colgroup>'
+      + (mark.showHeader === false ? '' : '<thead>' + row(mark.columns.map(c => c.label), -1) + '</thead>')
+      + '<tbody>' + mark.rows.map(row).join('') + '</tbody></table></div>';
+  }).join('');
+  return '<article style="font-family:' + escape(pitchTypography.fonts.web) + ';background:' + palette.canvas + ';color:' + palette.ink
+    + ';--page-rule:' + palette.line + ';--page-accent:' + palette.accent + '">' + html + charts + '</article>';
+}
+
+// Keep text and charts as vectors. Only downsample images if one page alone exceeds the print transport limit.
+async function boundedFrame(page: PresentationDeck['slides'][number], charts = '') {
+  const original = frame(page, charts);
+  if (css.length + original.length <= 2_000_000) return original;
+  const { default: sharp } = await import('sharp');
+  for (const scale of [2, 1.5, 1]) {
+    const marks: typeof page.marks = [];
+    for (const mark of page.marks) {
+      if (mark.kind !== 'image' || mark.media.src.length < 32_000) { marks.push(mark); continue; }
+      const data = Buffer.from(mark.media.src.split(',')[1], 'base64');
+      const bytes = await sharp(data, { limitInputPixels: 32_000_000 })
+        .resize({ width: Math.ceil(mark.box.w * scale), height: Math.ceil(mark.box.h * scale), fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 86 }).toBuffer();
+      marks.push({ ...mark, media: { ...mark.media, src: 'data:image/webp;base64,' + bytes.toString('base64') } });
+    }
+    const output = frame({ ...page, marks }, charts);
+    if (css.length + output.length <= 2_000_000) return output;
+  }
+  throw Error('PITCH_PRINT_PAGE_TOO_LARGE');
+}
+
+type ChartMark = Extract<PitchMark, { kind: 'chart' }>;
+async function plot(mark: ChartMark, page: PitchPage) {
+  const { init } = await import('echarts');
+  const { box, chart } = mark;
+  const instance = init(null, undefined, { renderer: 'svg', ssr: true, width: box.w, height: box.h });
+  const horizontal = chart.type === 'horizontal-bar';
+  const slot = (box.w - 64) / Math.max(1, chart.categories.length);
+  const category = { type: 'category', data: chart.categories, axisLabel: {
+    hideOverlap: true, ...(!horizontal && slot >= 88 && { interval: 0 }),
+    width: horizontal ? 110 : Math.min(160, Math.max(64, slot - 6)), overflow: 'break',
+  } };
+  const numeric = { type: 'value', splitLine: { lineStyle: { color: page.palette.line } } };
+  const legend = mark.showLegend ?? chart.series.length > 1;
+  const stacked = chart.type === 'stacked-bar' || chart.stacked;
+  const colors = stacked && !legend ? stackedLegendColors(page) : page.chartColors;
+  try {
+    instance.setOption({
+      animation: false, color: [...colors], textStyle: { color: page.palette.ink, fontSize: 13 },
+      legend: { show: legend, bottom: 2, textStyle: { color: page.palette.ink } },
+      grid: { left: 6, right: 18, bottom: legend ? 32 : 8, top: 24, containLabel: true },
+      xAxis: horizontal ? numeric : category, yAxis: horizontal ? category : numeric,
+      series: chart.series.map(({ name, values }, i) => ({
+        name, type: chart.type === 'line' || chart.type === 'area' ? 'line' : 'bar', barMaxWidth: 40,
+        areaStyle: chart.type === 'area' ? { opacity: .15 } : undefined,
+        stack: stacked ? 'total' : undefined,
+        data: values.map((value, j) => ({ value, itemStyle: { color: chart.focusIndex === undefined || stacked
+          ? colors[i] : pitchChartPointColor(chart, page, j, i) } })),
+      })),
+    });
+    return '<div class="mark plot" style="' + position(box) + '">' + instance.renderToSVGString() + '</div>';
+  } finally { instance.dispose(); }
+}
+
+export async function pitchPrintPage(deck: PitchDeck, index: number, deadline: number, options: PitchExportOptions = {}) {
+  const page = layoutPitchExportPage(deck, deck.slides[index], index, options);
+  const plots: ChartMark[] = [];
+  const scene = presentationPageFromSlide(deck, index, deck.slides[index], mark => {
+    if (!['bar', 'line', 'area', 'stacked-bar', 'horizontal-bar'].includes(mark.chart.type) || mark.chart.changes) return false;
+    plots.push(mark);
+    return true;
+  }, page);
+  const marks: PresentationDeck['slides'][number]['marks'] = [];
+  for (const mark of scene.marks) {
+    if (mark.kind !== 'image') { marks.push(mark); continue; }
+    const image = await preparePitchImageMark(mark, page, deadline);
+    if (!image) continue;
+    marks.push({ kind: 'image', box: image.box, media: { alt: mark.media.alt,
+      src: 'data:image/' + (mark.logo ? 'png' : 'jpeg') + ';base64,' + image.data.toString('base64'), fit: 'contain' } });
+  }
+  return boundedFrame({ ...scene, marks }, (await Promise.all(plots.map(item => plot(item, page)))).join(''));
+}
+
+async function printPages(pages: AsyncIterable<string>, title: string, language?: string) {
+  const doc = await PDFDocument.create();
+  doc.setTitle(plainPitchText(title));
+  doc.setSubject(language === 'en' ? 'Business presentation' : '商务演示');
+  doc.setLanguage(language === 'en' ? 'en-US' : 'zh-CN');
+  let html = css, count = 0;
+  async function flush() {
+    if (!count) return;
+    const batch = await PDFDocument.load(await wysiwygPdf(html));
+    if (batch.getPageCount() !== count) throw Error('PITCH_PRINT_PAGINATION');
+    const copies = await doc.copyPages(batch, batch.getPageIndices());
+    for (const page of copies) {
+      page.setSize(pitchCanvas.width, pitchCanvas.height);
+      doc.addPage(page);
+    }
+    html = css;
+    count = 0;
+  }
+  for await (const slide of pages) {
+    if (html.length + slide.length > 2_000_000) await flush();
+    html += slide;
+    count++;
+  }
+  await flush();
+  return doc.save();
+}
+
+export function printPitchDeck(deck: PitchDeck, options: PitchExportOptions = {}) {
+  async function* pages() {
+    const deadline = createPitchRemoteImageBudget();
+    for (let i = 0; i < deck.slides.length; i++) yield await pitchPrintPage(deck, i, deadline, options);
+  }
+  return printPages(pages(), deck.title, deck.language);
+}
+
+export function printSharedDeck(deck: PresentationDeck) {
+  async function* pages() {
+    for (const page of deck.slides) yield await boundedFrame(page);
+  }
+  return printPages(pages(), deck.title, deck.language);
+}

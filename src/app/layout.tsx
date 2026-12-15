@@ -1,3 +1,4 @@
+import { SystemConfigProvider } from "@/src/lib/system-config/client";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { SessionProvider } from "@/src/components/SessionProvider";
@@ -47,12 +48,12 @@ export default function RootLayout({
           >
             <SessionProvider>
               <ImpersonationProvider>
-                <DemoProvider>
+                <SystemConfigProvider><DemoProvider>
                   <PageViewTracker />
                   <ImpersonationBanner />
                   <DemoBanner />
                   <WorkspaceTrail>{children}</WorkspaceTrail>
-                </DemoProvider>
+                </DemoProvider></SystemConfigProvider>
               </ImpersonationProvider>
             </SessionProvider>
           </SWRConfig>

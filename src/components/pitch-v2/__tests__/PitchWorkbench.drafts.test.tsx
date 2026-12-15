@@ -1,3 +1,4 @@
+import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
@@ -20,13 +21,18 @@ beforeEach(() => { vi.mocked(pitchRequest).mockReset(); vi.mocked(createPitchDra
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function choosePreset(scenario: typeof pitchPresets[number]['scenario'], title: string) {
-  await screen.findByRole('heading', { name: '我的演示' });
-  const create = screen.getByRole('button', { name: '新建演示' });
-  await waitFor(() => expect(create).toBeEnabled());
-  fireEvent.click(create);
-  fireEvent.click(await screen.findByText('场景与示例'));
-  fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: scenario } });
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(title) }));
+  const item = pitchPresets.find(entry => entry.title===title && entry.scenario===scenario)!;
+  const {plan, deck} = createPitchPreset(item.id,undefined,undefined,mediaSnapshot);
+  vi.mocked(pitchRequest).mockImplementation(async (path, body) => {
+    if (path==='plan') return plan;
+    if (path==='generate-slide') return {...deck,slides:[deck.slides[(body as {index:number}).index]]};
+    throw Error(path);
+  });
+  await waitFor(()=>expect(screen.getByRole('textbox',{name:'演示需求'})).toBeEnabled());
+  fireEvent.change(screen.getByRole('textbox',{name:'演示需求'}),{target:{value:title}});
+  fireEvent.click(screen.getByRole('button',{name:'生成大纲'}));
+  fireEvent.click(await screen.findByRole('button',{name:'生成 PPT'}));
+  await screen.findByRole('group',{name:'编辑工具'},{timeout:8000});
 }
 
 it('先打开本地首页，再恢复跨设备链接中的较早草稿', async () => {
@@ -46,7 +52,7 @@ it('先打开本地首页，再恢复跨设备链接中的较早草稿', async (
   vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
   window.history.replaceState(null, '', '/intelligence/pitch?draft=' + id);
   render(<PitchWorkbench userId="owner" />);
-  await screen.findByRole('heading', { name: '我的演示' });
+  await screen.findByRole('heading', { name: '近期草稿' });
   expect(new URLSearchParams(location.search).get('draft')).toBe(id);
   await act(async () => finishList(index));
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('跨设备恢复的原始想法');
@@ -153,7 +159,7 @@ it.each(['direct', 'history'] as const)('云详情暂不可读时保留 %s 草�
   if (source === 'direct') window.history.replaceState(null, '', href);
   render(<PitchWorkbench userId="owner" />);
   if (source === 'history') {
-    await screen.findByRole('heading', { name: '我的演示' });
+    await screen.findByRole('heading', { name: '近期草稿' });
     await act(async () => {
       window.history.pushState(null, '', href);
       window.dispatchEvent(new PopStateEvent('popstate'));
@@ -219,12 +225,13 @@ it('刷新后即使云端列表未返回，仍显示上次未确认的本机草�
   expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
 });
 
-it.each(pitchPresets)('一键打开并保存 $title 预设', async preset => {
+it.each(pitchPresets)('逐页生成并保存 $title 示例', async preset => {
   const store = createPitchDraftStore('owner');
   const view = render(<PitchWorkbench userId="owner" />);
   await choosePreset(preset.scenario, preset.title);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(preset.title);
-  expect(screen.getByRole('button', { name: '下载 PDF' })).toBeEnabled();
+  fireEvent.click(screen.getByText('一键导出'));
+  expect(screen.getByRole('button', { name: 'PDF' })).toBeEnabled();
   const active = await store.getActiveDraftId();
   expect(active).toBeTruthy();
   expect(await store.loadDraft(active!)).toMatchObject({ title: preset.title, scenario: preset.scenario, step: 'deck', deck: {
@@ -244,7 +251,7 @@ it('画布演讲备注加入自动保存并在重新打开后恢复', async () =
   const view = render(<PitchWorkbench userId="owner" />);
   await choosePreset('site-selection', pitchPresets[0].title);
   await screen.findByRole('textbox', { name: '方案标题' });
-  fireEvent.click(screen.getByText('演讲备注', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name:'版式与数据' }));
   fireEvent.change(screen.getByLabelText('当前页演讲备注'), { target: { value: '口播：确认看楼名单' } });
   await waitFor(async () => {
     const active = await store.getActiveDraftId();
@@ -253,7 +260,7 @@ it('画布演讲备注加入自动保存并在重新打开后恢复', async () =
   view.unmount();
   render(<PitchWorkbench userId="owner" />);
   await screen.findByRole('textbox', { name: '方案标题' });
-  fireEvent.click(screen.getByText('演讲备注', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name:'版式与数据' }));
   expect(screen.getByLabelText('当前页演讲备注')).toHaveValue('口播：确认看楼名单');
 });
 
@@ -288,7 +295,7 @@ it('恢复成稿并保存编辑，地图导入另起草稿', async () => {
   const original = await store.saveDraft({ id: 'previous', title: deck.title, step: 'deck', prompt: plan.prompt,
     scenario: 'site-selection', plan, deck, generatedFrom: plan, matchesPlan: true });
   const before = render(<PitchWorkbench userId="owner" />);
-  fireEvent.click(await screen.findByRole('button', { name: deck.title }));
+  fireEvent.click(await screen.findByRole('button', { name: "继续编辑 "+deck.title }));
   const heading = await screen.findByRole('textbox', { name: '方案标题' });
   fireEvent.change(heading, { target: { value: '已修改的客户提案' } });
   await waitFor(() => expect(screen.getByText('已自动保存')).toBeInTheDocument(), { timeout: 1700 });
@@ -318,7 +325,7 @@ it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及
   await choosePreset('site-selection', pitchPresets[1].title);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(pitchPresets[1].title);
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
-  fireEvent.click(await screen.findByRole('button', { name: '手写律所标题' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 手写律所标题' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('手写律所标题');
 });
 
@@ -334,21 +341,22 @@ it.each(['brief', 'interview', 'outline', 'deck'] as const)('从 %s 一步回首
     ...(step === 'deck' && { deck: { ...deck, title: '恢复位置的演示' }, generatedFrom: plan, matchesPlan: true }),
   });
   render(<PitchWorkbench userId="owner" />);
-  const home = screen.findByRole('heading', { name: '我的演示' });
+  const home = screen.findByRole('heading', { name: '近期草稿' });
   expect(await home).toBeVisible();
-  const open = async () => fireEvent.click(await screen.findByRole('button', { name: '恢复位置的演示' }));
-  const label = step === 'outline' ? '蓝图' : step === 'deck' ? '成稿' : '需求';
+  const open = async () => fireEvent.click(await screen.findByRole('button', { name: '继续编辑 恢复位置的演示' }));
+  const label = step === 'outline' ? '大纲' : step === 'deck' ? '成稿' : '需求';
   const check = async () => {
+    await waitFor(()=>expect(screen.getByRole('button',{name:label,current:'step'})).toBeEnabled());
+    await waitFor(()=>expect(new URLSearchParams(window.location.search).get('draft')).toBe('resume-draft'));
     const steps = within(await screen.findByRole('navigation', { name: '制作步骤' }));
     expect(steps.getByRole('button', { name: label, current: 'step' })).toBeVisible();
-    if (step === 'interview') expect(screen.getByText(question.prompt)).toBeVisible();
+    if (step === 'interview') { expect(screen.queryByText(question.prompt)).toBeNull(); expect(screen.getByRole('button',{name:'生成大纲'})).toBeEnabled(); }
   };
   await open();
   await check();
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
-  const homepage = await screen.findByRole('heading', { name: '我的演示' });
-  await waitFor(() => expect(homepage).toHaveFocus());
-  expect(screen.queryByRole('navigation', { name: '制作步骤' })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('heading',{name:'这次要做什么演示？'})).toHaveFocus());
+  expect(screen.getByRole('button',{name:'需求'})).toHaveAttribute('aria-current','step');
   expect(new URLSearchParams(window.location.search).has('draft')).toBe(false);
   await open();
   await check();
@@ -366,26 +374,26 @@ it('直接切换、返回主页再打开与刷新均保留选中页、原始材�
   };
   await store.saveDraft(source);
   const view = render(<PitchWorkbench userId="owner" />);
-  fireEvent.click(await screen.findByRole('button', { name: deck.title }));
+  fireEvent.click(await screen.findByRole('button', { name: "继续编辑 "+deck.title }));
   const pages = within(await screen.findByRole('navigation', { name: '切换页面' }));
-  fireEvent.click(pages.getByRole('button', { name: /^02/ }));
+  fireEvent.click(pages.getByRole('button', { name: /^第 2 页/ }));
   expect(screen.getByRole('region', { name: '第 2 页' })).toBeVisible();
   fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: '手工定稿' } });
-  fireEvent.click(screen.getByText('演讲备注', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name:'版式与数据' }));
   fireEvent.change(screen.getByLabelText('当前页演讲备注'), { target: { value: '新讲稿：先核对消防，再谈进场。' } });
 
   fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '需求' }));
   expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(source.prompt);
   expect(screen.getByRole('button', { name: '移除资料 复勘.md' })).toBeVisible();
-  fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '蓝图' }));
+  fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '大纲' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(plan.title);
   fireEvent.click(within(screen.getByRole('navigation', { name: '制作步骤' })).getByRole('button', { name: '成稿' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('手工定稿');
   expect(screen.getByRole('region', { name: '第 2 页' })).toBeVisible();
-  expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '撤销上一步' })).toBeEnabled();
 
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
-  fireEvent.click(await screen.findByRole('button', { name: '手工定稿' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 手工定稿' }));
   expect(await screen.findByRole('region', { name: '第 2 页' })).toBeVisible();
   const stored = await store.loadDraft(source.id);
   expect(stored).toMatchObject({ prompt: source.prompt, attachments: source.attachments, plan: { pageCount: 18 },
@@ -394,7 +402,7 @@ it('直接切换、返回主页再打开与刷新均保留选中页、原始材�
   view.unmount();
   render(<PitchWorkbench userId="owner" />);
   expect(await screen.findByRole('region', { name: '第 2 页' })).toBeVisible();
-  fireEvent.click(screen.getByText('演讲备注', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name:'版式与数据' }));
   expect(screen.getByLabelText('当前页演讲备注')).toHaveValue('新讲稿：先核对消防，再谈进场。');
   expect(pitchRequest).not.toHaveBeenCalled();
 });
@@ -403,21 +411,23 @@ it('浏览器前进和后退可在首页与草稿间切换，删除的草稿不�
   const store = createPitchDraftStore('owner');
   await store.saveDraft({ id: 'history-draft', title: '历史位置', prompt: '历史位置', mode: 'guided', step: 'brief', scenario: 'general-document' });
   render(<PitchWorkbench userId="owner" />);
-  fireEvent.click(await screen.findByRole('button', { name: '历史位置' }));
-  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('历史位置');
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 历史位置' }));
+  await waitFor(()=>expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('历史位置'));
   await act(async () => { window.history.back(); });
-  expect(await screen.findByRole('heading', { name: '我的演示' })).toBeVisible();
+  await waitFor(() => {
+    expect(screen.getByRole('heading', { name: '近期草稿' })).toBeVisible();
+    expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('');
+  });
   await act(async () => { window.history.forward(); });
-  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('历史位置');
+  await waitFor(()=>expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('历史位置'));
 
   fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  fireEvent.click(await screen.findByLabelText('草稿操作 · 历史位置'));
-  fireEvent.click(await screen.findByRole('button', { name: '删除 · 历史位置' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: '历史位置' })).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole('button', { name: '删除 历史位置' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '继续编辑 历史位置' })).not.toBeInTheDocument());
   await act(async () => { window.history.back(); });
   expect(await screen.findByRole('alert')).toHaveTextContent('未找到这份草稿');
-  expect(screen.getByRole('heading', { name: '我的演示' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: '近期草稿' })).toBeVisible();
   expect(await store.loadDraft('history-draft')).toBeUndefined();
 });
 it('离线保存不发送请求，恢复网络后仅确认写入成功的当前版本', async () => {

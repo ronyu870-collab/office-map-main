@@ -3,13 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { resolveLeaseReadAccess } from '../access';
 
 describe('lease read authorization policy', () => {
-  it('allows admins to read the unified live + historical source', () => {
+  it('defaults admins to active deals and only combines sources on explicit request', () => {
     expect(resolveLeaseReadAccess('admin', null)).toEqual({
       authorized: true,
       canReadHistory: true,
-      enforcedSource: null,
+      enforcedSource: 'live',
       denialReason: null,
     });
+    expect(resolveLeaseReadAccess('admin', 'all').enforcedSource).toBeNull();
     expect(resolveLeaseReadAccess('admin', 'live').enforcedSource).toBe('live');
     expect(resolveLeaseReadAccess('admin', 'history').enforcedSource).toBe('history');
   });

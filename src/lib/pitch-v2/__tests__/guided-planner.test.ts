@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { coreScenario } from '../scenarios';
+import { layoutLimits } from '../../shared-intelligence/design/spec';
 import { planPitchOutline } from '../planner';
 import { generateDeckFromOutline } from '../generator';
 import { generateRequestSchema, planRequestSchema, type PitchScenario } from '../outline-types';
@@ -35,12 +37,12 @@ describe('引导式开场与大纲', () => {
     const input = planRequestSchema.parse({ prompt, themeId: 'colliers-official' });
     const service = ports();
     const plan = await planPitchOutline(input, service);
-    expect(plan.scenario).toBe(scenario);
+    expect(plan.scenario).toBe(coreScenario(scenario));
     expect(plan.slides.map(page => page.variant)).toEqual(expect.arrayContaining([
-      'colliers-editorial', 'colliers-agenda', 'colliers-midnight', 'colliers-signature',
+      'colliers-editorial', 'colliers-agenda', 'colliers-signature',
     ]));
     const explicit = await planPitchOutline({ ...input, scenario }, service);
-    expect(explicit.scenario).toBe(scenario);
+    expect(explicit.scenario).toBe(coreScenario(scenario));
   });
 
   it('内部汇报与复盘忽略商办原件引用、假设和楼宇数据端口', async () => {
@@ -61,15 +63,12 @@ describe('引导式开场与大纲', () => {
   it('保留 4 页急件和 16 页长方案，并在长方案配齐章节与官方业务页', async () => {
     const service = ports();
     const quick = await planPitchOutline({ prompt: '4 slides for the board', scenario: 'executive-report', language: 'en' }, service);
-    expect(quick.slides.map(slide => slide.kind)).toEqual(['cover', 'executive-summary', 'scenario-options', 'closing-contact']);
+    expect(quick.slides.map(slide => slide.kind)).toEqual(['cover', 'executive-summary', 'freeform', 'closing-contact']);
     expect(quick.slides.every(slide => !/\p{Script=Han}/u.test(slide.title))).toBe(true);
     const long = await planPitchOutline({ prompt: 'CBD 写字楼选址', scenario: 'site-selection', pageCount: 16, language: 'bilingual' }, service);
     expect(long.slides).toHaveLength(16);
-    expect(long.slides.filter(slide => slide.kind === 'chapter-divider')).toHaveLength(2);
-    expect(long.slides.map(slide => slide.kind)).toEqual(expect.arrayContaining([
-      'agenda', 'market-overview', 'project-highlights', 'team-roster', 'value-proposition',
-      'scenario-options', 'case-study', 'fee-structure', 'workstream-roadmap',
-    ]));
+    expect(long.slides.every(slide => Object.hasOwn(layoutLimits, slide.kind))).toBe(true);
+    expect(long.slides.map(slide => slide.kind)).toEqual(expect.arrayContaining(['agenda', 'key-points', 'timeline']));
     expect(long.slides.every(slide => slide.title.includes(' / '))).toBe(true);
   });
 
@@ -112,7 +111,7 @@ describe('引导式开场与大纲', () => {
       prompt: '给未来科学城做一份单楼方案',
       intake: { answers: [], materials: [{ name: '对标资料', text: '楼宇名称：华辰中心\n定位：楼宇升级\n面积：2000 平方米\n亮点：交通配套' }] },
     }, service);
-    expect(plan.scenario).toBe('single-building');
+    expect(plan.scenario).toBe('landlord-leasing');
     expect(service.searchBuildings).toHaveBeenCalledExactlyOnceWith({ keyword: '未来科学城', limit: 4 });
     expect(plan.candidates).toEqual([]);
     expect(plan.dataNotes.join(' ')).toContain('指定项目待核实');
@@ -142,13 +141,13 @@ describe('引导式开场与大纲', () => {
     }, ports());
     expect(plan.title).toBe('医保对账迁移复盘');
     expect(plan.slides[0].title).toBe(plan.title);
-    expect(plan.slides.slice(3, 6).map(slide => slide.kind)).toEqual(['executive-summary', 'kpi-showcase', 'key-points']);
+    expect(plan.slides.slice(3, 6).map(slide => slide.kind)).toEqual(['executive-summary', 'executive-summary', 'key-points']);
   });
 
   it('无商办语境的商业方案默认进入通用场景', async () => {
     const service = ports();
     const plan = await planPitchOutline({ authoring: 'guided', prompt: '请做 SaaS 销售计划' }, service);
-    expect(plan.scenario).toBe('project-review');
+    expect(plan.scenario).toBe('general-business');
     Object.values(service).forEach(port => expect(port).not.toHaveBeenCalled());
   });
 

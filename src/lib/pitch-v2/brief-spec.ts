@@ -29,6 +29,7 @@ function pitchHardAreaMinimum(text: string) {
 }
 
 export function parsePitchBriefSpec(input: string, publicInput: string, model?: unknown) {
+  input = cleanChatBrief(input);
   const text = input.normalize('NFKC');
   const modelResult = briefSpecModelSchema.safeParse(model);
   const allow = (value: string | undefined) => value && normalize(publicInput).includes(normalize(value))
@@ -64,4 +65,19 @@ export function parsePitchBriefSpec(input: string, publicInput: string, model?: 
     flexibleSubmarket: /(?:商圈|区位|区域|位置|submarkets?).{0,12}(?:灵活|不限|可放宽|可调整|flexible)|(?:接受|可考虑|可接受)(?:同类|附近|相邻|周边)(?:区域|商圈)?/i.test(text)
       && !hardConstraints.some(part => /商圈|区位|区域|submarkets?|district/i.test(part)),
   };
+}
+
+/** Only strip speaker names tied to chat timestamps. Preserve labelled business fields and dates. */
+export function cleanChatBrief(raw: string) {
+  const stamp = /^(?:\[|【)?(?:(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?|昨天|今天|星期[一二三四五六日])?\s*(?:上午|下午|晚上)?\s*\d{1,2}[:：]\d\d(?:[:：]\d\d)?(?:\]|】)?\s*/u;
+  const lines = raw.split(/\r?\n/);
+  const cleaned = lines.map(line => {
+    const text = line.trim();
+    const prefix = stamp.exec(text);
+    if (prefix) return text.slice(prefix[0].length).replace(/^(?!预算|面积|时间|租期|需求|地点|客户要求|预算上限)[^:：]{1,20}[:：]\s*/u, '');
+    const sender = /^([^:：]{1,28}?)\s+(.+)$/.exec(text);
+    if (sender && stamp.test(sender[2])) return sender[2].replace(stamp, '').replace(/^[:：]\s*/, '');
+    return line;
+  });
+  return cleaned.filter(line => !/^\s*(?:\[(?:图片|动画表情|语音|文件)\]|以下为聊天记录|.+撤回了一条消息)\s*$/u.test(line)).join('\n').trim();
 }

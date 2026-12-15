@@ -10,8 +10,25 @@ const request=(input:unknown,headers:Record<string,string>={})=>new Request('htt
 const insert = vi.fn<(row: unknown) => Promise<{ error: null }>>();
 const dependencies=(answer:(name:string,args:Record<string,unknown>)=>unknown)=>({client:{from: () => ({ insert }), rpc:vi.fn((name,args)=>({abortSignal:async()=>({data:answer(name,args),error:null})}))} as unknown as SupabaseClient,digestKey:new Uint8Array(32).fill(2)});
 beforeEach(()=>{insert.mockReset().mockResolvedValue({ error: null });identity.mockResolvedValue({actorId,effectiveUserId:actorId,sessionId,expiresAt:Date.now()+3600000});});
-afterEach(()=>vi.restoreAllMocks());
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();});
 describe('management HTTP trusted boundary',()=>{
+ it.each(['before request', 'during authorization'] as const)('blocks each registered synthetic protocol when emergency pause starts %s', async phase => {
+  for (const kind of ['connection', 'structured', 'tools', 'stream']) {
+   const fetcher = vi.fn();
+   vi.stubGlobal('fetch', fetcher);
+   vi.stubEnv('COLLIERS_AI_V2_PAUSED', phase === 'before request' ? 'true' : '');
+   vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-only');
+   const deps = dependencies(() => {
+    if (phase === 'during authorization') vi.stubEnv('COLLIERS_AI_V2_PAUSED', '1');
+    return current(['tests:run']);
+   });
+   const response = await handleManagement(request({ action: 'test_run', modelId: 'ds-flash', expectedRevision: state.revision,
+    kind, confirmed: true, maxUsd: .001, reason: 'synthetic pause check' }), deps);
+   expect(response.status).toBe(403);
+   expect(fetcher).not.toHaveBeenCalled();
+   expect(vi.mocked(deps.client.rpc).mock.calls.every(([name]) => name === 'ai_control_manage')).toBe(true);
+  }
+ });
  it('never accepts a client operator, raw model endpoint, arbitrary SQL or unconfirmed paid test',async()=>{
   for(const input of [{action:'read',actorId},{action:'simulate',question:'你好',url:'https://foreign.invalid'},{action:'query',sql:'select 1'},{action:'test_run',modelId:'ds',expectedRevision:crypto.randomUUID(),kind:'connection',confirmed:false,maxUsd:.001,reason:'synthetic'}]){
    const deps=dependencies(()=>current());expect((await handleManagement(request(input),deps)).status).toBe(400);expect(deps.client.rpc).not.toHaveBeenCalled();

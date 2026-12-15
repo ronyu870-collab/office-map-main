@@ -15,12 +15,15 @@ import type { PitchMarketSource } from '../market-request';
 import type { PitchGeneratedSources } from '../planner';
 import { extendPitchSourceReceipt, issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
 
-const mock = vi.hoisted(() => ({ ports: {} as PitchDataPort, audit: vi.fn(), render: vi.fn(), actorId: 'fixture-actor' }));
+const mock = vi.hoisted(() => ({ ports: {} as PitchDataPort, audit: vi.fn(), manage: vi.fn(), render: vi.fn(), actorId: 'fixture-actor' }));
 vi.mock('server-only', () => ({}));
+vi.mock('@/src/lib/business-core', async original => ({
+  ...await original<typeof import('@/src/lib/business-core')>(), requireStackingPlanManagement: mock.manage,
+}));
 vi.mock('@/src/lib/pitch-v2/http', () => ({
   pitchJson: (body: unknown, status = 200) => Response.json(body, { status }),
   withPitchRequest: (handler: (context: unknown, summarize: () => void) => Promise<Response>) => (request: Request) =>
-    handler({ request, client: {}, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
+    handler({ request, client: {}, authority: { permissionRevision: 'current' }, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
 }));
 vi.mock('@/src/lib/pitch-shared/visual-data/stacking-delivery', () => ({ withAuditedStackingDelivery: mock.audit }));
 vi.mock('../download', () => ({ renderDownload: mock.render }));
@@ -115,6 +118,10 @@ it('原生销控记录生成所读楼宇，下载在原范围撤权时拒绝释�
   const deck = await generateDeckFromOutline(plan, mock.ports);
   expect(mock.ports.readStacking).toHaveBeenCalledWith(buildingId, plan.language);
   expect(deck.slides[0]).toMatchObject({ stackingReference: pin });
+  mock.manage.mockRejectedValueOnce(new Error('QUERY_DENIED'));
+  await expect(post(plan, deck)).rejects.toThrow('QUERY_DENIED');
+  expect(mock.manage).toHaveBeenCalledWith(expect.any(Object), 'current');
+  expect(mock.audit).not.toHaveBeenCalled();
   mock.audit.mockRejectedValueOnce(new Error('QUERY_DENIED'));
   await expect(post(plan, deck)).rejects.toThrow('QUERY_DENIED');
   expect(mock.audit).toHaveBeenCalledWith(expect.any(Object), [pin], { audience: 'internal', format: 'pdf', stage: 'download' }, expect.any(Function));

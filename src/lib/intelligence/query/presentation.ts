@@ -50,7 +50,7 @@ export function formatExact(value: z.infer<typeof number>, unit: string | null):
 export function cellText(cell: DisplayCell, unit: string | null): string {
   if (cell.kind === 'unknown' && cell.reason === 'disclosure_threshold') return '受控：未达到聚合披露样本数';
   if (cell.kind === 'unknown' && cell.reason === 'no_valid_sample') return '未知：无有效样本';
-  if (cell.kind === 'unknown' && cell.reason === 'no_common_valid_sample') return '未知：无共同有效样本';
+  if (cell.kind === 'unknown' && cell.reason === 'no_common_valid_sample') return '—';
   return cell.kind === 'text' ? cell.value : cell.kind === 'unknown' ? unknownLabels[cell.state] : formatExact(cell.value, unit);
 }
 export function cellTextWithUnit(cell: DisplayCell, unit: string | null): string {
