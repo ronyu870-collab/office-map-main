@@ -238,7 +238,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const selectedUser = userOptions.find(option => option.id === filterUser || option.auditIds.includes(filterUser));
   const selectedAuditIds = useMemo(() => filterUser === 'ALL' ? null : selectedUser?.auditIds ?? [filterUser], [filterUser, selectedUser]);
   const excludedAuditIds = useMemo(() => filterUser === 'ALL' && excludeAdmins ? [...new Set(userOptions
-    .filter(option => ['admin', 'super_admin'].includes(option.role?.toLowerCase() ?? ''))
+    .filter(option => option.role === 'admin')
     .flatMap(option => option.auditIds))] : null, [filterUser, excludeAdmins, userOptions]);
   const codexExcluded = filterUser === 'ALL' && excludeCodex;
   const actionOptions = actionsFor(logScope);
@@ -487,7 +487,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
               <label>操作人<select value={selectedValue} onChange={event => setFilterUser(event.target.value)}>
                 <option value="ALL">全部人员</option>
                 {filterUser !== 'ALL' && !selectedUser && <option value={filterUser}>已指定人员</option>}
-                {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' || option.role === 'super_admin' ? '（管理员）' : ''}</option>)}
+                {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' ? '（管理员）' : ''}</option>)}
               </select></label>
               <label>所属模块<select value={filterModule} onChange={event => setFilterModule(event.target.value)}>
                 <option value="">全部模块</option>

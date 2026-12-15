@@ -20,7 +20,62 @@ const call = (instruction: string, options: Partial<RefinePitchRequest> = {}): R
   deck: makeDeck(), activeSlideId: brief.id, scope: 'slide', instruction, ...options,
 });
 
+const property: PitchSlide = {
+  id: 'property', kind: 'spotlight', variant: 'data-only', title: '国贸三期的租金与空置率', buildingName: '国贸三期',
+  facts: [{ label: '净有效租金', value: '265 元/㎡/月' }, { label: '空置率', value: '8%' }],
+  highlights: [{ heading: '交付核对', body: '连续楼层和交付时间需向业主确认。' }],
+  sourceNote: '2026-Q2 · 模拟数据',
+};
+const propertyDeck = { title: '办公选址', themeId: 'colliers-official', scenario: 'site-selection', slides: [property, brief] } satisfies PitchDeck;
+const editPropertyTitle = (instruction: string) => call(instruction, { deck: propertyDeck, activeSlideId: property.id });
+
 describe('画布连续精修', () => {
+  it.each([
+    ['只改当前这页标题，把楼名与核查重点说清楚，正文和原有数字、图片及来源全部保留。', '国贸三期：看房先核对同层面积与交付'],
+    ['润色当前这页标题，保留国贸三期、租金与空置率，正文和数字不变。', '国贸三期｜租金与空置率'],
+  ])('只生成标题字段，合法楼宇专名与摘要首次通过', async (instruction, title) => {
+    const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({ title });
+    const result = await refinePitchDeck(editPropertyTitle(instruction), { write });
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ slots: [
+      expect.objectContaining({ path: 'title', text: property.title }),
+    ] }));
+    expect(result.rejected).toBeUndefined();
+    expect(result.deck.slides).toEqual([{ ...property, title }, brief]);
+  });
+
+  it.each([
+    '国贸三期净有效租金 285 元/㎡/月',
+    '国贸三期净有效租金 265 元/㎡/天',
+    '国贸三期折算净有效租金 265 元/㎡/月',
+    '国贸四期的租金与空置率',
+    '华辰中心的租金与空置率',
+    '国贸三期已经交付',
+    '国贸三期高力国际正式季度数据',
+    '国贸三期：腾讯入驻',
+    '国贸三期：业主破产',
+    '国贸三期：已租罄',
+    '国贸三期：核对腾讯入驻情况',
+  ])('保持原稿并拒绝标题引入新的数字、口径或楼宇 %s', async title => {
+    const result = await refinePitchDeck(editPropertyTitle('只改当前这页标题'), { write: vi.fn().mockResolvedValue({ title }) });
+    expect(result).toMatchObject({ rejected: true, deck: propertyDeck });
+  });
+
+  it('阻止标题请求修改正文槽位', async () => {
+    const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({
+      title: '国贸三期｜租金与空置率', 'highlights.0.body': '请先确认无障碍设施。',
+    });
+    const result = await refinePitchDeck(editPropertyTitle('只改当前这页标题'), { write });
+    expect(result).toMatchObject({ rejected: true, deck: propertyDeck });
+  });
+
+  it('私密稿改标题时，正文只用于本地核对', async () => {
+    const write = vi.fn<PitchRefineWritingPort>().mockResolvedValue({ title: '国贸三期｜租金与空置率' });
+    const request = editPropertyTitle('只改当前这页标题');
+    const result = await refinePitchDeck({ ...request, deck: { ...request.deck, privateBrief: true } }, { write });
+    expect(result.rejected).toBeUndefined();
+    expect(JSON.stringify(write.mock.calls[0][0])).not.toMatch(/连续楼层|265|blockEvidence/);
+  });
+
   it.each([
     ['整套换成给 CFO 看的口吻', 'cfo'],
     ['面向管理层改口吻', 'management'],

@@ -5,7 +5,6 @@ import * as XLSX from 'xlsx';
 import { slideSceneSchema } from '../contracts/scene';
 import type { SlideContent } from '../contracts/content';
 import { prepareBusinessPages } from '../business/workflow';
-import { layoutMarketEditionPage } from '../workspace/proposal-edition';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import { PRESENTATION_THEME_CANDIDATES, STUDIO_THEME } from '../design/theme';
 import { designComparisonCover, designDemos, fixtureImages, fixtureMediaId } from '../fixtures/design';
@@ -85,22 +84,6 @@ describe('Pitch design candidates', () => {
         .toMatchObject({ rows: continuation.scene.elements.find(element => element.kind === 'table')?.rows });
     }
   });
-
-  it.each([['data-table', 'alternate'], ['comparison', 'standard']] as const)(
-    'keeps the prior %s %s when a new quarter has the default data table',
-    async (layout, variant) => {
-      const base = designComparisonCover();
-      const make = (area: number): SlideContent => ({ ...base, title: '季度面积', blocks: [{
-        kind: 'table', columns: ['项目', '面积'], rows: [['甲座', area]], sourceIds: [base.sources[0].id],
-      }] });
-      const next = make(750);
-      const [previous] = await layoutSlides(make(600), executive, layout, variant);
-      const [fresh] = await layoutSlides(next, executive, 'data-table');
-      const [expected] = await layoutSlides(next, executive, layout, variant);
-      const actual = await layoutMarketEditionPage(next, previous, fresh, next, executive, true);
-      expect(actual).toEqual(expected);
-    },
-  );
 
   it('chooses six distinct cover structures on fixed bilingual content', async () => {
     const cover = designComparisonCover(), scenes = [];

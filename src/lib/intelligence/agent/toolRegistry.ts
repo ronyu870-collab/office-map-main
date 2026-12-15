@@ -1,14 +1,14 @@
 import { KNOWLEDGE_TOOL_NAMES, KNOWLEDGE_TOOL_SCHEMAS, type KnowledgeToolName } from '../knowledge/protocol';
 import { leasePlanSchema } from '../lease/protocol';
 import { z } from 'zod';
-import { planSchema, parseQueryPlan } from '../query/plan';
+import { planSchema, parseQueryPlan } from '../../business-core/queries/plan';
 import { BUSINESS_TOOL_NAMES, BUSINESS_TOOL_SCHEMAS, type BusinessToolName } from '../business/protocol';
-import { reportRequestSchema } from '../query/reportProtocol';
-import { distributionMeasureSchema } from '../query/distribution';
-import { chartRequestSchema } from '../query/chartSpec';
+import { reportRequestSchema } from '../../shared-intelligence/delivery/query-results/reportProtocol';
+import { distributionMeasureSchema } from '../../business-core/queries/distribution';
+import { chartRequestSchema } from '../../shared-intelligence/delivery/query-results/chartSpec';
 import { RESEARCH_TOOL_SCHEMAS, RESEARCH_TOOL_NAMES, type ResearchToolName } from '../research/protocol';
-import { selectAnswerResultsSchema } from '../query/answerSelection';
-import { resultTableViewSchema } from '../query/tableView';
+import { selectAnswerResultsSchema } from '../../shared-intelligence/operations/query-audit/answerSelection';
+import { resultTableViewSchema } from '../../shared-intelligence/delivery/query-results/tableView';
 import { PITCH_TOOL_NAMES, PITCH_TOOL_SCHEMAS, type PitchToolName } from '@/src/lib/pitch/ai/toolSchemas';
 
 /**

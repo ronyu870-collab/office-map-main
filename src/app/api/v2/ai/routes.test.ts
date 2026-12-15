@@ -9,6 +9,7 @@ import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
+import { flushAiTraces } from '@/src/lib/intelligence/aiTrace';
 import { decryptAuditContent } from '@/src/lib/intelligence/query/auditCrypto';
 import * as chartPng from '@/src/features/colliers-ai/server/chartExport';
 import * as historyDelivery from '@/src/features/colliers-ai/server/history';
@@ -20,6 +21,11 @@ import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
 import { buildingId, fixture, requestFor, viewerId } from '@/src/features/colliers-ai/server/testFixture';
 import { privateConversationStore, type Turn } from '@/src/features/colliers-ai/server/conversations';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
+import { restoreKnowledgeCitations } from '@/src/features/colliers-ai/server/tools/knowledge';
+import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { resolvePitchHandoff } from '@/src/lib/pitch-v2/server-handoff';
+import { assertHandoffReplay } from '@/src/lib/pitch-v2/source-replay';
+import { pitchSlideSchema } from '@/src/lib/pitch-v2/types';
 import { identity } from '@/src/features/colliers-ai/server/testFixture';
 import { GET as status } from './status/route';
 import { POST as chat } from './chat/route';
@@ -78,6 +84,7 @@ let db: ReturnType<typeof fixture>;
 beforeEach(() => {
   db = fixture();
   mocks.after.mockClear();
+  mocks.controlledSdkModel.mockReset();
   mocks.createClient.mockReturnValue(db.client);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-key');
@@ -153,7 +160,7 @@ describe('整轮 ZIP 导出', () => {
       response = await exportBundle(turn, variant);
       expect(render).toHaveBeenCalledTimes(3);
       for (const [, options] of render.mock.calls) {
-        expect(options).toEqual({ footer: `${variant ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。` });
+        expect(options).toEqual({ english: false, footer: `${variant ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。` });
       }
     } finally { render.mockRestore(); }
     expect(response.status).toBe(200);
@@ -415,7 +422,7 @@ describe('回答反馈', () => {
     return { conversationId: id, messageId, rating: 'helpful' };
   }
 
-  it.runIf(process.env.AI_TRACE_PG_BIN)('点踩经真实 PostgreSQL 入列并由管理员复盘，审计失败同步回滚', async () => {
+  it.runIf(process.env.AI_TRACE_PG_BIN || process.env.PGLITE_MODULE)('点踩经真实 PostgreSQL 入列并由管理员复盘，审计失败同步回滚', async () => {
     const { verifyTraceReview } = await import('../../admin/ai-trace-review/postgres.fixture');
     db.settings.role = 'editor';
     await verifyTraceReview(db, mocks.createClient, async () => {
@@ -445,6 +452,7 @@ describe('回答反馈', () => {
       const reply = await savedReply();
       const result = await feedback(requestFor(path, { ...reply, rating: 'needs_fix', reasonTag: 'wrong_scope' }));
       expect(result.status).toBe(200);
+      await flushAiTraces();
       expect(warning).toHaveBeenCalledWith('AI_TRACE_WRITE_UNAVAILABLE');
     } finally { warning.mockRestore(); }
   });
@@ -1753,14 +1761,19 @@ describe('V2 authenticated routes', () => {
     expect(exposed).toContain('find_buildings_and_vacancies');
   });
 
-  it('exports a live brochure clause matrix to xlsx, hands it off to Pitch with conversation brief, and blocks after revocation', async () => {
-    const excerpt = '工作日加班空调按区计费 450 元/区/小时，吊顶净高 2.85 米。';
-    Object.assign(db.knowledge.passages[0], {
+  it.each([true, false])('exports and replays a historical brochure matrix with current asking quote = %s', async withQuote => {
+    const hvac = '工作日加班空调按区计费 450 元/区/小时，最低 3 小时起计' + '，租户应提前向值班室申请'.repeat(15);
+    const longHvacFragment = '周末加班空调按区计费 480 元/区/小时' + '租户应提前向值班室申请'.repeat(18);
+    const height = '吊顶净高 2.85 米';
+    const excerpt = [hvac, longHvacFragment, height, ...(withQuote ? ['挂牌报价 350 元'] : []), '业主最低能做到每平每月 211 元'].join('。') + '。';
+    const passage = db.knowledge.passages[0];
+    Object.assign(passage, {
       classification: 'internal',
+      locator: passage.title + ' · ' + passage.locator,
       excerpt,
       chunkSha256: createHash('sha256').update(excerpt).digest('hex'),
     });
-    const compareInput = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height'] };
+    const compareInput = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height', 'delivery', 'elevator'] };
     installMockModel(new MockLanguageModelV3({ doStream: [
       firstStep('brochure_and_research_kb', compareInput),
       secondStep('合成金融大厦空调加时费 450 元/区/小时，净高 2.85 米。'),
@@ -1771,10 +1784,11 @@ describe('V2 authenticated routes', () => {
     const conversationId = response.headers.get('x-colliers-conversation-id')!;
     const actor = identity();
     const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
-    const primary = (await store.read(conversationId)).turns[0].evidence[0].evidence[0];
+    const turn = (await store.read(conversationId)).turns[0];
+    const primary = turn.evidence[0].evidence[0];
     const ref = { evidenceId: primary.evidenceId, digest: primary.digest };
 
-    const exported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }));
+    const exported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref, variant: 'internal' }));
     expect(exported.status).toBe(200);
     expect(exported.headers.get('content-disposition')).toContain('colliers-ai-compare_brochure_clauses-');
     const workbook = XLSX.read(await exported.arrayBuffer(), { type: 'array' });
@@ -1790,25 +1804,113 @@ describe('V2 authenticated routes', () => {
     expect(clientBook.SheetNames).not.toContain('口径与快照');
     const clientHeader = (XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 })[0] as string[]) ?? [];
     expect(clientHeader).not.toContain('entity_id');
-    expect(JSON.stringify(XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 }))).toContain('450');
+    const clientTable = JSON.stringify(XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 }));
+    if (withQuote) expect(clientTable).toContain('350 元');
+    else expect(clientTable).not.toContain('350 元');
+    expect(clientTable).not.toMatch(/450|480|211|2\.85/);
+    expect(clientTable).not.toMatch(clientCopyPlaceholder);
 
     const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
     const { snapshot } = await aiPitchSnapshot(ctx, { kind: 'ai-evidence', conversationId, ...ref }, 'zh');
     expect(snapshot.content[0].title).toContain('楼书条款对比');
     expect(snapshot.content[0].sources[0].label).toBe('楼书条款核对资料');
-    const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref });
+    const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref }, true);
     expect(handoffRead.conversationBrief).toContain('对比两栋楼空调加班费和净高');
     expect(handoffRead.conversationBrief).not.toContain('450');
+
+    const handoff = { source: { kind: 'ai-evidence' as const, conversationId, turnId: turn.assistant.id, ...ref } };
+    const claims = [{ id: 'hvac', label: '空调与加时费' }, { id: 'height', label: '净高与层高' },
+      { id: 'delivery', label: '交付标准' }, { id: 'elevator', label: '电梯配置' }];
+    const fields = claims.map(({ id, label }) => ({ key: id, label }));
+    const { documentId, title, chunkId, locator, pageNumber, sectionLabel, lineStart, lineEnd } = passage;
+    // The previous matrix split at commas, joined only matching fragments,
+    // capped the excerpt at 180 characters, and kept the original locator.
+    const oldHvac = ('工作日加班空调按区计费 450 元/区/小时；最低 3 小时起计；' + longHvacFragment).slice(0, 180);
+    const oldPosition = { documentId, title, chunkId, locator, pageNumber, sectionLabel, lineStart, lineEnd };
+    const oldMatrix = {
+      topics: claims,
+      buildings: [
+        { buildingId, buildingName: '合成金融大厦', clauses: [
+          { topic: 'hvac', status: 'disclosed', summary: oldHvac, sources: [{ ...oldPosition, excerpt: oldHvac }] },
+          { topic: 'height', status: 'disclosed', summary: height, sources: [{ ...oldPosition, excerpt: height }] },
+          { topic: 'delivery', status: 'disclosed', summary: height, sources: [{ ...oldPosition, excerpt: height }] },
+          { topic: 'elevator', status: 'undisclosed', summary: null, sources: [] },
+        ] },
+        { buildingId: cbdBuildingId, buildingName: '合成 CBD 楼宇', clauses: claims.map(({ id: topic }) =>
+          ({ topic, status: 'undisclosed', summary: null, sources: [] })) },
+      ],
+    };
+    const receipt = turn.evidence[0];
+    const { liveEvidence } = await restoreKnowledgeCitations(
+      { client: db.client, actor, request: new Request('https://example.test/') }, receipt.evidence, receipt.knowledgeRevision,
+      { mode: 'open', historical: true },
+    );
+    const sha = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const dataVersion = sha([oldMatrix, liveEvidence.map(item => item.digest)]);
+    expect(handoffRead.legacyBrochure?.table.rows).toMatchObject([
+      { cells: { hvac: { value: oldHvac + `（${title} · ${locator}）` }, height: { value: height + `（${title} · ${locator}）` } } },
+      { cells: { name: { value: '合成 CBD 楼宇' } } },
+    ]);
+    expect(handoffRead.legacyBrochure?.dataVersion).toBe(dataVersion);
+    const oldLocator = `（${title} · ${locator}）`;
+    const oldPage = pitchSlideSchema.parse({
+      id: 'handoff-reference-1', title: '问答中的指标对比', kind: 'comparison', variant: 'matrix-table', columns: fields,
+      options: [
+        { name: '合成金融大厦', values: { hvac: oldHvac + oldLocator, height: height + oldLocator, delivery: height + oldLocator, elevator: '—' } },
+        { name: '合成 CBD 楼宇', values: { hvac: '—', height: '—', delivery: '—', elevator: '—' } },
+      ], rowHeading: '楼宇', sourceNote: 'Colliers AI',
+    });
+    const oldFingerprint = sha([[dataVersion], [], [oldPage]]);
+    const plan: PitchOutlinePlan = {
+      title: '楼书条款', prompt: '对比楼书条款', clientSummary: '核对服务条款', themeId: 'colliers-official',
+      assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 }, candidates: [], dataNotes: [], engineMode: 'structured',
+      slides: [{ id: oldPage.id, kind: 'comparison', variant: 'matrix-table', title: oldPage.title, purpose: '呈现楼书条款', handoffEvidence: true }],
+      handoff, handoffFingerprint: oldFingerprint,
+    };
+    const currentHandoff = await resolvePitchHandoff(ctx, { handoff });
+    if (withQuote) {
+      expect(currentHandoff.pages).toHaveLength(2);
+      expect(currentHandoff.pages[0]).toMatchObject({ columns: expect.arrayContaining([expect.objectContaining({ key: 'ask' })]) });
+      expect(currentHandoff.pages[1]).toMatchObject({ columns: [{ key: 'elevator' }] });
+    } else {
+      expect(currentHandoff.pages).toMatchObject([{ columns: fields }]);
+    }
+    const legacyHandoff = await resolvePitchHandoff(ctx, plan);
+    expect(legacyHandoff.fingerprint).toBe(oldFingerprint);
+    expect(legacyHandoff.pages).toMatchObject([{ id: oldPage.id, columns: fields, options: [
+      { values: { hvac: expect.stringContaining(longHvacFragment) } }, { values: { hvac: '—' } },
+    ] }]);
+    expect(() => assertHandoffReplay(plan, legacyHandoff)).not.toThrow();
+    if (withQuote) {
+      const intermediate = pitchSlideSchema.parse({
+        ...legacyHandoff.pages[0], sourceNote: 'Colliers AI', provenance: undefined, sourcePeriods: undefined,
+      });
+      const intermediatePlan = { ...plan, handoffFingerprint: sha([[handoffRead.result.dataVersion], [], [intermediate]]) };
+      const intermediateHandoff = await resolvePitchHandoff(ctx, intermediatePlan);
+      expect(intermediateHandoff.fingerprint).toBe(intermediatePlan.handoffFingerprint);
+      expect(() => assertHandoffReplay(intermediatePlan, intermediateHandoff)).not.toThrow();
+    }
+    const forgedPlan = { ...plan, handoffFingerprint: 'f'.repeat(64) };
+    const unmatchedHandoff = await resolvePitchHandoff(ctx, forgedPlan);
+    expect(unmatchedHandoff.fingerprint).toBe(currentHandoff.fingerprint);
+    expect(() => assertHandoffReplay(forgedPlan, unmatchedHandoff)).toThrow('PITCH_HANDOFF_CHANGED');
 
     // Reclassifying the brochure from internal -> restricted must immediately block export and Pitch handoff.
     db.knowledge.passages[0].classification = 'restricted';
     expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(403);
     await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('QUERY_DENIED');
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('QUERY_DENIED');
 
     db.knowledge.passages[0].classification = 'internal';
+    // Change content beyond the old 180-character cutoff while preserving its display text.
+    const editedExcerpt = excerpt.replace(longHvacFragment, longHvacFragment.slice(0, -1) + '报');
+    Object.assign(db.knowledge.passages[0], { excerpt: editedExcerpt, chunkSha256: createHash('sha256').update(editedExcerpt).digest('hex') });
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
+
     db.knowledge.passages.splice(0);
     expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(409);
     await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
   });
 
   it('enforces client export eligibility, embeds period/scope in client xlsx, and authorizes server-rendered chart PNG exports', async () => {
@@ -2264,4 +2366,84 @@ describe('截图识别导入需求', () => {
     const result = await response.json();
     expect(result).toMatchObject({ status: expected, prompt: '', material: { markets: [], quotes: [] }, message: expect.stringContaining(hint) });
   });
+});
+
+it('carries the English request through answer streaming, saved history and client PDF and Excel exports', async () => {
+  const print = vi.spyOn(await import('@/src/lib/pdf/wysiwygPdf'), 'wysiwygPdf')
+    .mockResolvedValue(Buffer.from('%PDF-1.7'));
+  try {
+    const economics = {
+      areaSqm: 1200, termMonths: 36,
+      options: [
+        { label: '国贸三期', monthlyRentPerSqm: 288, managementFeePerSqmMonth: 35, rentFreeMonths: 3, fitoutMonths: 1,
+          annualEscalationPct: 3, fitoutCostTotal: 480000, fitoutAllowanceTotal: 180000 },
+        { label: '北京银泰中心', dailyRentPerSqm: 8.6, managementFeePerSqmMonth: 39, rentFreeMonths: 2.5,
+          annualEscalationPct: 4, fitoutCostTotal: 580000, fitoutAllowanceTotal: 90000 },
+      ],
+    };
+    const lead = 'Sources 〔Lease Cost Estimate〕\n\nSubject: Beijing CBD shortlist\n\nDear Alex,\n';
+    const email = 'I recommend Beijing Yintai Centre, with CNY 99,687.60 in savings over 36 months.';
+    const provider = new MockLanguageModelV3({ doStream: [
+      firstStep('calculate_lease_economics', economics, 'english-economics'),
+      { stream: simulateReadableStream({ chunks: [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 'answer' },
+        ...[lead + '<!', '-- 〔租期成本试算〕 --', '>' + email].map(delta => ({ type: 'text-delta' as const, id: 'answer', delta })),
+        { type: 'text-end', id: 'answer' },
+        { type: 'finish', usage, finishReason: { unified: 'stop', raw: 'stop' } },
+      ] }) },
+    ] });
+    installMockModel(provider);
+    const response = await chat(requestFor(endpoint + '/chat', {
+      message: userMessage('english-delivery', 'In English only, compare the lease costs and draft a ready-to-send email.'),
+    }));
+    expect(response.status).toBe(200);
+    const wire = await response.text();
+    expect(wire).toContain('data-turn-persisted');
+    const chunks = wire.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+    expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.delta).join('')).toBe(lead + email);
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: 'tool-output-available', output: expect.objectContaining({
+        chartLanguage: 'en', chart: expect.objectContaining({ points: expect.arrayContaining([
+          expect.objectContaining({ label: 'China World Tower A', y: 13248180.48 }),
+          expect.objectContaining({ label: 'Beijing Yintai Centre', y: 13148492.88 }),
+        ]) }),
+      }),
+    }));
+    expect(JSON.stringify(provider.doStreamCalls[1].prompt)).toContain('Lease Cost Estimate');
+
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const [turn] = (await store.read(conversationId)).turns;
+    expect(turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('')).toBe(lead + email);
+    const [{ evidenceId, digest }] = turn.evidence[0].evidence;
+    const exportRequest = { conversationId, evidence: { evidenceId, digest }, variant: 'client' };
+    const pdf = await download(requestFor(endpoint + '/export', { ...exportRequest, format: 'pdf', messageId: turn.assistant.id }));
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(print).toHaveBeenCalledOnce();
+    const [html] = print.mock.calls[0];
+    expect(html).not.toMatch(/\p{Script=Han}|Dear Alex|Subject:/u);
+    for (const token of ['China World Tower A', 'Beijing Yintai Centre', '13,248,180.48', '13,148,492.88', '99,687.60', 'Net Effective Rent', 'CNY/m²/mo']) {
+      expect(html).toContain(token);
+    }
+
+    const excel = await download(requestFor(endpoint + '/export', { ...exportRequest, format: 'xlsx' }));
+    expect(excel.status).toBe(200);
+    const workbook = await excel.arrayBuffer();
+    const book = XLSX.read(workbook, { type: 'array' });
+    expect(book.SheetNames).toEqual(['Data', 'Basis and Summary']);
+    const files = await JSZip.loadAsync(workbook);
+    // Office's standard theme contains font family names for many scripts.
+    const workbookText = (await Promise.all(Object.values(files.files)
+      .filter(file => !file.dir && !file.name.startsWith('xl/theme/') && file.name.endsWith('.xml'))
+      .map(file => file.async('string')))).join('\n');
+    expect(workbookText).not.toMatch(/\p{Script=Han}/u);
+    for (const token of ['365/12', 'Rent-free period 2.5 mo', 'Difference vs. Option 1 (Negative = Savings)', '13248180.48', '13148492.88', '-99687.6']) {
+      expect(workbookText).toContain(token);
+    }
+    expect(workbookText).not.toMatch(/#REF!|#DIV\/0!|#VALUE!|#N\/A|#NAME\?/u);
+  } finally {
+    print.mockRestore();
+  }
 });

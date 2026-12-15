@@ -6,7 +6,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { FilePlus2 } from "lucide-react";
 import Link from "next/link";
 import { z } from "zod";
-import { quarterKey, quarterSchema } from "@/src/lib/intelligence/query/contracts";
+import { quarterKey, quarterSchema } from "@/src/lib/business-core/queries/contracts";
 
 
 import { pitchHandoffNavigationSchema, pitchHandoffPrefix, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';

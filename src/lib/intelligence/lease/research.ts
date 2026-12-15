@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { VerifiedQueryIdentity } from '../query/serverAuthority';
-import type { QueryResult, ResultCell } from '../query/result';
-import type { SourceRef } from '../query/contracts';
-import { Decimal } from '../query/decimal';
-import { FIELD_REGISTRY_VERSION } from '../query/registry';
+import type { VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
+import type { SourceRef } from '../../business-core/queries/contracts';
+import { Decimal } from '../../business-core/queries/decimal';
+import { FIELD_REGISTRY_VERSION } from '../../business-core/queries/registry';
 import { LEASE_DOMAIN, leaseBindingSchema, leaseFinancialFields, leasePlanSchema, leaseSnapshotSchema,
   type LeasePlan, type LeaseRow, type LeaseSnapshot } from './protocol';
 

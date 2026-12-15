@@ -6,11 +6,11 @@ import {
 } from '@/src/lib/business-core';
 import { profileFields, profileFieldNames } from '@/src/lib/intelligence/business/protocol';
 import { businessCapabilities } from '@/src/lib/intelligence/business/research';
-import { buildListResult, type ResultCell } from '@/src/lib/intelligence/query/result';
-import { quarterRange } from '@/src/lib/intelligence/query/plan';
-import { quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { readComparisonSnapshots } from '@/src/lib/intelligence/query/snapshotReader';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
+import { buildListResult, type ResultCell } from '@/src/lib/business-core/queries/result';
+import { quarterRange } from '@/src/lib/business-core/queries/plan';
+import { quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { readComparisonSnapshots } from '@/src/lib/business-core/queries/snapshotReader';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
 import { compareCrossQuarterCharts, resultBarChart } from './barChart';
 import { readDigest, requireCatalog } from './project';
 import { asNumber, exactValue, numberCell } from './quarterlyAnalysis';

@@ -386,7 +386,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
             <button type="button" className="sidebar-filter-toggle flex min-w-0 flex-1 items-center justify-between rounded-md px-1 py-1 text-left hover:bg-zinc-50" aria-expanded={globalFilterOpen} aria-controls={panelId('global')} onClick={() => setGlobalFilterOpen(v => !v)}>
               <span className="text-[13px] font-bold text-zinc-900">{title}</span><ChevronIcon isOpen={globalFilterOpen} />
             </button>
-            {!listMore && <button type="button" onClick={reset} className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 transition-colors">重置</button>}
+            {!listMore && <button type="button" onClick={reset} className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-50 transition-colors">重置</button>}
           </div>
 
           <FilterFold open={globalFilterOpen} id={panelId('global')}>
@@ -401,7 +401,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 
                 {/* 第一部分：现有项目 */}
                 {!listMore && <div className="mb-3">
-                  <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+                  <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                     <input 
                       type="checkbox" 
                       checked={state.projectTypes.length === 3} 
@@ -423,7 +423,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                           })} 
                           className="h-4 w-4 rounded border-zinc-300 text-blue-700" 
                         />
-                        <span className="break-words text-[11px] text-zinc-700">{pt}</span>
+                        <span className="break-words text-xs text-zinc-700">{pt}</span>
                       </label>
                     ))}
                   </div>
@@ -466,7 +466,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                             })}
                             className="h-3.5 w-3.5 rounded border-zinc-300 text-emerald-500"
                           />
-                          <span className="break-words text-[11px] text-zinc-600">{grade.label}</span>
+                          <span className="break-words text-xs text-zinc-600">{grade.label}</span>
                         </label>
                       ))}
                     </div>
@@ -475,7 +475,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                   {/* 年份筛选 */}
                   {state.showFutureSupply && (
                     <div className="ml-5 mt-2 border-l-2 border-emerald-100 pl-3">
-                      <div className="text-[10px] font-bold text-zinc-400 mb-1">入市年份</div>
+                      <div className="text-xs font-bold text-zinc-400 mb-1">入市年份</div>
                       <div className="flex flex-col gap-1">
                         {[
                           { id: '2026', label: '2026年' },
@@ -495,7 +495,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                               })}
                               className="h-3.5 w-3.5 rounded border-zinc-300 text-emerald-500"
                             />
-                            <span className="text-[11px] text-zinc-600 whitespace-nowrap">{year.label}</span>
+                            <span className="text-xs text-zinc-600 whitespace-nowrap">{year.label}</span>
                           </label>
                         ))}
                       </div>
@@ -513,18 +513,18 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 <ChevronIcon isOpen={openSections.districts} />
               </button>
             <FilterFold open={Boolean(openSections.districts)} id={panelId('districts')} className="mt-1 mb-3 px-1">
-                <label className="flex items-center gap-2 mb-3 mt-1 text-[11px] font-bold text-blue-700 bg-blue-50 p-1.5 rounded-md cursor-pointer border border-blue-100">
+                <label className="flex items-center gap-2 mb-3 mt-1 text-xs font-bold text-blue-700 bg-blue-50 p-1.5 rounded-md cursor-pointer border border-blue-100">
                   <input type="checkbox" checked={state.showBoundaries} onChange={e => setState(p => ({ ...p, showBoundaries: e.target.checked }))} className="h-4 w-4 rounded border-blue-300 text-blue-700" /> 
                   开启行政区边界线 (地图高亮)
                 </label>
-                <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+                <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                   <input type="checkbox" checked={allDistrictsSelected} ref={el => { if (el) el.indeterminate = partiallyDistrictsSelected; }} onChange={e => toggleAllDistricts(e.target.checked)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" /> 全选
                 </label>
                 <div className="grid gap-x-0 gap-y-2" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', justifyContent: 'start' }}>
                   {districts.map(d => (
                     <label key={d} className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 hover:border-zinc-200 hover:bg-zinc-50 cursor-pointer">
                       <input type="checkbox" checked={currentDistricts.includes(d)} onChange={() => toggleDistrict(d)} className="h-4 w-4 rounded border-zinc-300 text-blue-700" />
-                      <span className="break-words text-[11px] text-zinc-700">{d}</span>
+                      <span className="break-words text-xs text-zinc-700">{d}</span>
                     </label>
                   ))}
                 </div>
@@ -539,14 +539,14 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 <ChevronIcon isOpen={openSections.submarkets} />
               </button>
               <FilterFold open={Boolean(openSections.submarkets)} id={panelId('submarkets')} className="mt-1 mb-3 px-1">
-                  <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+                  <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                     <input type="checkbox" checked={allSubmarketsSelected} ref={el => { if (el) el.indeterminate = partiallySubmarketsSelected; }} onChange={e => toggleAllSubmarkets(e.target.checked)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" /> 全选
                   </label>
                   <div className="grid gap-x-0 gap-y-2" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', justifyContent: 'start' }}>
                     {submarkets.map(s => (
                       <label key={s} className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 hover:border-zinc-200 hover:bg-zinc-50 cursor-pointer">
                         <input type="checkbox" checked={currentSubmarkets.includes(s)} onChange={() => toggleSubmarket(s)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" />
-                        <span className="break-words text-[11px] text-zinc-700">{s}</span>
+                        <span className="break-words text-xs text-zinc-700">{s}</span>
                       </label>
                     ))}
                   </div>
@@ -557,7 +557,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                         {submarketsSecondary.map(s => (
                           <label key={s} className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 hover:border-zinc-200 hover:bg-zinc-50 cursor-pointer">
                             <input type="checkbox" checked={currentSubmarkets.includes(s)} onChange={() => toggleSubmarket(s)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" />
-                            <span className="break-words text-[11px] text-zinc-700">{s}</span>
+                            <span className="break-words text-xs text-zinc-700">{s}</span>
                           </label>
                         ))}
                       </div>
@@ -575,14 +575,14 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 <ChevronIcon isOpen={openSections.leeds} />
               </button>
               <FilterFold open={Boolean(openSections.leeds)} id={panelId('leeds')} className="mt-1 mb-3 px-1">
-                  <label className="flex items-center gap-2 mb-2 text-[11px] font-medium text-zinc-600 cursor-pointer">
+                  <label className="flex items-center gap-2 mb-2 text-xs font-medium text-zinc-600 cursor-pointer">
                     <input type="checkbox" checked={allLeedsSelected} ref={el => { if (el) el.indeterminate = partiallyLeedsSelected; }} onChange={e => toggleAllLeeds(e.target.checked)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" /> 全选
                   </label>
                   <div className="grid gap-x-0 gap-y-2" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', justifyContent: 'start' }}>
                     {leeds.map(l => (
                       <label key={l} className="flex min-w-0 items-center gap-2 rounded-md border border-transparent px-2 py-1 hover:border-zinc-200 hover:bg-zinc-50 cursor-pointer">
                         <input type="checkbox" checked={currentLeeds.includes(l)} onChange={() => toggleLeed(l)} className="h-4 w-4 rounded border-zinc-300 text-blue-700 focus:ring-blue-200" />
-                        <span className="break-words text-[11px] text-zinc-700">{leedFilterLabel(l)}</span>
+                        <span className="break-words text-xs text-zinc-700">{leedFilterLabel(l)}</span>
                       </label>
                     ))}
                   </div>
@@ -598,14 +598,14 @@ export function SidebarFilter(props: SidebarFilterProps) {
               </button>
             <FilterFold open={Boolean(openSections.subway)} id={panelId('subway')} className="mt-1 mb-3 px-1">
                 <div className="mb-2">
-                  <select aria-label="地铁线路" className="w-full text-[11px] p-1.5 border border-zinc-200 rounded-md bg-zinc-50 text-zinc-700 outline-none transition-colors focus:border-primary focus:bg-white" value={state.subwayLine || ''} onChange={e => { const val = e.target.value; setState(p => ({ ...p, subwayLine: val || null, subwayStation: null })); }}>
+                  <select aria-label="地铁线路" className="w-full text-xs p-1.5 border border-zinc-200 rounded-md bg-zinc-50 text-zinc-700 outline-none transition-colors focus:border-primary focus:bg-white" value={state.subwayLine || ''} onChange={e => { const val = e.target.value; setState(p => ({ ...p, subwayLine: val || null, subwayStation: null })); }}>
                     <option value="">-- 先选择地铁线 --</option>
                     {subwayLines.map(l => <option key={l} value={l}>{l}</option>)}
                   </select>
                 </div>
                 {state.subwayLine && props.availableStations.length > 0 && (
                   <div className="mb-2">
-                    <select aria-label="地铁站点" className="w-full text-[11px] p-1.5 border border-zinc-200 rounded-md bg-zinc-50 text-zinc-700 outline-none transition-colors focus:border-primary focus:bg-white" value={state.subwayStation?.name || ''} onChange={e => { const s = props.availableStations.find(st => st.name === e.target.value); setState(p => ({ ...p, subwayStation: s || null })); }}>
+                    <select aria-label="地铁站点" className="w-full text-xs p-1.5 border border-zinc-200 rounded-md bg-zinc-50 text-zinc-700 outline-none transition-colors focus:border-primary focus:bg-white" value={state.subwayStation?.name || ''} onChange={e => { const s = props.availableStations.find(st => st.name === e.target.value); setState(p => ({ ...p, subwayStation: s || null })); }}>
                       <option value="">-- 再选择沿线站点 --</option>
                       {props.availableStations.map(st => <option key={st.id} value={st.name}>{st.name}</option>)}
                     </select>
@@ -613,10 +613,10 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 )}
                 {state.subwayStation && (
                   <div className="mt-3 bg-zinc-50 p-2 rounded-md border border-zinc-100">
-                    <div className="text-[10px] font-bold text-zinc-500 mb-2">辐射距离：</div>
+                    <div className="text-xs font-bold text-zinc-500 mb-2">辐射距离：</div>
                     <div className="flex flex-wrap gap-1">
                       {[500, 1000, 3000, 5000].map(d => (
-                        <button key={d} type="button" aria-pressed={state.subwayDistance === d} onClick={() => setState(p => ({ ...p, subwayDistance: d }))} className={`px-2 py-1 text-[10px] rounded-sm transition-colors ${state.subwayDistance === d ? 'bg-blue-600 text-white font-bold' : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100'}`}>
+                        <button key={d} type="button" aria-pressed={state.subwayDistance === d} onClick={() => setState(p => ({ ...p, subwayDistance: d }))} className={`px-2 py-1 text-xs rounded-sm transition-colors ${state.subwayDistance === d ? 'bg-blue-600 text-white font-bold' : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100'}`}>
                           {d >= 1000 ? `${d/1000}km` : `${d}m`}
                         </button>
                       ))}
@@ -641,7 +641,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                     return (
                       <div key={filter.id} className="sidebar-filter-condition">
                         <select
-                          className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[70px] outline-none transition-colors focus:border-primary focus:bg-white"
+                          className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[70px] outline-none transition-colors focus:border-primary focus:bg-white"
                           aria-label={`第${index + 1}项筛选字段`}
                           value={filter.field}
                           onChange={e => updateNumericFilter(filter.id, 'field', e.target.value as any)}
@@ -650,10 +650,10 @@ export function SidebarFilter(props: SidebarFilterProps) {
                         </select>
 
                         {isText ? (
-                          <span className="text-[11px] px-1 text-zinc-400 w-[42px] text-center">含</span>
+                          <span className="text-xs px-1 text-zinc-400 w-[42px] text-center">含</span>
                         ) : (
                           <select
-                            className="text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 w-[42px] outline-none transition-colors focus:border-primary focus:bg-white text-center"
+                            className="text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 w-[42px] outline-none transition-colors focus:border-primary focus:bg-white text-center"
                             aria-label={`第${index + 1}项比较方式`}
                             value={filter.operator}
                             onChange={e => updateNumericFilter(filter.id, 'operator', e.target.value as any)}
@@ -667,7 +667,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                             type="text"
                             aria-label={`第${index + 1}项筛选文字`}
                             placeholder="模糊搜索"
-                            className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none transition-colors focus:border-primary focus:bg-white"
+                            className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none transition-colors focus:border-primary focus:bg-white"
                             value={filter.value}
                             onChange={e => updateNumericFilter(filter.id, 'value', e.target.value)}
                           />
@@ -676,7 +676,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                             type="number"
                             aria-label={`第${index + 1}项筛选数值`}
                             placeholder="数值"
-                            className="flex-1 text-[11px] p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none transition-colors focus:border-primary focus:bg-white"
+                            className="flex-1 text-xs p-1 border border-zinc-200 rounded bg-zinc-50 text-zinc-700 min-w-[50px] outline-none transition-colors focus:border-primary focus:bg-white"
                             value={filter.value}
                             onChange={e => updateNumericFilter(filter.id, 'value', e.target.value ? Number(e.target.value) : '')}
                           />
@@ -700,7 +700,7 @@ export function SidebarFilter(props: SidebarFilterProps) {
                   type="button"
                   onClick={addNumericFilter}
                   ref={addConditionRef}
-                  className="w-full flex items-center justify-center py-1.5 border border-dashed border-zinc-300 rounded-md text-[11px] text-blue-600 hover:bg-blue-50 hover:border-blue-300 transition-colors font-medium"
+                  className="w-full flex items-center justify-center py-1.5 border border-dashed border-zinc-300 rounded-md text-xs text-blue-600 hover:bg-blue-50 hover:border-blue-300 transition-colors font-medium"
                 >
                   <PlusIcon /> 添加条件
                 </button>
@@ -730,10 +730,10 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 <FilterFold open={Boolean(openCompareGroups[group.id])} id={panelId(`group-${group.id}`)} className="px-2 pb-2">
                     {/* 子市场 */}
                     <div className="mb-2">
-                      <div className="text-[10px] font-bold text-zinc-400 mb-1">子市场</div>
+                      <div className="text-xs font-bold text-zinc-400 mb-1">子市场</div>
                       <div className="flex flex-wrap gap-1">
                         {allSubmarkets.map(s => (
-                          <label key={s} className="flex items-center gap-1 text-[11px] text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
+                          <label key={s} className="flex items-center gap-1 text-xs text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
                             <input
                               type="checkbox"
                               checked={group.submarkets.includes(s)}
@@ -749,14 +749,14 @@ export function SidebarFilter(props: SidebarFilterProps) {
 
                     {/* 等级 */}
                     <div className="mb-2">
-                      <div className="text-[10px] font-bold text-zinc-400 mb-1">等级</div>
+                      <div className="text-xs font-bold text-zinc-400 mb-1">等级</div>
                       <div className="flex flex-wrap gap-1">
                         {[
                           { id: '甲级', label: '甲级' },
                           { id: '乙级', label: '乙级' },
                           { id: '产业园', label: '产业园' },
                         ].map(g => (
-                          <label key={g.id} className="flex items-center gap-1 text-[11px] text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
+                          <label key={g.id} className="flex items-center gap-1 text-xs text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
                             <input
                               type="checkbox"
                               checked={group.grades.includes(g.id)}
@@ -772,10 +772,10 @@ export function SidebarFilter(props: SidebarFilterProps) {
 
                     {/* 行政区 */}
                     <div>
-                      <div className="text-[10px] font-bold text-zinc-400 mb-1">行政区</div>
+                      <div className="text-xs font-bold text-zinc-400 mb-1">行政区</div>
                       <div className="flex flex-wrap gap-1">
                         {districts.map(d => (
-                          <label key={d} className="flex items-center gap-1 text-[11px] text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
+                          <label key={d} className="flex items-center gap-1 text-xs text-zinc-600 cursor-pointer px-1.5 py-0.5 rounded border border-transparent hover:border-zinc-200 hover:bg-white transition-colors">
                             <input
                               type="checkbox"
                               checked={group.districts.includes(d)}
@@ -797,14 +797,14 @@ export function SidebarFilter(props: SidebarFilterProps) {
                 type="button"
                 onClick={addCompareGroup}
                 ref={addCompareRef}
-                className="w-full flex items-center justify-center py-1.5 border border-dashed border-zinc-300 rounded-md text-[11px] text-blue-600 hover:bg-blue-50 hover:border-blue-300 transition-colors font-medium"
+                className="w-full flex items-center justify-center py-1.5 border border-dashed border-zinc-300 rounded-md text-xs text-blue-600 hover:bg-blue-50 hover:border-blue-300 transition-colors font-medium"
               >
                 <PlusIcon /> 添加筛选组
               </button>
             )}
 
             {compareGroups.length >= 5 && (
-              <div className="text-[10px] text-zinc-400 text-center py-1">最多支持 5 个筛选组</div>
+              <div className="text-xs text-zinc-400 text-center py-1">最多支持 5 个筛选组</div>
             )}
           </FilterFold>
       </div>

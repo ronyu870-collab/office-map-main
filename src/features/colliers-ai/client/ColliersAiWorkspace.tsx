@@ -17,7 +17,7 @@ import {
 import { cleanConversationTitle } from '../conversation-title';
 import { aiConversationId } from '../conversation-link';
 import { WorkspaceState } from './ColliersAiErrorBoundary';
-import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { buildingIntentQuestions, type BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import { isNewDraftSlot, openWorkspaceDrafts, readQuestionHandoff, removeQuestionHandoff, writeDrafts,
   type DraftSlot, type Drafts, type HandoffIdentity } from './drafts';
 import { MessageContent, toolProgress } from './MessageContent';

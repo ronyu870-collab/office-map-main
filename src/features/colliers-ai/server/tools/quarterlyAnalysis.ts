@@ -1,13 +1,13 @@
 import 'server-only';
 import type { z } from 'zod';
 import { delivery, queryMarket, type BusinessQueryContext, type QueryDelivery, type QueryPlan } from '@/src/lib/business-core';
-import { buildResultChart, type ResultChart } from '@/src/lib/intelligence/query/charts';
-import { quarterKey, type NumericOutput } from '@/src/lib/intelligence/query/contracts';
-import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
-import { type7, type DistributionAnalysis } from '@/src/lib/intelligence/query/distribution';
-import type { ResultCell, ResultTable } from '@/src/lib/intelligence/query/result';
-import type { rentVacancyRelationship } from '@/src/lib/intelligence/query/relationship';
+import { buildResultChart, type ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { quarterKey, type NumericOutput } from '@/src/lib/business-core/queries/contracts';
+import { resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
+import { type7, type DistributionAnalysis } from '@/src/lib/business-core/queries/distribution';
+import type { ResultCell, ResultTable } from '@/src/lib/business-core/queries/result';
+import type { rentVacancyRelationship } from '@/src/lib/business-core/queries/relationship';
 import type { toolSchemas } from './schemas';
 
 export const textCell = (value: string, sourceIds: readonly string[] = []): ResultCell => ({ kind: 'text', value, sourceIds });

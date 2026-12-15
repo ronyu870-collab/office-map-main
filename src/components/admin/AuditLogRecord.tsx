@@ -174,7 +174,7 @@ export function AuditLogRecord({ record, isDemo, onPerson, onObject }: {
       <dl className={styles.detailFields}>
         <div><dt>发生时间</dt><dd>{fullTime.format(date)}</dd></div>
         <div><dt>记录来源</dt><dd>{sourceLabel(log.request_source, log.actor_kind)}</dd></div>
-        {log.actor_role && <div><dt>操作时角色</dt><dd>{log.actor_role === 'admin' || log.actor_role === 'super_admin' ? '管理员' : log.actor_role === 'editor' ? '编辑人员' : log.actor_role === 'viewer' ? '查看人员' : '其他角色'}</dd></div>}
+        {log.actor_role && <div><dt>操作时角色</dt><dd>{log.actor_role === 'admin' ? '管理员' : log.actor_role === 'editor' ? '编辑人员' : log.actor_role === 'viewer' ? '查看人员' : '其他角色'}</dd></div>}
         {log.ip_address && <div><dt>IP 地址</dt><dd>{isDemo ? '***' : log.ip_address}</dd></div>}
       </dl>
       {log.error_message && !isDemo && <p className={styles.error}>失败原因 · {log.error_message}</p>}

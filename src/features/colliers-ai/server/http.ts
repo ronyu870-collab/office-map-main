@@ -9,20 +9,21 @@ import { z } from 'zod';
 import {
   loadDataAuthority, mayReadBusinessEvidence, verifyEvidence, verifyQueryIdentity, type DataAuthority, type Evidence, type VerifiedQueryIdentity,
 } from '@/src/lib/business-core';
-import { createRpcAuditPort, type AuditKeys } from '@/src/lib/intelligence/query/auditStore';
-import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCrypto';
-import { artifactContentDisposition } from '@/src/lib/intelligence/query/artifactFilename';
+import { createRpcAuditPort, type AuditKeys } from '@/src/lib/shared-intelligence/operations/query-audit/auditStore';
+import { redactSubmittedCredentials } from '@/src/lib/shared-intelligence/operations/query-audit/auditCrypto';
+import { artifactContentDisposition } from '@/src/lib/shared-intelligence/delivery/query-results/artifactFilename';
 import { passageReadInputSchema, resolveKnowledgeReference, verifyKnowledgeDocumentAccess } from '@/src/lib/shared-intelligence/knowledge';
 import { commercialExcel } from './commercialExcel';
 import { renderChartPng } from './chartExport';
 import { TOOL_LABELS } from '../tool-labels';
 import { briefPdf, clientDeliveryChart } from './briefPdfHtml';
-import { readOwnResult } from '@/src/lib/intelligence/query/recovery';
+import { readOwnResult } from '@/src/lib/shared-intelligence/operations/query-audit/recovery';
 import { MAX_TURNS, UnwrittenTurnConflict, privateConversationStore, type ConversationStore, type ConversationSummary, type Turn } from './conversations';
 import { ColliersError, errorDetails } from './errors';
 import { getColliersAiV2Status } from './featureFlag';
 import { routeComplexity } from './complexityRouter.mjs';
-import { checkDeliveryConsistency } from './deliveryConsistency';
+import { englishForTurn, isEnglishRequest, questionText, weekendHvacOnly } from './deliveryLanguage';
+import { checkDeliveryConsistency, stripEnglishAnswerComments } from './deliveryConsistency';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { needsCurrentResult, refreshReceipt, restoreConversation, validateStoredReceipt } from './history';
 import { conversationMemory, structuredWorkingState, workingScope } from './memory';
@@ -32,7 +33,7 @@ import { suppressPreToolNarration } from './streamFilter';
 import { createBusinessTools, expandBusinessResults, type ToolReceipt } from './tools';
 import { readMapSelection } from './mapSelection';
 import { isKnowledgeTool } from './tools/schemas';
-import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
+import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/business-core/entities/buildingNavigation';
 import { knowledgeDisclosureLedger, restoreKnowledgeCitations } from './tools/knowledge';
 import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
 import { feedbackReasons, type FeedbackReason } from '../feedback';
@@ -356,6 +357,7 @@ export const chat = withAiRequest(async data => {
   const disclosureMode = conversationDisclosureMode();
   const disclosed = knowledgeDisclosureLedger();
   const queryText = redactedParts.map(part => part.text).join('\n');
+  const english = isEnglishRequest(queryText, history.turns.map(turn => questionText(turn.user)));
   const complexity = routeComplexity(queryText, { hasPriorScope: history.turns.length > 0, selectedBuildings: selection?.ids.length });
   const runtime = controlledSdkModel({ client, identity: actor, requestId, classification: payload.dataClassification,
     control, signal: request.signal, checkAuthority, complexity,
@@ -369,7 +371,7 @@ export const chat = withAiRequest(async data => {
   // Inherited filters are query inputs. The tool checks them against live grants before reading data.
   const priorState = isolatePriorScope ? undefined : memory.businessState;
   let state = priorState;
-  const workingState = structuredWorkingState(history.turns, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision);
+  const workingState = structuredWorkingState(history.turns, scopeCurrent ? priorState : undefined, disclosureMode, authority.permissionRevision, english);
   const text = submitted.parts.map(part => part.text).join('\n');
   const conversationId = history.conversation.id;
   const audit = await auditRequest(data, requestId, text, 'chat', () => retryableReplay(data, store, conversationId, requestId, current.id),
@@ -390,7 +392,7 @@ export const chat = withAiRequest(async data => {
     await audit.append(requestId, 'failed', detail);
   }
   const disabledTools = new Set(control.config?.disabledTools ?? []);
-  const tools = createBusinessTools({ mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
+  const tools = createBusinessTools({ english, mapSelection: selection, mapAction, onKnowledgeDisclosed: disclosed.remember, context: businessContext, authority, destination: runtime.destination, classification: payload.dataClassification, previous: state, maxCalls: runtime.maxTools, disclosureMode, disabledTools,
     onModelEvidence(disclosedResult) {
       disclosedResult.sources?.forEach(source => sourceNames.add(source));
       permissionDenied ||= !!disclosedResult.permissionDenied;
@@ -406,10 +408,10 @@ export const chat = withAiRequest(async data => {
   });
   try {
     const messages = await convertToModelMessages([...conversationMemory(memory.messages), current], { tools });
-    const system = buildColliersAiSystemPrompt(queryText) + (selection
+    const system = buildColliersAiSystemPrompt(queryText, english) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
-    // Leave time within the route's 120s limit for onEnd to archive and confirm the turn.
+    // Leave time for onEnd to archive and confirm the turn and for the trace to finish.
     const totalMs = Math.floor(GENERATION_DEADLINE_MS - (performance.now() - data.startedAt));
     if (totalMs <= 0) throw new ColliersError('TIMEOUT');
     const response = streamText({
@@ -440,8 +442,9 @@ export const chat = withAiRequest(async data => {
       },
       onError: () => { streamFailure = true; },
     });
+    const results = expandBusinessResults(suppressPreToolNarration(response.stream));
     const stream = toUIMessageStream({
-      stream: expandBusinessResults(suppressPreToolNarration(response.stream)), tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
+      stream: english ? stripEnglishAnswerComments(results) : results, tools, originalMessages: [current], generateMessageId: randomUUID, sendReasoning: false,
       messageMetadata: ({ part }) => part.type === 'start' ? { conversationId: history.conversation.id } : undefined,
       // toUIMessageStream also calls onError to redact recoverable tool-input-error / tool-output-error chunks.
       // Fatal stream errors are already flagged via streamText's onError and outcome.status === 'failed'.
@@ -485,7 +488,7 @@ export const chat = withAiRequest(async data => {
             throw new ColliersError('TURN_CONFIRMATION_PENDING');
           }
         } finally {
-          await trace.finish(traceStatus);
+          trace.finish(traceStatus);
         }
       },
     });
@@ -501,7 +504,7 @@ export const chat = withAiRequest(async data => {
         'X-Accel-Buffering': 'no', 'X-Colliers-Conversation-Id': history.conversation.id },
     });
   } catch (error) {
-    await trace.finish('failed');
+    trace.finish('failed');
     await recordFailure({ failureCode: errorDetails(error).error.code }).catch(() => undefined);
     throw error;
   }
@@ -570,11 +573,16 @@ async function exportEvidenceFile(data: RequestContext) {
   const { conversationId, evidence, format, variant, chartIndex } = input;
   if (!authority.grants.includes('export:internal')) throw new ColliersError('FORBIDDEN');
   const { turns } = await account(data, actor).read(conversationId);
-  const receipt = turns.flatMap(turn => turn.evidence).find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
+  const index = turns.findLastIndex(turn => (input.format !== 'pdf' || turn.assistant.id === input.messageId)
+    && turn.evidence.some(item => item.evidence[0]?.evidenceId === evidence.evidenceId));
+  const turn = turns[index];
+  const receipt = turn?.evidence.find(item => item.evidence[0]?.evidenceId === evidence.evidenceId);
   const stored = receipt?.evidence[0];
   if (!receipt || !stored || !verifyEvidence(stored, evidence.digest) || !isTrustedEvidencePayload(evidence, stored)) {
     throw new ColliersError('INVALID_EVIDENCE');
   }
+  const english = englishForTurn(turns, index);
+  const weekendOnly = weekendHvacOnly(questionText(turn.user));
   const isBrochureMatrix = receipt.name === 'compare_brochure_clauses';
   if (format === 'png' && isBrochureMatrix) {
     throw new ColliersError('INVALID_EVIDENCE');
@@ -611,9 +619,9 @@ async function exportEvidenceFile(data: RequestContext) {
       const available = fresh?.charts?.length ? fresh.charts : fresh?.chart ? [fresh.chart] : [];
       const chart = available[chartIndex];
       if (!chart || !fresh?.result) throw new ColliersError('INVALID_EVIDENCE');
-      const targetChart = clientEdition ? clientDeliveryChart(fresh.result, chart) : chart;
+      const targetChart = clientEdition ? clientDeliveryChart(fresh.result, chart, english) : chart;
       if (!targetChart) throw new ColliersError('FORBIDDEN');
-      const { bytes } = await renderChartPng(targetChart);
+      const { bytes } = await renderChartPng(targetChart, { english });
       await finalAuthority();
       await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'png', chartIndex });
       return new Response(Buffer.from(bytes), { headers: { ...privateHeaders,
@@ -649,8 +657,6 @@ async function exportEvidenceFile(data: RequestContext) {
     }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
     if (input.format === 'pdf') {
-      const turn = turns.find(t => t.assistant.id === input.messageId && t.evidence.includes(receipt));
-      if (!turn) throw new ColliersError('INVALID_EVIDENCE');
       // Customer documents derive their content exclusively from the refreshed,
       // projected result. Assistant prose can also repeat private brief text.
       const prose = !clientEdition && turn.evidence.length === 1 && !isBrochureMatrix
@@ -660,14 +666,14 @@ async function exportEvidenceFile(data: RequestContext) {
         item.accessPolicy.classification === 'public' && item.accessPolicy.exportAllowedAtRead
         && item.accessPolicy.externalModel !== 'prohibited'));
       const heading = (!clientEdition ? chart?.title : undefined) ?? TOOL_LABELS[receipt.name] ?? '选址简报';
-      const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence);
+      const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence, english, weekendOnly);
       await finalKnowledgeCheck?.();
       await finalAuthority();
       await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format, variant });
       return new Response(Buffer.from(bytes), { headers: { ...privateHeaders, 'Content-Type': 'application/pdf',
         'Content-Disposition': artifactContentDisposition('colliers-brief-' + variant + '.pdf') } });
     }
-    const bytes = await commercialExcel(result, variant, TOOL_LABELS[receipt.name]);
+    const bytes = await commercialExcel(result, variant, TOOL_LABELS[receipt.name], english, weekendOnly);
     await finalKnowledgeCheck?.();
     await finalAuthority();
     await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format: 'xlsx', variant });

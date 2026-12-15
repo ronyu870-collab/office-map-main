@@ -14,8 +14,13 @@ beforeEach(()=>{
  f.complete.mockResolvedValue({data:true,error:null});f.put.mockResolvedValue({});f.remove.mockResolvedValue({});
  f.head.mockResolvedValue({res:{headers:{'content-length':'8','last-modified':new Date().toUTCString(),etag:'synthetic-version'}}});
 });
-it('blocks viewers, impersonation, and failed durable receipts before OSS side effects',async()=>{
- f.role='viewer';expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(403);
+it.each(['viewer', 'editor', 'super_admin'])('denies OSS writes by %s before creating receipts', async role => {
+ f.role = role;
+ expect((await POST(request('create-folder', {folder:'a/'}))).status).toBe(403);
+ expect(f.receipts).toHaveLength(0);
+ expect(f.put).not.toHaveBeenCalled();
+});
+it('blocks impersonation and failed durable receipts before OSS side effects',async()=>{
  f.role='admin';f.impersonating=true;expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(403);
  f.impersonating=false;f.intentFail=true;expect((await POST(request('create-folder',{folder:'a/'}))).status).toBe(503);expect(f.put).not.toHaveBeenCalled();
  expect((await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).status).toBe(503);

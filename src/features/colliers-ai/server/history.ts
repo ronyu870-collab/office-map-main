@@ -1,5 +1,7 @@
+import { englishForTurn } from './deliveryLanguage';
+import { cleanEnglishAnswer } from './deliveryConsistency';
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 import { quarterSchema, verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
 import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
@@ -8,6 +10,7 @@ import { summarizeEvidence, type ToolReceipt } from './tools';
 import { restoreKnowledgeCitations } from './tools/knowledge';
 import { isKnowledgeTool } from './tools/schemas';
 import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
+import { normalizeHistoricalLeaseEconomicsLabel } from './tools/economics';
 import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
@@ -53,8 +56,10 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
       || !sameTable(receipt.result?.parameters.rentCoverage, current.result?.parameters.rentCoverage))) throw new ColliersError('CONFLICT');
   // Historic data is restored only when the currently authorized row/source
   // projection still contains the original evidence. Read timestamps are volatile.
-  if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
-    || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
+  const comparable = receipt.result && receipt.name === 'calculate_lease_economics'
+    ? normalizeHistoricalLeaseEconomicsLabel(receipt.result) : receipt.result;
+  if (comparable && 'result' in current && (!sameTable(comparable.table, current.result.table)
+    || JSON.stringify(comparable.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
   return {
     evidence,
@@ -109,7 +114,8 @@ export async function restoreConversation(context: BusinessQueryContext, authori
     }));
   }
   let unavailableInHistory = false;
-  const messages: UIMessage[] = history.turns.flatMap(turn => {
+  const messages: UIMessage[] = history.turns.flatMap((turn, index) => {
+    const english = englishForTurn(history.turns, index);
     const turnUnavailable = turn.evidence.some(receipt =>
       isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0
       || unavailable.has(receipt));
@@ -117,6 +123,7 @@ export async function restoreConversation(context: BusinessQueryContext, authori
     const stripText = turnUnavailable || (unavailableInHistory && turn.evidence.length === 0);
     unavailableInHistory ||= turnUnavailable;
     const parts = turn.assistant.parts.map(part => {
+      if (english && part.type === 'text') return { ...part, text: cleanEnglishAnswer(part.text) };
       if (!isToolUIPart(part) || part.state !== 'output-available') return part;
       const name = getToolName(part);
       const withdrawn = turn.evidence.find(receipt => receipt.name === name && receipt.toolCallId === part.toolCallId && unavailable.has(receipt));

@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { loadDataAuthority, verifyQueryIdentity, type VerifiedQueryIdentity } from '@/src/lib/intelligence/query/serverAuthority';
+import { loadDataAuthority, verifyQueryIdentity, type VerifiedQueryIdentity } from '@/src/lib/business-core/authority/serverAuthority';
 import { fileReferenceSchema, type FileReference } from '../contracts/file-reference';
 import { createHash } from 'node:crypto';
 

@@ -46,6 +46,21 @@ it.each(['viewer', 'editor', 'simulation'] as const)('renders no health card and
   expect(screen.queryByText('角色权限规则')).toBeNull()
   expect(mocks.fetch).not.toHaveBeenCalled()
 })
+it('starts the compact health summary collapsed and keeps the repair controls reachable', async () => {
+  mount(<AdminHealthCheckCard />)
+  const count = await screen.findByText(/8 项待处理/)
+  const expand = screen.getByRole('button', { name: '展开体检' })
+  const controls = document.getElementById(expand.getAttribute('aria-controls')!)
+  expect(count.closest('h2')).toHaveTextContent('全站健康体检 · 8 项待处理')
+  expect(expand).toHaveAttribute('aria-expanded', 'false')
+  expect(controls).toHaveClass('max-sm:hidden')
+  fireEvent.click(expand)
+  expect(screen.getByRole('button', { name: '收起体检' })).toHaveAttribute('aria-expanded', 'true')
+  expect(controls).not.toHaveClass('max-sm:hidden')
+  expect(screen.getByRole('link', { name: /未分配负责人/ })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '收起体检' }))
+  expect(expand).toHaveAttribute('aria-expanded', 'false')
+})
 it('links to repair filters and requires a second confirmation after scope review', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   mount(<AdminHealthCheckCard />)
@@ -58,6 +73,37 @@ it('links to repair filters and requires a second confirmation after scope revie
   expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   fireEvent.click(screen.getByText('清理这些记录'))
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/api/admin/health-check', expect.objectContaining({ method: 'POST' })))
+})
+
+it('offers one-click recovery for a completed cleanup and handles changed data', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const cleanupId = '12345678-1234-4123-8123-123456789012'
+  let cleared = false
+  let attempts = 0
+  mocks.fetch.mockImplementation(async (_url, init) => {
+    if (init?.method === 'POST') {
+      cleared = true
+      return { cleared: 3, cleanupId }
+    }
+    if (init?.method === 'PATCH') {
+      if (attempts++ === 0) throw new Error('记录已变化，请刷新后核对。')
+      cleared = false
+      return { restored: 3, cleanupId }
+    }
+    return cleared ? { ...health, inactive: [], recovery: { cleanupId, count: 3 } } : health
+  })
+  mount(<AdminHealthCheckCard />)
+  fireEvent.click(await screen.findByRole('button', { name: /停用楼宇/ }))
+  fireEvent.click(screen.getByRole('button', { name: '清理这些记录' }))
+  expect(await screen.findByText('已清理 3 条记录')).toBeVisible()
+  fireEvent.click(await screen.findByRole('button', { name: '恢复最近一次清理' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('记录已变化，请刷新后核对。')
+  expect(mocks.fetch).toHaveBeenCalledWith('/api/admin/health-check', {
+    method: 'PATCH', body: JSON.stringify({ cleanupId }),
+  })
+  fireEvent.click(screen.getByRole('button', { name: '恢复最近一次清理' }))
+  expect(await screen.findByText('已恢复 3 条记录')).toBeVisible()
+  expect(screen.queryByRole('button', { name: '恢复最近一次清理' })).not.toBeInTheDocument()
 })
 
 it('has three unified roles, one editor AI action and no individual override', async () => {
@@ -81,7 +127,9 @@ it('opens an admin-only page to the editor role with one click', async () => {
 })
 it('shows the current operator and actual table list without a password', async () => {
   mount(<BackupModal onClose={() => {}} />)
+  expect(screen.getByRole('dialog', { name: '业务表快照导出（ZIP）' })).toBeVisible()
   expect(await screen.findByText('楼宇基础信息')).toBeVisible()
+  expect(screen.getByText(/全库事务级灾备需另行配置/)).toBeVisible()
   expect(screen.getByText(/operator@test.example/)).toBeVisible()
   expect(document.querySelector('input[type=password]')).toBeNull()
 })

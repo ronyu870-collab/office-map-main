@@ -300,6 +300,7 @@ describe('PPT Studio source-grounded generation', () => {
     expect(generated.slides[0]).toMatchObject({ kind: 'cover', variant: 'colliers-editorial', title });
     expect(generated.slides.at(-1)).toMatchObject({ kind: 'closing-contact', variant: 'colliers-signature' });
     expect(generated.slides.filter(slide => slide.kind === 'chapter-divider')).toHaveLength(0);
+    expect(generated.slides.some(slide => slide.provenance !== undefined)).toBe(false);
     const { text, xml } = await verifyFiles(generated, file);
     expect(auditPitchDeck(generated).filter(issue => issue.kind === 'text-overflow')).toEqual([]);
     expect(text).toContain('98.25%');

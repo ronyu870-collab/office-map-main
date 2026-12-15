@@ -120,7 +120,7 @@ export function QuarterlyReportPanel({ period, history, future }: { period: Peri
       <div className="flex flex-wrap items-center rounded-[var(--cd-radius-md)] bg-zinc-100 p-0.5" role="tablist" aria-label="填报数据视图">
         {([{ key: 'market', label: '市场看板' }, { key: 'raw', label: '原始记录' }, { key: 'future', label: '未来供应' }] as const).filter(t => t.key !== 'future' || future).map(t =>
           <button type="button" key={t.key} role="tab" aria-selected={view === t.key} onClick={() => setView(t.key)}
-            className={`rounded-[var(--cd-radius-md)] px-3 py-1.5 text-sm ${view === t.key ? 'bg-white font-medium text-[var(--cd-color-brand)] shadow-sm' : 'text-zinc-500'}`}>{t.label}</button>)}
+            className={`rounded-[var(--cd-radius-md)] px-3 py-1.5 text-sm max-sm:min-h-11 ${view === t.key ? 'bg-[var(--cd-color-surface)] font-medium text-[var(--cd-color-brand)] shadow-sm' : 'text-zinc-600'}`}>{t.label}</button>)}
       </div>
       <Button className="ml-auto" size="sm" variant="secondary" onClick={reload} disabled={read.loading || configured.loading || exporting}>刷新</Button>
       <div className="flex flex-wrap items-center gap-2">

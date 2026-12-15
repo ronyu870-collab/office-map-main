@@ -1,59 +1,65 @@
 import * as React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { readEditPeriod } from '@/src/app/update/quarterlyEditLinks';
 import { BuildingMetricsEditModal } from '../BuildingMetricsEditModal';
 
-const api = vi.hoisted(() => ({ from: vi.fn(), saved: vi.fn(), closed: vi.fn() }));
+const api = vi.hoisted(() => ({ from: vi.fn(), scope: vi.fn(), settings: vi.fn(), resolve: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: api.from } }));
-vi.mock('@/src/services/buildingIdentity', () => ({ resolveBuildingId: vi.fn(async (_client: unknown, id: string) => id) }));
-vi.mock('@/src/services/Auth', () => ({ getSession: vi.fn() }));
-vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
-vi.mock('@/src/services/auditService', () => ({ AuditService: {} }));
+vi.mock('@/src/services/buildingIdentity', () => ({ resolveBuildingId: api.resolve }));
+
+const configured = {
+  data: [
+    { key: 'current_submission_year', value: '2026' },
+    { key: 'current_submission_quarter', value: '3' },
+  ],
+  error: null,
+};
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  vi.stubGlobal('navigation', new EventTarget());
+  vi.resetAllMocks();
+  api.resolve.mockResolvedValue('building-a');
+  api.settings.mockResolvedValue(configured);
+  api.scope.mockResolvedValue({ data: { id: 'building-a' }, error: null });
   api.from.mockImplementation(table => {
-    const data = table === 'buildings' ? { id: 'building-a', name: '测试楼', total_area: 10000 } : {
-      id: 'metric-a', asking_rent: 8, management_fee: 30, face_rent: 180, rent_free_period: 3, vacant_area: 1000, updated_at: '2026-11-23T00:00:00Z',
-    };
-    const query = { select: vi.fn(), eq: vi.fn(), order: vi.fn(), limit: vi.fn(), single: vi.fn(async () => ({ data, error: null })) };
-    for (const method of ['select', 'eq', 'order', 'limit'] as const) query[method].mockReturnValue(query);
-    return query;
+    switch (table) {
+      case 'app_settings': return { select: () => ({ in: () => ({ abortSignal: api.settings }) }) };
+      case 'buildings': {
+        const query = { select: () => query, eq: vi.fn(() => query), abortSignal: () => query, maybeSingle: api.scope };
+        return query;
+      }
+      default: throw new Error(`Unexpected table: ${table}`);
+    }
   });
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-const props = { buildingId: 'building-a', buildingName: '测试楼', isOpen: true, onClose: api.closed, onSave: api.saved };
-const unload = () => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; };
 
-it('protects actual metric edits from unload and releases the guard on revert, closed state and unmount', async () => {
-  const view = render(<BuildingMetricsEditModal {...props} />);
-  await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue('8'));
-  const input = screen.getAllByRole('textbox')[0];
-  expect(unload()).toBe(false);
-  fireEvent.change(input, { target: { value: '9' } });
-  expect(unload()).toBe(true);
-  fireEvent.change(input, { target: { value: '8' } });
-  expect(unload()).toBe(false);
-  fireEvent.change(input, { target: { value: '9' } });
-  view.rerender(<BuildingMetricsEditModal {...props} isOpen={false} />);
-  expect(unload()).toBe(false);
-  view.unmount();
-  expect(unload()).toBe(false);
-  expect(api.saved).not.toHaveBeenCalled();
+const props = { buildingId: 'legacy-a', buildingName: '测试楼', isOpen: true, onClose: vi.fn() };
+
+it('links to the canonical building in the configured quarter using only read queries', async () => {
+  render(<BuildingMetricsEditModal {...props} />);
+  const link = await screen.findByRole<HTMLAnchorElement>('link', { name: '前往季度代改' });
+  const target = new URL(link.href);
+  expect(target.pathname).toBe('/update');
+  expect(target.searchParams.get('mode')).toBe('all');
+  expect(target.searchParams.get('buildingId')).toBe('building-a');
+  expect(readEditPeriod(target.searchParams)).toEqual({ year: 2026, quarter: 3 });
+  expect(api.from.mock.calls).toEqual([['app_settings'], ['buildings']]);
+  expect(api.resolve).toHaveBeenCalledWith(expect.anything(), 'legacy-a');
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });
 
-it('cancels navigation while preserving the metric draft without saving', async () => {
-  const navigation = new EventTarget(); vi.stubGlobal('navigation', navigation);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  render(<><a href="/home" onClick={event => event.preventDefault()}>导航回归入口</a><BuildingMetricsEditModal {...props} /></>);
-  await waitFor(() => expect(screen.getAllByRole('textbox')[0]).toHaveValue('8'));
-  fireEvent.change(screen.getAllByRole('textbox')[0], { target: { value: '9' } });
-  fireEvent.click(screen.getByRole('link', { name: '导航回归入口' }));
-  const event = new Event('navigate', { cancelable: true }); Object.assign(event, { navigationType: 'traverse' });
-  navigation.dispatchEvent(event);
-  expect(confirm).toHaveBeenCalledTimes(2);
-  expect(event.defaultPrevented).toBe(true);
-  expect(screen.getAllByRole('textbox')[0]).toHaveValue('9');
-  expect(api.saved).not.toHaveBeenCalled();
+it('offers a retry after a settings failure and never exposes an incomplete link', async () => {
+  api.settings.mockResolvedValueOnce({ data: [], error: { message: 'offline' } });
+  render(<BuildingMetricsEditModal {...props} />);
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法确认楼宇或当前填报季度');
+  expect(screen.queryByRole('link', { name: '前往季度代改' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+  expect(await screen.findByRole('link', { name: '前往季度代改' })).toBeVisible();
+});
+
+it('does not offer direct editing for a project outside the quarterly scope', async () => {
+  api.scope.mockResolvedValueOnce({ data: null, error: null });
+  render(<BuildingMetricsEditModal {...props} />);
+  expect(await screen.findByText('该项目未纳入当前季度的在跟楼宇范围。')).toBeVisible();
+  expect(screen.queryByRole('link', { name: '前往季度代改' })).not.toBeInTheDocument();
 });

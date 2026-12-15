@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { feedbackReasons, type FeedbackReason } from '@/src/features/colliers-ai/feedback';
 import { errorTags, reviewLabels, reviewStatuses, type Review, type ReviewStatus,
-  type TraceBoard, type TraceRun } from '@/src/lib/intelligence/aiTraceView';
+  type TraceBoard, type TraceJob, type TraceRun } from '@/src/lib/intelligence/aiTraceView';
 import { ManagementError, requestTraceReview, type ManagementScope } from '@/src/services/aiManagementClient';
 import styles from './AiTraceAndFeedbackPanel.module.css';
 
@@ -40,6 +40,20 @@ function TraceRow({ run }: { run: TraceRun }) {
       <p>追踪编号　{run.id}</p>
     </div>
   </details>;
+}
+
+function JobRow({ job }: { job: TraceJob }) {
+  return <article className={styles.job}>
+    <div className={styles.line}>
+      <strong>{job.actor_name || '姓名未留存'}</strong>
+      <span className={job.status === 'ok' ? styles.good : styles.issue}>{states[job.status]} · {duration(job.latency_ms)}</span>
+    </div>
+    <div className={styles.line}>
+      <span>{job.successful_pages} 页成功 · {job.failed_pages} 页失败{job.remaining_pages > 0 && ` · ${job.remaining_pages} 页待完成`}</span>
+      <span>单页重试率 {rate(job.retry_rate)}</span>
+    </div>
+    <time className={styles.meta}>{date(job.finished_at)}</time>
+  </article>;
 }
 
 function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save: (value: object) => void }) {
@@ -88,7 +102,7 @@ function Pager({ page, size, total, move }: { page: number; size: number; total:
 
 export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: ManagementScope; revision?: number; actor?: string }) {
   const [board, setBoard] = React.useState<TraceBoard>();
-  const [filters, setFilters] = React.useState({ days: '7', status: '', tag: '', run_page: 0, feedback_page: 0 });
+  const [filters, setFilters] = React.useState({ days: '7', status: '', tag: '', run_page: 0, job_page: 0, feedback_page: 0 });
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState('');
   const [error, setError] = React.useState('');
@@ -112,7 +126,10 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
       const result = await requestTraceReview(scope, signal, '?' + query, undefined);
       if (!signal.aborted) {
         setBoard(result);
-        if (filters.feedback_page && !result.feedback.length) setFilters(old => ({ ...old, feedback_page: 0 }));
+        if (filters.feedback_page && !result.feedback.length || filters.job_page && !result.jobs.length) {
+          setFilters(old => ({ ...old, ...(!result.feedback.length && { feedback_page: 0 }),
+            ...(!result.jobs.length && { job_page: 0 }) }));
+        }
       }
     } catch (cause) {
       if (signal.aborted) return;
@@ -143,7 +160,7 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
       <h2>AI 全链路追踪</h2>
       <div className={styles.tools}>
         <select aria-label="追踪时段" disabled={busy} value={filters.days}
-          onChange={event => setFilters({ ...filters, days: event.target.value, run_page: 0 })}>
+          onChange={event => setFilters({ ...filters, days: event.target.value, run_page: 0, job_page: 0 })}>
           <option value="7">近 7 天</option><option value="30">近 30 天</option>
         </select>
         <button disabled={busy} onClick={() => void load()}>刷新看板</button>
@@ -152,7 +169,7 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
     {error ? <p role="alert">{error}</p> : (busy || message) && <p role="status">{busy ? '正在更新…' : message}</p>}
     {summary && board && <>
       <div className={styles.overview}>
-        <dl>{[['总调用', summary.total + ' 次'], ['问答平均耗时', duration(summary.qa_ms)], ['PPT 平均耗时', duration(summary.ppt_ms)],
+        <dl>{[['总调用', summary.total + ' 次'], ['问答平均耗时', duration(summary.qa_ms)], ['PPT 单次平均耗时', duration(summary.ppt_ms)],
           ['失败率', rate(summary.failure_rate)], ['单页重试率', rate(summary.retry_rate)]].map(([key, value]) =>
           <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
         <div className={styles.line}>
@@ -162,6 +179,12 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
       </div>
       <div className={styles.columns}>
         <div>
+          <section aria-label="整稿任务" className={styles.jobs}>
+            <h2>整稿任务 · {board.job_total} 项</h2>
+            {board.jobs.map(job => <JobRow key={job.actor_id + job.job_id} job={job} />)}
+            {!board.jobs.length && <p>所选时段没有整稿任务。</p>}
+            <Pager page={filters.job_page} total={board.job_total} size={6} move={job_page => setFilters({ ...filters, job_page })} />
+          </section>
           <h2>逐次调用</h2>
           {board.runs.map(run => <TraceRow key={run.id} run={run} />)}
           {!board.runs.length && <p>所选时段没有调用记录。</p>}

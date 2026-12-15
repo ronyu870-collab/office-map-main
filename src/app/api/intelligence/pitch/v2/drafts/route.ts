@@ -63,20 +63,15 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
   if (scope.error) return unavailable();
   if (typeof scope.data !== 'string' || !scope.data || id.data && query.get('organizationId') !== scope.data) return denied();
   const organizationId = scope.data;
-  const user = getUserClient();
-  // During a rolling upgrade only a missing RPC may use the existing owner RLS.
-  // Never retry a denied or failed request with broader credentials.
-  const read = async (legacy = false) => {
-    const visible = legacy ? user.from('pitch_v2_drafts').select(id.data ? metadata + ',payload' : metadata)
-      : user.rpc('pitch_v2_visible_drafts').select(id.data ? metadata + ',payload' : metadata);
-    const scoped = visible.eq('owner_id', actor.actorId).eq('organization_id', organizationId);
-    return id.data ? scoped.eq('draft_id', id.data).abortSignal(request.signal).maybeSingle()
-      : scoped.order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
-  };
-  const result = await read();
-  const { data, error } = result.error?.code === 'PGRST202' ? await read(true) : result;
+  const scoped = getUserClient().rpc('pitch_v2_visible_drafts')
+    .select(id.data ? metadata + ',payload' : metadata)
+    .eq('owner_id', actor.actorId)
+    .eq('organization_id', organizationId);
+  const { data, error } = id.data
+    ? await scoped.eq('draft_id', id.data).abortSignal(request.signal).maybeSingle()
+    : await scoped.order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
+  if (error) return unavailable();
   if (id.data) {
-    if (error) return unavailable();
     if (data === null) return pitchJson({ organizationId, item: null });
     const row = cloudDraftRowSchema.extend({ payload: z.unknown() }).safeParse(data);
     if (!row.success) return unavailable();
@@ -94,7 +89,6 @@ export const GET = withPitchDraftSession(async ({ client, getUserClient, actor, 
     const visible = evaluatePermission(permissions, 'manage') ? item.data.payload : withoutStackingData(item.data.payload);
     return pitchJson({ organizationId, item: { ...item.data, payload: await packDraft(visible) } });
   }
-  if (error) return unavailable();
   const rows = cloudDraftRowSchema.array().safeParse(data);
   return rows.success ? pitchJson({ organizationId, items: rows.data }) : unavailable();
 });

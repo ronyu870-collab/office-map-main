@@ -194,6 +194,9 @@ export const pitchChartSchema = z.object({
   if (chart.focusIndex !== undefined && chart.focusIndex >= chart.categories.length) issue('focusIndex', '高亮项须对应图表分类');
 });
 
+export const pitchDataProvenanceSchema = z.enum(['official_locked', 'user_quote', 'simulated', 'unverified']);
+export type PitchDataProvenance = z.infer<typeof pitchDataProvenanceSchema>;
+
 const baseSlide = z.object({
   generationStatus: z.enum(['failed', 'ready']).optional(),
   failureMessage: z.string().trim().min(1).max(300).optional(),
@@ -204,6 +207,9 @@ const baseSlide = z.object({
   title: text,
   subtitle: text.optional(),
   sourceNote: text.optional(),
+  provenance: pitchDataProvenanceSchema.optional(),
+  sourcePeriods: z.array(text.max(40)).max(20).optional(),
+  sourceKind: z.enum(['building', 'market']).optional(),
   speakerNotes: z.string().optional(),
 });
 

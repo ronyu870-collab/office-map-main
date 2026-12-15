@@ -7,6 +7,7 @@ const critical = (label: string, delivery: AuditDelivery = 'server-durable'): Au
 const serverOrdinary = (label: string, delivery: AuditDelivery = 'server-durable'): AuditDefinition => ({ tier: 'B', label, delivery });
 const ordinary = (label: string): AuditDefinition => ({ tier: 'B', label, delivery: 'client-batch' });
 export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
+  PPT_STUDIO_PDF_JOB: serverOrdinary('处理 PDF 生成任务'),
   PPT_STUDIO_EXPORT: critical('导出 PPT Studio 文件'),
   PITCH_EXPORT: critical('导出 Pitch Studio 提案'),
   PITCH_SHARE_CREATE: critical('创建客户分享链接','transaction'),

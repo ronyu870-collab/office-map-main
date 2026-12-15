@@ -5,6 +5,7 @@ import { MAX_COMPARE_SELECTION } from '@/src/lib/compareReadContract';
 import { aiConversationHref } from '../conversation-link';
 import { pitchEvidenceDomain } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { resultContext } from '../result-context';
+import { brochureCitationLocation } from '../brochureCitationLocation';
 import { ArrowDown, ArrowUp, ChevronDown, Copy, Download, FileSpreadsheet, FileText } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -194,10 +195,10 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     </details>}
     {usable && (prose.client || primary) && <>
       <div className={styles.answerActions} role="group" aria-label="交付回答">
-        <CopyAnswer content={answerText} client={prose.client} rich={prose.lead === prose.client && !prose.tail} />
         {reference && <select aria-label="导出版本" value={edition} onChange={e => setEdition(e.target.value === 'internal' ? 'internal' : 'client')}>
           <option value="client">客户版</option><option value="internal">内部版</option>
         </select>}
+        <CopyAnswer content={answerText} client={prose.client} rich={prose.lead === prose.client && !prose.tail} />
         <FileAction format="pdf" disabled={blocked}
           onAccessError={onAccessError} run={signal => downloadBriefPdf(conversationId, reference!, message.id, signal, edition)} />
         <FileAction format="xlsx" disabled={blocked} onAccessError={onAccessError}
@@ -442,7 +443,8 @@ function ToolResult({ label, output, actions, buildingIds = [], selectedBuilding
     {leaseExpirySummary && <LeaseExpirySummaryCard summary={leaseExpirySummary} onAskFollowUp={onAskFollowUp} />}
     {table?.rows.length ? <ResultTable table={table} title={label} buildingIds={buildingIds}
       selectedIds={selectedBuildingIds} onSelectedIdsChange={onSelectedBuildingIdsChange} /> : null}
-    {chart && <ColliersAiChart chart={chart} charts={charts} onDownloadPng={onDownloadPng} visible={visible} />}
+    {chart && <ColliersAiChart chart={chart} charts={charts} onDownloadPng={onDownloadPng} visible={visible}
+      english={output.chartLanguage === 'en'} />}
     {chartUnavailable && <p className={styles.muted}>{chartUnavailable}</p>}
     {status === 'no_data' && !output.unavailableCitationCount && <p className={styles.muted}>{output.unindexedAuthorizedCount ? preparingDocuments : '暂无匹配记录。'}</p>}
     {actions}
@@ -521,10 +523,7 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
   return <section className={styles.citation} aria-label={citation.title}>
     <h3>{citation.title}</h3>
     {citation.passages.map(({ chunkId, pageNumber, sectionLabel, lineStart, lineEnd, locator, excerpt }) => {
-      const position = [pageNumber && `第 ${pageNumber} 页`, sectionLabel,
-        lineStart && (lineEnd && lineEnd !== lineStart ? `第 ${lineStart}–${lineEnd} 行` : `第 ${lineStart} 行`)]
-        .filter(value => value && !locator?.includes(value));
-      const location = [...new Set([locator, ...position].filter(Boolean))].join(' · ');
+      const location = brochureCitationLocation({ pageNumber, sectionLabel, lineStart, lineEnd, locator }, citation.title);
       return <div className={styles.passage} key={chunkId}>
         {location && <p className={styles.citationLocation}>{location}</p>}
         <blockquote>{excerpt}</blockquote>
@@ -554,7 +553,9 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
   const rowBuildingId = (row: ToolTablePayload['rows'][number]) => (row.buildingId ?? row.entityId).toLowerCase();
   const selectableBuildings = new Set(table.rows.map(rowBuildingId).filter(id => buildingSet.has(id)));
   const showCheckboxes = !!onSelectedIdsChange && selectableBuildings.size >= 2;
-  const stickyFirst = columns.length >= 4 && !showCheckboxes;
+  const stickyFirst = showCheckboxes || columns.length >= 4;
+  const scrollClasses = [styles.tableScroll, stickyFirst && styles.matrixScroll, showCheckboxes && styles.withSelection]
+    .filter(Boolean).join(' ');
   const selectedSet = new Set(selectedIds);
   const query = filter.trim().toLowerCase();
 
@@ -603,7 +604,7 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
           placeholder="表内筛选…" value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }} />}
       </div>
     </div>
-    <div className={`${styles.tableScroll} ${stickyFirst ? styles.matrixScroll : ''}`} role="region" aria-label={`${title}数据表`} tabIndex={0}>
+    <div className={scrollClasses} role="region" aria-label={`${title}数据表`} tabIndex={0}>
       <table aria-label={title} data-cost-summary={costTable && !showAll && !showCheckboxes || undefined}>
         <thead><tr>
           {showCheckboxes && <th scope="col" className={styles.checkboxCol}><span className={styles.srOnly}>选择楼宇</span></th>}
@@ -630,8 +631,10 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
           const optionLabel = row.buildingId && row.cells.unit?.kind === 'text' ? `${rowName}（${row.cells.unit.value}）` : rowName;
           return <tr key={row.entityId}>
             {showCheckboxes && <td className={styles.checkboxCol}>
-              {isBuildingRow && <input type="checkbox" aria-label={`选择 ${optionLabel}`}
-                checked={selectedSet.has(buildingId)} onChange={() => toggleRow(buildingId)} />}
+              {isBuildingRow && <label className={styles.checkboxTarget}>
+                <input type="checkbox" aria-label={`选择 ${optionLabel}`}
+                  checked={selectedSet.has(buildingId)} onChange={() => toggleRow(buildingId)} />
+              </label>}
             </td>}
             {columns.map((column, colIndex) => {
               const cell = row.cells[column.key];

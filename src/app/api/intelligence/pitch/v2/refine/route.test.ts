@@ -311,8 +311,8 @@ it('整套精修仅统计失败批次中的可编辑页，区分未开始、已�
   expect(traceRpc).toHaveBeenCalledWith('record_ai_trace_v1', { p_run: expect.objectContaining({
     request_kind: 'ppt_refine', status: 'failed', failed_slide_count: 3, retry_count: 0,
     retry_reasons: [
-      ...[0, 2, 3].map(i => ({ event: 'failed', page_id: slides[i].id, page_number: i + 1, reason: 'json_parse' })),
-      ...[12, 13, 14, 15].map(i => ({ event: 'not_executed', page_id: slides[i].id, page_number: i + 1, reason: 'batch_stopped' })),
+      ...[0, 2, 3].map(i => ({ event: 'failed', page_id: 'page' + (i + 1), page_number: i + 1, reason: 'json_parse' })),
+      ...[12, 13, 14, 15].map(i => ({ event: 'not_executed', page_id: 'page' + (i + 1), page_number: i + 1, reason: 'batch_stopped' })),
     ],
   }) });
 });

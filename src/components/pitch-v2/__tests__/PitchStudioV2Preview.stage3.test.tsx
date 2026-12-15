@@ -153,6 +153,9 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
 
     // 4. Switch to comparison slide and remove custom column
     fireEvent.click(screen.getByRole('button', { name: /候选楼宇对比/ }));
+    const heading = screen.getByRole('columnheader', { name: /看房备注/ });
+    expect(within(heading).queryByRole('button')).toBeNull();
+    fireEvent.click(screen.getByText('管理对比项', { selector: 'summary' }));
     fireEvent.click(screen.getByRole('button', { name: '删除列 看房备注' }));
     expect(screen.queryByRole('button', { name: '删除列 看房备注' })).toBeNull();
   });

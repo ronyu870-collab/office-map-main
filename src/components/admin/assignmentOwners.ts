@@ -1,6 +1,8 @@
-type Period = {year: number; quarter: number}
-export function closedPeriod(selected:Period, open?:Period) {
-  return !!open && selected.year*4+selected.quarter < open.year*4+open.quarter
+export type AssignmentPeriod = { year: number; quarter: number }
+
+export function closedPeriod(selected: AssignmentPeriod, active?: AssignmentPeriod) {
+  return Boolean(active && (selected.year < active.year
+    || (selected.year === active.year && selected.quarter < active.quarter)))
 }
 
 // The authenticated assignment snapshot excludes departed, banned, deleted and

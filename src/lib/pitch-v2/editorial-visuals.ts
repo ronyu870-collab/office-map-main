@@ -111,7 +111,8 @@ export function editorialVisual(title: string, blocks: MarkdownBlock[]): PitchSl
   return { ...base, title: conclusion?.replace(/[。.]$/u, '') ?? base.title, kind: 'key-points', variant: 'open-columns', points };
 }
 
-export function editorialPhotos(count: number) {
+export function editorialPhotos(count: number, nonOffice = false) {
+  if (nonOffice) return [pitchPhotos.colliersRings, pitchPhotos.colliers3dBlue, pitchPhotos.colliersWaves, pitchPhotos.colliersRings].slice(0, count);
   return [pitchPhotos.lobby, pitchPhotos.boardroom, pitchPhotos.terrace, pitchPhotos.lounge].slice(0, count);
 }
 

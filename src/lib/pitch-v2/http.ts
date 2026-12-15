@@ -1,3 +1,4 @@
+import { pitchOverflowMessage } from './visual-audit';
 import { fitsLayout } from '../shared-intelligence/design/spec';
 import { groundedDocumentCopy, repairPitchSentences } from './copy-guard';
 import 'server-only';
@@ -100,10 +101,21 @@ type PitchAuditOptions = Pick<CoreAuditEvent, 'action' | 'module' | 'target' | '
 function finishPitchAudit(verified: PitchAuditContext | undefined, audit: PitchAuditOptions | undefined, summary: PitchAuditSummary, response: Response) {
   if (!verified || !audit || (response.ok && audit.transactionAudited)) return response;
   const { action, module, target, operation } = audit;
+  // Successful polls are reads. Keep denied and failed checks in the audit trail.
+  if (action === 'PPT_STUDIO_PDF_JOB' && operation === 'export-status' && response.ok) return response;
   const { client, actor } = verified;
+  const fileFormat = coreFileFormat(response);
+  // Both direct and source-replay downloads can return a queue receipt first.
+  const queued = action === 'PPT_STUDIO_EXPORT' && response.status === 202 && !fileFormat;
+  if (action === 'PPT_STUDIO_EXPORT' && response.ok && !queued
+    && (!response.body || fileFormat !== summary.format || (fileFormat !== 'pdf' && fileFormat !== 'pptx'))) {
+    throw Error('PITCH_INVALID_FILE_RESPONSE');
+  }
   return auditCoreResponse(client, {
-    action, module, target, operation, ...summary, ...(summary.title && { title: cleanPitchModelContacts(summary.title).text || '演示稿' }), actorId: actor.actorId, sessionId: actor.sessionId,
-    format: summary.format ?? coreFileFormat(response),
+    action: queued ? 'PPT_STUDIO_PDF_JOB' : action, module, target,
+    operation: queued ? 'queue' : operation, ...summary,
+    ...(summary.title && { title: cleanPitchModelContacts(summary.title).text || '演示稿' }),
+    actorId: actor.actorId, sessionId: actor.sessionId, format: summary.format ?? fileFormat,
   }, response);
 }
 
@@ -128,11 +140,12 @@ export function withPitchDraftSession(handler: (context: Awaited<ReturnType<type
 
 export function withPitchRequest(handler: (context: AuthenticatedPitchContext, summarize: (values: PitchAuditSummary) => void) => Promise<Response>, audit?: PitchAuditOptions) {
   return async (request: Request) => {
+    let context: AuthenticatedPitchContext | undefined;
     let verified: PitchAuditContext | undefined;
     const summary: PitchAuditSummary = {};
     const finish = (response: Response) => finishPitchAudit(verified, audit, summary, response);
     try {
-      const context = await authenticate(request, audit ? value => { verified = value; } : undefined);
+      context = await authenticate(request, audit ? value => { verified = value; } : undefined);
       const response = await handler(context, values => Object.assign(summary, values));
       if (response.ok) {
         try {
@@ -142,14 +155,20 @@ export function withPitchRequest(handler: (context: AuthenticatedPitchContext, s
           throw error;
         }
       }
+      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        context.trace?.finish(response.ok ? 'ok' : 'failed');
+      }
       return finish(response);
     } catch (error) {
+      context?.trace?.finish('failed');
       return finish(pitchFailure(error));
     }
   };
 }
 
 export function pitchFailure(error: unknown) {
+  const overflow = pitchOverflowMessage(error);
+  if (overflow) return pitchJson({ error: overflow }, 422);
   const code = error instanceof Error ? error.message : '';
   if (code === 'QUERY_UNAUTHENTICATED') return pitchJson({ error: '请先登录，再使用提案工作台。' }, 401);
   if (code === 'PITCH_IMPERSONATION') return pitchJson({ error: '请退出模拟身份后再打开 PPT Studio。', code }, 403);

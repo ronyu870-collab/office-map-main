@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { VerifiedQueryIdentity } from '../query/serverAuthority';
-import type { QueryResult, ResultCell } from '../query/result';
-import type { SourceRef } from '../query/contracts';
-import { Decimal } from '../query/decimal';
-import { numericFields } from '../query/registry';
-import { resultViewSchema } from '../query/presentation';
+import type { VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
+import type { SourceRef } from '../../business-core/queries/contracts';
+import { Decimal } from '../../business-core/queries/decimal';
+import { numericFields } from '../../business-core/queries/registry';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
 import { publicBriefReviewErrors } from '@/src/app/map/model/submarketPublication';
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
 import { BUSINESS_DOMAIN, BUSINESS_TOOL_SCHEMAS, businessPlanSchema, businessSnapshotSchema, businessBindingSchema,

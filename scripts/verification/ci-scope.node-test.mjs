@@ -24,10 +24,17 @@ test('V2 AI browser scope covers the page, modules, API and browser script', () 
 });
 
 test('V2 AI browser scope includes shared charts and data presentation alongside the home AI entry', () => {
-  for (const file of ['charts.ts', 'presentation.ts']) assert.deepEqual(browserScopes([{ path: 'src/lib/intelligence/query/' + file }]), {
+  for (const path of ['src/lib/intelligence/query', 'src/lib/shared-intelligence/delivery/query-results']
+    .flatMap(dir => ['charts.ts', 'presentation.ts'].map(file => dir + '/' + file))) assert.deepEqual(browserScopes([{ path }]), {
     aiBrowser: true, aiV2Browser: true, homeAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
   });
   assert.equal(browserScopes([{ path: 'src/lib/intelligence/query/chartSpec.ts' }]).aiV2Browser, false);
+});
+
+test('V2 AI browser and map scope include their shared building selection module', () => {
+  assert.deepEqual(browserScopes([{ path: 'src/lib/business-core/entities/buildingNavigation.ts' }]), {
+    aiBrowser: true, aiV2Browser: true, homeAiBrowser: true, mapBrowser: true, aiV2Scenarios: v2Scenarios,
+  });
 });
 
 test('V2 scenarios cover isolated home, pitch and operations changes', () => {

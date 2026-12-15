@@ -90,8 +90,16 @@
 .rail>div>button {width:100%;display:grid;grid-template-columns:minmax(0,1fr);padding:7px;gap:5px;text-align:left;font-size:13px;color:var(--tone)}
 .rail button[aria-current=page]{background:#d7e9df;box-shadow:inset 0 0 0 1.5px #69988b}
 .stage {min-width:0;align-self:center}
-.sheet {container-type:inline-size;aspect-ratio:16/9;min-width:0}
-.sheet>article {--slide-pad:3.3cqw;--slide-gap:1.7cqw;--slide-small:clamp(12px,1.2cqw,16px);--slide-dark:var(--slide-soft);--slide-on-dark:var(--slide-ink);--slide-muted-dark:var(--slide-secondary);min-height:56.25cqw;border-radius:12px}
+.sheet {container-type:inline-size;min-width:0}
+@media (min-width:761px) {
+  .canvasFrame {position:relative;width:100%;min-width:0;aspect-ratio:16/9;container-type:inline-size}
+  .canvasFrame > article,
+  .canvasFrame > article[data-kind] {
+    position:absolute;inset:0;box-sizing:border-box;min-block-size:0;overflow:auto;scrollbar-width:thin;
+  }
+}
+
+.sheet>article {--slide-pad:3.3cqw;--slide-gap:1.7cqw;--slide-small:clamp(12px,1.2cqw,16px);--slide-dark:var(--slide-soft);--slide-on-dark:var(--slide-ink);--slide-muted-dark:var(--slide-secondary);border-radius:12px}
 .sheet>article h2 {font-size:clamp(22px,3cqw,44px)}
 .sheet>article :is(small,button,summary,td,th,footer,p,dt,dd) {font-size:max(12px,1.3cqw)}
 .sheet>article :is(td,th){padding: .8cqw}
@@ -99,7 +107,35 @@
 .sheet>article footer {margin-top:auto}
 .pageBar {margin-top:12px;color:var(--tone)}
 .pageBar span {margin-right:auto}
-.root .mobileFrame,.root .mobileToggle {display:none}
+.mobilePreview {display:none;min-width:0;width:100%;container-type:inline-size}
+.previewBar {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.previewModes {display:flex;gap:2px;padding:2px;border-radius:10px;background:#e6eee8}
+.mobilePreview :is(.previewModes button, .previewAction, .readingZoom) {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;
+  border:0;border-radius:8px;padding:5px 10px;background:transparent;color:#234a40;font:inherit;cursor:pointer;
+}
+.mobilePreview :is(button, summary):focus-visible {outline:2px solid #428875;outline-offset:2px}
+.mobilePreview .previewModes button[aria-pressed=true] {background:#fafbf8;color:#195649;font-weight:600}
+.mobilePreview .previewAction {background:#d4e8df;font-weight:600}
+.mobilePreview .readingZoom {justify-self:end}
+.cardReading {
+  display:grid;gap:12px;padding:16px;border-radius:12px;background:#fafbf8;color:#213936;
+  font-size:16px;line-height:1.55;overflow-wrap:anywhere;text-align:start;
+}
+.cardReading[data-enlarged=true] {font-size:19px}
+.cardReading :is(h2,h3,dl,dd,p) {margin:0}
+.cardReading h2 {font-size:1.25em;font-weight:600;line-height:1.32}
+.cardReading p {white-space:pre-line}
+.readingRows {display:grid;gap:8px}
+.readingCard {min-width:0;padding:12px;border-radius:10px;background:#eaf0ea}
+.readingCard h3 {font-size:1em;font-weight:600;margin-bottom:5px}
+.readingCard dl>div {
+  display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);gap:8px;
+  border-top:1px solid #d4e2d9;padding-block:5px;
+}
+.readingCard dt {color:#425b52;white-space:pre-line}
+.readingCard dd {font-variant-numeric:tabular-nums;text-align:end}
+
 .panel {background:var(--paper);padding:16px;border-radius:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 .panel form,.panel>label {display:grid;gap:10px}
 .panel textarea {width:100%;resize:vertical;background:#edf2ef}
@@ -157,11 +193,11 @@
   .rail {display:flex;gap:5px;padding:0;overflow-x:auto;scroll-snap-type:x proximity}
   .rail>div {flex:0 0 105px;scroll-snap-align:start}
   .rail>div>button {font-size:12px;gap:3px;padding:5px}
-  .root .mobileFrame {display:block;width:100%;padding:0;container-type:inline-size}
-  .root .mobileToggle {display:inline-flex}
+  .mobilePreview {display:grid;gap:8px}
   .sheet[data-editing=false]{display:none}
-  .sheet[data-editing=true]{margin-top:10px;aspect-ratio:auto}
+  .sheet[data-editing=true]{margin-top:10px}
   .sheet>article {--slide-pad:16px;--slide-gap:14px}
+  .sheet>article [data-comparison-editor] :is(button,dt,dd) {font-size:16px}
   .pageBar {font-size:13px;margin-top:6px}
   .panel{padding:12px;gap:10px}
   .panel textarea {max-height:96px}
@@ -171,8 +207,7 @@
 
 @media (min-width:761px) and (not (pointer:coarse)){
   .sheet>article:not(:hover):not(:focus-within) details[data-pitch-layer]:not([open]):not([data-preview=true])>summary,
-  .sheet>article[data-kind=comparison]:not(:hover):not(:focus-within) button,
-  .sheet>article:not(:hover):not(:focus-within) button:is([aria-label^="删除"],[aria-label^="移除"]) {opacity:0}
+  .sheet>article:not(:hover):not(:focus-within) button:is([aria-label^="删除"],[aria-label^="移除"]):not(details button) {opacity:0}
 }
 
 @container (min-width: 850px) {

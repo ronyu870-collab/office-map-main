@@ -137,6 +137,7 @@ describe('画布实时编辑', () => {
     const slides = open([model]);
     click(add);
     expect(length(slides()[0])).toBe(starting + 1);
+    if (kind === 'comparison') disclosure('管理对比项');
     click(`${remove} ${starting + 1}`);
     expect(length(slides()[0])).toBe(starting);
     fireEvent.keyDown(window, { ctrlKey: true, key: 'z' });

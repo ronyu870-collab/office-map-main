@@ -3,9 +3,10 @@ import { splitAnswer } from '../answerText';
 import { isTextUIPart, type UIMessage } from 'ai';
 import { z } from 'zod';
 import { loadDataAuthority, mayReadBusinessEvidence, verifyEvidence } from '@/src/lib/business-core';
-import { quarterSchema, quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
+import { quarterSchema, quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
 import { documentDataVersion } from '@/src/lib/pitch-shared/business/document-version';
+import { leadPitchSentences } from '@/src/lib/pitch-v2/sentence-copy';
 import { pitchEvidenceDomain, pitchEvidenceSourceKind, type AiEvidenceSource } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import type { PitchContext } from '@/src/lib/pitch-shared/data/store';
 import { ColliersError } from './errors';
@@ -13,12 +14,14 @@ import { privateConversationStore, type Turn } from './conversations';
 import { conversationDisclosureMode } from './disclosurePolicy';
 import { getColliersAiV2Status } from './featureFlag';
 import { confirmStackingDelivery, needsStackingManagement } from './deliveryPolicy';
+import { legacyBrochureHandoff } from './legacyBrochureHandoff';
 import { refreshReceipt, validateStoredReceipt } from './history';
 import { brochureMatrixToQueryResult, buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
+import { normalizeHistoricalLeaseEconomicsLabel } from './tools/economics';
 import { restoreKnowledgeCitations } from './tools/knowledge';
 
-export async function readAiPitchEvidence(ctx: PitchContext, ref: AiEvidenceSource) {
-  try { return await readReceipt(ctx, ref); }
+export async function readAiPitchEvidence(ctx: PitchContext, ref: AiEvidenceSource, includeLegacyBrochure = false) {
+  try { return await readReceipt(ctx, ref, includeLegacyBrochure); }
   catch (error) {
     if (error instanceof ColliersError && error.code === 'CONFLICT') throw new Error('PITCH_HANDOFF_CHANGED');
     if (error instanceof ColliersError && ['NOT_FOUND','INVALID_EVIDENCE','FORBIDDEN'].includes(error.code)) throw new Error('QUERY_DENIED');
@@ -36,7 +39,7 @@ function buildConversationBrief(turn: Turn | undefined) {
   return question ? `提问：${question}` : undefined;
 }
 
-async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
+async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource, includeLegacyBrochure: boolean) {
   const { client, identity: actor, signal } = ctx;
   const authority = await loadDataAuthority(client, actor, signal);
   if (!authority.permissions || !getColliersAiV2Status(authority.permissions).enabled || !authority.grants.includes('query:catalog')) throw new Error('QUERY_DENIED');
@@ -59,6 +62,7 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   let result: ReturnType<typeof resultViewSchema.parse>;
   let charts: Awaited<ReturnType<typeof refreshReceipt>>['charts'];
   let chart: Awaited<ReturnType<typeof refreshReceipt>>['chart'];
+  let legacyBrochure: ReturnType<typeof legacyBrochureHandoff> | undefined;
   if (isBrochureMatrix) {
     if (!authority.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
     validateStoredReceipt(context, receipt, false);
@@ -75,13 +79,18 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
     result = resultViewSchema.parse(brochureMatrixToQueryResult(
       receipt.input, buildBrochureMatrix(receipt.input, read.citations, buildingNames), read.citations, read.liveEvidence,
     ));
+    if (includeLegacyBrochure) {
+      legacyBrochure = legacyBrochureHandoff(receipt.input, read.citations, read.liveEvidence, buildingNames);
+    }
   } else {
     const refreshed = await refreshReceipt(context, receipt, true);
     await confirmStackingDelivery(context, receipt.name, refreshed.result, authority.permissionRevision);
     const stored = resultViewSchema.parse(receipt.result);
-    if (!refreshed.result || documentDataVersion([stored]) !== documentDataVersion([resultViewSchema.parse(refreshed.result)])) {
+    const comparable = sourceKind === 'economics' ? normalizeHistoricalLeaseEconomicsLabel(stored) : stored;
+    if (!refreshed.result || documentDataVersion([comparable]) !== documentDataVersion([resultViewSchema.parse(refreshed.result)])) {
       throw new Error('PITCH_HANDOFF_CHANGED');
     }
+    // The saved handoff fingerprint uses the original column labels.
     result = stored;
     chart = refreshed.chart;
     charts = refreshed.charts;
@@ -113,10 +122,11 @@ async function readReceipt(ctx: PitchContext, ref: AiEvidenceSource) {
   const summary = ref.turnId && ownerTurn && ownerTurn.evidence.every(item => pitchEvidenceDomain(item.name)
     && !needsStackingManagement(item.name, item.result)
     && item.evidence.every(row => row.accessPolicy.exportAllowedAtRead))
-    ? splitAnswer(ownerTurn.assistant.parts.filter(isTextUIPart).map(part => part.text).join('\n')).brief
-      .split(/\n+/).find(line => !/^\s*[#|]/.test(line))?.replace(/\*\*/g, '').trim().slice(0, 300) : undefined;
+    ? leadPitchSentences(splitAnswer(ownerTurn.assistant.parts.filter(isTextUIPart).map(part => part.text).join('\n')).brief
+      .split(/\n+/).find(line => !/^\s*[#|]/.test(line))?.replace(/\*\*/g, ''), 300) : undefined;
   const question = ref.turnId && ownerTurn ? messageText(ownerTurn.user).slice(0, 4000) : undefined;
   return { result, chart, charts, peers, summary, question, tool: receipt.name, evidence: pitchSources, domain, period, periodKey: period && end ? quarterKey(end) : '',
+    ...(legacyBrochure && { legacyBrochure }),
     from: sourceKind !== 'economics' && range.success ? range.data.from : dataAsOf, dataAsOf, conversationBrief,
     periodLabel: sourceKind === 'economics' && typeof areaSqm === 'number' && typeof termMonths === 'number'
       ? `${areaSqm.toLocaleString('zh-CN')} ㎡ · ${termMonths} 个月`

@@ -5,7 +5,7 @@ import { GET, POST } from './route';
 const mock = vi.hoisted(() => ({ rpc: vi.fn(), verify: vi.fn(), authority: vi.fn() }));
 vi.mock('server-only', () => ({}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: mock.rpc }) }));
-vi.mock('@/src/lib/intelligence/query/serverAuthority', () => ({ verifyQueryIdentity: mock.verify, loadDataAuthority: mock.authority }));
+vi.mock('@/src/lib/business-core/authority/serverAuthority', () => ({ verifyQueryIdentity: mock.verify, loadDataAuthority: mock.authority }));
 
 const url = 'https://studio.test/api/intelligence/pitch/v2/projects';
 const id = '11111111-1111-4111-8111-111111111111';

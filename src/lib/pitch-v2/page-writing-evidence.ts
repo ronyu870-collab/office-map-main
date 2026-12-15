@@ -1,3 +1,5 @@
+import { pitchProvenanceLabel, normalizePitchSourceCopy } from './provenance';
+import type { PitchDataProvenance } from './types';
 import { privatePitchPattern, publicPitchBrief } from './brief-material';
 import { officePitchContent, pitchModelInstruction } from './copy-guard';
 import { cleanPitchText, isPitchContactResidue, matchingPitchText } from './intake';
@@ -74,7 +76,7 @@ export type PageField = keyof typeof fields;
 const fieldNames = Object.keys(fields) as PageField[];
 export const pageFieldLabel = (field: PageField, language?: PitchLanguage) => pitchCopy(language, fields[field][0], fields[field][1]);
 
-type Source = { kind: 'prompt' | 'interview' | 'material' | 'building' | 'market' | 'knowledge'; name: string; id?: string };
+type Source = { kind: 'prompt' | 'interview' | 'material' | 'building' | 'market' | 'knowledge'; name: string; id?: string; provenance?: PitchDataProvenance };
 export type PageFact = {
   id: string;
   field: PageField;
@@ -342,13 +344,15 @@ function textRecords(text: string, source: Source, trustedAttachment = false, ex
 function formalFacts(input: EvidenceInput): Omit<PageFact, 'id'>[] {
   const language = input.plan.language;
   const languageText = (zh: string, en: string) => pitchCopy(language, zh, en);
-  const buildingSource: Source = { kind: 'building', name: languageText('高力季度楼宇资料', 'Colliers building data') };
-  const marketSource: Source = { kind: 'market', name: languageText('高力正式季度统计', 'Colliers market statistics') };
+  const marketProvenance = input.market?.provenance ?? 'unverified';
+  const marketSource: Source = { kind: 'market', name: pitchProvenanceLabel(marketProvenance, language), provenance: marketProvenance };
   const marketName = (name: string) => localizedTerm(name, language, 'submarket');
   const number = Intl.NumberFormat('en-US', { maximumFractionDigits: 12 });
   const money = (value: number | null | undefined, zh: string, en: string) => value == null ? undefined : `${number.format(value)} ${language === 'en' ? en : zh}`;
   const percent = (value: number | null | undefined) => value == null ? undefined : `${number.format(value * 100)}%`;
   const building = input.buildings.flatMap(row => {
+    const provenance = row.provenance ?? 'unverified';
+    const buildingSource: Source = { kind: 'building', name: pitchProvenanceLabel(provenance, language), provenance };
     const facts: [PageField, string | undefined, string?][] = [
       ['project', row.name], ['location', marketName(row.submarket)],
       ['spec', row.grade, languageText('楼宇等级', 'Grade')],
@@ -396,7 +400,7 @@ function formalFacts(input: EvidenceInput): Omit<PageFact, 'id'>[] {
   const knowledge = input.highlights.flatMap((highlight, index) => {
     const row = input.buildings.find(building => highlight.buildingId ? highlight.buildingId === building.id : highlight.buildingName === building.name);
     if (!row) return [];
-    const source: Source = { kind: 'knowledge', name: highlight.source };
+    const source: Source = { kind: 'knowledge', name: normalizePitchSourceCopy(highlight.source, undefined, language) };
     const anchored = textRecords(highlight.excerpt, source, true).at(0)?.value;
     const excerpt = cleanValue(publicPitchBrief(highlight.excerpt));
     const value = excerpt.length <= 132 ? excerpt : anchored;

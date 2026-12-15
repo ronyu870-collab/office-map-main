@@ -1,9 +1,9 @@
-import { defaultResultChartRequest, resultChartEligibility, resultNumericColumns } from '../query/resultEligibility';
-import { buildResultChart, type ChartRequest } from '../query/charts';
-import { resultBuildingRows } from '../query/buildingCards';
-import { resultViewSchema, type QueryResultView } from '../query/presentation';
-import { renderResultCopy, resultOutputDescriptor } from '../query/resultOutput';
-import type { QueryResult } from '../query/result';
+import { defaultResultChartRequest, resultChartEligibility, resultNumericColumns } from '../../shared-intelligence/delivery/query-results/resultEligibility';
+import { buildResultChart, type ChartRequest } from '../../shared-intelligence/delivery/query-results/charts';
+import { resultBuildingRows } from '../../business-core/queries/buildingCards';
+import { resultViewSchema, type QueryResultView } from '../../shared-intelligence/delivery/query-results/presentation';
+import { renderResultCopy, resultOutputDescriptor } from '../../shared-intelligence/delivery/query-results/resultOutput';
+import type { QueryResult } from '../../business-core/queries/result';
 import type { AgentToolObservation } from './agentOrchestrator';
 
 export const PRESENTATION_TOOL_NAMES = new Set<string>([

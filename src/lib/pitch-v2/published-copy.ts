@@ -57,12 +57,11 @@ export function hasRestrictedPublishedPitchCopy(value: unknown) {
 
 export function publicClientPitchText(value: string): string | undefined {
   const legacy = cleanPitchText(value);
-  if (legacy.redactedContact || (legacy.privateMaterial && /[\r\n]/.test(value))) return;
-  const clean = stripRestrictedSentences(value, unsafeClientCopy);
+  if (legacy.redactedContact) return;
+  // The confidentiality pass understands protected headings and multiline blocks.
+  // Its marked fragments must also disappear before any customer rendering.
+  const clean = stripRestrictedSentences(legacy.privateMaterial ? legacy.text : value, unsafeClientCopy);
   if (!clean || unsafeClientCopy(clean) || hasRestrictedPublishedPitchCopy(clean)) return;
-  // An explicit confidentiality label can cover the whole line. Only keep
-  // text that also survives the baseline confidentiality pass.
-  if (legacy.privateMaterial && legacy.text.replace(/〔已遮蔽〕[。；;！？!?]*/g, '').trim() !== clean) return;
   return clean;
 }
 
@@ -117,8 +116,7 @@ export function publicClientPitchSlide(slide: PitchSlide): PitchSlide | undefine
       for (const [key, value] of Object.entries(option.values)) {
         if (!keys.has(key)) continue;
         const clean = typeof value === 'string' ? publicClientPitchText(value) : value;
-        if (clean === undefined) return [];
-        values.push([key, clean]);
+        if (clean !== undefined) values.push([key, clean]);
       }
       return [{ name: option.name, recommended: option.recommended, values: Object.fromEntries(values) }];
     });

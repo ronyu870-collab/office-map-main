@@ -12,7 +12,8 @@ export const displaySize = (size: number) => size / pitchCanvas.width * 100 + 'c
 export function slideTextLayout(mark: Extract<PresentationDeck['slides'][number]['marks'][number], { kind: 'text' }>) {
   const text = mark.fixedLines || mark.balanced ? wrapPitchTextRuns(mark.text, safeTextWidth(mark.box.w),
     line => estimatePitchTextWidth(line, mark.size), mark.balanced).map(encodePitchRuns).join('\n') : mark.text;
-  const count = text.split('\n').length;
+  const count = mark.fixedLines || mark.balanced ? text.split('\n').length
+    : wrapPitchTextRuns(text, mark.box.w - (mark.bold ? .5 : .1), line => estimatePitchTextWidth(line, mark.size)).length;
   const leading = Math.min(pitchTextLeading, (mark.box.h / mark.size - (mark.serif ? .08 : 0)) / count);
-  return { text, leading: count > 1 ? leading : 1.24 };
+  return { text, leading: count > 1 ? leading : Math.min(1.24, leading) };
 }

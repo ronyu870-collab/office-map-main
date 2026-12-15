@@ -6,7 +6,7 @@ import { reviewStatuses, errorTags } from '@/src/lib/intelligence/aiTraceView';
 const page = z.coerce.number().int().min(0).max(1_000_000).default(0);
 const query = z.strictObject({
   days: z.enum(['7', '30']).default('7'), status: z.enum(reviewStatuses).optional(),
-  tag: z.enum(errorTags).optional(), run_page: page, feedback_page: page, actor: z.uuid().optional(),
+  tag: z.enum(errorTags).optional(), run_page: page, job_page: page, feedback_page: page, actor: z.uuid().optional(),
 });
 const update = z.strictObject({
   id: z.uuid(), review_status: z.enum(reviewStatuses), error_tags: z.array(z.enum(errorTags)).max(errorTags.length),
@@ -43,10 +43,12 @@ async function handle(request: Request, write: boolean) {
     const { data, error } = await client.rpc('admin_ai_trace_review_v1', {
       p_days: Number(input.days), p_status: input.status ?? null, p_tag: input.tag ?? null,
       p_run_page: input.run_page, p_feedback_page: input.feedback_page, p_actor: input.actor ?? null,
+      ...(input.job_page > 0 && { p_job_page: input.job_page }),
     });
     if (error) return failure(error.code);
     if (!data?.summary || !Array.isArray(data.feedback) || !Array.isArray(data.runs)) return failure();
-    return reply({ ...data, langfuse_configured: Boolean(process.env.LANGFUSE_PUBLIC_KEY?.trim() && process.env.LANGFUSE_SECRET_KEY?.trim()) });
+    return reply({ ...data, jobs: Array.isArray(data.jobs) ? data.jobs : [], job_total: data.job_total ?? 0,
+      langfuse_configured: Boolean(process.env.LANGFUSE_PUBLIC_KEY?.trim() && process.env.LANGFUSE_SECRET_KEY?.trim()) });
   } catch {
     return failure();
   }

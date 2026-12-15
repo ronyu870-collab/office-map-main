@@ -43,6 +43,8 @@ it('defaults to the configured quarter', async () => {
   mocks.settings.mockResolvedValue({ data: [{ key: 'current_submission_year', value: '2025' }, { key: 'current_submission_quarter', value: '2' }], error: null });
   const { result } = renderHook(useSubmissionPeriod);
   await waitFor(() => expect(result.current.year).toBe(2025)); expect(result.current.quarter).toBe(2);
+  expect(result.current.assignmentPeriod).toEqual({ year: 2025, quarter: 2 });
+  expect(result.current.configured.error).toBeUndefined();
 });
 it('preserves explicit selection when settings arrive late', async () => {
   const pending = deferred<unknown>(); mocks.settings.mockReturnValue(pending.promise);
@@ -50,4 +52,36 @@ it('preserves explicit selection when settings arrive late', async () => {
   act(() => { result.current.setYear(2024); result.current.setQuarter(1); });
   await act(async () => pending.resolve({ data: [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '3' }], error: null }));
   expect(result.current.year).toBe(2024); expect(result.current.quarter).toBe(1);
+});
+it.each([
+  { key: 'missing', data: [] },
+  { key: 'incomplete', data: [{ key: 'current_submission_year', value: '2025' }] },
+  { key: 'invalid', data: [{ key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '5' }] },
+])('uses the Shanghai fallback for assignments only when settings are $key', async ({ data }) => {
+  vi.setSystemTime(new Date('2026-09-30T16:05:00Z'));
+  mocks.settings.mockResolvedValue({ data, error: null });
+  try {
+    const { result } = renderHook(useSubmissionPeriod);
+    await waitFor(() => expect(result.current.configured.error).toBe('当前填报季度配置无效'));
+    expect(result.current.configured.data).toBeUndefined();
+    expect(result.current.assignmentPeriod).toEqual({ year: 2026, quarter: 4 });
+    act(() => result.current.setQuarter(3));
+    expect(result.current.quarter).toBe(3);
+    expect(result.current.assignmentPeriod?.quarter).toBe(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('keeps future assignments read-only on a failed request and recovers the actual configured period on retry', async () => {
+  mocks.settings.mockResolvedValueOnce({ data: null, error: new Error('offline') }).mockResolvedValueOnce({
+    data: [{ key: 'current_submission_year', value: '2025' }, { key: 'current_submission_quarter', value: '4' }], error: null,
+  });
+  const { result } = renderHook(useSubmissionPeriod);
+  await waitFor(() => expect(result.current.configured.error).toBe('offline'));
+  expect(result.current.configured.data).toBeUndefined();
+  expect(result.current.assignmentPeriod).toBeUndefined();
+  act(() => result.current.configured.reload());
+  await waitFor(() => expect(result.current.configured.data).toEqual({ year: 2025, quarter: 4 }));
+  expect(result.current.assignmentPeriod).toEqual(result.current.configured.data);
+  expect(result.current.configured.error).toBeUndefined();
 });

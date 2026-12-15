@@ -26,3 +26,17 @@ it.each(['预算 300 元，找地铁旁 2000 平 LEED 甲级楼', '比较 36 个
   'Compare HVAC clauses for both buildings', '租金和空置率同比'])('自动深度分流 %s', query => {
   expect(routeComplexity(query)).toEqual({ mode: 'deep', reasoningEffort: 'high' });
 });
+
+it.each(['2026 年第三季度北京新增供应是多少？', '2026 年第三季度望京一共有多少笔成交？',
+  'What was the total new supply in Beijing in Q3 2026?', 'How many deals were recorded in Wangjing in Q3 2026?',
+  '国贸三期上季度成交面积是多少？', '金融街三季度成交租金是多少？'])('单值速查 %s', query => {
+  expect(routeComplexity(query)).toEqual({ mode: 'fast' });
+});
+
+it.each(['2026 年第三季度望京成交多少笔，分析为什么？', '2026Q2 到 Q3 新增供应多少？',
+  '成交面积和空置率各是多少？', 'Q3 北京与上海新增供应各多少？', '查成交面积超过 2000 平的楼',
+  'How many deals were above 2,000 sqm?', 'What was new supply in Q3 2026 vs Q2 2026?',
+  '三季度地铁口有 LEED 认证的楼一共多少笔成交？', 'How many deals near a subway station have LEED certification?',
+  '查一下成交数量并起草邮件', '查一下成交数量走势'])('复合问题继续深度分析 %s', query => {
+  expect(routeComplexity(query)).toEqual({ mode: 'deep', reasoningEffort: 'high' });
+});

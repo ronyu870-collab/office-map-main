@@ -112,7 +112,6 @@
 .workspace .sortHeader { min-height: 32px; padding: 0; }
 .tableScroll :is(th,td) { font-size: .875rem; }
 .workspace .tableScroll th { background: #dfebef; }
-.tableScroll .stickyCol { max-width: min(12rem, 35vw); white-space: normal; }
 .composer:focus-within { box-shadow: 0 4px 16px rgb(32 73 100 / .14); }
 .composer textarea { font-size: 1rem; caret-color: var(--cd-color-brand); }
 .workspace ::selection { background: #c8e0eb; }
@@ -319,23 +318,40 @@
 .tableScroll td { border-top: 1px solid var(--cd-color-border); background: var(--cd-color-surface-alt); }
 .tableScroll .numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .chart { width: 100%; height: 17rem; min-width: 0; border-radius: var(--cd-radius-lg); background: var(--cd-color-surface-alt); }
-.answerActions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
-.workspace .answerActions :is(button,a) {
+.answerActions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  gap: .5rem;
+}
+.answerActions:has(> select) { grid-template-columns: max-content repeat(4, minmax(0, 1fr)); }
+.workspace .answerActions > :is(button, a, select) {
   justify-content: center;
+  min-width: 0;
   gap: .4rem;
-  padding: .5rem .25rem;
+  padding: .5rem;
   min-height: 46px;
   font-size: .875rem;
   line-height: 1.45;
   color: var(--cd-color-brand);
   background: #e1ebef;
   border-radius: 10px;
+  text-align: center;
 }
+.workspace .answerActions > select {
+  padding-inline: .75rem;
+  background: #e9f0f2;
+  text-align: start;
+}
+.workspace .answerActions > :is(button, a, select):hover:not(:disabled) { background: #d5e6eb; }
 .workspace .answerActions .copyAnswer { color: #fff; background: var(--cd-color-brand); }
 .workspace .answerActions .copyAnswer:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .fileError { grid-column: 1 / -1; color: var(--cd-color-danger); order: 1; }
-@media (max-width: 66rem) { .answerActions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 24rem) { .workspace .answerActions :is(button,a) { font-size: .8125rem; gap: .25rem; } }
+@media (max-width: 56rem) {
+  .answerActions, .answerActions:has(> select) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .answerActions > select { grid-column: 1 / -1; }
+}
+@media (max-width: 24rem) { .workspace .answerActions > :is(button, a) { padding-inline: .25rem; gap: .25rem; } }
 .feedback, .feedbackChoices, .feedbackForm { display: flex; flex-wrap: wrap; align-items: center; }
 .feedback { gap: 0 .5rem; min-width: 0; }
 .feedbackChoices { gap: .125rem; }
@@ -404,18 +420,20 @@
 .citationGroup { min-width: 0; }
 .citationList { display: grid; gap: var(--cd-space-3); margin-top: var(--cd-space-2); }
 
-.matrixScroll th.stickyCol {
+.matrixScroll table { border-collapse: separate; border-spacing: 0; }
+.matrixScroll :is(th, td).stickyCol {
   position: sticky;
-  inset-inline-start: 0;
+  inset-inline-start: var(--selection-column-width, 0px);
   z-index: 1;
-  min-width: 8.5rem;
+  min-width: min(8.5rem, 35vw);
+  max-width: min(12rem, 35vw);
   background: var(--ai-sidebar);
-  border-inline-end: 1px solid var(--cd-color-border);
+  box-shadow: 4px 0 6px -4px rgb(34 52 62 / .32);
+  white-space: normal;
 }
-.matrixScroll tbody th.stickyCol {
+.matrixScroll tbody .stickyCol {
   background: var(--cd-color-surface-alt);
   border-top: 1px solid var(--cd-color-border);
-  white-space: normal;
 }
 .matrixCell { display: grid; gap: var(--cd-space-1); }
 .matrixBadgeConflict {
@@ -528,16 +546,23 @@
   background: transparent;
   color: var(--cd-color-brand);
 }
-.tableScroll td.stickyCol {
+.withSelection { --selection-column-width: 2.75rem; }
+.withSelection :is(th, td).checkboxCol {
   position: sticky;
   inset-inline-start: 0;
-  z-index: 1;
-  background: var(--cd-color-surface-alt);
-  border-inline-end: 1px solid var(--cd-color-border);
-}
-.checkboxCol {
-  width: 2.5rem;
+  z-index: 2;
+  width: var(--selection-column-width);
+  min-width: var(--selection-column-width);
+  max-width: var(--selection-column-width);
+  padding: 0;
   text-align: center;
+  vertical-align: middle;
+}
+.checkboxTarget {
+  display: grid;
+  min-height: var(--selection-column-width);
+  place-items: center;
+  cursor: pointer;
 }
 .checkboxCol input {
   width: 1rem;
@@ -634,7 +659,13 @@
   .printableResult :is(.tableTools, .actions) { display: none; }
   .printableResult .tableScroll { overflow: visible; }
   .printableResult .tableScroll table { width: 100%; font-size: 9pt; }
-  .printableResult .tableScroll :is(th, td) { position: static; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .printableResult .tableScroll :is(th, td, .stickyCol, .checkboxCol) {
+    position: static;
+    min-width: 0;
+    box-shadow: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .printableResult .matrixCell { min-width: 0; }
   .printableResult tr { break-inside: avoid; }
   .chartTools { display: none; }
@@ -645,14 +676,4 @@
   margin: 0 0 .5rem;
   color: var(--cd-color-text-secondary);
   font-size: .8125rem;
-}
-
-.answerActions select {
-  min-height: 36px;
-  padding: 5px 8px;
-  color: #28536b;
-  background: #edf4f6;
-  border: 1px solid #bfd2d9;
-  border-radius: 8px;
-  font: inherit;
 }

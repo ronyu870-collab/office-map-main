@@ -11,6 +11,7 @@ const document = {
   filename: z.string().trim().min(4).max(160).regex(/^[^/\\]+\.md$/i),
   content: z.string().refine(text => !!text.trim() && !text.includes('\0') && Buffer.byteLength(text) <= 3000000),
 }
+const markdownRequired = '请先关联 Markdown 文档，再加入知识库'
 const schema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('standalone'), building_id: z.guid(), ...document }),
   z.strictObject({ action: z.literal('markdown'), ...existing, ...document }),
@@ -61,6 +62,14 @@ async function save(request: Request) {
   if (!parsed.success) return invalid()
   const input = parsed.data
   const id = input.action === 'standalone' ? randomUUID() : input.id
+  if (input.action === 'index') {
+    const { data, error } = await client.rpc('admin_ledger_read_v1', { p_id: id, p_building_id: null })
+    if (error || !Array.isArray(data?.items)) return problem(error)
+    const item = data.items[0]
+    if (item?.id !== id) return fail('资料不存在', 404)
+    if (item.revision !== input.revision) return problem({ message: 'STALE_MATERIAL' })
+    if (item.linked !== true) return fail(markdownRequired, 409)
+  }
   const write = async (action: string, fields: object) => await client.rpc('admin_ledger_write_v1',
     { p_id: id, p_action: action, p_data: fields })
   const path = input.action === 'standalone' ? input.building_id + '/' + id + '/original.md' : null
@@ -86,8 +95,9 @@ async function save(request: Request) {
     const receipt = await write('finish', { job: data.job, count: result.count })
     if (receipt.error || receipt.data?.id !== id) throw new Error('Unconfirmed')
     return response({ id, count: result.count })
-  } catch {
+  } catch (error) {
     await write('fail', { job: data.job })
+    if (error instanceof Error && error.message === 'KNOWLEDGE_OFFLINE_INDEX_REQUIRED') return fail(markdownRequired, 409)
     return fail('入库未完成，请核对 Markdown 正文和 AI 读取权限后重试', 409)
   }
 }

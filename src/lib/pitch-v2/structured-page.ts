@@ -12,6 +12,7 @@ import { publicPitchModelText } from './model-input';
 import { consultingDiagramInputSchema, isConsultingDiagramKind, pitchChartSchema, pitchSlideSchema, slideKindSchema, type PitchChart, type PitchSlide, type SlideKind } from './types';
 import { consultingTable } from './consulting-source';
 import { hasConsultingDiagramOverflow } from './visual-audit';
+import { leadPitchSentences } from './sentence-copy';
 
 export const pitchBoundedCopy = (max: number) => z.preprocess(value => {
   if (typeof value !== 'string') return value;
@@ -20,9 +21,9 @@ export const pitchBoundedCopy = (max: number) => z.preprocess(value => {
   const compact = text.replace(/(?:^|(?<=[。；;]))\s*(?:值得注意的是|需要说明的是|综上所述)[，,：:\s]*/gu, '')
     .replace(/[ \t]{2,}/g, ' ').replace(/[。；;]+$/, '');
   if (compact.length <= max) return compact;
-  const split = [...compact.matchAll(/[。！？；;](?=.)/gu)].findLast(match => match.index >= max * .72 && match.index <= max);
-  if (split && !/[\p{N}¥$€£%]|不得|必须|禁止|至少|至多|上限|下限|LEED|认证|保密|REDACTED/iu.test(compact.slice(split.index + 1))) {
-    return compact.slice(0, split.index).trim();
+  const lead = leadPitchSentences(compact, max);
+  if (lead && lead.length >= max * .72 && !/[\p{N}¥$€£%]|不得|必须|禁止|至少|至多|上限|下限|LEED|认证|保密|REDACTED/iu.test(compact.slice(lead.length))) {
+    return lead;
   }
   return compact;
 }, z.string().trim().min(1).max(max));

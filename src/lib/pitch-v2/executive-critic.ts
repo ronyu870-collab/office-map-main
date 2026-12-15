@@ -758,12 +758,11 @@ type CriticModelPage = {
   metrics?: string[];
 };
 
-const quarterlyMarketSource = /^(?:高力国际正式季度数据|高力季度楼宇资料|Colliers quarterly (?:office )?data)(?:\s*[·•]\s*20\d{2}-Q[1-4](?:[、,]\s*20\d{2}-Q[1-4]){0,3})?$/i;
 const publicQuarterlyMetrics = /^(?:市场空置率|空置率|新增供应|净吸纳量|办公空置率|vacancy rate|office vacancy|net absorption|new supply)$/i;
 
 function privateCriticSlots(deck: PitchDeck, page: PitchSlide) {
   const title = isFlatTitle(page.title) ? plainPitchText(page.title).normalize('NFKC').trim() : undefined;
-  const labels = deck.scenario === 'quarterly-brief' && page.kind === 'market-overview' && quarterlyMarketSource.test(page.sourceNote ?? '')
+  const labels = deck.scenario === 'quarterly-brief' && page.kind === 'market-overview' && page.provenance === 'official_locked' && page.sourceKind === 'market'
     ? page.metrics.map(({ label }) => plainPitchText(label).normalize('NFKC').trim()).filter(label => publicQuarterlyMetrics.test(label)) : [];
   return { title, metrics: labels.length ? labels : undefined };
 }

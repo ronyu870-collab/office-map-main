@@ -1,7 +1,7 @@
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import { Chat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
-import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
+import { parseArtifactFilename } from '@/src/lib/shared-intelligence/delivery/query-results/artifactFilename';
 import { runAbortable } from '@/src/lib/requestTimeout';
 import { API, authenticatedFetch, ColliersAiClientError, request, requireSuccess, timeoutError } from './http';
 export { ColliersAiClientError, fetchAiStatus } from './http';

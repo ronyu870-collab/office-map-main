@@ -305,4 +305,3 @@ await brief();
 await preview();
 await deck();
 console.log('通过：A4 简报、15 项 Excel 公式与缓存、8 页 PPTX 字体和内容、Chrome 版面。');
-

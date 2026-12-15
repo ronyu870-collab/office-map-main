@@ -13,7 +13,8 @@ import { exportPitchV2Pdf } from '../export-pdf';
 import { pitchDeckSchema, type PitchSlide } from '../types';
 import { layoutPitchPage, pitchThemes } from '../themes';
 import { clientExportDeck } from '../export-content';
-import { clientCopyPlaceholder, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
+import { publicClientPitchText } from '../published-copy';
+import { clientCopyPlaceholder, colloquialRentFloorClauses, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
 import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 
 const sample = createSampleSiteSelectionDeck();
@@ -79,7 +80,8 @@ it('prints a real sixteen-by-nine page for each slide', async () => {
     const html = render.mock.calls.map(([payload]) => payload).join('');
     render.mockRestore();
     expect(html).toContain('@page { size: 13.333in 7.5in; margin: 0; }');
-    expect(html.includes('class="mark plot"')).toBe(true);
+    expect(html).toContain('.plot{line-height:0}.plot>svg{display:block;width:100%;height:100%}');
+    expect(html).toMatch(/class="mark plot"[^>]*><svg [^>]*viewBox="0 0 [\d.]+ [\d.]+"/);
     expect(html.includes('<svg')).toBe(true);
     expect(html.includes('data:image/jpeg;base64,')).toBe(true);
     expect(html.includes('<table>')).toBe(true);
@@ -103,7 +105,7 @@ it('removes restricted cells and all notes before packaging a client file', asyn
   expect(await internal.file('ppt/notesSlides/notesSlide1.xml')!.async('string')).toContain('567891');
 });
 
-it.each([...naturalRentFloorClauses, '内部备注：123 元', '业主底价 123 元'])('retains both public quotes when removing a rent floor from the client PPTX (%s)', async clause => {
+it.each([...naturalRentFloorClauses, ...colloquialRentFloorClauses, '内部备注：123 元', '业主底价 123 元'])('retains both public quotes when removing a rent floor from the client PPTX (%s)', async clause => {
   const mixed = '挂牌报价 258 元。' + clause.replace(/。$/, '') + '。市场均价 178 元。';
   const publicQuote = '挂牌报价 258 元。市场均价 178 元。';
   const copy: PitchSlide = { id: 'terms', kind: 'freeform', variant: 'two-column-story', title: '选址条款对比',
@@ -116,7 +118,7 @@ it.each([...naturalRentFloorClauses, '内部备注：123 元', '业主底价 123
     columns: [{ key: 'handover', label: '交付' }, { key: 'ask', label: '挂牌报价' }],
     options: [{ name: '北座', values: { handover: '现状', ask: 258 } },
       { name: '西座', values: { handover: mixed, ask: 934 } },
-      { name: '应剔除的候选行', values: { handover: clause, ask: 87123 } }] };
+      { name: '甲楼', values: { handover: clause, ask: 350 } }] };
   const input = { ...deck, title: clause, slides: [{ ...copy, id: 'discarded', title: clause }, copy, table] };
   const file = await JSZip.loadAsync(await exportPitchV2Pptx(input, { edition: 'client' }));
   const xml = (await Promise.all(file.file(/\.xml$/).map(page => page.async('string')))).join('');
@@ -126,12 +128,13 @@ it.each([...naturalRentFloorClauses, '内部备注：123 元', '业主底价 123
   const proseXml = await file.file('ppt/slides/slide1.xml')!.async('string');
   const tableXml = await file.file('ppt/slides/slide2.xml')!.async('string');
   expect(slideText(proseXml)).toContain(publicQuote);
-  const keptRow = Array.from(tableXml.matchAll(/<a:tr\b[^>]*>[\s\S]*?<\/a:tr>/g), match => slideText(match[0]))
-    .find(row => row.includes('西座'));
+  const renderedRows = Array.from(tableXml.matchAll(/<a:tr\b[^>]*>[\s\S]*?<\/a:tr>/g), match => slideText(match[0]));
+  const keptRow = renderedRows.find(row => row.includes('西座'));
   expect(keptRow).toContain(publicQuote);
   expect(keptRow).toContain('934');
-  expect(xml).not.toMatch(/123\s*元|最低可接受|不能低于|能接受的最低|87123|应剔除的候选行|顾问备注/);
-  expect(slideText(xml)).not.toMatch(/123\s*元|最低可接受|不能低于|能接受的最低/);
+  expect(renderedRows.find(row => row.includes('甲楼'))).toContain('350');
+  expect(xml).not.toMatch(/(?:123|211)\s*元|最低可接受|不能低于|能接受的最低|顾问备注/);
+  expect(slideText(xml)).not.toMatch(/(?:123|211)\s*元|最低可接受|不能低于|能接受的最低/);
   expect(xml).not.toMatch(clientCopyPlaceholder);
 });
 
@@ -155,6 +158,22 @@ it('omits internal label and value pairs from the client PPTX', async () => {
   expect(xml).not.toMatch(clientCopyPlaceholder);
 });
 
+it('keeps the public line and drops private multiline copy and unreviewed excerpts in client PPTX', async () => {
+  const page: PitchSlide = { id: 'terms', kind: 'freeform', variant: 'two-column-story', title: '租赁条件',
+    sections: [
+      { heading: '挂牌报价', body: '挂牌报价 350 元。\n内部备注：底价 211 元。' },
+      { heading: '楼书摘录', body: '未经审核的交付条款示例' },
+      { heading: '租金对比', body: '市场均价 360 元。\n## 内部备注\n对手方只接受 300 元。' },
+    ],
+  };
+  const file = await JSZip.loadAsync(await exportPitchV2Pptx({ ...deck, slides: [page] }, { edition: 'client' }));
+  const text = slideText(await file.file('ppt/slides/slide1.xml')!.async('string'));
+  expect(text).toContain('挂牌报价 350 元');
+  expect(text).toContain('市场均价 360 元');
+  expect(text).not.toMatch(/211|300|未经审核|楼书摘录/);
+  expect(text).not.toMatch(clientCopyPlaceholder);
+});
+
 it('uses the four canvas palettes for printing', async () => {
   const themes = Object.keys(pitchThemes) as (keyof typeof pitchThemes)[];
   expect(themes).toHaveLength(4);
@@ -175,6 +194,17 @@ it('uses the local painter only when Chromium is missing', async () => {
     await expect(exportPitchV2Pdf(brief)).rejects.toThrow('PDF_INVALID_OUTPUT');
     expect((await PDFDocument.load(await exportPitchV2Pdf(brief))).getPageCount()).toBe(1);
   } finally { render.mockRestore(); }
+});
+
+it('rejects extra layers over a shared PDF snapshot before printing', async () => {
+  const { palette } = layoutPitchPage(deck, slides[0], 0);
+  const box = { x: 0, y: 0, w: 960, h: 540 };
+  await expect(printSharedDeck({ format: 'pitch-v2-presentation/1', title: '项目图', slides: [{
+    id: 'mixed', title: '项目图', palette, marks: [
+      { kind: 'image', box, media: { src: 'data:image/webp;base64,AA==', alt: '项目图' } },
+      { kind: 'text', box, text: '内部底价 211 元', color: '#000000', bold: false, align: 'left', size: 18 },
+    ],
+  }] })).rejects.toThrow('INVALID_SHARED_PAGE');
 });
 
 it('keeps a large approved image on one slide within the print transport limit', async () => {
@@ -240,4 +270,10 @@ it('keeps exact reviewed cloud assets and registered photos of the same building
   expect(approved.slides[0]).toMatchObject({ image: { src, alt: '北座' } });
   expect(approved.slides[1]).toMatchObject({ image: { src: asset.publicUrl, alt: asset.altZh } });
   expect(JSON.stringify(approved)).not.toContain('未审本地图');
+});
+
+it('客户版先遮蔽权限标记后，不能从同一句底价中恢复受保护的挂牌金额', () => {
+  expect(publicClientPitchText('Confidential, asking rent CNY 211, minimum rent CNY 200.')).toBeUndefined();
+  expect(publicClientPitchText('内部备注，挂牌报价 211 元，底价 200 元。')).toBeUndefined();
+  expect(publicClientPitchText('挂牌报价 350 元，底价 200 元。')).toBe('挂牌报价 350 元。');
 });

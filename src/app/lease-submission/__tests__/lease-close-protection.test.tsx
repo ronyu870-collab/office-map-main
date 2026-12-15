@@ -388,6 +388,20 @@ describe('existing lease edit payload', () => {
 
 
 describe('duplicate confirmation preserves validated values', () => {
+  it('shows an unavailable duplicate check and still saves the reviewed edit', async () => {
+    state.duplicate.mockResolvedValueOnce({ hasDuplicate: false, duplicates: [], unavailable: true });
+    state.update.mockResolvedValueOnce({ success: true, data: { ...record, company: 'Reviewed company' } });
+    render(<LeaseTransactionForm isOpen onClose={state.close} onSubmitSuccess={vi.fn()}
+      userId="synthetic-user" userName="Synthetic" mode="edit" initialData={record} />);
+    fireEvent.change(company(), { target: { value: 'Reviewed company' } });
+    fireEvent.click(screen.getByRole('button', { name: '更新记录' }));
+    const confirmation = within(await screen.findByRole('dialog', { name: '确认保存修改？' }));
+    expect(confirmation.getByRole('status')).toHaveTextContent('查重服务暂不可用，可直接核对后提交');
+    fireEvent.click(confirmation.getByRole('button', { name: '保存修改' }));
+    expect(await screen.findByRole('heading', { name: '修改已保存' })).toBeVisible();
+    expect(state.update).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps cleared optional numbers null after duplicate and edit confirmation', async () => {
     state.duplicate.mockResolvedValue({ hasDuplicate: true, duplicates: [{...record,reasons:['相邻季度','面积接近']}] });
     state.update.mockResolvedValue({ success: false, error: 'synthetic persistence stop' });

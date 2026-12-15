@@ -6,10 +6,10 @@ import {
   projectResultRows, queryMarket, queryProject, type BusinessQueryContext, type NumericField, type QueryDelivery, type QueryPlan,
 } from '@/src/lib/business-core';
 import { businessCapabilities } from '@/src/lib/intelligence/business/research';
-import { readAvailablePeriods } from '@/src/lib/intelligence/query/availablePeriods';
-import { quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
-import type { ResultCell, ResultTable } from '@/src/lib/intelligence/query/result';
+import { readAvailablePeriods } from '@/src/lib/business-core/queries/availablePeriods';
+import { quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
+import type { ResultCell, ResultTable } from '@/src/lib/business-core/queries/result';
 import { resultBarChart } from './barChart';
 import { asNumber, exactValue, numberCell, textCell } from './quarterlyAnalysis';
 import type { toolSchemas } from './schemas';

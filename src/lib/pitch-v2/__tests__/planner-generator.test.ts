@@ -13,6 +13,7 @@ import { POST as planRoute } from '@/src/app/api/intelligence/pitch/v2/plan/rout
 import { computeLeaseCostModel } from '../cost-model';
 import { generateDeckFromOutline, generatePitchSlide } from '../generator';
 import { planPitchOutline } from '../planner';
+import { distinctGeneratedOfficePages } from '../classic-generation';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
 import { pitchDeckSchema } from '../types';
 import { pitchOutlinePlanSchema, type PitchMarketSnapshot, type PitchOutlinePlan } from '../outline-types';
@@ -52,7 +53,8 @@ const trend: PitchMarketSnapshot = {
     { label: 'CBD净有效租金', value: '237.612 元/㎡/月', detail: quarterLabel },
     { label: 'CBD空置率', value: '14%', detail: quarterLabel },
   ],
-  sourceNote: '高力国际北京写字楼正式季度统计 · 测试底表',
+  sourceNote: '测试底表',
+  provenance: 'official_locked',
 };
 const source = { buildingId: 'third', buildingName: '望京大厦', title: '交通动线', excerpt: '地铁换乘站设有独立访客入口。',
   source: '租赁楼书 · 第 4 页' };
@@ -101,7 +103,8 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(chart?.chart).toMatchObject({
       categories: quarters, series: trend.series.slice(0, 2).map(({ name, values }) => ({ name, values })),
     });
-    expect(chart?.sourceNote).toBe(trend.sourceNote);
+    expect(chart).toMatchObject({ provenance: 'official_locked', sourcePeriods: quarters,
+      sourceNote: '高力国际正式季度数据 · 2025-Q4–2026-Q2 · 测试底表' });
     expect(chart?.metrics).toEqual(trend.headlineMetrics);
     const cost = deck.slides.find(s => s.kind === 'cost-model');
     expect(cost).toBeUndefined();
@@ -113,6 +116,23 @@ describe('Pitch Studio 策划和成稿', () => {
     expect(plan.slides.map(s => s.kind)).toEqual(['cover', 'comparison', 'freeform', 'cost-model']);
     expect(plan.slides[2].customTopic).toBe('交付与谈判风险');
     expect(plan.candidates).toHaveLength(3);
+  });
+
+  it('整稿保留已确认的同正文页和锁页，只合并自动新增的重复时间线', async () => {
+    const ports = fixture();
+    const plan = await planPitchOutline({ prompt }, ports);
+    const timeline = plan.slides.find(slide => slide.kind === 'timeline')!;
+    const deck = await generateDeckFromOutline({ ...plan, slides: [
+      timeline, { ...timeline, id: 'same-milestones', title: '工作安排与核验节点' },
+      { ...timeline, id: 'locked-milestones', title: '已确认的迁入安排', locked: true },
+    ] }, ports);
+    expect(deck.slides.map(({ id }) => id)).toEqual([timeline.id, 'same-milestones', 'locked-milestones']);
+    const [generatedTimeline] = deck.slides;
+    expect(generatedTimeline.kind).toBe('timeline');
+    const confirmed = new Set(deck.slides.map(({ id }) => id));
+    const duplicate = { ...generatedTimeline, id: 'automatic-timeline', title: '重复安排' };
+    const failed = { ...duplicate, id: 'failed-timeline', generationStatus: 'failed' as const };
+    expect(distinctGeneratedOfficePages([...deck.slides, duplicate, failed], confirmed)).toEqual([...deck.slides, failed]);
   });
 
   it('可从大纲生成执行摘要与双楼画册，并保留获权楼宇数据', async () => {

@@ -21,12 +21,16 @@ export function withoutStackingData(draft: PitchDraft): PitchDraft {
       if (page.kind === 'stacking-plan' || (handoff && page.handoffEvidence)) removed.add(page.id);
     }
   }
-  for (const page of draft.deck?.slides ?? []) {
-    if (page.kind === 'stacking-plan' || page.id.startsWith(historicalFloorPagePrefix)
+  const isStacking = (page: NonNullable<PitchDraft['deck']>['slides'][number]) =>
+    page.kind === 'stacking-plan' || page.id.startsWith(historicalFloorPagePrefix)
       || (handoff && page.id.startsWith('handoff-reference-'))
-      || /楼层销控来源快照|历史销控快照|floor availability snapshot|historical snapshot/i.test(page.sourceNote ?? '')) removed.add(page.id);
+      || /楼层销控来源快照|历史销控快照|floor availability snapshot|historical snapshot/i.test(page.sourceNote ?? '');
+  for (const page of draft.deck?.slides ?? []) {
+    if (isStacking(page)) removed.add(page.id);
   }
-  if (!handoff && !removed.size) return draft;
+  if (!handoff && !removed.size) {
+    return draft.regenerationCheckpoint?.deck.slides.some(isStacking) ? { ...draft, regenerationCheckpoint: undefined } : draft;
+  }
 
   function cleanPlan(plan?: PitchOutlinePlan) {
     if (!plan) return;
@@ -43,7 +47,7 @@ export function withoutStackingData(draft: PitchDraft): PitchDraft {
     : (draft.step === 'deck' || draft.step === 'outline') && !plan ? 'brief' : draft.step;
   const building = handoff?.source.kind === 'stacking-plan' ? handoff.source.buildingId : undefined;
   const pins = draft.pinnedBuildingIds?.filter(id => id !== building);
-  return { ...draft, step, plan, deck, generatedFrom: cleanPlan(draft.generatedFrom), matchesPlan: false,
+  return { ...draft, step, plan, deck, generatedFrom: cleanPlan(draft.generatedFrom), regenerationCheckpoint: undefined, matchesPlan: false,
     ...(handoff && { handoff: undefined, pinnedBuildingIds: pins?.length ? pins : undefined }),
     interview: draft.interview && handoff ? { ...draft.interview, prepared: undefined } : draft.interview,
     slideCount: deck?.slides.length ?? plan?.slides.length ?? 0,

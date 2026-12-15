@@ -22,7 +22,7 @@ const READ_ONLY_RPCS = new Set([
 ]);
 // These RPCs already persist authoritative evidence in the business transaction.
 const QUARTERLY_PUBLICATION_RPCS = ['publish_quarterly_metrics_v1', 'patch_published_building_metric_v1', 'rollback_quarterly_publish_v1'];
-const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'lease_expiry_review_save',
+const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'lease_expiry_review_save',
   'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1']);
 const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

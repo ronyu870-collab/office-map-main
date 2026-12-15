@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { adminRecoveryContracts } from './admin-recovery-contracts.mjs';
 
 const actor = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 const admin = actor(1);
@@ -50,8 +51,9 @@ export function seedCleanupContract(sql) {
   return before;
 }
 
-export function verifyDatabaseContracts(sql, before) {
+export async function verifyDatabaseContracts(sql, before, reconnect) {
   const json = query => JSON.parse(sql(query));
+  verifyTraceJobAggregation(sql);
   assert.deepEqual(json(archivalRows), { thread: null, request: null, draft: null });
   assert.equal(sql('select count(*) from private.legacy_ai_cleanup_archive_20261215'), '3');
   assert.equal(sql("select count(*) from public.pitch_v2_drafts where draft_id='replay-shared-draft'"), '1');
@@ -100,12 +102,26 @@ export function verifyDatabaseContracts(sql, before) {
   sql(`${claims(admin)}
     update public.site_system_config set value=jsonb_set(value,'{ai_entry}','"role_based"') where key='module_flags';
     update public.site_system_config set value=jsonb_set(value,'{editor,ai_chat}','true') where key='role_ai_policy';
-    insert into public.buildings(id,name,city,grade,submarket) values ('${building}','回归样本楼','北京','A','中关村');
     insert into public.stacking_plan_sources(id,building_id,title) values ('test-reviewed','${building}','样本来源');
     insert into public.stacking_plan_towers(id,building_id,code,display_name) values ('${tower}','${building}','T1','样本楼座');
     insert into public.stacking_plan_floors(id,tower_id,floor_code,level_order,source_id) values ('${floor}','${tower}','08',8,'test-reviewed');
     insert into public.stacking_plan_spaces(id,floor_id,unit_code,source_id) values ('${unit}','${floor}','0801','test-reviewed');
   `);
+  sql(`insert into auth.audit_log_entries(id,payload,created_at) values
+    (gen_random_uuid(),'{"action":"login","user_id":"${admin}"}',now()),
+    (gen_random_uuid(),'{"action":"login","user_id":"${editor}"}',now()),
+    (gen_random_uuid(),'{"action":"login","user_id":"${viewer}"}',now())`);
+  assert.equal(sql(`select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname in ('public','private') and p.prosrc like '%super_admin%'`), '0');
+  const audit = 'select user_id from public.admin_get_auth_audit_logs(p_exclude_admins=>true) order by user_id';
+  assert.equal(sql(asUser(admin, audit)), editor + '\n' + viewer);
+  assert.throws(() => sql(asUser(editor, audit)), /forbidden/);
+  verifyInventoryAccess(sql);
+  verifyActiveAssignments(sql);
+  sql(adminRecoveryContracts);
+  console.log('P1-10: atomic batch undo, cleanup recovery, version checks and quarter notification receipts passed');
+  // Release transaction-local recovery and RLS plans before the knowledge RPCs.
+  await reconnect?.();
   const material = actor(75);
   sql(asUser(admin, `select public.admin_ledger_write_v1('standalone','${material}',
     '{"building_id":"${building}","content":"中央空调","filename":"样本.md"}')`));
@@ -168,6 +184,9 @@ export function verifyDatabaseContracts(sql, before) {
         and h.record_source='history' and h.source_record_id='${historyDeal}';
   `);
   assert.equal(sql('select count(*) from private.ai_lease_verified_duplicates'), '1');
+  // Native psql already opens a fresh session per call. Release the WASM
+  // backend's cached trigger plans before exercising the nested expiry views.
+  await reconnect?.();
   const date = "'2026-12-15'::date";
   const expiry = (id, tail = '') => json(asService(`select public.lease_expiry_context_list('${id}',${date}${tail})`));
   const reviewList = tail => json(asService(`select public.lease_expiry_review_list('${admin}',${date}${tail})`));
@@ -194,7 +213,7 @@ export function verifyDatabaseContracts(sql, before) {
   const snapshotCall = (args, source) => `public.ai_lease_research_snapshot(${args}${source ? "," + source : ""})`;
   const adminLease = source => json(asService(`select ${snapshotCall(adminLeaseArgs, source ? "'" + source + "'" : undefined)}`));
   // Use disposable rows and a fresh stats transaction to measure only the RPC.
-  const [historyCount, liveResult, historicalScans] = sql(`
+  const [historyCount, beforeScans, liveResult, afterScans] = sql(`
     begin;
     insert into public.lease_transactions_history(id,source_uid,company,new_building,sub_market,
       transaction_year,transaction_quarter,transaction_date,area_sqm,quality_status)
@@ -203,6 +222,7 @@ export function verifyDatabaseContracts(sql, before) {
     select count(*) from public.lease_transactions_history;
     commit;
     begin;
+    select seq_scan+idx_scan from pg_stat_xact_user_tables where relid='public.lease_transactions_history'::regclass;
     set local plan_cache_mode='force_generic_plan';
     set local role service_role;
     select ${snapshotCall(adminLeaseArgs)};
@@ -214,7 +234,7 @@ export function verifyDatabaseContracts(sql, before) {
   assert.equal(JSON.parse(liveResult).over_limit, undefined);
   assert.deepEqual(JSON.parse(liveResult).sources, ['live']);
   assert.deepEqual(JSON.parse(liveResult).rows.map(row => row.id), ['live:' + updated.id]);
-  assert.equal(historicalScans, '0');
+  assert.equal(Number(afterScans) - Number(beforeScans), 0);
   for (const source of ['history', 'combined']) assert.deepEqual(adminLease(source), { allowed: true, over_limit: true });
   assert.deepEqual(adminLease('live'), JSON.parse(liveResult));
   sql("delete from public.lease_transactions_history where source_uid like 'replay-over-limit-%'");
@@ -237,6 +257,7 @@ export function verifyDatabaseContracts(sql, before) {
 
   const search = (query, id, history = false) => sql(asService(
     `select * from public.search_standard_company_registry_v1('${query}',8,${history},'${id}','${id}')`));
+  verifyFastRegistry(sql, search, updated.id);
   sql(asService('select public.seed_standard_company_registry_from_leases_v1()'));
   assert.equal(sql("select visibility_scope from public.standard_company_registry where canonical_name='霜原咨询有限公司'"), 'admin_history');
   assert.equal(sql("select visibility_scope||':'||hit_count from public.standard_company_registry where canonical_name='北京东篱智造有限公司'"), 'shared:1');
@@ -324,4 +345,243 @@ export function verifyDatabaseContracts(sql, before) {
   assert.ok(afterStaleRevision.rows.some(row => row.id === 'history:' + oldAlias));
   assert.ok(afterStaleRevision.links.every(link => link.history !== 'history:' + oldAlias));
   console.log('P1-04: a stale duplicate remains tied to the superseded record and does not suppress the history row');
+  verifyTraceSigningFailure(sql);
+}
+
+const supply = actor(91);
+const departing = actor(92);
+const existingMaterial = actor(93);
+
+function insertMaterial(id, visibility) {
+  const hash = id.replaceAll('-', '').repeat(2);
+  return `insert into public.building_sales_materials(id,building_id,title,source,original_name,storage_path,mime_type,
+    file_size,source_sha256,extraction_sha256,extraction,status,published_at,content_types,markdown_body
+    ${visibility ? ',ai_visibility' : ''})
+    values('${id}','${building}','样本','隔离测试','样本.md','${building}/${id}/original.md','text/markdown',
+      8,'${hash}','${hash}','{"extraction":{"method":"markdown_direct","source_sha256":"${hash}"}}',
+      'ready',now(),array['brochure'],'样本'${visibility ? ",'all'" : ''}) returning ai_visibility`;
+}
+
+export function seedVisibilityUpgrade(sql) {
+  sql(`insert into public.buildings(id,name,city,grade,submarket) values ('${building}','回归样本楼','北京','A','中关村')`);
+  assert.equal(sql(insertMaterial(existingMaterial, true)), 'all');
+}
+
+function verifyInventoryAccess(sql) {
+  assert.equal(sql(`select ai_visibility from public.building_sales_materials where id='${existingMaterial}'`), 'all');
+  assert.equal(sql(insertMaterial(actor(94), false)), 'admin_only');
+  sql(`insert into public.building_metrics(building_id,record_year,record_quarter,is_locked,net_effective_rent)
+         values ('${building}',2026,2,true,350),('${building}',2026,3,false,211);
+       insert into public.building_current_data(building_id) values ('${building}');
+       insert into public.building_display_overrides(building_id,field_name,display_label,display_value)
+         values ('${building}','grade','等级','A');
+       insert into public.building_brochure_data(building_id,name_cn) values ('${building}','回归样本楼');
+       insert into public.future_supplies(id,name,location_lng,location_lat,is_entered_market)
+         values ('${supply}','跨季度项目',116,40,false);
+       insert into public.announcements(content) values ('业务通知样本');
+       insert into public.building_assignments(building_id,project_name,user_id,user_name)
+         values ('${building}','回归样本楼','${editor}','编辑');`);
+  const inventory = `select
+    (select count(*) from public.buildings where id='${building}'),
+    (select count(*) from public.building_metrics where building_id='${building}'),
+    (select count(*) from public.building_current_data where building_id='${building}'),
+    (select count(*) from public.building_display_overrides where building_id='${building}'),
+    (select count(*) from public.building_brochure_data where building_id='${building}'),
+    (select count(*) from public.future_supplies where id='${supply}'),
+    (select count(*) from public.announcements where content='业务通知样本'),
+    (select count(*) from public.building_assignments where building_id='${building}')`;
+  const counts = id => sql(asUser(id, inventory));
+  const none = '0|0|0|0|0|0|0|0';
+  for (const id of [admin, editor, viewer]) {
+    const allowed = id === viewer ? '1|2|1|1|1|1|1|0' : '1|2|1|1|1|1|1|1';
+    assert.equal(counts(id), allowed);
+    assert.equal(sql(`set role authenticated; set request.jwt.claims='{"sub":"${id}"}'; ${inventory}`), none);
+    for (const [table, key, field, restricted, restored] of [
+      ['public.user_roles', 'user_id', 'is_offboarded', 'true', 'false'],
+      ['auth.users', 'id', 'banned_until', "'infinity'", 'null'],
+      ['auth.users', 'id', 'raw_app_meta_data', `'{"must_change_password":true}'`, "'{}'"],
+      ['auth.sessions', 'id', 'not_after', "'-infinity'", 'null'],
+      ['public.user_roles', 'user_id', 'session_id', 'null', `'${id}'`],
+    ]) {
+      const set = value => sql(`update ${table} set ${field}=${value} where ${key}='${id}'`);
+      set(restricted);
+      assert.equal(counts(id), none, `${id} ${field}`);
+      set(restored);
+      assert.equal(counts(id), allowed);
+    }
+  }
+  const business = enabled => sql(`${claims(admin)} update public.site_system_config
+    set value=jsonb_set(value,'{editor,business_read}','${enabled}') where key='role_ai_policy'`);
+  business(false);
+  assert.equal(counts(editor), none);
+  business(true);
+  const args = `'${admin}','${admin}','${admin}'`;
+  const snapshot = JSON.parse(sql(asService(`select public.pitch_query_snapshot_read(${args},
+    public.pitch_query_authority(${args})->>'permission_revision',array['netEffectiveRent'],
+    '[{"year":2026,"quarter":2},{"year":2026,"quarter":3}]','tracked',null,array['${building}']::uuid[])`)));
+  assert.deepEqual(snapshot.rows[0].metrics.map(metric => metric.values.netEffectiveRent), ['350']);
+  console.log('P1-8: 6 inventory tables + scoped assignments, 3 roles, revoked sessions, ban, departure, password and access switch; default admin_only, existing all retained; locked pitch rows only');
+}
+
+function verifyFastRegistry(sql, search, revisedId) {
+  // Run before any explicit reseed. The revision above must have removed its
+  // superseded contribution and inserted precisely one active observation.
+  assert.equal(search('东篱现场', viewer), '北京东篱智造有限公司');
+  assert.equal(search('北京冬篱', editor), '北京东篱智造有限公司');
+  assert.equal(search('南冥线索', viewer, true), '');
+  assert.equal(search('南冥线索', admin, true), '北京东篱智造有限公司');
+  assert.equal(sql(asService(`select * from public.search_standard_company_registry_v1(
+    '南冥线索',8,true,'${admin}','${viewer}')`)), '');
+  assert.equal(sql(`select live_hits,history_hits from public.standard_company_registry
+    where canonical_name='北京东篱智造有限公司'`), '1|1');
+  assert.equal(sql(`select count(*) from pg_indexes where schemaname='public' and tablename='standard_company_registry'
+    and indexdef like '%gin_trgm_ops%' and indexname in ('registry_keys_trgm','registry_history_keys_trgm')`), '2');
+  assert.throws(() => sql(asService('select * from private.registry_lease_terms')), /permission denied/);
+  const scans = `select sum(seq_scan+idx_scan) from pg_stat_xact_user_tables
+    where relid in ('public.lease_transactions'::regclass,'public.lease_transactions_history'::regclass)`;
+  const [before, shared, history, after] = sql(`begin; ${scans}; set local role service_role;
+    select * from public.search_standard_company_registry_v1('东篱');
+    select * from public.search_standard_company_registry_v1('南冥线索',8,true,'${admin}','${admin}');
+    reset role; ${scans}; rollback`).split('\n');
+  assert.equal(before, after);
+  assert.deepEqual([shared, history], ['北京东篱智造有限公司', '北京东篱智造有限公司']);
+  const result = sql(`begin;
+    update public.lease_transactions set company='远帆现场' where id='${revisedId}';
+    update public.lease_transactions_history set company='远帆归档' where id='${oldAlias}';
+    select count(*) from public.search_standard_company_registry_v1('东篱现场');
+    select count(*) from public.search_standard_company_registry_v1('远帆现场');
+    select count(*) from public.search_standard_company_registry_v1('远帆归档');
+    select count(*) from public.search_standard_company_registry_v1('远帆归档',8,true,'${admin}','${admin}');
+    delete from public.lease_transactions_history where id='${oldAlias}';
+    select count(*) from public.search_standard_company_registry_v1('远帆归档',8,true,'${admin}','${admin}');
+    rollback`);
+  assert.equal(result, '0\n1\n0\n1\n0');
+  console.log('P2-10: registry lookup scans neither lease table, live and admin-only terms track inserts, corrections and deletes');
+}
+
+function verifyActiveAssignments(sql) {
+  const quarterIndex = Number(sql(`select extract(year from d)::int*4 + extract(quarter from d)::int-1
+    from (select statement_timestamp() at time zone 'Asia/Shanghai' as d) t`));
+  const period = offset => [Math.floor((quarterIndex + offset) / 4), (quarterIndex + offset) % 4 + 1];
+  const [year, quarter] = period(-1);
+  sql(`delete from public.app_settings where key in ('current_submission_year','current_submission_quarter')`);
+  assert.equal(sql('select * from private.active_submission_period_v1()'), period(0).join('|'));
+  sql(`insert into public.app_settings(key,value) values ('current_submission_year','${year}'),('current_submission_quarter','${quarter}');
+    insert into auth.users(id,email) values ('${departing}','leaving@example.invalid');
+    insert into public.user_roles(user_id,role) values ('${departing}','editor')
+      on conflict(user_id) do update set role='editor';
+    insert into public.building_assignments(building_id,project_name,user_id,user_name)
+      values ('${building}','回归样本楼','${departing}','原负责人');`);
+  assert.equal(sql('select * from private.active_submission_period_v1()'), period(-1).join('|'));
+  const insertOwner = offset => sql(`insert into public.future_supply_assignments(future_supply_id,user_id,record_year,record_quarter)
+    values('${supply}','${departing}',${period(offset)})`);
+  for (const offset of [-2, -1, 0]) insertOwner(offset);
+  const release = () => JSON.parse(sql(asUser(admin,
+    `select public.offboard_user_and_release_assignments_v1('${departing}','离职','isolation')`)));
+  const remaining = () => sql(`select record_year,record_quarter,user_id from public.future_supply_assignments
+    where future_supply_id='${supply}' order by record_year,record_quarter`);
+  const historical = [...period(-2), departing].join('|');
+  assert.deepEqual(release(), { stockCount: 1, futureCount: 2 });
+  assert.equal(remaining(), historical);
+  insertOwner(-1);
+  const repeated = { stockCount: 1, futureCount: 3, alreadyOffboarded: true };
+  assert.deepEqual(release(), repeated);
+  assert.deepEqual(release(), repeated);
+  assert.equal(remaining(), historical);
+  assert.equal(sql(`select count(*) from public.audit_logs where action_type='USER_OFFBOARDED_AND_RELEASED'
+    and target_id='${departing}'`), '2');
+  const assign = (offset, owner) => sql(asUser(admin,
+    `select public.assign_projects_v1('future',array['${supply}']::uuid[],'${owner}',${period(offset)})`));
+  assert.throws(() => assign(-2, editor), /HISTORICAL_ASSIGNMENT/);
+  assert.throws(() => assign(-1, departing), /INVALID_OWNER/);
+  const assigned = JSON.parse(assign(-1, editor));
+  assert.equal(assigned.count, 1);
+  assert.match(assigned.batchId, /^[0-9a-f-]{36}$/);
+  assert.equal(remaining(), historical + '\n' + [year, quarter, editor].join('|'));
+  console.log('P1-9: Shanghai fallback, prior-quarter release, residual cleanup, idempotent audit, historical denial and reassignment passed');
+}
+
+export function seedLegacyTrace(sql, round) {
+  const legacy = { id: actor(80 + round), actor_id: editor, request_kind: 'qa', status: 'ok', latency_ms: 250,
+    slide_count: 0, failed_slide_count: 0, retry_count: 0, retry_reasons: [] };
+  sql(asService(`select public.record_ai_trace_v1('${JSON.stringify(legacy)}');`));
+}
+
+function verifyTraceJobAggregation(sql) {
+  assert.equal(sql("select to_regclass('public.ai_trace_runs') is null"), 't');
+  assert.equal(sql(`select count(*) from private.ai_trace_runs where id in ('${actor(81)}','${actor(82)}')`), '2');
+  assert.equal(sql("select relrowsecurity from pg_class where oid='private.ai_trace_runs'::regclass"), 't');
+  assert.throws(() => sql(asUser(editor, 'select * from private.ai_trace_runs')), /permission denied/);
+  assert.throws(() => sql(asService('select * from private.ai_trace_runs')), /permission denied/);
+  assert.throws(() => sql(asUser(editor, 'select public.admin_ai_trace_review_v1()')), /ADMIN_REQUIRED|permission denied/i);
+  assert.throws(() => sql(asService('select public.admin_ai_trace_review_v1()')), /permission denied/);
+  assert.throws(() => sql(asUser(admin, "select public.record_ai_trace_v1('{}')")), /permission denied/);
+
+  const firstJob = actor(84), secondJob = actor(85);
+  const trace = (id, page, status, owner = editor, job = firstJob, expected = 3, retried = false) => ({
+    id: actor(id), actor_id: owner, job_id: job, request_kind: 'ppt_generate', status,
+    latency_ms: 1000, slide_count: 1, retry_count: +retried, retry_reasons: [],
+    failed_slide_count: +(status === 'failed'), expected_slide_count: expected,
+    page_results: [{ page_number: page, status, retried }],
+  });
+  const recovered = trace(101, 2, 'ok');
+  recovered.page_results[0].page_token = 'slide-two';
+  const firstAttempt = trace(103, 3, 'failed');
+  firstAttempt.page_results[0].page_token = 'slide-two'; // A retry can follow page reordering.
+  const entries = [
+    [recovered, '8s'],
+    [trace(102, 1, 'ok', editor, firstJob, 3, true), '11s'],
+    [firstAttempt, '10s'],
+    [trace(104, 3, 'failed'), '9s'],
+    [trace(105, 1, 'ok', viewer, firstJob, 1), '7s'],
+    [trace(106, 1, 'ok', editor, secondJob, 2), '8d'],
+    [trace(107, 2, 'ok', editor, secondJob, 2), '7d -5s'],
+    [{ ...recovered, status: 'failed', failed_slide_count: 1, created_at: '2099-01-01' }, '1s'],
+  ].map(([row, age]) => `('${JSON.stringify(row)}'::jsonb,interval '${age}')`);
+  sql(asService(`select public.record_ai_trace_v1(payload || jsonb_build_object('created_at',now()-age))
+    from (values ${entries.join(',')}) as seeds(payload,age)`));
+
+  const board = (actorId = admin, filter = 'null', page = 0) => JSON.parse(sql(asUser(actorId,
+    `select public.admin_ai_trace_review_v1(7,null,null,0,0,${filter},${page})`)));
+  const result = board();
+  assert.equal(result.job_total, 3);
+  assert.deepEqual(result.jobs.map(({ job_id, actor_id, latency_ms, status, successful_pages, failed_pages, remaining_pages, retry_rate }) => ({
+    job_id, actor_id, latency_ms, status, successful_pages, failed_pages, remaining_pages, retry_rate,
+  })), [
+    { job_id: firstJob, actor_id: viewer, latency_ms: 1000, status: 'ok',
+      successful_pages: 1, failed_pages: 0, remaining_pages: 0, retry_rate: 0 },
+    { job_id: firstJob, actor_id: editor, latency_ms: 4000, status: 'partial',
+      successful_pages: 2, failed_pages: 1, remaining_pages: 0, retry_rate: 0.66667 },
+    { job_id: secondJob, actor_id: editor, latency_ms: 86406000, status: 'ok',
+      successful_pages: 2, failed_pages: 0, remaining_pages: 0, retry_rate: 0 },
+  ]);
+  assert.equal(board(admin, "'" + editor + "'").job_total, 2);
+  assert.equal(board(admin, 'null', 1).jobs.length, 0);
+  assert.equal(sql(`select count(*) from private.ai_trace_runs where id='${recovered.id}'`), '1');
+  assert.equal(JSON.parse(sql(asUser(admin, 'select public.admin_ai_trace_review_v1()'))).job_total, 3);
+
+  console.log('P2-4: legacy rows preserved on both upgrades, 3 actor-scoped jobs, cross-window span and latest-page retry metrics verified');
+}
+
+function verifyTraceSigningFailure(sql) {
+  const deliveryJob = actor(86);
+  const deliveryAttempt = {
+    id: actor(108), actor_id: editor, job_id: deliveryJob, request_kind: 'ppt_generate', status: 'failed',
+    latency_ms: 1000, slide_count: 2, failed_slide_count: 0, expected_slide_count: 2, retry_count: 0, retry_reasons: [],
+    page_results: [1, 2].map(page_number => ({ page_number, status: 'ok', retried: false })),
+  };
+  sql(asService(`select public.record_ai_trace_v1('${JSON.stringify(deliveryAttempt)}'::jsonb
+    || jsonb_build_object('created_at', now()-interval '2 seconds'))`));
+  const deliveryMetrics = () => {
+    const { jobs } = JSON.parse(sql(asUser(admin, 'select public.admin_ai_trace_review_v1()')));
+    const { status, successful_pages, failed_pages, remaining_pages, retry_rate } = jobs.find(job => job.job_id === deliveryJob);
+    return { status, successful_pages, failed_pages, remaining_pages, retry_rate };
+  };
+  const pages = { successful_pages: 2, failed_pages: 0, remaining_pages: 0 };
+  assert.deepEqual(deliveryMetrics(), { ...pages, status: 'partial', retry_rate: 0 });
+  const retry = { ...deliveryAttempt, id: actor(109), status: 'ok', slide_count: 1, retry_count: 1,
+    page_results: [{ page_number: 2, status: 'ok', retried: true }] };
+  sql(asService(`select public.record_ai_trace_v1('${JSON.stringify(retry)}')`));
+  assert.deepEqual(deliveryMetrics(), { ...pages, status: 'ok', retry_rate: 0.5 });
+  console.log('P2-4: signing failure retains successful page counts and retry recovers the job');
 }

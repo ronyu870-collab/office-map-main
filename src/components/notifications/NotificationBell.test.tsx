@@ -31,7 +31,8 @@ const quarter = make('quarter_open', '新季度开放');
 const feedback = make('admin_feedback', '收到用户反馈', 3);
 const request = vi.fn();
 let realtimeRefresh: (() => Promise<unknown>) | undefined;
-let rows: ReturnType<typeof make>[];
+type Row = ReturnType<typeof make> & { quarter_buildings?: { id: string; name: string; target_href: string }[] };
+let rows: Row[];
 function mount(header = false) {
   return render(<SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
     {header ? <AppHeader title="业务页" /> : <NotificationBell />}
@@ -115,6 +116,23 @@ describe('NotificationBell', () => {
     expect(request).toHaveBeenCalledWith('/api/notifications', expect.objectContaining({ method: 'POST', body: '{"all":true}' }));
     expect(within(dialog).getByRole('button', { name: '全部标为已读' })).toBeDisabled();
     expect(mocks.push).not.toHaveBeenCalled();
+  });
+
+  it('shows three named open projects and marks the reminder read before opening the selected building', async () => {
+    const buildings = ['国贸一期', '数码大厦', '东郊产业园'].map((name, index) => ({
+      id: 'project-' + index, name, target_href: '/update?buildingId=project-' + index + '&kind=' + (index === 2 ? 'future' : 'stock'),
+    }));
+    rows = [{ ...quarter, summary: '名下还有 7 栋楼宇待提交', target_href: buildings[0].target_href, quarter_buildings: buildings }];
+    mount();
+    const dialog = within(await openInbox());
+    expect(dialog.getByText('名下还有 7 栋楼宇待提交')).toBeVisible();
+    for (const building of buildings) {
+      expect(dialog.getByRole('link', { name: building.name })).toHaveAttribute('href', building.target_href);
+    }
+    fireEvent.click(dialog.getByRole('link', { name: buildings[2].name }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(buildings[2].target_href));
+    expect(request).toHaveBeenLastCalledWith('/api/notifications',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ id: quarter.id }) }));
   });
 
   it.each(['viewer', 'editor'])('hides admin feedback and its unread indicator for %s', async role => {

@@ -1,15 +1,15 @@
+import { randomUUID } from 'node:crypto';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
 import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
 import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
 import { pitchRetrievedEvidencePageId } from '@/src/lib/pitch-v2/retrieved-evidence-page';
 import { pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
-import { cleanPitchText } from '@/src/lib/pitch-v2/intake';
 import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
 import { pitchFallbackPageIds, type PitchGenerationEvent, type PitchGenerationProgress } from '@/src/lib/pitch-v2/generation-stream';
 import { pitchFailure, pitchBriefWriting, pitchEvidenceDirection, pitchJson, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { generateRequestSchema, outlineEvidenceTopic } from '@/src/lib/pitch-v2/outline-types';
 import { planPitchOutline, type PitchGeneratedSources } from '@/src/lib/pitch-v2/planner';
-import { issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt, retainVerifiedOfficialPitchPages } from '@/src/lib/pitch-v2/server-source-receipt';
 import { revalidatePropertyMedia, applyRegeneratedPitchOutline, canRegeneratePitchSlide, mergeRegeneratedPitchDeck } from '@/src/lib/pitch-v2/regenerate';
 import { refinePitchDeck } from '@/src/lib/pitch-v2/refine';
 import { checkPitchAuthority } from '@/src/lib/pitch-v2/server-data';
@@ -19,7 +19,7 @@ import { PitchWriteError } from '@/src/lib/pitch-v2/writing-batches';
 import { hasPitchVisualRegression } from '@/src/lib/pitch-v2/visual-audit';
 
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+export const maxDuration = 130;
 
 export const POST = withPitchRequest(async context => {
   const input = generateRequestSchema.safeParse(await context.request.json().catch(() => null));
@@ -31,7 +31,12 @@ export const POST = withPitchRequest(async context => {
   const applyEditedOutline = 'applyEditedOutline' in data && data.applyEditedOutline;
   const submittedPlan = 'plan' in data && data.plan ? paginateCandidatePages(data.plan) : undefined;
   const existing = retry ?? regeneration;
+  const jobId = data.jobId ?? (retry ? undefined : randomUUID());
+  const trace = context.trace = startAiTrace(context, 'ppt_generate', jobId ? { jobId } : undefined);
+  if (existing || submittedPlan) trace.target(existing?.deck.slides ?? submittedPlan!.slides, retry?.retrySlideId);
+  if (retry) trace.retry(retry.retrySlideId, 'manual');
   const previous = existing && readPitchSourceReceipt(existing.deck, context.actor.actorId);
+  if (existing) existing.deck = retainVerifiedOfficialPitchPages(existing.deck, previous);
   if (retry) {
     const original = retry.deck.slides.find(page => page.id === retry.retrySlideId);
     const draft = submittedPlan?.slides.find(page => page.id === retry.retrySlideId);
@@ -52,9 +57,6 @@ export const POST = withPitchRequest(async context => {
       throw new Error('PITCH_SOURCE_CHANGED');
     }
   }
-  const trace = context.trace = startAiTrace(context, 'ppt_generate');
-  if (existing || submittedPlan) trace.target(existing?.deck.slides ?? submittedPlan!.slides, retry?.retrySlideId);
-  if (retry) trace.retry(retry.retrySlideId, 'manual');
   const acceptsStream = context.request.headers.get('accept')?.split(',').some(value =>
     value.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream');
   const run = async (signal: AbortSignal, onProgress?: (event: PitchGenerationProgress) => Promise<void>) => {
@@ -129,6 +131,7 @@ export const POST = withPitchRequest(async context => {
         await checkReference(reference);
       }
       await onProgress(event);
+      if (event.type === 'slide_ready') trace.ready(event.slideId);
     });
     const visual = protectedPlan.modelWithheld ? undefined : pitchVisualWriting(context, protectedPlan.scenario, modelDeadline);
     const generated = await generateDeckFromOutline(protectedPlan, ports, {
@@ -136,8 +139,8 @@ export const POST = withPitchRequest(async context => {
       onPageRetry: trace.retry,
       onPageFallback: (id, reason) => {
         trace.fail(id, reason);
-        const pageId = cleanPitchText(id).text || 'redacted';
-        console.warn(JSON.stringify({ event: 'pitch_page_fallback', pageId, reason }));
+        const pageNumber = protectedPlan.slides.findIndex(page => page.id === id) + 1 || undefined;
+        console.warn(JSON.stringify({ event: 'pitch_page_fallback', jobId, pageNumber, reason }));
       },
       writeVisualCompression: visual?.compress, splitVisualPage: visual?.split, allowVisualSplit: !existing,
       excludeMediaUrls: existing?.deck.slides.filter(slide => retry ? slide.id !== retry.retrySlideId : immutable.has(slide.id) || !planIds.has(slide.id))
@@ -148,7 +151,8 @@ export const POST = withPitchRequest(async context => {
     if (regeneration) {
       if (applyEditedOutline) {
         const updated = applyRegeneratedPitchOutline(regeneration.deck, generated, immutable);
-        const signed = issuePitchRegenerationReceipt(updated, protectedPlan, sources, context.actor.actorId, previous);
+        const freshPageIds = new Set(generated.slides.filter(page => !immutable.has(page.id)).map(page => page.id));
+        const signed = issuePitchRegenerationReceipt(updated, protectedPlan, sources, context.actor.actorId, previous, freshPageIds);
         readPitchSourceReceipt(signed, context.actor.actorId);
         return { plan, deck: signed };
       }
@@ -185,21 +189,15 @@ export const POST = withPitchRequest(async context => {
     return { plan, deck: signed };
   };
 
-  const completed = async (deck: PitchDeck) => {
+  const recordDeck = (deck: PitchDeck) => {
     trace.target(deck.slides, retry?.retrySlideId);
     trace.result(deck);
-    await trace.finish('ok');
   };
   if (!acceptsStream) {
     const signal = outlineOnly ? context.request.signal : AbortSignal.any([context.request.signal, AbortSignal.timeout(110_000)]);
-    try {
-      const result = await run(signal);
-      await completed(result.deck);
-      return pitchJson(outlineOnly ? result.deck : result);
-    } catch (error) {
-      await trace.finish('failed');
-      throw error;
-    }
+    const result = await run(signal);
+    recordDeck(result.deck);
+    return pitchJson(outlineOnly ? result.deck : result);
   }
 
   const controller = new AbortController();
@@ -238,9 +236,10 @@ export const POST = withPitchRequest(async context => {
         }
       }
       await send({ type: 'done', deck, ...(!outlineOnly && { plan }) });
-      await completed(deck);
+      recordDeck(deck);
+      trace.finish('ok');
     } catch (error) {
-      await trace.finish('failed');
+      trace.finish('failed');
       if (!controller.signal.aborted && !requestSignal.aborted) {
         controller.abort(error);
         const failure = pitchFailure(error);

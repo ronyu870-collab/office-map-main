@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import Link from 'next/link'
 import { Plus, Search } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
 import { baselineGrade, gradeGroups, gradeLabels } from '@/src/lib/buildings/baselineSort'
@@ -9,7 +10,7 @@ import { BuildingForm } from './buildings/BuildingForm'
 import { BuildingMedia } from './buildings/BuildingMedia'
 import { KnowledgeLedger } from './buildings/KnowledgeLedger'
 import { QuarterlyReportPublishPanel } from './quarterly-report/QuarterlyReportPublishPanel'
-import { type Building, type Directory, grades, root, useRead } from './buildings/model'
+import { type Building, type Directory, grades, ledgerHref, root, useRead } from './buildings/model'
 import s from './buildings/workspace.module.css'
 
 export function matchesGap(b: Building, gap: string) {
@@ -21,14 +22,14 @@ export function matchesGap(b: Building, gap: string) {
 
 type DirectoryTab = 'buildings' | 'pipeline' | 'library'
 
-export function BuildingsAndMaterialsWorkspace({ tab, filter, quarter }: {
-  tab: DirectoryTab | 'quarterly-reports'; filter: string | null; quarter?: string | null
+export function BuildingsAndMaterialsWorkspace({ tab, filter, quarter, ledgerBuildingId }: {
+  tab: DirectoryTab | 'quarterly-reports'; filter: string | null; quarter?: string | null; ledgerBuildingId?: string | null
 }) {
   return tab === 'quarterly-reports' ? <QuarterlyReportPublishPanel initialQuarter={quarter} />
-    : <BuildingDirectoryWorkspace tab={tab} filter={filter} />
+    : <BuildingDirectoryWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId} />
 }
 
-function BuildingDirectoryWorkspace({ tab, filter }: { tab: DirectoryTab; filter: string | null }) {
+function BuildingDirectoryWorkspace({ tab, filter, ledgerBuildingId }: { tab: DirectoryTab; filter: string | null; ledgerBuildingId?: string | null }) {
   const pipeline = tab==='pipeline'
   const read=useRead<Directory>(root+(pipeline?'/pipeline':''))
   const [search,setSearch]=useState('')
@@ -53,7 +54,7 @@ function BuildingDirectoryWorkspace({ tab, filter }: { tab: DirectoryTab; filter
     setSelected(id);setModal(undefined);setDirty(false)
     setMessage(pipeline ? '已转为存量楼宇，可在填报管理中查看' : '档案已保存')
   }
-  if(tab==='library') return <KnowledgeLedger buildings={projects}/>
+  if(tab==='library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId}/>
   return <div className={s.workspace}>
     <div className={s.toolbar}>
       <div className={s.search}><Search size={17}/><input type="search" aria-label="检索楼宇" placeholder="楼宇、曾用名或地址"
@@ -92,6 +93,7 @@ function BuildingDirectoryWorkspace({ tab, filter }: { tab: DirectoryTab; filter
           </aside>
           <article className={s.panel}>
             <div className={s.between}><h2>{current.name}</h2><span>{current.assignee ? '填报负责人　'+current.assignee : '尚未分配负责人'}</span></div>
+            <Link className={s.ledgerLink} href={ledgerHref(current.id)}>查看本楼资料与招商附件台账 →</Link>
             {gap==='missing_area' && !(Number(current.total_area)>0) && <p className={s.warn}>最近一期总面积缺失，请到填报管理核对季度数据。</p>}
             <BuildingForm key={current.id+current.revision} row={current} people={data.people} onSave={saved} onDirty={setDirty}/>
             <BuildingMedia key={current.id} id={current.id}/>

@@ -103,13 +103,17 @@ it.each([390, 1440])('%ipx 可取消生成、重试回退页并预览和撤销�
   fireEvent.click(screen.getByRole('button',{name:'取消生成'}));
   await waitFor(()=>expect(requests[1].signal?.aborted).toBe(true));
   expect((await store.loadDraft('stream'))?.deck?.slides).toEqual([first]);
+  const { jobId } = JSON.parse(String(requests[0].body));
+  expect(jobId).toMatch(/^[a-f0-9-]{36}$/);
+  expect((await store.loadDraft('stream'))?.generationJobId).toBe(jobId);
   fireEvent.click(await screen.findByRole('button',{name:'生成 PPT'}));
   const retry=await screen.findByRole('button',{name:'重试第 2 页'});
   expect(requests.map(x=>JSON.parse(String(x.body)).pageId)).toEqual(['first','second','second','third']);
   fireEvent.click(screen.getByRole('button',{name:/^第 2 页 /}));
   fireEvent.click(retry);
   await screen.findByText('此页已重新生成。');
-  expect(JSON.parse(String(requests[4].body))).toMatchObject({retrySlideId:'second'});
+  expect(JSON.parse(String(requests[4].body))).toMatchObject({retrySlideId:'second',jobId});
+  expect(requests.map(item => JSON.parse(String(item.body)).jobId)).toEqual(Array(5).fill(jobId));
   expect(screen.queryByRole('button',{name:'重试第 2 页'})).toBeNull();
   fireEvent.click(screen.getByRole('button',{name:'撤销上一步'}));
   expect(screen.getByRole('button',{name:'重试第 2 页'})).toBeEnabled();
@@ -155,7 +159,7 @@ it('大纲调序后所有逐页请求都使用新顺序', async () => {
   for(const [,init] of fetcher.mock.calls) expect(JSON.parse(String(init.body)).plan.slides.map((s:PitchSlide)=>s.id)).toEqual(['second','first','third']);
 });
 
-it('从成稿返回大纲后提交当前锁页，拒绝锁页被覆盖的响应', async () => {
+it('从成稿返回大纲后锁页先核验，4xx 停止逐页重排并保留旧稿', async () => {
   const store = createPitchDraftStore(account);
   const locked = { ...second, locked: true, speakerNotes: '已确认的交接方式' };
   const original = { ...deck, slides: [first, locked, third] };
@@ -163,18 +167,154 @@ it('从成稿返回大纲后提交当前锁页，拒绝锁页被覆盖的响应'
   await store.saveDraft({ id: 'stream', title: original.title, step: 'deck', prompt: plan.prompt,
     plan, generatedFrom: plan, deck: original, scenario: 'project-review', matchesPlan: true });
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async () => Response.json({ ...original, title: editedTitle,
-    slides: [first, { ...locked, title: '被错误替换的页面' }, third] }));
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async (_url, input) => {
+    const body = JSON.parse(String(input.body));
+    return body.operation === 'prepare-regeneration' ? Response.json({ prepared: true })
+      : Response.json({ error: '没有权限更新此页，当前成稿已保留。' }, { status: 403 });
+  });
   vi.stubGlobal('fetch', fetcher);
   render(<PitchWorkbench userId={account} />);
   fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
   fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: editedTitle } });
   fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('当前成稿已保留');
-  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls.every(([url]) => url.endsWith('/generate-slide'))).toBe(true);
   expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({ plan: { title: editedTitle },
-    deck: original, regenerateLocked: true, applyEditedOutline: true });
+    retainedDeck: { slides: [locked] }, operation: 'prepare-regeneration' });
   expect((await store.loadDraft('stream'))?.deck?.slides[1]).toEqual(locked);
+});
+
+it('从大纲重做后保留锁页和手改内容，保存新季度数据和回执供下载', async () => {
+  const store = createPitchDraftStore(account);
+  const sourceRecordId = '11111111-1111-4111-8111-111111111111';
+  const official: PitchSlide = { id: first.id, kind: 'comparison', variant: 'matrix-table', title: '季度租金对比',
+    columns: [{ key: 'rent', label: '净有效租金' }], options: [{ name: '甲楼', values: { rent: 210 } }],
+    sourceKind: 'building', provenance: 'official_locked', sourcePeriods: ['2026-Q2'], sourceRecordId };
+  const officialPlan = { ...plan, scenario: 'site-selection',
+    slides: [{ id: official.id, kind: official.kind, variant: official.variant, title: official.title, purpose: '核对租金' }, ...plan.slides.slice(1)] } satisfies PitchOutlinePlan;
+  const locked = { ...second, locked: true, speakerNotes: '保留交接方式', sourceRecordId };
+  const manual = { ...third, title: '手改的交接清单', provenance: 'unverified' as const, sourceRecordId };
+  const original: PitchDeck = { ...deck, scenario: officialPlan.scenario, slides: [official, locked, manual],
+    sourceReceipt: 'previous-fixture', sourceRecordId };
+  const updated = { ...official, options: [{ name: '甲楼', values: { rent: 230 } }] };
+  const result: PitchDeck = { ...original, sourceReceipt: 'reissued-fixture',
+    slides: [updated, locked, { ...third, sourceRecordId }] };
+  await store.saveDraft({ id: 'stream', title: original.title, step: 'deck', prompt: officialPlan.prompt,
+    plan: officialPlan, generatedFrom: officialPlan, deck: original, scenario: officialPlan.scenario, matchesPlan: true });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async (url, init) => {
+    if (!url.endsWith('/generate-slide')) return new Response('PPTX');
+    const body = JSON.parse(String(init.body));
+    if (body.operation === 'prepare-regeneration') return Response.json({ prepared: true });
+    return Response.json({ ...result, slides: result.slides.filter(slide => slide.id === body.pageId) });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:fixture'), revokeObjectURL: vi.fn() }));
+  const saveFile = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '大纲' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '方案标题' }), { target: { value: '季度租金复核' } });
+  fireEvent.click(screen.getByRole('button', { name: '生成 PPT' }));
+  await screen.findByRole('navigation', { name: '切换页面' });
+  await waitFor(async () => expect((await store.loadDraft('stream'))?.deck).toMatchObject({
+    sourceReceipt: result.sourceReceipt, sourceRecordId, slides: [updated, locked, manual],
+  }));
+  const requests = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init.body)));
+  expect(requests.slice(1).map(item => item.pageId)).toEqual([first.id, third.id]);
+  expect(requests[1].prior).toMatchObject({ sourceReceipt: original.sourceReceipt, preserveScope: true, slideIds: [locked.id] });
+  expect(requests[2].prior).toMatchObject({ sourceReceipt: result.sourceReceipt, sourceRecordId });
+  fireEvent.click(screen.getByText('一键导出', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPTX' }));
+  await waitFor(() => expect(saveFile).toHaveBeenCalledOnce());
+  const download = fetcher.mock.calls.find(([url]) => url.endsWith('/download'));
+  expect(download && JSON.parse(String(download[1].body)).deck).toMatchObject({
+    sourceReceipt: result.sourceReceipt, slides: [updated, locked, manual],
+  });
+});
+
+it('已有锁页稿两次 5xx 后继续生成其余页，刷新只重试未完成页，最后替换整稿', async () => {
+  const store = createPitchDraftStore(account);
+  const locked = { ...second, locked: true, speakerNotes: '保留审阅笔记' };
+  const original = { ...deck, slides: [first, locked, third] };
+  const newPage = { ...third, id: 'new', title: '移交后的复核' };
+  const changed = { ...plan, title: '新版项目交接', slides: [plan.slides[2], plan.slides[0], { id: newPage.id, title: newPage.title,
+    kind: newPage.kind, variant: newPage.variant, purpose: '交接结束后核对凭证' }] };
+  await store.saveDraft({ id: 'stream', title: original.title, step: 'outline', prompt: plan.prompt,
+    plan: changed, generatedFrom: plan, deck: original, scenario: 'project-review', matchesPlan: false });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  let available = false;
+  const attempts: { id: string; jobId: string; index: number; attempt?: number }[] = [];
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async (url, init) => {
+    expect(url).toMatch(/\/generate-slide$/);
+    const body = JSON.parse(String(init.body));
+    if (body.operation === 'prepare-regeneration') return Response.json({ prepared: true });
+    attempts.push({ id: body.pageId, jobId: body.jobId, index: body.index, attempt: body.attempt });
+    if (!available && body.pageId === first.id) return new Response(null, { status: 503 });
+    const page = body.pageId === newPage.id ? newPage : original.slides.find(slide => slide.id === body.pageId);
+    return Response.json({ ...original, title: changed.title, slides: [page] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const view = render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('1 页未能生成，当前成稿已保留');
+  const checkpoint = await store.loadDraft('stream');
+  expect(checkpoint?.deck).toMatchObject(original);
+  expect(checkpoint?.regenerationCheckpoint?.deck.slides).toMatchObject([
+    third, locked, { id: first.id, generationStatus: 'failed' }, newPage,
+  ]);
+  expect(attempts.map(({ id, index, attempt }) => [id, index, attempt])).toEqual([
+    [third.id, 0, undefined], [first.id, 2, undefined], [first.id, 2, 2], [newPage.id, 3, undefined],
+  ]);
+  view.unmount();
+  available = true;
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
+  await screen.findByRole('navigation', { name: '切换页面' });
+  await waitFor(async () => {
+    const saved = await store.loadDraft('stream');
+    expect(saved?.regenerationCheckpoint).toBeUndefined();
+    expect(saved?.deck).toMatchObject({ title: changed.title, slides: [third, locked, first, newPage] });
+  });
+  expect(attempts.at(-1)).toMatchObject({ id: first.id, index: 2, jobId: checkpoint?.regenerationCheckpoint?.jobId });
+  expect(attempts).toHaveLength(5);
+});
+
+it('重排画布保留旧证据的位置和讲稿，使用预检回放的正式口径与重签回执', async () => {
+  const store = createPitchDraftStore(account);
+  const sourceRecordId = '55555555-5555-4555-8555-555555555555';
+  const oldReceipt = 'original.' + 'a'.repeat(43);
+  const preparedReceipt = 'prepared.' + 'b'.repeat(43);
+  const finalReceipt = 'final.' + 'c'.repeat(43);
+  const evidence: PitchSlide = { id: 'pitch-evidence-legacy', kind: 'freeform', variant: 'open-story', title: '季度行情',
+    locked: true, sourceRecordId, speakerNotes: '向客户解释样本范围', sourceNote: '未经核实的旧备注',
+    sections: [{ heading: '净有效租金', body: '2026-Q2 · 210 元/㎡/月' }],
+  };
+  const refreshed = { ...evidence, provenance: 'official_locked' as const, sourceKind: 'market' as const, sourcePeriods: ['2026-Q2'],
+    sourceNote: '高力国际正式季度数据 · 2026-Q2' };
+  const old = { ...deck, sourceRecordId, sourceReceipt: oldReceipt, slides: [first, evidence, third] };
+  const outline = { ...plan, slides: [plan.slides[0], { id: evidence.id, kind: evidence.kind, variant: evidence.variant,
+    title: evidence.title, purpose: '保留原始依据' }, plan.slides[2]] };
+  const edited = { ...outline, title: '季度行情与交接安排' };
+  await store.saveDraft({ id: 'stream', title: old.title, step: 'outline', prompt: edited.prompt, plan: edited,
+    generatedFrom: outline, deck: old, scenario: 'project-review', matchesPlan: false });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async (url, init) => {
+    expect(url).toMatch(/\/generate-slide$/);
+    const body = JSON.parse(String(init.body));
+    if (body.operation === 'prepare-regeneration') return Response.json({ prepared: true, sourceReceipt: preparedReceipt, refreshed: [refreshed] });
+    expect(body.prior.sourceReceipt).toBe(body.index === 0 ? preparedReceipt : finalReceipt);
+    const updated = body.pageId === first.id ? first : third;
+    return Response.json({ ...old, title: edited.title, sourceReceipt: finalReceipt, slides: [{ ...updated, sourceRecordId }] });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchWorkbench userId={account} />);
+  fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
+  await screen.findByRole('navigation', { name: '切换页面' });
+  await waitFor(async () => expect((await store.loadDraft('stream'))?.deck).toMatchObject({
+    title: edited.title, sourceReceipt: finalReceipt, slides: [first, refreshed, third],
+  }));
+  expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
 it('整套改稿展示流式进度，取消或中断都保留原稿，完成后等待预览确认', async () => {
@@ -236,6 +376,23 @@ it('单页重试再次降级时，保留手改页、重试入口和撤销记录'
   expect(field).toHaveValue(second.title);
   fireEvent.keyDown(screen.getByRole('main'),{key:'z',ctrlKey:true,shiftKey:true});
   expect(field).toHaveValue('手改后先核对交接凭证');
+});
+
+it('忠实排版的失败占位可在画布按原大纲直接重试', async () => {
+  const faithful = { ...plan, scenario: 'general-business', documentMode: 'faithful' } satisfies PitchOutlinePlan;
+  const failed = { ...second, generationStatus: 'failed', failureMessage: '本页排版超时，请单独重试。' } satisfies PitchSlide;
+  const original = { ...deck, scenario: faithful.scenario, slides: [first, failed, third] };
+  const fetcher = vi.fn<(url: string, input: RequestInit) => Promise<Response>>(async () =>
+    Response.json({ ...original, slides: [second], generation: { engineMode: 'structured' } }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<PitchStudioV2Preview initialDeck={original} initialActiveSlideId={second.id} downloadPlan={faithful} />);
+  const notice = screen.getByText('第 2 页未完成，可单独重试。').parentElement!;
+  fireEvent.click(within(notice).getByRole('button', { name: '重试本页' }));
+  await screen.findByText('此页已重新生成。');
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls[0][0]).toMatch(/\/generate-slide$/);
+  expect(JSON.parse(String(fetcher.mock.calls[0][1].body))).toMatchObject({ index: 1, pageId: second.id, plan: { documentMode: 'faithful' } });
+  expect(screen.queryByText(failed.failureMessage)).toBeNull();
 });
 
 it.each([390, 1440])('%ipx 应用之前可逐页切换两张改写页和一张新增页', async width => {
@@ -329,10 +486,10 @@ it.each(['成功', '再次失败', '内容不变'])('撤销 A 页楼图授权后
   await screen.findByText(outcome === '成功' ? '此页已重新生成。' : outcome === '再次失败'
     ? '本页仍未生成，当前编辑已保留。' : '此页没有需要应用的新改动。');
   const latest = () => changes.mock.calls.at(-1)![0];
-  expect(latest().slides).toEqual([cleanedA, outcome === '成功' ? retried.slides[1] : second, third]);
+  await waitFor(() => expect(latest().slides).toEqual([cleanedA, outcome === '成功' ? retried.slides[1] : second, third]));
   if (outcome === '成功') {
     fireEvent.click(screen.getByRole('button', { name: '撤销上一步' }));
-    expect(latest().slides).toEqual([cleanedA, second, third]);
+    await waitFor(() => expect(latest().slides).toEqual([cleanedA, second, third]));
   }
 });
 

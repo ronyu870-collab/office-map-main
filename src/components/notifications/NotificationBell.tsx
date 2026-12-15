@@ -2,7 +2,7 @@
 
 import { Bell, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import useSWR from 'swr';
 import { useAppSession } from '@/src/components/SessionProvider';
@@ -18,6 +18,7 @@ type Notification = {
   target_href: string;
   created_at: string;
   is_read: boolean;
+  quarter_buildings?: { id: string; name: string; target_href: string }[] | null;
 };
 type Receipt = { id: string } | { all: true };
 type Inbox = { notifications: Notification[]; unreadCount: number };
@@ -111,7 +112,7 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
     };
   }, [open]);
 
-  async function mark(item?: Notification) {
+  async function mark(item?: Notification, href = item?.target_href) {
     if (pending) return;
     setFailed(false);
     setPending(true);
@@ -121,15 +122,21 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
         if (!trigger.current) return;
         if (!item || item.category === 'lease_transfer_mention') window.dispatchEvent(new Event('colliers:inbox-read'));
       }
-      if (item) {
+      if (href) {
         setOpen(false);
-        router.push(item.target_href);
+        router.push(href);
       }
     } catch {
       setFailed(true);
     } finally {
       setPending(false);
     }
+  }
+
+  function openNotification(event: MouseEvent<HTMLAnchorElement>, item: Notification, href?: string) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void mark(item, href);
   }
 
   return <>
@@ -155,16 +162,25 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
         {!error && !data && <p role="status">正在加载提醒…</p>}
         {!error && data?.length === 0 && <p>暂时没有提醒</p>}
         <div className={styles.list}>
-          {data?.map(item => <a key={item.id} href={item.target_href} data-unread={!item.is_read}
-            onClick={event => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              void mark(item);
-            }}>
-            <span>{!item.is_read && <span className="sr-only">未读，</span>}{item.title}</span>
-            <time dateTime={item.created_at}>{clock.format(new Date(item.created_at))}</time>
-            {item.summary && <p>{item.summary}</p>}
-          </a>)}
+          {data?.map(item => {
+            const buildings = item.category === 'quarter_open'
+              ? item.quarter_buildings?.filter(building => /^\/update\?/.test(building.target_href)).slice(0, 3) : undefined;
+            return <div key={item.id} className={buildings?.length ? styles.quarterItem : undefined}>
+              <a className={styles.item} href={item.target_href} data-unread={!item.is_read}
+                onClick={event => openNotification(event, item)}>
+                <span>{!item.is_read && <span className="sr-only">未读，</span>}{item.title}</span>
+                <time dateTime={item.created_at}>{clock.format(new Date(item.created_at))}</time>
+                {item.summary && <p>{item.summary}</p>}
+              </a>
+              {!!buildings?.length && <p className={styles.projects}>
+                <span>含</span>
+                {buildings.map((building, index) => <span key={building.target_href}>
+                  <a href={building.target_href} onClick={event => openNotification(event, item, building.target_href)}>{building.name}</a>
+                  {index < buildings.length - 1 && '、'}
+                </span>)}
+              </p>}
+            </div>;
+          })}
         </div>
       </div>, document.body)}
   </>;

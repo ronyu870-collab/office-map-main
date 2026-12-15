@@ -48,6 +48,10 @@ const draftContentSchema = planRequestSchema.pick({
   deck: editable(pitchDeckSchema).optional(),
   activeSlideId: z.string().trim().min(1).optional().catch(undefined),
   generatedFrom: editable(pitchOutlinePlanSchema).optional(),
+  generationJobId: z.uuid().optional(),
+  regenerationCheckpoint: z.object({ jobId: z.uuid(), deck: pitchDeckSchema,
+    preparedRevision: z.string().regex(/^[\w-]{43}$/).optional(),
+  }).optional().catch(undefined),
   matchesPlan: z.boolean().optional(),
   briefChanged: z.literal(true).optional(),
   refineHistory: persistedRefineHistorySchema.optional().catch(undefined),
@@ -623,7 +627,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
         const original = current.drafts.find(item => item.id === id);
         if (!original) return { result: undefined };
         const title = `${original.title.slice(0, 68)}（副本）`;
-        return insert(current, { ...original, id: crypto.randomUUID(), title,
+        return insert(current, { ...original, id: crypto.randomUUID(), title, regenerationCheckpoint: undefined,
           deck: original.deck && { ...original.deck, title }, plan: original.plan && { ...original.plan, title },
         }, false, undefined, draftOrganization(current, id));
       }, true);

@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { authorizePlan } from '@/src/lib/intelligence/query/admission';
-import type { Quarter } from '@/src/lib/intelligence/query/contracts';
-import { parseQueryPlan } from '@/src/lib/intelligence/query/plan';
-import type { DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
-import { normalizeSnapshot } from '@/src/lib/intelligence/query/snapshotReader';
+import { authorizePlan } from '@/src/lib/business-core/authority/admission';
+import type { Quarter } from '@/src/lib/business-core/queries/contracts';
+import { parseQueryPlan } from '@/src/lib/business-core/queries/plan';
+import type { DataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
+import { normalizeSnapshot } from '@/src/lib/business-core/queries/snapshotReader';
 import { DocumentError } from '@/src/lib/intelligence/knowledge/safeArchive';
 import { pitchRpc, type PitchContext } from '../../pitch-shared/data/store';
 

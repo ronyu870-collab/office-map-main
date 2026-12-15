@@ -88,12 +88,13 @@ it('默认管理员走实际季度查询路径，返回楼宇、正式租金、�
   expect((await access(request('access'))).status).toBe(200);
   const res = await buildings(request('buildings?q=获权'));
   expect(res.status).toBe(200);
-  expect(await res.json()).toMatchObject({ buildings: [{ id: buildingId, effectiveRent: 210, vacancyRate: 0.1, quarterLabel: '2026-Q3' }] });
+  expect(await res.json()).toMatchObject({ buildings: [{ id: buildingId, effectiveRent: 210, vacancyRate: 0.1, quarterLabel: '2026-Q3', provenance: 'official_locked' }] });
   const client = { rpc: mocks.rpc, from: mocks.from } as unknown as Parameters<typeof loadDataAuthority>[0];
   const actor = identity();
   const req = request('plan');
   const authority = await loadDataAuthority(client, actor, req.signal, 'pitch');
   const trend = await createPitchDataPort({ client, userClient: client, actor, request: req, authority }).getMarketTrends(['CBD']);
+  expect(trend?.provenance).toBe('official_locked');
   expect(trend?.series).toEqual([
     { name: 'CBD', metric: 'rent', categories: ['2026-Q2', '2026-Q3'], values: [200, 210] },
     { name: 'CBD', metric: 'vacancy', categories: ['2026-Q2', '2026-Q3'], values: [0.1, 0.1] },
@@ -114,7 +115,7 @@ it('显式收窄字段和楼宇后仍可查目录，季度接口只请求获权�
   }));
 });
 
-it('默认管理员使用正式季度数据成稿，复核来源后导出 PPTX 和 PDF', async () => {
+it.each([['pptx', 'PK'], ['pdf', '%PDF']] as const)('默认管理员使用正式季度数据成稿，复核来源后导出 %s', async (format, signature) => {
   const planned = await plan(post('plan', { prompt: '用 CBD 正式季度租金和空置率制作市场简报', scenario: 'quarterly-brief' }));
   expect(planned.status).toBe(200);
   const outline = await planned.json();
@@ -122,11 +123,12 @@ it('默认管理员使用正式季度数据成稿，复核来源后导出 PPTX �
   expect(generated.status).toBe(200);
   const deck = await generated.json();
   expect(JSON.stringify(deck)).toContain('2026-Q3');
-  for (const [format, signature] of [['pptx', 'PK'], ['pdf', '%PDF']] as const) {
-    const result = await download(post('download', { plan: outline, deck, format }));
-    expect(result.status).toBe(200);
-    expect(Buffer.from(await result.arrayBuffer()).subarray(0, signature.length).toString()).toBe(signature);
-  }
+  expect(deck.slides).toEqual(expect.arrayContaining([expect.objectContaining({
+    provenance: 'official_locked', sourceNote: expect.stringContaining('高力国际正式季度数据'),
+  })]));
+  const result = await download(post('download', { plan: outline, deck, format }));
+  expect(result.status).toBe(200);
+  expect(Buffer.from(await result.arrayBuffer()).subarray(0, signature.length).toString()).toBe(signature);
 });
 
 it('拦截禁权、过期会话和自指模拟头，分开返回状态', async () => {

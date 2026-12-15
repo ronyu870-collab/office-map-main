@@ -1,4 +1,4 @@
-import type { QueryResult } from '../query/result';
+import type { QueryResult } from '../../business-core/queries/result';
 
 export const artifactLabels = { xlsx: 'Excel', csv_zip: 'CSV', png_zip: 'PNG', svg_zip: 'SVG', pdf: 'PDF', docx: 'Word', pptx: 'PPT' } as const;
 type Format = keyof typeof artifactLabels;

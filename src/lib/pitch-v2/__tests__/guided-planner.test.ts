@@ -181,7 +181,7 @@ describe('引导式开场与大纲', () => {
     }, ports());
     expect(plan.assumptions).toMatchObject({ termMonths: 24, areaSqm: 900 });
     expect(plan.briefMaterial?.monthlyBudget).toBe(300000);
-    expect(plan.dataNotes.join(' ')).toMatch(/换算为月度总额后有差异.*季度口径另列.*租期存在差异/);
+    expect(plan.dataNotes.join(' ')).toMatch(/换算为月度总额后有差异.*季度净有效租金另列.*租期存在差异/);
   });
 
   it('长材料重复、空白与机密段落截除后仍可直接生成', async () => {

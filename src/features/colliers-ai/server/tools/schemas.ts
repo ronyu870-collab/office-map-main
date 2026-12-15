@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { leasePlanSchema, profileFieldNames, quarterSchema } from '@/src/lib/business-core';
 import { hybridSearchInputSchema, knowledgeFiltersSchema, passageReadInputSchema } from '@/src/lib/shared-intelligence/knowledge';
-import { quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
+import { quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
 
 const names = z.array(z.string().trim().min(1).max(80)).min(1).max(20);
 const buildingIds = z.array(z.uuid()).min(1).max(20);

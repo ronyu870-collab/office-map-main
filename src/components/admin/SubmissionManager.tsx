@@ -13,6 +13,8 @@ import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
 import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
+import type { SupplySubmission } from './quarterly-report/model';
+import styles from './submission.module.css';
 import type { DictBundle } from "./types";
 import type { ColDef as AgColDef } from 'ag-grid-community';
 import { Button } from '@/src/components/ui';
@@ -127,13 +129,13 @@ function QuarterBar({ period }: { period: ReturnType<typeof useSubmissionPeriod>
 
   return (
     <section aria-label="季度切换" className="shrink-0 border-b border-slate-200 bg-[var(--cd-color-surface)] px-3 py-2 text-sm sm:px-5">
-      {configured.error && <ReadError message={`默认季度加载失败：${configured.error}；当前使用所选季度`} retry={configured.reload} />}
+      {configured.error && <ReadError message={configured.error} retry={configured.reload} />}
       {rollout.error && <ReadError message={`季度切换状态读取失败，暂不允许切换：${rollout.error}`} retry={rollout.reload} />}
       {rollout.data?.quarter_configuration_frozen && <div role="status" className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">季度切换暂时关闭，仍可保存草稿和提交。<button type="button" className="ml-2 underline" onClick={rollout.reload}>重新读取切换状态</button></div>}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <h2 className="font-semibold max-sm:sr-only">季度切换</h2>
         <div className="flex flex-wrap items-center gap-2">
-          <span>全员开放 {configured.data ? `${configured.data.year} Q${configured.data.quarter}` : '—'}</span>
+          {configured.data && <span>全员开放 {configured.data.year} Q{configured.data.quarter}</span>}
         <select
           disabled={saving || configured.loading || !!configured.error}
           aria-label="配置填报年份"
@@ -226,7 +228,7 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
     ...session, gradeSummary: describeUploadGrades(session.buildingIds, dicts.building_grades),
   })), [expandedSessions, dicts.building_grades]);
   const [expandedLoading, setExpandedLoading] = React.useState(false);
-  const historical = closedPeriod({year,quarter},configured.data);
+  const historical = closedPeriod({year,quarter},period.assignmentPeriod);
   const progressKey = `${year}:Q${quarter}:${historical ? 'history' : 'active'}`;
   const [kind,setKind] = React.useState<'regular'|'future'>('regular');
   const [showPeople,setShowPeople] = React.useState(false);
@@ -471,11 +473,11 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
   const visible = rows.filter(row => (!status || row.status === status) && (!grade || baselineGrade(row.grade) === grade)
     && (!market || (row.submarket?.trim() || '未分商圈') === market)
     && (!owner || (owner === 'none' ? !row.owners.length : row.owners.includes(owner))));
-  const selectClass = 'min-h-11 min-w-0 rounded-lg border border-slate-300 bg-white px-2';
+  const selectClass = 'min-h-11 min-w-0 rounded-lg border border-slate-300 bg-[var(--cd-color-surface)] px-2';
   const codes = Object.keys(statuses) as Status[];
   const reset = () => { setStatus(''); setGrade(''); setOwner(''); setMarket(''); };
   return <div className="space-y-4 text-sm text-slate-800">
-    <section aria-label="填报进度总览" className="flex flex-wrap items-center gap-x-6 gap-y-2">
+    <section aria-label="填报进度总览" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[var(--cd-radius-lg)] bg-[var(--cd-color-surface)] p-2 sm:px-4 sm:py-3">
       <div className="flex gap-1">
         {(['regular','future'] as const).map(key => <button key={key} aria-pressed={key === kind}
           className="min-h-11 rounded-lg px-3 aria-pressed:bg-[#003e7e] aria-pressed:font-semibold aria-pressed:text-white"
@@ -496,7 +498,7 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
           onClick={() => setStatus(status === code ? '' : code)}>{statuses[code].label} {rows.filter(row => row.status === code).length}</button>)}
       </div>}
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,28%)]">
-      <section className="min-w-0" aria-label="项目进度">
+      <section className={`${styles.readingSurface} min-w-0 px-3 py-2 sm:p-4`} aria-label="项目进度">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
           <select aria-label="大类" className={selectClass} value={grade} onChange={e => setGrade(e.target.value)}>
             <option value="">全部大类</option>{gradeGroups.map(g => <option key={g} value={g}>{gradeLabels[g]}</option>)}
@@ -547,7 +549,7 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
           <div className={'grid gap-2 sm:grid-cols-2 lg:grid-cols-1 '+(showPeople ? '' : 'max-lg:hidden')}>
             {stats.map(s => {
               const expanded = expandedUser === s.id && expandedKey === progressKey;
-              return <article key={s.id} className="min-w-0 rounded-lg bg-slate-50 px-3 pt-3">
+              return <article key={s.id} className="min-w-0 rounded-lg bg-[var(--cd-color-surface)] px-3 pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <button className="min-w-0 break-words text-left font-semibold text-[#003e7e]" onClick={() => setOwner(owner === s.id ? '' : s.id)}>
                     <MaskedText>{s.name}</MaskedText></button>
@@ -601,21 +603,21 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
 
   // AG Grid 列定义
   const dataColumns = React.useMemo<AgColDef[]>(() => [
-    { headerName: '#', field: 'index', width: 60, valueGetter: (params: any) => (params.node?.rowIndex ?? 0) + 1 },
-    { headerName:'直改', width:155, cellRenderer:(p:{data?:{building_id:string}})=>p.data?<a className="text-[#003e7e] hover:underline" href={directEdit(p.data.building_id,{year,quarter})}>去填报页直改 →</a>:null },
-    { headerName: '项目名称', field: 'building_id', width: 180, valueFormatter: (params: any) => dicts.buildings?.[params.value] || params.value?.slice(0, 8) || '-' },
+    { headerName: '项目名称', field: 'building_id', width: 152, pinned: 'left', lockPinned: true, lockPosition: 'left', valueFormatter: ({ value }) => dicts.buildings?.[value] || value?.slice(0, 8) || '-' },
+    { headerName: '#', field: 'index', width: 48, valueGetter: ({ node }) => (node?.rowIndex ?? 0) + 1 },
+    { headerName:'直改', width:88, sortable:false, cellRenderer:(p:{data?:{building_id:string}})=>p.data?<a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(p.data.building_id,{year,quarter})}>填报页 →</a>:null },
     ...attributionColumns(dicts),
-    { headerName: '总面积', field: 'total_area', width: 100, type: 'numericColumn', valueFormatter: (params: any) => params.value?.toLocaleString() ?? '-' },
-    { headerName: '报价租金', field: 'asking_rent', width: 100, type: 'numericColumn', valueFormatter: (params: any) => params.value?.toLocaleString() ?? '-' },
-    { headerName: '物业费', field: 'management_fee', width: 90, type: 'numericColumn', valueFormatter: (params: any) => params.value?.toLocaleString() ?? '-' },
-    { headerName: '表面租金', field: 'face_rent', width: 100, type: 'numericColumn' },
-    { headerName: '免租期', field: 'rent_free_period', width: 90, type: 'numericColumn' },
-    { headerName: '净有效租金', field: 'net_effective_rent', width: 110, type: 'numericColumn', cellStyle: { fontWeight: 'bold', color: '#003e7e' }, valueFormatter: (params: any) => params.value?.toFixed(1) ?? '-' },
-    { headerName: '空置率', field: 'vacancy_rate', width: 90, type: 'numericColumn', valueFormatter: (params: any) => params.value != null ? `${params.value}%` : '-' },
-    { headerName: '空置面积', field: 'vacant_area', width: 100, type: 'numericColumn', valueFormatter: (params: any) => params.value?.toLocaleString() ?? '-' },
-    { headerName: '业主', field: 'owner', width: 120 },
-    { headerName: '物业', field: 'property_management', width: 120 },
-    { headerName: '备注', field: 'notes', width: 150 },
+    { headerName: '总面积', field: 'total_area', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '报价租金', field: 'asking_rent', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '物业费', field: 'management_fee', width: 72, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '表面租金', field: 'face_rent', width: 84, type: 'numericColumn' },
+    { headerName: '免租期', field: 'rent_free_period', width: 72, type: 'numericColumn' },
+    { headerName: '净有效租金', field: 'net_effective_rent', width: 98, type: 'numericColumn', cellStyle: { fontWeight: 'bold', color: '#003e7e' }, valueFormatter: ({ value }) => value?.toFixed(1) ?? '-' },
+    { headerName: '空置率', field: 'vacancy_rate', width: 74, type: 'numericColumn', valueFormatter: ({ value }) => value != null ? `${value}%` : '-' },
+    { headerName: '空置面积', field: 'vacant_area', width: 88, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '业主', field: 'owner', width: 94 },
+    { headerName: '物业', field: 'property_management', width: 94 },
+    { headerName: '备注', field: 'notes', width: 114 },
   ], [dicts,year,quarter]);
 
   const userOptions = React.useMemo(() => {
@@ -667,7 +669,7 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
       {result.error && <ReadError message={result.error} retry={result.reload} />}
 
       {/* 数据表 - AG Grid */}
-      <div className="min-h-0 flex-1 overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)]">
+      <div className={`${styles.readingSurface} min-h-0 flex-1 overflow-hidden`}>
         <SubmissionRecords dicts={dicts}
           columns={dataColumns}
           data={rows}
@@ -732,7 +734,7 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
 function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; period: ReturnType<typeof useSubmissionPeriod> }) {
   const { year, quarter } = period;
   const [adminOnly,setAdminOnly] = React.useState(false);
-  const result = useSubmissionRead(`${year}:Q${quarter}:${adminOnly}`, () => fetchAllSubmissionPages<any>((from, to) => {
+  const result = useSubmissionRead(`${year}:Q${quarter}:${adminOnly}`, () => fetchAllSubmissionPages<SupplySubmission>((from, to) => {
     let query = supabase.from('future_supply_submissions').select('*').eq('record_year',year).eq('record_quarter',quarter);
     if (adminOnly) query = query.eq('submission_source','admin_override');
     return query.order('created_at',{ascending:false}).order('id').range(from,to);
@@ -742,9 +744,9 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
 
   // AG Grid 列定义
   const futureSupplyColumns = React.useMemo<AgColDef[]>(() => [
-    { headerName: '#', field: 'index', width: 60, valueGetter: (params: any) => (params.node?.rowIndex ?? 0) + 1 },
-    { headerName:'直改', width:155, cellRenderer:(p:{data?:{future_supply_id:string}})=>p.data?<a className="text-[#003e7e] hover:underline" href={directEdit(p.data.future_supply_id,{year,quarter})}>去填报页直改 →</a>:null },
-    { headerName: '项目名称', field: 'future_supply_id', width: 180, valueFormatter: (params: any) => dicts.future_supplies?.[params.value] || params.value || '-' },
+    { headerName: '项目名称', field: 'future_supply_id', width: 152, pinned: 'left', lockPinned: true, lockPosition: 'left', valueFormatter: ({ value }) => dicts.future_supplies?.[value] || value || '-' },
+    { headerName: '#', field: 'index', width: 48, valueGetter: ({ node }) => (node?.rowIndex ?? 0) + 1 },
+    { headerName:'直改', width:88, sortable:false, cellRenderer:(p:{data?:{future_supply_id:string}})=>p.data?<a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(p.data.future_supply_id,{year,quarter})}>填报页 →</a>:null },
     ...attributionColumns(dicts),
     { headerName: '报价租金', field: 'asking_rent', width: 100, type: 'numericColumn' },
     { headerName: '物业费', field: 'management_fee', width: 90, type: 'numericColumn' },
@@ -772,7 +774,7 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
 
       {result.error && <ReadError message={result.error} retry={result.reload} />}
       {/* 数据表 */}
-      <div className="flex-1 min-h-0 overflow-auto rounded-lg border border-zinc-200">
+      <div className={`${styles.readingSurface} flex-1 min-h-0 overflow-auto`}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" />
@@ -822,7 +824,7 @@ function subscribeTab(listener: () => void) {
 export function SubmissionManager() {
   const period = useSubmissionPeriod();
   const subTab = React.useSyncExternalStore(subscribeTab, currentTab, () => 'overview' as const);
-  const historical = closedPeriod(period,period.configured.data);
+  const historical = closedPeriod(period,period.assignmentPeriod);
   const needsNames = subTab === 'overview' || subTab === 'review' || (subTab === 'assign' && historical);
   const people = useSubmissionRead('submission-people', async signal => {
     const { data } = await submissionPageResult((from, to) => supabase.from('user_roles').select('user_id, chinese_name, full_name').order('user_id').range(from, to).abortSignal(signal), signal);
@@ -854,9 +856,9 @@ export function SubmissionManager() {
   }, [buildingNames.data, people.data, futureNames.data]);
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto bg-zinc-50">
+    <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto`}>
       <QuarterBar period={period} />
-      <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-4 border-b border-slate-200 bg-white px-1 sm:flex sm:gap-3 sm:px-5">
+      <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-4 border-b border-slate-200 bg-[var(--cd-color-surface)] px-1 sm:flex sm:gap-3 sm:px-5">
         {tabs.map(t => (
           <button type="button" role="tab" key={t.key} aria-selected={subTab === t.key}
             className="min-h-11 border-b-2 border-transparent text-sm text-slate-600 aria-selected:border-[var(--cd-color-brand)] aria-selected:font-semibold aria-selected:text-[var(--cd-color-brand)] sm:px-4"
@@ -870,12 +872,12 @@ export function SubmissionManager() {
             }}>{t.label}</button>
         ))}
       </div>
-      <div key={subTab} role="tabpanel" className="min-h-80 min-w-0 flex-1 overflow-y-auto bg-[var(--cd-color-surface)] p-3 sm:p-5">
+      <div key={subTab} role="tabpanel" className="min-h-80 min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
         {needsNames && buildingNames.error && <ReadError message={buildingNames.error} retry={buildingNames.reload} />}
         {needsNames && futureNames.error && <ReadError message={futureNames.error} retry={futureNames.reload} />}
         {subTab === 'overview' && <SubmissionProgressSection key={period.year + ':' + period.quarter} dicts={dicts} period={period} people={people} buildingNamesReady={Boolean(buildingNames.data)} />}
         {subTab === 'assign' && period.ready && !period.configured.loading && <ProjectAssignmentWorkbench
-          year={period.year} quarter={period.quarter} historicalNames={historical ? people.data ?? {} : undefined} />}
+          year={period.year} quarter={period.quarter} activePeriod={period.assignmentPeriod} historicalNames={people.data} />}
         {subTab === 'review' && <>
           {people.error && <ReadError message={people.error} retry={people.reload} />}
           <QuarterlyReportPanel period={period} history={<SubmissionDataSection dicts={dicts} period={period} />}

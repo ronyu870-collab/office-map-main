@@ -35,5 +35,18 @@ it.each([undefined, 'configured'])('密钥只返回配置状态 %s', async key =
   rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ data: { summary: {}, feedback: [], runs: [] } });
   const response = await GET(requestFor(url));
   expect(response.headers.get('cache-control')).toContain('no-store');
-  expect(await response.json()).toEqual({ summary: {}, feedback: [], runs: [], langfuse_configured: Boolean(key) });
+  expect(await response.json()).toEqual({ summary: {}, feedback: [], runs: [], jobs: [], job_total: 0, langfuse_configured: Boolean(key) });
+});
+
+it('整稿列表可独立翻页，保留当前账号与调用筛选', async () => {
+  rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({
+    data: { summary: {}, feedback: [], runs: [], jobs: [], job_total: 7 },
+  });
+  const actor = 'ec76cf76-ddc2-497f-97c0-cc26e071f109';
+  const response = await GET(requestFor(url + '?days=30&run_page=2&job_page=1&actor=' + actor));
+  expect(response.status).toBe(200);
+  expect(rpc).toHaveBeenLastCalledWith('admin_ai_trace_review_v1', {
+    p_days: 30, p_status: null, p_tag: null, p_run_page: 2, p_job_page: 1, p_feedback_page: 0, p_actor: actor,
+  });
+  expect(await response.json()).toMatchObject({ jobs: [], job_total: 7 });
 });

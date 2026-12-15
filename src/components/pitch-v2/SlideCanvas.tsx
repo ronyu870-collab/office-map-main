@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from '@/src/lib/pitch-v2/provenance';
 import { comparisonBuilding, editorialPhotos, monetaryLine, recommendedColumn, restoreStrategyLayout } from '@/src/lib/pitch-v2/editorial-visuals';
 import { pitchMediaIdentity, pitchSlideImageUrls } from '@/src/lib/pitch-v2/image-source';
 import { mediaCategories, mediaCategoryIds, mediaTermsMatch, searchMediaCatalog, type MediaCategory } from '@/src/lib/media-library/catalog';
@@ -11,8 +12,8 @@ import {
 import { bidAmount, commercialAccentText, isBidKind, layoutRenewalChart, mepBuildingOrder, renewalDifference, renewalLabels, renewalTableRows, renewalTotals } from '@/src/lib/pitch-v2/bid-pages';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { isNonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
-import { ImagePlus, Plus, Sparkles, Upload, X } from 'lucide-react';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ImagePlus, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { floorLabel, isAdvancedChart, layoutChartGraphic, layoutCommercialGraphic, pitchBarSeriesColor, pitchChartPointColor, signedChartNumber, stackedLegendColors, waterfallChart, type CommercialColors } from '@/src/lib/pitch-v2/commercial-graphics';
 import { StudioChart } from './StudioChart';
 import { CommercialFigure } from './CommercialFigure';
@@ -553,13 +554,28 @@ function ScoreBar({ value, color }: { value: number; color?: string }) {
   return <span className={styles.scoreBar} aria-hidden="true"><span style={{ width: percent(value), background: color }} /></span>;
 }
 
+const mobileComparisonQuery = '(max-width: 760px)';
+const mobileComparisonSnapshot = () => window.matchMedia?.(mobileComparisonQuery).matches ?? false;
+function subscribeToComparisonLayout(listener: () => void) {
+  const query = window.matchMedia?.(mobileComparisonQuery);
+  query?.addEventListener('change', listener);
+  return () => query?.removeEventListener('change', listener);
+}
+
 function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison'>; onChange: Update<SlideOf<'comparison'>>; nonOffice: boolean }) {
   const tr = useCanvasCopy();
   const focusColumn = useRef<string | null>(null);
+  const mobile = useSyncExternalStore(subscribeToComparisonLayout, mobileComparisonSnapshot, () => false);
+  const [optionIndex, setOptionIndex] = useState(0);
   const { columns, options } = slide;
   const generic = nonOffice || Boolean(slide.rowHeading);
   const transposed = slide.variant === 'matrix-transposed';
   const rowHeading = slide.rowHeading ?? (generic ? tr('项目', 'Item') : tr('楼宇', 'Building'));
+  const selectedIndex = Math.max(0, Math.min(optionIndex, options.length - 1));
+  const selected = options[selectedIndex];
+  const canRemoveOption = options.length > (generic ? 1 : 2);
+  const canAddOption = options.length < (generic && slide.variant === 'matrix-table' ? 6 : 4);
+  const canRemoveColumn = columns.length > 1;
 
   const matrix = transposed || generic && (slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT)
     ? pitchGenericMatrix(slide, rowHeading) : undefined;
@@ -589,32 +605,33 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
     });
   }
 
+  function addOption() {
+    if (mobile) setOptionIndex(options.length);
+    onChange({ ...slide, options: [...options, { name: generic ? tr('新增项目', 'New item') : '待核验楼宇', values: {} }] });
+  }
+
+  function removeOption(index: number) {
+    if (index <= selectedIndex) setOptionIndex(Math.max(0, selectedIndex - 1));
+    onChange({ ...slide, options: removeAt(options, index) });
+  }
+
   function columnLabel(column: (typeof columns)[number]) {
-    return <span className={styles.columnHeaderCell}>
-      <InlineText label={generic ? `${tr('列标题', 'Column heading')} · ${column.label}` : `对比项目：${column.label}`} value={column.label}
-        inputRef={element => {
-          if (element && focusColumn.current === column.key) {
-            focusColumn.current = null;
-            element.focus();
-            element.select();
-          }
-        }}
-        onChange={label => onChange({
-          ...slide, columns: columns.map(item => item.key === column.key ? { ...item, label } : item),
-        })} />
-      {columns.length > 1 && <button type="button" className={styles.removeColBtn}
-        aria-label={`删除列 ${plainPitchText(column.label)}`} title="删除该列" onClick={() => removeColumn(column.key)}>
-        <X size={13} aria-hidden="true" />
-      </button>}
-    </span>;
+    return <InlineText label={generic ? `${tr('列标题', 'Column heading')} · ${column.label}` : `对比项目：${column.label}`} value={column.label}
+      inputRef={element => {
+        if (element && focusColumn.current === column.key) {
+          focusColumn.current = null;
+          element.focus();
+          element.select();
+        }
+      }}
+      onChange={label => onChange({
+        ...slide, columns: columns.map(item => item.key === column.key ? { ...item, label } : item),
+      })} />;
   }
 
   function rowName(index: number) {
-    return <span className={styles.itemRow}>
-      <InlineText label={`${generic ? rowHeading : tr('楼宇名称', 'Building name')} ${index + 1}`} value={options[index].name} onChange={name => editOption(index, { name })} />
-      {options.length > (generic ? 1 : 2) && <ItemAction label={`${generic ? tr('删除行', 'Remove row') : '删除对比方案'} ${index + 1}`} onClick={() =>
-        onChange({ ...slide, options: removeAt(options, index) })} />}
-    </span>;
+    return <InlineText label={`${generic ? rowHeading : tr('楼宇名称', 'Building name')} ${index + 1}`} value={options[index].name}
+      onChange={name => editOption(index, { name })} />;
   }
 
   function cell(index: number, { key, label }: (typeof columns)[number]) {
@@ -629,8 +646,27 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
   }
 
   const recommendation = <span className={styles.recommended}>{tr('首选推荐', 'Preferred')}</span>;
-  return <div className={`${styles.comparison} ${styles.itemGroup}`} data-generic={Boolean(matrix) || undefined} data-wide={matrix?.wide || undefined}>
-    {(matrix || !options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
+  return <div className={styles.comparison} data-generic={(!mobile && Boolean(matrix)) || undefined} data-wide={(!mobile && matrix?.wide) || undefined}>
+    {mobile ? selected && <section className={styles.comparisonEditor} data-comparison-editor>
+      <div className={styles.comparisonSwitch} role="group" aria-label={generic ? tr('切换项目', 'Switch item') : tr('切换楼宇', 'Switch building')}>
+        {options.map((option, index) => <button key={index} type="button" aria-pressed={index === selectedIndex}
+          onClick={() => setOptionIndex(index)}>{plainPitchText(option.name) || `${rowHeading} ${index + 1}`}</button>)}
+      </div>
+      {generic && <div className={styles.comparisonField}>
+        <span>{tr('首列标题', 'First column heading')}</span>
+        <InlineText label={tr('首列标题', 'First column heading')} value={rowHeading}
+          onChange={rowHeading => onChange({ ...slide, rowHeading })} />
+      </div>}
+      <h3 className={styles.comparisonName}>{rowName(selectedIndex)}</h3>
+      {selected.recommended && recommendation}
+      {slide.variant === 'score-cards' && selected.score !== undefined && <div className={styles.scoreLine}>
+        <ScoreBar value={selected.score} /><strong>{numberText(selected.score)}</strong>
+      </div>}
+      <dl>{columns.map(column => <div className={styles.comparisonField} key={column.key}>
+        <dt>{columnLabel(column)}</dt>
+        <dd data-numeric={column.numeric}>{cell(selectedIndex, column)}</dd>
+      </div>)}</dl>
+    </section> : (matrix || !options.length || slide.variant === 'matrix-table' || columns.length > PITCH_COMPARISON_HORIZONTAL_LIMIT) ? (
       <div className={styles.tableScroll} tabIndex={0} role="region" aria-label={generic ? tr('对照表', 'Comparison table') : tr('楼宇对比表', 'Building comparison')}>
         <table className={`${styles.table} ${styles.comparisonTable}`} style={matrixStyle}>
           {matrix && <colgroup>{matrix.columns.map(({ width }, i) =>
@@ -671,12 +707,31 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
       </section>)}
     </div>}
     {!options.length && <p>{tr('暂无可比数据', 'No comparable data')}</p>}
-    <button type="button" className={styles.textButton} onClick={addColumn} disabled={columns.length >= MAX_PITCH_COMPARISON_COLUMNS}
-      title={columns.length >= MAX_PITCH_COMPARISON_COLUMNS ? '每页最多对比十项' : undefined}>
-      <Plus size={16} aria-hidden="true" />{tr('加一列', 'Add column')}
-    </button>
-    {options.length < (generic && slide.variant === 'matrix-table' ? 6 : 4) && <ItemAction add label={generic ? tr('新增一行', 'Add row') : '添加对比方案'} onClick={() =>
-      onChange({ ...slide, options: [...options, { name: generic ? tr('新增项目', 'New item') : '待核验楼宇', values: {} }] })} />}
+    <div className={styles.comparisonActions}>
+      <button type="button" onClick={addColumn} disabled={columns.length >= MAX_PITCH_COMPARISON_COLUMNS}
+        title={columns.length >= MAX_PITCH_COMPARISON_COLUMNS ? '每页最多对比十项' : undefined}>
+        <Plus size={16} aria-hidden="true" />{mobile ? tr('添加指标', 'Add metric') : tr('加一列', 'Add column')}
+      </button>
+      {canAddOption && <button type="button" onClick={addOption}>
+        <Plus size={16} aria-hidden="true" />{generic ? tr('新增一行', 'Add row') : tr('添加对比方案', 'Add option')}
+      </button>}
+    </div>
+    {(canRemoveOption || canRemoveColumn) && <details className={styles.comparisonManage}>
+      <summary><Trash2 size={16} aria-hidden="true" />{tr('管理对比项', 'Manage comparison')}</summary>
+      {canRemoveOption && <ul aria-label={generic ? tr('移除项目', 'Remove item') : tr('移除楼宇', 'Remove building')}>
+        {(mobile ? [selectedIndex] : options.map((_, i) => i)).map(i => <li key={i}>
+          <button type="button" aria-label={`${generic ? tr('删除行', 'Remove row') : tr('删除对比方案', 'Remove option')} ${i + 1}`}
+            onClick={() => removeOption(i)}>{tr('移除', 'Remove')} {plainPitchText(options[i].name)}</button>
+        </li>)}
+      </ul>}
+      {canRemoveColumn && <ul aria-label={tr('删除指标', 'Remove metric')}>
+        {columns.map(column => <li key={column.key}>
+          <button type="button" aria-label={`${tr('删除列', 'Remove column')} ${plainPitchText(column.label)}`}
+            onClick={() => removeColumn(column.key)}>{tr('删除', 'Remove')} {plainPitchText(column.label)}</button>
+        </li>)}
+      </ul>}
+    </details>}
+
   </div>;
 }
 
@@ -759,7 +814,8 @@ function Timeline({ slide, onChange, nonOffice }: { slide: SlideOf<'timeline'>; 
   })} />}</div>;
 }
 
-function Freeform({ slide, onChange, buildingPhotos }: {
+function Freeform({ slide, onChange, buildingPhotos, nonOffice }: {
+  nonOffice: boolean;
   slide: SlideOf<'freeform'>; onChange: Update<SlideOf<'freeform'>>; buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
   const language = useContext(CanvasLanguage);
@@ -782,7 +838,7 @@ function Freeform({ slide, onChange, buildingPhotos }: {
 
   if (slide.variant === 'photo-essay' || slide.variant === 'photo-comparison' || slide.variant === 'decision-hero') {
     const hero = slide.variant === 'decision-hero';
-    const backups = editorialPhotos(hero ? 1 : slide.sections.length);
+    const backups = editorialPhotos(hero ? 1 : slide.sections.length, nonOffice);
     const edit = (i: number, patch: Partial<typeof lead>) => onChange({ ...slide,
       sections: slide.sections.map((section, index) => index === i ? { ...section, ...patch } : section) });
     const frame = (i: number) => {
@@ -1688,7 +1744,8 @@ function ScenarioOptionsView({ slide, onChange, heading }: {
   </div>;
 }
 
-function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
+function CaseStudyView({ slide, onChange, buildingPhotos, heading, nonOffice }: {
+  nonOffice: boolean;
   slide: SlideOf<'case-study'>; onChange: Update<SlideOf<'case-study'>>;
   buildingPhotos?: AuthorizedBuildingPhoto[]; heading: ReactNode;
 }) {
@@ -1730,7 +1787,7 @@ function CaseStudyView({ slide, onChange, buildingPhotos, heading }: {
       </div>
     </div>;
   }
-  const media = slide.image ?? colliersDefaultMedia('case-landmark');
+  const media = slide.image ?? colliersDefaultMedia(nonOffice ? 'brand-rings' : 'case-landmark');
   return <div className={styles.colliersCaseSpread}>
     <div className={styles.colliersCaseLeft}>
       <div className={styles.colliersCasePhoto}>
@@ -2297,7 +2354,7 @@ function ValuePropositionView({ slide, onChange, heading }: {
   </div>;
 }
 
-export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange, scenario, otherPhotoUrls = [] }: {
+export function SlideCanvas({ slide: original, themeId, deckTitle: originalDeckTitle, pageNumber, onChange, buildingPhotos, language, clientLogo, onLogoChange, scenario, otherPhotoUrls = [] }: {
   slide: PitchSlide;
   language?: PitchLanguage;
   themeId: PitchThemeId;
@@ -2310,10 +2367,11 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
   onChange: Update<PitchSlide>;
   buildingPhotos?: AuthorizedBuildingPhoto[];
 }) {
-  const slide = useMemo(() => restoreStrategyLayout(original), [original]);
+  const slide = useMemo(() => normalizePitchSlideSource(restoreStrategyLayout(original), language), [original, language]);
+  const deckTitle = normalizePitchSourceCopy(originalDeckTitle, undefined, language);
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   const theme = pitchThemes[themeId];
-  const shellImage = useMemo(() => themedPitchShellImage(slide, themeId, language), [slide, themeId, language]);
+  const shellImage = useMemo(() => themedPitchShellImage(slide, themeId, language, scenario), [slide, themeId, language, scenario]);
   const selectOnTouch = useCanvasTouchSelection();
   const nonOffice = isNonOfficePitchScenario(scenario);
   const page = useMemo(() => {
@@ -2573,10 +2631,12 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
           <Notes actionRoot="points" items={slide.points} onChange={points => onChange({ ...slide, points })} /></div>;
         break;
       }
-      const layout = pitchPointLayout(slide.points.length, slide.variant);
+      const prose = nonOffice && slide.variant === 'numbered-cards' && slide.points.length <= 3
+        && slide.points.every(item => !visiblePitchCopy(item.heading));
+      const layout = prose ? 'prose' : pitchPointLayout(slide.points.length, slide.variant);
       body = <Notes actionRoot="points" items={slide.points} bounds={[1, 6]} layout={layout} columns={slide.points.length}
         onChange={points => onChange({ ...slide, points })} className={styles.pointsComposition}
-        numbered={slide.points.length >= 4 || slide.variant === 'numbered-brief'} />;
+        numbered={prose || slide.points.length >= 4 || slide.variant === 'numbered-brief'} />;
       break;
     }
     case 'chart-insight':
@@ -2601,7 +2661,7 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
     case 'comparison': body = <Comparison slide={slide} onChange={onChange} nonOffice={nonOffice} />; break;
     case 'cost-model': body = <CostModel slide={slide} colors={theme.chart} />; break;
     case 'timeline': body = <Timeline slide={slide} onChange={onChange} nonOffice={nonOffice} />; break;
-    case 'freeform': body = <Freeform slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
+    case 'freeform': body = <Freeform nonOffice={nonOffice} slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'chapter-divider':
       if (slide.progress?.length) {
         body = <div className={styles.chapterProgress}>
@@ -2671,7 +2731,7 @@ export function SlideCanvas({ slide: original, themeId, deckTitle, pageNumber, o
     case 'property-gallery': body = <PropertyGallery slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} />; break;
     case 'decision-matrix': body = <DecisionMatrix slide={slide} onChange={onChange} colors={theme.chart} />; break;
     case 'scenario-options': body = <ScenarioOptionsView slide={slide} onChange={onChange} heading={heading} />; break;
-    case 'case-study': body = <CaseStudyView slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
+    case 'case-study': body = <CaseStudyView nonOffice={nonOffice} slide={slide} onChange={onChange} buildingPhotos={buildingPhotos} heading={heading} />; break;
     case 'fee-structure': body = <FeeStructureView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'workstream-roadmap': body = <WorkstreamRoadmapView slide={slide} onChange={onChange} heading={heading} />; break;
     case 'market-overview': body = <MarketOverviewView slide={slide} onChange={onChange} heading={heading} />; break;

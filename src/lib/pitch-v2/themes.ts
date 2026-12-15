@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { designSpec, fontStack } from '../shared-intelligence/design/spec';
 import { comparisonBuilding, editorialPhotos, monetaryLine, recommendedColumn, restoreStrategyLayout } from './editorial-visuals';
 import { pitchPropertyReferenceLabel } from './image-source';
@@ -108,7 +109,8 @@ export function pitchGenericMatrix(slide: Extract<PitchSlide, { kind: 'compariso
   const transposed = slide.variant === 'matrix-transposed';
   const labels = transposed ? slide.options.map(option => ({ label: option.name, numeric: false })) : slide.columns;
   const labelWidth = transposed && slide.rowHeading && slide.options.length <= 3 && slide.columns.length <= 8
-    ? 244 : labels.length <= 4 ? 156 : 164;
+    ? Math.min(420, Math.max(244, ...slide.columns.map(col => Math.ceil(estimatePitchTextWidth(col.label, pitchTypography.table) / .77) + 8)))
+    : labels.length <= 4 ? 156 : 164;
   const weights = labels.map(({ label, numeric }) => numeric ? 1 : label.length > 2 ? 1.4 : 1.1);
   const total = weights.reduce((sum, weight) => sum + weight, 0);
   const columns = [{ label: rowHeading, width: labelWidth }, ...labels.map((column, index) =>
@@ -117,9 +119,10 @@ export function pitchGenericMatrix(slide: Extract<PitchSlide, { kind: 'compariso
   const rows = transposed
     ? slide.columns.map(({ key, label }) => [label, ...slide.options.map(option => cell(option.values[key]))])
     : slide.options.map(option => [option.name, ...slide.columns.map(({ key }) => cell(option.values[key]))]);
-  const rowHeight = Math.min(72, 344 / (rows.length + 1));
+  const height = slide.sourceNote ? 314 : 344;
+  const rowHeight = Math.min(72, height / (rows.length + 1));
   const wide = labels.length > PITCH_COMPARISON_HORIZONTAL_LIMIT;
-  const top = 127 + (wide ? 0 : (344 - rowHeight * (rows.length + 1)) / 2);
+  const top = 127 + (wide ? 0 : (height - rowHeight * (rows.length + 1)) / 2);
   return { columns, rows, rowHeight, top, wide };
 }
 
@@ -190,9 +193,10 @@ export function summaryStackedChart(slide: Extract<PitchSlide, { kind: 'executiv
 
 /** Builds one layout in points for both native export formats. */
 export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: number): PitchPage {
-  slide = restoreStrategyLayout(slide);
   const { language } = deck;
-  const shellImage = themedPitchShellImage(slide, deck.themeId, language);
+  slide = normalizePitchSlideSource(restoreStrategyLayout(slide), language);
+  deck = { ...deck, title: normalizePitchSourceCopy(deck.title, undefined, language) };
+  const shellImage = themedPitchShellImage(slide, deck.themeId, language, deck.scenario);
   const document = (deck.scenario === 'general-business' || deck.scenario === 'general-document');
   const nonOffice = isNonOfficePitchScenario(deck.scenario);
   const bilingual = language === 'bilingual';
@@ -230,7 +234,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       text = translation;
       complete = true;
     }
-    if (international && !complete) {
+    if (!complete && (international || text.length < 260 || slide.variant === 'open-story')) {
       const fit = fitCompletePitchText(text, box.w - (bold ? .5 : .1), box.h, size, estimatePitchTextWidth, balanced, minSize ?? Math.min(12, size));
       if (fit.fits && fit.size < size) {
         complete = true;
@@ -664,10 +668,14 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       }
       write(tr('推进路线', 'Next steps'), { x: right, y: 40, w: rightWidth, h: 24 }, 14, ink, true);
       rule(right, 66, rightWidth);
-      write(slide.verdict, { x: right, y: 80, w: rightWidth, h: 64 }, 14, ink);
       const target = slide.target ?? slide.metrics.at(2);
-      const stepTop = 155;
       const stepBottom = target ? 445 : 520;
+      // Reserve the action rows first. Use spare vertical space for the full verdict.
+      const room = Math.max(64, stepBottom - 91 - slide.actions.length * 75);
+      const lines = wrapPitchTextRuns(slide.verdict, rightWidth * .88, line => estimatePitchTextWidth(line, 14));
+      const verdictHeight = Math.min(room, Math.max(64, Math.ceil(lines.length * 14 * pitchTextLeading)));
+      write(slide.verdict, { x: right, y: 80, w: rightWidth, h: verdictHeight }, 14, ink, false, 'left', false, true, 12);
+      const stepTop = 91 + verdictHeight;
       const stepHeight = Math.min(textSummary ? 108 : bilingual ? 90 : 75, (stepBottom - stepTop) / slide.actions.length);
       const actionWidth = rightWidth - 67;
       const size = bilingual && slide.actions.length === 4 ? 12 : 14;
@@ -947,6 +955,17 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       return { language, palette, chartColors: theme.chart, highlightSoft, marks };
     }
     case 'key-points': {
+      if (document && slide.variant === 'numbered-cards' && slide.points.length <= 3
+        && slide.points.every(item => !visiblePitchCopy(item.heading))) {
+        const step = 320 / slide.points.length;
+        slide.points.forEach(({ body }, i) => {
+          const y = 135 + i * step;
+          rule(margin, y, contentWidth);
+          write(String(i + 1).padStart(2, '0'), { x: margin, y: y + 16, w: 72, h: 42 }, 24, accent, true);
+          write(body, { x: margin + 90, y: y + 18, w: contentWidth - 104, h: step - 24 }, 19, ink, false, 'left', false, true, 14);
+        });
+        break;
+      }
       if (slide.variant === 'open-columns') {
         const gap = 26, w = (contentWidth - gap * (slide.points.length - 1)) / slide.points.length;
         slide.points.forEach((point, i) => {
@@ -1176,7 +1195,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       } else {
         write(roof, { x: margin, y: slide.subtitle ? 113 : 92, w: contentWidth, h: 21 }, type.caption, secondary);
       }
-      const chartWidth = executive ? 425 : ledger ? 356 : 386;
+      // English headers include the currency on a second line. Reserve
+      // enough room for both 'Recurring' and 'RMB 10k' without splitting units.
+      const chartWidth = language === 'en' && !ledger ? 280 : executive ? 425 : ledger ? 356 : 386;
       const chartTop = executive ? 220 : 151;
       chart({ ...pitchCostChart(rows, language), focusIndex: preferred >= 0 ? preferred : undefined },
         { x: margin, y: chartTop, w: chartWidth, h: executive ? 224 : 273 });
@@ -1190,7 +1211,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
           `${tr('装修','Fit-out')}\n${tr('元/㎡','RMB/m²')}`, costs('押金','Deposit')]
         : [tr('楼宇', 'Building'), costs('经常性','Recurring'), costs('装修','Fit-out'), costs('合计','Total'), costs('月均','Monthly'), costs('较最低','Gap')];
       const nameWidth = executive ? 98 : 112;
-      const columns = headers.map((label, i) => ({ label, width: i ? (tableWidth - nameWidth) / (headers.length - 1) : nameWidth, numeric: i > 0 }));
+      const amountWidth = (tableWidth - nameWidth) / (headers.length - 1);
+      const columns = headers.map((label, i) => {
+        const adjustment = language === 'en' && !ledger ? i === 1 ? 12 : i > 1 ? -3 : 0 : 0;
+        return { label, width: i ? amountWidth + adjustment : nameWidth, numeric: i > 0 };
+      });
       const cells = rows.map(row => ledger
         ? [row.buildingName, pitchCostDecimal(row.quoteRentPerSqmDay), pitchCostDecimal(row.managementFeePerSqmMonth), decimal(row.rentFreeMonths, 2), decimal(row.annualEscalationPct, 2), pitchCostDecimal(row.appliedFitOutPerSqm), pitchCostWan(row.estimatedDeposit)]
         : [row.buildingName, pitchCostWan(row.recurringCost), pitchCostWan(row.fitOutCost), pitchCostWan(row.totalCost), pitchCostWan(row.monthlyAverageCost), row.rank === 1 ? '—' : pitchCostDecimal(row.differenceToLowestWan)]);
@@ -1258,7 +1283,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const photos = slide.images ?? [];
       if (slide.variant === 'decision-hero') {
         fill({ x: 0, y: 0, w: 960, h: 540 }, darkSurface, { shape: 'rectangle' });
-        photo(photos[0] ?? editorialPhotos(1)[0], { x: 531, y: 0, w: 429, h: 540 });
+        photo(photos[0] ?? editorialPhotos(1, nonOffice)[0], { x: 531, y: 0, w: 429, h: 540 });
         const lead = slide.sections[0];
         const figure = visiblePitchCopy(lead.heading);
         rule(42, 77, 46, darkAccent, 2);
@@ -1270,7 +1295,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       if (slide.variant === 'photo-essay' || slide.variant === 'photo-comparison') {
         const compare = slide.variant === 'photo-comparison';
         const gap = 14, w = (contentWidth - (slide.sections.length - 1) * gap) / slide.sections.length;
-        const backups = editorialPhotos(slide.sections.length);
+        const backups = editorialPhotos(slide.sections.length, nonOffice);
         slide.sections.forEach((section, i) => {
           const x = margin + i * (w + gap);
           const focus = compare && i === recommendedColumn(slide.sections);
@@ -1689,7 +1714,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       const split = 384;
       const photoH = 342;
       fill({ x: 0, y: 0, w: split, h: pitchCanvas.height }, soft, { shape: 'rectangle' });
-      photo(slide.image ?? colliersDefaultMedia('case-landmark'), { x: 0, y: 0, w: split, h: photoH }, soft);
+      photo(slide.image ?? colliersDefaultMedia(nonOffice ? 'brand-rings' : 'case-landmark'), { x: 0, y: 0, w: split, h: photoH }, soft);
       marks.push({ kind: 'line', x1: split, y1: 0, x2: split, y2: pitchCanvas.height, color: accent, thickness: 1.5 });
       const factList = slide.facts.slice(0, 4);
       factList.forEach((item, i) => {
@@ -2232,7 +2257,11 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const costNote = slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined;
   const source = [slide.sourceNote, costNote].filter(Boolean).join(' ');
   const footerColor = fullBleed ? darkMuted : secondary;
-  if (source) write(source, { x: margin, y: 450, w: contentWidth, h: 26 }, type.caption, footerColor);
+  if (source) {
+    const multiline = estimatePitchTextWidth(source, type.caption) > contentWidth;
+    write(source, { x: margin, y: multiline ? 441 : 450, w: contentWidth, h: multiline ? 36 : 26 },
+      type.caption, footerColor, false, 'left', false, true, 12);
+  }
   rule(margin, 478, contentWidth, fullBleed ? darkMuted : line);
   write(document ? tr(COLLIERS_BRAND_ZH, COLLIERS_BRAND_EN) : deck.title, { x: margin, y: 484, w: 740, h: 18 }, type.footer, footerColor);
   write(String(pageIndex + 1).padStart(2, '0'), { x: 872, y: 484, w: 40, h: 18 }, type.footer, footerColor, false, 'right');

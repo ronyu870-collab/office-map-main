@@ -39,6 +39,13 @@ describe('AI map authorization bridge', () => {
       await waitFor(() => expect(button.hidden).toBe(true));
       fireEvent.click(button);
       expect(mock.push).toHaveBeenCalledTimes(1);
+      const recheck = Promise.withResolvers<{ enabled: boolean }>();
+      mock.capabilities.mockReturnValueOnce(recheck.promise);
+      mock.target = null;
+      view.rerender(<MapQuerySelection />);
+      expect(button.hidden).toBe(true);
+      await act(async () => recheck.resolve({ enabled: true }));
+      expect(button.hidden).toBe(false);
     } finally { popup.remove(); }
   });
 

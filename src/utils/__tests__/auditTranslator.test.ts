@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { auditDefinition } from '@/src/utils/auditRegistry';
 import { getLogBadgeStyle, parseAuditLog } from '@/src/utils/auditTranslator';
 
 describe('audit translator business semantics', () => {
@@ -72,7 +73,7 @@ describe('audit translator business semantics', () => {
 
 describe('core module events in plain Chinese', () => {
   it.each([
-    'PPT_STUDIO_EXPORT', 'PITCH_EXPORT', 'PITCH_SHARE_CREATE', 'PITCH_SHARE_UPDATE', 'PITCH_SHARE_REVOKE',
+    'PPT_STUDIO_EXPORT', 'PPT_STUDIO_PDF_JOB', 'PITCH_EXPORT', 'PITCH_SHARE_CREATE', 'PITCH_SHARE_UPDATE', 'PITCH_SHARE_REVOKE',
     'PPT_TEAM_SLIDE_MUTATION', 'PPT_TEAM_SLIDE_DELETE', 'PITCH_WORKSPACE_MUTATION', 'PITCH_WORKSPACE_DELETE',
     'RESEARCH_REPORT_EXPORT', 'RESEARCH_AI_GENERATE', 'AI_CONFIG_UPDATE', 'AI_GRANT_UPDATE', 'AI_ARTIFACT_DOWNLOAD',
     'AI_KNOWLEDGE_MUTATION', 'AI_FEEDBACK_REVIEW_UPDATE',
@@ -84,6 +85,14 @@ describe('core module events in plain Chinese', () => {
       if (outcome === 'failed') expect(wording).toContain('失败');
       if (outcome === 'denied') expect(wording).toContain('被拒绝');
     }
+  });
+
+  it('distinguishes job admission and legacy status checks from delivered files', () => {
+    expect(auditDefinition('PPT_STUDIO_PDF_JOB').tier).toBe('B');
+    expect(auditDefinition('PPT_STUDIO_EXPORT').tier).toBe('A');
+    expect(parseAuditLog('PPT_STUDIO_PDF_JOB', { operation: 'queue', target_name: '选址建议' })).toBe('提交了 PDF 生成任务《选址建议》');
+    expect(parseAuditLog('PPT_STUDIO_EXPORT', { operation: 'export-status', format: 'pdf' })).toBe('查询了 PDF 生成进度');
+    expect(parseAuditLog('PPT_STUDIO_EXPORT', { http_status: 202, format: 'pdf' })).toBe('提交了 PDF 生成任务');
   });
 
   it('shows the title, pages, grant recipient and safe operation result', () => {

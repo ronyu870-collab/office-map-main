@@ -7,7 +7,7 @@ import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from '.
 import { publicPitchModelText } from './model-input';
 import { plainPitchText } from './emphasis';
 import { z } from 'zod';
-import { groundedDocumentCopy, officePitchContent, pitchModelInstruction, refineSentenceCopy, verifiedAdvisoryCopy } from './copy-guard';
+import { groundedDocumentCopy, officePitchContent, pitchModelInstruction, refineSentenceCopy, refineTitleCopy, verifiedAdvisoryCopy } from './copy-guard';
 import { cleanPitchText, isPitchContactHeader } from './intake';
 import { planRequestSchema } from './outline-types';
 import { withDocumentSpeakerNotes } from './document-speaker-notes';
@@ -237,6 +237,24 @@ function collectEditableSlots(slide: PitchSlide) {
     return text;
   });
   return slots;
+}
+
+function refineTitleFacts(slide: PitchSlide) {
+  switch (slide.kind) {
+    case 'spotlight':
+      return { names: [slide.buildingName], facts: slide.facts.map(({ label, value }) => `${slide.buildingName} ${label}：${value}`) };
+    case 'comparison':
+      return { names: slide.options.map(({ name }) => name), facts: slide.options.flatMap(({ name, values }) => slide.columns
+        .filter(column => !column.commentary && values[column.key] !== undefined)
+        .map(column => `${name} ${column.label}：${values[column.key]}`)) };
+    case 'property-gallery': case 'dual-showcase':
+      return { names: slide.properties.map(({ name }) => name), facts: slide.properties.flatMap(({ name, facts }) =>
+        facts.map(({ label, value }) => `${name} ${label}：${value}`)) };
+    case 'location-schematic':
+      return { names: slide.properties.map(({ name }) => name), facts: slide.commutes.map(({ label, value }) => `${label}：${value}`) };
+    default:
+      return { names: [], facts: [] };
+  }
 }
 
 function applySlotUpdates(slide: PitchSlide, updates: Record<string, unknown>,
@@ -633,6 +651,35 @@ export async function refinePitchDeck(
   const hasNotes = /讲稿|口播|演讲稿|speaker notes|talking points|speaking script|(?<!自定义)备注(?!列)/i.test(instruction || rawInstruction);
   const evidenceStart = /(?:补充材料|补充信息|事实依据|参考资料|evidence|source material)\s*[:：]/i;
   const command = instruction.split(evidenceStart, 1)[0];
+  const explicitTitleOnly = /(?:只|仅)(?:需要|允许)?(?:修改|改写|重写|改|润色|调整|优化|提炼)[^。；;，,]{0,12}(?<!副)标题|\b(?:only|just)\s+(?:edit|change|revise|rewrite|polish)\b[^.!?]{0,35}\btitle\b/i;
+  const titleOnly = scope === 'slide' && !gapPath && /(?<!副)标题|\btitle\b/i.test(command)
+    && (explicitTitleOnly.test(command)
+      || /(?:润色|改写|重写|调整|改|优化|提炼)[^。；;，,]{0,12}(?<!副)标题|(?<!副)标题[^。；;，,]{0,8}(?:改为|改成)|\b(?:polish|rewrite|change|edit|refine)\b[^.!?]{0,35}\btitle\b/i.test(command)
+      && !hasLayout && !hasNotes && !/(?:改写|调整|修改|重写)(?:正文|内容)|\b(?:rewrite|edit|change)\s+(?:the )?body\b/i.test(command));
+  if (titleOnly) {
+    const slots = collectEditableSlots(active).filter(slot => safeText(slot.text));
+    const title = slots.find(slot => slot.path === 'title');
+    if (!title || !write || pitchModelInstruction.test(command)) return reject(tr('当前标题未能调整。', 'Could not edit the current title.'));
+    const { names, facts } = refineTitleFacts(active);
+    const backing = [...facts, ...slots.map(slot => slot.text)].filter(text => safeText(text) && !pitchModelInstruction.test(text)).join('\n');
+    const ledger = { ...buildVerifiedFactLedger({ sourceText: backing }), office: !nonOffice };
+    ledger.propertyNames = [...new Set([...ledger.propertyNames, ...names.filter(name => safeText(name))])];
+    options.onBatchPlan?.([active.id]);
+    await options.onProgress?.({ type: 'stage', stage: 'editing' });
+    const trace = batchTrace([active.id]);
+    const output = await write({ ...trace.request, instruction: modelInstruction, scope, slots: [title], language: deck.language,
+      tone, ...(!deck.privateBrief && { blockEvidence: publicPitchModelText(backing, !nonOffice).slice(0, 3500) }) });
+    const raw = output && !('patches' in output) ? output.title : undefined;
+    const revised = refineTitleCopy(raw, title.text, title.maxLength, backing, ledger, deck.language);
+    if (!revised) {
+      if (raw?.trim() !== title.text) trace.fail(raw && raw.length > title.maxLength ? 'layout_overflow'
+        : raw ? 'fact_guard_rejected' : 'schema_invalid');
+      return reject(tr('标题未通过事实或排版核对，已保留原稿。', 'The title did not pass content or layout checks. Your draft is intact.'));
+    }
+    await options.onProgress?.({ type: 'progress', completed: 1, total: 1 });
+    return finish({ ...deck, slides: deck.slides.map(slide => slide.id === active.id ? { ...slide, title: revised } : slide) },
+      tr('已调整当前页标题。', 'Updated this slide’s title.'), active.id, 'ai', 'slide', true);
+  }
   const evidenceTopic = !nonOffice && !gapPath ? refineEvidenceTopic(command) : undefined;
   if (evidenceTopic && options.fetchEvidence && !hasNotes) {
     if (!modelInstruction || !safeText(modelInstruction) || pitchModelInstruction.test(instruction)) return reject(tr(

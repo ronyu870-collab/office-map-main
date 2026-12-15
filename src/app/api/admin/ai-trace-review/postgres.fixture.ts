@@ -3,10 +3,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { expect, vi, type Mock } from 'vitest';
 import { buildingId, viewerId, cbdBuildingId, fixture, requestFor } from '@/src/features/colliers-ai/server/testFixture';
 import { permissionFixture } from '@/src/lib/permissions/testing';
 import { GET, PATCH } from './route';
+import { flushAiTraces } from '@/src/lib/intelligence/aiTrace';
 
 const read = (name: string) => readFileSync(join('supabase/migrations', name + '.sql'), 'utf8');
 const migration = read('20261215173000_phase4c_ai_trace_and_feedback_review');
@@ -31,26 +33,39 @@ const setup = `
   ${admin.slice(admin.indexOf('create or replace function private.require_assignment_admin_v1'), admin.indexOf('-- Status changes'))}
 `;
 
-// AI_TRACE_PG_BIN points at local binaries only. No network listeners or external database URLs.
+// Use local PostgreSQL binaries or the same PG17 WASM module as the migration replay.
 export async function verifyTraceReview(db: ReturnType<typeof fixture>, create: Mock, vote: () => Promise<Response>) {
   const bin = process.env.AI_TRACE_PG_BIN!;
+  const wasmEntry = process.env.PGLITE_MODULE;
   const dir = mkdtempSync(join(process.env.AI_TRACE_PG_TMP || tmpdir(), 'trace-'));
   const dataDir = join(dir, 'db');
   const pg = createRequire(import.meta.url)('pg');
-  const client = new pg.Client({ host: dir, port: 54594, database: 'postgres', user: 'postgres' });
+  const client = wasmEntry
+    ? new (await import(/* @vite-ignore */ pathToFileURL(wasmEntry).href)).PGlite()
+    : new pg.Client({ host: dir, port: 54594, database: 'postgres', user: 'postgres' });
   const run = (tool: string, ...args: string[]) => execFileSync(join(bin, tool), ['-D', dataDir, ...args], { stdio: 'pipe' });
-  const sql = async (text: string, args: unknown[] = []) => (await client.query(text, args)).rows?.[0];
+  const sql = async (text: string, args: unknown[] = []) => {
+    if (wasmEntry && !args.length) return (await client.exec(text)).at(-1)?.rows[0];
+    return (await client.query(text, args)).rows?.[0];
+  };
   let started = false;
   try {
-    run('initdb', '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8');
-    run('pg_ctl', '-l', join(dir, 'server.log'), '-o', "-h '' -k " + dir + " -p 54594", '-w', 'start');
-    started = true;
-    await client.connect();
+    if (wasmEntry) {
+      await client.waitReady;
+    } else {
+      run('initdb', '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8');
+      run('pg_ctl', '-l', join(dir, 'server.log'), '-o', "-h '' -k " + dir + " -p 54594", '-w', 'start');
+      started = true;
+      await client.connect();
+    }
     console.info((await sql('select version() as version')).version);
     await sql(setup);
     await sql(read('20261207042500_ai_feedback_loop'));
     await sql(migration);
     await sql(migration);
+    const jobMigration = read('20261216030000_ai_trace_job_aggregation');
+    await sql(jobMigration);
+    await sql(jobMigration);
     const rpc = async (name: string, args: Record<string, unknown> = {}) => {
       const params = Object.keys(args).map((key, i) => key + ' => $' + (i+1)).join(',');
       try {
@@ -63,21 +78,22 @@ export async function verifyTraceReview(db: ReturnType<typeof fixture>, create: 
       ['record_ai_trace_v1', 'save_ai_turn_feedback'].includes(name) ? { abortSignal: () => rpc(name, args) } : original(name, args) });
     await sql('set role service_role');
     expect((await vote()).status).toBe(200);
+    await flushAiTraces();
     await sql('reset role');
-    const trace = await sql("select id,request_kind,actor_name from public.ai_trace_runs where request_kind='qa'");
+    const trace = await sql("select id,request_kind,actor_name from private.ai_trace_runs where request_kind='qa'");
     expect(trace).toMatchObject({ request_kind: 'qa', actor_name: '林悦' });
     const ppt = { request_kind: 'ppt_generate', actor_id: buildingId, status: 'partial', latency_ms: 4300,
       slide_count: 4, failed_slide_count: 1, retry_count: 2, selected_model: 'deepseek-v4-pro',
       retry_reasons: ['retry','retry','failed'].map(event => ({ event, page_id: 'p2', page_number: 2, reason: 'timeout' })) };
     await sql('select public.record_ai_trace_v1($1)', [{ ...ppt, id: crypto.randomUUID() }]);
-    await sql("insert into public.ai_trace_runs(id,actor_id,request_kind,latency_ms,status,created_at) values(gen_random_uuid(),$1,'qa',10,'failed',now()-interval '10 days')", [buildingId]);
+    await sql("insert into private.ai_trace_runs(id,actor_id,request_kind,latency_ms,status,created_at) values(gen_random_uuid(),$1,'qa',10,'failed',now()-interval '10 days')", [buildingId]);
     create.mockReturnValue({ rpc });
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'fixture');
     const url = '/api/admin/ai-trace-review';
     const get = (query = '') => GET(requestFor(url+query));
     const patch = (body: object) => PATCH(requestFor(url, body, { method: 'PATCH' }));
     await sql('set role authenticated');
-    await expect(sql('select * from public.ai_trace_runs')).rejects.toMatchObject({ code: '42501' });
+    await expect(sql('select * from private.ai_trace_runs')).rejects.toMatchObject({ code: '42501' });
     await expect(sql('select * from private.ai_turn_feedback')).rejects.toMatchObject({ code: '42501' });
     for (const actor of [buildingId, viewerId]) {
       await sql("select set_config('test.actor',$1,false)", [actor]);
@@ -116,7 +132,8 @@ export async function verifyTraceReview(db: ReturnType<typeof fixture>, create: 
     expect((await patch({ ...body, review_status: 'pending' })).status).toBe(503);
     expect((await (await get()).json()).feedback[0].review_status).toBe('closed');
   } finally {
-    await client.end();
+    if (wasmEntry) await client.close();
+    else await client.end();
     if (started) run('pg_ctl', '-w', '-m', 'fast', 'stop');
     rmSync(dir, { recursive: true, force: true });
   }

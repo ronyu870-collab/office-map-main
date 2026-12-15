@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { seedCleanupContract, verifyDatabaseContracts } from './unified-replay-pg17-contracts.mjs';
+import { seedCleanupContract, seedLegacyTrace, seedVisibilityUpgrade, verifyDatabaseContracts } from './unified-replay-pg17-contracts.mjs';
 
 const migrations = 'supabase/migrations';
 const bin = process.env.PG17_BIN ??
@@ -54,25 +54,46 @@ function run(name, args, input) {
   return output.stdout.trim();
 }
 
-test('PostgreSQL 17 replays the complete December 15 migration batch twice', () => {
-  const version = run('postgres', ['--version']);
-  assert.match(version, /PostgreSQL\) 17\./);
+for (const round of [1, 2]) {
+  test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, replay);
+}
+
+async function replay() {
+  const wasm = process.env.PGLITE_MODULE
+    ? await (await import('./unified-replay-pg17-wasm.mjs')).openWasmDatabase(process.env.PGLITE_MODULE) : null;
+  const version = wasm ? wasm.sql('select version()') : run('postgres', ['--version']);
+  assert.match(version, /PostgreSQL\)? 17\./);
   const socket = mkdtempSync('/tmp/colliers-replay-pg17-');
   const data = join(socket, 'db');
   const psql = ['-XAtq', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
-  const sql = input => run('psql', psql, input);
+  const sql = wasm?.sql ?? (input => run('psql', psql, input));
   const all = readdirSync(migrations).filter(name => /^\d{14}_.+\.sql$/.test(name)).sort();
   const baseline = all.filter(name => name < '20261215');
-  const batch = all.filter(name => name.startsWith('20261215'));
-  assert.equal(batch.length, 20);
+  const batch = all.filter(name => /^2026121[56]/.test(name));
+  assert.equal(batch.filter(name => name.startsWith('20261215')).length, 20);
+  for (const id of ['20261216010000', '20261216020000', '20261216030000', '20261216040000', '20261216050000']) {
+    assert.equal(batch.filter(name => name.startsWith(id)).length, 1, 'Expected exactly one upgrade for ' + id);
+  }
   let started = false;
   try {
-    run('initdb', ['-D', data, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust']);
-    run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}`,
-      '-l', join(socket, 'postgres.log'), '-w', 'start']);
-    started = true;
+    if (!wasm) {
+      run('initdb', ['-D', data, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust']);
+      run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}`,
+        '-l', join(socket, 'postgres.log'), '-w', 'start']);
+      started = true;
+    } else console.log('WASM PG17: no pgcrypto package, omitting only the unused extension installation in the baseline');
     sql(platform);
-    const apply = rows => run('psql', psql.concat(rows.flatMap(name => ['-f', join(migrations, name)])));
+    const apply = rows => {
+      if (!wasm) return run('psql', psql.concat(rows.flatMap(name => ['-f', join(migrations, name)])));
+      for (const name of rows) {
+        const source = readFileSync(join(migrations, name), 'utf8');
+        try {
+          sql(name.startsWith('20260730043721') ? source.replace('create extension if not exists pgcrypto;', '') : source);
+        } catch (error) {
+          throw new Error(name, { cause: error });
+        }
+      }
+    };
     // The historical import table was provisioned before the first history migration.
     // Its established test fixture represents that pre-existing table without any imported data.
     const historyFixture = readFileSync('supabase/tests/lease-expiry/fixture.sql', 'utf8');
@@ -124,20 +145,25 @@ test('PostgreSQL 17 replays the complete December 15 migration batch twice', () 
       for (let i = 0; i < ids.length; i += step) {
         if (prefix === '20260928021021') {
           sql(`insert into auth.users(id,email) values ('${ids[i+1]}','${i}@example.invalid');
-               insert into future_supplies(id,name,location_lng,location_lat) values ('${ids[i]}','fixture-${i}',116,40)`);
-        } else sql(`insert into buildings(id,name) values ('${ids[i]}','fixture-${ids[i]}')`);
+               insert into public.future_supplies(id,name,location_lng,location_lat) values ('${ids[i]}','fixture-${i}',116,40)`);
+        } else sql(`insert into public.buildings(id,name) values ('${ids[i]}','fixture-${ids[i]}')`);
       }
     }
     apply(baseline.slice(afterImport));
     console.log(`${version}: schema baseline ${baseline.length}/${baseline.length} migrations (synthetic import fixtures)`);
     const archivedFixture = seedCleanupContract(sql);
     for (let round = 1; round <= 2; round++) {
-      apply(batch);
-      console.log(`December 15 batch: round ${round} ${batch.length}/${batch.length}`);
+      apply(batch.filter(name => name.startsWith('20261215')));
+      if (round === 1) seedVisibilityUpgrade(sql);
+      seedLegacyTrace(sql, round);
+      apply(batch.filter(name => name.startsWith('20261216')));
+      console.log(`December 15–16 batch: round ${round} ${batch.length}/${batch.length}`);
     }
-    verifyDatabaseContracts(sql, archivedFixture);
+    if (wasm) await wasm.reconnect();
+    await verifyDatabaseContracts(sql, archivedFixture, wasm?.reconnect);
   } finally {
+    if (wasm) await wasm.close();
     if (started) run('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
     rmSync(socket, { recursive: true, force: true });
   }
-});
+}

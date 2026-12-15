@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { permissionFixture } from '@/src/lib/permissions/testing'
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config'
-import { GET as health, POST as clean } from './health-check/route'
+import { GET as health, POST as clean, PATCH as restore } from './health-check/route'
 import { GET as scope, POST as backup } from './backup/route'
 import { GET as industry, PATCH as edit } from './industry-dictionary/route'
 
@@ -33,7 +33,7 @@ afterEach(() => vi.resetAllMocks())
 
 it.each(['editor', 'viewer', 'simulated'] as const)('rejects every administrative operation for %s before privileged reads', async role => {
   mock.rpc.mockResolvedValue({ data: permissionFixture(role === 'simulated' ? 'admin' : role) })
-  for (const route of [health, clean, scope, backup, industry, edit]) {
+  for (const route of [health, clean, restore, scope, backup, industry, edit]) {
     expect((await route(request(confirmation, role === 'simulated'))).status).toBe(403)
   }
   expect(mock.service).not.toHaveBeenCalled()
@@ -46,7 +46,11 @@ it('refuses missing confirmation, binds exports to the current operator, and inc
   expect((await backup(request({ ...confirmation, operatorId: crypto.randomUUID() }))).status).toBe(403)
   const response = await backup(request(confirmation))
   expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toContain('business-table-snapshot.zip')
   const zip = await JSZip.loadAsync(await response.arrayBuffer())
+  expect(JSON.parse(await zip.file('业务表快照清单.json')!.async('text'))).toMatchObject({
+    title: '业务表快照导出（ZIP）', description: expect.stringContaining('全库事务级灾备需另行配置'),
+  })
   for (const table of tables) {
     expect(JSON.parse(await zip.file(table + '/000000000001.json')!.async('text'))).toEqual([{ id: 1, nested: { n: 1 } }])
   }
@@ -65,16 +69,30 @@ it.each(['short', 'audit'])('fails closed on a %s backup failure', async failure
 
 it('requires the exact reviewed scope before cleanup and forwards verified dictionary writes', async () => {
   const snapshot = 'a'.repeat(32)
+  const cleanupId = crypto.randomUUID()
   mock.rpc.mockImplementation((name, args) => {
     if (name === 'unified_permission_context') return { data: permissionFixture() }
-    if (name === 'admin_health_v1') return { data: args.p_confirm ? { cleared: 2 } : { snapshot, inactive: [] } }
+    if (name === 'admin_health_v1') return { data: args.p_confirm ? { cleared: 2, cleanupId } : { snapshot, inactive: [] } }
     return { data: { rows: args.p_rows ?? [] } }
   })
   expect((await health(request())).status).toBe(200)
   expect((await clean(request({ snapshot }))).status).toBe(400)
-  expect(await (await clean(request({ snapshot, confirm: true }))).json()).toEqual({ cleared: 2 })
+  expect(await (await clean(request({ snapshot, confirm: true }))).json()).toEqual({ cleared: 2, cleanupId })
   expect(mock.rpc).toHaveBeenCalledWith('admin_health_v1', { p_confirm: snapshot })
   const rows = [{ id: crypto.randomUUID(), industry_level1: '金融', sub_industry: '银行', aliases: ['银行业'], sort_order: 1, is_active: true }]
   expect((await edit(request({ snapshot, config: DEFAULT_SYSTEM_CONFIG.industry_dictionary, rows }))).status).toBe(200)
   expect(mock.rpc).toHaveBeenCalledWith('admin_industry_v1', expect.objectContaining({ p_expected: snapshot, p_rows: rows }))
+})
+
+it('needs a valid cleanup receipt and propagates version conflicts without retrying', async () => {
+  const cleanupId = crypto.randomUUID()
+  const recoveryRpc = vi.fn().mockResolvedValueOnce({ error: { code: '40001' } })
+    .mockResolvedValueOnce({ data: { restored: 2, cleanupId } })
+  mock.rpc.mockImplementation((name, args) => name === 'unified_permission_context'
+    ? { data: permissionFixture() } : recoveryRpc(name, args))
+  expect((await restore(request({ cleanupId: 'bad' }))).status).toBe(400)
+  expect(recoveryRpc).not.toHaveBeenCalled()
+  expect((await restore(request({ cleanupId }))).status).toBe(409)
+  expect(recoveryRpc).toHaveBeenCalledExactlyOnceWith('restore_inactive_cleanup_v1', { p_cleanup_id: cleanupId })
+  expect(await (await restore(request({ cleanupId }))).json()).toEqual({ restored: 2, cleanupId })
 })

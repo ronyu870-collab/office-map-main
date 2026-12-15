@@ -1,3 +1,4 @@
+import { quarterlyPitchSource } from './provenance';
 import { failedPitchSlide } from './classic-generation';
 import { documentVisuals } from './document-visuals';
 import { reconcilePitchAttachments } from './attachment-facts';
@@ -316,7 +317,7 @@ function chartFallback(draft: OutlineSlideDraft, plan: PitchOutlinePlan, tables:
     return { id: draft.id, title: draft.title, kind: 'chart-insight', variant: 'wide-chart',
       chart: { type: 'bar', unit, categories: buildings.map(row => row.name), series: [{ name, values }] },
       insights: [{ heading: tr('最低租金', 'Lowest rent'), body: `${lowest.name} · ${lowest.effectiveRent} ${unit}` }],
-      sourceNote: buildings[0].quarterLabel };
+      ...quarterlyPitchSource(buildings, plan.language, 'building') };
   }
   const ids = new Set(draft.evidenceIds);
   const related = ledger.facts.filter(fact => ids.has(fact.id));
@@ -894,7 +895,20 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
   }
   const title = specificPageTitle(draft, authored, language);
   if (title) authored = { ...authored, title };
-  return { page: { ...authored, sourceNote: sourceNote(authored) }, used };
+  const note = sourceNote(authored);
+  // Project reports cite the supplied documents. Their KPIs have no quarterly
+  // property-market attribution, even when the source includes a reporting date.
+  if (isNonOfficePitchScenario(writing.evidence.plan.scenario)) return { page: { ...authored, sourceNote: note }, used };
+  const measures = shownFacts(authored, used).filter(fact => /\d/u.test(fact.value)
+    && ['rent', 'asking', 'fee', 'vacancy', 'area', 'availability', 'supply', 'metric', 'total', 'trend'].includes(fact.field));
+  const basis = measures.map(fact => ({
+    provenance: fact.source.provenance ?? (['asking', 'fee'].includes(fact.field) && fact.source.kind !== 'knowledge' ? 'user_quote' as const : 'unverified' as const),
+    quarterLabel: fact.period,
+  }));
+  const kind = measures.some(fact => fact.marketUse) ? 'market' : measures.some(fact => fact.source.kind === 'building') ? 'building' : undefined;
+  const plainNote = basis.length && note?.startsWith(tr('資料', 'Sources') + ' · ')
+    ? note.slice(tr('資料', 'Sources').length + 3) : note;
+  return { page: { ...authored, ...quarterlyPitchSource(basis, writing.evidence.plan.language, kind, plainNote) }, used };
 }
 
 export function writePitchPage(
@@ -906,9 +920,12 @@ export function writePitchPage(
   if (structured) {
     structured.marketUses.forEach(use => recordMarket?.(use));
     markAi?.(draft.id);
-    const source = structured.marketUses.length
-      ? pitchCopy(writing.evidence.plan.language, '高力国际正式季度数据', 'Colliers official quarterly data') : undefined;
-    return { ...structured.page, sourceNote: [source, structured.page.sourceNote].filter(Boolean).join(' · ') || undefined };
+    const { market, plan } = writing.evidence;
+    if (!market || !structured.marketUses.length) return structured.page;
+    // A prose page can combine market references with brief-supplied values.
+    // The dedicated market renderer carries the official attribution for locked data.
+    const provenance = market.provenance === 'official_locked' ? 'unverified' : market.provenance;
+    return { ...structured.page, ...quarterlyPitchSource([{ ...market, provenance }], plan.language, 'market', structured.page.sourceNote) };
   }
   if (writing.chartFallbacks.has(draft.id)) return writing.chartFallbacks.get(draft.id);
   if (!isWrittenKind(draft.kind)) return;

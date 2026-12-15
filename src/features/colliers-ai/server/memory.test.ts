@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { createBusinessReaders, type ToolReceipt } from './tools';
 import { conversationMemory, inheritBusinessState, structuredWorkingState, type BusinessState } from './memory';
+import { buildColliersAiSystemPrompt } from './prompt';
 import { dataAuthority, fixture, identity, requestFor } from './testFixture';
 
 vi.mock('server-only', () => ({}));
@@ -55,5 +56,47 @@ it('remembers effective tool scope, period, checked buildings and source names w
   expect(inheritBusinessState('search_buildings', { inherit: true, reset: ['grade'], submarkets: ['CBD'] }, active))
     .toEqual({ period, submarkets: ['CBD'] });
   expect(structuredWorkingState(turns, active, 'strict', dataAuthority.permissionRevision)).toEqual({ scope: summary?.scope });
+  expect(structuredWorkingState(turns, active, 'open', dataAuthority.permissionRevision, true))
+    .toMatchObject({ sources: ['Building Directory and Quarterly Metrics'] });
   expect(structuredWorkingState(turns, undefined, 'open', 'revoked')).toBeUndefined();
+});
+
+it('projects the same English source label for the provider and delivery checks', async () => {
+  const { client } = fixture();
+  const onModelEvidence = vi.fn();
+  const tools = createBusinessReaders({
+    context: { client, request: requestFor('/api/v2/ai/chat'), actor: identity() },
+    authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'deepseek-flash' },
+    english: true, onModelEvidence, onResult() {},
+  });
+  const input = { areaSqm: 1200, termMonths: 36, options: [{ label: 'Beijing Yintai Centre', monthlyRentPerSqm: 245 }] };
+  const reader = tools.calculate_lease_economics;
+  const output = await reader.execute!(input, { toolCallId: 'estimate', messages: [], context: {} });
+  if (Symbol.asyncIterator in output) throw new Error('Unexpected streaming tool fixture');
+  expect(await reader.toModelOutput!({ input, output, toolCallId: 'estimate' }))
+    .toMatchObject({ type: 'json', value: { sourceName: 'Lease Cost Estimate' } });
+  expect(onModelEvidence).toHaveBeenCalledWith(expect.objectContaining({ sources: ['Lease Cost Estimate'] }));
+  expect(buildColliersAiSystemPrompt('Draft the email in English.', true))
+    .toContain('keep all source references outside the sendable draft');
+});
+
+it('offers an English brochure label while retaining the verified title and locator', async () => {
+  const { client, knowledge } = fixture();
+  const [{ locator, excerpt }] = knowledge.passages;
+  const title = '北京银泰中心 · 模拟楼书';
+  Object.assign(knowledge.passages[0], { title, buildingName: '北京银泰中心', classification: 'public' });
+  const onModelEvidence = vi.fn();
+  const reader = createBusinessReaders({
+    context: { client, request: requestFor('/api/v2/ai/chat'), actor: identity() },
+    authority: dataAuthority, destination: { provider: 'deepseek', modelId: 'deepseek-flash' },
+    english: true, onModelEvidence, onResult() {},
+  }).search_knowledge_base;
+  const input = { query: 'lease terms' };
+  const toolCallId = 'lookup';
+  const output = await reader.execute!(input, { toolCallId, messages: [], context: {} });
+  if (Symbol.asyncIterator in output) throw new Error('Unexpected streaming tool fixture');
+  const sourceName = 'Beijing Yintai Centre · Illustrative brochure';
+  expect(await reader.toModelOutput!({ input, output, toolCallId }))
+    .toMatchObject({ type: 'json', value: { citations: [{ title, sourceName, locator, excerpt }] } });
+  expect(onModelEvidence).toHaveBeenCalledWith({ sources: [sourceName] });
 });

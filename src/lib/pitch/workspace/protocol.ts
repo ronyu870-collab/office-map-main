@@ -14,7 +14,7 @@ import { pageNoteSchema, pageNoteTextSchema, workspaceChartTypeSchema } from "./
 import { objectMoveSchema, objectTextSchema, objectOrderSchema, objectGroupsSchema } from "./object-layout";
 import { dynamicParametersSchema, generationPartSchema } from "../business/protocol";
 import { revisionRefs } from "../ai/protocol";
-import { quarterSchema } from "@/src/lib/intelligence/query/contracts";
+import { quarterSchema } from "@/src/lib/business-core/queries/contracts";
 import { buildingHandoffSchema } from '../../pitch-shared/comparison';
 
 const id = z.uuid(),

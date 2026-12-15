@@ -40,7 +40,7 @@ describe('server-side impersonation permission inheritance', () => {
     const teamSubmissions = source('src/app/api/lease-submission/team-submissions/route.ts');
     const leaseExport = source('src/app/api/lease-submission/export/route.ts');
     const brokers = source('src/app/api/brokers/route.ts');
-    const queryAuthority = source('src/lib/intelligence/query/serverAuthority.ts');
+    const queryAuthority = source('src/lib/business-core/authority/serverAuthority.ts');
 
     expect(leaseRead).toContain('resolveLeaseReadAccess(identity.effectiveRole');
     expect(submissions).toContain("identity.effectiveRole === 'admin'");

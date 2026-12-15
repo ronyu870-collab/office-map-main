@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
+import { createRpcAuditPort } from '@/src/lib/shared-intelligence/operations/query-audit/auditStore';
 import type { PitchEvidenceRequest, PitchEvidenceResult } from './evidence-contract';
 
 export function pitchAuditKeys() {

@@ -1,7 +1,8 @@
+import { normalizePitchSourceCopy, quarterlyPitchSource } from './provenance';
 import { coreScenario } from './scenarios';
 import { cleanChatBrief } from './brief-spec';
 import { paginateCandidatePages } from './candidate-pages';
-import { classicOutline, isDocumentOutline, siteSelectionPages } from './classic-generation';
+import { classicOutline, distinctOfficeOutlinePages, fitAiHandoffOutline, isDocumentOutline, siteSelectionPages } from './classic-generation';
 import { directorHeading } from './document-copy';
 import { reconcilePitchAttachments } from './attachment-facts';
 import { directorDocuments, directorSourceDigest, directorSourceSections, publicDirectorSection } from './director-source';
@@ -33,6 +34,7 @@ import { directPitchEvidence, type PitchEvidenceDirector, type PitchEvidenceTool
 import type { PitchEvidenceReference, PitchEvidenceRequest, PitchEvidenceResult, PitchRetrievedFact } from './evidence-contract';
 import { pitchRetrievedEvidencePage } from './retrieved-evidence-page';
 import { pitchReferenceHints, type PitchReferenceReader } from './team-slides';
+import { leadPitchSentences, pitchOpeningSummary } from './sentence-copy';
 
 import type { PitchWriteFailureCode } from './writing-batches';
 
@@ -303,7 +305,7 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
       for (const peer of rankedPeers) {
         if (selected.length >= desired) break;
         if (alreadySelected(peer)) continue;
-        selected.push({ ...peer, matchStatus: 'matched', matchReason: '同商圈核心竞品对标样本。' });
+        selected.push({ ...peer, provenance: peer.provenance ?? 'unverified', matchStatus: 'matched', matchReason: '同商圈核心竞品对标样本。' });
       }
     }
     return { selected, missingPins: pinnedCount < pinned.length, searchStatus };
@@ -399,7 +401,7 @@ function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], mar
   const needs = draft('requirements', 'key-points', '本轮选址要解决什么', '按商圈、面积、预算与迁入时间明确筛选优先级。');
   const kpi = draft('metrics', 'kpi-showcase', '锁定首轮核验指标', '明确报价、空间和交付条件的比较口径。');
   const marketSlide = market?.series.length
-    ? draft('market', 'chart-insight', '用季度行情确定谈判参照', '对照目标商圈正式净有效租金与空置率。') : undefined;
+    ? draft('market', 'chart-insight', '用季度行情确定谈判参照', '对照目标商圈净有效租金与空置率。') : undefined;
   const comparison = draft('compare', 'comparison', '候选楼宇横向对比', '并排比较候选楼宇的租金、空置、面积与各自取舍。');
   const verdict = draft('decision', 'decision-matrix', '首轮带看与取舍', '按空间、交通、成本与交付风险组织决策。');
   const cost = draft('cost', 'cost-model', '按统一租期比较租赁成本', '用确认后的面积、租期及费用假设比较支出。');
@@ -417,17 +419,17 @@ function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], mar
     const vacancyChart = market?.series.some(s => s.metric === 'vacancy')
       ? draft('vacancy-trend', 'chart-insight', '核心商圈空置率走势', '跟踪重点商圈去化压力与空置率变动。', { variant: 'dual-split', customTopic: '空置率走势' }) : undefined;
     const sampleComp = candidates.length >= 2
-      ? draft('sample-compare', 'comparison', '核心商圈代表楼宇样本', '对照各商圈在册代表楼宇的正式季度租金与空置率。') : undefined;
+      ? draft('sample-compare', 'comparison', '核心商圈代表楼宇样本', '对照各商圈代表楼宇的季度租金与空置率。') : undefined;
     const outlook = draft('market-verdict', 'decision-matrix', '租户与业主双方策略判断', '分别给出租户谈判抓手与业主稳租去化建议。');
     const horizon = draft('market-horizon', 'timeline', '未来季度关注节点与行动建议', '梳理近中远期租约窗口、供应压力与调价节奏。');
     slides = [cover, headlineKpi, ...(rentChart ? [rentChart] : []), ...(vacancyChart ? [vacancyChart] : []),
       ...(sampleComp ? [sampleComp] : []), ...topics, outlook, horizon];
   } else if (intent.leasingAgency) {
     const baseline = one
-      ? draft('project-baseline', 'kpi-showcase', `${one.name}｜当前经营基线`, '锁定项目正式季度净有效租金、空置率与体量基线。', { buildingId: one.id })
+      ? draft('project-baseline', 'kpi-showcase', `${one.name}｜当前经营基线`, '查看项目季度净有效租金、空置率与总面积。', { buildingId: one.id })
       : kpi;
     const submarketChart = market?.series.length
-      ? draft('submarket-trend', 'chart-insight', '所在商圈租金与空置走势', '以正式季度行情校准项目招租定价区间。') : undefined;
+      ? draft('submarket-trend', 'chart-insight', '所在商圈租金与空置走势', '参考季度行情制定招租挂牌区间。') : undefined;
     const peerCompare = candidates.length >= 2
       ? draft('peer-compare', 'comparison', '同商圈核心竞品横向对标', '对照直接竞品的租金、空置率与楼宇等级。') : undefined;
     const positioning = one
@@ -444,7 +446,7 @@ function buildSlides(intent: Intent, candidates: OutlineBuildingCandidate[], mar
     const content = [...topics, ...(one ? [cost] : []), verdict, next, ...(marketSlide ? [marketSlide] : []), kpi, needs];
     slides.push(...content.filter(slide => !slides.some(existing => existing.id === slide.id)).slice(0, Math.max(0, count - slides.length)));
   } else if (intent.single) {
-    const facts = one ? draft('building-metrics', 'kpi-showcase', `${one.name}｜核心指标`, '集中展示楼宇的正式租金、面积与空置率。', { buildingId: one.id }) : needs;
+    const facts = one ? draft('building-metrics', 'kpi-showcase', `${one.name}｜核心指标`, '汇总楼宇的租金、面积与空置率。', { buildingId: one.id }) : needs;
     slides = [cover, facts, ...(spotlight ? [spotlight] : []), ...topics, ...(one ? [cost] : []), next];
   } else {
     const chapter = draft('chapter', 'chapter-divider', '从空间需求到候选取舍', '用同一筛选口径说明选楼逻辑。');
@@ -507,8 +509,8 @@ function intakeConflictNotes(prompt: BriefMaterial, materials: BriefMaterial[], 
       '口述与附件预算换算为月度总额后有差异，筛选暂按口述，确认后再测算。',
       'Spoken and attached budgets differ on a monthly basis. Screening uses the spoken budget pending confirmation.')] : []),
     ...([...quotes.values()].some(values => values.some(value => Math.abs(value - values[0]) > 0.01)) ? [pitchCopy(language,
-      '同一楼宇的口述、附件或季度报价存在差异。报价保留各自来源，净有效租金按正式季度口径另列。',
-      'Asking rents differ across sources. Keep them attributed and report published quarterly effective rent separately.')] : []),
+      '同一楼宇的口述、附件或季度报价存在差异。报价保留各自来源，季度净有效租金另列。',
+      'Asking rents differ across sources. Keep them attributed and report quarterly effective rent separately.')] : []),
     ...(rentTerm && options.some(item => item.termMonths && item.termMonths !== rentTerm) ? [pitchCopy(language,
       '口述与附件的租期存在差异，需确认同一租期后比较总成本。',
       'The stated lease terms differ. Confirm a common term before comparing total costs.')] : []),
@@ -774,7 +776,7 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
       if (candidates.length >= 4) break;
       if (peer.submarket !== subject.submarket || !subject.quarterLabel || peer.quarterLabel !== subject.quarterLabel
         || peer.grade !== subject.grade || candidates.some(item => item.id === peer.id || item.name === peer.name)) continue;
-      candidates.push({ ...peer, matchStatus: 'matched', matchReason: '同商圈、同等级及同季度竞品。' });
+      candidates.push({ ...peer, provenance: peer.provenance ?? 'unverified', matchStatus: 'matched', matchReason: '同商圈、同等级及同季度竞品。' });
     }
   }
   const hasNativeTools = Boolean(ports.readEvidence);
@@ -789,7 +791,11 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
         : ports.getMarketTrends(submarkets, ...(reportingPeriod ? [reportingPeriod] : [])),
     hasNativeTools || modelWithheld || !candidates.length ? [] : ports.searchBrochureHighlights(candidates.map(row => row.name), publicPitchModelText(input.prompt, true), candidates.map(row => row.id)),
   ]);
-  const marketSnapshot = matchesPitchMarketPeriod(marketReading, marketRequest?.period);
+  const matchedMarket = matchesPitchMarketPeriod(marketReading, marketRequest?.period);
+  const marketSnapshot = matchedMarket && { ...matchedMarket,
+    provenance: matchedMarket.provenance ?? 'unverified' as const,
+    sourceNote: quarterlyPitchSource([matchedMarket], language, 'market', matchedMarket.sourceNote).sourceNote!,
+  };
   const buildingIds = candidates.slice(0, 4).map(row => row.id);
   const researchPrompt = [submarkets[0], spec.industry, ...spec.coreIssues, ...intent.topics,
     ...(intent.quarterlyBrief ? ['市场展望 租金 空置率 需求'] : [])].filter(Boolean).join(' ').slice(0, 180);
@@ -840,9 +846,11 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
     } else if (outline.slides.length === intent.pageCount) outline.slides.splice(outline.slides.length > 1 ? 1 : 0, 1, slide);
     else outline.slides.splice(1, 0, slide);
   }
-  if (referral?.pages.length) {
-    const slots = referral.pages.map((page): OutlineSlideDraft => ({
-      id: page.id, kind: page.kind, variant: page.variant, title: page.title.slice(0, 120),
+  const handoffPages = referral?.compactPages?.length ? referral.compactPages : referral?.pages ?? [];
+  if (handoffPages.length) {
+    const slots = handoffPages.map((page): OutlineSlideDraft => ({
+      id: page.id, kind: page.kind, variant: page.variant,
+      title: leadPitchSentences(page.title, 120) ?? outlineCopy(page.kind, language).title,
       purpose: page.sourceNote ?? '来源资料', handoffEvidence: true,
     }));
     const closing = outline.slides.findIndex(page => page.kind === 'closing-contact');
@@ -918,10 +926,10 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
     ...(!guided && candidates.some(row => row.managementFee == null || row.rentPerSqmDay == null)
       ? [pitchCopy(language, '请补充缺失的楼宇租金或物业费，才能生成成本页。', 'Add the missing rents or management fees to calculate lease costs.')] : []),
     ...(candidates.some(row => row.effectiveRent == null || row.totalArea == null || row.vacancyRate == null)
-      ? [pitchCopy(language, '部分正式季度指标待核实。', 'Some published quarterly figures are pending confirmation.')] : []),
+      ? [pitchCopy(language, '部分楼宇缺少季度指标。', 'Some buildings have missing quarterly figures.')] : []),
     ...(!guided && intent.assumedTerm ? [pitchCopy(language, '未明确租期，测算暂按 36 个月。', 'Lease term unspecified. Estimates assume 36 months.')] : []),
     ...(!guided && !intent.minAreaSqm ? [pitchCopy(language, '测算暂按 1,000 ㎡，可在确认大纲时修改。', 'The estimate uses 1,000 m², which can be changed in the outline.')] : []),
-    ...(!marketSnapshot ? [pitchCopy(language, '当前无足够正式季度市场样本可绘制趋势。', 'Available quarterly data is insufficient to plot a market trend.')] : []),
+    ...(!marketSnapshot ? [pitchCopy(language, '当前样本不足以绘制季度趋势。', 'Available quarterly data is insufficient to plot a market trend.')] : []),
   ];
   const defaultTheme: Record<typeof scenario, PitchThemeId> = {
     'site-selection': 'warm-atelier',
@@ -930,10 +938,14 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
     'quarterly-brief': 'pine-editorial',
   };
   const plan = await writePitchOutline({
-    title, prompt: input.prompt, clientSummary: referral?.summary || clientSummary, briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
+    title: normalizePitchSourceCopy(title, undefined, language), prompt: input.prompt,
+    clientSummary: leadPitchSentences(referral?.summary, 800) || clientSummary,
+    briefMaterial: material && (!guided || hasBriefMaterial(material)) ? material : undefined,
     privateBrief: privateBrief ? true : undefined, modelWithheld: modelWithheld ? true : undefined, generationFallback: input.generationFallback,
-    scenario, language, tone, handoff: input.handoff, projectId: input.projectId, handoffFingerprint: referral?.fingerprint,
-    authoring, commercialSources: input.commercialSources, intake: input.intake, documentMode: input.documentMode, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario], candidates,
+    scenario, language, tone, handoff: input.handoff, projectId: input.projectId,
+    handoffFingerprint: referral?.compactFingerprint ?? referral?.fingerprint,
+    authoring, commercialSources: input.commercialSources, intake: input.intake, documentMode: input.documentMode, pageCount: count, themeId: guided ? guidedTheme : input.themeId ?? defaultTheme[scenario],
+    candidates: candidates.map(row => ({ ...row, provenance: row.provenance ?? 'unverified' })),
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     ...(areaFromHeadcount && spec.headcount && { areaEstimate: { headcount: spec.headcount, sqmPerPerson: spec.areaPerPerson } }),
     handoffEconomics: referral?.hasEconomics ? true : undefined,
@@ -943,10 +955,10 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
   }, options, { format: formatLabel[scenario], clientRequest: publicRequest,
     focus: [...publicIntent.topics, ...spec.coreIssues, ...[spec.industry, spec.audience].flatMap(value => value ?? [])]
       .map(topic => publicPitchModelText(topic, true)).filter(Boolean), retrievedFacts: retrieval.facts, readReferences: ports.readReferences });
-  if (referral?.summary) plan.aiSummary = referral.summary.slice(0, 90);
+  if (referral?.summary) plan.aiSummary = pitchOpeningSummary(referral.summary, 90) ?? plan.aiSummary;
   const sourcePages = plan.slides.length === outline.slides.length ? outline.slides.length - basePages
     : plan.slides.filter(isOutlineSourcePage).length;
-  if (sourcePages > 0) plan.dataNotes.unshift(pitchCopy(language,
+  if (sourcePages > 0 && !referral?.compactPages?.length) plan.dataNotes.unshift(pitchCopy(language,
     `保留全部来源页，现为 ${plan.slides.length} 页，超出原大纲 ${sourcePages} 页。`,
     `All source pages are preserved. The outline is now ${plan.slides.length} pages, ${sourcePages} over the original count.`));
   return pitchOutlinePlanSchema.parse(plan);
@@ -965,5 +977,6 @@ export async function planPitchOutline(input: PlanPitchRequest, ports: PitchData
   const plan = await prepareOutline({ ...input, prompt, scenario, language }, ports, options);
   // A source-preserving import keeps the original document's tables and native diagrams.
   // The creation API projects them to the classic catalogue when generating a new slide.
-  return paginateCandidatePages(classicOutline(siteSelectionPages(plan), !!plan.slides.some(page => /^(?:markdown-|document-)/.test(page.id))));
+  const classic = classicOutline(siteSelectionPages(plan), plan.slides.some(page => /^(?:markdown-|document-)/.test(page.id)));
+  return fitAiHandoffOutline(distinctOfficeOutlinePages(paginateCandidatePages(classic)));
 }

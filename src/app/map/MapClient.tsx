@@ -57,13 +57,12 @@ import { MapWorkbenchView } from './components/MapWorkbenchView';
 import { MapLoadingShell } from './components/MapLoadingShell';
 import type { IntelligenceMapRouteState } from './model/intelligenceMapHandoff';
 
-// Admin-only editing is never part of the normal Map path. Keep its Supabase,
-// audit and form runtime out of the MapClient chunk until an admin opens it.
 const SubmarketDetailPanel = dynamic(
   () => import('./components/SubmarketDetailPanel').then(module => module.SubmarketDetailPanel),
   { ssr: false },
 );
 
+// Resolve the quarterly edit destination only when an admin opens the dialog.
 const BuildingMetricsEditModal = dynamic(
   () => import('@/src/components/map/BuildingMetricsEditModal').then(module => module.BuildingMetricsEditModal),
   { ssr: false },
@@ -78,6 +77,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const currentUserId = appSession?.user?.id || null;
   const userRoleRef = React.useRef(userRole);
   const impersonationTarget = getImpersonationTargetUserId();
+  const canOpenQuarterlyEditor = allowed && userRole === 'admin' && !impersonationTarget;
   const researchScopeKey = JSON.stringify([currentUserId, userRole, impersonationTarget]);
   const readingScope = JSON.stringify([currentUserId, userRole, appSession?.sessionId, impersonationTarget]);
   const [returnToken] = React.useState(() => mapReturnToken(resume));
@@ -160,7 +160,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   React.useEffect(() => {
     const handleEditBuildingMetrics = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      if (detail?.buildingId && detail?.buildingName) {
+      if (canOpenQuarterlyEditor && detail?.buildingId && detail?.buildingName) {
         setEditingBuilding({
           id: detail.buildingId,
           name: detail.buildingName,
@@ -172,7 +172,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     return () => {
       window.removeEventListener('editBuildingMetrics', handleEditBuildingMetrics);
     };
-  }, []);
+  }, [canOpenQuarterlyEditor]);
 
   // 🌟 合并现有楼宇和未来供应数据到一个列表中
   const combinedBuildingList = React.useMemo(() => {
@@ -308,7 +308,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     });
   }, [initialIntelligenceHandoff]);
 
-  const [refreshFailure, setRefreshFailure] = React.useState<string | null>(null);
   const [mapError, setMapError] = React.useState<string | null>(null);
   const [dataError, setDataError] = React.useState<string | null>(null);
   const [mapDataLoading, setMapDataLoading] = React.useState(false);
@@ -344,7 +343,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const loadMapData = React.useCallback(async (
     controller: MapController,
     isCancelled: () => boolean = () => false,
-    refreshing = false,
   ) => {
     setMapDataLoading(true);
     setSettledFullListFilterKey(null);
@@ -372,13 +370,12 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       setAllBuildings(visible);
       setStockLoaded(true);
       setDisplayOverrides(controller.getDisplayOverridesCache());
-      return true;
     } catch (error) {
       if (isCancelled()) return;
       console.error('[MapClient] 楼宇数据重试后仍加载失败:', error);
       const message = error instanceof Error ? error.message : '未知错误';
-      if (!refreshing) { setMapError(`楼宇数据加载失败：${message}`); setDataError(`楼宇数据加载失败：${message}`); }
-      return false;
+      setMapError(`楼宇数据加载失败：${message}`);
+      setDataError(`楼宇数据加载失败：${message}`);
     } finally {
       if (!isCancelled()) setMapDataLoading(false);
     }
@@ -391,7 +388,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     currentUserId,
     initialCamera: returnState?.camera,
     onEditBuildingMetrics: (buildingId, buildingName) => {
-      setEditingBuilding({ id: buildingId, name: buildingName });
+      if (canOpenQuarterlyEditor) setEditingBuilding({ id: buildingId, name: buildingName });
     },
     onReady: async (controller, isCancelled) => {
       controller.showCandidateMarkers = Boolean(candidateIds);
@@ -1073,11 +1070,6 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
             if (building) handleBuildingClick(building, 'submarket');
           }} /> : null}
         queryPanel={<MapQuerySelection />}
-        dataNotice={refreshFailure ? '指标已保存，当前地图尚未刷新。请重新读取，避免重复保存。' : null}
-        onRetryNotice={async () => {
-          const controller = controllerRef.current; if (!controller || !refreshFailure) return;
-          try { await controller.refreshBuildingData(refreshFailure); if (await loadMapData(controller, () => false, true)) setRefreshFailure(null); } catch { /* Keep the saved/refresh warning available for retry. */ }
-        }}
         stats={displayedStats}
         futureSupplyCalendar={futureSupplyCalendar}
         futureSuppliesCount={scopedFutureSupplies.filter(supply => !isPendingFutureSupply(supply)).length}
@@ -1173,25 +1165,12 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         onFullListSearch={value => { if (workspaceViewRef.current === 'list') handleSearch(value); }}
       />
 
-      {editingBuilding && (
+      {canOpenQuarterlyEditor && editingBuilding && (
         <BuildingMetricsEditModal
           buildingId={editingBuilding.id}
           buildingName={editingBuilding.name}
           isOpen={true}
           onClose={() => setEditingBuilding(null)}
-          onSave={async () => {
-            if (controllerRef.current) {
-              try {
-                const controller = controllerRef.current;
-                await controller.refreshBuildingData(editingBuilding.id);
-                if (!await loadMapData(controller, () => false, true)) throw new Error('地图回读失败');
-                setRefreshFailure(null);
-              } catch (err) {
-                console.error('刷新地图数据失败:', err);
-                setRefreshFailure(editingBuilding.id);
-              }
-            }
-          }}
         />
       )}
     </MapReadingContext.Provider>

@@ -9,6 +9,9 @@ const inbox = z.object({
     id: z.uuid(), category: z.enum(['quarter_open','admin_override','lease_transfer_mention','admin_feedback','tour_request','lease_expiry_assignment']),
     title: z.string(), summary: z.string().nullable(), target_href: z.string().regex(/^\/(?![\\/])/),
     is_read: z.boolean(), read_at: z.string().nullable(), created_at: z.string(),
+    quarter_buildings: z.array(z.object({
+      id: z.guid(), name: z.string().min(1), target_href: z.string().regex(/^\/update\?/),
+    })).max(3).nullish(),
   })),
 });
 

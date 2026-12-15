@@ -1,6 +1,6 @@
 import { mayReadBusinessEvidence, type BusinessQueryContext, type DataAuthority, type VerifiedQueryIdentity } from '@/src/lib/business-core';
-import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { readQuerySnapshots } from '@/src/lib/business-core/queries/snapshotReader';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import { ColliersError } from './errors';
 
 export async function readMapSelection(context: BusinessQueryContext & { actor: VerifiedQueryIdentity }, authority: DataAuthority, selection: BuildingSelection) {

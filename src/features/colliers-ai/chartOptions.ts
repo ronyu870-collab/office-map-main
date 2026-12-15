@@ -1,7 +1,7 @@
 import { colliersTheme } from '@/src/lib/charts/colliersTheme';
 import type { EChartsOption } from 'echarts';
-import { chartBounds, lineAxisDomain, type ResultChart } from '@/src/lib/intelligence/query/charts';
-import { formatUnitLabel } from './client/types';
+import { chartBounds, lineAxisDomain, type ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { commercialUnitLabel } from './deliveryUnits';
 
 const SERIES_PALETTE = colliersTheme.color;
 const DIVERGENT_ACCENT = '#B45309';
@@ -16,11 +16,36 @@ function medianOf(values: readonly number[]) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-export function formatAxisValue(value: number, unit: string | null) {
+export function formatAxisValue(value: number, unit: string | null, english = false) {
   if (unit === 'ratio') return `${Number(value.toFixed(1))}%`;
-  const formatted = Number.isInteger(value) ? value.toLocaleString('zh-CN') : Number(value.toFixed(1)).toLocaleString('zh-CN');
-  const label = formatUnitLabel(unit);
+  const formatted = value.toLocaleString(english ? 'en-US' : 'zh-CN', { maximumFractionDigits: 1 });
+  const label = commercialUnitLabel(unit, english);
   return label ? `${formatted} ${label}` : formatted;
+}
+
+function valueTick(unit: string | null, english: boolean, values: readonly (number | null)[]) {
+  if (unit === 'ratio') return '{value}%';
+  if (english && /^CNY(?:\/|$)/.test(commercialUnitLabel(unit, true))) return (value: number) => {
+    const magnitude = Math.abs(value);
+    const [divisor, suffix] = magnitude >= 1_000_000 ? [1_000_000, 'M'] : magnitude >= 1_000 ? [1_000, 'K'] : [1, ''];
+    return (value / divisor).toLocaleString('en-US', { maximumFractionDigits: suffix ? 2 : 6 }) + suffix;
+  };
+  if (unit === 'CNY' && values.some(value => Math.abs(value ?? 0) >= 100_000)) {
+    return (value: number) => value ? (value / 10_000).toLocaleString('zh-CN') + '万' : '0';
+  }
+}
+
+function pointValue(text: string, value: number | null, unit: string | null, english: boolean) {
+  if (value === null) return '—';
+  const numericText = english && /\p{Script=Han}/u.test(text)
+    ? value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : text;
+  return unit === 'ratio' ? numericText.replace(/\s*%$/, '') + '%' : numericText;
+}
+
+function valueWithUnit(text: string, value: number | null, unit: string | null, english: boolean) {
+  if (value === null) return '—';
+  const label = commercialUnitLabel(unit, english);
+  return pointValue(text, value, unit, english) + (label && unit !== 'ratio' ? ' ' + label : '');
 }
 
 function barGroups(chart: ResultChart) {
@@ -39,11 +64,10 @@ export function barLayout(chart: ResultChart, width: number) {
   return { groups, labels, horizontal, labelWidth, height };
 }
 
-function barOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken): EChartsOption {
+function barOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken, english: boolean): EChartsOption {
   const { groups, labels, horizontal, labelWidth } = barLayout(chart, width);
   const grouped = groups.length > 1;
   const ratio = chart.yUnit === 'ratio';
-  const unit = formatUnitLabel(chart.yUnit);
   const data = groups.map(group => {
     if (!grouped) return group.points;
     const byName = new Map(group.points.map(point => [point.label, point]));
@@ -58,15 +82,12 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
     axisLabel: { ...textStyle, width: horizontal ? labelWidth : Math.floor((width - 60) / labels.length),
       height: 57, lineHeight: 19, overflow: 'breakAll' as const, lineOverflow: 'truncate' as const, interval: 0, hideOverlap: true },
   };
-  const tick = ratio ? '{value}%' : chart.yUnit === 'CNY' && values.some(n => Math.abs(n ?? 0) >= 100000)
-    ? (n: number) => n ? (n / 10000).toLocaleString('zh-CN') + '万' : '0'
-    : undefined;
   const value = {
     type: 'value' as const,
     min: Math.min(0, ...values.map(n => n ?? 0)),
     max: ratio ? Math.max(100, ...values.map(n => n ?? 0)) : undefined,
     splitNumber: horizontal && width < 420 ? 2 : 5,
-    axisLabel: { ...textStyle, hideOverlap: true, formatter: tick },
+    axisLabel: { ...textStyle, hideOverlap: true, formatter: valueTick(chart.yUnit, english, values) },
     splitLine: { lineStyle: { color: token('--cd-color-border') } },
   };
   return {
@@ -79,10 +100,9 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
       backgroundColor: token('--cd-color-surface-alt'), borderColor: token('--cd-color-border'), textStyle,
       formatter: params => {
         const index = (Array.isArray(params) ? params[0] : params)?.dataIndex;
-        const suffix = ratio ? '%' : unit ? ' ' + unit : '';
         return [labels[index], ...groups.map((group, i) => {
           const p = data[i][index];
-          return group.label + '  ' + (p?.state === 'valid' ? p.yText + suffix : '—');
+          return group.label + '  ' + (p?.state === 'valid' ? valueWithUnit(p.yText, p.y, chart.yUnit, english) : '—');
         })].join('\n');
       },
     },
@@ -96,15 +116,16 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
         show: true, position: horizontal ? 'right' : 'top', color: textStyle.color, fontSize: 13,
         formatter: params => {
           const p = data[i][params.dataIndex];
-          return p?.state === 'valid' ? p.yText + (ratio ? '%' : '') : '';
+          return p?.state === 'valid' ? pointValue(p.yText, p.y, chart.yUnit, english) : '';
         },
       } : undefined,
     })),
   };
 }
 
-function histogramOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken): EChartsOption {
+function histogramOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken, english: boolean): EChartsOption {
   const points = chart.points;
+  const countUnit = english ? 'buildings' : '栋';
   const shortLabel = (point: ResultChart['points'][number]) => {
     const match = point.label.match(/\[(.+)[)\]]$/);
     return match ? match[1].replace(', ', '–') : (point.xText || point.label);
@@ -127,7 +148,7 @@ function histogramOptions(chart: ResultChart, width: number, textStyle: ChartTex
         const index = (Array.isArray(params) ? params[0] : params)?.dataIndex;
         const point = points[index];
         if (!point) return '';
-        return `${point.label}\n${chart.yLabel}  ${point.yText} 栋`;
+        return `${point.label}\n${chart.yLabel}  ${pointValue(point.yText, point.y, chart.yUnit, english)} ${countUnit}`;
       },
     },
     xAxis: {
@@ -145,7 +166,7 @@ function histogramOptions(chart: ResultChart, width: number, textStyle: ChartTex
     yAxis: {
       type: 'value',
       minInterval: 1,
-      name: '栋',
+      name: countUnit,
       nameTextStyle: textStyle,
       axisLabel: { ...textStyle, hideOverlap: true },
       splitLine: { lineStyle: { color: token('--cd-color-border') } },
@@ -162,17 +183,16 @@ function histogramOptions(chart: ResultChart, width: number, textStyle: ChartTex
         fontSize: 12,
         formatter: params => {
           const point = points[params.dataIndex];
-          return point && point.y !== null ? `${point.yText} 栋` : '';
+          return point && point.y !== null ? `${pointValue(point.yText, point.y, chart.yUnit, english)} ${countUnit}` : '';
         },
       },
     }],
   };
 }
 
-function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken): EChartsOption {
+function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken, english: boolean): EChartsOption {
   const valid = chart.points.filter((point): point is typeof point & { x: number; y: number } =>
     point.state === 'valid' && typeof point.x === 'number' && typeof point.y === 'number');
-  const xRatio = chart.xUnit === 'ratio';
   const yRatio = chart.yUnit === 'ratio';
   const xMedian = valid.length >= 3 ? medianOf(valid.map(point => point.x)) : undefined;
   const yMedian = valid.length >= 3 ? medianOf(valid.map(point => point.y)) : undefined;
@@ -197,18 +217,21 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
     lineStyle: { type: 'dashed' as const, color: token('--cd-color-border-strong'), width: 1 },
     label: { show: false },
     data: [
-      { xAxis: xMedian, name: `中位${chart.xLabel}` },
-      { yAxis: yMedian, name: `中位${chart.yLabel}` },
+      { xAxis: xMedian, name: english ? `Median ${chart.xLabel}` : `中位${chart.xLabel}` },
+      { yAxis: yMedian, name: english ? `Median ${chart.yLabel}` : `中位${chart.yLabel}` },
     ],
   } : undefined;
-  const xUnitLabel = formatUnitLabel(chart.xUnit);
-  const yUnitLabel = formatUnitLabel(chart.yUnit);
+  const unitLabel = (label: string, unit: string | null) => {
+    const formatted = commercialUnitLabel(unit, english);
+    return formatted ? label + (english || unit === 'ratio' ? ` (${formatted})` : `（${formatted}）`) : label;
+  };
   const tooltipFmt = (params: unknown) => {
-    const item = (params as { data?: { name?: string; xText?: string; yText?: string } })?.data;
+    const item = (params as { data?: { name?: string; xText: string; yText: string; value: [number, number] } })?.data;
     if (!item?.name) return '';
-    const xSuffix = xRatio ? '%' : xUnitLabel ? ` ${xUnitLabel}` : '';
-    const ySuffix = yRatio ? '%' : yUnitLabel ? ` ${yUnitLabel}` : '';
-    return `${item.name}\n${chart.xLabel}  ${item.xText}${xSuffix}\n${chart.yLabel}  ${item.yText}${ySuffix}`;
+    return [item.name,
+      `${chart.xLabel}  ${valueWithUnit(item.xText, item.value[0], chart.xUnit, english)}`,
+      `${chart.yLabel}  ${valueWithUnit(item.yText, item.value[1], chart.yUnit, english)}`,
+    ].join('\n');
   };
   return {
     animation: false,
@@ -227,11 +250,11 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
     xAxis: {
       type: 'value',
       scale: true,
-      name: xRatio ? `${chart.xLabel} (%)` : xUnitLabel ? `${chart.xLabel}（${xUnitLabel}）` : chart.xLabel,
+      name: unitLabel(chart.xLabel, chart.xUnit),
       nameLocation: 'middle',
       nameGap: 24,
       nameTextStyle: textStyle,
-      axisLabel: { ...textStyle, hideOverlap: true, formatter: xRatio ? '{value}%' : undefined },
+      axisLabel: { ...textStyle, hideOverlap: true, formatter: valueTick(chart.xUnit, english, valid.map(point => point.x)) },
       splitLine: { lineStyle: { color: token('--cd-color-border') } },
     },
     yAxis: {
@@ -239,14 +262,14 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
       scale: !yRatio,
       min: yRatio ? 0 : undefined,
       max: yRatio ? 100 : undefined,
-      name: yRatio ? chart.yLabel : yUnitLabel ? `${chart.yLabel}（${yUnitLabel}）` : chart.yLabel,
+      name: yRatio && !english ? chart.yLabel : unitLabel(chart.yLabel, chart.yUnit),
       nameTextStyle: { ...textStyle, align: 'left' },
-      axisLabel: { ...textStyle, hideOverlap: true, formatter: yRatio ? '{value}%' : undefined },
+      axisLabel: { ...textStyle, hideOverlap: true, formatter: valueTick(chart.yUnit, english, valid.map(point => point.y)) },
       splitLine: { lineStyle: { color: token('--cd-color-border') } },
     },
     series: [
       {
-        name: '同向常规样本',
+        name: english ? 'Other observations' : '同向常规样本',
         type: 'scatter',
         symbolSize: 10,
         itemStyle: { color: SERIES_PALETTE[0] },
@@ -256,7 +279,7 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
         markLine,
       },
       ...(divergentData.length > 0 ? [{
-        name: '量价背离样本',
+        name: english ? 'Diverging observations' : '量价背离样本',
         type: 'scatter' as const,
         symbolSize: 11,
         itemStyle: { color: DIVERGENT_ACCENT },
@@ -268,7 +291,7 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
   };
 }
 
-function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToken): EChartsOption {
+function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToken, english: boolean): EChartsOption {
   const groups = chart.facets ?? chart.series ?? [{ key: 'trend', label: chart.yLabel, points: chart.points }];
   const labelTotals = new Map<string, number>();
   for (const group of groups) labelTotals.set(group.label, (labelTotals.get(group.label) ?? 0) + 1);
@@ -278,14 +301,16 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
     if (count <= 1) return group.label;
     const seq = (labelSeen.get(group.label) ?? 0) + 1;
     labelSeen.set(group.label, seq);
-    return `${group.label}（${seq}）`;
+    return group.label + (english ? ` (${seq})` : `（${seq}）`);
   });
   const pointLabel = (point: ResultChart['points'][number]) => point.xText || point.label;
   // All V2 chart categories are quarters, ordered across groups even when one group has a gap.
-  const categories = [...new Set(groups.flatMap(group => group.points.map(pointLabel)))].sort();
+  const quarterOrder = (label: string) => label.replace(/^Q([1-4]) (\d{4})$/, '$2Q$1');
+  const categories = [...new Set(groups.flatMap(group => group.points.map(pointLabel)))]
+    .sort((a, b) => quarterOrder(a).localeCompare(quarterOrder(b)));
   const [min, max] = lineAxisDomain(chartBounds(chart, 'y'), chart.yUnit, chart.request.yAxis);
   const ratio = chart.yUnit === 'ratio';
-  const unit = formatUnitLabel(chart.yUnit);
+  const unit = commercialUnitLabel(chart.yUnit, english);
   const byGroup = new Map(groups.map(group => [group.key, new Map(group.points.map(point => [pointLabel(point), point]))]));
   return {
     animation: false, color: SERIES_PALETTE, textStyle,
@@ -305,9 +330,10 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
           const group = typeof seriesIndex === 'number' ? groups[seriesIndex] : undefined;
           const displayName = typeof seriesIndex === 'number' ? displayLabels[seriesIndex] : String((entry as { seriesName?: string }).seriesName ?? '');
           const point = group ? byGroup.get(group.key)?.get(axisLabel) : undefined;
-          if (!point || point.state !== 'valid') return `${displayName}  ${point?.yText === '未查询' ? '未查询' : '—'}`;
-          const suffix = ratio ? '%' : unit ? ` ${unit}` : '';
-          return `${displayName}  ${point.yText}${suffix}`;
+          if (!point || point.state !== 'valid') {
+            return `${displayName}  ${point?.yText === '未查询' ? english ? 'Not queried' : '未查询' : '—'}`;
+          }
+          return `${displayName}  ${valueWithUnit(point.yText, point.y, chart.yUnit, english)}`;
         });
         return [axisLabel, ...lines].filter(Boolean).join('\n');
       },
@@ -317,7 +343,7 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
     xAxis: { type: 'category', data: categories, axisTick: { show: false },
       axisLine: { lineStyle: { color: token('--cd-color-border-strong') } }, axisLabel: { ...textStyle, hideOverlap: true } },
     yAxis: { type: 'value', min, max, name: ratio ? undefined : unit, nameTextStyle: { ...textStyle, align: 'left' },
-      axisLabel: { ...textStyle, formatter: ratio ? '{value}%' : undefined }, splitLine: { lineStyle: { color: token('--cd-color-border') } } },
+      axisLabel: { ...textStyle, formatter: valueTick(chart.yUnit, english, [min ?? null, max ?? null]) }, splitLine: { lineStyle: { color: token('--cd-color-border') } } },
     series: groups.map((group, index) => {
       const points = byGroup.get(group.key)!;
       return { name: displayLabels[index], type: 'line', connectNulls: false, symbolSize: 6,
@@ -329,9 +355,9 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
   };
 }
 
-export function buildOption(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken): EChartsOption {
-  if (chart.kind === 'bar') return barOptions(chart, width, textStyle, token);
-  if (chart.kind === 'histogram') return histogramOptions(chart, width, textStyle, token);
-  if (chart.kind === 'scatter') return scatterOptions(chart, width, textStyle, token);
-  return trendOptions(chart, textStyle, token);
+export function buildOption(chart: ResultChart, width: number, textStyle: ChartText, token: ChartToken, english = false): EChartsOption {
+  if (chart.kind === 'bar') return barOptions(chart, width, textStyle, token, english);
+  if (chart.kind === 'histogram') return histogramOptions(chart, width, textStyle, token, english);
+  if (chart.kind === 'scatter') return scatterOptions(chart, width, textStyle, token, english);
+  return trendOptions(chart, textStyle, token, english);
 }

@@ -5,13 +5,13 @@ import {
   requireStackingPlanManagement,
   type BusinessQueryContext, type NumericField, type QueryPlan, type QueryResult,
 } from '@/src/lib/business-core';
-import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/intelligence/query/buildingNavigation';
-import { prepareBuildingIntent } from '@/src/lib/intelligence/query/buildingIntent';
-import { loadDataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
-import { quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
-import { buildResultChart } from '@/src/lib/intelligence/query/charts';
-import { metricLabels } from '@/src/lib/intelligence/query/multiMetricView';
+import { buildingIntentQuestions, buildingSelectionSchema } from '@/src/lib/business-core/entities/buildingNavigation';
+import { prepareBuildingIntent } from '@/src/lib/business-core/queries/buildingIntent';
+import { loadDataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
+import { quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { buildResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { metricLabels } from '@/src/lib/shared-intelligence/delivery/query-results/multiMetricView';
 import type { ModelDisclosure } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
 import { readKnowledgeTool } from './knowledge';

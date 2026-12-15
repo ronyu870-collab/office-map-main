@@ -29,7 +29,7 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
   const pageModel = { id: 'one', title, palette: { canvas: '#f7f8f5', ink: '#1b383f', accent: '#256076', line: '#dce6e7', soft: '#eef4f5' },
     marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 }, media: { src, alt: title, fit: 'contain' } }],
     reading: approvedReading(scene, title, false), interaction: { kind: 'closing-contact' } };
-  const deck = { format: 'pitch-v2-presentation/1', title: '北京办公室选址 · 看房清单', tourBuildings: ['甲座', '乙座'], slides: [{ ...pageModel, id: 'intro', interaction: undefined }, pageModel] };
+  const deck = { format: 'pitch-v2-presentation/1', title: '北京办公室选址 · 看房清单', tourBuildings: ['甲座', '乙座'], slides: [{ ...pageModel, id: 'intro', interaction: undefined }, { ...pageModel, reading: [{ text: '预约首轮看房' }] }] };
   const entry = 'virtual:reader';
   const bundle = await build({
     configFile: false, envDir: false, logLevel: 'error', resolve: { alias: { '@': process.cwd() } },
@@ -60,7 +60,7 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
       if (path === '/') {
         const css = chunks.filter(c => c.fileName.endsWith('.css')).map(c => '<link rel="stylesheet" href="/' + c.fileName + '">').join('');
         const js = chunks.find(c => c.type === 'chunk' && c.isEntry)!;
-        void req.respond({ contentType: 'text/html;charset=utf-8', body: '<!doctype html><style>*{box-sizing:border-box}body{margin:0}</style>'
+        void req.respond({ contentType: 'text/html;charset=utf-8', body: '<!doctype html><style>*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;flex-direction:column}main{display:contents}</style>'
           + css + '<main></main><script type="module" src="/' + js.fileName + '"></script>' });
       } else if (path.startsWith('/api/')) {
         if (path === '/api/intelligence/pitch/shared/' + shareId + '/tour-request') submissions.push(JSON.parse(req.postData()!));
@@ -77,12 +77,39 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
       await page.setViewport({ width, height: width === 390 ? 844 : Math.round(width * .625) });
       await page.goto('https://reader.example/', { waitUntil: 'load' });
       await page.waitForSelector('nav button:not([disabled])', { timeout: 4000 });
+      const comparison = await page.evaluate(() => {
+        const table = document.querySelector('table')!;
+        const range = document.createRange();
+        range.selectNodeContents(table);
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const selected = selection.toString();
+        selection.removeAllRanges();
+        return {
+          selected, tableWidth: table.getBoundingClientRect().width,
+          value: document.body.innerText, image: Boolean(document.querySelector('article img')),
+          cards: [...document.querySelectorAll('dl')].filter(el => el.getBoundingClientRect().width).length,
+        };
+      });
+      expect(comparison.value).toContain('1,750');
+      expect(comparison.image).toBe(false);
+      expect(comparison.cards).toBe(width === 390 ? 2 : 0);
+      if (width > 390) {
+        expect(comparison.tableWidth).toBeGreaterThan(800);
+        expect(comparison.selected).toContain('1,750');
+      }
       await page.evaluate(() => [...document.querySelectorAll('nav button')].find(el => el.textContent === '预约看房')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
       await page.waitForSelector('details[open] input', { visible: true, timeout: 4000 });
       const measured = await page.evaluate(() => ({
         width: document.documentElement.scrollWidth, content: document.body.innerText,
         image: document.querySelector('article img')?.getBoundingClientRect().width,
-        font: parseFloat(getComputedStyle(document.querySelector('dd')!).fontSize),
+        gap: document.querySelector('nav')!.getBoundingClientRect().top - document.querySelector('form')!.getBoundingClientRect().bottom,
+        blocked: [...document.querySelectorAll('form input,form select,form button')].filter(el => {
+          el.scrollIntoView({ block: 'center' });
+          const box = el.getBoundingClientRect();
+          return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) !== el;
+        }).length,
         overflow: [...document.querySelectorAll('input,select,button,dd,dt')].filter(el => el.getBoundingClientRect().right > innerWidth + 1).length,
       }));
       expect(measured.width).toBe(width);
@@ -90,10 +117,8 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
       if (width === 390) expect(measured.image).toBe(0);
       else expect(measured.image).toBeGreaterThan(320);
       expect(measured.content).not.toMatch(/SHA-?256|内部|已脱敏|受控不披露|\*{3}|11111111-/i);
-      if (width === 390) {
-        expect(measured.content).toContain('1,750');
-        expect(measured.font).toBeGreaterThanOrEqual(12);
-      }
+      expect(measured.gap).toBeGreaterThanOrEqual(0);
+      expect(measured.blocked).toBe(0);
       const dir = process.env.PITCH_DELIVERY_OUTPUT;
       if (dir) await page.screenshot({ path: (dir + '/reader-' + width + '.png') as 'reader.png', fullPage: true });
       if (width > 1440) continue;
@@ -109,10 +134,10 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
     for (const width of [390, 1440, 1920, 2560]) {
       await page.setViewport({ width, height: width === 390 ? 844 : Math.round(width * .625) });
       await page.goto('https://reader.example/?revocation=' + width);
-      await page.waitForSelector('article', { timeout: 4000 });
+      await page.waitForSelector('table', { timeout: 4000 });
       await page.click('a[download]');
       await page.waitForFunction(() => document.body.innerText.includes('此分享已撤销'), { timeout: 4000 });
-      expect(await page.$('form,article,img,nav,a[download]')).toBeNull();
+      expect(await page.$('form,article,table,dl,img,nav,a[download]')).toBeNull();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       const dir = process.env.PITCH_DELIVERY_OUTPUT;
       if (dir) await page.screenshot({ path: (dir + '/revoked-' + width + '.png') as 'revoked.png', fullPage: true });

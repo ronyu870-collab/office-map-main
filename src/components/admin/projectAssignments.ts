@@ -7,7 +7,10 @@ export const snapshotSchema = z.object({
   projects: z.array(z.object({
     id: z.string(), name: z.string(), grade: z.string().nullable(), submarket: z.string().nullable(),
     owners: z.array(z.string()),
+    owner_names: z.array(z.string()).optional(),
+    review_version: z.string().regex(/^\d+$/).optional(),
   })),
+  latestBatch: z.object({ batchId: z.uuid(), count: z.int().positive() }).nullish(),
 })
 export const categories = ['甲级（含超甲）', '乙级', '产业园'] as const
 export type AssignmentKind = 'stock' | 'future'

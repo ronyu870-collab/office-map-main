@@ -406,5 +406,6 @@ it('局部授权只返回指定商圈样本，全市混查也不推出全市结�
   expect(pitchRetrievedEvidencePage(result.reference!, result.facts, 'en', true)?.sourceNote).toContain('Partial sample in Financial Street');
   expect(ensureEnglishPitchContent({ sourceNote: result.market!.sourceNote }).sourceNote).toContain('Partial sample in Financial Street');
   const full = await serverFixture().ports.readEvidence!({ tool: 'quarterly_market', submarkets: ['北京'], period: '2026-Q2' });
-  expect(full.facts[0]).toMatchObject({ label: '北京净有效租金', source: '高力国际北京写字楼正式季度统计' });
+  expect(full.facts[0]).toMatchObject({ label: '北京净有效租金', provenance: 'official_locked',
+    source: expect.stringContaining('高力国际正式季度数据') });
 });

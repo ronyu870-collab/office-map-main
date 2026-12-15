@@ -40,7 +40,7 @@
 .head button:disabled { color: #68717b; cursor: default; }
 .panel > p { padding: 12px; color: #59616d; }
 .list { overflow-y: auto; overscroll-behavior: contain; }
-.list a {
+.item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 10px;
@@ -48,8 +48,12 @@
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
-.list a:hover, .head button:enabled:hover { background: #eef1f3; border-radius: 12px; }
-.list a[data-unread="true"] > span { font-weight: 600; }
+.item:hover, .head button:enabled:hover { background: #eef1f3; border-radius: 12px; }
+.item[data-unread="true"] > span { font-weight: 600; }
+.quarterItem .item { padding-bottom: 6px; }
+.projects { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 6px; padding: 0 12px 8px; }
+.projects span { min-width: 0; }
+.projects a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 0; color: #31586d; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .list time { font-size: 12px; line-height: 22px; color: #606974; }
 .list p { grid-column: 1 / -1; color: #59616d; }
 .bell:focus-visible, .panel :is(a, button):focus-visible { outline: 2px solid #38586a; outline-offset: -2px; }

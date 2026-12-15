@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { QueryResult } from '../query/result';
+import type { QueryResult } from '../../business-core/queries/result';
 
 const topic = z.enum(['rent', 'vacancy', 'area', 'leases', 'supply', 'buildings', 'documents', 'charts', 'reports']);
 const format = z.enum(['pdf', 'xlsx', 'csv', 'docx', 'pptx', 'png', 'svg']);

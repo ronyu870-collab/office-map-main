@@ -8,7 +8,7 @@ import { pitchDependencies } from '../data/store';
 
 const derive = promisify(scrypt);
 // Advance this version when updated copy rules can invalidate an existing slide image.
-export const CLIENT_SHARE_COPY_POLICY = 'client-copy/2';
+export const CLIENT_SHARE_COPY_POLICY = 'client-copy/3';
 const policySchema = z.strictObject({
   allowPdf: z.boolean(),
   password: z.strictObject({ salt: z.hex().length(32), digest: z.hex().length(64) }).optional(),

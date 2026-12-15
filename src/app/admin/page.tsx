@@ -33,11 +33,12 @@ const SystemSettingsWorkspace = dynamic(() => import("@/src/components/admin/Sys
 const DataDebugPanel = dynamic(() => import("@/src/components/admin/DataDebugPanel").then(module => module.DataDebugPanel), { loading: AdminSectionLoading });
 const DisplayOverridesPanel = dynamic(() => import("@/src/components/admin/DisplayOverridesPanel").then(module => module.DisplayOverridesPanel), { loading: AdminSectionLoading });
 
-function AdminSectionTabs({ title, tabs, activeTab, onSelect }: {
+function AdminSectionTabs({ title, tabs, activeTab, onSelect, fitOnMobile }: {
   title: string;
   tabs: readonly AdminTab[];
   activeTab: AdminTab['id'];
   onSelect: (tab: AdminTab['id']) => void;
+  fitOnMobile: boolean;
 }) {
   const selectedTab = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -62,7 +63,7 @@ function AdminSectionTabs({ title, tabs, activeTab, onSelect }: {
   return (
     <div className="shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
       <h2 className="px-4 pt-3 text-base font-semibold sm:px-6">{title}</h2>
-      <div role="tablist" aria-label={title} className="flex min-w-0 gap-1 overflow-x-auto px-4 sm:px-6">
+      <div role="tablist" aria-label={title} className={`min-w-0 gap-1 sm:px-6 ${fitOnMobile ? 'grid grid-cols-4 px-2 sm:flex' : 'flex overflow-x-auto px-4'}`}>
         {tabs.map(({ id, label }) => {
           const selected = id === activeTab;
           return (
@@ -77,7 +78,7 @@ function AdminSectionTabs({ title, tabs, activeTab, onSelect }: {
               tabIndex={selected ? 0 : -1}
               onKeyDown={moveFocus}
               onClick={() => onSelect(id)}
-              className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-2 sm:px-3 text-sm font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-focus)] ${selected ? 'border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]' : 'border-transparent text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]'}`}
+              className={`min-h-11 shrink-0 border-b-2 text-sm font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-focus)] sm:px-3 ${fitOnMobile ? 'min-w-0 px-0.5 leading-tight sm:whitespace-nowrap' : 'whitespace-nowrap px-2'} ${selected ? 'border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]' : 'border-transparent text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]'}`}
             >
               {label}
             </button>
@@ -100,6 +101,7 @@ function AdminPageContent() {
   const { section, tab, tabs, legacyHref } = resolveAdminLocation(health ? 'buildings-materials' : searchParams.get('section'), health ? 'buildings' : searchParams.get('tab'));
   const title = ADMIN_SECTION_META[section].title;
   const reportQuarter = tab === 'quarterly-reports' ? searchParams.get('quarter') : null;
+  const ledgerBuildingId = tab === 'library' ? searchParams.get('building_id') : null;
   const auditView = searchParams.get('view');
   const auditUser = searchParams.get('userId');
   useEffect(() => {
@@ -114,7 +116,7 @@ function AdminPageContent() {
     <div className="flex h-full min-h-0 w-full overflow-hidden">
       <AdminSidebar active={section} />
       <main aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
-        {tab && <AdminSectionTabs title={title} tabs={tabs} activeTab={tab} onSelect={selectTab} />}
+        {tab && <AdminSectionTabs title={title} tabs={tabs} activeTab={tab} onSelect={selectTab} fitOnMobile={section === 'buildings-materials'} />}
         <div
           className="min-h-0 min-w-0 flex-1 overflow-hidden"
           id={tab ? 'admin-tab-panel' : undefined}
@@ -133,8 +135,8 @@ function AdminPageContent() {
             <div className="min-h-0 flex-1"><SubmissionManager key={searchParams.get('filter')} /></div>
           </div>}
           {(tab === 'buildings' || tab === 'pipeline' || tab === 'library' || tab === 'quarterly-reports') &&
-            <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, filter, reportQuarter])}
-              tab={tab} filter={filter} quarter={reportQuarter} />}
+            <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, filter, reportQuarter, ledgerBuildingId])}
+              tab={tab} filter={filter} quarter={reportQuarter} ledgerBuildingId={ledgerBuildingId} />}
           {tab === 'schema' && <SchemaMap />}
           {tab === 'notice' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><NoticeManager key={noticeStorageKey ?? adminEmail} adminEmail={adminEmail} draftStorageKey={noticeStorageKey} /></div>}
           {tab === 'feedback' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} /></div>}

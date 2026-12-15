@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { quarterKey, quarterSchema } from '@/src/lib/intelligence/query/contracts';
+import { quarterKey, quarterSchema } from '@/src/lib/business-core/queries/contracts';
 import { resultContent, runPitchDataAdapter } from '../../pitch/business/adapter';
 import { analysisEndPeriod, readAnalysisPlan } from '../../pitch/business/analysis-source';
 import { dynamicParametersSchema } from '../../pitch/business/protocol';

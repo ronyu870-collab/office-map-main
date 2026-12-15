@@ -5,7 +5,7 @@ import { researchEditions } from '@/src/config/quarterlyResearch';
 import { accessPolicy, mayReadBusinessEvidence, type BusinessQueryContext, type Quarter } from '@/src/lib/business-core';
 import { loadQuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipAdapter';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
-import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
+import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
 import { deliverEditorialResult, readDigest, requireCatalog } from './project';
 import type { toolSchemas } from './schemas';
 

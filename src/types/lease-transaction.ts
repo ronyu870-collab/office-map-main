@@ -270,6 +270,8 @@ export interface LeaseTransaction {
  * @description 用于返回重复检测的结果
  */
 export interface DuplicateCheckResult {
+  /** The advisory service could not complete the check. */
+  unavailable?: true;
   /**
    * 是否存在重复
    */

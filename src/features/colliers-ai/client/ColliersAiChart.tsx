@@ -5,8 +5,8 @@ import { Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { EChartsType } from 'echarts/core';
 import { barLayout, buildOption, formatAxisValue } from '../chartOptions';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import { formatUnitLabel } from './types';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { commercialUnitLabel } from '../deliveryUnits';
 import styles from './workspace.module.css';
 
 let echartsModulesPromise: Promise<[
@@ -23,7 +23,7 @@ function loadEchartsModules() {
   ]);
 }
 
-async function mountChart(container: HTMLDivElement, chart: ResultChart, signal: AbortSignal) {
+async function mountChart(container: HTMLDivElement, chart: ResultChart, signal: AbortSignal, english: boolean) {
   const [core, charts, components, renderers, features] = await loadEchartsModules();
   signal.throwIfAborted();
   const extensions = [
@@ -55,11 +55,11 @@ async function mountChart(container: HTMLDivElement, chart: ResultChart, signal:
       width = nextWidth;
       fitHeight(width);
       instance.resize();
-      instance.setOption(buildOption(chart, width, textStyle, token), { notMerge: true });
+      instance.setOption(buildOption(chart, width, textStyle, token, english), { notMerge: true });
     } else instance.resize();
   };
   try {
-    instance.setOption(buildOption(chart, width, textStyle, token));
+    instance.setOption(buildOption(chart, width, textStyle, token, english));
   } catch (error) {
     instance.dispose();
     throw error;
@@ -67,18 +67,20 @@ async function mountChart(container: HTMLDivElement, chart: ResultChart, signal:
   return { instance, resize };
 }
 
-function chartAriaLabel(chart: ResultChart) {
+function chartAriaLabel(chart: ResultChart, english: boolean) {
+  if (english) return chart.title;
   if (chart.kind === 'bar') return `${chart.title}柱状图`;
   if (chart.kind === 'histogram') return `${chart.title}分布图`;
   if (chart.kind === 'scatter') return `${chart.title}散点图`;
   return `${chart.xLabel}与${chart.yLabel}趋势图`;
 }
 
-export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true }: {
+export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true, english = false }: {
   chart: ResultChart;
   charts?: ResultChart[];
   onDownloadPng?: (chartIndex: number, signal: AbortSignal) => Promise<void>;
   visible?: boolean;
+  english?: boolean;
 }) {
   const options = charts && charts.length > 1 ? charts : [chart];
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -104,7 +106,7 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true }
     let observer: ResizeObserver | undefined;
     let fallbackResize: (() => void) | undefined;
     let instance: EChartsType | undefined;
-    void mountChart(element, active, controller.signal).then(({ instance: mounted, resize }) => {
+    void mountChart(element, active, controller.signal, english).then(({ instance: mounted, resize }) => {
       if (controller.signal.aborted) { mounted.dispose(); return; }
       instance = mounted;
       if (typeof ResizeObserver !== 'undefined') {
@@ -121,7 +123,7 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true }
       if (fallbackResize) window.removeEventListener('resize', fallbackResize);
       instance?.dispose();
     };
-  }, [active, supported, visible]);
+  }, [active, supported, visible, english]);
 
   async function downloadPng() {
     if (!onDownloadPng || downloadAbort.current) return;
@@ -133,7 +135,8 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true }
       await onDownloadPng(selectedIndex, controller.signal);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setDownloadError(error instanceof Error && error.message ? error.message : '图片下载失败，请稍后重试。');
+        setDownloadError(english ? 'Could not download the chart. Please try again.'
+          : error instanceof Error && error.message ? error.message : '图片下载失败，请稍后重试。');
       }
     } finally {
       downloadAbort.current = null;
@@ -141,38 +144,42 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true }
     }
   }
 
-  const unit = formatUnitLabel(active.yUnit);
+  const unit = commercialUnitLabel(active.yUnit, english);
   const stats = active.kind === 'histogram' ? active.distribution?.stats : null;
   const distUnit = active.distribution?.unit ?? active.xUnit;
+  const download = downloading ? english ? 'Preparing image…' : '正在生成图片…' : english ? 'Download chart' : '下载图片';
+  const statistic = (value: number) => formatAxisValue(value * (distUnit === 'ratio' ? 100 : 1), distUnit, english);
   return (
     <figure className={styles.result} aria-label={active.title}>
       <div className={styles.chartHeader}>
-        <figcaption>{active.title}{unit && active.kind !== 'histogram' && `（${unit}）`}</figcaption>
+        <figcaption>{active.title}{unit && active.kind !== 'histogram' && (english ? ` (${unit})` : `（${unit}）`)}</figcaption>
         <div className={styles.chartTools}>
-          {options.length > 1 && <div className={styles.chartTabs} role="tablist" aria-label="切换图表指标">
+          {options.length > 1 && <div className={styles.chartTabs} role="tablist" aria-label={english ? 'Chart metrics' : '切换图表指标'}>
             {options.map((item, index) => (
               <button key={`${item.title}-${index}`} type="button" role="tab" aria-selected={index === selectedIndex}
                 className={index === selectedIndex ? styles.chartTabActive : styles.chartTab}
-                onClick={() => setSelectedIndex(index)}>{item.request.kind === 'bar' && item.request.field === 'totalTermCost' ? '总成本' : item.yLabel}</button>
+                onClick={() => setSelectedIndex(index)}>{item.request.kind === 'bar' && item.request.field === 'totalTermCost'
+                  ? english ? 'Total cost' : '总成本' : item.yLabel}</button>
             ))}
           </div>}
           {supported && !failed && onDownloadPng && (
-            <button type="button" className={styles.chartDownload} aria-label={downloading ? '正在生成图片…' : '下载图片'} disabled={downloading} onClick={() => void downloadPng()}>
-              <Download aria-hidden /><span>{downloading ? '正在生成图片…' : '下载图片'}</span>
+            <button type="button" className={styles.chartDownload} aria-label={download} disabled={downloading} onClick={() => void downloadPng()}>
+              <Download aria-hidden /><span>{download}</span>
             </button>
           )}
         </div>
       </div>
       {downloadError && <p className={styles.muted} role="alert">{downloadError}</p>}
       {stats && active.distribution && <p className={styles.chartStats}>
-        P25 {formatAxisValue(stats.q1.numeric * (distUnit === 'ratio' ? 100 : 1), distUnit)} ·
-        中位数 {formatAxisValue(stats.median.numeric * (distUnit === 'ratio' ? 100 : 1), distUnit)} ·
-        P75 {formatAxisValue(stats.q3.numeric * (distUnit === 'ratio' ? 100 : 1), distUnit)}（有效样本 {active.distribution.validCount} 栋）
+        P25 {statistic(stats.q1.numeric)} · {english ? 'Median' : '中位数'} {statistic(stats.median.numeric)} ·
+        P75 {statistic(stats.q3.numeric)}{english ? ` (${active.distribution.validCount} buildings)` : `（有效样本 ${active.distribution.validCount} 栋）`}
       </p>}
       {supported && !failed
-        ? <div key={selectedIndex} ref={container} className={styles.chart} style={height ? { height } : undefined} role="img" aria-label={chartAriaLabel(active)} />
-        : <p className={styles.muted}>图表暂时无法显示。</p>}
-      {active.unknownCount > 0 && <p className={styles.muted}>{active.unknownCount} 个样本点缺失，图中留空。</p>}
+        ? <div key={selectedIndex} ref={container} className={styles.chart} style={height ? { height } : undefined} role="img" aria-label={chartAriaLabel(active, english)} />
+        : <p className={styles.muted}>{english ? 'Chart unavailable.' : '图表暂时无法显示。'}</p>}
+      {active.unknownCount > 0 && <p className={styles.muted}>
+        {english ? `Missing observations: ${active.unknownCount}` : `${active.unknownCount} 个样本点缺失，图中留空。`}
+      </p>}
     </figure>
   );
 }

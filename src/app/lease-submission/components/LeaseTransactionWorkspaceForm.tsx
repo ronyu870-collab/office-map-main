@@ -110,11 +110,14 @@ function DuplicateDialog({ current, duplicates, onCancel, onConfirm }: Duplicate
 interface EditConfirmationDialogProps {
   recordLabel: string;
   changes: LeaseFieldChange[];
+  duplicateCheckUnavailable: boolean;
   onCancel: () => void;
   onConfirm: (reason:string) => void;
 }
 
-function EditConfirmationDialog({ recordLabel, changes, onCancel, onConfirm }: EditConfirmationDialogProps) {
+const duplicateCheckNotice = '查重服务暂不可用，可直接核对后提交';
+
+function EditConfirmationDialog({ recordLabel, changes, duplicateCheckUnavailable, onCancel, onConfirm }: EditConfirmationDialogProps) {
   const [reason,setReason]=React.useState('');
   return (
     <Dialog
@@ -125,6 +128,7 @@ function EditConfirmationDialog({ recordLabel, changes, onCancel, onConfirm }: E
       footer={<><Button variant="secondary" onClick={onCancel}>返回修改</Button><Button onClick={()=>onConfirm(reason.trim())}>保存修改</Button></>}
     >
       <p className="mb-3 text-sm text-zinc-500">{recordLabel}</p>
+      {duplicateCheckUnavailable && <p role="status" className="mb-3 text-sm text-slate-700">{duplicateCheckNotice}</p>}
       <div className="max-h-[48vh] overflow-auto rounded-md border border-zinc-200 bg-white">
         <div className="grid grid-cols-[minmax(78px,.8fr)_minmax(0,1fr)_minmax(0,1fr)] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-sm font-semibold text-zinc-400">
           <span>字段</span><span>修改前</span><span>修改后</span>
@@ -194,6 +198,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const [recentBuildings, setRecentBuildings] = React.useState<string[]>([]);
   const [duplicates, setDuplicates] = React.useState<LeaseTransaction[]>([]);
   const [showDuplicate, setShowDuplicate] = React.useState(false);
+  const [duplicateCheckUnavailable, setDuplicateCheckUnavailable] = React.useState(false);
   const [pendingEdit, setPendingEdit] = React.useState<{
     data: LeaseTransactionFormData;
     payload: LeaseTransaction;
@@ -386,6 +391,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     forceSubmitRef.current = false;
     setShowDuplicate(false);
     setDuplicates([]);
+    setDuplicateCheckUnavailable(false);
     setPendingEdit(null);
     setDraftSavedAt(null);
     setDraftHydrated(!readDraft);
@@ -454,6 +460,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setForceSubmit(false);
       forceSubmitRef.current = false;
       setShowDuplicate(false);
+      setDuplicateCheckUnavailable(false);
       setPendingEdit(null);
       setDraftHydrated(true);
       reset(mapLeaseRecordToFormDefaults(initialData));
@@ -722,6 +729,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
   const findDuplicates = async (data: LeaseTransactionFormData) => {
     try {
+      setDuplicateCheckUnavailable(false);
       setSubmitState('saving');
       setSubmitMessage('正在检查疑似重复记录');
       const result: DuplicateCheckResult = await checkFuzzyDuplicate(
@@ -732,6 +740,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         mode === 'edit' ? initialData?.family_id ?? initialData?.id : undefined,
         data.transaction_year,
       );
+      setDuplicateCheckUnavailable(result.unavailable === true);
       if (result.hasDuplicate && result.duplicates.length > 0) {
         setDuplicates(result.duplicates);
         setShowDuplicate(true);
@@ -740,9 +749,8 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         return true;
       }
       return false;
-    } catch (error) {
-      // Preserve existing business behavior: duplicate-check failure never blocks submission.
-      console.error('Duplicate check failed; continuing submission', error);
+    } catch {
+      setDuplicateCheckUnavailable(true);
       return false;
     }
   };
@@ -935,6 +943,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 <div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-3 py-2"><dt className="text-slate-600">成交面积</dt><dd className="tabular-nums text-slate-900">{submittedRecord.area_sqm == null ? '—' : `${submittedRecord.area_sqm.toLocaleString('zh-CN')} ㎡`}</dd></div>
                 <div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-3 py-2"><dt className="text-slate-600">成交时间</dt><dd className="tabular-nums text-slate-900">{[submittedRecord.transaction_year, submittedRecord.transaction_quarter].filter(Boolean).join(' ') || '—'}</dd></div>
               </dl>
+              {duplicateCheckUnavailable && <p role="status" className="mt-3 text-sm text-slate-700">本次查重服务暂不可用，可在记录列表核对。</p>}
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
                 {mode === 'create' && <Button variant="secondary" size="sm" onClick={continueAdding}>继续新增 <ChevronRight size={13} /></Button>}
                 <Button size="sm" onClick={onClose}>返回记录列表</Button>
@@ -1083,6 +1092,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
             </fieldset>
           </div>
+          {duplicateCheckUnavailable && !pendingEdit && <p role="status" className="shrink-0 bg-white px-4 py-2 text-sm text-slate-700 sm:px-5">{duplicateCheckNotice}</p>}
           <DataEntryToolbar className="shrink-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11" leading={errorCount ? <div className="text-sm font-semibold text-rose-700">{errorCount} 个字段需要检查</div> : undefined}>
             <Button type="button" variant="secondary" size="sm" onClick={requestClose} disabled={busy}>取消</Button>
             {mode === 'create' && <Button type="button" variant="secondary" size="sm" onClick={() => { void saveDraft(); }} disabled={!draftHydrated || isSubmitting || submitState === 'saving' || submitState === 'submitting'}>{submitState === 'saving' && <Loader2 size={13} className="animate-spin" />}保存草稿</Button>}
@@ -1116,6 +1126,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         <EditConfirmationDialog
           recordLabel={`${initialData?.company || '成交记录'} · ${initialData?.new_building || '未标记楼宇'}`}
           changes={pendingEdit.changes}
+          duplicateCheckUnavailable={duplicateCheckUnavailable}
           onCancel={() => {
             setPendingEdit(null);
             setForceSubmit(false);

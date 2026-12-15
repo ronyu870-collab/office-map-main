@@ -7,30 +7,31 @@ import { useRouter } from 'next/navigation';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { fetchAiStatus } from '@/src/features/colliers-ai/client/http';
-import { buildingAnalysisHref } from '@/src/lib/intelligence/query/buildingNavigation';
+import { buildingAnalysisHref } from '@/src/lib/business-core/entities/buildingNavigation';
 import { readBuildingPopupContext } from '@/src/services/map/buildingPopup';
 
 export function MapQuerySelection() {
   const { session } = useAppSession(), router = useRouter();
-  const [verified, setVerified] = useState<string | null>(null);
   const actor = session?.session?.user?.id, effective = session?.user?.id;
   const permissions = usePermissionContext(session?.role);
   const identity = actor && actor === effective && session?.sessionId && evaluatePermission(permissions, 'ai_chat') && !getImpersonationTargetUserId()
     ? JSON.stringify([actor, session.sessionId]) : null;
-  const enabled = !!identity && verified === identity;
+  const [access, setAccess] = useState({ identity, verified: false });
+  if (access.identity !== identity) setAccess({ identity, verified: false });
+  const enabled = !!identity && access.identity === identity && access.verified;
 
   useEffect(() => {
-    if (!identity) { setVerified(null); return; }
+    if (!identity) return;
     let request: AbortController | undefined;
     const refresh = async () => {
       request?.abort();
       const controller = new AbortController();
       request = controller;
       try {
-        const access = await fetchAiStatus(controller.signal);
-        if (!controller.signal.aborted) setVerified(access.enabled === true ? identity : null);
+        const status = await fetchAiStatus(controller.signal);
+        if (!controller.signal.aborted) setAccess({ identity, verified: status.enabled === true });
       } catch {
-        if (!controller.signal.aborted) setVerified(null);
+        if (!controller.signal.aborted) setAccess({ identity, verified: false });
       }
     };
     void refresh();

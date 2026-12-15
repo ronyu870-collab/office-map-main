@@ -1,6 +1,6 @@
 import 'server-only';
 import { emergencyPaused } from '@/src/lib/permissions/server';
-import { redactSubmittedCredentials } from '../../intelligence/query/auditCrypto';
+import { redactSubmittedCredentials } from '../operations/query-audit/auditCrypto';
 import {
   EMBEDDING_DIMENSION, embeddingInputSchema, embeddingModelSchema, embeddingResponseSchema, embeddingVectorSchema,
   type EmbeddingInput, type EmbeddingProvider,

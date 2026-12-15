@@ -124,6 +124,18 @@ function sourceKey(value: unknown) {
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
 
+/** Accept a reissued receipt from the generation endpoint for the same source. */
+export function retainsRegeneratedPitchSource(previous: PitchDeck, result: PitchDeck) {
+  const { sourceRecordId, sourceReceipt } = result;
+  if (previous.handoffFingerprint !== result.handoffFingerprint
+    || previous.sourceRecordId && previous.sourceRecordId !== sourceRecordId
+    || previous.sourceReceipt && (!previous.sourceRecordId || !sourceReceipt)
+    || Boolean(sourceRecordId) !== Boolean(sourceReceipt)
+    || result.slides.some(page => page.sourceRecordId && page.sourceRecordId !== sourceRecordId)) return false;
+  return previous.slides.every((page, index) => canRegeneratePitchSlide(page)
+    || sourceKey(result.slides[index]) === sourceKey(page));
+}
+
 /** Reconcile by stable page identity only after the new source chain has been checked. */
 export function preserveEditedPages(deck: PitchDeck, generated: PitchDeck, origin: PitchOutlinePlan, plan: PitchOutlinePlan) {
   if (origin.scenario !== plan.scenario || origin.language !== plan.language || origin.prompt !== plan.prompt
@@ -137,9 +149,14 @@ export function preserveEditedPages(deck: PitchDeck, generated: PitchDeck, origi
     const saved = old.get(page.id);
     const next = outline.get(page.id);
     const before = prior.get(page.id);
-    if (!saved || !next || !before || saved.locked || isPinnedPitchSourcePage(saved) || saved.generationStatus === 'failed'
+    if (!saved || !next || !before || saved.locked || page.locked || isPinnedPitchSourcePage(saved) || saved.generationStatus === 'failed'
       || saved.kind === 'agenda' || page.generationStatus === 'failed') return page;
     if (sourceKey(before) !== sourceKey(next)) return page;
+    // A fresh receipt binds the server's new quarterly data. Keep confirmed
+    // manual edits (which use a reference attribution) and editable notes.
+    if (generated.sourceReceipt && page.provenance === 'official_locked' && saved.provenance === 'official_locked') {
+      return { ...page, speakerNotes: saved.speakerNotes ?? page.speakerNotes };
+    }
     // A data URI conveys no authorization. Only the new server projection may supply property media.
     if (saved.kind === 'spotlight') {
       if (page.kind !== 'spotlight' || page.buildingName !== saved.buildingName) return page;

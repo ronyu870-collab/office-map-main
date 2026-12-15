@@ -2,12 +2,13 @@ import 'server-only';
 import JSZip from 'jszip';
 import { isTextUIPart, type UIMessage } from 'ai';
 import type { BusinessQueryContext, QueryResult } from '@/src/lib/business-core';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 import { renderChartPng } from './chartExport';
-import { buildXlsx } from '@/src/lib/intelligence/query/exports';
+import { buildXlsx } from '@/src/lib/shared-intelligence/delivery/query-results/exports';
 import { TOOL_LABELS } from '../tool-labels';
 import { clientDeliveryChart } from './briefPdfHtml';
-import { commercialData, commercialExcel, deliverable } from './commercialExcel';
+import { isEnglishRequest, weekendHvacOnly } from './deliveryLanguage';
+import { commercialData, commercialExcel, commercialNotes, deliverable } from './commercialExcel';
 import { clientEvidenceAllowed, confirmStackingDelivery } from './deliveryPolicy';
 import type { Turn } from './conversations';
 import { conversationDisclosureMode } from './disclosurePolicy';
@@ -26,7 +27,6 @@ const skipNotes: Record<SkipReason, string> = {
   forbidden: '来源当前不可导出，请在系统中核对权限。',
   changed: '来源已变化或不可用，请重新查询。',
 };
-const manifestPath = '00-打包清单与口径说明.md';
 const messageText = (message: UIMessage) => message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
 
 async function recheckKnowledge(context: BusinessQueryContext, receipts: ToolReceipt[]) {
@@ -76,7 +76,10 @@ function policySkip(receipt: ToolReceipt, clientReady: boolean): SkipReason | un
 
 export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn, history: Turn[], variant: 'internal' | 'client', permissionRevision: string) {
   const clientReady = variant === 'client';
-  const chartFooter = `${clientReady ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。`;
+  const english = isEnglishRequest(messageText(turn.user), history.filter(t => t.user.id !== turn.user.id).map(t => messageText(t.user)));
+  const weekendOnly = weekendHvacOnly(messageText(turn.user));
+  const manifestPath = english ? '00-Contents-and-methodology.md' : '00-打包清单与口径说明.md';
+  const chartFooter = english ? 'See ' + manifestPath + ' for sources and methodology.' : `${clientReady ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。`;
   const zip = new JSZip();
   const files: { path: string; limitations: readonly string[] }[] = [];
   const skipped = new Set<SkipReason>();
@@ -120,19 +123,20 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
         charts = current.charts?.length ? current.charts.slice(0, 6) : current.chart ? [current.chart] : [];
       }
       if (!result) return;
-      const clientData = clientReady ? commercialData(result, 'client') : undefined;
+      const clientData = clientReady ? commercialData(result, 'client', weekendOnly) : undefined;
+      const notes = clientData && commercialNotes(clientData, english);
       if (clientData ? clientData.rows.length : result.table.rows.length) {
-        const bytes = clientReady ? await commercialExcel(result, 'client', TOOL_LABELS[receipt.name])
+        const bytes = clientReady ? await commercialExcel(result, 'client', TOOL_LABELS[receipt.name], english, weekendOnly)
           : await buildXlsx(result);
-        addFile('tables/' + stem + '.xlsx', bytes, clientData?.notes ?? result.limitations);
+        addFile('tables/' + stem + '.xlsx', bytes, notes ?? result.limitations);
       }
       for (const [chartIndex, chart] of charts.entries()) {
         context.request.signal.throwIfAborted();
-        const visible = clientReady ? clientDeliveryChart(result, chart) : chart;
+        const visible = clientReady ? clientDeliveryChart(result, chart, english) : chart;
         if (!visible) continue;
-        const { bytes } = await renderChartPng(visible, { footer: chartFooter });
+        const { bytes } = await renderChartPng(visible, { footer: chartFooter, english });
         addFile('charts/' + stem + '-chart-' + (chartIndex + 1) + '.png', bytes,
-          clientData?.notes ?? [...new Set([...result.limitations, ...chart.limitations])]);
+          notes ?? [...new Set([...result.limitations, ...chart.limitations])]);
       }
       if (files.length > fileCount) includedResults.set(receipt, result);
     } catch (error) {
@@ -175,18 +179,18 @@ export async function buildTurnBundle(context: BusinessQueryContext, turn: Turn,
   const now = new Date();
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   zip.file(manifestPath, [
-    '# 打包清单与口径说明', '',
-    `- 导出时间：${now.toISOString()}`,
-    `- 版本：${clientReady ? '客户版' : '内部版'}`, '',
-    ...(clientReady ? [] : ['## 提问', '', messageText(turn.user), '']),
-    '## 已导出文件', '',
+    english ? '# Contents and methodology' : '# 打包清单与口径说明', '',
+    english ? '- Exported ' + now.toISOString() : `- 导出时间：${now.toISOString()}`,
+    english ? (clientReady ? '- Client edition' : '- Internal edition') : `- 版本：${clientReady ? '客户版' : '内部版'}`, '',
+    ...(clientReady ? [] : [english ? '## Question' : '## 提问', '', messageText(turn.user), '']),
+    english ? '## Files' : '## 已导出文件', '',
     ...files.flatMap(({ path, limitations }) => [`- \`${path}\``, ...limitations.map(line => `  - ${line}`)]), '',
     ...(!clientReady && skipped.size ? ['## 跳过项', '', ...[...skipped].map(reason => '- ' + skipNotes[reason]), ''] : []),
     ...(!clientReady && hideAnswer ? ['## 回答', '',
       ...(knowledgeUnavailable ? ['因引用资料已撤权或不可用，回答正文未随包导出。'] : []),
       ...(readOnly ? ['因引用系统内只读资料，回答正文未随包导出。']
           : knowledgeUnavailable ? [] : ['因来源权限或数据已变化，回答正文未随包导出。'])]
-      : answer ? ['## 回答', '', answer] : []),
+      : answer ? [english ? '## Answer' : '## 回答', '', answer] : []),
   ].join('\n') + '\n');
   const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   await verifyIncludedKnowledge(context, includedKnowledge, clientReady);

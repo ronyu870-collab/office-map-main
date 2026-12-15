@@ -29,7 +29,7 @@ interface MockQuery extends PromiseLike<QueryResponse> {
   in(): MockQuery;
   range(from: number, to: number): MockQuery;
 }
-type GridProps = Pick<React.ComponentProps<typeof import('./SubmissionGrid').SubmissionGrid>, 'loading' | 'emptyMessage'>
+type GridProps = Pick<React.ComponentProps<typeof import('./SubmissionGrid').SubmissionGrid>, 'loading' | 'emptyMessage' | 'columns'>
   & { data: readonly unknown[] };
 type MaskedTextProps = Pick<React.ComponentProps<typeof import('@/src/components/demo').MaskedText>, 'children'>;
 
@@ -37,6 +37,7 @@ const mock = vi.hoisted(() => ({
   read: vi.fn<(state: QueryState) => QueryResponse | Promise<QueryResponse>>(),
   save: vi.fn<(file: Blob, filename: string) => void>(),
   report: vi.fn<typeof import('./quarterly-report/workbook').reportBytes>(),
+  rawColumns: vi.fn<(columns: GridProps['columns']) => void>(),
   queries: [] as QueryState[],
 }));
 vi.mock('@/src/services/supabaseClient', () => {
@@ -65,8 +66,10 @@ vi.mock('./quarterly-report/workbook', () => ({ reportBytes: mock.report }));
 vi.mock('file-saver', () => ({ default: mock.save }));
 vi.mock('./BuildingSortManager', () => ({ BuildingSortManager: () => null }));
 vi.mock('./SubmissionGrid', () => ({
-  SubmissionGrid: ({ data, loading, emptyMessage }: GridProps) =>
-    <div data-testid="grid">{loading ? 'Loading' : data.length ? JSON.stringify(data) : emptyMessage}</div>,
+  SubmissionGrid: ({ data, loading, emptyMessage, columns }: GridProps) => {
+    mock.rawColumns(columns);
+    return <div data-testid="grid">{loading ? 'Loading' : data.length ? JSON.stringify(data) : emptyMessage}</div>;
+  },
   ProgressRenderer: () => null,
   DateRenderer: () => null,
 }));
@@ -90,6 +93,20 @@ beforeEach(() => { window.history.replaceState(null, '', '/admin?section=submiss
 afterEach(cleanup);
 
 describe('admin submission UI regressions', () => {
+  it('缺失填报配置时保留异常提示，恢复后才显示全员开放季度', async () => {
+    let missing = true;
+    mock.read.mockImplementation(state => state.table === 'app_settings' && missing ? { data: [], error: null } : base(state));
+    render(<SubmissionManager />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('当前填报季度配置无效');
+    expect(screen.queryByText(/全员开放/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+    missing = false;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('全员开放 2026 Q3')).toBeVisible();
+    expect(screen.queryByText(/当前填报季度配置无效/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+  });
+
   it('当前季度过滤无效负责人，从历史直改返回时保留统计季度与旧负责人',async()=>{
     mock.read.mockImplementation(state=> {
       if (state.table==='building_assignments') return {data:state.from?[]:[{building_id:'synthetic-building',user_id:'left'}],error:null};
@@ -127,6 +144,8 @@ describe('admin submission UI regressions', () => {
   expect(mock.queries.some(q => q.table === 'quarterly_submissions' && q.from >= 1000 && q.filters.some(f => f[0] === 'created_at' && f[2] === 'lte'))).toBe(true);
   fireEvent.click(screen.getByRole('tab', { name: '原始记录' }));
   await screen.findByText('1107 条记录');
+  expect(mock.rawColumns.mock.lastCall?.[0][0]).toMatchObject({ field: 'building_id', pinned: 'left', lockPinned: true });
+  expect(mock.rawColumns.mock.lastCall?.[0].reduce((width, column) => width + (column.width ?? 0), 0)).toBeLessThan(1750);
   await waitFor(() => expect(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' })).not.toBeDisabled());
   fireEvent.click(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' }));
   await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));

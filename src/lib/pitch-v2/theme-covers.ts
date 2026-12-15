@@ -1,3 +1,5 @@
+import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { isNonOfficePitchScenario } from './scenarios';
 import { designSpec } from '../shared-intelligence/design/spec';
 import { pitchMediaFallback, pitchMediaIdentity, pitchSlideImages } from './image-source';
 import { pitchMediaCatalog } from './media-catalog';
@@ -40,6 +42,11 @@ export const pitchCoverStyles = {
     zh: '河湾暮色中的商务楼群', en: "Office towers past a river bend at dusk", focalX: 66, focalY: 33 },
 } as const satisfies Record<PitchThemeId, CoverStyle>;
 
+export function businessArtwork(kind: 'cover' | 'agenda' | 'chapter-divider' | 'closing-contact', language?: PitchLanguage): PitchMedia {
+  const role = kind === 'cover' ? 'brand-3d-blue' : kind === 'closing-contact' ? 'closing-signature' : 'brand-rings';
+  return { ...colliersDefaultMedia(role, language), origin: 'auto-library' };
+}
+
 export function themeCoverPhoto(theme: PitchThemeId, language?: PitchLanguage): PitchMedia {
   const style = pitchCoverStyles[theme];
   return { src: `/pitch-studio/theme-photography/${style.photo}.webp`,
@@ -48,6 +55,14 @@ export function themeCoverPhoto(theme: PitchThemeId, language?: PitchLanguage): 
 
 export function applyPitchTheme(deck: PitchDeck, themeId: PitchThemeId): PitchDeck {
   if (themeId === deck.themeId) return deck;
+  if (isNonOfficePitchScenario(deck.scenario)) {
+    return { ...deck, themeId, slides: deck.slides.map(slide => {
+      if (slide.locked || isPinnedPitchSourcePage(slide) || slide.kind !== 'cover') return slide;
+      const image = slide.image?.origin === 'client-upload' || slide.image?.origin === 'library-selection'
+        ? slide.image : businessArtwork(slide.kind, deck.language);
+      return { ...slide, variant: pitchCoverStyles[themeId].variant, image };
+    }) };
+  }
   const target = themeCoverPhoto(themeId, deck.language);
   const targetId = pitchMediaIdentity(target.src);
   const automatic = (slide: PitchSlide) => slide.kind === 'cover' && !slide.locked

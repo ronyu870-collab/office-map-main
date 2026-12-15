@@ -5,9 +5,17 @@ import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission } from '@/src/lib/permissions'
 import { useAdminEditProtection } from '../AdminEditProtection'
 import { authFetch } from '../adminRequest'
+import { adminHref } from '../adminNavigation'
 
 export const root = '/api/admin/buildings'
 export const ledger = '/api/admin/knowledge-ledger'
+export function ledgerHref(buildingId?: string) {
+  const href = adminHref('buildings-materials', 'library')
+  return buildingId ? href + '&' + new URLSearchParams({ building_id: buildingId }) : href
+}
+export function ledgerReadPath(buildingId?: string | null) {
+  return buildingId ? ledger + '?' + new URLSearchParams({ building_id: buildingId }) : ledger
+}
 export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' }
 export type Building = {
   id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
@@ -17,7 +25,7 @@ export type Building = {
 } & Record<string, string | number | string[] | null>
 export type Directory = { buildings: Building[]; people: { id: string; name: string }[] }
 export type Material = {
-  id: string; revision: string; original_name: string; building_name: string; mime_type: string
+  id: string; revision: string; original_name: string; building_id: string; building_name: string; mime_type: string
   original_location: string; status: 'ready' | 'pending' | 'archived'; linked: boolean
   markdown_filename: string | null; ai_index_status: 'indexed' | 'indexing' | 'failed' | 'not_indexed'
   ai_index_source: 'markdown_direct' | 'offline_converted_markdown' | 'raw_document' | null

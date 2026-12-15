@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import * as snapshotReader from '../snapshotReader';
-import * as authorityReader from '../serverAuthority';
+import * as snapshotReader from '@/src/lib/business-core/queries/snapshotReader';
+import * as authorityReader from '@/src/lib/business-core/authority/serverAuthority';
 import { prepareBuildingIntent, resolveBuildingCandidates } from '../buildingIntent';
 import { resultBuildingRows } from '../buildingCards';
 import { buildingAnalysisHref, readMapQueryContext } from '../buildingNavigation';

@@ -1,8 +1,8 @@
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 import type { QueryResult } from '@/src/lib/business-core';
 import type { LeaseExpirySummary } from '../../client/types';
 import { exactValue } from './quarterlyAnalysis';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
 
 export function safeExpirySummary(summary: LeaseExpirySummary): LeaseExpirySummary {
   if (summary.total >= 3) return summary;

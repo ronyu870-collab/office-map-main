@@ -8,10 +8,10 @@ import {
   type BusinessQueryContext, type QueryDelivery,
 } from '@/src/lib/business-core';
 import type { LeaseExpiryCount, LeaseExpirySummary } from '../../client/types';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
-import type { ResultCell, ResultTable } from '@/src/lib/intelligence/query/result';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
+import type { ResultCell, ResultTable } from '@/src/lib/business-core/queries/result';
 import { chinaToday } from '@/src/lib/leaseExpiry/contracts';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
 import { readDigest, requireCatalog } from './project';

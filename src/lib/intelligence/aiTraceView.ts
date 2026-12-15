@@ -9,14 +9,19 @@ export type Review = {
   review_notes: string | null; error_tags: string[]; reviewed_by_name: string | null; reviewed_at: string | null;
 };
 export type TraceRun = {
-  id: string; actor_name: string | null; created_at: string; request_kind: 'qa' | 'ppt_generate' | 'ppt_refine';
+  id: string; job_id?: string | null; actor_name: string | null; created_at: string; request_kind: 'qa' | 'ppt_generate' | 'ppt_refine';
   latency_ms: number; status: 'ok' | 'partial' | 'failed'; selected_model: string | null;
   provider: string | null; route_tier: string | null; estimated_usd: number | null;
   slide_count: number; failed_slide_count: number; retry_count: number;
   retry_reasons: { event: 'retry' | 'failed' | 'not_executed'; page_id: string; page_number: number | null; reason: string }[];
 };
+export type TraceJob = {
+  job_id: string; actor_id: string; actor_name: string | null; finished_at: string;
+  status: TraceRun['status']; latency_ms: number; slide_count: number;
+  successful_pages: number; failed_pages: number; remaining_pages: number; retry_rate: number | null;
+};
 export type TraceBoard = {
   summary: { total: number; qa_ms: number | null; ppt_ms: number | null; failure_rate: number | null;
     retry_rate: number | null; models: { selected_model: string | null; calls: number }[] };
-  langfuse_configured: boolean; runs: TraceRun[]; feedback_total: number; feedback: Review[];
+  langfuse_configured: boolean; jobs: TraceJob[]; job_total: number; runs: TraceRun[]; feedback_total: number; feedback: Review[];
 };

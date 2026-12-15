@@ -6,6 +6,7 @@ import { designSpec, themeIds } from '@/src/lib/shared-intelligence/design/spec'
 import { visionReadinessMessage, visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
 
 import { isColliersBidKind } from '@/src/lib/presentation/colliers-brand';
+import { normalizePitchSlideSource } from '@/src/lib/pitch-v2/provenance';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
@@ -25,7 +26,8 @@ import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/c
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
 import type { MediaAsset } from '@/src/lib/media-library/catalog';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
-import { retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
+import { retainsRegeneratedPitchSource, retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
+import { retryPlannedPitchPage } from '@/src/lib/pitch-v2/per-slide-runner';
 import { pitchMediaBlock, pitchMediaBlockPaths } from '@/src/lib/pitch-v2/deck-media';
 import { currentLeaseCostAssumptions } from '@/src/lib/pitch-v2/cost-model';
 import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
@@ -47,10 +49,12 @@ import { pitchVisualInspectionLabel, pitchVisualInspectionResultSchema, type Pit
 import { canInsertTeamSlide, reusablePitchSlide, type TeamSlide } from '@/src/lib/pitch-v2/team-slides';
 import { ExecutiveCritic } from './ExecutiveCritic';
 import { SlideFrame } from './SlideFrame';
+import { StudioSlidePreview } from './StudioSlidePreview';
 import { useTeamSlides } from './useTeamSlides';
 import { ClientShareMenu } from './ClientShareMenu';
 import { PitchPresentation } from './PitchPresentation';
-import { pitchDownload, pitchRefineStream, pitchRequest, PitchRequestError, pitchStream, usePitchRequestLifetime } from './client';
+import { pitchDownload, pitchRefineStream, pitchRequest, PitchRequestError, pitchStream, usePitchRequestLifetime, type PitchPdfDownloadSession } from './client';
+import type { PitchPdfProgress } from '@/src/lib/pitch-v2/pdf-export-protocol';
 import type { PitchInterviewProgress } from '@/src/lib/pitch-v2/interview-contract';
 import { InterviewNotices } from './GuidedInterview';
 import styles from './pitch-v2.module.css';
@@ -845,7 +849,7 @@ export function PitchGenerationPreview({ outline, pages, writing, retrying, navi
 
 export function PitchStudioV2Preview({
   initialDeck, navigation, personalExport, downloadPlan, targetPageCount, onOpenBrief, candidates, onSyncBuildings, onRefine, loadBuildingPhotos, onDeckChange, intakeNotices, onOpenApprovedProjects, shareProjectId, teamAccount, teamProjectSource,
-  initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
+  generationJobId, onGenerationJobChange, initialRefineHistory, onRefineHistoryChange, useModelRefinement, initialActiveSlideId, onActiveSlideChange, onLocalWork, workspaceVisible = true,
 }: {
   initialDeck: PitchDeck;
   navigation?: ReactNode;
@@ -853,6 +857,8 @@ export function PitchStudioV2Preview({
   onActiveSlideChange?: (id: string) => void;
   workspaceVisible?: boolean;
   onDeckChange?: (deck: PitchDeck) => void;
+  generationJobId?: string;
+  onGenerationJobChange?: (id: string) => void;
   onLocalWork?: () => void;
   initialRefineHistory?: PersistedRefineTurn[];
   onRefineHistoryChange?: (turns: PersistedRefineTurn[]) => void;
@@ -899,6 +905,7 @@ export function PitchStudioV2Preview({
   const presentationButton = useRef<HTMLButtonElement>(null);
   const returningFromPresentation = useRef(false);
   const [busy, setBusy] = useState<ExportFormat | 'sync' | 'refine' | 'retry' | null>(null);
+  const [pdfProgress, setPdfProgress] = useState<PitchPdfProgress>();
   const [message, setMessage] = useState('');
   const [retryTask, setRetryTask] = useState<{ deck: PitchDeck; message: string; run: () => void }>();
   function reportFailure(error: unknown, fallback: string, run: () => void) {
@@ -1007,8 +1014,9 @@ export function PitchStudioV2Preview({
   const review = useMemo(() => editorialReview && inspectPitchDelivery(deck, editorialReview, auditIssues,
     (downloadPlan?.scenario === 'general-document' || downloadPlan?.scenario === 'general-business') ? downloadPlan.prompt : undefined), [deck, editorialReview, auditIssues, downloadPlan]);
   const faithful = downloadPlan?.documentMode === 'faithful';
-  const formatPreview = useMemo(() => showFormatPreview ? presentationPageFromSlide(deck, activeIndex) : undefined,
-    [showFormatPreview, activeIndex, deck]);
+  const hasFormatPreview = Boolean(navigation) || showFormatPreview;
+  const formatPreview = useMemo(() => hasFormatPreview ? presentationPageFromSlide(deck, activeIndex) : undefined,
+    [hasFormatPreview, activeIndex, deck]);
   const staticDeck = useMemo(() => presenting || showOverview ? presentationFromDeck(deck) : undefined, [deck, presenting, showOverview]);
   const retrievedPage = isRetrievedPage(active.id);
   const splitDeck = useMemo(() => navigation || retrievedPage ? deck : splitPitchDeckPage(deck, active.id), [active.id, deck, retrievedPage, navigation]);
@@ -1187,7 +1195,12 @@ export function PitchStudioV2Preview({
   function updateSlide(next: PitchSlide) {
     commitDeck(current => ({ ...current, slides: current.slides.map(slide => {
       if (slide.id !== next.id) return slide;
-      return isRetrievedPage(slide.id) ? { ...slide, speakerNotes: next.speakerNotes } : { ...next, locked: slide.locked };
+      if (isRetrievedPage(slide.id)) return { ...slide, speakerNotes: next.speakerNotes };
+      const revision = { ...next, locked: slide.locked };
+      if (revision.provenance !== 'official_locked') return revision;
+      const content = (page: PitchSlide) => JSON.stringify({ ...page, sourceNote: undefined, speakerNotes: undefined });
+      return content(slide) === content(revision) ? revision
+        : normalizePitchSlideSource({ ...revision, provenance: 'unverified' }, current.language);
     }) }));
   }
 
@@ -1287,15 +1300,20 @@ export function PitchStudioV2Preview({
     requestAnimationFrame(() => refineBar.current?.scrollIntoView?.({ block: 'nearest' }));
   }
 
+  function needsPlannedRecovery(page: PitchSlide) {
+    return page.generationStatus === 'failed' && !page.locked && downloadPlan?.slides.some(item => item.id === page.id
+      && (deck.modelWithheld || faithful || isRefineSourcePage(page) || item.aiEvidence || item.handoffEvidence));
+  }
   function canRegenerate(page: PitchSlide) {
     const outline = downloadPlan?.slides.find(item => item.id === page.id);
-    return !personal && !deck.modelWithheld && !isRefineSourcePage(page) && !outline?.aiEvidence && !outline?.handoffEvidence;
+    return !personal && (needsPlannedRecovery(page)
+      || !deck.modelWithheld && !isRefineSourcePage(page) && !outline?.aiEvidence && !outline?.handoffEvidence);
   }
   const mayRegeneratePage = canRegenerate(active);
-  const mayRegenerateDeck = deck.slides.some(canRegenerate);
-  const failedPages = (downloadPlan?.documentMode === 'faithful' ? [] : pitchFallbackPageIds(deck)).flatMap(id => {
+  const mayRegenerateDeck = deck.slides.some(page => !needsPlannedRecovery(page) && canRegenerate(page));
+  const failedPages = pitchFallbackPageIds(deck).flatMap(id => {
     const index = deck.slides.findIndex(page => page.id === id);
-    return index < 0 ? [] : [{ page: deck.slides[index], number: index + 1 }];
+    return index < 0 || faithful && deck.slides[index].generationStatus !== 'failed' ? [] : [{ page: deck.slides[index], number: index + 1 }];
   });
 
   async function regenerate(scope: 'slide' | 'deck', target = active) {
@@ -1307,22 +1325,32 @@ export function PitchStudioV2Preview({
     const signal = AbortSignal.any([lifetime.current.signal, controller.signal]);
     setRetryScope(scope); setBusy('retry'); setMessage(''); setNotice(''); setPendingRefine(null);
     try {
-      const request = { deck, ...(downloadPlan ? { plan: downloadPlan } : {}),
+      const jobId = wholeDeck ? crypto.randomUUID() : pitchFallbackPageIds(deck).includes(target.id) ? generationJobId : undefined;
+      if (!wholeDeck && downloadPlan && needsPlannedRecovery(target)) {
+        const recovered = await retryPlannedPitchPage({ deck, plan: downloadPlan, pageId: target.id, jobId, signal,
+          generate: (page, signal) => pitchRequest('generate-slide', page, signal) });
+        if (recovered === deck) { setNotice('本页仍未生成，当前编辑已保留。'); return; }
+        if (currentDeck.current !== deck) { setMessage('稿件已更新，可重新发起重试。'); return; }
+        commitDeck(recovered, revision);
+        setNotice('此页已重新生成。');
+        return;
+      }
+      const request = { deck, ...(downloadPlan ? { plan: downloadPlan } : {}), ...(jobId && { jobId }),
         ...(wholeDeck ? { regenerateLocked: true } : { retrySlideId: target.id }) };
       const result = pitchDeckSchema.parse(await pitchStream('generate', request, () => undefined, signal));
       signal.throwIfAborted();
+      if (!retainsRegeneratedPitchSource(deck, result)) {
+        setMessage('重新生成未能保留锁定页或引用页，当前稿件已保留。');
+        return;
+      }
       if (wholeDeck) {
         if (currentDeck.current !== deck) { setMessage('稿件已更新，可重新生成整套。'); return; }
-        const retainsSources = (!deck.sourceReceipt || (result.sourceReceipt === deck.sourceReceipt && result.sourceRecordId === deck.sourceRecordId))
-          && result.handoffFingerprint === deck.handoffFingerprint;
-        const retainsLocks = deck.slides.every((page, index) => !isRefineSourcePage(page)
-          || result.slides[index] && serializedRefinePage(result.slides[index]) === serializedRefinePage(page));
-        if (!retainsSources || !retainsLocks) {
-          setMessage('重新生成未能保留锁定页或引用页，当前稿件已保留。');
+        if (deck.sourceReceipt === result.sourceReceipt && !countAffectedPages(deck, result)) {
+          setNotice('没有页面获得新稿，当前稿件已保留。');
           return;
         }
-        if (!countAffectedPages(deck, result)) { setNotice('没有页面获得新稿，当前稿件已保留。'); return; }
         commitDeck(result, revision);
+        if (jobId) onGenerationJobChange?.(jobId);
         setNotice('已生成可更新的页面。');
         return;
       }
@@ -1337,7 +1365,7 @@ export function PitchStudioV2Preview({
         return;
       }
       const updated = result.slides.find(page => page.id === target.id);
-      if (updated && serializedRefinePage(updated) === serializedRefinePage(target)) {
+      if (updated && deck.sourceReceipt === result.sourceReceipt && serializedRefinePage(updated) === serializedRefinePage(target)) {
         setNotice('此页没有需要应用的新改动。');
         return;
       }
@@ -1660,7 +1688,7 @@ export function PitchStudioV2Preview({
     </div>;
   }
 
-  async function download(format: ExportFormat, clientFile = false) {
+  async function download(format: ExportFormat, clientFile = false, session: PitchPdfDownloadSession = {}) {
     if (busy) return;
     setMessage('');
     const result = pitchDeckSchema.safeParse(deck);
@@ -1677,13 +1705,14 @@ export function PitchStudioV2Preview({
     const { signal } = lifetime.current;
     setBusy(format);
     try {
+      const pdf = format === 'pdf' ? { session, onProgress: setPdfProgress } : undefined;
       const { blob, disposition } = personalExport
-        ? await pitchDownload('personal?operation=export', { ...await personalExport(), format }, signal)
+        ? await pitchDownload('personal?operation=export', { ...await personalExport(), format }, signal, pdf)
         : await pitchDownload(clientFile || downloadPlan === undefined ? 'export' : 'download', clientFile ? {
         deck: result.data, format, audience: 'client',
       } : {
         deck: result.data, format, ...(downloadPlan === undefined ? {} : { plan: downloadPlan }),
-      }, signal);
+      }, signal, pdf);
       signal.throwIfAborted();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -1695,9 +1724,9 @@ export function PitchStudioV2Preview({
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch (error) {
-      if (!signal.aborted) reportFailure(error, '文件未能下载，请重试。', () => void download(format, clientFile));
+      if (!signal.aborted) reportFailure(error, '文件未能下载，请重试。', () => void download(format, clientFile, session));
     } finally {
-      if (!signal.aborted) setBusy(null);
+      if (!signal.aborted) { setBusy(null); setPdfProgress(undefined); }
     }
   }
 
@@ -1714,6 +1743,11 @@ export function PitchStudioV2Preview({
       setActiveId(deck.slides[index]?.id ?? active.id);
       setPresenting(false);
     }} />;
+
+  const pdfProgressNotice = busy === 'pdf' && pdfProgress && <p role="status" className={styles.notice}>{
+    pdfProgress.state === 'queued' ? 'PDF 正在排队…' : pdfProgress.state === 'ready' ? 'PDF 已生成，正在下载…'
+      : pdfProgress.completed > 0 ? `已生成 ${pdfProgress.completed} / ${pdfProgress.total} 页…` : '正在排版 PDF…'
+  }</p>;
 
   if (navigation && !personal) {
     const restricted = Boolean(downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
@@ -1736,13 +1770,17 @@ export function PitchStudioV2Preview({
             </div>
             {clientEdition && restricted ? <button type="button" onClick={onOpenApprovedProjects}>选择已保存的客户稿</button> :
               (['pptx','pdf'] as const).map(format=><button type="button" key={format}
-                disabled={!!busy} onClick={()=>void download(format,clientEdition)}>{busy===format?'正在导出…':format.toUpperCase()}</button>)}
+                disabled={!!busy} onClick={event => {
+                  event.currentTarget.closest('details')?.removeAttribute('open');
+                  void download(format, clientEdition);
+                }}>{busy===format?'正在导出…':format.toUpperCase()}</button>)}
             <ClientShareMenu label="客户分享链接" disabled={!!busy} projectIdToCheck={shareProjectId} onPickProject={onOpenApprovedProjects}/>
           </div>
         </details>
       </header>
       {message && <p role="alert">{message}{retryTask?.deck===deck && <button type="button" onClick={retryTask.run}>重试</button>}</p>}
       {notice && <p role="status">{notice}</p>}
+      {pdfProgressNotice}
       <div className={ui.columns}>
         <nav aria-label="切换页面" className={ui.rail}>
           {deck.slides.map((slide,i)=>{
@@ -1766,10 +1804,9 @@ export function PitchStudioV2Preview({
           })}
         </nav>
         <section className={ui.stage} aria-label={'第 '+(activeIndex+1)+' 页'}>
-          <button className={ui.mobileFrame} type="button" aria-label="编辑画布" onClick={()=>setMobileEdit(!mobileEdit)}>
-            <SlideFrame thumbnail page={presentationPageFromSlide(deck,activeIndex)}/>
-          </button>
-          <div key={active.id} className={ui.sheet} data-editing={mobileEdit} data-sheet
+          {formatPreview && <StudioSlidePreview page={formatPreview} slide={active} language={deck.language}
+            editing={mobileEdit} onEditChange={setMobileEdit} />}
+          <div key={active.id} className={ui.sheet + ' ' + ui.canvasFrame} data-editing={mobileEdit} data-sheet
             onClick={e=>{if(active.kind==='cost-model' && (e.target as Element).closest('td,th,canvas'))setDataPanel(true);}}>
             {retrievedPage && active.kind==='freeform'? <RetrievedEvidenceView slide={active}/> :
               <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId}
@@ -1779,7 +1816,6 @@ export function PitchStudioV2Preview({
           </div>
           <div className={ui.pageBar}>
             <span>第 {activeIndex+1} / {deck.slides.length} 页</span>
-            <button type="button" className={ui.mobileToggle} onClick={()=>setMobileEdit(!mobileEdit)}>{mobileEdit?'收起编辑':'编辑本页'}</button>
             <button type="button" disabled={!movable(activeIndex,activeIndex-1)} onClick={()=>move(activeIndex,-1)}><ArrowUp size={15}/>上移</button>
             <button type="button" disabled={!movable(activeIndex,activeIndex+1)} onClick={()=>move(activeIndex,1)}><ArrowDown size={15}/>下移</button>
             <button type="button" disabled={!!busy || !mayRegeneratePage} onClick={()=>void regenerate('slide')}>{busy==='retry'?'生成中…':'重新生成本页'}</button>
@@ -1884,6 +1920,7 @@ export function PitchStudioV2Preview({
         </header>
       </div>
       <InterviewNotices notices={intakeNotices} />
+      {pdfProgressNotice}
       {failedPages.length > 0 && <div className={styles.generationNotice}>
         <p role="status">{pitchCopy(deck.language,
           `第 ${failedPages.map(({ number }) => number).join('、')} 页未完成，可单独重试。`,
@@ -1987,20 +2024,22 @@ export function PitchStudioV2Preview({
                 {showFormatPreview ? '收起横版预览' : '横版预览'}
               </button>
               {formatPreview && <div role="region" aria-label="横版预览">
-                <SlideFrame page={formatPreview} />
+                <StudioSlidePreview page={formatPreview} slide={active} language={deck.language} />
               </div>}
             </div>
             {active.kind === 'cost-model' && <CostParameters slide={active} onChange={updateSlide} />}
-            {retrievedPage && active.kind === 'freeform' ? <RetrievedEvidenceView slide={active} />
-              : <CanvasIntelligence.Provider value={activeProtected ? undefined : {
-                disabled: busy !== null, selectedPath: activeBlock?.block.path, imagePaths,
-                select: (block, trigger) => setBlockChoice(block.path === activeBlock?.block.path ? undefined : { block, trigger, slideId: active.id, revision }),
-                replace: path => blockAction(path, 'replace-image'),
-              }}><SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
-              buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
-              otherPhotoUrls={deck.slides.filter(slide => slide.id !== active.id)
-                .flatMap(pitchSlideImageUrls)}
-              onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} /></CanvasIntelligence.Provider>}
+            <div className={ui.canvasFrame} data-sheet>
+              {retrievedPage && active.kind === 'freeform' ? <RetrievedEvidenceView slide={active} />
+                : <CanvasIntelligence.Provider value={activeProtected ? undefined : {
+                  disabled: busy !== null, selectedPath: activeBlock?.block.path, imagePaths,
+                  select: (block, trigger) => setBlockChoice(block.path === activeBlock?.block.path ? undefined : { block, trigger, slideId: active.id, revision }),
+                  replace: path => blockAction(path, 'replace-image'),
+                }}><SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId} deckTitle={deck.title} pageNumber={activeIndex + 1}
+                buildingPhotos={buildingPhotos} onChange={updateSlide} clientLogo={deck.clientLogo}
+                otherPhotoUrls={deck.slides.filter(slide => slide.id !== active.id)
+                  .flatMap(pitchSlideImageUrls)}
+                onLogoChange={clientLogo => commitDeck(current => ({ ...current, clientLogo }))} /></CanvasIntelligence.Provider>}
+            </div>
             {splitDeck !== deck && <div className={styles.splitAction}>
               <button type="button" className={styles.button}
                 onClick={() => commitDeck(current => splitPitchDeckPage(current, active.id))}>拆成两页</button>

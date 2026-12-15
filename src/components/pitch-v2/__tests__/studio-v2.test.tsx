@@ -9,6 +9,7 @@ import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
 import { checkPitchBeforeSend } from '@/src/lib/pitch-v2/executive-critic';
 import { presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
+import { PITCH_PDF_ATTEMPT_HEADER, PITCH_PDF_JOB_HEADER } from '@/src/lib/pitch-v2/pdf-export-protocol';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { PitchWorkbench } from '../PitchWorkbench';
 
@@ -80,6 +81,94 @@ describe('方案工作台', () => {
     await act(async () => {});
     expect(signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('PDF 排队超过 60 秒仍可轮询，短时服务故障后继续回收同一任务', async () => {
+    let polls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer test-session');
+      if (init?.method === 'GET') {
+        expect(headers.get(PITCH_PDF_JOB_HEADER)).toBe('pdf-fixture');
+        polls++;
+        if (polls === 2) return Response.json({ error: '暂时不可用' }, { status: 503 });
+        if (polls >= 28) return Response.json({ state: 'ready', completed: 19, total: 19 });
+        return Response.json({ state: 'rendering', completed: 6, total: 19 });
+      }
+      if (headers.get(PITCH_PDF_JOB_HEADER)) {
+        expect(headers.get(PITCH_PDF_JOB_HEADER)).toBe('pdf-fixture');
+        return new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="test.pdf"' } });
+      }
+      expect(headers.get(PITCH_PDF_ATTEMPT_HEADER)).toMatch(/^[a-f0-9-]{36}$/);
+      return Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pdf-fixture');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+      fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('PDF 正在排队…')).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(screen.getByText('已生成 6 / 19 页…')).toBeVisible();
+      expect(click).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(createUrl).toHaveBeenCalledOnce();
+      expect(click).toHaveBeenCalledOnce();
+      expect(revokeUrl).toHaveBeenCalledWith('blob:pdf-fixture');
+      expect(screen.getByRole('button', { name: '下载 PDF' })).toBeEnabled();
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2);
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      click.mockRestore();
+    }
+  });
+
+  it('带导航的工作台在导出菜单关闭后仍展示 PDF 排队、页数和下载进度', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ state: 'rendering', completed: 6, total: 19 }))
+      .mockResolvedValueOnce(Response.json({ state: 'ready', completed: 19, total: 19 }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { unmount } = render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} navigation={<nav>工作台</nav>} />);
+    const menu = screen.getByText('一键导出');
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(menu.closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('PDF 正在排队…')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText('已生成 6 / 19 页…')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText('PDF 已生成，正在下载…')).toBeVisible();
+    expect(fetchMock.mock.calls[3][1]?.method).toBe('POST');
+    unmount();
+    await act(async () => {});
+  });
+
+  it('PDF 任务失败后显示重试并发起新的队列任务', async () => {
+    const attempts: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      if (init?.method === 'GET') return Response.json({ state: 'failed', completed: 0, total: 19 });
+      attempts.push(new Headers(init?.headers).get(PITCH_PDF_ATTEMPT_HEADER)!);
+      return Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByRole('alert')).toHaveTextContent('PDF 生成未完成');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).not.toBe(attempts[1]);
   });
 
   it('执行摘要输入中文时保留焦点，切换十套配色和排法后保留内容', async () => {

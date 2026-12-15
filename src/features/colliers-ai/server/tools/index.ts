@@ -15,15 +15,17 @@ import { conversationDisclosureMode, mayDiscloseEvidenceToModel, type Disclosure
 import { clientEvidenceAllowed, needsStackingManagement } from '../deliveryPolicy';
 import { resultContext } from '../../result-context';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../../tool-labels';
-import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
+import { businessSourceName, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
+import { commercialBrochureReference, commercialCellText } from '../commercialLocale';
+import { englishChartLabels } from '../chartExport';
 import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
 import { buildBrochureMatrix, canExportBrochureMatrix, modelBrochureCitations, resolveBrochureBuildingNames } from './brochureClauses';
 import { readBusinessTool } from './read';
 import { comparisonOptions, isKnowledgeTool, mapContextTools, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import type { LeaseExpirySummary } from '../../client/types';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 
 const descriptions: Record<ToolName, string> = {
   building_delivery: '候选楼宇交付与配套',
@@ -85,6 +87,7 @@ export function createBusinessReaders(input: {
   context: BusinessQueryContext & { actor: NonNullable<BusinessQueryContext['actor']> };
   authority: DataAuthority;
   destination: ModelDestination;
+  english?: boolean;
   previous?: BusinessState;
   mapSelection?: BuildingSelection;
   mapAction?: boolean;
@@ -98,7 +101,7 @@ export function createBusinessReaders(input: {
   supplementary?: Set<string>;
   disabledTools?: Iterable<string>;
 }) {
-  const { context, authority, destination } = input;
+  const { context, authority, destination, english = false } = input;
   const mode = input.disclosureMode ?? conversationDisclosureMode();
   const disclosure = knowledgeDisclosure(destination);
   const disabled = new Set(input.disabledTools ?? []);
@@ -108,6 +111,24 @@ export function createBusinessReaders(input: {
   const stepStates = new WeakMap<ModelMessage[], BusinessState | undefined>();
   const maxCalls = input.supplementary ? 256 : Math.min(input.maxCalls ?? 24, 32);
   const knowledgeReceipts = new Map<string, ToolReceipt>();
+  const documentNames = new Map<string, string>();
+  const claimedNames = new Set<string>();
+  function documentSourceName(citation: { documentId: string; title: string; buildingName?: string | null }): string {
+    if (!english) return citationLabel(citation.title);
+    const prior = documentNames.get(citation.documentId);
+    if (prior) return prior;
+    const building = citation.buildingName ? commercialCellText(citation.buildingName, 'name', true, '') : '';
+    const kind = /楼书|brochure/i.test(citation.title) ? 'Building Brochure' : /研报|报告|report/i.test(citation.title) ? 'Research Report' : 'Source Document';
+    const translated = kind === 'Building Brochure' && citation.title.includes(' · ')
+      ? commercialBrochureReference(citation.title, undefined, true)
+      : commercialCellText(citation.title, 'source', true, '');
+    const label = citationLabel(translated || (building ? `${building} · ${kind}` : kind));
+    let name = label;
+    for (let number = 2; claimedNames.has(name); number++) name = `${label} (${number})`;
+    documentNames.set(citation.documentId, name);
+    claimedNames.add(name);
+    return name;
+  }
   function make(name: ToolName) {
     const single = mapSingleTools.some(tool => tool === name);
     const schema: z.ZodType<ToolInput> = input.mapSelection && single
@@ -255,8 +276,10 @@ export function createBusinessReaders(input: {
           const expiry = 'leaseExpirySummary' in data && data.leaseExpirySummary
             ? safeExpirySummary(data.leaseExpirySummary as LeaseExpirySummary) : undefined;
           const suppress = name === 'query_lease_expiry_leads' && (!expiry || expiry.total < 3);
-          const charts = suppress ? [] : 'charts' in data ? data.charts as ResultChart[] | undefined : undefined;
-          const chart = !suppress && 'chart' in data ? data.chart as ResultChart | undefined : undefined;
+          const rawCharts = suppress ? [] : 'charts' in data ? data.charts as ResultChart[] | undefined : undefined;
+          const rawChart = !suppress && 'chart' in data ? data.chart as ResultChart | undefined : undefined;
+          const charts = english ? rawCharts?.map(englishChartLabels) : rawCharts;
+          const chart = english && rawChart ? englishChartLabels(rawChart) : rawChart;
           const exportable = name !== 'query_lease_expiry_leads' && evidence.every(item => item.accessPolicy.exportAllowedAtRead);
           const clientExportable = exportable
             && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
@@ -265,7 +288,7 @@ export function createBusinessReaders(input: {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
             evidence: evidence.map(summarizeEvidence), coverage, table: suppress ? undefined : table, buildings: suppress ? undefined : buildings,
             context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
-            chart, charts,
+            chart, charts, chartLanguage: english && (chart || charts?.length) ? 'en' as const : undefined,
             echarts: (charts ?? (chart ? [chart] : [])).map(echartsOption),
             changes: name === 'query_market_trend' && table ? trendChanges(table, String(next.input.metric)) : undefined,
             transactionSummary: result?.parameters.transactionSummary,
@@ -315,9 +338,15 @@ export function createBusinessReaders(input: {
                     if (scope && typeof scope === 'object' && 'chunkId' in scope && typeof scope.chunkId === 'string'
                       && usedChunks.has(scope.chunkId)) input.onKnowledgeDisclosed?.(item);
                   }
-                  input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
+                  const sourceNames = new Map(citations.map(citation => [citation.documentId, documentSourceName(citation)]));
+                  const modelMatrix = english ? { ...matrix, buildings: matrix.buildings.map(building => ({
+                    ...building, clauses: building.clauses.map(cell => ({
+                      ...cell, sources: cell.sources.map(source => ({ ...source, sourceName: sourceNames.get(source.documentId) })),
+                    })),
+                  })) } : matrix;
+                  input.onModelEvidence?.({ sources: [...sourceNames.values()],
                     conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
-                  return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
+                  return { type: 'json', value: { matrix: modelMatrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
                 }
                 input.onModelEvidence?.({ permissionDenied: true });
                 return { type: 'json', value: { citations: [] } };
@@ -325,8 +354,11 @@ export function createBusinessReaders(input: {
               const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
               if (citations.length || !receipt.evidence.length) {
-                input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)) });
-                return { type: 'json', value: { citations, ...(receipt.unindexedAuthorizedCount && {
+                const sources = citations.map(documentSourceName);
+                input.onModelEvidence?.({ sources });
+                return { type: 'json', value: { citations: english ? citations.map((citation, index) => ({
+                  ...citation, sourceName: sources[index],
+                })) : citations, ...(receipt.unindexedAuthorizedCount && {
                   unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
                 }) } };
               }
@@ -341,9 +373,10 @@ export function createBusinessReaders(input: {
           return controlledReply;
         }
         if (name === 'query_transaction_records' || name === 'query_transaction_summary') {
-          input.onModelEvidence?.({ sources: ['租赁成交台账'] });
+          const sourceName = businessSourceName(name, english);
+          input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [] });
           return { type: 'json', value: JSON.parse(JSON.stringify({ period: output.evidence[0]?.period,
-            summary: output.transactionSummary })) as EvidenceValue };
+            summary: output.transactionSummary, ...(english && { sourceName }) })) as EvidenceValue };
         }
         if (name === 'query_lease_expiry_leads') return output.status === 'no_data' || !output.leaseExpirySummary
           ? { type: 'text', value: '所选期间没有匹配的到期线索。' }
@@ -374,7 +407,7 @@ export function createBusinessReaders(input: {
           ) })),
           total: output.table.rows.length,
         };
-        const sourceName = businessSourceNames[name];
+        const sourceName = businessSourceName(name, english);
         const conflicting = table?.rows.some(row => Object.values(row.cells).some(cell =>
           !!cell && typeof cell === 'object' && 'state' in cell && cell.state === 'conflict'));
         input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [], conflicting });

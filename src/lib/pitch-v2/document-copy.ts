@@ -72,7 +72,10 @@ export function pitchTimelineCopy(text: string, period: string) {
   const note = pitchNoteCopy(text);
   if (note.heading !== '—') return note;
   const clause = text.split(/并(?=提交|发放|完成|开展|发布|安排|组织)|\s+and\s+/i, 1)[0].trim();
-  if (clause.length <= 16) return { heading: text === clause ? '—' : clause, body: text };
+  if (clause.length <= 16) {
+    const rest = text.slice(clause.length).replace(/^(?:并|\s+and\s+)/i, '').trim();
+    return rest ? { heading: clause, body: rest } : { heading: '—', body: text };
+  }
   if (!/\p{Script=Han}/u.test(clause)) {
     const heading = clause.split(/\s+/).slice(0, 4).join(' ');
     return heading.length <= 36 ? { heading, body: text } : { heading: '—', body: text };

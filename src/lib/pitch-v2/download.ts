@@ -1,4 +1,5 @@
 import 'server-only';
+import { pitchOverflowMessage } from './visual-audit';
 import { plainPitchText } from './emphasis';
 import type { PitchDeck } from './types';
 import { clientExportDeck, type PitchExportOptions } from './export-content';
@@ -57,18 +58,33 @@ export async function renderDownload(deck: PitchDeck, format: 'pptx' | 'pdf', op
   }
   try {
     const bytes = await (format === 'pptx' ? exportPitchV2Pptx(visible, options) : exportPitchV2Pdf(visible, options));
-    return new Response(Uint8Array.from(bytes), {
-      headers: {
-        ...noStore,
-        'Content-Type': mime[format],
-        'Content-Disposition': attachment(plainPitchText(visible.title), format),
-        'X-Content-Type-Options': 'nosniff',
-      },
-    });
+    return pitchDownloadResponse(bytes, visible.title, format);
   } catch (error) {
+    const overflow = pitchOverflowMessage(error);
+    if (overflow) return Response.json({ error: overflow }, { status: 422, headers: noStore });
     if (error instanceof UnsafePitchImagePath) {
       return Response.json({ error: '请使用工作台图库或上传 PNG、JPEG、WebP 图片。' }, { status: 400, headers: noStore });
     }
     return Response.json({ error: '方案导出失败，请检查图片后重试。' }, { status: 500, headers: noStore });
   }
+}
+
+export function pitchDownloadResponse(bytes: Uint8Array, title: string, format: 'pptx' | 'pdf', stream = false) {
+  let offset = 0;
+  const body = stream ? new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.length) return controller.close();
+      const end = Math.min(bytes.length, offset + 64 * 1024);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+    },
+  }) : Uint8Array.from(bytes);
+  return new Response(body, {
+    headers: {
+      ...noStore,
+      'Content-Type': mime[format],
+      'Content-Disposition': attachment(plainPitchText(title), format),
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
 }

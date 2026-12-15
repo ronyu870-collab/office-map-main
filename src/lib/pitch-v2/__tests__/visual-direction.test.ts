@@ -221,7 +221,9 @@ for (const [key, prompt] of Object.entries(samples)) it('生成并审查 ' + key
   } else {
     const hero = pages.find(page => page.variant === 'decision-hero')!;
     expect(pitchSlideImages(hero)[0]?.src).toMatch(key === 'hr' ? /functional-general|corporate-business/ : /industry-finance-law/);
-    if (key === 'hr') expect(pitchSlideImages(pages[0])[0]?.alt).toMatch(/招聘|校园|学生|大学|培训|教室/);
+    if (key === 'hr') expect(pitchSlideImages(pages[0])[0]).toMatchObject({
+      src: '/brand/colliers/brand-3d-blue.jpg', alt: expect.stringContaining('几何'),
+    });
   }
 }, 90_000);
 

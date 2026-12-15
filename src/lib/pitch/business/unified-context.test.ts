@@ -1,5 +1,5 @@
 import { permissionFixture } from '@/src/lib/permissions/testing';
-import { reviewHandoff } from '../workspace/handoff';
+import { reviewDataHandoff } from '../../pitch-shared/data/handoff';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import { readFileSync } from 'node:fs';
@@ -139,10 +139,10 @@ describe('Unified Pitch Context from the real query adapters', () => {
   it('retains target, mixed source quarters, and unexportable comparison fields in the final methodology', async () => {
     const { ctx } = fixture({ restrictedFactual: true });
     const ids = [id(1), id(10)];
-    const result = await reviewHandoff(ctx, { action: 'review_handoff', handoff: { source: {
+    const result = await reviewDataHandoff(ctx, { source: {
       kind: 'buildings', buildingIds: ids, comparison: { targetId: ids[0],
         fields: ['vacancy_rate', 'net_effective_rent', 'metro_access'], periods: ['2026-Q2', '2025-Q4'] },
-    } } });
+    } });
     expect(result.status).toBe('ready');
     if (result.status !== 'ready') throw new Error('Review is not ready');
     const tables = result.pages.flatMap(page => page.blocks.filter(block => block.kind === 'table'));

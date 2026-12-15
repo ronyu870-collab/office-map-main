@@ -133,8 +133,10 @@ it('触屏点选标题、图表和图片直接打开操作栏，仍能手动编�
 });
 
 it('锁定和解锁保留工作台历史，整套重新生成拒绝覆盖锁定页或替换来源', async () => {
-  const initial = { ...deck, sourceReceipt: 'signed-fixture' };
-  render(<PitchStudioV2Preview initialDeck={initial} useModelRefinement />);
+  const sourceRecordId = '11111111-1111-4111-8111-111111111111';
+  const initial = { ...deck, sourceRecordId, sourceReceipt: 'signed-fixture' };
+  const onDeckChange = vi.fn();
+  render(<PitchStudioV2Preview initialDeck={initial} useModelRefinement onDeckChange={onDeckChange} />);
   fireEvent.click(screen.getByText('页面操作', { selector: 'summary' }));
   fireEvent.click(screen.getByRole('button', { name: '锁定本页' }));
   expect(screen.queryByRole('button', { name: 'AI 调整页面标题' })).not.toBeInTheDocument();
@@ -142,19 +144,33 @@ it('锁定和解锁保留工作台历史，整套重新生成拒绝覆盖锁定�
   fireEvent.click(screen.getByText('已锁定', { selector: 'summary' }));
   expect(screen.getByRole('button', { name: '重新生成本页' })).toBeDisabled();
   const locked: PitchSlide = { ...points, locked: true };
-  const result = { ...initial, slides: [locked, { ...chart, title: '确认已交付面积' }] };
-  stream.mockResolvedValueOnce({ ...result, sourceReceipt: 'wrong-fixture' }).mockResolvedValueOnce(result);
+  const result = { ...initial, sourceReceipt: 'reissued-fixture', slides: [locked, { ...chart, title: '确认已交付面积' }] };
+  stream.mockResolvedValueOnce({ ...result, sourceRecordId: '22222222-2222-4222-8222-222222222222' }).mockResolvedValueOnce(result);
   fireEvent.click(screen.getByRole('button', { name: '重新生成整套' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('当前稿件已保留');
   expect(stream.mock.calls[0][1]).toMatchObject({ regenerateLocked: true, deck: { slides: [locked, chart] } });
   fireEvent.click(screen.getByText('已锁定', { selector: 'summary' }));
   fireEvent.click(screen.getByRole('button', { name: '重新生成整套' }));
   await screen.findByText('已生成可更新的页面。');
+  expect(onDeckChange.mock.lastCall?.[0]).toMatchObject({ sourceRecordId, sourceReceipt: result.sourceReceipt });
   expect(screen.getByRole('textbox', { name: '页面标题' })).toHaveValue(points.title);
   expect(screen.getByRole('button', { name: /确认已交付面积/ })).toBeInTheDocument();
   fireEvent.click(screen.getByText('已锁定', { selector: 'summary' }));
   fireEvent.click(screen.getByRole('button', { name: '解除本页锁定' }));
   expect(screen.getByRole('button', { name: 'AI 调整页面标题' })).toBeInTheDocument();
+});
+
+it('整套重做仅更新签名时仍保存新回执', async () => {
+  const initial = { ...deck, sourceRecordId: '11111111-1111-4111-8111-111111111111', sourceReceipt: 'signed-fixture',
+    slides: [{ ...points, locked: true }, chart] };
+  const updated = { ...initial, sourceReceipt: 'reissued-fixture' };
+  const onDeckChange = vi.fn();
+  stream.mockResolvedValue(updated);
+  render(<PitchStudioV2Preview initialDeck={initial} useModelRefinement onDeckChange={onDeckChange} />);
+  fireEvent.click(screen.getByText('已锁定', { selector: 'summary' }));
+  fireEvent.click(screen.getByRole('button', { name: '重新生成整套' }));
+  await screen.findByText('已生成可更新的页面。');
+  expect(onDeckChange.mock.lastCall?.[0]).toEqual(updated);
 });
 
 it('联机排版优化等待改动预览，当前页保持原稿直到应用', async () => {

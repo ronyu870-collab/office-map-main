@@ -1,7 +1,7 @@
-import { numericFields } from '../query/registry';
-import { resolveSemanticQuestion } from '../query/semanticPlanner';
-import { resolveAssistantHelp } from '../query/assistantHelp';
-import type { QueryPlan } from '../query/plan';
+import { numericFields } from '../../business-core/queries/registry';
+import { resolveSemanticQuestion } from '../../business-core/queries/semanticPlanner';
+import { resolveAssistantHelp } from '../../shared-intelligence/conversation/assistantHelp';
+import type { QueryPlan } from '../../business-core/queries/plan';
 
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const terms = [...new Set([

@@ -124,17 +124,18 @@ export async function checkFuzzyDuplicate(
   const periodYear = year ?? Number(period?.[1]);
   if (!company?.trim() || !building?.trim() || !Number.isFinite(area) || area<=0 ||
     !period || !Number.isInteger(periodYear) || periodYear<=0) return empty;
+  const unavailable: DuplicateCheckResult = { ...empty, unavailable: true };
   try {
     const response = await fetch('/api/lease-submission/duplicate-check',{
       method:'POST', headers:await leaseRequestHeaders(), signal:AbortSignal.timeout(4000),
       body:JSON.stringify({p_company:company,p_building:building,p_area:area,p_year:periodYear,
         p_quarter:period[2],p_exclude_family_id:excludeFamilyId ?? null}),
     });
-    if (!response.ok) return empty;
+    if (!response.ok) return unavailable;
     const data = await response.json();
-    return Array.isArray(data?.duplicates) ? {hasDuplicate:data.duplicates.length>0,duplicates:data.duplicates} : empty;
+    return Array.isArray(data?.duplicates) ? {hasDuplicate:data.duplicates.length>0,duplicates:data.duplicates} : unavailable;
   } catch {
-    return empty;
+    return unavailable;
   }
 }
 

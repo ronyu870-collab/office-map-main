@@ -28,7 +28,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
       ].map(row=>({...row,user_id:'admin-uuid',actor_kind:'user',actor_name:'测试管理员',created_at:'2026-12-15T02:00:00Z'}));
       const rows = overrides || (rowId && rowId>=8001) ? overridesRows : [
         {id: 7471, user_id: 'codex', action_type: 'SALES_MATERIAL_IMPORT', created_at: '2026-10-31T10:52:55Z', target_name: '2026-10-31原页补核', details: {batch: 'fixture-batch', material_count: 2, parameter_and_note_count: 8}},
-        {id: 7472, user_id: 'removed-user', actor_kind: 'user', actor_name: '历史操作人', action_type: 'EXPORT_DATA', created_at: '2026-10-31T10:53:55Z', details: {}},
+        {id: 7472, user_id: 'removed-user', actor_kind: 'user', actor_role: 'super_admin', actor_name: '历史操作人', action_type: 'EXPORT_DATA', created_at: '2026-10-31T10:53:55Z', details: {}},
         {id: 7473, user_id: 'unregistered-tool', actor_kind: 'unknown', action_type: 'EXPORT_DATA', created_at: '2026-10-31T10:54:55Z', details: {}},
         ...(fixture.withAdmin ? [
           {id: 7474, user_id: 'admin@example.test', actor_kind: 'user', actor_name: '测试管理员', action_type: 'SALES_MATERIAL_IMPORT', created_at: '2026-10-31T10:55:55Z', details: {executor: 'codex'}},
@@ -36,6 +36,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
         ] : []),
       ].filter(row => !excludedUsers.has(row.user_id) && (!selectedUsers || selectedUsers.includes(row.user_id)));
       const directory = fixture.withAdmin ? [
+        {user_id: 'removed-user', chinese_name: '已归档账号', role: 'super_admin'},
         {user_id: 'admin-uuid', email: 'admin@example.test', chinese_name: '测试管理员', role: 'admin'},
       ] : [];
       return Promise.resolve(table === 'user_roles'
@@ -119,6 +120,19 @@ test('Codex is excluded by default while admin exclusion is opt-in, and clearing
   expect(screen.getByText('测试管理员')).toBeInTheDocument();
 });
 
+
+test('retired roles retain their audit trail without administrator privileges', async () => {
+  fixture.withAdmin = true;
+  render(<AuditLogPage/>);
+  expect(await screen.findByRole('option', {name: '已归档账号'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: '排除管理员'}));
+  await screen.findByText('3 条');
+  const actor = await screen.findByText('历史操作人');
+  const toggle = actor.closest('article')?.querySelector('button[aria-expanded]');
+  expect(toggle).toBeTruthy();
+  fireEvent.click(toggle!);
+  expect(await screen.findByText('其他角色')).toBeInTheDocument();
+});
 
 test('uses the person from the URL and supports opening a timeline from the operator name', async () => {
   fixture.withAdmin = true;

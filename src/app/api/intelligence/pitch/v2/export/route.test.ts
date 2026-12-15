@@ -5,16 +5,20 @@ import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { POST, maxDuration as exportDuration } from './route';
+import { GET, POST, maxDuration as exportDuration } from './route';
+import * as pdfExport from '@/src/lib/pitch-v2/server-pdf-export';
 import { maxDuration as interviewDuration } from '../interview/route';
 import { maxDuration as planDuration } from '../plan/route';
 import { maxDuration as generateDuration } from '../generate/route';
 import { maxDuration as refineDuration } from '../refine/route';
-import { maxDuration as downloadDuration } from '../download/route';
+import { POST as replayDownload, maxDuration as downloadDuration } from '../download/route';
 import { maxDuration as syncDuration } from '../sync/route';
+import { PITCH_PDF_ATTEMPT_HEADER, PITCH_PDF_JOB_HEADER, PITCH_PDF_TASK } from '@/src/lib/pitch-v2/pdf-export-protocol';
+import { createPitchPreset } from '@/src/lib/pitch-v2/sample-deck';
 
-const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn() }));
+const mocks = vi.hoisted(() => ({ verify: vi.fn(), authority: vi.fn(), trigger: vi.fn(), list: vi.fn(), retrieve: vi.fn() }));
 vi.mock('server-only', () => ({}));
+vi.mock('@trigger.dev/sdk', () => ({ tasks: { trigger: mocks.trigger }, runs: { list: mocks.list, retrieve: mocks.retrieve } }));
 vi.mock('@/src/lib/business-core', async original => ({
   ...await original<typeof import('@/src/lib/business-core')>(),
   verifyQueryIdentity: mocks.verify,
@@ -27,11 +31,12 @@ const sessionId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const audit = vi.fn<typeof fetch>();
 const auditRow = () => JSON.parse(String(audit.mock.calls.at(-1)?.[1]?.body));
 const access = { permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'same' };
-const post = (body: unknown, authenticated = true) => POST(new Request('http://localhost/api/intelligence/pitch/v2/export', {
+const postRequest = (body: unknown, authenticated = true, headers?: Record<string, string>) => new Request('http://localhost/api/intelligence/pitch/v2/export', {
   method: 'POST',
-  headers: authenticated ? { Authorization: 'Bearer test-session' } : {},
+  headers: { ...(authenticated && { Authorization: 'Bearer test-session' }), ...headers },
   body: JSON.stringify(body),
-}));
+});
+const post = (body: unknown, authenticated = true, headers?: Record<string, string>) => POST(postRequest(body, authenticated, headers));
 
 beforeEach(() => {
   mocks.verify.mockReset().mockResolvedValue({ actorId, effectiveUserId: actorId, sessionId });
@@ -49,10 +54,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it.each([
-  ['interview', interviewDuration, 120], ['plan', planDuration, 120], ['generate', generateDuration, 120], ['refine', refineDuration, 120],
+  ['interview', interviewDuration, 120], ['plan', planDuration, 120], ['generate', generateDuration, 130], ['refine', refineDuration, 130],
   ['export', exportDuration, 60], ['download', downloadDuration, 60], ['sync', syncDuration, 60],
 ])('uses the configured execution budget for Pitch Studio V2 %s', (_route, duration, expected) => {
   expect(duration).toBe(expected);
@@ -234,4 +240,189 @@ it('withholds an otherwise authorized file when the unified audit insert fails',
   const { status, headers } = await post({ deck, format: 'pptx' });
   expect(status).toBe(503);
   expect(headers.has('Content-Disposition')).toBe(false);
+});
+
+describe('鉴权 PDF 队列', () => {
+  const input = { deck: { ...deck, slides: [deck.slides[0]] }, format: 'pdf' };
+  const attempt = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  let organization = 'colliers-china';
+  let clientExport = true;
+  const jobHeaders = (job: string) => ({ [PITCH_PDF_JOB_HEADER]: job });
+  const status = (job: string, authenticated = true) => GET(new Request('http://localhost/api/intelligence/pitch/v2/export', {
+    headers: { ...jobHeaders(job), ...(authenticated && { Authorization: 'Bearer test-session' }) },
+  }));
+  async function start(body = input) {
+    const response = await post(body, true, { [PITCH_PDF_ATTEMPT_HEADER]: attempt });
+    expect(response.status).toBe(202);
+    expect(response.headers.get('Content-Disposition')).toBeNull();
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    const accepted = await response.json();
+    expect(accepted).toMatchObject({ state: 'queued', completed: 0, total: body.deck.slides.length });
+    return accepted.job as string;
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('WYSIWYG_PDF_ADAPTER', 'trigger_headless_chromium');
+    organization = 'colliers-china';
+    clientExport = true;
+    mocks.trigger.mockReset().mockResolvedValue({ id: 'run_pdf' });
+    mocks.list.mockReset();
+    mocks.retrieve.mockReset();
+    const log = audit.getMockImplementation()!;
+    audit.mockImplementation(async (url, init) => {
+      const path = String(url);
+      if (path.endsWith('/rpc/pitch_v2_draft_scope')) return Response.json(organization);
+      if (path.endsWith('/rpc/pitch_studio_access')) return Response.json({
+        scopes: [{ organizationId: organization, canGenerate: true, canClientExport: clientExport }],
+      });
+      return log(url, init);
+    });
+  });
+
+  it('never audits a successful JSON response as a delivered PDF', async () => {
+    vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(Response.json({ state: 'ready' }));
+    const response = await post(input);
+    expect(response.status).toBe(503);
+    expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_EXPORT', details: { outcome: 'failed' } });
+  });
+
+  it('returns 202 before rendering, reports actual progress, and audits the authorized attachment', async () => {
+    const job = await start();
+    const key = mocks.trigger.mock.calls[0][2].idempotencyKey;
+    expect(mocks.trigger).toHaveBeenCalledWith(PITCH_PDF_TASK, expect.objectContaining({ edition: 'internal' }),
+      expect.objectContaining({ tags: [key] }), expect.anything());
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+    const records = () => audit.mock.calls.filter(([url]) => String(url).endsWith('/audit_logs'))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(records()).toEqual([expect.objectContaining({ action_type: 'PPT_STUDIO_PDF_JOB',
+      details: expect.objectContaining({ http_status: 202, outcome: 'success', operation: 'queue' }) })]);
+
+    const run = { id: 'run_pdf', taskIdentifier: PITCH_PDF_TASK, tags: [key] };
+    mocks.list.mockResolvedValueOnce({ data: [{ ...run, status: 'EXECUTING', isExecuting: true, metadata: { completed: 1 } }] })
+      .mockResolvedValueOnce({ data: [{ ...run, status: 'COMPLETED', isSuccess: true }] })
+      .mockResolvedValueOnce({ data: [{ ...run, status: 'TIMED_OUT' }] });
+    await expect((await status(job)).json()).resolves.toEqual({ state: 'rendering', total: 1, completed: 1 });
+    expect(mocks.list).toHaveBeenCalledWith(expect.objectContaining({ tag: key, taskIdentifier: PITCH_PDF_TASK }), expect.anything());
+    await expect((await status(job)).json()).resolves.toEqual({ state: 'ready', total: 1, completed: 1 });
+    await expect((await status(job)).json()).resolves.toEqual({ state: 'failed', total: 1, completed: 0 });
+    expect(records()).toHaveLength(1);
+
+    const pdf = await PDFDocument.create();
+    pdf.addPage([960, 540]);
+    mocks.retrieve.mockResolvedValue({ ...run, isSuccess: true, output: { base64: Buffer.from(await pdf.save()).toString('base64') } });
+    const response = await post(input, true, jobHeaders(job));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('application/pdf');
+    expect(response.headers.get('Content-Disposition')).toMatch(/\.pdf/);
+    expect((await PDFDocument.load(await response.arrayBuffer())).getPageCount()).toBe(1);
+    expect(records().map(row => row.action_type)).toEqual(['PPT_STUDIO_PDF_JOB', 'PPT_STUDIO_EXPORT']);
+    expect(auditRow().details).toMatchObject({ http_status: 200, outcome: 'success', format: 'pdf' });
+  });
+
+  it('requires the same actor, session, organization and live grants for each request', async () => {
+    const job = await start();
+    expect((await status(job, false)).status).toBe(401);
+    expect((await post(input, false, jobHeaders(job))).status).toBe(401);
+    for (const identity of [
+      { actorId: attempt, effectiveUserId: attempt, sessionId },
+      { actorId, effectiveUserId: actorId, sessionId: attempt },
+    ]) {
+      mocks.verify.mockResolvedValueOnce(identity).mockResolvedValueOnce(identity);
+      expect((await status(job)).status).toBe(403);
+      expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_PDF_JOB',
+        details: { outcome: 'denied', operation: 'export-status' } });
+      expect((await post(input, true, jobHeaders(job))).status).toBe(403);
+    }
+    organization = 'different-organization';
+    expect((await status(job)).status).toBe(403);
+    expect((await post(input, true, jobHeaders(job))).status).toBe(403);
+    organization = 'colliers-china';
+    mocks.authority.mockResolvedValueOnce({ ...access, grants: ['query:catalog'] })
+      .mockResolvedValueOnce({ ...access, permissionRevision: 'changed' });
+    expect((await status(job)).status).toBe(403);
+    expect((await post(input, true, jobHeaders(job))).status).toBe(403);
+    expect((await status(job.slice(0, -3) + '---')).status).toBe(403);
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the client export grant and refuses expired jobs before queue access', async () => {
+    const clientInput = { ...input, audience: 'client' };
+    const job = await start(clientInput);
+    clientExport = false;
+    expect((await status(job)).status).toBe(403);
+    expect((await post(clientInput, true, jobHeaders(job))).status).toBe(403);
+    clientExport = true;
+    const later = Date.now() + 26 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    expect((await status(job)).status).toBe(410);
+    expect((await post(clientInput, true, jobHeaders(job))).status).toBe(410);
+    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+  });
+
+  it('binds source replay downloads to the original input and refuses delivery when audit fails', async () => {
+    const { plan } = createPitchPreset('law-firm');
+    const replayInput = { ...input, plan: { ...plan, candidates: [], slides: [plan.slides[0]] } };
+    const response = await replayDownload(postRequest(replayInput, true, { [PITCH_PDF_ATTEMPT_HEADER]: attempt }));
+    expect(response.status).toBe(202);
+    expect(auditRow()).toMatchObject({ action_type: 'PPT_STUDIO_PDF_JOB', details: { operation: 'queue' } });
+    const { job } = await response.json();
+    expect((await post(input, true, jobHeaders(job))).status).toBe(409);
+    expect((await replayDownload(postRequest({ ...replayInput, deck: { ...input.deck, title: '新版' } }, true, jobHeaders(job)))).status).toBe(409);
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+    const pdf = await PDFDocument.create();
+    pdf.addPage([960, 540]);
+    const key = mocks.trigger.mock.calls[0][2].idempotencyKey;
+    mocks.retrieve.mockResolvedValue({ taskIdentifier: PITCH_PDF_TASK, tags: [key], isSuccess: true,
+      output: { base64: Buffer.from(await pdf.save()).toString('base64') } });
+    const log = audit.getMockImplementation()!;
+    audit.mockImplementation((url, init) => String(url).endsWith('/audit_logs')
+      ? Promise.resolve(new Response(null, { status: 500 })) : log(url, init));
+    const denied = await replayDownload(postRequest(replayInput, true, jobHeaders(job)));
+    expect(denied.status).toBe(503);
+    expect(denied.headers.has('Content-Disposition')).toBe(false);
+  });
+
+  it('uses the queue for a long deck even with the local adapter configured', async () => {
+    vi.stubEnv('WYSIWYG_PDF_ADAPTER', 'local_chrome');
+    vi.stubEnv('TRIGGER_SECRET_KEY', 'fixture-trigger');
+    const slides = Array.from({ length: 21 }, (_, i) => ({ ...input.deck.slides[0], id: 'long-' + i }));
+    await start({ ...input, deck: { ...input.deck, slides } });
+    expect(mocks.trigger).toHaveBeenCalledOnce();
+  });
+
+  it('shares local long-deck tasks across independently loaded route modules', async () => {
+    vi.stubEnv('WYSIWYG_PDF_ADAPTER', 'local_chrome');
+    vi.stubEnv('TRIGGER_SECRET_KEY', undefined);
+    vi.stubEnv('VERCEL', undefined);
+    const printer = await import('@/src/lib/pitch-v2/print-slides');
+    const pdf = await PDFDocument.create();
+    const slides = Array.from({ length: 21 }, (_, i) => {
+      pdf.addPage([960, 540]);
+      return { ...input.deck.slides[0], id: 'local-' + i };
+    });
+    const rendered = await pdf.save();
+    const printerSpy = vi.spyOn(printer, 'printPitchDeck').mockResolvedValue(rendered);
+    const { plan } = createPitchPreset('law-firm');
+    const replayInput = { ...input, deck: { ...input.deck, slides }, plan: { ...plan, candidates: [], slides: [plan.slides[0]] } };
+    const queued = await replayDownload(postRequest(replayInput));
+    expect(queued.status).toBe(202);
+    const { job } = await queued.json();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    vi.resetModules();
+    const route = await import('./route');
+    const response = await route.GET(new Request('http://localhost/api/intelligence/pitch/v2/export', {
+      headers: { Authorization: 'Bearer test-session', ...jobHeaders(job) },
+    }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ state: 'ready', completed: 21, total: 21 });
+    const otherDownload = await import('../download/route');
+    const file = await otherDownload.POST(postRequest(replayInput, true, jobHeaders(job)));
+    expect(file.status).toBe(200);
+    expect((await PDFDocument.load(await file.arrayBuffer())).getPageCount()).toBe(21);
+    expect(printerSpy).toHaveBeenCalledOnce();
+    expect(mocks.trigger).not.toHaveBeenCalled();
+  });
 });

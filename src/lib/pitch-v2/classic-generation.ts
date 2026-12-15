@@ -1,7 +1,9 @@
 import { layoutLimits, themeIds, type ClassicLayout } from '../shared-intelligence/design/spec';
 import { pitchLayoutCatalog } from './layout-catalog';
 import { pitchCopy, type PitchLanguage } from './locale';
-import { isOutlineSourcePage, type PitchOutlinePlan } from './outline-types';
+import { pitchSectionKey } from './document-copy';
+import { PITCH_EVIDENCE_PAGE_ID } from './evidence-contract';
+import { isOutlineSourcePage, PITCH_COMPACT_HANDOFF_PAGE_ID, type OutlineSlideDraft, type PitchOutlinePlan } from './outline-types';
 import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchSlide, SlideKind } from './types';
 
@@ -49,6 +51,76 @@ export function failedPitchSlide(base: { id: string; title: string }, language?:
 export function isDocumentOutline(plan: PitchOutlinePlan) {
   return isNonOfficePitchScenario(plan.scenario) && !plan.directorProfile && (plan.documentMode === 'faithful'
     || plan.slides.some(page => /^(?:markdown-|document-)/.test(page.id)));
+}
+
+export const isCompactHandoffPage = (page: Pick<OutlineSlideDraft, 'id'>) => page.id.startsWith(PITCH_COMPACT_HANDOFF_PAGE_ID);
+
+const navigationKinds = new Set<SlideKind>(['cover', 'agenda', 'chapter-divider', 'closing-contact']);
+
+export function distinctOfficeOutlinePages(plan: PitchOutlinePlan): PitchOutlinePlan {
+  if (isNonOfficePitchScenario(plan.scenario)) return plan;
+  const seen = new Set<string>();
+  const slides = plan.slides.filter(page => {
+    if (isOutlineSourcePage(page) || navigationKinds.has(page.kind) || page.locked || page.manualTitle || page.manualPurpose
+      || page.continuationOf) return true;
+    // The structured office timeline has one set of milestones for each scenario.
+    const sharedTimeline = page.kind === 'timeline' && !page.copySource && !page.customTopic && !page.evidenceIds?.length;
+    const key = JSON.stringify([page.kind, page.buildingId, page.marketMetric, page.marketView, page.businessTopic,
+      page.evidenceIds?.slice().sort(), page.sectionIds?.slice().sort(),
+      sharedTimeline ? null : [pitchSectionKey(page.customTopic ?? page.coreClaim ?? page.title), pitchSectionKey(page.purpose)]]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return slides.length === plan.slides.length ? plan : { ...plan, slides };
+}
+
+/** Place source evidence inside the requested story, replacing redundant native pages. */
+export function fitAiHandoffOutline(plan: PitchOutlinePlan): PitchOutlinePlan {
+  const evidence = plan.slides.filter(isCompactHandoffPage);
+  if (!evidence.length) return plan;
+  const remaining = plan.slides.filter(page => !isCompactHandoffPage(page));
+  const opening = remaining.find(page => page.kind === 'cover');
+  const summary = remaining.find(page => page.kind === 'executive-summary');
+  const closing = remaining.find(page => page.kind === 'closing-contact');
+  const properties = remaining.filter(page => page.kind === 'spotlight' && page.buildingId);
+  const timeline = remaining.find(page => page.kind === 'timeline');
+  const candidateTable = evidence.find(page => page.kind === 'comparison' && /^候选楼宇季度指标对比|^Quarterly property comparison/i.test(page.title));
+  const localComparison = candidateTable && remaining.find(page => page.kind === 'comparison' && !isOutlineSourcePage(page)
+    && !page.continuationOf && !page.customTopic && !page.evidenceIds?.length);
+  const budget = plan.pageCount ?? remaining.length;
+  const essentials = [opening, summary, ...properties.slice(0, Math.max(0, budget - 5))]
+    .filter((page): page is OutlineSlideDraft => Boolean(page));
+  // Keep independent source records and manual choices when a handoff accompanies them.
+  const keep = remaining.filter(page => isOutlineSourcePage(page) || page.locked || page.manualTitle || page.manualPurpose);
+  const priority = [...new Set([...keep, ...essentials, ...evidence, ...timeline ? [timeline] : [], ...closing ? [closing] : [],
+    ...remaining.filter(page => !localComparison || page !== localComparison && page.continuationOf !== localComparison.id)])];
+  const selected = new Set(priority.slice(0, Math.max(budget, keep.length)));
+  const story = [...opening ? [opening] : [], ...summary ? [summary] : [], ...candidateTable ? [candidateTable] : [],
+    ...properties, ...evidence,
+    ...remaining.filter(page => page !== closing && page !== timeline), ...timeline ? [timeline] : [], ...closing ? [closing] : []];
+  return { ...plan, slides: [...new Set(story)].filter(page => selected.has(page)) };
+}
+
+export function distinctGeneratedOfficePages(slides: PitchSlide[], confirmedOrEmitted: ReadonlySet<string>) {
+  const key = (page: Extract<PitchSlide, { kind: 'timeline' }>) =>
+    JSON.stringify([page.milestones, page.subtitle, page.sourceNote, page.provenance, page.sourcePeriods, page.speakerNotes],
+      (_, value) => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/gu, '') : value);
+  const canDiscard = (page: PitchSlide) => page.kind === 'timeline' && !confirmedOrEmitted.has(page.id)
+    && !page.locked && page.generationStatus !== 'failed' && !page.sourceRecordId && !page.sourcePageIds
+    && !page.id.startsWith(PITCH_EVIDENCE_PAGE_ID)
+    && !page.id.startsWith('handoff-reference-') && page.id !== 'ai-reference';
+  // Confirmed and already published pages keep their slots and audit counts.
+  // An automatically added timeline is redundant only when the milestones and supporting copy already exist.
+  const bodies = new Set(slides.flatMap(page => page.kind === 'timeline' && !canDiscard(page)
+    && page.generationStatus !== 'failed' ? [key(page)] : []));
+  return slides.filter(page => {
+    if (page.kind !== 'timeline' || !canDiscard(page)) return true;
+    const signature = key(page);
+    if (bodies.has(signature)) return false;
+    bodies.add(signature);
+    return true;
+  });
 }
 
 // The default guided template is a general brief. Prefer authorized, renderable office

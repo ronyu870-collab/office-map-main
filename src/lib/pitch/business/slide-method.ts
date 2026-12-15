@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { formatExact, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
-import { resultMetrics, selectResultMetric } from '@/src/lib/intelligence/query/multiMetricView';
+import { formatExact, type QueryResultView } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { resultMetrics, selectResultMetric } from '@/src/lib/shared-intelligence/delivery/query-results/multiMetricView';
 
 const exactArea = z.object({
   exact: z.object({ numerator: z.string().regex(/^-?\d+$/), denominator: z.string().regex(/^[1-9]\d*$/) }),

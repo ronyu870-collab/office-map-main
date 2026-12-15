@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { quarterSchema, type Quarter, type SourceRef } from '@/src/lib/intelligence/query/contracts';
+import { quarterSchema, type Quarter, type SourceRef } from '@/src/lib/business-core/queries/contracts';
 import type { SubmarketProfileDraft } from '@/src/app/map/model/submarketProfile';
-import type { QueryResult } from '@/src/lib/intelligence/query/result';
+import type { QueryResult } from '@/src/lib/business-core/queries/result';
 import type { BusinessDataBinding, ProposalBrief } from '../integration-contracts';
 
 const name = z.string().trim().min(1).max(80);

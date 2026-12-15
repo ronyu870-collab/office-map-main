@@ -28,15 +28,30 @@ export function PitchShareMessage({ temporary = false, status, language }: { sta
   </main>;
 }
 
-function MobileReading({ page }: { page: PresentationDeck['slides'][number] }) {
+function ClientReading({ page, comparison }: { page: PresentationDeck['slides'][number]; comparison: boolean }) {
   if (!page.reading?.length) return null;
-  return <div className={styles.mobileReading}>
+  return <div className={styles.reading} data-comparison={comparison}>
     <h2>{page.title}</h2>
-    {page.reading.map((block, i) => 'text' in block ? <p key={i}>{block.text}</p> : <div key={i}>
-      {block.rows.map((row, j) => <dl key={j}>
-        {block.columns.map((label, k) => <div key={k}><dt>{label}</dt><dd>{row[k]}</dd></div>)}
-      </dl>)}
-    </div>)}
+    {page.reading.map((block, i) => {
+      if ('text' in block) return <p key={i}>{block.text}</p>;
+      const { columns, rows } = block;
+      if (!columns.length || !rows.length) return null;
+      return <div key={i}>
+        {comparison && <div className={styles.tableScroll}>
+          <table aria-label={page.title}>
+            <thead><tr>{columns.map((label, k) => <th key={k} scope="col">{label}</th>)}</tr></thead>
+            <tbody>{rows.map((row, j) => <tr key={j}>
+              {columns.map((_, k) => k === 0
+                ? <th key={k} scope="row">{row[k]}</th>
+                : <td key={k}>{row[k]}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </div>}
+        {rows.map((row, j) => <dl key={j}>
+          {columns.map((label, k) => <div key={k}><dt>{label}</dt><dd>{row[k]}</dd></div>)}
+        </dl>)}
+      </div>;
+    })}
   </div>;
 }
 
@@ -76,9 +91,13 @@ export function PitchPresentation(props: Props) {
   const interaction = mode === 'client' && !playback ? page.interaction : undefined;
   const floor = interaction?.kind === 'stacking-plan' ? interaction : undefined;
   const model = interaction && 'candidates' in interaction ? interaction : undefined;
+  const reading = !playback && !trials[page.id] && page.reading;
+  const comparison = Boolean(reading && reading.some(block => 'columns' in block && block.columns.length && block.rows.length));
+  const reflow = !page.hasVisual && !floor && !model && Boolean(comparison || (reading && reading.some(block => 'text' in block && block.text)));
   const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length
     && deck.slides.some(s => s.interaction?.kind === 'closing-contact');
   const booking = bookingEnabled && interaction?.kind === 'closing-contact';
+  const flow = Boolean(model || comparison || booking);
   const presentation = usePitchPresenter(deck, mode === 'present' ? props.notes : undefined, index, setIndex);
   useShareTelemetry(shareId, index + 1, expired, onRevoked);
 
@@ -115,8 +134,8 @@ export function PitchPresentation(props: Props) {
       bookingPanel.current.scrollIntoView?.({ block: 'start' });
       return;
     }
-    if (mode === 'client' && window.innerWidth <= 700) frame.current?.scrollIntoView?.({ block: 'start' });
-  }, [booking, index, mode]);
+    if (mode === 'client' && !playback) frame.current?.scrollIntoView?.({ block: 'start' });
+  }, [booking, index, mode, playback]);
   useEffect(() => {
     if (!playback || expired) return;
     const previous = document.body.style.overflow;
@@ -216,18 +235,22 @@ export function PitchPresentation(props: Props) {
   const tr = (zh: string, en: string) => pitchCopy(deck.language, zh, en);
   const fullscreenActive = nativeFullscreen || theater || (mode === 'client' && clientPlaying);
   return <section ref={frame} tabIndex={-1} role={mode === 'present' ? 'dialog' : undefined} aria-modal={mode === 'present' || undefined}
-    lang={deck.language === 'en' ? 'en' : 'zh-CN'} aria-label={mode === 'present' ? tr('演示模式', 'Presentation') : tr('客户演示', 'Client presentation')} data-playing={playback} data-reader-tools={Boolean(model || booking) || undefined} className={styles.presentation}>
+    lang={deck.language === 'en' ? 'en' : 'zh-CN'} aria-label={mode === 'present' ? tr('演示模式', 'Presentation') : tr('客户演示', 'Client presentation')} data-playing={playback} data-reader-tools={flow || undefined} className={styles.presentation}>
     {!playback && <header className={styles.readerHeader}><span>{tr('高力国际', 'Colliers')}</span><h1>{deck.title}</h1>
       <button type="button" onClick={() => void toggleFullscreen()}><Maximize size={16} aria-hidden="true" />{tr('全屏播放', 'Play fullscreen')}</button>
     </header>}
     {presentation.inline && mode === 'present' ? <div className={styles.inlinePresenter}>
       <PresenterView deck={deck} notes={props.notes} index={index} onPage={setIndex} />
-    </div> : <div data-reflow={Boolean(page.reading?.length && !page.hasVisual && !floor && !model)}
-      className={model || booking ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
-      <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[page.id], deck.language) : page}>
+    </div> : <div data-reflow={reflow}
+      className={flow ? styles.readerTools : styles.screen} aria-label={tr('演示画布', 'Slide')}>
+      {(!comparison || floor) && <SlideFrame key={page.id} page={model ? clientTrialPage(page, model, trials[page.id], deck.language) : page}>
         {floor && <ClientFloorDetails floors={floor.floors} language={deck.language} />}
-      </SlideFrame>
-      {!playback && !trials[page.id] && <MobileReading page={page} />}
+      </SlideFrame>}
+      {comparison && page.hasVisual && !floor && <details key={page.id} className={styles.originalSlide}>
+        <summary>{tr('查看原页图文', 'View original slide')}</summary>
+        <SlideFrame page={page} />
+      </details>}
+      {reading && <ClientReading page={page} comparison={comparison} />}
       {model && <ClientTrialControls model={model} trial={trials[page.id]} language={deck.language}
         onChange={trial => setTrials(current => ({ ...current, [page.id]: trial }))} />}
       {bookingEnabled && shareId && deck.tourBuildings && <div ref={bookingPanel} hidden={!booking}>

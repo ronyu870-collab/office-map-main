@@ -92,11 +92,13 @@ describe('leaseTransactionSubmitService', () => {
       });
     });
 
-    it('fails open when the fuzzy duplicate query reports an error', async () => {
+    it.each([false, true])('exposes search unavailability without a duplicate decision (network failure: %s)', async networkFailure => {
       vi.mocked(supabase.auth.getSession).mockResolvedValueOnce({data:{session:{access_token:'synthetic'}},error:null} as Awaited<ReturnType<typeof supabase.auth.getSession>>);
-      vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(null,{status:503}));
+      const fetcher = vi.spyOn(globalThis,'fetch');
+      if (networkFailure) fetcher.mockRejectedValueOnce(new TypeError('Network unavailable'));
+      else fetcher.mockResolvedValueOnce(new Response(null,{status:503}));
       expect(await checkFuzzyDuplicate('测试公司','测试楼宇',500,'Q1',undefined,2024))
-        .toEqual({hasDuplicate:false,duplicates:[]});
+        .toEqual({hasDuplicate:false,duplicates:[],unavailable:true});
     });
   });
 

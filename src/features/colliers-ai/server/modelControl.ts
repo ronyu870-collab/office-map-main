@@ -168,6 +168,15 @@ export function modelReadinessSummary(control: Control, actorId: string) {
   } as const;
 }
 
+// A quantified match across a multi-MB payload can exhaust V8's regexp stack.
+// Scan for invalid characters instead, preserving the same alphabet and padding rules.
+function isInlineImage(url: string) {
+  const header = /^data:image\/[\w.+-]+;base64,/i.exec(url);
+  if (!header) return false;
+  const end = url.length - (url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0);
+  return end > header[0].length && !/[^A-Za-z0-9+/]/.test(url.slice(header[0].length, end));
+}
+
 export function estimateRequestTokens(body: string) {
   let imageCount = 0;
   if (body.includes(';base64,')) {
@@ -178,8 +187,7 @@ export function estimateRequestTokens(body: string) {
           if (!Array.isArray(message?.content)) continue;
           for (const part of message.content) {
             const url = part?.image_url?.url;
-            if (part?.type === 'image_url' && typeof url === 'string'
-              && /^data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/i.test(url)) {
+            if (part?.type === 'image_url' && typeof url === 'string' && isInlineImage(url)) {
               imageCount++;
               part.image_url.url = '';
             }

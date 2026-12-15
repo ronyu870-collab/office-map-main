@@ -33,6 +33,19 @@ function legacyComplexity(query, { hasPriorScope = false, selectedBuildings = 0 
   return { mode: 'fast' };
 }
 
+// A single figure can mention "supply" or "transactions" without requesting analysis.
+const lookupIntent = /多少|几(?:笔|宗|栋|套|个|平)|数量|笔数|总计|总量|总面积|均价|查(?:一下|询)?|\b(?:what (?:is|was|are|were)|how (?:many|much)|number of|total|look up)\b/i;
+const lookupMetric = /(?:新增|未来|新)?供应(?:量|面积)?|成交(?:量|笔数|总面积|面积|均价|租金)?|净有效租金|租金|空置率|(?:可租|空置|总)面积|物业费|\b(?:supply|transactions?|deals?|vacancy(?: rate)?|vacant area|rent|service charge)\b/gi;
+const complexScope = /[和与及、]|多[个季年区]|近[两二三四五六七八九十\d]|过去|各区|每季|前\s*\d|以上|以下|超过|大于|小于|至少|低于|不高于|不低于|[<>≥≤]|筛|找楼|推荐|分析|解读|变化|趋势|预测|分布|结构|排行|最大|最小|最高|最低|明细|清单|成本|试算|测算|免租|装修|邮件|微信|提案|文案|\b(?:and|or|versus|vs|between|from|over|under|at least|above|below|trend\w*|change\w*|analysis|analy[sz]e|breakdown|rank\w*|largest|top|list|qoq|yoy|forecast|filter|recommend\w*|costs?|e-?mail|draft|proposal)\b/i;
+
+function singleFigure(query, context) {
+  if (!lookupIntent.test(query) || complexScope.test(query) || drafting.test(query)
+    || legacyComplexity(query, context).mode !== 'fast') return false;
+  const quarters = query.match(/Q[1-4]|第?\s*[一二三四1-4]\s*季(?:度)?/gi) ?? [];
+  return quarters.length <= 1 && (query.match(/20\d{2}/g)?.length ?? 0) <= 1
+    && query.match(lookupMetric)?.length === 1;
+}
+
 /**
  * @param {string} text
  * @param {{hasPriorScope?: boolean, selectedBuildings?: number}} context
@@ -43,7 +56,9 @@ export function routeComplexity(text, context = {}) {
   const businessAnalysis = /成本|试算|测算|精算|免租|租期|装修期|成交|到期|微信|邮件|双语|文案|润色|筛楼|找楼|找房|筛选|走势|趋势|行情|大单|分布|供应|空置单元|房源|楼书.{0,12}条款|\b(?:tco|costs?|rent.free|fit.out|lease term|deals?|transactions?|expir\w+|wechat|e-?mail|bilingual|message|market analysis|trends?|supply|yoy|qoq|vs\.?|vacancies|lease economics|compare|comparison)\b/i;
   const filters = [/地铁|步行|metro|subway/i, /LEED|WELL|绿色|绿建/i, /[0-9一二两三四五六七八九十百千]+\s*(?:平方|平米|平|m2|㎡|sqm)/i,
     /预算|租金|元|rent|budget/i, /交付|精装|装修|delivery/i, /车位|停车|parking/i, /整层|连层|连续|空置|vacant/i];
-  if (businessAnalysis.test(query) || filters.filter(pattern => pattern.test(query)).length >= 2) {
+  if (filters.filter(pattern => pattern.test(query)).length >= 2) return { mode: 'deep', reasoningEffort: 'high' };
+  if (singleFigure(query, context)) return { mode: 'fast' };
+  if (businessAnalysis.test(query) || (lookupIntent.test(query) && (query.match(lookupMetric)?.length ?? 0) > 1)) {
     return { mode: 'deep', reasoningEffort: 'high' };
   }
   const clauses = query.split(/[，。；？！!?;\n]+/);

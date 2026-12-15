@@ -20,12 +20,12 @@ function DisplayText({ value, accent }: { value: string; accent: string }) {
     ? <strong key={index} style={{ color: accent, fontWeight: 700 }}>{run.text}</strong> : run.text);
 }
 
-export function SlideFrame({ page, thumbnail = false, children }: {
-  page: Page; thumbnail?: boolean; children?: ReactNode;
+export function SlideFrame({ page, thumbnail = false, fullWidth = false, children }: {
+  page: Page; thumbnail?: boolean; fullWidth?: boolean; children?: ReactNode;
 }) {
   const vars = { '--page-rule': page.palette.line, '--page-highlight': page.palette.soft, '--page-accent': page.palette.accent } as CSSProperties;
   return <article aria-label={page.title} className={styles.slide} aria-hidden={thumbnail || undefined} data-thumbnail={thumbnail || undefined}
-    style={{ ...vars, background: page.palette.canvas, color: page.palette.ink, fontFamily: pitchTypography.fonts.web }}>
+    style={{ ...vars, ...(fullWidth && { width: '100%' }), background: page.palette.canvas, color: page.palette.ink, fontFamily: pitchTypography.fonts.web }}>
     {page.marks.map((mark, i) => {
       const box = 'box' in mark ? boxStyle(mark.box) : undefined;
       switch (mark.kind) {

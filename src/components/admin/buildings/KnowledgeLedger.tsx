@@ -3,21 +3,24 @@ import Link from 'next/link'
 import { FileText, Upload, Search } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
 import { authFetch } from '../adminRequest'
-import { type Material, type Building, bound, ledger, send, useGuard, useOperation, useRead } from './model'
+import { type Material, type Building, bound, ledger, ledgerHref, ledgerReadPath, send, useGuard, useOperation, useRead } from './model'
 import s from './workspace.module.css'
 
 const labels = { indexed:'已生效', indexing:'索引中', not_indexed:'未加入', failed:'入库失败' }
 const sources = { markdown_direct:'Markdown 直入', offline_converted_markdown:'离线转 Markdown', raw_document:'原件提取' }
 type Edit = { item?: Material; filename:string; content:string; building_id:string; dirty:boolean }
-export function KnowledgeLedger({ buildings }: { buildings: Building[] }) {
-  const {data,error,mutate}=useRead<{items:Material[]}>(ledger)
+export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building[]; buildingId?: string | null }) {
+  const {data,error,mutate}=useRead<{items:Material[]}>(ledgerReadPath(buildingId))
   const [term,setTerm]=useState('')
   const [edit,setEdit]=useState<Edit>()
   const [indexing,setIndexing]=useState('')
   const {run,error:warning,busy}=useOperation()
   const upload=useRef<HTMLInputElement>(null)
   const target=useRef<Material | undefined>(undefined)
-  const rows=data?.items.filter(item=>[item.building_name,item.original_name,item.markdown_filename].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
+  const matchingBuilding = buildingId ? buildings.find(building => building.id === buildingId) : undefined
+  const buildingLabel = matchingBuilding?.name ?? data?.items.find(item => item.building_id === buildingId)?.building_name ?? '指定楼宇'
+  const rows=data?.items.filter(item=>(!buildingId || item.building_id === buildingId) &&
+    [item.building_name,item.original_name,item.markdown_filename].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
   useGuard(!!edit?.dirty,busy)
   function choose(item?:Material) { target.current=item; upload.current?.click() }
   function update(item:Material, action:string, changes:object={}) {
@@ -50,10 +53,14 @@ export function KnowledgeLedger({ buildings }: { buildings: Building[] }) {
           let content:string
           try {content=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())}
           catch {throw Error('请将文档另存为 UTF-8 后重传')}
-          setEdit({item,filename:file.name,building_id:'',content,dirty:true})
+          setEdit({item,filename:file.name,building_id:matchingBuilding?.id ?? '',content,dirty:true})
         })
       }}/>
     </header>
+    {buildingId && <div className={s.ledgerScope}>
+      <span className={s.neutral}>当前楼宇 · {buildingLabel}</span>
+      <Link href={ledgerHref()}>清除楼宇筛选</Link>
+    </div>}
     {error ? <p role="alert">台账读取失败，<button onClick={()=>void mutate()}>重试</button></p> :
       !rows ? <p>正在读取资料…</p> : !rows.length ? <p>没有符合条件的资料</p> : <>
         {warning && !edit && <p role="alert">{warning}</p>}
@@ -68,11 +75,9 @@ export function KnowledgeLedger({ buildings }: { buildings: Building[] }) {
               <div>
                 <strong><FileText size={16}/>{item.original_name}</strong>
                 <span>{item.building_name}{!standalone && ' · '+(item.status==='ready'?'已上架':item.status==='pending'?'待审核':'已下架')}</span>
-                <div className={s.actions}>
+                <div role="group" aria-label="查看原件" className={s.actions}>
                   {online ? <>{item.mime_type==='application/pdf' && <button disabled={busy} onClick={()=>open(item,'preview')}>预览</button>}
                     <button disabled={busy} onClick={()=>open(item,'download')}>下载</button></> : '本地归档'}
-                  {!standalone && item.status!=='pending' && <button disabled={busy} onClick={()=>update(item,'publish',{published:item.status!=='ready'})}>
-                    {item.status==='ready'?'下架':'上架'}</button>}
                 </div>
               </div>
               <div>
@@ -101,6 +106,11 @@ export function KnowledgeLedger({ buildings }: { buildings: Building[] }) {
                   <option value="admin_only">仅管理员</option><option value="all">全员可读</option>
                 </select>
               </div>
+              {!standalone && item.status!=='pending' && <div role="group" aria-label="资料发布管理" className={s.publicationActions}>
+                {item.status==='ready' ? <button type="button" className={s.unpublish} disabled={busy} onClick={()=>{
+                  if (window.confirm(`确认下架「${item.original_name}」？`)) update(item,'publish',{published:false})
+                }}>下架</button> : <button type="button" disabled={busy} onClick={()=>update(item,'publish',{published:true})}>上架</button>}
+              </div>}
             </article>
           })}
         </div>

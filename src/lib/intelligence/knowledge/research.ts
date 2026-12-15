@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { VerifiedQueryIdentity } from '../query/serverAuthority';
-import type { QueryResult, ResultCell } from '../query/result';
-import type { SourceRef } from '../query/contracts';
-import { resultViewSchema } from '../query/presentation';
+import type { VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
+import type { SourceRef } from '../../business-core/queries/contracts';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
 import { SALES_MATERIAL_BUCKET } from '@/src/lib/sales-materials/model';
 import { bytesDigest, documentTokens } from './parser';
 import { KNOWLEDGE_DOMAIN, KNOWLEDGE_TOOL_SCHEMAS, documentSchema, knowledgeBindingSchema, type KnowledgeDocument, type KnowledgeToolName } from './protocol';

@@ -1,3 +1,10 @@
+export const BUSINESS_TABLE_SNAPSHOT_LABEL = '业务表快照导出（ZIP）'
+export const BUSINESS_TABLE_SNAPSHOT_SCOPE = '所列业务表按表导出，用于核对或留存。全库事务级灾备需另行配置。'
+
+export function businessTableSnapshotFilename(date = new Date()) {
+  return '业务表快照-' + date.toISOString().slice(0, 10) + '.zip'
+}
+
 export const BACKUP_TABLES = [
   { table: 'buildings', label: '楼宇基础信息' },
   { table: 'building_metrics', label: '季度指标数据' },

@@ -27,7 +27,7 @@ const writeSchema = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.st
 })]);
 
 const parserSkipReasons = ['KNOWLEDGE_FORMAT_UNSUPPORTED', 'KNOWLEDGE_NO_EXTRACTABLE_TEXT', 'KNOWLEDGE_DOCUMENT_LIMIT',
-  'KNOWLEDGE_UNSAFE_DOCUMENT', 'KNOWLEDGE_PDF_UNREADABLE'] as const;
+  'KNOWLEDGE_UNSAFE_DOCUMENT', 'KNOWLEDGE_PDF_UNREADABLE', 'KNOWLEDGE_OFFLINE_INDEX_REQUIRED'] as const;
 type SkipReason = typeof parserSkipReasons[number];
 const embeddingDisclosureDenied = 'KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED';
 type OnSkip = (entry: { documentId: string; reason: SkipReason | typeof embeddingDisclosureDenied }) => void;
@@ -59,6 +59,11 @@ export async function prepareKnowledgeChunks(bytes: Uint8Array, mime: string, ex
 /** Index an authorized, version-bound original. Compute vectors before the single atomic publish. */
 export async function synchronizeKnowledgeDocument(context: IndexContext, input: DocumentSourceBinding, provider: EmbeddingProvider,
   expectedPermissionRevision?: string) {
+  return indexDocument(context, input, provider, expectedPermissionRevision, false);
+}
+
+async function indexDocument(context: IndexContext, input: DocumentSourceBinding, provider: EmbeddingProvider,
+  expectedPermissionRevision: string | undefined, allowOfflinePdf: boolean) {
   if (!hasCurrentKnowledgeIdentity(context)) return denied;
   const { documentId, expectedSourceSha256, expectedSourceVersion, externalModel } = sourceBindingSchema.parse(input);
   const modelId = embeddingModelSchema.parse(provider.modelId);
@@ -107,14 +112,16 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
       if (!local.allowed) return denied;
       if (local.indexed_count) return { allowed: true as const, permissionRevision: local.permission_revision, count: local.indexed_count };
     }
-    // Prefer the version-bound Markdown rendition. A broken sidecar must never silently reparse the PDF.
-    const source = await readIndexSource(client, identity, signal, document, 'offline');
+    // Live indexing may only read the version-bound Markdown rendition for PDFs.
+    const mode = document.mime === 'application/pdf' && !allowOfflinePdf ? 'markdown' : 'offline';
+    const source = await readIndexSource(client, identity, signal, document, mode);
     chunks = await prepareKnowledgeChunks(source.bytes, source.mime, source.digest);
   } catch (error) {
     if (error instanceof Error && error.message === 'QUERY_DENIED') return denied;
     // The original proxy can reject oversized uploads before the parser sees them.
     const skipped = error instanceof UnindexableKnowledgeDocument ? error
-      : error instanceof Error && (error.message === 'KNOWLEDGE_DOCUMENT_LIMIT' || error.message === 'KNOWLEDGE_NO_EXTRACTABLE_TEXT')
+      : error instanceof Error && (error.message === 'KNOWLEDGE_DOCUMENT_LIMIT' || error.message === 'KNOWLEDGE_NO_EXTRACTABLE_TEXT'
+        || error.message === 'KNOWLEDGE_OFFLINE_INDEX_REQUIRED')
         ? new UnindexableKnowledgeDocument(error.message) : null;
     if (skipped) {
       if (!await checkAdmission()) return denied;
@@ -144,7 +151,8 @@ export async function synchronizeKnowledgeDocument(context: IndexContext, input:
 export async function synchronizeAuthorizedKnowledge(context: IndexContext, provider: EmbeddingProvider,
   onSkip?: OnSkip) {
   const scope = await knowledgeRpc(context, 'ai_knowledge_sync_documents', {});
-  return synchronizeKnowledgeBatch(context, provider, scope, 100, onSkip);
+  // Only the offline indexing script uses this full, administrator-scoped entry.
+  return synchronizeKnowledgeBatch(context, provider, scope, 100, onSkip, undefined, true);
 }
 
 export async function synchronizePendingKnowledge(context: IndexContext, provider: EmbeddingProvider,
@@ -160,7 +168,7 @@ export async function synchronizePendingKnowledge(context: IndexContext, provide
 }
 
 async function synchronizeKnowledgeBatch(context: IndexContext, provider: EmbeddingProvider,
-  response: unknown, limit: number, onSkip?: OnSkip, expectedPermissionRevision?: string) {
+  response: unknown, limit: number, onSkip?: OnSkip, expectedPermissionRevision?: string, allowOfflinePdf = false) {
   const scope = z.discriminatedUnion('allowed', [knowledgeDeniedSchema, z.strictObject({
     allowed: z.literal(true), documents: z.array(sourceBindingSchema).max(limit),
   })]).parse(response);
@@ -168,7 +176,7 @@ async function synchronizeKnowledgeBatch(context: IndexContext, provider: Embedd
   let indexed = 0;
   for (const document of scope.documents) {
     try {
-      const result = await synchronizeKnowledgeDocument(context, document, provider, expectedPermissionRevision);
+      const result = await indexDocument(context, document, provider, expectedPermissionRevision, allowOfflinePdf);
       if (!result.allowed) throw new Error('KNOWLEDGE_INDEX_AUTHORITY_CHANGED');
       indexed++;
     } catch (error) {

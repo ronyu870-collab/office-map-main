@@ -105,7 +105,8 @@ it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送�
       return { pages: pages.map(contents) };
     } finally { active--; }
   });
-  const reader = readEvents(await send({ plan: input }));
+  const jobId = 'ec76cf76-ddc2-497f-97c0-cc26e071f109';
+  const reader = readEvents(await send({ plan: input, jobId }));
   try {
     for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
     const events: PitchGenerationEvent[] = [];
@@ -125,8 +126,10 @@ it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送�
     expect(peak).toBe(3);
     expect(traceRpc).toHaveBeenCalledTimes(1);
     expect(traceRpc).toHaveBeenCalledWith('record_ai_trace_v1', { p_run: expect.objectContaining({
-      request_kind: 'ppt_generate', status: 'partial', slide_count: 15, failed_slide_count: 1, retry_count: 3,
-      retry_reasons: [4,5,6,6].map((page_number, index) => ({ page_number, page_id: 'page-' + page_number,
+      request_kind: 'ppt_generate', job_id: jobId, expected_slide_count: 15,
+      status: 'partial', slide_count: 15, failed_slide_count: 1, retry_count: 3,
+      page_results: expect.arrayContaining([{ page_number: 6, status: 'failed', retried: true, page_token: expect.any(String) }]),
+      retry_reasons: [4,5,6,6].map((page_number, index) => ({ page_number, page_id: 'page' + page_number,
         reason: 'timeout', event: index < 3 ? 'retry' : 'failed' })),
     }) });
     const done = events.at(-1);
@@ -134,7 +137,7 @@ it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送�
     expect(done.deck.slides.map(({ id }) => id)).toEqual(ids);
     expect(done.deck.generation).toMatchObject({ fallback: true, fallbackPageIds: ['page-6'] });
     expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
-    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'pitch_page_fallback', pageId: 'page-6', reason: 'timeout' }));
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'pitch_page_fallback', jobId, pageNumber: 6, reason: 'timeout' }));
   } finally { gate.resolve(); await reader.cancel(); log.mockRestore(); }
 });
 
@@ -300,7 +303,8 @@ it('办公洞察慢响应不阻塞后续逐页写作，依赖洞察的页仍可�
     ids.forEach(id => writing(id));
     return { pages: ids.filter(id => !['requirements', 'compare', 'cost'].includes(id)).map(contents) };
   });
-  const reader = readEvents(await send({ plan: input }));
+  const jobId = 'ec76cf76-ddc2-497f-97c0-cc26e071f109';
+  const reader = readEvents(await send({ plan: input, jobId }));
   try {
     for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
     // Even pages already waiting to be delivered cannot hold a model-writing slot.

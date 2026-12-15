@@ -182,3 +182,46 @@ it.each([['telemetry', 403], ['tour-request', 404], ['pdf', 410]] as const)(
     expect(screen.queryByRole('link')).toBeNull();
   },
 );
+
+it('阅读时只排版获准的表格和说明，放映时仍显示原始单图，退出后可继续阅读', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'comparison', title: '交付比较', palette,
+    marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 },
+      media: { src: '/slide.webp', alt: '审核稿' } }],
+    reading: [{ text: '甲座可提前交付。' }, { columns: ['项目', '面积'], rows: [['甲座', '1,720'], ['乙座', '—']] }],
+  };
+  const { container } = render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  expect(screen.getByRole('table', { name: page.title })).toHaveTextContent('甲座1,720乙座—');
+  expect(screen.getByRole('columnheader', { name: '面积' })).toHaveAttribute('scope', 'col');
+  expect(screen.getByRole('rowheader', { name: '甲座' })).toHaveAttribute('scope', 'row');
+  expect(screen.getByText('甲座可提前交付。')).toBeInTheDocument();
+  expect(container.querySelectorAll('dl')).toHaveLength(2);
+  expect(screen.queryByRole('img')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '全屏播放' }));
+  expect(screen.getByRole('img', { name: '审核稿' })).toBeInTheDocument();
+  expect(screen.queryByRole('table')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '退出演示' }));
+  expect(screen.getByRole('cell', { name: '1,720' })).toBeInTheDocument();
+});
+
+it('空表保留原稿，未获准的表格内容不会从其他字段补齐', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'empty', title: '空表', palette, marks: [], reading: [{ columns: ['项目'], rows: [] }],
+  };
+  render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  expect(screen.getByRole('article', { name: page.title })).toBeInTheDocument();
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('图表和照片混排的分享页可展开审核原图，同时保留可复制数据', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'mixed', title: '项目走势', palette, hasVisual: true,
+    marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 },
+      media: { src: '/trend.webp', alt: '项目走势图' } }],
+    reading: [{ columns: ['季度', '可租面积'], rows: [['四季度', '2,000']] }],
+  };
+  render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  fireEvent.click(screen.getByText('查看原页图文'));
+  expect(screen.getByRole('img', { name: '项目走势图' })).toBeVisible();
+  expect(screen.getByRole('cell', { name: '2,000' })).toBeInTheDocument();
+});

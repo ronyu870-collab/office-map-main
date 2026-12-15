@@ -16,7 +16,8 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/buildings/pipeline/route.ts', ['await managementClient(request)', "await client.rpc('admin_save_building_v1'", "p_action: 'promote'", 'data?.id !== input.data.id']],
   ['src/app/api/admin/buildings/photos/route.ts', ['await managementClient(request)', "await client.rpc('admin_building_photo_v1'", "await client.rpc('set_building_cover_photo_v1'", 'data !== input.data.id']],
   ['src/app/api/admin/knowledge-ledger/route.ts', ['await managementClient(request)', "await client.rpc('admin_ledger_write_v1'", "await write('finish'", 'receipt.data?.id !== id']],
-  ['src/app/api/admin/health-check/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('admin_health_v1'", 'if (error)']],
+  ['src/app/api/admin/health-check/route.ts', ['await managementClient(request)', 'schema.safeParse(', 'recovery.safeParse(',
+    "await client.rpc('admin_health_v1'", "await client.rpc('restore_inactive_cleanup_v1'", 'if (error)']],
   ['src/app/api/admin/industry-dictionary/route.ts', ['await managementClient(request)', 'schema.safeParse(', "await client.rpc('admin_industry_v1'", 'if (error)']],
   ['src/app/api/admin/backup/route.ts', ['await managementClient(request)', 'schema.safeParse(', 'await withCriticalAudit(', "await client.rpc('admin_backup_page_v1'", '}, true)']],
   ['src/app/api/admin/quarterly-publish/route.ts', ['await managementClient(request)', 'input.safeParse(', "await client.rpc('apply_quarterly_review_v1'", 'if (error)', 'receipt.data.length !== count']],
@@ -61,8 +62,10 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/intelligence/pitch/v2/personal/route.ts',[
     'export const GET = withPitchRequest(', "import { POST as download } from '../download/route'", "case 'export': return download(request)",
   ]],
-  ['src/app/api/intelligence/pitch/v2/export/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
-  ['src/app/api/intelligence/pitch/v2/download/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'"]],
+  ['src/app/api/intelligence/pitch/v2/export/route.ts',['export const GET = withPitchRequest(', 'export const POST = withPitchRequest(',
+    "action: 'PPT_STUDIO_PDF_JOB'", "operation: 'export-status'", "action: 'PPT_STUDIO_EXPORT'", 'return pitchPdfStatus(context)', 'return renderPitchDownload(']],
+  ['src/app/api/intelligence/pitch/v2/download/route.ts',['withPitchRequest(', "action: 'PPT_STUDIO_EXPORT'",
+    "source: 'replay'", 'await renderPitchDownload(']],
   ['src/app/api/v2/ai/export/route.ts',['exportEvidence']],
   ['src/app/api/v2/ai/export/research/route.ts',['exportResearchEvidence']],
   ['src/app/api/v2/ai/knowledge/document/route.ts',['knowledgeDocument']],
@@ -95,6 +98,12 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 
 
 export const CORE_AUDIT_SOURCES = new Map([
+  ['supabase/migrations/20261216040000_admin_undo_recovery_and_notifications.sql', [
+    'perform private.require_assignment_admin_v1()', 'public.undo_project_assignment_batch_v1(',
+    'public.restore_inactive_cleanup_v1(', 'insert into public.audit_logs(', "'PROJECTS_ASSIGNED'",
+    "'undo_project_assignment_batch'", "'clear_inactive_assignments_and_drafts'",
+    "'restore_inactive_assignments_and_drafts'", "'NOTIFICATIONS_READ'",
+  ]],
   ['supabase/migrations/20261215210000_phase6_standard_company_registry.sql', [
     'public.confirm_standard_company_registry_v1(', 'insert into public.standard_company_registry as registry',
     'insert into public.audit_logs', "'COMPANY_REGISTRY_CONFIRM'",
@@ -132,7 +141,11 @@ export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/audit/coreEvents.ts', ["await client.from('audit_logs').insert(", 'await writeCoreAudit(', 'return auditUnavailable()']],
   ['src/lib/pitch-v2/http.ts', ['await checkPitchAuthority(', 'return auditCoreResponse(', 'return finish(response)',
     "await loadDataAuthority(client, actor, request.signal, 'pitch')", "evaluatePermission(permissions, 'ppt_studio')",
-    'finishPitchAudit(verified, audit, summary, response)']],
+    'finishPitchAudit(verified, audit, summary, response)', 'fileFormat !== summary.format',
+    "action: queued ? 'PPT_STUDIO_PDF_JOB' : action", "operation: queued ? 'queue' : operation"]],
+  ['src/lib/pitch-v2/server-pdf-export.ts', ['await authorizeJob(', 'context.actor.actorId, context.actor.sessionId, organization,',
+    'context.authority.permissionRevision', "client.rpc('pitch_v2_draft_scope'", 'grant.canClientExport',
+    'receipt.fingerprint !== fingerprint', 'await pitchExportOrganization(context, edition) !== organization']],
   ['src/lib/pitch/business/client-proposal.ts', ["action: 'business_generate_commit'", "clientProposal: 'client-proposal/1'", 'await pitchRpc(ctx, command)']],
   ['src/lib/pitch-shared/data/store.ts', ["await ctx.client.rpc('pitch_studio_access'", 'p_actor: ctx.identity.actorId', 'p_session: ctx.identity.sessionId']],
   ['src/lib/pitch-shared/workspace/sharing-v2.ts', ["await client.rpc('pitch_workspace_v2_share_create'", 'transactionAudited: true']],

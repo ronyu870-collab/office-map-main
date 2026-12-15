@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { stripQueryEnd } from '../query/question';
-import { Decimal } from '../query/decimal';
-import { parseQueryPlan } from '../query/plan';
-import type { QueryResult, ResultCell } from '../query/result';
+import { stripQueryEnd } from '../../business-core/queries/question';
+import { Decimal } from '../../business-core/queries/decimal';
+import { parseQueryPlan } from '../../business-core/queries/plan';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
 
 export type RankingIntent = { kind: 'compare_top_two' } | { kind: 'export_name'; rank: number };
 export const rankingSourceSchema = z.strictObject({ requestId: z.uuid(), rankingSourceResultId: z.uuid() });

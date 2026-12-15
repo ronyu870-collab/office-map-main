@@ -5,7 +5,7 @@ import { quarterSchema, type EvidenceValue } from '@/src/lib/business-core';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { businessSchemas, toolSchemas, type BusinessName, type ToolInput, type ToolName } from './schemas';
 import type { createBusinessReaders } from './index';
-import { businessSourceNames } from '../memory';
+import { businessSourceName } from '../memory';
 
 type Config = Parameters<typeof createBusinessReaders>[0];
 type Reader = NonNullable<ReturnType<typeof createBusinessReaders>[ToolName]>;
@@ -187,7 +187,7 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
         const sections = [];
         for (const part of output.results) {
           const result = await readers[part.toolName]!.toModelOutput!({ ...part });
-          sections.push({ source: businessSourceNames[part.toolName], grade: part.input.grade, metric: part.input.metric,
+          sections.push({ source: businessSourceName(part.toolName, config.english), grade: part.input.grade, metric: part.input.metric,
             data: 'value' in result ? result.value : undefined });
         }
         return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, message: output.message, sections })) as EvidenceValue };

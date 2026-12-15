@@ -159,7 +159,7 @@ describe('Phase 4 pitch media', () => {
     expect(assignDeckMedia(deck, { assets: mediaSnapshot, authorizedUrls: [pitchPhotos.cbd.src] })).toEqual(illustrated);
   });
 
-  it('assigns unique cloud artwork through the normal outline generation and single-page retry entry points', async () => {
+  it('keeps non-office covers geometric through outline generation and single-page retry', async () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://phase4generator.supabase.co');
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetch);
@@ -172,12 +172,12 @@ describe('Phase 4 pitch media', () => {
     const deck = await generateDeckFromOutline(plan, ports);
     const images = deck.slides.flatMap(pitchSlideImages).flatMap(image => image?.src ?? []);
     expect(images.length).toBeGreaterThanOrEqual(3);
-    expect(images.every(src => src.startsWith(snapshotMediaPrefix))).toBe(true);
+    expect(images.every(src => src.startsWith(snapshotMediaPrefix) || /\/(brand-3d-blue|brand-rings|closing-waves)\.jpg$/.test(src))).toBe(true);
     expect(new Set(images).size).toBe(images.length);
     const first = deck.slides[0];
     const retry = await generateDeckFromOutline(plan, ports, { onlySlideId: first.id, excludeMediaUrls: images });
-    expect(pitchSlideImages(retry.slides[0])[0]?.src).toMatch(/^https:/);
-    expect(images).not.toContain(pitchSlideImages(retry.slides[0])[0]?.src);
+    expect(pitchSlideImages(retry.slides[0])[0]).toEqual(pitchSlideImages(first)[0]);
+    expect(pitchSlideImages(first)[0]?.src).toBe('/brand/colliers/brand-3d-blue.jpg');
   });
 
   it('embeds the same cropped and shaded WebP photo in real PPTX and PDF', async () => {

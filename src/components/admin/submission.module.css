@@ -1,0 +1,12 @@
+.workspace {
+  --cd-color-workspace: #eff3f6;
+  --cd-color-surface: #f9fbfc;
+  --cd-color-surface-alt: #e9eff4;
+  --submission-reading-surface: #fcfcfa;
+  background: var(--cd-color-workspace);
+}
+
+.readingSurface {
+  background: var(--submission-reading-surface);
+  border-radius: var(--cd-radius-lg);
+}

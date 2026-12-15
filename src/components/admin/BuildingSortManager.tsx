@@ -123,12 +123,12 @@ export function BuildingSortManager() {
           {busy ? '正在导入…' : '确认导入 '+preview.matched.length+' 栋'}</button>
       </>}
     </div>}
-    {edit && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-blue-200 bg-white py-2">
+    {edit && <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-blue-200 bg-[var(--cd-color-surface)] py-2">
       <span className="mr-auto font-medium">{edit.market || '未分商圈'} · 未保存</span>
       <button className={button} disabled={busy} onClick={() => { clear(); setEdit(undefined) }}>撤销调整</button>
       <button className={primary} disabled={busy} onClick={() => void save()}>{busy ? '保存中…' : '保存整组'}</button>
     </div>}
-    {error && <div role="alert" className="sticky top-20 z-10 bg-white text-red-800">{error}
+    {error && <div role="alert" className="sticky top-20 z-10 bg-[var(--cd-color-surface)] text-red-800">{error}
       <button className={button} disabled={busy} onClick={() => { clear(); setEdit(undefined); directory.reload() }}>放弃修改并重新读取</button></div>}
     {!importing && !groups.size && <p>该大类没有在跟楼宇</p>}
     {!importing && [...groups].map(([market,original]) => {

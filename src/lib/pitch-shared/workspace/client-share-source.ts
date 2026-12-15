@@ -9,6 +9,7 @@ import { designThemeSchema } from '../../pitch/design/theme';
 import { loadMedia } from '../data/slide-media';
 import { mediaRowSchema, pitchRpc, type PitchContext } from '../data/store';
 import { hasRestrictedPublishedPitchCopy, unsafeClientCopy } from '@/src/lib/pitch-v2/published-copy';
+import { hasOfficialPitchWording } from '@/src/lib/pitch-v2/provenance';
 import { pitchCanvas } from '@/src/lib/pitch-v2/themes';
 import { approvedClientInteractions } from './client-share-interactions';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
@@ -34,10 +35,15 @@ export function validateApprovedSharePages(report: z.infer<typeof eligibility>, 
 
 export function assertBoundSharePages(pages: z.infer<typeof preview>['slides'], approved: string[]) {
   if (JSON.stringify(pages.map(page => page.id)) !== JSON.stringify(approved)) throw new Error('PITCH_CONFLICT');
+  const clean = (value: unknown) => {
+    const original = JSON.stringify(value);
+    // Approved legacy scenes cannot attest to a locked building metrics release.
+    return !hasOfficialPitchWording(original) && !unsafeClientCopy(value) && !hasRestrictedPublishedPitchCopy(value)
+      && JSON.stringify(sanitizeForClientEdition(value)) === original;
+  };
   if (pages.some(({ content, scene }) => content.disclosure !== 'client_approved' || content.isTestData || !content.sources.length
     || content.sources.some(source => source.kind === 'synthetic' || source.visual)
-    || content.blocks.some(block => block.kind === 'map') || hasRestrictedPublishedPitchCopy(content) || hasRestrictedPublishedPitchCopy(scene)
-    || unsafeClientCopy(content) || unsafeClientCopy(scene))) throw new Error('PITCH_DENIED');
+    || content.blocks.some(block => block.kind === 'map') || !clean(content) || !clean(scene))) throw new Error('PITCH_DENIED');
 }
 
 // Only visible, approved scene fields may be reflowed. Never serialize the underlying source blocks.
@@ -73,8 +79,7 @@ export async function renderApprovedShare(ctx: PitchContext, source: ApprovedSha
     if (!theme) throw new Error('PITCH_THEME_UNAVAILABLE');
     // The image contains every scene layer, including copy omitted from the reading view.
     const layers = scene.elements;
-    if (JSON.stringify(layers) !== JSON.stringify(sanitizeForClientEdition(layers))
-      || /(?:SHA-?256|证据编号|数据版本|仅供内部|内部口径|仅管理员可见|[a-f0-9]{64})/i.test(JSON.stringify([content.title, layers])))
+    if (/(?:SHA-?256|证据编号|数据版本|仅供内部|内部口径|仅管理员可见|[a-f0-9]{64})/i.test(JSON.stringify([content.title, layers])))
       throw Error('PITCH_DENIED');
     const reading = approvedReading(scene, content.title, content.locale.startsWith('en'));
     const media = await loadMedia(ctx, stored.media, [scene]);

@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import { managementClient } from '../managementAccess'
 import { configClient } from '@/src/lib/system-config/service'
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin'
-import { BACKUP_TABLES, backupScope } from '@/src/lib/adminBackup'
+import { BACKUP_TABLES, backupScope, BUSINESS_TABLE_SNAPSHOT_LABEL, BUSINESS_TABLE_SNAPSHOT_SCOPE, businessTableSnapshotFilename } from '@/src/lib/adminBackup'
 import { withCriticalAudit } from '@/src/lib/serverAudit'
 
 export const runtime = 'nodejs'
@@ -27,12 +27,12 @@ async function handle(request: Request, write: boolean) {
     if (!write) return Response.json({ tables }, { headers })
     const input = schema.safeParse(await request.json().catch(() => null))
     if (!input.success || JSON.stringify(input.data.tables) !== JSON.stringify(tables)) {
-      return Response.json({ error: '请重新确认备份清单' }, { status: 409 })
+      return Response.json({ error: '请重新确认导出清单' }, { status: 409 })
     }
     const { data: { user }, error } = await client.auth.getUser(request.headers.get('authorization')!.split(/\s+/)[1])
     if (error || user?.id !== input.data.operatorId) return denied()
     return await withCriticalAudit(client, { user_id: user.id, action_type: 'EXPORT_BACKUP', module: 'admin',
-      details: { tables, format: 'zip' } }, 'admin/backup', async record => {
+      details: { tables, format: 'zip', export_kind: 'business_table_snapshot' } }, 'admin/backup', async record => {
       const zip = new JSZip()
       const counts: Record<string, number> = {}
       for (const { table } of scope) {
@@ -52,15 +52,20 @@ async function handle(request: Request, write: boolean) {
         counts[table] = offset
       }
       if (!await managementClient(request)) return denied()
-      zip.file('备份清单.json', JSON.stringify({ createdAt: new Date(), scope, counts }, null, 2))
-      record({ counts, table_count: tables.length })
+      const createdAt = new Date()
+      const filename = businessTableSnapshotFilename(createdAt)
+      zip.file('业务表快照清单.json', JSON.stringify({
+        title: BUSINESS_TABLE_SNAPSHOT_LABEL, description: BUSINESS_TABLE_SNAPSHOT_SCOPE, createdAt, scope, counts,
+      }, null, 2))
+      record({ counts, table_count: tables.length, file_name: filename })
       const stream = zip.generateNodeStream({ type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE' })
       return new Response(Readable.toWeb(stream as Readable) as ReadableStream, {
-        headers: { ...headers, 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="backup.zip"' },
+        headers: { ...headers, 'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="business-table-snapshot.zip"; filename*=UTF-8''${encodeURIComponent(filename)}` },
       })
     }, true)
   } catch {
-    return Response.json({ error: '未能完整备份，请稍后重试' }, { status: 503 })
+    return Response.json({ error: '未能完整导出业务表快照，请稍后重试' }, { status: 503 })
   }
 }
 export const GET = (request: Request) => handle(request, false)

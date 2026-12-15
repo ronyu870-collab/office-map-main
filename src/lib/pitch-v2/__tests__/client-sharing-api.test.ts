@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { clientCopyPlaceholder, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
+import { clientCopyPlaceholder, colloquialRentFloorClauses, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
 import { adminPermissions } from '@/src/lib/permissions/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/src/app/api/intelligence/pitch/v2/projects/route';
@@ -240,7 +240,7 @@ it('rejects an unreviewed legacy WebP even when the reading copy has no confiden
   const deck = { ...frozen, access: { allowPdf: true }, slides: [{ ...frozen.slides[0], reading, marks: [{
     ...frozen.slides[0].marks[0], media: { src: 'data:image/webp;base64,' + image.toString('base64'), alt: '已核对的客户页' },
   }] }] };
-  mock.rpc.mockReturnValue(ok({ status: 'ready', expiresAt, deck }));
+  mock.rpc.mockReturnValue(ok({ status: 'ready', expiresAt, deck: { ...deck, clientCopyPolicy: 'client-copy/2' } }));
   expect(await readV2ClientShare(uuid)).toEqual({ status: 'unavailable' });
   const response = await pdf(request(), { params: Promise.resolve({ shareId: uuid }) });
   expect(response.status).toBe(403);
@@ -254,7 +254,7 @@ it('rejects an unreviewed legacy WebP even when the reading copy has no confiden
   expect(mock.rpc).toHaveBeenCalledTimes(2);
 });
 
-it.each(naturalRentFloorClauses)('rejects a previously stored customer image with a natural rent floor (%s)', async text => {
+it.each([...naturalRentFloorClauses, ...colloquialRentFloorClauses])('rejects a previously stored customer image with a natural rent floor (%s)', async text => {
   const withReading = (rows: string[][]) => ({ ...frozen, slides: [{
     ...frozen.slides[0], hasVisual: true, reading: [{ columns: ['楼宇', '报价'], rows }],
   }] });
@@ -277,7 +277,8 @@ it.each(naturalRentFloorClauses)('rejects a previously stored customer image wit
   await check({ ...clean, slides: [{ ...clean.slides[0], reading: [{ text }] }] });
 });
 
-it.each([...naturalRentFloorClauses, '保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}', '内部口播 356 万'])('拒绝出现在可见图层的 %s', async text => {
+it.each([...naturalRentFloorClauses, ...colloquialRentFloorClauses, '保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}',
+  '内部口播 356 万', '高力国际正式季度数据 · 2026Q2', 'Colliers Official Quarterly Data · 2026-Q2'])('拒绝出现在可见图层的 %s', async text => {
   const contaminated = { ...scene, elements: [{ ...scene.elements[0], text }] };
   mock.rpc.mockReturnValueOnce(ok(report)).mockReturnValueOnce(ok({ ...stored, slides: [{ ...stored.slides[0], scene: contaminated }] }));
   expect((await POST(request())).status).toBe(403);

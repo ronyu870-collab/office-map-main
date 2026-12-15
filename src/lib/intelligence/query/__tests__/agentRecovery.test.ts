@@ -4,7 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { auditPayloadDigest, encryptAuditContent } from '../auditCrypto';
 import type { AuditKeys } from '../auditStore';
 import { FIELD_REGISTRY_VERSION } from '../registry';
-import { loadDataAuthority } from '../serverAuthority';
+import { loadDataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
 import { recoverOwnResult } from '../recovery';
 import { buildListResult, resultDigest } from '../result';
 import { buildBusinessResult } from '../../business/research';
@@ -20,7 +20,7 @@ const grant = { actorId: ids.actor, effectiveUserId: ids.effective, sessionId: i
   policyVersion: 'test', permissionRevision: 'a'.repeat(64),
   grants: ['query:catalog'], fields: [], allSubmarkets: false, submarkets: ['CBD'],
   allBuildings: false, buildingIds: [] };
-vi.mock('../serverAuthority', () => ({
+vi.mock('@/src/lib/business-core/authority/serverAuthority', () => ({
   loadDataAuthority: vi.fn(async () => grant),
 }));
 const keys: AuditKeys = { keyId: 'test', encryptionKey: new Uint8Array(32).fill(3),

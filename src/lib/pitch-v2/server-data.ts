@@ -9,11 +9,11 @@ import { brochureCell, brochureTopics, buildBrochureMatrix, canExportBrochureMat
 import { researchEditions } from '@/src/config/quarterlyResearch';
 import { recheckBusinessResults } from '@/src/lib/intelligence/business/research';
 import { recheckLeaseResult } from '@/src/lib/intelligence/lease/research';
-import { cellTextWithUnit } from '@/src/lib/intelligence/query/presentation';
-import { readAvailablePeriodGroups } from '@/src/lib/intelligence/query/availablePeriods';
-import { executeQueryPlan } from '@/src/lib/intelligence/query/executePlan';
-import { buildTrendResult } from '@/src/lib/intelligence/query/result';
-import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
+import { cellTextWithUnit } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { readAvailablePeriodGroups } from '@/src/lib/business-core/queries/availablePeriods';
+import { executeQueryPlan } from '@/src/lib/business-core/queries/executePlan';
+import { buildTrendResult } from '@/src/lib/business-core/queries/result';
+import { readQuerySnapshots } from '@/src/lib/business-core/queries/snapshotReader';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
@@ -26,6 +26,7 @@ import { readNativeStacking } from './stacking-source';
 import type { PitchLanguage } from './locale';
 import { resolvePitchHandoff, type HandoffRequest, type ResolvedPitchHandoff } from './server-handoff';
 import { confirmedDailyRent } from './cost-model';
+import { pitchProvenanceLabel, quarterlyPitchSource } from './provenance';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type PitchKnowledgeHighlight, type PitchMarketSnapshot } from './outline-types';
 import { pitchEvidenceReferenceSchema, pitchEvidenceRequestSchema, type PitchEvidenceReference, type PitchEvidenceRequest, type PitchEvidenceResult, type PitchRetrievedFact } from './evidence-contract';
 import { createPitchEvidenceAudit } from './audit';
@@ -198,7 +199,10 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
         id: row.id, name: row.name, submarket: marketName(row.submarket), grade: row.grade || undefined,
         ...(hasMapCoordinates(row) && { lat: row.location_lat, lng: row.location_lng }),
         completionYear: year ? Number(year[1]) : null, effectiveRent, totalArea, vacantArea, vacancyRate,
-        ...(latest && [effectiveRent, totalArea, vacantArea].some(value => value !== null) && { quarterLabel: label(latest) }),
+        // pitch_query_snapshot_read only reads locked, published metric rows.
+        ...(latest && [effectiveRent, totalArea, vacantArea].some(value => value !== null)
+          ? { quarterLabel: label(latest), provenance: 'official_locked' as const }
+          : { provenance: 'unverified' as const }),
       }];
     });
     const ordered = matches.sort((a, b) => {
@@ -213,7 +217,8 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     const quotes = await readQuotes(ordered.map(row => row.id), latest);
     return ordered.map(row => {
       const quote = quotes.get(row.id);
-      return quote ? { ...row, ...quote, quarterLabel: label(latest) } : row;
+      return quote && (quote.rentPerSqmDay !== null || quote.managementFee !== null)
+        ? { ...row, ...quote, quarterLabel: label(latest), provenance: 'official_locked' } : row;
     });
   }
 
@@ -238,8 +243,12 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
       ]));
     const series = readings.filter(item => item.values.length);
     if (!series.length) return;
+    const quarterLabel = series.map(item => item.categories.at(-1)!).sort().at(-1)!;
+    const provenance = 'official_locked' as const;
+    const scope = citywide ? '按当期有效样本面积加权'
+      : `${[...new Set(series.map(item => item.name))].join('、')}部分楼宇，按样本面积加权`;
     return {
-      quarterLabel: series.map(item => item.categories.at(-1)!).sort().at(-1)!,
+      quarterLabel, provenance,
       series,
       headlineMetrics: series.map(item => ({
         label: item.name + (item.metric === 'rent' ? '净有效租金' : '空置率'),
@@ -248,8 +257,7 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
           : new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 }).format(item.values.at(-1)!),
         detail: item.categories.at(-1)!,
       })),
-      sourceNote: citywide ? '高力国际北京写字楼正式季度统计，按当期有效样本面积加权。'
-        : `高力正式季度统计 · ${[...new Set(series.map(item => item.name))].join('、')}部分楼宇，按获准样本面积加权。`,
+      sourceNote: quarterlyPitchSource([{ quarterLabel, provenance }], undefined, 'market', scope).sourceNote!,
     };
   }
 
@@ -380,8 +388,10 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
 
   const floorFields = ['building', 'tower', 'floor', 'unit', 'status', 'verification', 'sourceDate', 'review'];
   const auditEvidence = createPitchEvidenceAudit(client, actor, authority);
-  const formFact = (fact: Omit<PitchRetrievedFact, 'id'>, sourceIds: readonly string[] = []): PitchRetrievedFact | undefined => {
-    const { label, value, source, subject, period, modelAllowed } = fact;
+  const legacyFactIds = new WeakMap<PitchRetrievedFact, string>();
+  const formFact = (fact: Omit<PitchRetrievedFact, 'id'>, sourceIds: readonly string[] = [],
+    legacySource?: string): PitchRetrievedFact | undefined => {
+    const { label, value, source, subject, period, modelAllowed, provenance } = fact;
     const fields = [label, value, source, subject, period];
     const related = fields.filter(Boolean).join('\n');
     const clean = (value: string) => cleanPitchText(value, related).text.replace(/\s+/g, ' ').trim();
@@ -392,8 +402,15 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     })) return;
     const safe = { label: clean(label).slice(0, 96), value: clean(value).slice(0, 380), source: clean(source).slice(0, 180),
       ...(subject && { subject: clean(subject).slice(0, 120) }), ...(period && { period: clean(period).slice(0, 48) }) };
-    return { id: digest(Buffer.from(JSON.stringify([safe, sourceIds]))), ...safe,
-      modelAllowed: modelAllowed && Object.values(safe).every(value => publicPitchModelText(value, true) === value) };
+    const result = { id: digest(Buffer.from(JSON.stringify([safe, sourceIds, ...provenance ? [provenance] : []]))), ...safe,
+      ...(provenance && { provenance }), modelAllowed: modelAllowed && Object.values(safe).every(value => publicPitchModelText(value, true) === value) };
+    // Recreate the earlier signature input from the same authorized data, with
+    // only the old source label and no provenance field. Never return that label.
+    if (legacySource) {
+      const legacy = { ...safe, source: clean(legacySource).slice(0, 180) };
+      legacyFactIds.set(result, digest(Buffer.from(JSON.stringify([legacy, sourceIds]))));
+    }
+    return result;
   };
 
   const factsIn = (result: QueryResult, label: string, policyRevisions: string[], period?: string, keys?: string[]) => result.table.rows.slice(0, 4).flatMap(row => {
@@ -421,17 +438,19 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
           ['vacancyRate', '空置率', row.vacancyRate == null ? null : row.vacancyRate * 100, '%'], ['totalArea', '季度总面积', row.totalArea, '㎡'],
         ] as const).flatMap(([key, label, value, unit]) => value == null || request.metrics && !request.metrics.includes(key) ? [] : formFact({ label,
           value: `${Number(value.toFixed(4))}${unit === '%' ? '' : ' '}${unit}`, subject: row.name, period: row.quarterLabel,
-          source: '高力国际正式季度数据', modelAllowed: true }, [row.id]) ?? []));
+          source: pitchProvenanceLabel(row.provenance ?? 'unverified'), provenance: row.provenance, modelAllowed: true },
+        [row.id], '高力国际正式季度数据') ?? []));
         return ok(facts, { buildings });
       }
       case 'quarterly_market': {
         if (!authority.grants.includes('query:quarter')) throw new Error('QUERY_DENIED');
         const market = await getMarketTrends(request.submarkets ?? [], request.period);
         if (!market) return ok([]);
-        const source = authority.allBuildings && authority.allSubmarkets ? '高力国际北京写字楼正式季度统计' : market.sourceNote;
+        const legacySource = authority.allBuildings && authority.allSubmarkets ? '高力国际北京写字楼正式季度统计'
+          : `高力正式季度统计 · ${[...new Set(market.series?.map(series => series.name))].join('、')}部分楼宇，按获准样本面积加权。`;
         const facts = market.headlineMetrics.flatMap(fact => formFact({
-          label: fact.label, value: fact.value, period: fact.detail, source, modelAllowed: true,
-        }) ?? []);
+          label: fact.label, value: fact.value, period: fact.detail, source: market.sourceNote, provenance: market.provenance, modelAllowed: true,
+        }, [], legacySource) ?? []);
         return ok(facts, { market });
       }
       case 'same_building_transactions': {
@@ -526,7 +545,12 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
     verifyPitchEvidence(parsed, actor.actorId);
     if (parsed.permissionRevision !== authority.permissionRevision) throw new Error('PITCH_SOURCE_CHANGED');
     const result = await readEvidence(parsed.request);
-    if (!result.reference || result.reference.version !== parsed.version) throw new Error('PITCH_SOURCE_CHANGED');
+    if (!result.reference) throw new Error('PITCH_SOURCE_CHANGED');
+    if (result.reference.version !== parsed.version) {
+      const legacyIds = result.facts.map(fact => legacyFactIds.get(fact));
+      if (!legacyIds.every(Boolean) || digest(Buffer.from(JSON.stringify(legacyIds))) !== parsed.version)
+        throw new Error('PITCH_SOURCE_CHANGED');
+    }
     return result.facts;
   }
   const visualContext = { client: context.client, identity: context.actor, signal };

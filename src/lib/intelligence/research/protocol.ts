@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { quarterSchema } from '../query/contracts';
-import { reportPeriodRange } from '../query/reportProtocol';
-import { shiftQuarter } from '../query/relativeQuarter';
+import { quarterSchema } from '../../business-core/queries/contracts';
+import { reportPeriodRange } from '../../shared-intelligence/delivery/query-results/reportProtocol';
+import { shiftQuarter } from '../../business-core/queries/relativeQuarter';
 import { KNOWLEDGE_TOOL_SCHEMAS } from '../knowledge/protocol';
 
 export const RESEARCH_DOMAIN = 'deep-research/1';

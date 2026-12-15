@@ -1,3 +1,4 @@
+import { leadPitchSentences } from './sentence-copy';
 import { colliersDefaultMedia, isColliersShellVariant, type ColliersAssetRole } from '@/src/lib/presentation/colliers-brand';
 import type { MarkdownPage, parseMarkdownDeck } from './markdown-deck';
 import { compactDocumentText, documentSectionTopics, markdownBlockText, pitchSectionKey, pitchSectionTitle, pitchTimelineKey, visiblePitchCopy } from './document-copy';
@@ -5,22 +6,19 @@ import { pitchCopy, type PitchLanguage } from './locale';
 import { isNonOfficePitchScenario, resolvePitchScenario } from './scenarios';
 import { MAX_PITCH_AGENDA_ITEMS, pitchVariants, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind } from './types';
 
-import { pitchCoverStyles, themeCoverPhoto } from './theme-covers';
+import { businessArtwork, pitchCoverStyles, themeCoverPhoto } from './theme-covers';
 
-const shellArtwork = {
-  cover: 'brand-3d-blue', agenda: 'agenda', 'chapter-divider': 'brand-rings', 'closing-contact': 'closing-signature',
-} as const satisfies Partial<Record<SlideKind, ColliersAssetRole>>;
-
-export function businessShellMedia(kind: keyof typeof shellArtwork, language?: PitchLanguage) {
-  return colliersDefaultMedia(shellArtwork[kind], language);
-}
+export const businessShellMedia = businessArtwork;
 
 const blueShellImages = new Set((['brand-3d-blue', 'brand-rings', 'closing-signature'] as const).map(role => colliersDefaultMedia(role).src));
 
-export function themedPitchShellImage(slide: PitchSlide, theme: PitchThemeId, language?: PitchLanguage) {
+export function themedPitchShellImage(slide: PitchSlide, theme: PitchThemeId, language?: PitchLanguage, scenario?: PitchDeck['scenario']) {
   const { kind } = slide;
   if (kind !== 'cover' && kind !== 'agenda' && kind !== 'chapter-divider' && kind !== 'closing-contact') return;
   const { image } = slide;
+  if (isNonOfficePitchScenario(scenario) && image?.origin !== 'client-upload' && image?.origin !== 'library-selection') {
+    return businessArtwork(kind, language);
+  }
   if (kind === 'cover' && !slide.locked && (!image && isColliersShellVariant(slide.variant) || image && blueShellImages.has(image.src))) return themeCoverPhoto(theme, language);
   if (theme === 'colliers-official' || image && !blueShellImages.has(image.src)
     || !image && !isColliersShellVariant(slide.variant)) return image;
@@ -62,7 +60,7 @@ export function createBusinessSlide(kind: BusinessKind, id: string, theme: Pitch
   const official = theme === 'colliers-official';
   const metric = (zh: string, en: string) => ({ label: tr(zh, en), value: missing });
   switch (kind) {
-    case 'cover': return { ...base, kind, variant: pitchCoverStyles[theme].variant, image: themeCoverPhoto(theme, language), recommendation: missing };
+    case 'cover': return { ...base, kind, variant: pitchCoverStyles[theme].variant, image: businessArtwork(kind, language), recommendation: missing };
     case 'agenda': return { ...base, kind, variant: official ? 'colliers-agenda' : 'clean-index', image: businessShellMedia(kind, language),
       items: [{ title: tr('主要结论', 'Findings') }, { title: tr('后续安排', 'Next steps') }] };
     case 'chapter-divider': return { ...base, kind, variant: official ? 'colliers-midnight' : 'dark-split', image: businessShellMedia(kind, language),
@@ -167,7 +165,7 @@ export function createDocumentShell(deck: ReturnType<typeof parseMarkdownDeck>, 
   const introduction = deck.intro.map(markdownBlockText).filter(visiblePitchCopy).join('\n');
   const content = body.filter(slide => slide.kind !== 'chapter-divider');
   const topics = documentSectionTopics(deck.title, deck.pages.map(page => page.sectionTitle ?? page.title));
-  const slides: PitchSlide[] = [{ ...cover, subtitle: introduction ? compactDocumentText(introduction, 130) : undefined,
+  const slides: PitchSlide[] = [{ ...cover, subtitle: leadPitchSentences(introduction, 100),
     speakerNotes: introduction || undefined }];
   if (content.length >= 4 && topics.length >= 2) {
     // Keep agenda numbering continuous even when the list needs a second page.

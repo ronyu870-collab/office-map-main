@@ -17,7 +17,7 @@ import { noteBuildingNameKey, noteBuildingPeriods } from '@/src/lib/pitch-v2/ref
 import type { PitchSlide } from '@/src/lib/pitch-v2/types';
 
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+export const maxDuration = 130;
 
 export const POST = withPitchRequest(async context => {
   const request = context.request;
@@ -29,12 +29,12 @@ export const POST = withPitchRequest(async context => {
   const trace = context.trace = startAiTrace(context, 'ppt_refine');
   const target = input.data.scope === 'slide' ? input.data.activeSlideId : undefined;
   trace.target(deck.slides, target);
-  const completed = async (result: Awaited<ReturnType<typeof refinePitchDeck>>) => {
+  const completed = (result: Awaited<ReturnType<typeof refinePitchDeck>>) => {
     if (!result.rejected) {
       trace.target(result.deck.slides, result.appliedScope === 'deck' ? undefined : target);
       // Pre-existing generation failures are not failures of this refinement.
     }
-    await trace.finish(result.rejected ? 'failed' : 'ok');
+    trace.finish(result.rejected ? 'failed' : 'ok');
   };
   const run = async (signal: AbortSignal, onProgress?: (event: PitchRefineProgress) => Promise<void>) => {
     const references: PitchEvidenceReference[] = [];
@@ -129,11 +129,11 @@ export const POST = withPitchRequest(async context => {
   if (!acceptsStream) {
     try {
       const result = await run(request.signal);
-      await completed(result);
+      completed(result);
       if (result.rejected && !result.focusSlideId) return pitchJson({ error: result.summary }, 400);
       return pitchJson(result);
     } catch (error) {
-      await trace.finish('failed');
+      trace.finish('failed');
       if (request.signal.aborted) return pitchJson({ error: '已取消改稿。' }, 499);
       throw error;
     }
@@ -159,9 +159,9 @@ export const POST = withPitchRequest(async context => {
       signal.throwIfAborted();
       if (result.rejected && !result.focusSlideId) await send({ type: 'error', error: result.summary, status: 400 });
       else await send({ type: 'done', result });
-      await completed(result);
+      completed(result);
     } catch (error) {
-      await trace.finish('failed');
+      trace.finish('failed');
       if (!request.signal.aborted && !disconnected.signal.aborted) {
         const failure = pitchFailure(error);
         const body = await failure.json();

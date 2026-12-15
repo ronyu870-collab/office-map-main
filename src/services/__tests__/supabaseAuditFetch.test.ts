@@ -27,7 +27,7 @@ describe('Supabase audit-aware fetch', () => {
   it('forwards simulation context to the protected RPCs without losing the signed caller or double auditing', async () => {
     sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'demo' }));
     try {
-      for (const rpc of ['assign_projects_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2',
+      for (const rpc of ['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2',
         'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1',
         'submit_quarterly_batch_v2', 'lease_expiry_review_save', 'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']) {
         const transport = successfulFetch();

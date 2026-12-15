@@ -7,7 +7,7 @@ const runtime = vi.hoisted(() => ({ mounts: 0, cleanups: 0, role: 'viewer', edit
 const controller = vi.hoisted(() => ({
   setWorkspaceDetailHandler: vi.fn(),
   setBaseMapPointsVisible: vi.fn(),
-  refreshBuildingData: vi.fn(), fetchMapData: vi.fn(), fetchFutureSupplies: vi.fn(), getDisplayOverridesCache: vi.fn(() => new Map()),
+  fetchMapData: vi.fn(), fetchFutureSupplies: vi.fn(), getDisplayOverridesCache: vi.fn(() => new Map()),
   clearCompetitorElements: vi.fn(), clearDistrictBoundaries: vi.fn(), clearSubwayElements: vi.fn(),
   clearFutureMarkers: vi.fn(), renderMarkers: vi.fn(), renderFutureMarkers: vi.fn(),
   calculateDistance: vi.fn(), fitToBuildings: vi.fn(), resetToDefaultView: vi.fn(),
@@ -21,7 +21,7 @@ vi.mock('next/navigation', () => {
   const router = { push: vi.fn(), prefetch: vi.fn() };
   return { useRouter: () => router };
 });
-vi.mock('next/dynamic', () => ({ default: () => function DeferredUnrelatedComponent(props: { isOpen?: boolean; onSave?: () => Promise<void> }) { return props.isOpen && props.onSave ? <button onClick={() => void props.onSave?.()}>已保存，刷新地图</button> : null; } }));
+vi.mock('next/dynamic', () => ({ default: () => function DeferredComponent(props: { isOpen?: boolean; buildingId?: string }) { return props.isOpen ? <div role="dialog">季度代改 {props.buildingId}</div> : null; } }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: 'authenticated', session: { role: runtime.role, user: { id: 'synthetic-user', email: 'test@example.com' } } }) }));
 vi.mock('@/src/services/Auth', () => ({ getSession: vi.fn(), getSessionFast: vi.fn() }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
@@ -67,7 +67,6 @@ beforeEach(() => {
   window.sessionStorage.clear();
   vi.clearAllMocks(); runtime.mounts = 0; runtime.cleanups = 0; runtime.role = 'viewer';
   controllerRef.current = controller;
-  controller.refreshBuildingData.mockResolvedValue(undefined);
   controller.fetchMapData.mockResolvedValue(BUILDINGS);
   controller.fetchFutureSupplies.mockResolvedValue([]);
   controller.getDisplayOverridesCache.mockReturnValue(new Map());
@@ -758,17 +757,15 @@ it('retains the active region when the future supply toolbar closes its workspac
 });
 
 
-it('distinguishes a saved metric from a failed map refresh and retries reading without saving again', async () => {
-  runtime.role = 'admin';
+it.each([
+  ['admin', true],
+  ['editor', false],
+  ['viewer', false],
+])('opens the quarterly edit destination for authorized map users (%s)', async (role, opens) => {
+  runtime.role = role;
   render(<MapClient initialIntelligenceHandoff={null} />);
-  const list = await openList();
-  controller.refreshBuildingData.mockRejectedValueOnce(new Error('isolated refresh failure'));
+  await openList();
   act(() => runtime.edit?.('b-1', '项目01'));
-  fireEvent.click(screen.getByRole('button', { name: '已保存，刷新地图' }));
-  const notice = await within(list).findByText('指标已保存，当前地图尚未刷新。请重新读取，避免重复保存。');
-  expect(within(list).getByRole('button', { name: '项目01' })).toBeEnabled();
-  fireEvent.click(within(notice.parentElement as HTMLElement).getByRole('button', { name: '重新读取' }));
-  await waitFor(() => expect(notice).not.toBeInTheDocument());
-  expect(controller.refreshBuildingData).toHaveBeenCalledTimes(2);
-  expect(controller.fetchMapData).toHaveBeenCalledTimes(2);
+  if (opens) expect(screen.getByRole('dialog')).toHaveTextContent('季度代改 b-1');
+  else expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

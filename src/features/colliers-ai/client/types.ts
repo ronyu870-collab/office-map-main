@@ -3,8 +3,8 @@ import type { UIMessage } from 'ai';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../tool-labels';
 import type { Evidence } from '@/src/lib/business-core';
 import type { assessPeriodCoverage } from '@/src/lib/business-core/semantics';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
-import { cellText, units, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { cellText, units, type QueryResultView } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
 import type { ConversationSummary } from '../server/conversations';
 import type { BrochureMatrix } from '../server/tools/brochureClauses';
 import type { KnowledgeCitation } from '../server/tools/knowledge';
@@ -58,6 +58,7 @@ export type ToolOutputPayload =
     buildings?: { buildingId: string; name: string | null }[];
     chart?: ResultChart;
     charts?: ResultChart[];
+    chartLanguage?: 'en';
     chartUnavailable?: string;
     leaseExpirySummary?: LeaseExpirySummary;
     context?: ReturnType<typeof import('../result-context').resultContext>;

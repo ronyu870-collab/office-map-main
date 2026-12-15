@@ -1,4 +1,4 @@
-import { buildingSelectionSchema, newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import { buildingSelectionSchema, newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import type { Draft } from './types';
 
 export type PendingTurn = { id: string };

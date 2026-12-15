@@ -1,10 +1,15 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { z } from 'zod';
+import { fitPitchPrintFrames } from './pitch-print-layout';
 
 export const printInput = z.strictObject({ html: z.string().min(1).max(2_000_000) });
 export const pdfAdapter = z.enum(['trigger_headless_chromium', 'local_chrome', 'cloud_browser_rendering']);
 type Adapter = z.infer<typeof pdfAdapter>;
+export function configuredPdfAdapter() {
+  return pdfAdapter.parse(process.env.WYSIWYG_PDF_ADAPTER
+    ?? (process.env.NODE_ENV === 'production' ? 'trigger_headless_chromium' : 'local_chrome'));
+}
 type PrintOptions = {
   adapter?: Adapter;
   cloud?: { vendor: 'cloudflare' | 'browserless'; classification: 'public'; redacted: true };
@@ -26,7 +31,7 @@ function printable(html: string) {
 }
 const pdfOptions = { printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false };
 
-export async function printLocalChrome(html: string, container = false) {
+export async function withLocalChromePrinter<T>(render: (print: (html: string) => Promise<Buffer>) => Promise<T>, container = false) {
   const puppeteer = await import('puppeteer-core');
   const browser = await puppeteer.launch({ executablePath: await findChrome(), headless: true, pipe: true,
     args: ['--disable-background-networking', '--disable-dev-shm-usage', ...(container ? ['--no-sandbox'] : [])] });
@@ -37,12 +42,22 @@ export async function printLocalChrome(html: string, container = false) {
     page.on('request', request => {
       void (request.url().startsWith('data:') ? request.continue() : request.abort());
     });
-    await page.setContent(printable(printInput.parse({ html }).html), { waitUntil: 'load', timeout: 15_000 });
     await page.emulateMediaType('print');
-    return Buffer.from(await page.pdf({ ...pdfOptions, timeout: 30_000 }));
+    return await render(async html => {
+      await page.setContent(printable(printInput.parse({ html }).html), { waitUntil: 'load', timeout: 15_000 });
+      if (html.includes('data-pitch-page="')) {
+        const overflow = await page.evaluate(fitPitchPrintFrames);
+        if (overflow.length) throw Error('PITCH_TEXT_OVERFLOW:' + overflow.join(','));
+      }
+      return Buffer.from(await page.pdf({ ...pdfOptions, timeout: 30_000 }));
+    });
   } finally {
     await browser.close();
   }
+}
+
+export function printLocalChrome(html: string, container = false) {
+  return withLocalChromePrinter(print => print(html), container);
 }
 
 async function printCloud(html: string, cloud: PrintOptions['cloud']) {
@@ -69,8 +84,7 @@ async function printCloud(html: string, cloud: PrintOptions['cloud']) {
 
 export async function wysiwygPdf(html: string, options: PrintOptions = {}) {
   const payload = printInput.parse({ html });
-  const adapter = pdfAdapter.parse(options.adapter ?? process.env.WYSIWYG_PDF_ADAPTER
-    ?? (process.env.NODE_ENV === 'production' ? 'trigger_headless_chromium' : 'local_chrome'));
+  const adapter = options.adapter ?? configuredPdfAdapter();
   let bytes: Buffer;
   if (adapter === 'local_chrome') bytes = await printLocalChrome(html);
   else if (adapter === 'cloud_browser_rendering') bytes = await printCloud(html, options.cloud);

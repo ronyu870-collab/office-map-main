@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { pitchCopy, type PitchLanguage } from './locale';
 import type { PitchDeck } from './types';
 
@@ -316,13 +317,13 @@ function englishTerm(value: string): string {
   if (count) return count[1];
   const matchBasis = /^按 (.+) ㎡及 (\d+) 个月比较。$/.exec(value);
   if (matchBasis) return `Comparison basis: ${matchBasis[1]} m² and ${matchBasis[2]} months.`;
-  if (value.startsWith('高力国际正式季度数据 · ')) return value.replace('高力国际正式季度数据', 'Colliers quarterly data').replaceAll('、', ', ');
-  const partialMarket = /^高力正式季度统计 · (.+)部分楼宇，按获准样本面积加权。$/.exec(value);
+  const partialMarket = /^(?:高力正式季度统计 · )?([^·]+)部分楼宇，按(?:获准)?样本面积加权。?$/.exec(value);
   if (partialMarket) {
     const areas = partialMarket[1].split('、').map(name => englishPitchCopy(name));
-    const scope = areas.every(Boolean) ? areas.join(', ') : `${areas.length} selected submarkets`;
-    return `Colliers market statistics · Partial sample in ${scope}, area weighted.`;
+    const scope = areas.every(Boolean) ? areas.join(', ') : `${areas.length} selected submarket${areas.length === 1 ? '' : 's'}`;
+    return `Partial sample in ${scope}, weighted by area.`;
   }
+  if (value === '按当期有效样本面积加权') return 'Weighted by current sample area';
   if (value.startsWith('楼书 · ')) return value.replace('楼书', 'Building brochures');
   if (value.includes('、') && value.split('、').every(term => terms.has(term))) return value.split('、').map(term => englishTerm(term)).join(', ');
   const amount = /^([\d,.–−-]+) 万元$/.exec(value);
@@ -405,7 +406,7 @@ const shortBilingual = new Map<string, string>([
   ["谈判目标", "目标 / Goal"],
 ]);
 
-const structural = new Set(['id', 'kind', 'variant', 'src', 'alt', 'type', 'key', 'fit', 'position', 'preferred', 'status', 'themeId', 'language', 'tone']);
+const structural = new Set(['id', 'kind', 'variant', 'src', 'alt', 'type', 'key', 'fit', 'position', 'preferred', 'status', 'themeId', 'language', 'tone', 'provenance', 'sourcePeriods', 'sourceKind']);
 
 export function localizePitchContent<T>(data: T, language?: PitchLanguage): T {
   if (!language || language === 'zh') return data;
@@ -440,5 +441,7 @@ export function ensureEnglishPitchContent<T>(data: T, buildingNames?: ReadonlySe
 }
 
 export function localizePitchDeck(deck: PitchDeck, language?: PitchLanguage): PitchDeck {
-  return { ...localizePitchContent(deck, language), ...(language && { language }) };
+  const localized = localizePitchContent(deck, language);
+  return { ...localized, title: normalizePitchSourceCopy(localized.title, undefined, language),
+    ...(language && { language }), slides: localized.slides.map(slide => normalizePitchSlideSource(slide, language)) };
 }

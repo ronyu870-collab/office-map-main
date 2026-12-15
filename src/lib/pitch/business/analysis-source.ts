@@ -1,8 +1,8 @@
-import { quarterKey, type Quarter } from '@/src/lib/intelligence/query/contracts';
-import { queryHttpDependencies } from '@/src/lib/intelligence/query/dependencies';
-import { parseQueryPlan, type QueryPlan } from '@/src/lib/intelligence/query/plan';
-import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
-import { readOwnResult, recoverOwnResult } from '@/src/lib/intelligence/query/recovery';
+import { quarterKey, type Quarter } from '@/src/lib/business-core/queries/contracts';
+import { queryHttpDependencies } from '@/src/lib/business-core/queries/dependencies';
+import { parseQueryPlan, type QueryPlan } from '@/src/lib/business-core/queries/plan';
+import { resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { readOwnResult, recoverOwnResult } from '@/src/lib/shared-intelligence/operations/query-audit/recovery';
 import type { PitchContext } from '../../pitch-shared/data/store';
 
 export async function readAnalysisPlan(ctx: PitchContext, requestId: string, resultId?: string) {

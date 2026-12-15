@@ -554,9 +554,9 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                   <tr key={row.user_id} className="grid grid-cols-[auto_1fr_auto] items-center gap-x-2 px-3 py-2 hover:bg-slate-50/70 md:table-row">
                     <td className="col-span-2 min-w-0 break-words md:px-5 md:py-3.5">
                       <div className="font-medium text-slate-800">{displayName(row)}</div>
-                      {row.full_name && row.chinese_name && <div className="mt-0.5 text-xs text-slate-400">{row.full_name}</div>}
+                      {row.full_name && row.chinese_name && <div data-user-english-name className="mt-0.5 text-xs text-[#475569]">{row.full_name}</div>}
                       <details className="text-sm text-slate-600 md:hidden">
-                        <summary className="cursor-pointer">详情</summary>
+                        <summary className="min-h-11 cursor-pointer rounded-md py-3 font-medium text-[#003e7e] focus-visible:outline-2">详情</summary>
                         <p>{row.email || '—'}</p>
                         <p>负责楼宇 · {assignmentState.status === 'ready' ? `${counts?.stock_assignment_count ?? 0} 个存量 · ${futureCount} 个未来` : assignmentState.status === 'loading' ? '统计加载中…' : '—'}</p>
                         <p>最近登录 · {formatDateTime(row.last_sign_in_at)}</p>

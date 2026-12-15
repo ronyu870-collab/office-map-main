@@ -18,10 +18,10 @@ function identities(row: RecordRow, dicts: DictBundle) {
 
 export function attributionColumns(dicts:DictBundle): ColDef[] {
   return [
-    {headerName:'归属负责人',field:'owner_user_name',width:130,valueFormatter:({data})=>identities(data,dicts).responsible},
-    {headerName:'实际修改人',field:'actual_operator_name',width:130,valueFormatter:({data})=>identities(data,dicts).operator},
-    {headerName:'提交时间',field:'created_at',width:175,cellRenderer:DateRenderer},
-    {headerName:'提交来源',field:'submission_source',width:125,valueFormatter:({data})=>identities(data,dicts).source},
+    {headerName:'归属负责人',field:'owner_user_name',width:104,valueFormatter:({data})=>identities(data,dicts).responsible},
+    {headerName:'实际修改人',field:'actual_operator_name',width:104,valueFormatter:({data})=>identities(data,dicts).operator},
+    {headerName:'提交时间',field:'created_at',width:150,cellRenderer:DateRenderer},
+    {headerName:'提交来源',field:'submission_source',width:92,valueFormatter:({data})=>identities(data,dicts).source},
   ];
 }
 
@@ -49,7 +49,7 @@ export function SubmissionRecords({dicts,...props}: {
         <p>负责人 {responsible} · {source} {operator}</p>
         <p>提交时间 {snapshotLabel(row.created_at)}</p>
         <details>
-          <summary className="cursor-pointer py-2 font-medium text-[#003e7e]">填报明细</summary>
+          <summary className="min-h-11 cursor-pointer py-2.5 font-medium text-[#003e7e]">填报明细</summary>
           <dl className="grid grid-cols-[auto_1fr] gap-x-5">{[
             ['总面积（㎡）',row.total_area],['报价',row.asking_rent],['物业费',row.management_fee],
             ['表面租金',row.face_rent],['免租期（月）',row.rent_free_period],['净有效租金',row.net_effective_rent],

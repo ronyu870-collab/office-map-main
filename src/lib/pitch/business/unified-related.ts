@@ -1,8 +1,8 @@
 import { loadBusinessSnapshot } from '@/src/lib/intelligence/business/research';
 import type { BusinessSnapshot } from '@/src/lib/intelligence/business/protocol';
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
-import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
-import type { QueryResult } from '@/src/lib/intelligence/query/result';
+import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
+import type { QueryResult } from '@/src/lib/business-core/queries/result';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import { evidenceHash, projectValue } from './unified-evidence';
 import type { PitchResearchEntry, PitchTowerIdentity } from './unified-context-protocol';

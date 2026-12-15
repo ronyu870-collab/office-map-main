@@ -22,6 +22,24 @@ export const businessSourceNames: Partial<Record<ToolName, string>> = {
   calculate_lease_economics: '租期成本试算',
 };
 
+const englishBusinessSourceNames: Partial<Record<ToolName, string>> = {
+  building_delivery: 'Building Handover and Amenities', search_buildings: 'Building Directory and Quarterly Metrics',
+  rank_buildings: 'Building Rankings', get_building_profile: 'Building Profiles', compare_buildings: 'Building Comparison',
+  query_submarket_profile: 'Submarket Profile', query_future_supply: 'Office Supply Pipeline',
+  search_research_reports: 'Research Reports', query_market_metrics: 'Quarterly Market Data', query_market_trend: 'Quarterly Market Data',
+  query_building_distribution: 'Quarterly Building Distribution',
+  query_rent_vacancy_relationship: 'Quarterly Rent and Vacancy Sample', query_lease_expiry_leads: 'Lease Expiry Records',
+  check_period_coverage: 'Quarterly Data Coverage', query_transaction_summary: 'Lease Transaction Register',
+  query_transaction_records: 'Lease Transaction Register', query_inventory: 'Leasing Availability Schedule',
+  search_vacant_units: 'Leasing Availability Schedule', query_floor_info: 'Floor Register',
+  query_map_selection: 'Selected Properties', get_building_assets: 'Building Document Register',
+  calculate_lease_economics: 'Lease Cost Estimate',
+};
+
+export function businessSourceName(tool: ToolName, english = false): string | undefined {
+  return (english ? englishBusinessSourceNames : businessSourceNames)[tool];
+}
+
 const families: Partial<Record<ToolName, string>> = {
   query_market_metrics: 'market', check_period_coverage: 'market', query_market_trend: 'market',
   query_transaction_summary: 'lease', query_transaction_records: 'lease',
@@ -115,7 +133,7 @@ export function workingScope(active: BusinessState | undefined) {
 
 /** Reconstruct only bounded scope and pointers from trusted, restored history. */
 export function structuredWorkingState(turns: readonly Turn[], active: BusinessState | undefined,
-  disclosure: DisclosureMode, permissionRevision: string) {
+  disclosure: DisclosureMode, permissionRevision: string, english = false) {
   const scope = workingScope(active);
   if (disclosure === 'strict') return scope ? { scope } : undefined;
   const recent = turns.slice(-4).filter(turn => !turn.businessState?.mapBound);
@@ -127,7 +145,7 @@ export function structuredWorkingState(turns: readonly Turn[], active: BusinessS
   const periods = [...new Map(newest.flatMap(receipt => [receipt.input.period, receipt.input.start, receipt.input.end,
     ...receipt.evidence.slice(0, 3).map(item => item.period)])
     .filter(period => period != null).map(period => [JSON.stringify(period), period])).values()].slice(0, 4);
-  const sources = [...new Set(newest.map(receipt => businessSourceNames[receipt.name]).filter(Boolean))].slice(0, sourceLimit);
+  const sources = [...new Set(newest.map(receipt => businessSourceName(receipt.name, english)).filter(Boolean))].slice(0, sourceLimit);
   if (!scope && !buildings.length && !periods.length && !sources.length) return undefined;
   return { scope, buildings, periods, sources };
 }

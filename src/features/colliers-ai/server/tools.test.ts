@@ -4,8 +4,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import type { UIMessage } from 'ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalBusinessSubmarket, queryProject, verifyEvidence } from '@/src/lib/business-core';
-import { resultViewSchema } from '@/src/lib/intelligence/query/presentation';
-import { buildXlsx } from '@/src/lib/intelligence/query/exports';
+import { resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import { buildXlsx } from '@/src/lib/shared-intelligence/delivery/query-results/exports';
 import type { KnowledgeCandidate } from '@/src/lib/shared-intelligence/knowledge';
 import { getColliersAiV2Status } from './featureFlag';
 import { conversationDisclosureMode } from './disclosurePolicy';
@@ -16,7 +16,7 @@ import { buildingId, cbdBuildingId, dataAuthority, fixture, identity, requestFor
 import { refreshReceipt, restoreConversation } from './history';
 import { buildColliersAiSystemPrompt, COLLIERS_AI_SYSTEM_PROMPT } from './prompt';
 import { mapGroupTools, toolSchemas, type ToolName } from './tools/schemas';
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 
 vi.mock('server-only', () => ({}));
 

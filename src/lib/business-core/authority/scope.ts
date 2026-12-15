@@ -1,6 +1,6 @@
-import { authorizePlan } from '../../intelligence/query/admission';
-import type { QueryPlan } from '../../intelligence/query/plan';
-import type { DataAuthority } from '../../intelligence/query/serverAuthority';
+import { authorizePlan } from './admission';
+import type { QueryPlan } from '../queries/plan';
+import type { DataAuthority } from './serverAuthority';
 
 export function authorizeScopedPlan(plan: QueryPlan, authority: DataAuthority) {
   authorizePlan(plan, authority);

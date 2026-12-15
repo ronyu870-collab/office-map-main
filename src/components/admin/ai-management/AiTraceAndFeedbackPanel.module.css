@@ -42,6 +42,9 @@
 .board dd { margin-top: 3px; color: #113f42; }
 .board .columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: clamp(22px, 3vw, 52px); }
 .board .columns h2 { margin-bottom: 12px; }
+.board .jobs { margin-bottom: 26px; }
+.board .job { display: grid; gap: 3px; padding: 10px 4px; }
+.board .job + .job { border-top: 1px solid #d8e4e5; }
 .board .call, .board .edit { padding: 0; border: none; background: transparent; margin: 0; }
 .board .call + .call, .board .entry + .entry { border-top: 1px solid #d8e4e5; }
 .board .call summary {

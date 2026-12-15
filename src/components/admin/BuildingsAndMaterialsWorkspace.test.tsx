@@ -14,12 +14,12 @@ vi.mock('@/src/lib/system-config/client', async()=>{
   return {useSystemConfig:()=>DEFAULT_SYSTEM_CONFIG,usePermissionContext:()=>adminPermissions}
 })
 const row={id:'stock',revision:'10',name:'中环大厦',grade:'A',submarket:'CBD',leasable_area:1200,total_area:1200,location_lng:null,location_lat:null}
-const material={id:'doc',revision:'21',original_name:'招商手册.pdf',building_name:'中环大厦',mime_type:'application/pdf',
+const material={id:'doc',revision:'21',original_name:'招商手册.pdf',building_id:'stock',building_name:'中环大厦',mime_type:'application/pdf',
   original_location:'cloud',markdown_filename:'招商手册.md',status:'ready',linked:true,ai_visibility:'admin_only',
   ai_enabled:true,ai_index_status:'not_indexed',markdown_inline_content:'原文'}
-function workspace(tab:'buildings'|'library'|'pipeline',filter:string|null=null){
+function workspace(tab:'buildings'|'library'|'pipeline',filter:string|null=null,ledgerBuildingId?:string|null){
   return render(<SWRConfig value={{provider:()=>new Map()}}><AdminOperatorContext.Provider value={{userId:'admin',sessionId:'session',email:'admin@example.test'}}>
-    <AdminEditProtection><BuildingsAndMaterialsWorkspace tab={tab} filter={filter}/></AdminEditProtection>
+    <AdminEditProtection><BuildingsAndMaterialsWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId}/></AdminEditProtection>
   </AdminOperatorContext.Provider></SWRConfig>)
 }
 beforeEach(()=>{
@@ -63,6 +63,43 @@ it('retains PDF identity when editing the linked Markdown and switching scope',a
   ])
 })
 
+it('opens the material ledger with the exact building ID and a clearable filter', async () => {
+  const archive = workspace('buildings')
+  const link = await screen.findByRole('link', { name: '查看本楼资料与招商附件台账 →' })
+  expect(link).toHaveAttribute('href', '/admin?section=buildings-materials&tab=library&building_id=stock')
+  const scope = new URL(link.getAttribute('href')!, window.location.origin).searchParams.get('building_id')
+  archive.unmount()
+  const read = mock.fetch.getMockImplementation()!
+  mock.fetch.mockImplementation((url, init) => url.startsWith('/api/admin/knowledge-ledger?building_id=')
+    ? Promise.resolve({ items: [material, { ...material, id: 'other', building_id: 'second', original_name: '同名楼的招商文件.pdf' }] })
+    : read(url, init))
+  workspace('library', null, scope)
+  expect(await screen.findByText('招商手册.pdf')).toBeVisible()
+  expect(mock.fetch).toHaveBeenCalledWith('/api/admin/knowledge-ledger?building_id=stock')
+  expect(screen.getByText('当前楼宇 · 中环大厦')).toBeVisible()
+  expect(screen.queryByText('同名楼的招商文件.pdf')).toBeNull()
+  expect(screen.getByRole('link', { name: '清除楼宇筛选' })).toHaveAttribute('href', '/admin?section=buildings-materials&tab=library')
+})
+
+it('separates original viewing from publication changes and confirms unpublishing',async()=>{
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  try {
+    workspace('library')
+    const viewing = within(await screen.findByRole('group', { name: '查看原件' }))
+    expect(viewing.getByRole('button', { name: '预览' })).toBeEnabled()
+    expect(viewing.getByRole('button', { name: '下载' })).toBeEnabled()
+    expect(viewing.queryByRole('button', { name: '下架' })).toBeNull()
+    const publication = within(screen.getByRole('group', { name: '资料发布管理' }))
+    expect(publication.queryByRole('button', { name: '下载' })).toBeNull()
+    const unpublish = publication.getByRole('button', { name: '下架' })
+    fireEvent.click(unpublish)
+    expect(mock.fetch.mock.calls.some(([,init])=>init?.body)).toBe(false)
+    fireEvent.click(unpublish)
+    await waitFor(()=>expect(mock.fetch.mock.calls.filter(([,init])=>init?.body).map(([,init])=>JSON.parse(init.body))).toEqual([
+      {action:'publish',id:'doc',revision:'21',published:false},
+    ]))
+  } finally { confirm.mockRestore() }
+})
 
 function deferRead(path: string) {
   let finish!: (data: unknown) => void

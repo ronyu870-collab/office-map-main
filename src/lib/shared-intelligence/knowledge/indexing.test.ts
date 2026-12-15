@@ -106,6 +106,20 @@ describe('knowledge indexing', () => {
     }
     expect(downloads.mock.calls.map(([file]) => file)).toEqual(mode === 'path' ? [path] : []);
   });
+
+  it('rejects unlinked PDFs before any online download, parsing or embedding', async () => {
+    const { context, inputs, downloads, rpc } = await batchFixture([
+      { bytes: Buffer.from('raw PDF must never be read'), mime: 'application/pdf', extension: 'pdf' },
+    ]);
+    const provider = { ...createDeterministicLocalEmbeddingProvider(), embed: vi.fn() };
+    await expect(synchronizeKnowledgeDocument(context, inputs[0], provider)).rejects.toThrow('KNOWLEDGE_OFFLINE_INDEX_REQUIRED');
+    const onSkip = vi.fn();
+    await expect(synchronizePendingKnowledge(context, provider, { onSkip })).resolves.toBe(0);
+    expect(onSkip).toHaveBeenCalledExactlyOnceWith({ documentId: inputs[0].documentId, reason: 'KNOWLEDGE_OFFLINE_INDEX_REQUIRED' });
+    expect(downloads).not.toHaveBeenCalled();
+    expect(provider.embed).not.toHaveBeenCalled();
+    expect(rpc.mock.calls.some(([, args]) => Array.isArray(args.p_chunks))).toBe(false);
+  });
   it('syncs only the pending scope with the current identity, model, filters and default limit', async () => {
     const { context, inputs, rpc, downloads } = await batchFixture([
       image, { bytes: await word('受限技术资料'), mime: docx, extension: 'docx', classification: 'restricted' },

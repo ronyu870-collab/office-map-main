@@ -58,7 +58,12 @@ export function isHighRiskChange({ path, oldMode, newMode }, git, base, head) {
 
 export function browserScopes(changes) {
   const paths = changes.map(change => change.path);
-  const homeAiBrowser = paths.some(path => /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/.test(path));
+  const homeAiEntry = /^src\/(?:components\/(?:intelligence|home)\/|app\/(?:intelligence\/|page\.tsx$)|lib\/intelligence\/)/;
+  const sharedQueryCore = /^src\/lib\/business-core\/(?:queries\/|authority\/(?:admission|serverAuthority)\.ts$)/;
+  const sharedQueryDelivery = /^src\/lib\/shared-intelligence\/(?:conversation\/|delivery\/query-results\/|operations\/query-audit\/)/;
+  const buildingSelection = 'src/lib/business-core/entities/buildingNavigation.ts';
+  const homeAiBrowser = paths.some(path => path === buildingSelection
+    || homeAiEntry.test(path) || sharedQueryCore.test(path) || sharedQueryDelivery.test(path));
   // Both shared-intelligence/knowledge and api/v2/ai/knowledge inherit the V2 directory rules.
   const knowledgeMigration = /^supabase\/migrations\/\d+_ai_(?:hybrid_knowledge|knowledge_citations)/;
   const aiV2Browser = paths.some(path => knowledgeMigration.test(path)) || paths.some(path => /^(?:src\/(?:app\/(?:ai\/|api\/v2\/ai\/)|features\/colliers-ai\/|lib\/(?:business-core\/|shared-intelligence\/|intelligence\/query\/(?:charts|presentation)\.ts$))|scripts\/verification\/colliers-ai-v2-(?:browser|e2e|knowledge-e2e)\.mjs$|scripts\/sales-materials\/sync-knowledge-index\.mjs$)/.test(path));
@@ -68,7 +73,7 @@ export function browserScopes(changes) {
     ['operations', /^(?:trigger\/ai-operations\.ts$|scripts\/(?:operations\/|verification\/operations\/)|supabase\/migrations\/\d+_ai_operations_)/],
   ].filter(([, pattern]) => aiV2Browser || paths.some(path => pattern.test(path))).map(([scenario]) => scenario);
   return {
-    mapBrowser: paths.some(path => /^src\/(?:components\/map\/|app\/map\/|lib\/map-)/.test(path)),
+    mapBrowser: paths.some(path => path === buildingSelection || /^src\/(?:components\/map\/|app\/map\/|lib\/map-)/.test(path)),
     aiBrowser: homeAiBrowser || aiV2Browser || aiV2Scenarios.length > 0, homeAiBrowser, aiV2Browser, aiV2Scenarios,
   };
 }

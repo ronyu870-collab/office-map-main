@@ -13,6 +13,8 @@ const entry = { id: 'entry', question: '金融街最高的楼多高？', answer_
   actor_name: '林悦', created_at: '2026-12-15T01:00:00Z', selected_model: 'fixture', latency_ms: 2400,
   error_tags: [], review_notes: null, review_status: 'pending', reviewed_at: null };
 const board = { summary: { total: 1, models: [], qa_ms: null, ppt_ms: 4300, failure_rate: 0, retry_rate: 0.25 },
+  job_total: 1, jobs: [{ job_id: 'job', actor_id: 'actor', actor_name: '陈晨', finished_at: entry.created_at,
+    latency_ms: 8000, status: 'partial', slide_count: 4, successful_pages: 3, failed_pages: 1, remaining_pages: 0, retry_rate: 0.25 }],
   runs: [{ id: 'trace', request_kind: 'ppt_generate', actor_name: '陈晨', created_at: entry.created_at,
     latency_ms: 4300, status: 'partial', slide_count: 4, retry_count: 1, failed_slide_count: 1,
     retry_reasons: [{ event: 'retry', reason: 'timeout', page_number: 2 }] }], feedback: [entry], feedback_total: 1 };
@@ -24,6 +26,10 @@ it('展开逐页原因、编辑复盘、提交版本后回读并组合筛选', a
   render(<AiTraceAndFeedbackPanel scope={scope} actor="actor" />);
   expect(await screen.findByText(entry.question)).toBeVisible();
   expect(request.mock.calls[0][2]).toContain('actor=actor');
+  expect(screen.getByRole('heading', { name: '整稿任务 · 1 项' })).toBeVisible();
+  expect(screen.getByText('3 页成功 · 1 页失败')).toBeVisible();
+  expect(screen.getByText('部分完成 · 8.0 秒')).toBeVisible();
+  expect(screen.getByText('单页重试率 25%')).toBeVisible();
   fireEvent.click(screen.getByText('生成 PPT · 陈晨'));
   expect(screen.getByText('第 2 页')).toBeVisible();
   fireEvent.click(screen.getByText('填写复盘'));

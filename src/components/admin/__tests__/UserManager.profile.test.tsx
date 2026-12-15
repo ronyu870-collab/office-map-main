@@ -35,7 +35,7 @@ const ids = {
   disabled: '44444444-4444-4444-8444-444444444444',
 }
 const account = (user_id: string, chinese_name: string, role = 'editor', disabled = false) => ({
-  user_id, chinese_name, role, disabled, isDormant: user_id === ids.alpha, phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null,
+  user_id, chinese_name, full_name: user_id === ids.alpha ? 'Qing Zhou' : null, role, disabled, isDormant: user_id === ids.alpha, phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null,
 })
 const login = (id: string, created_at: string, result: string) => ({ id, action: 'login', created_at, result })
 const business = (id: number, name: string, at: string) => ({
@@ -79,6 +79,15 @@ beforeEach(() => {
   }))
 })
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('keeps the English name and a labelled details control with the user row', async () => {
+  mount()
+  const name = await screen.findByText('Qing Zhou')
+  expect(name).toHaveAttribute('data-user-english-name')
+  const row = within(name.closest('tr')!)
+  expect(row.getByText('详情', { selector: 'summary' })).toHaveClass('min-h-11')
+  expect(row.getByText('详情', { selector: 'summary' }).closest('details')).toHaveTextContent('2@example.test')
+})
 
 it('confirms the named account in read-only mode, blocks duplicate submissions and releases a failed attempt', async () => {
   const request = defer<void>()

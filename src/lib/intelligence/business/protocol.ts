@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { quarterSchema } from '../query/contracts';
+import { quarterSchema } from '../../business-core/queries/contracts';
 export const BUSINESS_DOMAIN = 'business-research/1';
 // A field has exactly one physical source. No fallback across area or time bases.
 export const profileFields = {

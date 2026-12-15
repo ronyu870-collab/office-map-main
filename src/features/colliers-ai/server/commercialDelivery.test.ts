@@ -7,7 +7,13 @@ import { createWorkbook, assertWpsCompatibleFormula } from '@/src/lib/excel';
 import type { QueryResult } from '@/src/lib/business-core';
 import { commercialData, commercialExcel } from './commercialExcel';
 import { briefPdf, briefPdfHtml, publicNarrative } from './briefPdfHtml';
-import { clientCopyPlaceholder, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
+import {
+  ambiguousMixedQuotes, clientCopyPlaceholder, colloquialRentFloorClauses, crossSentenceFloorReferences,
+  explicitRentFloorClauses, internalPriceLabels, naturalRentFloorClauses,
+} from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
+import { brochureMatrixToQueryResult, buildBrochureMatrix } from './tools/brochureClauses';
+import type { KnowledgeCitation } from './tools/knowledge';
+import { PARSER_VERSION } from '@/src/lib/intelligence/knowledge/parser';
 import * as printer from '@/src/lib/pdf/wysiwygPdf';
 
 const data: QueryResult = {
@@ -216,7 +222,7 @@ it('keeps a public metric when the entire remark is private, but skips restricte
   const row = mixedQuoteData.table.rows[0];
   const text = (value: string) => ({ kind: 'text' as const, value, sourceIds: [] });
   const rows = [
-    { ...row, cells: { ...row.cells, value: text(naturalRentFloorClauses[0]) } },
+    { ...row, internalRemark: '仅供内部判断', cells: { ...row.cells, value: text(naturalRentFloorClauses[0]) } },
     { ...row, isRestrictedTenant: true },
     { ...row, cells: { ...row.cells, name: text('受限租户明细') } },
     { ...row, cells: { ...row.cells, name: text(' ') } },
@@ -270,3 +276,171 @@ it.each(['最低可接受租金', '业主底价', '保底价', '底线租金', '
   'removes the heading and its unlabeled value from the customer brief for %s',
   text => expect(publicNarrative('## ' + text + '\n572819\n## 看房\n周五')).toBe('## 看房\n周五'),
 );
+
+function brochureQuoteResult(passages: Pick<KnowledgeCitation['passages'][number], 'sectionLabel' | 'excerpt'>[]) {
+  const buildingIds = passages.map((_, i) => '11111111-1111-4111-8111-' + String(i + 1).padStart(12, '0'));
+  const citations: KnowledgeCitation[] = buildingIds.map((buildingId, index) => ({
+    documentId: buildingId, buildingId, buildingName: ['甲楼', '乙楼'][index] ?? '楼宇' + index,
+    title: '原始楼书', submarket: null, documentType: 'brochure',
+    sourceVersion: 'a'.repeat(64), sourceSha256: 'a'.repeat(64), parserVersion: PARSER_VERSION,
+    passages: [{ chunkId: buildingId, chunkSha256: 'b'.repeat(64), locator: '交付标准',
+      pageNumber: 1, lineStart: 1, lineEnd: 2, modelAllowed: false, ...passages[index],
+    }],
+  }));
+  const input = { buildingIds, topics: ['delivery'] };
+  return brochureMatrixToQueryResult(input, buildBrochureMatrix(input, citations), citations, []);
+}
+
+it.each(colloquialRentFloorClauses)('keeps structured brochure quotes while clearing excerpts and %s', async floor => {
+  const result = brochureQuoteResult([
+    { sectionLabel: '交付标准', excerpt: '精装交付另送保洁服务。挂牌报价 350 元。' + floor + '。' },
+    { sectionLabel: '交付标准', excerpt: '毛坯交付。' },
+  ]);
+  const { name, ask, delivery } = result.table.rows[0].cells;
+  expect(new Set([...name.sourceIds, ...ask.sourceIds, ...delivery.sourceIds]).size).toBe(3);
+  expect(delivery).toMatchObject({ kind: 'text', value: expect.stringContaining(floor) });
+  expect(commercialData(result, 'client').rows).toEqual([['甲楼', '350 元', null], ['乙楼', null, null]]);
+
+  const bytes = await commercialExcel(result);
+  const book = createWorkbook();
+  await book.xlsx.load(Uint8Array.from(bytes).buffer);
+  const [detail] = book.worksheets;
+  expect(detail.getCell('A3').value).toBe('甲楼');
+  expect(detail.getCell('B3').value).toBe('350 元');
+  expect(detail.getCell('C3').value).toBeNull();
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = (await Promise.all(zip.file(/\.xml$/).map(file => file.async('string')))).join('');
+  const narrative = '公开最低报价 350 元。' + floor + '。加班空调最低起计时长为 2 小时。';
+  const { html } = await briefPdfHtml(result, '挂牌报价', narrative);
+  expect(html).toContain('甲楼</td><td>350 元</td>');
+  expect(html).toContain('加班空调最低起计时长为 2 小时');
+  for (const rendered of [xml, html]) {
+    expect(rendered).not.toMatch(/211\s*元|另送保洁|毛坯交付|原始楼书/);
+    expect(rendered).not.toMatch(clientCopyPlaceholder);
+  }
+});
+
+it('discards marked floors and ambiguous quotes in Excel cells and PDF prose', async () => {
+  const acrossLines = [
+    'Listed rent is CNY 350 and 211.\nThe latter is the lowest acceptable rent.',
+    '挂牌报价 350 和 211 元。\n后者是能签的最低水平。',
+  ];
+  const remarks = [...explicitRentFloorClauses, ...ambiguousMixedQuotes, ...crossSentenceFloorReferences, ...acrossLines];
+  const safeRemark = '挂牌报价 350 元/㎡/月。最低起租面积 100 平方米。加班空调最低起计时长为 2 小时。';
+  const rows = remarks.map((remark, index) => ({
+    ...mixedQuoteData.table.rows[0],
+    entityId: String(index),
+    cells: { ...mixedQuoteData.table.rows[0].cells, value: { kind: 'text' as const, sourceIds: [], value: remark + '\n' + safeRemark } },
+  }));
+  const result = { ...mixedQuoteData, table: { ...mixedQuoteData.table, rows } };
+  const book = createWorkbook();
+  await book.xlsx.load(Uint8Array.from(await commercialExcel(result)).buffer);
+  for (const i of rows.keys()) {
+    const row = book.worksheets[0].getRow(i + 3);
+    expect(row.getCell(1).value).toBe('写字楼1');
+    expect(row.getCell(2).value).toBe(301);
+    expect(row.getCell(4).value).toBe(safeRemark);
+  }
+  const { html } = await briefPdfHtml(result, '报价对比', [...remarks, safeRemark].join('\n'));
+  expect(html).toContain(safeRemark);
+  expect(html).not.toMatch(/\b211\b/);
+  expect(html).not.toMatch(clientCopyPlaceholder);
+});
+
+it.each([
+  '严禁外传', '不得对外披露', '仅限内部', '**严 禁 外 传**', 'Do not disclose',
+  '保密资料', '内部保密', '机密', '内部资料', '严禁对外传播', 'Confidential', 'Internal Only', 'Do Not Distribute',
+])(
+  'blocks the same disclosure warning in brochure section titles and passage bodies (%s)', async warning => {
+    const result = brochureQuoteResult([
+      { sectionLabel: '挂牌报价', excerpt: '挂牌报价 350 元。' },
+      { sectionLabel: warning, excerpt: '挂牌报价 211 元。' },
+      { sectionLabel: '挂牌报价', excerpt: warning + '\n挂牌报价 211 元。' },
+    ]);
+    expect(result.sources.filter(source => source.field === 'public_asking_quote').map(source => source.rawValue))
+      .toEqual(['350 元']);
+    const book = createWorkbook();
+    await book.xlsx.load(Uint8Array.from(await commercialExcel(result)).buffer);
+    const [detail] = book.worksheets;
+    expect(detail.getCell('B3').value).toBe('350 元');
+    expect(detail.getCell('B4').value).toBeNull();
+    expect(detail.getCell('B5').value).toBeNull();
+    const { html } = await briefPdfHtml(result, '挂牌报价', '');
+    expect(html).toContain('甲楼</td><td>350 元</td>');
+    expect(html).not.toContain('211 元');
+  },
+);
+
+it('retains the delta only if the baseline actually reaches the client table', () => {
+  const table = {
+    id: 'calculate_lease_economics',
+    columns: [data.table.columns[0], { key: 'deltaVsFirst', label: '较首方案差额（负为节省）', unit: 'CNY' }],
+    rows: data.table.rows.slice(0, 2).map(({ entityId, cells }) => ({
+      entityId, cells: { name: cells.name, deltaVsFirst: cells.ask },
+    })),
+  };
+  expect(commercialData({ ...data, table }, 'client').rows).toEqual([['甲座', 0], ['乙座', 8]]);
+  const rows = [{ ...table.rows[0], classification: 'confidential' }, table.rows[1]];
+  const filtered = commercialData({ ...data, table: { ...table, rows } }, 'client');
+  expect(filtered.columns.map(column => column.key)).toEqual(['name']);
+  expect(filtered.rows).toEqual([['乙座']]);
+});
+
+it.each([
+  ...internalPriceLabels, '挂牌报价 350 元。内部租金 211 元。', '内部装修成本', '内部装修的预估成本',
+  '仅作内 部 试 算', '内部邮件商定的备选',
+])('suppresses a lease economics option labelled %s and its baseline delta', async privateLabel => {
+  const publicLabels = ['乙楼内部空间可灵活分割', '内部楼梯', '内部装修', '内部电梯', '内部采光', '内部配套'];
+  const labels = [privateLabel, ...publicLabels];
+  const sources: QueryResult['sources'] = labels.map((rawValue, index) => ({
+    id: 'label-' + index, entityId: 'option-' + index, recordId: 'option-' + index,
+    table: 'lease_economics_input', field: 'label', recordVersion: 'calculator/1',
+    rawValue, unit: 'text', period: null, recordedAt: null, businessAsOf: null, verification: 'database_only', original: null,
+  }));
+  const amount = (numeric: number) => ({ kind: 'number' as const, sourceIds: [],
+    value: { numeric, exact: { numerator: String(numeric), denominator: '1' } } });
+  const result: QueryResult = { ...data, sources, table: {
+    id: 'calculate_lease_economics',
+    columns: [
+      { key: 'name', label: '方案 / 楼宇', unit: null },
+      { key: 'faceMonthlyRent', label: '表观月租金', unit: 'CNY/m2/month' },
+      { key: 'deltaVsFirst', label: '较首方案差额（负为节省）', unit: 'CNY' },
+    ],
+    rows: sources.map((source, index) => ({
+      entityId: source.entityId!,
+      cells: {
+        name: { kind: 'text', value: labels[index], sourceIds: [source.id] },
+        faceMonthlyRent: amount(index ? 350 : 211),
+        deltaVsFirst: amount(index ? 139 : 0),
+      },
+    })),
+  } };
+  expect(commercialData(result, 'internal').rows[0]).toEqual([privateLabel, 211, 0]);
+  expect(commercialData(result, 'client').rows).toEqual(publicLabels.map(label => [label, 350]));
+  const book = createWorkbook();
+  await book.xlsx.load(Uint8Array.from(await commercialExcel(result)).buffer);
+  const [detail] = book.worksheets;
+  expect(detail.rowCount).toBe(publicLabels.length + 2);
+  expect(detail.getCell('A3').value).toBe(labels[1]);
+  expect(detail.getCell('B3').value).toBe(350);
+  expect(detail.getCell('C2').value).toBeNull();
+  const { html } = await briefPdfHtml(result, '费用对比', '');
+  expect(html).toContain(labels[1] + '</td><td class="n">350</td>');
+  expect(html).not.toMatch(/\b211\b|较首方案差额（负为节省）/);
+  const unlabeledSources = {
+    ...result,
+    sources: sources.slice(1),
+    table: { ...result.table, rows: [{ ...result.table.rows[0], cells: {
+      ...result.table.rows[0].cells, name: { kind: 'text' as const, value: privateLabel, sourceIds: [] },
+    } }, ...result.table.rows.slice(1)] },
+  };
+  expect(commercialData(unlabeledSources, 'client').rows).toEqual(publicLabels.map(label => [label, 350]));
+});
+
+
+it('derives explicit client briefs from the approved rows even if a caller supplies contradictory prose', async () => {
+  const { html } = await briefPdfHtml(data, '对比', 'Recommend unverified Tower X for CNY 123,456.', undefined, 'client', true);
+  expect(html).not.toMatch(/Tower X|123,456|\p{Script=Han}/u);
+  expect(html).toContain('lowest reported');
+  expect(html).toContain('contiguous space');
+});

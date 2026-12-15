@@ -9,7 +9,8 @@ import { mediaSnapshot } from '@/src/lib/media-library/catalog';
 import { requiresPitchSourceReplay } from './source-replay';
 import { layoutPitchPage } from './themes';
 import { COLLIERS_LOGO_PATH, colliersIconIds, colliersIconPath } from '@/src/lib/presentation/colliers-brand';
-import { paginatePitchTimelines } from './visual-audit';
+import { fitPitchExport, paginatePitchTimelines } from './visual-audit';
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 
 export function cleanPitchXmlText(text: string) {
   // Strip invalid XML 1.0 code points, including lone surrogates, without changing astral characters.
@@ -52,9 +53,15 @@ const defaultClientImages: PitchClientImages = {
 
 export function clientExportDeck(deck: PitchDeck, images = defaultClientImages) {
   if (requiresPitchSourceReplay(deck) || deck.privateBrief || deck.modelWithheld) return;
-  const slides = deck.slides.flatMap(page => publicClientPitchSlide(clientSlidePhotos(page, deck.language, images)) ?? []);
+  const slides = deck.slides.flatMap(page => {
+    const stripped = publicClientPitchSlide(clientSlidePhotos(page, deck.language, images));
+    if (!stripped) return [];
+    // Client file input has no verified server receipt for a locked release.
+    const provenance = stripped.provenance === 'official_locked' ? 'unverified' : stripped.provenance;
+    return [normalizePitchSlideSource({ ...stripped, provenance }, deck.language)];
+  });
   if (!slides.length) return;
-  const title = publicClientPitchText(deck.title) ?? slides[0].title;
+  const title = publicClientPitchText(normalizePitchSourceCopy(deck.title, undefined, deck.language)) ?? slides[0].title;
   const result = pitchDeckSchema.safeParse({
     title, themeId: deck.themeId, language: deck.language, scenario: deck.scenario, tone: deck.tone, slides,
   });
@@ -121,7 +128,7 @@ export function preparePitchExportDeck(input: PitchDeck, options: PitchExportOpt
     return slide;
   });
   const pages = (safe.scenario === 'general-business' || safe.scenario === 'general-document') ? distinctDocumentTimelines(slides) : slides;
-  const output = pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(safe.title), slides: pages }));
+  const output = fitPitchExport(pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(safe.title), slides: pages })));
   if (options.edition === 'client' && (unsafeClientCopy(output) || hasRestrictedPublishedPitchCopy(output)
     || JSON.stringify(sanitizeForClientEdition(output)) !== JSON.stringify(output)
     || /Sensitive data removed|图表数据待核对|Chart data unavailable/.test(JSON.stringify(output)))) throw Error('PITCH_CLIENT_RESTRICTED');

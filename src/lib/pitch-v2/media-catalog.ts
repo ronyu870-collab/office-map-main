@@ -1,3 +1,4 @@
+import { isNonOfficePitchScenario } from './scenarios';
 import { mediaAssetAlt, type MediaAsset } from '@/src/lib/media-library/catalog';
 import { colliersBrandAssets } from '@/src/lib/presentation/colliers-brand';
 import type { PitchScenario } from './outline-types';
@@ -71,6 +72,8 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   authorized?: PitchMedia;
 }): PitchMedia {
   if (authorized) return authorized;
+  if (isNonOfficePitchScenario(scenario)) return use === 'closing' ? pitchPhotos.colliersWaves
+    : use === 'cover' ? pitchPhotos.colliers3dBlue : pitchPhotos.colliersRings;
   if (use === 'closing') return pitchPhotos.closing;
   if (use === 'divider') return pitchPhotos.divider;
   const market = /望京|酒仙桥|Wangjing/i.test(submarket) ? pitchPhotos.wangjing

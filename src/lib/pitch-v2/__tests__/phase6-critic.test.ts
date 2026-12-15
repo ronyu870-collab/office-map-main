@@ -211,7 +211,7 @@ describe('critic model projection', () => {
 
   it('allows standard public quarterly headings and metric labels without admitting arbitrary private values', async () => {
     const page: PitchSlide = { id: 'market', kind: 'market-overview', variant: 'pulse-submarkets', title: '市场概览',
-      sourceNote: '高力国际正式季度数据 · 2026-Q3', metrics: [{ label: '空置率', value: 'Sentinel Private Value' },
+      provenance: 'official_locked', sourceKind: 'market', sourcePeriods: ['2026-Q3'], metrics: [{ label: '空置率', value: 'Sentinel Private Value' },
         { label: '净吸纳量', value: '7654321' }, { label: '秘密条款名称', value: 'hidden-value' }],
       submarkets: ['Confidential Location A', 'Confidential Location B'].map(name => ({ name, rent: '79', vacancy: '私有内部指标', supply: '66', signal: '私人' })),
       trends: [{ trend: 'Secret Trend A', impact: 'Internal Impact' }, { trend: 'Secret Trend B', impact: 'Internal Impact' }], takeaway: 'Hidden Market Conclusion' };

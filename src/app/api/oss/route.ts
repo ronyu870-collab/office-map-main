@@ -95,7 +95,7 @@ async function verifyUser(request: Request, purpose: 'identity' | 'business-read
 }
 
 function canManage(role: string): boolean {
-  return role === 'admin' || role === 'super_admin';
+  return role === 'admin';
 }
 
 function requireUser(request: Request) {

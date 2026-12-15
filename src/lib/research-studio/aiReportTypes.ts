@@ -1,5 +1,5 @@
 import type { BrochureMatrix, EvidenceReference, ToolTablePayload } from '@/src/features/colliers-ai/client/types';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 
 export type AiReportRichVisual = {
   id: string;

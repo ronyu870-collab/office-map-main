@@ -382,6 +382,18 @@ it('charges a fixed budget for each image part while estimating text normally', 
   expect(estimateRequestTokens(makeBody('', image))).toBeGreaterThan(1_000_000);
 });
 
+it('counts large padded images once without exempting malformed or non-image payloads', () => {
+  const body = (url: string) => JSON.stringify({ messages: [{ content: [{ type: 'image_url', image_url: { url } }] }] });
+  const bytes = 'A'.repeat(4 * 1024 * 1024 - 4);
+  const image = 'data:image/webp;base64,' + bytes;
+  const expected = estimateRequestTokens(body('')) + 2000;
+  for (const tail of ['AA+/', 'AA+=', 'AA==']) expect(estimateRequestTokens(body(image + tail))).toBe(expected);
+  for (const url of [image + 'A===', image + 'A=A=', image + 'AA$=', 'data:text/plain;base64,' + bytes]) {
+    expect(estimateRequestTokens(body(url))).toBeGreaterThan(1_000_000);
+  }
+  expect(estimateRequestTokens(body('data:image/png;base64,=='))).toBeLessThan(2000);
+});
+
 it('pins vision to a live Flash registration with reasoning off and one attempt', async () => {
   const db = fixture(), actor = identity();
   publishModels(db);

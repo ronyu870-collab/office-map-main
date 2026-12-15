@@ -65,6 +65,7 @@ it('parses and embeds the version-bound Markdown using the real phase 0.8 pipeli
   let chunks: {text:string;embedding:number[]}[]=[]
   mock.rpc.mockImplementation((name,args)=>{
     if(name==='unified_permission_context')return {data:permissionFixture()}
+    if(name==='admin_ledger_read_v1')return {data:{items:[{id,revision,linked:true}]}}
     if(name==='admin_ledger_write_v1'){
       transitions.push(args.p_action)
       return {data:{id,version:hash,sha256:hash,job:id}}
@@ -83,6 +84,20 @@ it('parses and embeds the version-bound Markdown using the real phase 0.8 pipeli
   expect(chunks[1].text).toContain('标准层两千平方米')
   expect(chunks[0].embedding).toHaveLength(1024)
   expect(mock.download).not.toHaveBeenCalled()
+})
+it('refuses to start an indexing job for a PDF without Markdown', async () => {
+  mock.rpc.mockImplementation(name => ({ data: name === 'unified_permission_context' ? permissionFixture()
+    : { items: [{ id, revision, linked: false, mime_type: 'application/pdf' }] } }))
+  const result = await ledger.PATCH(request({ action: 'index', id, revision }))
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/请先关联 Markdown/)
+  expect(mock.rpc.mock.calls.map(([name]) => name)).toEqual(['unified_permission_context', 'admin_ledger_read_v1'])
+  expect(mock.identity).not.toHaveBeenCalled()
+  expect(mock.download).not.toHaveBeenCalled()
+  mock.rpc.mockClear()
+  const forged = await ledger.PATCH(request({ action: 'index', id, revision, mode: 'offline' }))
+  expect(forged.status).toBe(400)
+  expect(mock.rpc.mock.calls.map(([name]) => name)).toEqual(['unified_permission_context'])
 })
 it('refuses cross-document Markdown reads and supports a scoped storage preview',async()=>{
   const detail={id,building_id:building,markdown_storage_path:building+'/'+randomUUID()+'/notes.md'}

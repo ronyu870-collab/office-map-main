@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { officeGeometry, officeTableInset } from './office-geometry';
 import { pitchOfficeSeries } from './chart-safety';
 import { designSpec, safeTextWidth, safeOfficeFonts } from '../shared-intelligence/design/spec';
@@ -19,7 +20,7 @@ import { pitchCopy } from './locale';
 import { cleanPitchXmlText, layoutPitchExportPage, preparePitchExportDeck, type PitchExportOptions } from './export-content';
 import { readBoundedBody } from '@/src/lib/media-library/bounded-body';
 import { isMediaImageUrl } from '@/src/lib/media-library/urls';
-import { localPitchImagePath, maxPitchImageBytes, pitchDataImage, pitchMediaFallback, UnsafePitchImagePath } from './image-source';
+import { localPitchImagePath, maxPitchImageBytes, pitchDataImage, pitchImageFormat, pitchMediaFallback, UnsafePitchImagePath } from './image-source';
 
 const hex = (color: string) => color.slice(1);
 const inches = (points: number) => points / 72;
@@ -74,9 +75,7 @@ async function downloadPitchImage(src: string, timeout: number): Promise<RemoteP
     if (error instanceof TypeError || ['AbortError', 'TimeoutError'].includes(error?.name)) throw new RetryablePitchImageError();
     throw error;
   }));
-  const signature = format === 'webp' ? buffer.toString('latin1', 0, 4) === 'RIFF' && buffer.toString('latin1', 8, 12) === 'WEBP'
-    : format === 'jpeg' ? buffer.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
-      : buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const signature = pitchImageFormat(buffer) === format;
   const decoder = sharp(buffer, { limitInputPixels: 32_000_000, failOn: 'warning' });
   if (!signature || (await decoder.metadata()).format !== format) {
     throw new Error('素材库图片内容与声明的格式不一致');
@@ -134,7 +133,9 @@ export async function readPitchImage(src: string, deadline?: number) {
     }
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.toString('base64') !== match[2] || buffer.length > maxPitchImageBytes) throw new Error('图片编码无效或过大');
-    return { buffer, format: match[1].toLowerCase() };
+    const format = pitchImageFormat(buffer);
+    if (!format) throw new Error('图片内容必须为 PNG、JPEG 或 WebP');
+    return { buffer, format };
   }
 
   if (isMediaImageUrl(src)) return readRemotePitchImage(src, deadline);
@@ -218,7 +219,7 @@ async function renderPitchExportImage(
   const { buffer, format } = await readPitchImage(src, remoteDeadline);
   const input = sharp(buffer, { limitInputPixels: 32_000_000, failOn: 'warning' });
   const metadata = await input.metadata();
-  if (!['png', 'jpeg', 'webp'].includes(metadata.format ?? '') || (format && format !== metadata.format)) {
+  if (!metadata.format || pitchImageFormat(buffer) !== metadata.format || (format && format !== metadata.format)) {
     throw new Error('图片内容必须为 PNG、JPEG 或 WebP');
   }
   const fit = media.fit ?? 'cover';
@@ -534,19 +535,48 @@ function groupDiagramShapes(xml: string, { box, count, chart }: NativeDiagramGro
   return xml.slice(0, first) + group + xml.slice(last.index + last[0].length);
 }
 
+export function pitchEmbeddedImage(data: Buffer) {
+  const format = pitchImageFormat(data);
+  // renderPitchExportImage decodes WebP and encodes JPEG or PNG before this boundary.
+  if (!format || format === 'webp') throw Error('INVALID_PITCH_EMBEDDED_IMAGE');
+  return `data:image/${format};base64,${data.toString('base64')}`;
+}
+
+// PptxGenJS names background parts .png regardless of the data URI. Rebind
+// relationships from the actual encoded bytes, including master backgrounds.
+async function normalizeOfficeMedia(zip: JSZip) {
+  const renamed = new Map<string, string>();
+  for (const file of zip.file(/^ppt\/media\/[^/]+$/)) {
+    const bytes = await file.async('uint8array');
+    const format = pitchImageFormat(bytes);
+    if (!format || format === 'webp') throw Error('INVALID_PITCH_EMBEDDED_IMAGE');
+    const name = path.posix.basename(file.name);
+    const target = name.replace(/\.[^.]+$/, format === 'jpeg' ? '.jpg' : '.png');
+    if (name === target) continue;
+    if (zip.file('ppt/media/' + target)) throw Error('PITCH_MEDIA_NAME_CONFLICT');
+    zip.file('ppt/media/' + target, bytes);
+    zip.remove(file.name);
+    renamed.set(name, target);
+  }
+  return (xml: string) => xml.replace(/((?:Target|PartName)="[^"]*\/media\/)([^/"]+)"/g,
+    (_, prefix: string, name: string) => prefix + (renamed.get(name) ?? name) + '"');
+}
+
 async function packPitchPptx(bytes: Uint8Array, diagrams: ReadonlyMap<string, NativeDiagramGroup>,
   chartStyles: ReadonlyMap<number, readonly (NativeChartStyle | undefined)[]>, themeId: PitchDeck['themeId']) {
   const zip = await JSZip.loadAsync(bytes);
+  const rebind = await normalizeOfficeMedia(zip);
   const chartColors = await nativeChartParts(zip, chartStyles);
   const xmlParts = zip.file(/\.(?:xml|rels)$/i);
   await Promise.all(xmlParts.map(async file => {
-    const xml = await file.async('string');
+    const content = await file.async('string');
+    const xml = file.name.endsWith('.rels') || file.name === '[Content_Types].xml' ? rebind(content) : content;
     // PptxGenJS 4.0.1 repeats the paragraph properties before every formatted run.
     // DrawingML permits one a:pPr at the start of a paragraph, before its runs.
     const sanitized = safeOfficeFonts(cleanPitchXmlText(xml)).replaceAll('typeface="PingFang SC"', 'typeface="Microsoft YaHei"');
     if (file.name === '[Content_Types].xml') {
       // The writer declares one master per slide even when all slides share a single master.
-      zip.file(file.name, sanitized.replace(/<Override PartName="\/([^"]+)"[^>]*\/>/g,
+      zip.file(file.name, sanitized.replaceAll('ContentType="image/jpg"', 'ContentType="image/jpeg"').replace(/<Override PartName="\/([^"]+)"[^>]*\/>/g,
         (entry, part: string) => zip.file(part) ? entry : ''));
       return;
     }
@@ -606,7 +636,7 @@ async function packPitchPptx(bytes: Uint8Array, diagrams: ReadonlyMap<string, Na
         return attr;
       });
     }
-    if (xml !== packed) zip.file(file.name, packed);
+    if (content !== packed) zip.file(file.name, packed);
   }));
   // PowerPoint for Mac repairs packages when the slide and notes masters own
   // the same theme part. Give the notes master its own copy of the final palette.
@@ -627,13 +657,14 @@ async function packPitchPptx(bytes: Uint8Array, diagrams: ReadonlyMap<string, Na
 
 export async function exportPitchV2Pptx(deck: PitchDeck, options: PitchExportOptions = {}): Promise<Uint8Array> {
   const model = preparePitchExportDeck(deck, options);
-  const pptx = await createOfficePresentation({ author: 'Colliers PPT Studio', title: plainPitchText(model.title), subject: pitchCopy(model.language, '商务演示', 'Business presentation'), font: model.language === 'en' ? latin : zh });
+  const pptx = await createOfficePresentation({ author: 'Colliers PPT Studio', title: plainPitchText(normalizePitchSourceCopy(model.title, undefined, model.language)), subject: pitchCopy(model.language, '商务演示', 'Business presentation'), font: model.language === 'en' ? latin : zh });
   pptx.defineLayout({ name: 'PITCH_WIDE', width: inches(pitchCanvas.width), height: inches(pitchCanvas.height) });
   pptx.layout = 'PITCH_WIDE';
   const remoteDeadline = createPitchRemoteImageBudget();
   const diagrams = new Map<string, NativeDiagramGroup>();
   const chartStyles = new Map<number, (NativeChartStyle | undefined)[]>();
-  for (const [index, data] of model.slides.entries()) {
+  for (const [index, original] of model.slides.entries()) {
+    const data = normalizePitchSlideSource(original, model.language);
     const page = layoutPitchExportPage(model, data, index, options);
     const slide = pptx.addSlide();
     slide.background = { color: hex(page.palette.canvas) };
@@ -661,7 +692,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck, options: PitchExportOpt
       const canvas = await sharp({ create: { width: pitchCanvas.width * 2, height: pitchCanvas.height * 2,
         channels: 3, background: page.palette.canvas } }).composite([{ input: layer, left: Math.round(box.x * 2),
         top: Math.round(box.y * 2) }]).jpeg({ quality: 94 }).toBuffer();
-      slide.background = { data: 'data:image/jpeg;base64,' + canvas.toString('base64') };
+      slide.background = { data: pitchEmbeddedImage(canvas) };
     }
     const group = page.diagram ?? (editableChart?.kind === 'chart' && chartParts?.length
       ? { box: editableChart.box, marks: chartParts } : undefined);
@@ -759,7 +790,7 @@ export async function exportPitchV2Pptx(deck: PitchDeck, options: PitchExportOpt
             });
             break;
           }
-          slide.addImage({ ...toInches(project(image.box)), data: `data:image/${mark.logo ? 'png' : 'jpeg'};base64,${image.data.toString('base64')}`, altText: mark.media.alt });
+          slide.addImage({ ...toInches(project(image.box)), data: pitchEmbeddedImage(image.data), altText: mark.media.alt });
           break;
         }
         case 'table': addTable(slide, mark, page); break;

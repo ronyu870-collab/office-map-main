@@ -4,8 +4,8 @@ import type { z } from 'zod';
 import {
   accessPolicy, delivery, type BusinessQueryContext, type QueryResult,
 } from '@/src/lib/business-core';
-import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
-import { Decimal } from '@/src/lib/intelligence/query/decimal';
+import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
 import { resultBarChart } from './barChart';
 import { readDigest, requireCatalog } from './project';
 import { asNumber, numberCell } from './quarterlyAnalysis';
@@ -14,6 +14,16 @@ import type { toolSchemas } from './schemas';
 const DAYS_PER_RENT_MONTH = Decimal.fraction(BigInt(365), BigInt(12));
 const ONE = Decimal.fraction(BigInt(1), BigInt(1));
 const HUNDRED = Decimal.fraction(BigInt(100), BigInt(1));
+const ECONOMICS_REGISTRY = 'colliers-ai-economics/1';
+const DELTA_LABEL = '较首方案差额（负为节省）';
+
+/** Compare receipts across the label change without editing signed result data. */
+export function normalizeHistoricalLeaseEconomicsLabel<T extends Pick<QueryResult, 'registryVersion' | 'table'>>(result: T): T {
+  if (result.registryVersion !== ECONOMICS_REGISTRY || result.table.id !== 'calculate_lease_economics') return result;
+  const columns = result.table.columns.map(column =>
+    column.key === 'deltaVsFirst' && column.label === '较首方案多支出' ? { ...column, label: DELTA_LABEL } : column);
+  return { ...result, table: { ...result.table, columns } };
+}
 
 function toDecimal(value: number): Decimal {
   // Use full JS number string (never silently rounding inputs); reject scientific notation outside Decimal.parse if invalid.
@@ -149,7 +159,7 @@ export async function calculateLeaseEconomics(
     { key: 'paidRent', label: '实付基本租金', unit: 'CNY' },
     { key: 'totalManagementFee', label: '全期物业费', unit: 'CNY' },
     { key: 'fitoutNet', label: '装修支出减补贴', unit: 'CNY' },
-    { key: 'deltaVsFirst', label: '较首方案多支出', unit: 'CNY' },
+    { key: 'deltaVsFirst', label: DELTA_LABEL, unit: 'CNY' },
     { key: 'nextFreeMonthSaving', label: '另争取一个月免租可省（以剩余租期为限）', unit: 'CNY' },
     { key: 'monthlyAvgOutlay', label: '月均综合支出', unit: 'CNY/month' },
     { key: 'rentFreeSaving', label: '免租与装修期合计节省', unit: 'CNY' },
@@ -168,7 +178,7 @@ export async function calculateLeaseEconomics(
     createdAt: new Date().toISOString(),
     dataVersion: readDigest(input),
     scopeFingerprint: readDigest(['calculate_lease_economics', input, authority.permissionRevision]),
-    registryVersion: 'colliers-ai-economics/1',
+    registryVersion: ECONOMICS_REGISTRY,
     operation: 'list',
     analysis: null,
     parameters: {

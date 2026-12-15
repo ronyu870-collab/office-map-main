@@ -3,6 +3,7 @@ import type { PitchLanguage } from './locale';
 import { hasExplicitPitchConstraint, pitchExplicitBoundMatches, pitchPolarityMatches } from './polarity';
 import type { VerifiedFactLedger, VerifiedPitchFact } from './fact-ledger';
 import type { PitchMarketUse } from './market-request';
+import { hasOfficialPitchWording } from './provenance';
 
 const hanNumber = '〇零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟貳參陸兩萬億半';
 const quantity = new RegExp(
@@ -492,6 +493,59 @@ export function verifiedAdvisoryCopy(input: unknown, max: number, boundary: Copy
 
 export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
   return verifiedAdvisoryCopy(input, max, boundary)?.text;
+}
+
+const titleScope = /折算净有效租金|净有效租金|(?:季度|市场|成交|挂牌|表观)租金|业主报价|季度总面积|季度空置面积|可租面积|签约面积|楼内空置|季度空置率|工作日|建筑面积|使用面积|不?含税|全租期成本|模拟(?:报价|数据)|(?:已(?:经)?|实际)(?:批准|交付|签约)|\b(?:net effective rent|asking rent|transacted rent|gross floor area|net usable area|excluding tax|including tax|executed lease|simulated quotes?)\b/giu;
+const titleAssertion = /更(?:高|低|便宜|昂贵)|最低|最高|降幅|涨幅|优于|劣于|节省|省下|降至|涨至|已(?:调价|成交|完成|达标)|\b(?:lowest|highest|cheaper|pricier|savings?|better than|worse than)\b/iu;
+const propertyStatus = /租罄|满租|停租|破产|清盘|资不抵债|资金链断裂|入驻|承租|进驻|退租|解约|倒闭|停业|复业|法拍|重整|获得|(?:已|已经|目前|现已)(?:签约|售罄|出售|交付|开业)|\b(?:fully (?:let|leased|occupied)|sold out|bankrupt(?:cy)?|insolven(?:t|cy)|(?:has )?moved in|closed down|leased by|has leased|occupies|vacated)\b/iu;
+const titleReviewAction = /(?:核对|核查|核验|核实|复核|确认|梳理|关注|检查|查验|对照|比较|对比|看房|带看|实勘|\b(?:check|verify|review|compare|inspect|tour)\b)/iu;
+const titleFraming = /优先|首轮|接下来|本轮|本页|现场|看房前|看房|带看前|带看|实勘|首先|先|请|须|需|重点|要点|关键|核心|概要|概览|一览|对比|比选|比较|解读|简析|梳理|关注事项|关注|核对|核查|核验|核实|复核|确认|检查|查验|现状|数据|指标|表现|情况|安排|建议|取舍|方案|楼宇|租赁|作为|的|为|\b(?:first|before|tour|check|verify|review|compare|inspect|summary|overview|key|points|highlights|insights|metrics|figures|building|property|of|for|the|at|is|are)\b/giu;
+const dueDiligenceTopic = /^(?:同层(?:可租)?面积|连续(?:可租)?面积|连续(?:可租)?楼层|可租面积|交付(?:时间|日期|条件|标准|范围)?|楼层|可租单元|访客动线|报价|租金|空置率|免租(?:期|条件)?|物业费|装修条件|租赁条件|(?:consecutive|contiguous) (?:floors?|area|space)|(?:available|same[- ]floor) (?:area|space)|handover(?: (?:date|timing|condition|terms))?|lease terms|vacancy rate|rent)$/iu;
+const titlePhrase = (value: string) => normalizedClause(value).replace(/[^\p{L}\p{N}]/gu, '');
+
+function scopedOfficeTitle(value: string, source: string, names: readonly string[]) {
+  const subjects = (text: string) => names.filter(name => withKnownProperties(text, [name]) !== text.normalize('NFKC'));
+  const mentioned = subjects(value);
+  const lines = copyClauses(source).filter(part => {
+    const subjectsInPart = subjects(part);
+    return mentioned.every(name => subjectsInPart.includes(name)) || names.length === 1 && subjectsInPart.length === 0;
+  });
+  const normalized = lines.map(line => titlePhrase(withKnownProperties(line, names)));
+  const text = withKnownProperties(value, names);
+  const action = titleReviewAction.test(text);
+  return copyClauses(text).every(part => {
+    // Keep an existing assertion on its source subject as a whole. A collection
+    // of terms from separate clauses cannot establish a tenant or a leasing state.
+    if (normalized.includes(titlePhrase(part))) return true;
+    if (propertyStatus.test(part)) return false;
+    const { remainder } = measuredReferences(part);
+    const clauses = remainder.replace(titleFraming, ' ').split(/[与和及、，:：|()（）/]+|\band\b/iu);
+    return clauses.every(clause => {
+      const topic = titlePhrase(clause);
+      return !topic || action && dueDiligenceTopic.test(clause.trim()) || normalized.some(line => line.includes(topic));
+    });
+  });
+}
+
+/** A headline can summarize the current slide while its underlying facts stay intact. */
+export function refineTitleCopy(next: unknown, original: string, maxLength: number, evidence: string,
+  factLedger: VerifiedFactLedger, language?: PitchLanguage) {
+  if (typeof next !== 'string' || /[\r\n]/.test(next)) return;
+  const value = next.trim();
+  if (!value || value === original.trim() || value.length > maxLength || !safeModelCopy(value, { language })) return;
+  const source = [original, evidence].filter(Boolean).join('\n');
+  if (hasOfficialPitchWording(value) && !hasOfficialPitchWording(source)) return;
+  const withoutNames = withKnownProperties(value, factLedger.propertyNames);
+  const known = normalizedClause(source);
+  const scopes = new Set([...source.matchAll(titleScope)].map(([scope]) => normalizedClause(scope)));
+  const action = titleReviewAction.test(withoutNames);
+  if ([...withoutNames.matchAll(titleScope)].some(([scope]) => !scopes.has(normalizedClause(scope))
+    && !(action && dueDiligenceTopic.test(scope)))) return;
+  if ((titleAssertion.test(withoutNames) || qos.test(withoutNames) || upChange.test(withoutNames)
+    || downChange.test(withoutNames) || quantityRelation(withoutNames)) && !known.includes(normalizedClause(value))) return;
+  if ((factLedger.office || factLedger.propertyNames.length || officePitchContent.test(original))
+    && !scopedOfficeTitle(value, trustedCopyEvidence(source), factLedger.propertyNames)) return;
+  return ledgerCopy(value, source, factLedger, true) !== undefined ? value : undefined;
 }
 
 /** Validate edits against the original slot, never against another page's prose. */

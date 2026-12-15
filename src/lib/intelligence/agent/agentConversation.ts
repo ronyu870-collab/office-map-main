@@ -1,21 +1,21 @@
 import { rankResultFromArchive, rankingSourceSchema, type RankingSource } from './rankingIntent';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import type { AuditKeys } from '../query/auditStore';
-import { decryptAuditContent, redactSubmittedCredentials } from '../query/auditCrypto';
-import { loadDataAuthority, type DataAuthority, type VerifiedQueryIdentity } from '../query/serverAuthority';
-import { unsealHistoryToken } from '../query/historyToken';
-import { readOwnResult, recoverOwnResult } from '../query/recovery';
-import { resultViewSchema } from '../query/presentation';
-import type { QueryConversation } from '../query/conversationProtocol';
-import { parseQueryPlan, type QueryPlan } from '../query/plan';
-import { chartContextSchema } from '../query/chartProtocol';
-import type { QueryResult } from '../query/result';
+import type { AuditKeys } from '../../shared-intelligence/operations/query-audit/auditStore';
+import { decryptAuditContent, redactSubmittedCredentials } from '../../shared-intelligence/operations/query-audit/auditCrypto';
+import { loadDataAuthority, type DataAuthority, type VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
+import { unsealHistoryToken } from '../../shared-intelligence/conversation/historyToken';
+import { readOwnResult, recoverOwnResult } from '../../shared-intelligence/operations/query-audit/recovery';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
+import type { QueryConversation } from '../../shared-intelligence/conversation/conversationProtocol';
+import { parseQueryPlan, type QueryPlan } from '../../business-core/queries/plan';
+import { chartContextSchema } from '../../shared-intelligence/delivery/query-results/chartProtocol';
+import type { QueryResult } from '../../business-core/queries/result';
 import { exportContextSchema } from './toolRegistry';
-import { authorizeConversationPlan } from '../query/conversationStore';
+import { authorizeConversationPlan } from '../../shared-intelligence/conversation/conversationStore';
 import { agentMemorySchema, type AgentMemory } from './agentMemory';
-import { parseSemanticContext, type SemanticContext } from '../query/semanticPlanner';
-import type { AnswerSelection } from '../query/answerSelection';
+import { parseSemanticContext, type SemanticContext } from '../../business-core/queries/semanticPlanner';
+import type { AnswerSelection } from '../../shared-intelligence/operations/query-audit/answerSelection';
 
 export const AGENT_CONVERSATION_PROTOCOL = 'colliers-agent-conversation/1';
 const eventSchema = z.object({ request_id: z.uuid(), event_id: z.uuid(), sequence: z.number().int().positive(),

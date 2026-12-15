@@ -5,8 +5,8 @@ import { ArrowRight, CheckCircle2, House } from 'lucide-react';
 import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
-import { preserveEditedPages, retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
-import { runPerSlide } from '@/src/lib/pitch-v2/per-slide-runner';
+import { canRegeneratePitchSlide, preserveEditedPages, retainsRegeneratedPitchSource, retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
+import { orderPitchRegeneration, runPitchDeckPages } from '@/src/lib/pitch-v2/per-slide-runner';
 import { pitchHandoffPrompt } from '@/src/lib/pitch-v2/handoff';
 import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
@@ -35,7 +35,7 @@ import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { isNonOfficePitchScenario, type NonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
 import { PitchGenerationPreview, PitchStudioV2Preview } from './PitchStudioV2Preview';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
-import { pitchHeaders, pitchRefineStream, pitchRequest } from './client';
+import { pitchHeaders, pitchPrepareRegeneration, pitchRefineStream, pitchRequest } from './client';
 import styles from './workbench.module.css';
 
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
@@ -125,10 +125,12 @@ function clearStaleInternalSource(draft: PitchDraftContent): PitchDraftContent {
   });
   if (stalePlan || staleDeck) {
     return { ...draft, ...clearedOfficeSource, selectedScenario: scenario, step: 'brief', interview: undefined, plan: undefined,
-      deck: undefined, activeSlideId: undefined, generatedFrom: undefined, refineHistory: undefined, matchesPlan: false };
+      deck: undefined, activeSlideId: undefined, generatedFrom: undefined, regenerationCheckpoint: undefined,
+      refineHistory: undefined, matchesPlan: false };
   }
   // Older drafts can carry an interview (including its prepared request) across scenarios.
   return { ...draft, ...clearedOfficeSource, selectedScenario: scenario, interview: undefined,
+    regenerationCheckpoint: undefined,
     plan: draft.plan && internalOutline(draft.plan, scenario),
     generatedFrom: draft.generatedFrom && internalOutline(draft.generatedFrom, scenario),
     language: draft.language ?? draft.interview?.language ?? draft.handoff?.language,
@@ -470,6 +472,9 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
 
   const edit = useCallback((patch: Partial<PitchDraftContent>, saveNow = false, replace?: PitchDraftContent) => {
     if (patch.step && patch.step !== draftRef.current.step) draftUndo.current = { before: [], after: [] };
+    if (!replace && ('deck' in patch || 'plan' in patch || patch.briefChanged || 'attachments' in patch)) {
+      patch = { regenerationCheckpoint: undefined, ...patch };
+    }
     const next = replace ?? { ...draftRef.current, ...patch };
     draftRef.current = next;
     pending.current = next;
@@ -657,7 +662,8 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
           return;
         }
         store.acceptDraftVersion(lookup.draft,lookup.revision);
-        await store.saveDraft({...item,title,deck:item.deck && {...item.deck,title},plan:item.plan && {...item.plan,title,manualTitle:true}});
+        await store.saveDraft({...item,title,regenerationCheckpoint:undefined,deck:item.deck && {...item.deck,title},
+          plan:item.plan && {...item.plan,title,manualTitle:true}});
         watchCloudWrite(id);
       }
       if (action === 'copy' && id) {
@@ -764,15 +770,20 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   }, []);
 
   async function generate(current: PitchDraftContent, plan: PitchOutlinePlan, signal: AbortSignal, guided = false) {
-    const priorDeck = current.deck?.slides.some(page => page.locked) ? pitchDeckSchema.parse(current.deck) : undefined;
-    const resume = current.deck && current.deck.slides.length <= plan.slides.length && !current.matchesPlan && !current.briefChanged
+    const resumeInitial = !current.regenerationCheckpoint && current.deck && current.deck.slides.length <= plan.slides.length
+      && !current.matchesPlan && !current.briefChanged
       && current.deck.generation?.targetPageCount === plan.slides.length
       && JSON.stringify(pitchOutlinePlanSchema.safeParse(current.generatedFrom).data) === JSON.stringify(pitchOutlinePlanSchema.parse(plan)) ? current.deck : undefined;
-    if (current.deck && !resume && !window.confirm(priorDeck ? '按新大纲更新未锁定页面，保留锁页和原位置。继续生成？'
+    const revised = current.deck && !resumeInitial ? pitchDeckSchema.parse(current.deck) : undefined;
+    const retained = revised?.slides.filter(page => !canRegeneratePitchSlide(page)) ?? [];
+    const retainedDeck = revised && retained.length ? { ...revised, slides: retained } : undefined;
+    const checkpoint = revised && current.regenerationCheckpoint;
+    if (revised && !checkpoint && !window.confirm(retainedDeck ? '按新大纲更新未锁定页面，保留锁页和原位置。继续生成？'
       : '按新大纲更新成稿，保留未改动页的精修内容。继续生成？')) return;
     const scenario = current.selectedScenario ?? plan.scenario ?? draftScenario(current);
-    const confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
+    let confirmed = isNonOfficePitchScenario(scenario) ? internalOutline(plan, scenario) : { ...plan };
     if (scenario === 'general-business') confirmed.documentMode = plan.documentMode ?? briefSource(current).documentMode ?? 'enrich';
+    if (revised) confirmed = orderPitchRegeneration(confirmed, revised, current.generatedFrom);
     setStage(scenario === 'general-business' ? confirmed.documentMode === 'faithful' ? '正在按原稿排版…' : 'AI 正在充实内容并排版…'
       : guided ? '正在生成整套 PPT…' : '正在核对资料、生成方案…');
     generatedSelection.current = undefined;
@@ -792,54 +803,66 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
         setGeneratingDeck(previous => previous && { ...previous, pages: new Map(previous.pages).set(event.slideId, event) });
       }
     };
-    let generated = priorDeck && !resume ? pitchDeckSchema.parse(await pitchRequest('generate', {
-      plan: confirmed, deck: priorDeck, regenerateLocked: true, applyEditedOutline: true,
-    }, signal, event => { if (event.type !== 'done' && event.type !== 'error') progress(event); }))
-      : await runPerSlide({
-        plan: confirmed, signal, resume, onProgress: progress,
-        generate: (page, signal) => pitchRequest('generate-slide', page, signal),
-        checkpoint: async deck => {
-          if (draftRef.current.id !== current.id) throw Error('草稿已切换。');
-          // The saved edition stays available on cancellation or failed regeneration.
-          if (current.deck && !resume) return;
-          edit({ plan: confirmed, generatedFrom: confirmed, deck, step: 'outline', briefChanged: undefined,
-            matchesPlan: false, refineHistory: undefined });
-          await flush();
-          if (cloud) {
-            const status = await recordCloudStatus(store.pushPendingCloud());
-            if (!status || status.conflicts.includes(current.id) || status.rejections.includes(current.id)
-              || status.pending.includes(current.id)) throw Error('当前页已保存在本机。请恢复云端同步后继续生成。');
+    const approvedRetained = retainedDeck && await pitchPrepareRegeneration(confirmed, retainedDeck, signal);
+    const preparedRevision = approvedRetained && approvedRetained !== retainedDeck ? approvedRetained.sourceReceipt?.split('.').at(-1) : undefined;
+    const staged = checkpoint?.preparedRevision === preparedRevision ? checkpoint : undefined;
+    const jobId = staged?.jobId ?? (resumeInitial ? current.generationJobId : undefined) ?? crypto.randomUUID();
+    const retainedIds = new Set(retained.map(page => page.id));
+    const failedIds = (deck?: PitchDeck) => new Set(deck?.slides.flatMap(page =>
+      !retainedIds.has(page.id) && page.generationStatus === 'failed' ? [page.id] : []));
+    const run: Parameters<typeof runPitchDeckPages>[0] = {
+      plan: confirmed, jobId, signal, retainedDeck: approvedRetained, onProgress: progress,
+      generate: (page, signal) => pitchRequest('generate-slide', page, signal),
+      checkpoint: async deck => {
+        if (draftRef.current.id !== current.id) throw Error('草稿已切换。');
+        if (revised) edit({ regenerationCheckpoint: { jobId, deck, preparedRevision } });
+        else edit({ plan: confirmed, generatedFrom: confirmed, generationJobId: jobId, deck, step: 'outline', briefChanged: undefined,
+          matchesPlan: false, refineHistory: undefined });
+        await flush();
+        if (cloud) {
+          const status = await recordCloudStatus(store.pushPendingCloud());
+          if (!status || status.conflicts.includes(current.id) || status.rejections.includes(current.id)
+            || status.localOnly.includes(current.id) || status.pending.includes(current.id)) {
+            throw Error('当前页已保存在本机。请恢复云端同步后继续生成。');
           }
-        },
-      });
-    signal.throwIfAborted();
-    for (const id of manualRetries.current) {
-      const original = generated.slides.find(page => page.id === id);
-      if (!original || original.locked || !generated.generation?.fallbackPageIds?.includes(id)) continue;
-      try {
-        const retry = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed, deck: generated, retrySlideId: id }, signal));
-        signal.throwIfAborted();
-        const updated = retry.slides.find(page => page.id === id);
-        if (updated && updated.generationStatus !== 'failed' && !retry.generation?.fallbackPageIds?.includes(id)) {
-          generated = retry;
-        } else {
-          generated = retryPropertyCleanup(generated, retry, id)?.(generated) ?? generated;
         }
-      } catch { signal.throwIfAborted(); } // Preserve the completed deck if the single-page retry fails.
-    }
-    if (current.deck && !resume && current.generatedFrom) {
-      if (generated.slides.some(page => page.generationStatus === 'failed')) {
-        throw new Error('部分页面未能生成，原成稿和新大纲均已保留。');
+      },
+    };
+    let generated = await runPitchDeckPages({ ...run, resume: staged?.deck ?? resumeInitial, retryPageIds: failedIds(staged?.deck) });
+    signal.throwIfAborted();
+    if (revised) {
+      const retryPageIds = new Set([...failedIds(generated)].filter(id => manualRetries.current.has(id)));
+      if (retryPageIds.size) generated = await runPitchDeckPages({ ...run, resume: generated, retryPageIds });
+    } else {
+      for (const id of manualRetries.current) {
+        const original = generated.slides.find(page => page.id === id);
+        if (!original || !canRegeneratePitchSlide(original) || !generated.generation?.fallbackPageIds?.includes(id)) continue;
+        try {
+          const retry = pitchDeckSchema.parse(await pitchRequest('generate', { plan: confirmed, deck: generated, retrySlideId: id, jobId }, signal));
+          signal.throwIfAborted();
+          if (!retainsRegeneratedPitchSource(generated, retry)) continue;
+          const updated = retry.slides.find(page => page.id === id);
+          generated = updated && updated.generationStatus !== 'failed' && !retry.generation?.fallbackPageIds?.includes(id)
+            ? retry : retryPropertyCleanup(generated, retry, id)?.(generated) ?? generated;
+        } catch { signal.throwIfAborted(); } // Keep the completed deck if an optional manual retry fails.
       }
-      generated = preserveEditedPages(current.deck, generated, current.generatedFrom, confirmed);
+    }
+    signal.throwIfAborted();
+    const failures = failedIds(generated).size;
+    if (revised && failures) {
+      throw new Error(failures + ' 页未能生成，当前成稿已保留。重试时将继续生成这些页面。');
+    }
+    if (revised && current.generatedFrom) {
+      generated = preserveEditedPages(revised, generated, current.generatedFrom, confirmed);
     }
     const next = isNonOfficePitchScenario(scenario)
       ? withPitchUploadedPhotos(generated, confirmed, current.attachments ?? []) : generated;
-    if (priorDeck && (priorDeck.sourceReceipt && priorDeck.sourceReceipt !== next.sourceReceipt
-      || priorDeck.slides.some((page, index) => page.locked && JSON.stringify(page) !== JSON.stringify(next.slides[index])))) {
+    const approvedPages = new Map(approvedRetained?.slides.map(page => [page.id, page]));
+    const original = revised && { ...revised, slides: revised.slides.map(page => approvedPages.get(page.id) ?? page) };
+    if (approvedRetained && original && !retainsRegeneratedPitchSource(original, next)) {
       throw new Error('重新生成未能保留锁页位置、内容或来源。当前成稿已保留。');
     }
-    edit({ plan: confirmed, deck: next, generatedFrom: confirmed, language: confirmed.language, tone: confirmed.tone,
+    edit({ plan: confirmed, deck: next, generatedFrom: confirmed, generationJobId: jobId, language: confirmed.language, tone: confirmed.tone,
       pageCount: current.pageCount ?? confirmed.pageCount, matchesPlan: true, briefChanged: undefined, step: 'deck', activeSlideId: generatedSelection.current, refineHistory: undefined }, true);
     setEdition(value => value + 1);
   }
@@ -968,6 +991,8 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
     onRefineHistoryChange={editRefineHistory}
     loadBuildingPhotos={internalDeck ? undefined : loadBuildingPhotos}
     onDeckChange={editDeck}
+    generationJobId={draft.generationJobId}
+    onGenerationJobChange={generationJobId => edit({ generationJobId }, true)}
     onLocalWork={protectDraftFromRefresh}
     initialActiveSlideId={draft.activeSlideId}
     onActiveSlideChange={editActiveSlide}

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Decimal } from '../query/decimal';
+import { Decimal } from '../../business-core/queries/decimal';
 const areaBound = z.number().min(0).max(1e9).refine(value => Decimal.parse(value) !== null).optional();
 export const LEASE_DOMAIN = 'lease-research/1';
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s => {

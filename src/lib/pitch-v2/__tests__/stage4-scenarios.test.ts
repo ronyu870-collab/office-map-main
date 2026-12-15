@@ -191,7 +191,8 @@ describe('四类提案的定制策略落到成稿正文', () => {
     if (scenario === 'quarterly-brief') {
       const rent = deck.slides.find(slide => slide.id === 'rent-trend');
       expect(rent?.kind === 'chart-insight' && rent.insights.map(note => note.heading)).toEqual(['同口径走势', '成因待核']);
-      expect(rent?.sourceNote).toBe(market.sourceNote);
+      expect(rent).toMatchObject({ provenance: 'unverified', sourcePeriods: market.series[0].categories,
+        sourceNote: '参考口径（非正式季度库） · 2025-Q4–2026-Q2 · 按当期有效样本面积加权。' });
       expect(rent?.kind === 'chart-insight' && rent.chart.series[0].values).toEqual(market.series[0].values);
       const timeline = deck.slides.find(slide => slide.id === 'market-horizon');
       expect(timeline?.kind === 'timeline' && timeline.milestones.slice(1).map(item => item.heading)).toEqual(['按期入市', '延期入市']);
