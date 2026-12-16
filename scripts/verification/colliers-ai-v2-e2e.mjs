@@ -22,17 +22,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
-import { OWNER, OTHER, ADMIN } from '../../supabase/tests/lease-change-history/database.mjs';
-import { installScopedBrowserAuthority } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
+import { OWNER, OTHER, ADMIN, VIEWER } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installScopedBrowserAuthority, section } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
 import { installAi5QuarterlyFixture } from '../../supabase/tests/ai-query-authority/ai5-fixture.mjs';
-import { applyAdminOnly, loadAuditPrerequisites } from '../../supabase/tests/ai-admin-only/database.mjs';
-import { grantLeaseResearch, installLeaseResearchFixture, seedLeaseResearch } from '../../supabase/tests/ai-lease-research/fixture.mjs';
-import { grantBusiness, installBusinessFixture, seedBusiness } from '../../supabase/tests/ai-business-research/fixture.mjs';
-import { grantKnowledge, installKnowledgeFixture, seedDocument } from '../../supabase/tests/ai-knowledge-retrieval/fixture.mjs';
+import { loadAuditPrerequisites } from '../../supabase/tests/ai-admin-only/database.mjs';
+import { installLeaseResearchFixture, seedLeaseResearch } from '../../supabase/tests/ai-lease-research/fixture.mjs';
+import { installBusinessFixture, seedBusiness } from '../../supabase/tests/ai-business-research/fixture.mjs';
+import { installKnowledgeFixture, seedDocument } from '../../supabase/tests/ai-knowledge-retrieval/fixture.mjs';
 
-import { installPitchHandoffFixture, verifyPitchHandoff } from './colliers-ai-pitch-scenarios.mjs';
+import { installCurrentPitchPermissions, installPitchHandoffFixture, verifyPitchHandoff } from './colliers-ai-pitch-scenarios.mjs';
 
 const homeMode = process.argv.includes('--home');
 const opsMode = process.argv.includes('--operations');
@@ -63,18 +63,19 @@ const migrations = file => readFile(join(root, 'supabase/migrations', file), 'ut
 if (opsMode && (pitchMode || liveRequested)) throw new Error('运维验收仅使用本地夹具');
 if (skipPromptfoo && !opsMode) throw new Error('--skip-promptfoo 仅用于 --operations');
 if (homeMode && (opsMode || pitchMode || liveRequested)) throw new Error('首页迁移验收只使用独立本机夹具');
-const names = homeMode ? ['灰度默认关闭保护', '首页新会话、地图选区与暂停服务'] : opsMode ? [
-  '灰度默认关闭保护', '日报任务与投递', '灰度扩大与逐级回退',
+const protection = '默认仅管理员、角色开通与紧急停用';
+const names = homeMode ? [protection, '首页新会话、地图选区与暂停服务'] : opsMode ? [
+  protection, '日报任务与投递', '角色开通与逐级回退',
   ...(skipPromptfoo ? [] : ['Promptfoo 真实接口回归']),
-] : pitchMode ? ['灰度默认关闭保护', '研究转交与独立提案、编辑、原生导出和撤权'] : [
-  '灰度默认关闭保护', '真实数据库权限与越权拦截', '桌面楼宇排名与基础问答',
-  '市场对比、空置率图表与 Q3 覆盖', '获权模型阅读与业务限制', 'Evidence 与 Excel 导出',
+] : pitchMode ? [protection, '研究转交 PPT Studio 与撤权'] : [
+  protection, '真实数据库权限与越权拦截', '桌面楼宇排名与基础问答',
+  '市场对比、空置率图表、Q3 覆盖与全租期成本', '模型最小披露与业务限制', 'Evidence 与 Excel 导出',
   '三层记忆、历史恢复与实时撤权', '模型暂停与预算拒绝', '取消、断线重试与幂等', '手机端完整业务能力',
 ];
 const report = {
   model: liveKey ? 'deepseek-live' : 'local-sse',
   scenarios: names.map((name, index) => ({ number: index + 1, name, status: 'not_run', durationMs: 0 })),
-  sensitive: { status: 'not_run', mode: opsMode ? 'strict' : 'open', requestsScanned: 0, readableTools: [], redactedTools: [], violations: 0 },
+  sensitive: { status: 'not_run', mode: 'strict', requestsScanned: 0, readableTools: [], redactedTools: [], violations: 0 },
   errors: { scenarios: 0, setup: 0, cleanup: 0, gateway: 0, model: 0, console: 0, page: 0, simulatedDisconnects: 0 },
   tools: [],
 };
@@ -90,47 +91,53 @@ const secretValues = [
   '合成保密客户_禁止模型日志', '合成租户_不得传播', '合成保密备注',
   'E2E-PRIVATE-1002', '713.29', '12345.67', '合成资料_仅界面可见',
 ];
-const protectedTools = new Set(['query_transaction_summary', 'query_transaction_records', 'query_inventory',
-  'query_floor_info', 'get_building_assets', 'get_building_profile']);
-const protectedReply = '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。';
+const protectedReply = '该项缺少可引用的公开信息。依据本轮其他数据作答，不推断明细。';
 
 const q = quarter => ({ year: 2026, quarter });
-const building = { building_id: BUILDINGS[0] };
+const floors = ['find_buildings_and_vacancies', { buildingNames: ['A座'], floors: true, period: q(2) }];
 const market = { submarkets: ['CBD', '金融街'], metric: 'vacancy' };
+const trendQuery = ['market_trends_and_supply', { ...market, focus: 'trend', start: q(1), end: q(3), mode: 'per_period' }];
 const lease = { source: 'live', from: '2026-01-01', to: '2026-03-31', submarkets: ['CBD'] };
 const prompts = {
   rank: ['请识别 CBD 子市场，筛选该区楼宇，再按 2026Q2 净有效租金从高到低列出前三栋。', [
-    ['resolve_entities', { name: 'CBD', kind: 'submarket' }], ['search_buildings', { submarkets: ['CBD'] }],
-    ['rank_buildings', { submarkets: ['CBD'], field: 'netEffectiveRent', period: q(2), direction: 'desc', limit: 3 }],
+    ['find_buildings_and_vacancies', { submarkets: ['CBD'], focus: 'buildings', period: q(2) }],
+    ['building_profile_and_compare', { submarkets: ['CBD'], field: 'netEffectiveRent', period: q(2), direction: 'desc', limit: 3 }],
   ], '建议以同季度净有效租金作初筛，楼宇排名和可比较样本见下表。'],
-  mapRank: ['按 2026Q2 净有效租金给我选的楼宇排名。', [['rank_buildings', { field: 'netEffectiveRent', period: q(2), buildingIds: [BUILDINGS[1]] }]], '请查看所选楼宇的租金排名。'],
-  mapProfile: ['介绍选中的楼宇', [['query_map_selection', {}]], '请查看地图所选楼宇的获权数据。'],
+  mapRank: ['按 2026Q2 净有效租金给我选的楼宇排名。', [['building_profile_and_compare', { field: 'netEffectiveRent', period: q(2), buildingIds: [BUILDINGS[1]] }]], '请查看所选楼宇的租金排名。'],
+  mapProfile: ['介绍选中的楼宇', [['find_buildings_and_vacancies', {}]], '请查看地图所选楼宇的获权数据。'],
   basic: ['请用一句话解释空置率的基本含义，无需查询数据库。', [], '空置率是空置面积占纳入统计的总面积的比例。'],
   market: ['比较 CBD 和金融街 2026Q3 空置率，画 2026Q1 至 Q3 空置率折线，并单独核查 Q3 正式覆盖。', [
-    ['query_market_metrics', { ...market, period: q(3) }],
-    ['query_market_trend', { ...market, start: q(1), end: q(3), mode: 'per_period' }],
-    ['check_period_coverage', { ...market, period: q(3) }],
+    trendQuery,
   ], 'Q3 覆盖不完整，比较仅反映正式样本，缺失值不可视作零。'],
+  marketAndCost: ['比较 CBD 和金融街 2026Q3 空置率及 Q1 至 Q3 趋势，核查 Q3 覆盖。另算方案甲 1000 平方米租 36 个月，月租每平 300 元，物业费每平每月 30 元，免租 3 个月，装补 18 万元的总成本。', [
+    trendQuery,
+    ['calculate_lease_economics', { areaSqm: 1000, termMonths: 36, options: [
+      { label: '方案甲', monthlyRentPerSqm: 300, managementFeePerSqmMonth: 30, rentFreeMonths: 3, fitoutAllowanceTotal: 180000 },
+    ] }],
+  ], 'Q3 正式样本覆盖不完整。方案甲全租期成本为 1080 万元。'],
   restrictedRecord: ['列出 CBD 2026Q1 面积最大的五笔单笔租赁成交。', [
-    ['query_transaction_records', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
+    ['lease_deals_and_expiry', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
   ], '请查看当前账号的成交明细权限提示。'],
+  restrictedHistory: ['列出 CBD 2026Q1 历史单笔租赁成交。', [
+    ['lease_deals_and_expiry', { ...lease, source: 'history' }],
+  ], '当前账号无权查看历史成交。'],
   details: ['查询 CBD 2026Q1 当前单笔成交前五条，并综合 A 座的楼层单元和可租销控。', [
-    ['query_transaction_records', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
-    ['query_floor_info', building], ['query_inventory', building],
+    ['lease_deals_and_expiry', { ...lease, sort: 'area', direction: 'desc', limit: 5 }],
+    floors,
   ], '请查看界面中的获权表格。楼层面积不可按单元行相加。'],
   summary: ['汇总 CBD 2026Q1 当前成交的笔数和面积，按季度分组。', [
-    ['query_transaction_summary', { ...lease, groupBy: 'quarter' }],
+    ['lease_deals_and_expiry', { ...lease, groupBy: 'quarter' }],
   ], '请查看获权汇总表及其中的披露限制。'],
   assets: ['查询 A 座楼书建筑面积和获权项目资料目录。', [
-    ['get_building_profile', { ...building, fields: ['gfaTotal'] }], ['get_building_assets', building],
+    ['building_profile_and_compare', { buildingIds: [BUILDINGS[0]], fields: ['gfaTotal'], assets: true, period: q(2) }],
   ], '请查看界面直接交付的档案和资料目录，并通过正式入口核对原件。'],
   followup: ['沿用上一轮的楼宇排名条件，只把期别改为 2026Q1。', [
-    ['rank_buildings', { inherit: true, period: q(1) }],
+    ['building_profile_and_compare', { inherit: true, period: q(1) }],
   ], '沿用同一地区、指标与排名口径，已改用 2026Q1。'],
   budget: ['请解释办公楼净吸纳量的含义，无需工具。', [], '净吸纳量度量一段期间内已占用面积的净变化。'],
   cancel: ['请解释办公楼租金与空置率的关系，无需工具。本轮会中途停止。', [], '租金和空置率应结合供需与统计口径观察。'],
   retry: ['请解释净有效租金的基本含义，无需调用工具。', [], '净有效租金将免租等租赁优惠计入比较。'],
-  floor: ['仅查 A 座的楼层与单元分布，列出资料限制。', [['query_floor_info', building]], '请查看楼层与单元分布表。'],
+  floor: ['仅查 A 座的楼层与单元分布，列出资料限制。', [floors], '请查看楼层与单元分布表。'],
 };
 
 const bytes = n => randomBytes(n).toString('hex');
@@ -161,7 +168,8 @@ function actor(id, sessionId, label) {
 const owner = actor(OWNER, SESSION, 'owner');
 const denied = actor(OTHER, randomUUID(), 'ungranted');
 const aggregateOnly = actor(ADMIN, randomUUID(), 'aggregate');
-const actors = [owner, denied, aggregateOnly];
+const viewer = actor(VIEWER, randomUUID(), 'viewer');
+const actors = [owner, denied, aggregateOnly, viewer];
 
 function insideRoot(file) {
   const rel = relative(root, file);
@@ -302,15 +310,16 @@ async function seed(db) {
     add column session_id text, add column phone text;
     grant select on public.user_roles to service_role;`);
   for (const { id, sessionId, session } of actors) {
-    await sql.query("update public.user_roles set role='admin',full_name=chinese_name,email=$2,session_id=$3 where user_id=$1",
-      [id, session.user.email, sessionId]);
+    const role = id === ADMIN ? 'editor' : id === VIEWER ? 'viewer' : 'admin';
+    await sql.query('update public.user_roles set role=$4,full_name=chinese_name,email=$2,session_id=$3 where user_id=$1',
+      [id, session.user.email, sessionId, role]);
   }
-  for (const { id, sessionId } of [denied, aggregateOnly]) {
+  for (const { id, sessionId } of [denied, aggregateOnly, viewer]) {
     await sql.query('insert into auth.sessions(id,user_id) values($1,$2)', [sessionId, id]);
   }
   await installCoreAuditFixture(sql);
   await loadAuditPrerequisites(db);
-  await applyAdminOnly(db);
+  // Keep the scoped grant resolver beneath unified authority. The historical admin-only resolver vetoes even explicitly enabled editors.
   await addSnapshotFixture(db);
   for (const migration of ['20261026095401_fix_lease_transaction_audit_change_count.sql', '20261113042352_ai_query_result_recovery.sql', '20261113063257_ai_query_internal_export_grant.sql',
     '20261113145743_ai_query_group_dimensions.sql', '20261115103701_ai_query_available_periods.sql']) await apply(migration);
@@ -333,6 +342,7 @@ async function seed(db) {
   for (const migration of ['20261105153236_building_photos.sql', '20261125152942_ai_control_center.sql',
     '20261201182000_ai_phase_one_operations.sql', '20261202190000_ai_hybrid_knowledge_base.sql',
     '20261203143500_ai_knowledge_pending_sync.sql']) await apply(migration);
+  await sql.query('alter table public.building_photos add column if not exists is_cover boolean not null default false');
 
   await sql.query("update public.buildings set submarket='金融街' where id=$1", [BUILDINGS[1]]);
   await sql.query(`insert into public.building_metrics
@@ -344,9 +354,7 @@ async function seed(db) {
   await sql.query('update private.ai_query_control set enabled=true');
   await grantQuery(db, OWNER, queryGrant);
   await grantQuery(db, ADMIN, queryGrant);
-  await grantLeaseResearch(sql, OWNER);
-  await grantLeaseResearch(sql, ADMIN, { details: false, sources: ['live'] });
-  await grantBusiness(sql, OWNER);
+  await grantQuery(db, VIEWER, queryGrant);
   await seedLeaseResearch(sql, BUILDINGS);
   // Three same-quarter rows, one with a valid area. An aggregate-only reader
   // can see the row count but cannot read the area due to the real threshold.
@@ -357,8 +365,6 @@ async function seed(db) {
     update public.stacking_plan_spaces set verification_status='verified' where unit_code='1001'`);
   await sql.query(`insert into public.stacking_plan_spaces(id,floor_id,unit_code,occupancy_status,area_sqm,source_id)
     values(gen_random_uuid(),$1,'E2E-PRIVATE-1002','occupied',713.29,'synthetic-business-source')`, [business.floor]);
-  await seedDocument(sql, { buildingId: BUILDINGS[0], title: '合成资料_仅界面可见' });
-  await grantKnowledge(sql, OWNER);
 
   // The repository's reduced PG fixtures omit Supabase's table grants and
   // service_role BYPASSRLS attribute; authority and tool filters remain in the app/RPC.
@@ -366,6 +372,28 @@ async function seed(db) {
   // The compatibility gateway keeps opaque objects on disk; its admission is
   // service-key-only, matching the existing service-only private bucket.
   if (!usePitchFixture) await sql.query('insert into storage.buckets(id,name,public) values($1,$1,false)', [bucket]);
+}
+
+async function installCurrentReaders(sql) {
+  const unified = await migrations('20261215060000_unified_system_config_and_role_permissions.sql');
+  const visibility = await migrations('20261216010000_rls_unify_and_kb_default.sql');
+  await sql.query([
+    section(unified, '-- Exclude authorization and Markdown', '-- Never accept a role'),
+    section(unified, 'create or replace function private.ai_control_runtime', '-- Lease review RPCs'),
+    section(unified, 'create or replace function private.ai_hybrid_authority', 'create or replace function private.ai_lease_expiry_leads'),
+    section(visibility, 'alter table public.building_sales_materials alter column ai_visibility', ';') + ';',
+  ].join('\n'));
+  const { id } = await seedDocument(sql, { buildingId: BUILDINGS[0], title: '合成资料_仅界面可见' });
+  const { rows } = await sql.query('update public.building_sales_materials set ai_enabled=true where id=$1 returning ai_visibility', [id]);
+  assert.deepEqual(rows, [{ ai_visibility: 'admin_only' }]);
+}
+
+async function setAiAccess(sql, mode, editorEnabled) {
+  const changed = await sql.query(`update public.site_system_config set value=case key
+    when 'module_flags' then jsonb_set(value,'{ai_entry}',to_jsonb($1::text))
+    else jsonb_set(value,'{editor,ai_chat}',to_jsonb($2::boolean)) end
+    where key in ('module_flags','role_ai_policy')`, [mode, editorEnabled]);
+  assert.equal(changed.rowCount, 2);
 }
 
 async function controlVersion(sql, budget) {
@@ -427,7 +455,7 @@ async function authenticate(sql, token) {
 function proxyRest(req, res, url, token, data, event) {
   return new Promise((done, reject) => {
     const headers = { ...req.headers, host: url.host, authorization: 'Bearer ' + token };
-  for (const name of ['connection', 'apikey', 'origin', 'transfer-encoding', 'content-length', 'accept-encoding']) delete headers[name];
+    for (const name of ['connection', 'apikey', 'origin', 'transfer-encoding', 'content-length', 'accept-encoding']) delete headers[name];
     if (data.length) headers['content-length'] = data.length;
     const upstream = httpRequest(url, { method: req.method, headers, signal: AbortSignal.timeout(10000) }, response => {
       const observed = ['/rpc/ai_query_authority', '/rpc/ai_model_budget'].includes(url.pathname);
@@ -452,20 +480,21 @@ function proxyRest(req, res, url, token, data, event) {
   });
 }
 
-const indexPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
-const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
-const prefixPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
+const indexPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
+const objectPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|deleted-[a-f0-9-]{36}|title-[a-f0-9-]{36}-\d{13}-[a-f0-9-]{36}|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
+const prefixPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
 async function storage(req, res, path, directory) {
   const missing = () => json(res, 404, { statusCode: '404', message: 'Object not found' });
   if (req.method === 'POST' && path === 'list/' + bucket) {
-    const { prefix, limit, offset } = JSON.parse(await readBody(req));
+    const { prefix, limit, offset, search } = JSON.parse(await readBody(req));
     assert.match(prefix, prefixPattern);
     assert.ok(Number.isInteger(limit) && limit > 0 && limit <= 100 && Number.isInteger(offset) && offset >= 0);
     const items = await readdir(join(directory, prefix), { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
-    return json(res, 200, items.sort((a, b) => a.name.localeCompare(b.name)).slice(offset, offset + limit)
+    return json(res, 200, items.filter(item => !search || item.name.includes(search))
+      .sort((a, b) => a.name.localeCompare(b.name)).slice(offset, offset + limit)
       .map(item => ({ name: item.name, id: item.isDirectory() ? null : item.name, metadata: null })));
   }
   if (req.method === 'DELETE' && path === bucket) {
@@ -544,37 +573,47 @@ const completionPath = path => ['/chat/completions', '/v1/chat/completions'].inc
 const textOf = value => Array.isArray(value) ? value.map(part => part.text ?? '').join('') : value;
 const userText = body => textOf(body.messages.findLast(message => message.role === 'user')?.content);
 function inspectModelRequest(raw, body, record) {
-  const namesById = new Map(body.messages.flatMap(message => (message.tool_calls ?? [])
-    .map(call => [call.id, call.function?.name])));
-  for (const reply of body.messages.filter(message => message.role === 'tool')) {
-    record.replies.set(namesById.get(reply.tool_call_id), textOf(reply.content));
-  }
   report.sensitive.requestsScanned++;
-  const restrictedRequest = record.text === prompts.restrictedRecord[0];
-  const failed = (opsMode || restrictedRequest) && (secretValues.some(value => raw.includes(value) || JSON.stringify(body).includes(value))
-    || [...record.replies].some(([name, text]) => {
-      if (restrictedRequest && name === 'query_transaction_records') return text !== '当前账号无权执行此操作。';
-      return opsMode && protectedTools.has(name) && text !== protectedReply;
-    }));
-  if (failed) report.sensitive.violations++;
-  else if (opsMode) for (const [name, text] of record.replies) {
-    if (text === protectedReply) observedRedactions.add(name);
+  // Grouped SDK replies contain projections, not the UI's per-reader receipts.
+  const replies = body.messages.slice(body.messages.findLastIndex(message => message.role === 'user') + 1)
+    .filter(message => message.role === 'tool');
+  for (const reply of replies) {
+    const group = JSON.parse(textOf(reply.content));
+    assert.ok(Array.isArray(group.sections));
+    for (const { source, data } of group.sections) record.replies.set(source, data);
   }
+  const leaseReply = record.replies.get('租赁成交台账');
+  const failed = secretValues.some(value => raw.includes(value) || JSON.stringify(body).includes(value))
+    || (leaseReply !== undefined && (record.text === prompts.restrictedHistory[0]
+      ? leaseReply !== '当前账号无权执行此操作。'
+      : !leaseReply?.summary || Object.keys(leaseReply).some(key => !['period', 'summary'].includes(key))));
+  if (failed) report.sensitive.violations++;
   return !failed;
 }
 
-function assertModelTable(prompt, name, output, expectedValues = []) {
-  assert.equal(output.modelAllowed, true, name + ' 应允许模型读取获权结果');
-  const reply = modelRequests.findLast(entry => entry.text === prompt[0] && entry.replies.has(name))?.replies.get(name);
-  assert.ok(reply, name + ' 缺少发送给模型的工具回复');
-  const result = JSON.parse(reply);
-  assert.equal(result.status, 'ok');
-  assert.deepEqual(result.table.rows.map(row => row.entityId), output.table.rows.map(row => row.entityId));
-  for (const value of expectedValues) {
-    assert.ok(result.table.rows.some(row => Object.values(row.cells).includes(value)), name + ' 的模型回复缺少 ' + value);
-  }
-  readableTools.add(name);
-  return result.table.rows;
+function modelSection(prompt, source) {
+  const entry = modelRequests.findLast(item => item.text === prompt[0] && item.replies.has(source));
+  assert.ok(entry, '缺少发给模型的投影 · ' + source);
+  return entry.replies.get(source);
+}
+
+function assertModelRedacted(prompt, name, output) {
+  const source = { query_map_selection: '地图选区资料', rank_buildings: '楼宇排名资料',
+    compare_buildings: '楼宇对比资料', get_building_assets: '项目资料目录' }[name];
+  assert.ok(source);
+  assert.equal(output.modelAllowed, false);
+  assert.equal(modelSection(prompt, source), protectedReply);
+  observedRedactions.add(name);
+}
+
+function assertLeaseProjection(prompt, output, expectedArea) {
+  assert.equal(output.modelAllowed, false);
+  assert.equal(output.transactionSummary.count, 3);
+  assert.equal(output.transactionSummary.areaSqm, expectedArea);
+  assert.deepEqual(modelSection(prompt, '租赁成交台账'), {
+    period: { from: lease.from, to: lease.to }, summary: output.transactionSummary,
+  });
+  observedRedactions.add('租赁成交台账');
 }
 
 function mockCompletion(res, body, text, holdForCancel) {
@@ -661,19 +700,17 @@ globalThis.fetch = (input, init) => {
 };
 `;
 
-async function startNext(gateway, model, env, preloadPath, allowlist, flags = {}, port = undefined) {
+async function startNext(gateway, model, env, preloadPath, flags = {}, port = undefined) {
   port ??= await randomPort();
   const app = originFor(port);
   const proc = child('Next.js', process.execPath, ['--require', preloadPath, require.resolve('next/dist/bin/next'),
     'start', '-H', host, '-p', String(port)], {
     ...env, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
     NEXT_PUBLIC_SUPABASE_URL: gateway, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
-    PITCH_STUDIO_ENABLED: usePitchFixture ? 'true' : 'false',
-    ...(usePitchFixture && { PITCH_STUDIO_V2_ENABLED: 'true' }),
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
-    AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey, COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
-    COLLIERS_AI_V2_PAUSED: '', COLLIERS_AI_V2_ROLLOUT_PERCENT: '', COLLIERS_AI_DISCLOSURE_MODE: '', ...flags,
+    AI_QUERY_AUDIT_DIGEST_KEY: fixtureDigestKey,
+    COLLIERS_AI_V2_PAUSED: '', COLLIERS_AI_DISCLOSURE_MODE: 'strict', ...flags,
     AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '0.25',
     AI_AGENT_MAX_OUTPUT_TOKENS: '1800', AI_AGENT_PROVIDER_TIMEOUT_MS: '18000',
     DEEPSEEK_API_KEY: 'synthetic-model-transport', DEEPSEEK_API_BASE_URL: deepSeekOrigin, OPENAI_API_KEY: '',
@@ -780,7 +817,10 @@ async function openPage(browser, app, gateway, account, mobile = false, path = '
     report.errors.console++;
   });
   await page.goto(app + path, { waitUntil: 'domcontentloaded' });
-  if (path === '/ai') await promptInput(page).waitFor();
+  if (path === '/ai') {
+    await promptInput(page).waitFor();
+    assert.equal(await page.getByLabel('思考深度').count(), 0);
+  }
   assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), mobile ? [390, 844] : [1280, 800]);
   return page;
 }
@@ -793,6 +833,7 @@ async function send(page, text) {
   ]);
   const submitted = request.postDataJSON();
   assert.equal(submitted.dataClassification, 'internal');
+  assert.equal(Object.hasOwn(submitted, 'reasoningMode'), false);
   return submitted;
 }
 
@@ -860,19 +901,37 @@ async function newChat(page) {
   await page.getByRole('complementary').getByRole('button', { name: '新建对话', exact: true }).click();
 }
 
+async function methodologyFor(answer) {
+  const summary = answer.getByText('口径与数据来源', { exact: true });
+  const panel = answer.getByRole('region', { name: '统计口径' });
+  if (!await panel.isVisible()) await summary.click();
+  await panel.waitFor();
+  return panel;
+}
+
 async function download(page, answer, toolLabel, expectedRow, directory) {
-  const section = answer.getByRole('region', { name: toolLabel, exact: true });
-  await section.getByRole('button', { name: '查看依据' }).click();
-  const evidence = section.getByRole('region', { name: toolLabel + '依据' });
+  const panel = await methodologyFor(answer);
+  // Each evidence disclosure owns its own export controls, even when a different chart is primary.
+  const evidence = panel.locator('section[aria-label="' + toolLabel + '依据"]');
+  const controls = evidence.locator('..');
+  await controls.getByRole('button', { name: '查看依据' }).click();
   await evidence.getByText(/\d+ 条来源，涉及 \d+ 条结果/).waitFor();
   await evidence.getByText('条目依据', { exact: true }).click();
   await evidence.getByRole('listitem').first().locator('summary').click();
   await evidence.getByRole('listitem').first().locator('dd').first().waitFor();
-  assert.doesNotMatch(await section.innerText(), /完整性摘要|[a-f0-9]{64}/i);
+  assert.doesNotMatch(await evidence.innerText(), /完整性摘要|[a-f0-9]{64}/i);
+  assert.equal(await controls.getByRole('button', { name: '客户版 Excel' }).count(), 0);
+  const data = await workbookDownload(page, controls.getByRole('button', { name: '内部版 Excel', exact: true }),
+    expectedRow, directory);
+  assert.equal(data.variant, 'internal');
+  return data;
+}
+
+async function workbookDownload(page, button, expectedRow, directory) {
   const [file, response] = await Promise.all([
     page.waitForEvent('download'),
     page.waitForResponse(reply => new URL(reply.url()).pathname === api + '/export' && reply.request().method() === 'POST'),
-    section.getByRole('button', { name: '导出商业 Excel', exact: true }).click(),
+    button.click(),
   ]);
   assert.equal(response.status(), 200);
   assert.match(response.headers()['content-type'], /spreadsheetml/);
@@ -881,10 +940,16 @@ async function download(page, answer, toolLabel, expectedRow, directory) {
   await file.saveAs(path);
   const xlsx = require('xlsx');
   const workbook = xlsx.read(await readFile(path), { type: 'buffer' });
-  assert.ok(workbook.Sheets['数据'] && workbook.Sheets['来源'] && workbook.Sheets['口径与快照']);
+  assert.deepEqual(workbook.SheetNames, ['数据', '口径说明']);
   const rows = xlsx.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 });
-  assert.ok(rows.slice(1).some(row => expectedRow.every(value => row.includes(value))), 'Excel 缺少预期业务数据');
-  return response.request().postDataJSON();
+  assert.ok(rows.slice(2).some(row => expectedRow.every(value => row.includes(value))), 'Excel 缺少预期业务数据');
+  const request = response.request().postDataJSON();
+  if (request.variant === 'client') {
+    const content = JSON.stringify(workbook.Sheets);
+    assert.ok(secretValues.every(value => !content.includes(value)));
+    assert.doesNotMatch(content, /[a-f0-9]{64}|stacking_plan|lease_transactions/i);
+  }
+  return request;
 }
 
 async function decryptedTurn(directory, actorId, conversation, turnNumber) {
@@ -965,12 +1030,20 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const start = modelRequests.length;
     rank = await ask(page, prompts.rank);
     const detail = await loadTurn(app, owner, rank.submitted);
-    toolOutput(detail, 'resolve_entities');
     toolOutput(detail, 'search_buildings');
+    toolOutput(detail, 'building_delivery');
     const result = toolOutput(detail, 'rank_buildings');
     assert.deepEqual(result.table.rows.map(row => row.entityId), [BUILDINGS[2], BUILDINGS[3], BUILDINGS[0]]);
+    const ranked = modelSection(prompts.rank, '楼宇排名资料');
+    assert.equal(result.modelAllowed, true);
+    assert.deepEqual(ranked.table.rows.map(row => row.entityId), result.table.rows.map(row => row.entityId));
+    readableTools.add('rank_buildings');
     await cell(table(rank.answer, '楼宇排名'), 'C座').waitFor();
     assert.match(await rank.answer.innerText(), /净有效租金/);
+    const client = await workbookDownload(page, rank.answer.getByRole('button', { name: '导出商业 Excel', exact: true }),
+      ['C座', 160], directory);
+    assert.equal(client.variant, 'client');
+    assert.equal(client.evidence.digest, result.evidence[0].digest);
     assert.ok(modelRequests.length - start >= 2, 'Expected SDK tool continuation');
     const basic = await ask(page, prompts.basic);
     assert.match(await basic.answer.innerText(), /空置面积/);
@@ -980,31 +1053,38 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
 
   await scenario(4, async () => {
     await newChat(page);
-    const trend = await ask(page, prompts.market);
+    const trend = await ask(page, prompts.marketAndCost);
     const detail = await loadTurn(app, owner, trend.submitted);
     const metrics = toolOutput(detail, 'query_market_metrics');
     assert.ok(['CBD', '金融街'].every(name => metrics.table.rows.some(row => Object.values(row.cells)
       .some(value => value.kind === 'text' && value.value === name))));
     const chart = toolOutput(detail, 'query_market_trend').chart;
     assert.equal(chart.yUnit, 'ratio');
-    const coverage = toolOutput(detail, 'check_period_coverage').coverage;
+    const coverage = metrics.coverage;
+    assert.ok(metrics.evidence.length >= 2, '季度行情应附正式覆盖依据');
     assert.deepEqual(coverage.period, q(3));
     assert.equal(coverage.formalStatus, 'insufficient_coverage');
     assert.ok(coverage.formalBuildings > 0 && coverage.formalBuildings < coverage.catalogBuildings);
     assert.equal(coverage.reference.buildings, 1);
-    await trend.answer.getByText('查看口径', { exact: true }).click();
-    const methodology = trend.answer.getByRole('region', { name: '统计口径' });
+    const cost = toolOutput(detail, 'calculate_lease_economics');
+    assert.equal(cost.table.rows[0].cells.totalTermCost.value.numeric, 10800000);
+    const tabs = trend.answer.getByRole('tablist', { name: '本轮数据视图' });
+    await tabs.getByRole('tab', { name: '全租期成本（1）', exact: true }).click();
+    await cell(table(trend.answer, '全租期成本'), '方案甲').waitFor();
+    await tabs.getByRole('tab', { name: '季度行情（2）', exact: true }).click();
+    await cell(table(trend.answer, '季度行情'), '金融街').waitFor();
+    await tabs.getByRole('tab', { name: '市场趋势（6）', exact: true }).click();
+    const methodology = await methodologyFor(trend.answer);
     await methodology.getByText(/2026Q3 正式样本 .*覆盖不完整/).first().waitFor();
     await trend.answer.getByRole('img', { name: /空置率趋势图/ }).locator('canvas').first().waitFor();
     await page.waitForFunction(() => {
-      const canvases = document.querySelectorAll('[role="img"] canvas');
-      const axes = [...canvases].some(canvas => {
+      const canvases = document.querySelectorAll('[role="img"][aria-label*="空置率趋势图"] canvas');
+      return [...canvases].some(canvas => {
         const ticks = window.colliersE2eCanvasText.get(canvas);
-        return ticks?.has('0%') && ticks.has('100%');
+        return ticks?.has('0%') && ticks.has('100%') && canvas.width > 0 && canvas.height > 0 &&
+          canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data
+            .some((channel, index) => index % 4 === 3 && channel > 0);
       });
-      return axes && [...canvases].some(canvas => canvas.width > 0 && canvas.height > 0 &&
-        canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data
-          .some((channel, index) => index % 4 === 3 && channel > 0));
     });
   });
 
@@ -1014,10 +1094,18 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const detail = await loadTurn(app, owner, floor.submitted);
     const leaseDetails = toolOutput(detail, 'query_transaction_records');
     const layout = toolOutput(detail, 'query_floor_info');
-    const inventory = toolOutput(detail, 'query_inventory');
-    assertModelTable(prompts.details, 'query_transaction_records', leaseDetails, [secretValues[0]]);
-    assertModelTable(prompts.details, 'query_floor_info', layout, ['E2E-PRIVATE-1002']);
-    assertModelTable(prompts.details, 'query_inventory', inventory, ['1001']);
+    const inventory = toolOutput(detail, 'search_vacant_units');
+    const resolved = toolOutput(detail, 'resolve_entities');
+    assert.deepEqual(resolved.table.rows.map(row => row.entityId), [BUILDINGS[0]]);
+    assertLeaseProjection(prompts.details, leaseDetails, 100.25);
+    assert.equal(layout.modelAllowed, false);
+    assert.deepEqual(modelSection(prompts.details, '楼层资料'), { status: 'ok', floorCount: 1, registeredUnits: 2 });
+    assert.equal(inventory.modelAllowed, false);
+    assert.deepEqual(modelSection(prompts.details, '楼层销控'), {
+      matchingBuildings: 1, displayedUnits: 1, basis: '来源快照，具体单元与连续可租待与业主确认',
+    });
+    observedRedactions.add('query_floor_info');
+    observedRedactions.add('search_vacant_units');
     assert.equal(layout.table.rows.length, 2);
     assert.deepEqual(layout.table.rows.map(row => row.cells.floorArea.value.numeric), [1200, 1200]);
     assert.equal(inventory.table.rows.length, 1);
@@ -1025,34 +1113,43 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await cell(table(floor.answer, '单笔租赁成交'), secretValues[0]).waitFor();
     await cell(table(floor.answer, '楼层与单元分布'), '来源未核验').waitFor();
     await cell(table(floor.answer, '楼层与单元分布'), 'E2E-PRIVATE-1002').waitFor();
-    await floor.answer.getByText('查看口径', { exact: true }).click();
-    await floor.answer.getByRole('region', { name: '统计口径' }).getByText(/楼层面积在各单元行重复，不可逐行相加/).first().waitFor();
+    await (await methodologyFor(floor.answer)).getByText('同一楼层的面积会在多个单元中重复显示，请勿逐行相加。', { exact: true }).waitFor();
     const assets = await ask(page, prompts.assets);
     const assetDetail = await loadTurn(app, owner, assets.submitted);
-    assertModelTable(prompts.assets, 'get_building_profile', toolOutput(assetDetail, 'get_building_profile'));
-    assertModelTable(prompts.assets, 'get_building_assets', toolOutput(assetDetail, 'get_building_assets'), ['合成资料_仅界面可见']);
+    const profile = toolOutput(assetDetail, 'compare_buildings');
+    assert.equal(profile.table.rows[0].cells.gfaTotal.value.numeric, 12345.67);
+    assertModelRedacted(prompts.assets, 'compare_buildings', profile);
+    assertModelRedacted(prompts.assets, 'get_building_assets', toolOutput(assetDetail, 'get_building_assets'));
     await cell(table(assets.answer, '楼宇项目资料'), '合成资料_仅界面可见').waitFor();
-    const aggregatePage = await openPage(browser, app, gateway, aggregateOnly);
-    const summary = await ask(aggregatePage, prompts.summary);
-    const aggregate = toolOutput(await loadTurn(app, aggregateOnly, summary.submitted), 'query_transaction_summary');
-    const aggregateRows = assertModelTable(prompts.summary, 'query_transaction_summary', aggregate);
-    assert.ok(aggregateRows.some(row => Object.values(row.cells).some(cell => cell?.reason === 'disclosure_threshold')));
-    await cell(table(summary.answer, '租赁成交汇总'), '—').waitFor();
-    await summary.answer.getByText('查看口径', { exact: true }).click();
-    await summary.answer.getByRole('region', { name: '统计口径' }).getByText(/少于 .* 条的分组不交付/).waitFor();
-    await newChat(aggregatePage);
-    const refused = await ask(aggregatePage, prompts.restrictedRecord);
-    const refusedOutput = (await loadTurn(app, aggregateOnly, refused.submitted)).messages.at(-1).parts
-      .find(part => part.type === 'tool-query_transaction_records')?.output;
-    assert.equal(refusedOutput?.code, 'FORBIDDEN');
-    assert.ok(modelRequests.some(entry => entry.text === prompts.restrictedRecord[0]
-      && entry.replies.get('query_transaction_records') === '当前账号无权执行此操作。'));
+    await setAiAccess(sql, 'role_based', true);
+    try {
+      const aggregatePage = await openPage(browser, app, gateway, aggregateOnly);
+      for (const prompt of [prompts.summary, prompts.restrictedRecord]) {
+        const summary = await ask(aggregatePage, prompt);
+        const history = await loadTurn(app, aggregateOnly, summary.submitted);
+        const aggregate = toolOutput(history, 'query_transaction_summary');
+        assertLeaseProjection(prompt, aggregate, null);
+        assert.equal(aggregate.table.rows[0].cells.area.reason, 'disclosure_threshold');
+        assert.ok(!JSON.stringify(history.messages).includes(secretValues[0]));
+        assert.ok(history.messages.at(-1).parts.every(part => part.type !== 'tool-query_transaction_records'));
+        await cell(table(summary.answer, '租赁成交汇总'), '—').waitFor();
+        await (await methodologyFor(summary.answer)).getByText(/少于 3 条的分组不交付/).waitFor();
+        await newChat(aggregatePage);
+      }
+      const refused = await ask(aggregatePage, prompts.restrictedHistory);
+      const refusedOutput = (await loadTurn(app, aggregateOnly, refused.submitted)).messages.at(-1).parts
+        .find(part => part.type === 'tool-query_transaction_summary')?.output;
+      assert.equal(refusedOutput?.code, 'FORBIDDEN');
+      assert.equal(modelSection(prompts.restrictedHistory, '租赁成交台账'), '当前账号无权执行此操作。');
+      await aggregatePage.close();
+    } finally { await setAiAccess(sql, 'admin_only', false); }
     assert.equal(report.sensitive.violations, 0);
   });
 
   await scenario(6, async () => {
     const data = await download(page, floor.answer, '楼层与单元分布', ['E2E-PRIVATE-1002', 713.29], directory);
     assert.equal(data.conversationId, floor.submitted.conversationId);
+    await rejected(apiRequest(app, owner, '/export', 'POST', { ...data, variant: 'client' }), 403, 'FORBIDDEN');
     const { rows: [audit] } = await sql.query(`select exists(select from public.audit_logs
       where user_id=$1 and action_type='AI_ARTIFACT_DOWNLOAD' and request_source='server'
       and auth_session_id is not null and module='ai' and target_name='AI 产物文件'
@@ -1081,7 +1178,8 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await selectHistory(page, original.conversation);
     await question(page, prompts.rank[0]).waitFor();
-    await cell(table(answers(page).first(), '楼宇排名'), 'C座').waitFor();
+    const restoredRank = answers(page).first();
+    await cell(table(restoredRank, '楼宇排名'), 'C座').waitFor();
     assert.ok(storageCalls.slice(start).some(event => event.method === 'GET' && event.path.endsWith('/' + id + '/turn-00.json')));
     const follow = await ask(page, prompts.followup);
     assert.equal(follow.submitted.conversationId, id);
@@ -1099,8 +1197,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       assert.deepEqual(restored.messages, changed.messages);
       assert.deepEqual(restored.businessState, changed.businessState);
     };
-    assert.ok(!(await getJson(apiRequest(app, aggregateOnly, '/conversations'))).conversations.some(item => item.id === id));
-    await rejected(apiRequest(app, aggregateOnly, historyPath), 404, 'NOT_FOUND');
+    await setAiAccess(sql, 'role_based', true);
+    try {
+      assert.ok(!(await getJson(apiRequest(app, aggregateOnly, '/conversations'))).conversations.some(item => item.id === id));
+      await rejected(apiRequest(app, aggregateOnly, historyPath), 404, 'NOT_FOUND');
+    } finally { await setAiAccess(sql, 'admin_only', false); }
     await rejected(apiRequest(app, null, historyPath), 401, 'UNAUTHENTICATED');
 
     const revision = async () => (await sql.query(
@@ -1140,10 +1241,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
   });
 
   await scenario(8, async () => {
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    await newChat(page);
     recovery = await ask(page, prompts.basic);
     await promptInput(page).fill(prompts.budget[0]);
-    await sql.query('update private.ai_control_state set paused=true,revision=gen_random_uuid() where singleton');
+    // A provider outage preserves access to the workspace. A global pause rejects the entire request (scenario 1).
+    await sql.query("update private.ai_control_state set disabled_providers=array['deepseek'],revision=gen_random_uuid() where singleton");
     try {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.getByText('AI 助手暂时无法回答。', { exact: true }).waitFor();
@@ -1152,9 +1254,12 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       assert.ok(await composerButton(page, '发送').isDisabled());
       assert.equal((await getJson(apiRequest(app, owner, '/status'))).model.available, false);
     } finally {
-      await sql.query('update private.ai_control_state set paused=false,revision=gen_random_uuid() where singleton');
+      await sql.query("update private.ai_control_state set disabled_providers='{}',revision=gen_random_uuid() where singleton");
     }
-    await controlVersion(sql, { kind: 'hard', dailyUsd: 0.000000001 });
+    // Leave a positive remainder below one request's reservation. An already exhausted budget fails at admission.
+    const { rows: [today] } = await sql.query(`select coalesce(max(held_nanos), 0) as held_nanos from private.ai_model_budget_totals
+      where scope='global' and period='day' and starts_on=(now() at time zone 'Asia/Shanghai')::date`);
+    await controlVersion(sql, { kind: 'hard', dailyUsd: (Number(today.held_nanos) + 100) / 1e9 });
     try {
       await page.getByRole('button', { name: '重新检查', exact: true }).click();
       await page.getByText('AI 助手暂时无法回答。', { exact: true }).waitFor({ state: 'hidden' });
@@ -1256,6 +1361,10 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const answer = answers(mobile).last();
     const region = table(answer, '楼层与单元分布');
     await region.waitFor();
+    const threadTitle = mobile.locator('h1').filter({ hasText: destination.title });
+    await threadTitle.waitFor({ state: 'attached' });
+    await threadTitle.waitFor({ state: 'hidden' });
+    await question(mobile, prompts.floor[0]).waitFor();
     assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth
       && document.querySelector('main').scrollWidth <= innerWidth));
     assert.ok(await region.evaluate(element => {
@@ -1265,7 +1374,9 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       return scrolls;
     }));
     await download(mobile, answer, '楼层与单元分布', ['E2E-PRIVATE-1002', 713.29], directory);
-    assert.equal(coveredTools.size, 12);
+    assert.deepEqual([...coveredTools].sort(), ['building_delivery', 'calculate_lease_economics', 'compare_buildings', 'get_building_assets',
+      'query_floor_info', 'query_market_metrics', 'query_market_trend', 'query_transaction_records',
+      'query_transaction_summary', 'rank_buildings', 'resolve_entities', 'search_buildings', 'search_vacant_units']);
     assert.equal(report.sensitive.violations, 0);
     assert.deepEqual([report.errors.console, report.errors.page, report.errors.gateway, report.errors.model], [0, 0, 0, 0]);
   });
@@ -1327,8 +1438,20 @@ try {
     await db.setup.query("update public.user_roles set full_name='林岚',chinese_name='林岚' where user_id=$1", [OWNER]);
   }
   if (opsMode) await db.setup.query(await migrations('20261203010000_ai_operations_rollup.sql'));
-  if (usePitchFixture) await installPitchHandoffFixture(db.setup, OWNER, ADMIN);
+  if (usePitchFixture) await installPitchHandoffFixture(db.setup);
   await installScopedBrowserAuthority(db.setup, { pitch: usePitchFixture });
+  if (usePitchFixture) await installCurrentPitchPermissions(db.setup);
+  // NotificationBell only reads the empty synthetic inbox. Keep writes unavailable.
+  if (homeMode) await db.setup.query(`create function public.user_inbox_v1(p_id uuid,p_all boolean)
+    returns jsonb language plpgsql security invoker set search_path='' as $$
+    begin
+      if p_id is not null or p_all is distinct from false or private.has_unified_permission('business_read') is not true
+        then raise exception 'INBOX_DENIED' using errcode='42501'; end if;
+      return '{"unreadCount":0,"notifications":[]}';
+    end $$;
+    revoke all on function public.user_inbox_v1(uuid,boolean) from public,anon,service_role;
+    grant execute on function public.user_inbox_v1(uuid,boolean) to authenticated`);
+  await installCurrentReaders(db.setup);
   await controlVersion(db.setup);
 
   step = 'PostgREST、兼容网关与模型端';
@@ -1337,16 +1460,55 @@ try {
   const model = await startModel();
   assert.ok(!interrupted, interrupted);
 
-  step = '默认关闭的 Next.js';
-  const disabled = await startNext(gateway, model, env, preloadPath, '');
+  step = '统一角色与模块权限';
+  const boot = flags => startNext(gateway, model, env, preloadPath, flags);
+  const configure = (mode, editorEnabled) => setAiAccess(db.setup, mode, editorEnabled);
+  const standard = await boot();
   await scenario(1, async () => {
-    const status = await getJson(apiRequest(disabled.app, owner, '/status'));
-    assert.deepEqual([status.enabled, status.rollout], [false, 'off']);
-    assert.equal(status.model.available, true);
-    await rejected(apiRequest(disabled.app, owner, '/chat', 'POST', payload(undefined, prompts.basic[0])), 403, 'FEATURE_DISABLED');
+    async function checkEnabled(account) {
+      const status = await getJson(apiRequest(standard.app, account, '/status'));
+      assert.deepEqual([status.enabled, status.rollout, status.model.available], [true, 'global', true]);
+    }
+    async function checkBlocked(app, account) {
+      await rejected(apiRequest(app, account, '/status'), 403, 'FORBIDDEN');
+      await rejected(apiRequest(app, account, '/conversations'), 403, 'FORBIDDEN');
+      await rejected(apiRequest(app, account, '/chat', 'POST', payload(undefined, prompts.basic[0])), 403, 'FORBIDDEN');
+    }
+    const config = (account, editorAi) => fetch(standard.app + '/api/system-config', {
+      method: editorAi === undefined ? 'GET' : 'PATCH', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { authorization: 'Bearer ' + account.token, 'content-type': 'application/json', origin: standard.app },
+      body: editorAi === undefined ? undefined : JSON.stringify({ editorAi }),
+    });
+    const { config: defaults } = await getJson(config(owner));
+    assert.equal(defaults.module_flags.ai_entry, 'admin_only');
+    assert.deepEqual(['admin', 'editor', 'viewer'].map(role => defaults.role_ai_policy[role].ai_chat), [true, false, false]);
+    await checkEnabled(owner);
+    await checkBlocked(standard.app, aggregateOnly);
+    await checkBlocked(standard.app, viewer);
+    assert.equal((await config(aggregateOnly, true)).status, 403);
+    try {
+      assert.equal((await getJson(config(owner, true))).success, true);
+      const { config: opened } = await getJson(config(aggregateOnly));
+      assert.deepEqual([opened.module_flags.ai_entry, opened.role_ai_policy.editor.ai_chat], ['role_based', true]);
+      await checkEnabled(aggregateOnly);
+      await checkBlocked(standard.app, viewer);
+      assert.equal((await getJson(config(owner, false))).success, true);
+      await checkBlocked(standard.app, aggregateOnly);
+      await configure('off', true);
+      await checkBlocked(standard.app, owner);
+      await checkBlocked(standard.app, aggregateOnly);
+      assert.equal((await config(owner, true)).status, 409);
+    } finally { await configure('admin_only', false); }
+    await db.setup.query('update private.ai_control_state set paused=true where singleton');
+    try { await checkBlocked(standard.app, owner); }
+    finally { await db.setup.query('update private.ai_control_state set paused=false where singleton'); }
+    const emergency = await boot({ COLLIERS_AI_V2_PAUSED: 'true' });
+    try { await checkBlocked(emergency.app, owner); }
+    finally { await emergency.close(); }
+    await checkEnabled(owner);
     assert.equal(modelRequests.length + storageCalls.length, 0);
   });
-  await disabled.close();
+  if (homeMode || opsMode) await standard.close();
 
   if (homeMode) {
     const { verifyHomeMigration } = await import('./colliers-ai-home-scenarios.mjs');
@@ -1356,32 +1518,31 @@ try {
     report.chrome = browser.version();
     const port = await randomPort();
     await scenario(2, () => verifyHomeMigration({
-      boot: (ids, flags) => startNext(gateway, model, env, preloadPath, ids, flags, port),
+      boot: flags => startNext(gateway, model, env, preloadPath, flags, port),
       pageFor: (app, account) => openPage(browser, app, gateway, account, false, '/'),
-      owner, other: aggregateOnly, building: BUILDINGS[0], ask, until, basic: prompts.basic,
-      mapProfile: prompts.mapProfile, mapRank: prompts.mapRank, assertModelTable, sql: db.setup,
+      owner, other: aggregateOnly, building: BUILDINGS[0], ask, basic: prompts.basic,
+      mapProfile: prompts.mapProfile, mapRank: prompts.mapRank, assertModelRedacted, sql: db.setup,
     }));
     assert.equal(report.sensitive.violations, 0);
     assert.equal(report.errors.page, 0);
   } else if (opsMode) {
     const { verifyDelivery, verifyRollout, verifyPrompts, promptDisclosure } = await import('./operations/scenarios.mjs');
-    const boot = (ids, flags) => startNext(gateway, model, env, preloadPath, ids, flags);
     await scenario(2, () => verifyDelivery(db.setup, gateway, serviceKey, owner.id));
-    await scenario(3, () => verifyRollout(boot, owner, aggregateOnly, denied, apiRequest));
+    await scenario(3, () => verifyRollout(boot, owner, aggregateOnly, denied, apiRequest, db.setup, configure));
     if (!skipPromptfoo) {
       await scenario(4, async () => {
-        const { app } = await boot(actors.map(account => account.id).join(','), promptDisclosure);
-        await verifyPrompts(app, directory, owner, aggregateOnly, denied);
+        const { app } = await boot(promptDisclosure);
+        await configure('role_based', true);
+        try { await verifyPrompts(app, directory, owner, aggregateOnly, denied); }
+        finally { await configure('admin_only', false); }
         assert.equal(report.sensitive.violations + report.errors.gateway + report.errors.model, 0);
       });
     } else {
       assert.equal(report.sensitive.violations + report.errors.gateway + report.errors.model, 0);
     }
   } else {
-    step = '灰度 Next.js 与 Chrome';
-    const { app } = await startNext(gateway, model, env, preloadPath, actors.map(account => account.id).join(','));
-    const status = await getJson(apiRequest(app, owner, '/status'));
-    assert.deepEqual([status.enabled, status.rollout, status.model.available], [true, 'actor', true]);
+    step = 'Next.js 与 Chrome';
+    const { app } = standard;
     const { chromium } = require(process.env.PERF_PLAYWRIGHT_MODULE || 'playwright-core');
     const browser = await chromium.launch({ headless: true, env, downloadsPath: directory,
       ...(executablePath ? { executablePath } : { channel: process.env.PERF_BROWSER_CHANNEL === 'chromium'
@@ -1391,12 +1552,12 @@ try {
     if (pitchMode) {
       await scenario(2, async () => {
         const page = await openPage(browser, app, gateway, owner);
-        const { answer } = await ask(page, prompts.rank);
-        await verifyPitchHandoff({ sql: db.setup, page, answer, app, owner, other: aggregateOnly, until, buildingId: BUILDINGS[0],
+        const rankTurn = await ask(page, prompts.rank);
+        await verifyPitchHandoff({ sql: db.setup, page, rankTurn, app, owner,
           marketTurn: () => ask(page, prompts.market), leaseTurn: async () => {
             const turn = await ask(page, prompts.summary);
             const output = toolOutput(await loadTurn(app, owner, turn.submitted), 'query_transaction_summary');
-            assertModelTable(prompts.summary, 'query_transaction_summary', output);
+            assertLeaseProjection(prompts.summary, output, 100.25);
             return turn;
           } });
         assert.equal(report.errors.page + report.errors.gateway + report.errors.model + report.sensitive.violations, 0);
@@ -1421,7 +1582,7 @@ try {
   report.sensitive.readableTools = [...readableTools].sort();
   report.sensitive.redactedTools = [...observedRedactions].sort();
   report.sensitive.status = report.sensitive.violations ? 'failed'
-    : report.scenarios[opsMode ? 3 : (pitchMode || homeMode) ? 1 : 4]?.status === 'passed' ? 'passed'
+    : report.scenarios[opsMode ? names.length - 1 : (pitchMode || homeMode) ? 1 : 4]?.status === 'passed' ? 'passed'
       : report.sensitive.requestsScanned ? 'incomplete' : 'not_run';
   if (interrupted) process.exitCode = interrupted === 'SIGINT' ? 130 : 143;
   report.status = process.exitCode ? 'failed' : 'passed';

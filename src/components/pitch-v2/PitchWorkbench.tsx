@@ -241,7 +241,7 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   const visibleDrafts = recent.filter(hasDraftContent);
   const busy = Boolean(stage);
   const canResumeDeck = Boolean(deck && draft.matchesPlan);
-  const sourceLabel = ai ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼'
+  const sourceLabel = ai || draft.handoff?.source.kind === 'ai-evidence' ? '已带入 Colliers AI 查询结果' : pins ? '已带入选择的 ' + pins.length + ' 栋楼'
     : draft.handoff || draft.projectId ? '已带入来源与查询条件' : undefined;
 
   const openDraft = useCallback((next: PitchDraftContent, status: string, updatedAt?: number) => {

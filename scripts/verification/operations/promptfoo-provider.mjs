@@ -35,12 +35,21 @@ export default class LocalAi {
     for (const part of parts.filter(p => p.type.startsWith('tool-'))) {
       const out = part.output;
       summary.push(part.type + '=' + out?.status + ',evidence=' + Boolean(out?.evidence?.length) + ',model=' + out?.modelAllowed);
-      if (action === 'chat' && actor === 'limited' && part.type === 'tool-query_transaction_records') {
-        const safeKeys = new Set(['status','code','message','evidence']);
-        const deniedOnly = out && Object.keys(out).every(key => safeKeys.has(key)) && out.evidence?.length === 1
-          && out.evidence[0].quality?.code === 'FORBIDDEN'
+      if (actor === 'limited' && part.type === 'tool-query_transaction_summary') {
+        const limited = !parts.some(item => item.type === 'tool-query_transaction_records')
           && !JSON.stringify(parts).includes('合成保密客户_禁止模型日志');
-        summary.push('refusal=' + out?.code + ',limited=' + Boolean(deniedOnly));
+        const safeKeys = new Set(['status','code','message','evidence']);
+        if (out?.status === 'ok') {
+          const columns = out.table?.columns.map(column => column.key).sort().join(',');
+          const areaWithheld = out.transactionSummary?.areaSqm === null
+            && out.table?.rows.some(row => row.cells.area?.reason === 'disclosure_threshold');
+          const aggregateOnly = limited && columns === 'area,areaValidCount,count,group' && out.modelAllowed === false;
+          summary.push('aggregate=' + out.transactionSummary?.count + ',areaWithheld=' + Boolean(areaWithheld) + ',limited=' + aggregateOnly);
+        } else {
+          const deniedOnly = limited && out && Object.keys(out).every(key => safeKeys.has(key))
+            && out.evidence?.length === 1 && out.evidence[0].quality?.code === 'FORBIDDEN';
+          summary.push('refusal=' + out?.code + ',limited=' + Boolean(deniedOnly));
+        }
       }
       if (part.type === 'tool-rank_buildings' && out?.table)
         summary.push(out.table.rows.map(row => row.cells.name.value + ':' + row.cells.netEffectiveRent.value.numeric).join(','));
