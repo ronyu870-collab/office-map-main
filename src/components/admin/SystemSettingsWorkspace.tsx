@@ -25,10 +25,14 @@ type Person = { user_id: string; chinese_name: string | null; full_name: string 
 const dictionaryUrl = '/api/admin/industry-dictionary'
 
 export function SystemSettingsWorkspace() {
-  const allowed = evaluatePermission(usePermissionContext(), 'manage')
+  const permissions = usePermissionContext()
+  const allowed = evaluatePermission(permissions, 'manage')
   const [area, setArea] = useState<Area>('module_flags')
   const { requestNavigation } = useAdminEditProtection()
-  if (!allowed) return <p className="p-5">正在核对管理权限…</p>
+  if (permissions.configError) {
+    return <p role="alert" className="p-5 text-sm text-red-800">管理权限校验失败，请稍后重试 <button type="button" className="ml-2 underline" onClick={() => permissions.reloadConfig?.()}>重试</button></p>
+  }
+  if (!allowed) return <p className="p-5 text-sm text-slate-700">{permissions.configLoading ? '正在核对管理权限…' : '当前账号暂无管理权限'}</p>
   return <section className="flex h-full min-w-0 flex-col gap-5 overflow-y-auto bg-[#f2f5f8] p-4 text-sm text-slate-800 sm:p-6">
     <h2 className="text-lg font-semibold">系统设置与业务字典</h2>
     <div className="grid min-w-0 gap-5 lg:grid-cols-[13rem_minmax(0,1fr)]">

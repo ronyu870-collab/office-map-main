@@ -15,51 +15,81 @@ type PeriodControl = ReturnType<typeof useSubmissionPeriod>;
 function sampleTitle(a: Aggregate, metric: 'rent' | 'vacancy') {
   return `有效样本：${metric === 'rent' ? a.rentCount : a.vacancyCount}栋 / 共${a.count}栋`;
 }
+function DeltaChip({ value, formatted }: { value: number | null; formatted: string }) {
+  if (value === null || !Number.isFinite(value) || value === 0 || formatted === '—') {
+    return <span>{formatted}</span>;
+  }
+  const tone = value > 0 ? 'bg-[#fef2f2] text-[#b4232c]' : 'bg-[#eef6ff] text-[#003e7e]';
+  return (
+    <span className={`inline-block rounded-md px-2 py-0.5 text-xs font-semibold tabular-nums ${tone}`}>
+      {formatted}
+    </span>
+  );
+}
+
 export function MarketDashboard({ report }: { report: Report }) {
   const [open,setOpen] = React.useState('');
   const columns = ['商圈','本季栋数','上季栋数',periodLabel(report.previous)+'租金',periodLabel(report.period)+'租金','租金环比',
     periodLabel(report.previous)+'空置率',periodLabel(report.period)+'空置率','变化(pp)'];
-  return <div className="space-y-5 text-sm text-slate-800">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="text-base font-semibold">北京整体 · {report.city.current.count} 栋</h3>
-      <span>净有效租金 {formatNumber(report.city.current.rent)} 元/㎡/月 · 环比 {formatRate(report.city.rentChange,true)}</span>
-      <span>空置率 {formatRate(report.city.current.vacancy)} · 环比 {formatRate(report.city.vacancyChange,true,true)} 个百分点</span>
+  return <div className="space-y-4 text-sm text-[#1a2b40]">
+    <div className="overflow-hidden rounded-[13px] border border-[#dce5f0] bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#dfe9f5] bg-[#f4f8fd] px-5 py-3.5">
+        <h3 className="text-[15.5px] font-semibold text-[#0b2545]">北京整体 · {report.city.current.count} 栋</h3>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[13.5px] text-[#4a607a]">
+          <span className="inline-flex items-center gap-1.5">
+            <span>净有效租金</span>
+            <strong className="text-base font-bold tabular-nums text-[#0f1e33]">{formatNumber(report.city.current.rent)}</strong>
+            <span>元/㎡/月</span>
+            <DeltaChip value={report.city.rentChange} formatted={formatRate(report.city.rentChange, true)} />
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>空置率</span>
+            <strong className="text-base font-bold tabular-nums text-[#0f1e33]">{formatRate(report.city.current.vacancy)}</strong>
+            <DeltaChip value={report.city.vacancyChange} formatted={`${formatRate(report.city.vacancyChange, true, true)} 个百分点`} />
+          </span>
+        </div>
+      </div>
+      <div className="divide-y divide-[#edf2f7]">
+        {report.markets.map(group=><section key={group.key} aria-label={group.label} className="px-5 py-4">
+          <h3 className="mb-2.5 text-sm font-semibold text-[#003e7e]"><span>{group.label}</span>{group.key==='A' && '（含超甲）'}</h3>
+          <table className={styles.table}>
+            <thead><tr>{columns.map(c=><th scope="col" key={c}>{c}</th>)}</tr></thead>
+            <tbody>{group.rows.map(row=>{
+              const id = group.key+'/'+row.name;
+              const expanded = open === id;
+              const buildings = expanded ? report.latest.filter(d=>d.grade===group.key && d.submarket===row.name) : [];
+              return <React.Fragment key={id}>
+                <tr className={row.total?styles.totalRow:''}>
+                  <th scope="row">{row.total ? <span className="font-semibold text-[#0f1e33]">{row.name}</span> :
+                    <button type="button" className="min-h-9 text-left font-semibold text-[#003e7e] hover:underline" aria-expanded={expanded}
+                      onClick={()=>setOpen(expanded?'':id)}>{row.name} <span aria-hidden>{expanded?'−':'+'}</span></button>}</th>
+                  <td data-label="本季栋数">{row.current.count}</td><td data-label="上季栋数">{row.previous.count}</td>
+                  <td data-label="上季租金" title={sampleTitle(row.previous,'rent')}>{formatNumber(row.previous.rent)}</td>
+                  <td data-label="本季租金" title={sampleTitle(row.current,'rent')}>{formatNumber(row.current.rent)}</td>
+                  <td data-label="租金环比">{row.total ? formatRate(row.rentChange,true) : <DeltaChip value={row.rentChange} formatted={formatRate(row.rentChange,true)} />}</td>
+                  <td data-label="上季空置率" title={sampleTitle(row.previous,'vacancy')}>{formatRate(row.previous.vacancy)}</td>
+                  <td data-label="本季空置率" title={sampleTitle(row.current,'vacancy')}>{formatRate(row.current.vacancy)}</td>
+                  <td data-label="变化(百分点)">{row.total ? formatRate(row.vacancyChange,true,true) : <DeltaChip value={row.vacancyChange} formatted={formatRate(row.vacancyChange,true,true)} />}</td>
+                </tr>
+                {expanded && <tr><td colSpan={9} className={styles.detail}>
+                  {!buildings.length && <p className="py-3 text-[#4a607a]">该商圈本季尚无提交</p>}
+                  <ul className="divide-y divide-[#e2ebf4]">{buildings.map(d=><li key={d.source.building_id}
+                    className="grid items-center gap-x-4 py-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto]">
+                    <strong className="break-words font-semibold text-[#12243a]">{d.name}</strong>
+                    <span>面积 {formatNumber(d.values.area,0)} ㎡</span><span>租金 {formatNumber(d.values.rent)}</span>
+                    <span>空置率 {formatRate(d.values.vacancy)}</span><EditLink id={d.source.building_id} period={report.period}/>
+                  </li>)}</ul>
+                </td></tr>}
+              </React.Fragment>;
+            })}</tbody>
+          </table>
+        </section>)}
+      </div>
     </div>
-    {report.markets.map(group=><section key={group.key} aria-label={group.label}>
-      <h3 className="mb-2 font-semibold text-[#003e7e]"><span>{group.label}</span>{group.key==='A' && '（含超甲）'}</h3>
-      <table className={styles.table}>
-        <thead><tr>{columns.map(c=><th scope="col" key={c}>{c}</th>)}</tr></thead>
-        <tbody>{group.rows.map(row=>{
-          const id = group.key+'/'+row.name;
-          const expanded = open === id;
-          const buildings = expanded ? report.latest.filter(d=>d.grade===group.key && d.submarket===row.name) : [];
-          return <React.Fragment key={id}>
-            <tr className={row.total?'font-medium bg-slate-50/50':''}>
-              <th scope="row">{row.total ? row.name :
-                <button className="min-h-10 text-left text-[#003e7e] hover:underline" aria-expanded={expanded}
-                  onClick={()=>setOpen(expanded?'':id)}>{row.name} <span aria-hidden>{expanded?'−':'+'}</span></button>}</th>
-              <td data-label="本季栋数">{row.current.count}</td><td data-label="上季栋数">{row.previous.count}</td>
-              <td data-label="上季租金" title={sampleTitle(row.previous,'rent')}>{formatNumber(row.previous.rent)}</td>
-              <td data-label="本季租金" title={sampleTitle(row.current,'rent')}>{formatNumber(row.current.rent)}</td>
-              <td data-label="租金环比">{formatRate(row.rentChange,true)}</td>
-              <td data-label="上季空置率" title={sampleTitle(row.previous,'vacancy')}>{formatRate(row.previous.vacancy)}</td>
-              <td data-label="本季空置率" title={sampleTitle(row.current,'vacancy')}>{formatRate(row.current.vacancy)}</td>
-              <td data-label="变化(百分点)">{formatRate(row.vacancyChange,true,true)}</td>
-            </tr>
-            {expanded && <tr><td colSpan={9} className={styles.detail}>
-              {!buildings.length && <p className="py-3">该商圈本季尚无提交</p>}
-              <ul className="divide-y divide-slate-200">{buildings.map(d=><li key={d.source.building_id}
-                className="grid items-center gap-x-4 py-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto]">
-                <strong className="break-words font-medium">{d.name}</strong>
-                <span>面积 {formatNumber(d.values.area,0)} ㎡</span><span>租金 {formatNumber(d.values.rent)}</span>
-                <span>空置率 {formatRate(d.values.vacancy)}</span><EditLink id={d.source.building_id} period={report.period}/>
-              </li>)}</ul>
-            </td></tr>}
-          </React.Fragment>;
-        })}</tbody>
-      </table>
-    </section>)}
-    <details><summary className="cursor-pointer py-2">统计口径 · 截至 {snapshotLabel(report.capturedAt)}</summary>{METHOD_NOTE}</details>
+    <details className="rounded-lg border border-[#e2eaf3] bg-white px-4 py-2 text-[13px] text-[#4a607a]">
+      <summary className="cursor-pointer py-1 font-medium text-[#2c3f55]">统计口径 · 截至 {snapshotLabel(report.capturedAt)}</summary>
+      <p className="mt-1 pb-1 leading-6">{METHOD_NOTE}</p>
+    </details>
   </div>;
 }
 
@@ -116,11 +146,11 @@ export function QuarterlyReportPanel({ period, history, future }: { period: Peri
   }
 
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
-      <div className="flex flex-wrap items-center rounded-[var(--cd-radius-md)] bg-zinc-100 p-0.5" role="tablist" aria-label="填报数据视图">
+    <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center rounded-[9px] bg-[#e4ecf4] p-0.5" role="tablist" aria-label="填报数据视图">
         {([{ key: 'market', label: '市场看板' }, { key: 'raw', label: '原始记录' }, { key: 'future', label: '未来供应' }] as const).filter(t => t.key !== 'future' || future).map(t =>
           <button type="button" key={t.key} role="tab" aria-selected={view === t.key} onClick={() => setView(t.key)}
-            className={`rounded-[var(--cd-radius-md)] px-3 py-1.5 text-sm max-sm:min-h-11 ${view === t.key ? 'bg-[var(--cd-color-surface)] font-medium text-[var(--cd-color-brand)] shadow-sm' : 'text-zinc-600'}`}>{t.label}</button>)}
+            className={`rounded-[7px] px-3.5 py-1.5 text-[13.5px] max-sm:min-h-11 ${view === t.key ? 'bg-white font-semibold text-[#003e7e] shadow-sm' : 'font-medium text-[#4a607a] hover:text-[#0f1e33]'}`}>{t.label}</button>)}
       </div>
       <Button className="ml-auto" size="sm" variant="secondary" onClick={reload} disabled={read.loading || configured.loading || exporting}>刷新</Button>
       <div className="flex flex-wrap items-center gap-2">

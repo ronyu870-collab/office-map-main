@@ -3,19 +3,89 @@
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
   table-layout: fixed;
+  font-size: 13.5px;
 }
-.table th, .table td { text-align:right; padding: 10px 8px; overflow-wrap:anywhere; }
-.table th:first-child { text-align:left; width:17%; }
-.table thead { background: #f4f7fa; color: #475569; }
-.table th { font-weight:500; }
-.table tbody tr { border-bottom: 1px solid #e2e8f0; }
-.table td.detail { text-align:left; padding: 0 14px; background: #f5f9fc; }
+
+.table th,
+.table td {
+  text-align: right;
+  padding: 11px 12px;
+  overflow-wrap: anywhere;
+}
+
+.table th:first-child,
+.table td:first-child {
+  text-align: left;
+  width: 17%;
+}
+
+.table thead th {
+  background: #f1f5fa;
+  color: #435871;
+  font-weight: 600;
+  font-size: 12.5px;
+  border-top: 1px solid #e2eaf3;
+  border-bottom: 1px solid #dce5f0;
+}
+
+.table tbody tr {
+  border-bottom: 1px solid #eef2f7;
+  transition: background-color 140ms ease;
+}
+
+.table tbody tr:nth-child(even) {
+  background: #fafbfd;
+}
+
+.table tbody tr:hover {
+  background: #f3f7fc;
+}
+
+.table tbody tr.totalRow {
+  background: #f1f6fc;
+  font-weight: 600;
+}
+
+.table td.detail {
+  text-align: left;
+  padding: 4px 16px;
+  background: #f5f9fc;
+}
+
 @media (max-width: 1150px) {
-  .table, .table tbody { display:block; }
-  .table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-  .table tbody tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding: 8px 0; }
-  .table th:first-child { width:auto; }
-  .table td,.table th { padding: 4px; text-align:left; }
-  .table td[data-label]::before { content:attr(data-label); display:block; color:#475569; font-size:12px; }
-  .table td.detail { grid-column:1/-1; padding:0 8px; }
+  .table,
+  .table tbody {
+    display: block;
+  }
+  .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 8px 4px;
+  }
+  .table th:first-child,
+  .table td:first-child {
+    width: auto;
+  }
+  .table td,
+  .table th {
+    padding: 4px 6px;
+    text-align: left;
+  }
+  .table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: #475569;
+    font-size: 12px;
+  }
+  .table td.detail {
+    grid-column: 1 / -1;
+    padding: 4px 8px;
+  }
 }

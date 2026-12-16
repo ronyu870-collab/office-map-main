@@ -53,7 +53,9 @@ vi.mock('@/src/contexts/ImpersonationContext', () => ({
 }));
 
 vi.mock('@/src/config/demoMode', () => ({ isDemoMode: () => false }));
-vi.mock('@/src/components/CommunicationBoard', () => ({ CommunicationBoard: () => <div>communication</div> }));
+vi.mock('@/src/components/CommunicationBoard', () => ({
+  CommunicationBoard: ({ headerExtra }: { headerExtra?: React.ReactNode }) => <div>communication{headerExtra}</div>,
+}));
 vi.mock('@/src/components/NoticeBanner', () => ({ NoticeBanner: () => <div>notice</div> }));
 vi.mock('@/src/services/Auth', () => ({ signOut: state.signOut }));
 vi.mock('@/src/features/colliers-ai/client/http', () => ({
@@ -211,7 +213,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/compare', '/lease-submission', '/update', '/research', '/oss',
+      '/map', '/compare', '/research', '/lease-submission', '/update', '/oss',
     ]);
   });
 
@@ -220,7 +222,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/compare', '/lease-submission', '/lease-submission/expiry', '/update', '/research', '/oss',
+      '/map', '/compare', '/research', '/lease-submission', '/lease-submission/expiry', '/update', '/oss',
     ]);
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
@@ -236,7 +238,7 @@ describe('Home workspace behavior', () => {
     if (role === 'admin') {
       expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
       expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-        '/map', '/compare', '/intelligence/pitch', '/lease-submission', '/lease-submission/expiry', '/update', '/research', '/oss',
+        '/map', '/compare', '/intelligence/pitch', '/research', '/lease-submission', '/lease-submission/expiry', '/update', '/oss',
       ]);
     }
     else expect(pitchLink).not.toBeInTheDocument();
@@ -245,11 +247,7 @@ describe('Home workspace behavior', () => {
 
     for (const link of navigation.getAllByRole('link')) {
       expect(link.getAttribute('href')).not.toMatch(/^\/(quarterly-research|occupier-insights)(?:[/?]|$)/);
-      const image = link.querySelector('img');
-      if (['/map', '/compare', '/intelligence/pitch'].includes(link.getAttribute('href')!)) {
-        expect(image).toHaveAttribute('alt', '');
-        expect(image?.getAttribute('src')).toMatch(/^\/pitch-studio\/.+\.webp$/);
-      } else expect(image).toBeNull();
+      expect(link.querySelector('img')).toBeNull();
       const icons = link.querySelectorAll('svg');
       expect(icons).toHaveLength(1);
       expect(icons[0]).toHaveAttribute('stroke', 'currentColor');
@@ -260,7 +258,7 @@ describe('Home workspace behavior', () => {
   it('connects the feedback dialog, search and administration to their real entries', async () => {
     render(<HomeWorkspace pitchStudioVisible />);
     expect(screen.getByRole('link', { name: '统一搜索' })).toHaveAttribute('href', '/search');
-    expect(screen.getByRole('link', { name: '管理后台' })).toHaveAttribute('href', '/admin');
+    expect(screen.getByRole('link', { name: '系统管理' })).toHaveAttribute('href', '/admin');
     expect(screen.getByRole('link', { name: '楼宇对比' })).toHaveAttribute('href', '/compare');
     expect(screen.getByRole('link', { name: '租约到期' })).toHaveAttribute('href', '/lease-submission/expiry');
     const trigger = await screen.findByRole('button', { name: '问题与建议' });
@@ -274,7 +272,7 @@ describe('Home workspace behavior', () => {
     render(<HomeWorkspace />);
 
     fireEvent.click(screen.getByRole('button', { name: '用户菜单' }));
-    expect(screen.queryByRole('link', { name: '管理后台' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '系统管理' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '租约到期' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '系统管理' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();

@@ -108,26 +108,28 @@ export function NoticeBanner() {
 
   return (
     <section className={`${styles.notices} bg-transparent transition-opacity duration-300 motion-reduce:transition-none ${visible ? 'opacity-100' : 'opacity-0'}`} aria-live="polite" aria-label="系统公告">
-      <div className={styles.heading}>系统公告</div>
+      <div className={styles.header}>
+        <div className={styles.heading}>系统公告</div>
+        {notices.length > 3 ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            className={`${styles.expand} rounded-[var(--cd-radius-sm)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25`}
+            aria-expanded={expanded}
+          >
+            {expanded ? '收起公告' : `查看全部 ${notices.length} 条公告`}
+          </button>
+        ) : null}
+      </div>
       <div className={styles.list}>
-        {visibleNotices.map((notice) => (
+        {visibleNotices.map((notice, index) => (
           <div key={notice.id} className={styles.row}>
-            <time dateTime={notice.updated_at} className="whitespace-nowrap text-sm tabular-nums text-[var(--cd-color-text-secondary)]">{formatNoticeDate(notice.updated_at)}</time>
-            <p className="break-words text-[var(--cd-color-text-secondary)] [overflow-wrap:anywhere]">{notice.content}</p>
+            <span className={`${styles.node} ${index === 0 ? styles.nodeCurrent : ''}`} aria-hidden="true" />
+            <p className={`${styles.content} ${index === 0 ? styles.contentCurrent : ''}`}>{notice.content}</p>
+            <time dateTime={notice.updated_at} className={`${styles.time} whitespace-nowrap`}>{formatNoticeDate(notice.updated_at)}</time>
           </div>
         ))}
       </div>
-
-      {notices.length > 3 ? (
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className={`${styles.expand} rounded-[var(--cd-radius-sm)] text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25`}
-          aria-expanded={expanded}
-        >
-          {expanded ? '收起公告' : `查看全部 ${notices.length} 条公告`}
-        </button>
-      ) : null}
     </section>
   );
 }

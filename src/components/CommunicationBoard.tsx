@@ -20,6 +20,7 @@ type Message = {
 };
 
 interface CommunicationBoardProps {
+  headerExtra?: React.ReactNode;
   messageId?: number;
   userEmail: string;
   userName: string;
@@ -63,7 +64,7 @@ function formatMessageTime(value: string) {
       });
 }
 
-export function CommunicationBoard({ userEmail, messageId }: CommunicationBoardProps) {
+export function CommunicationBoard({ headerExtra, userEmail, messageId }: CommunicationBoardProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [linkedMessage, setLinkedMessage] = useState<Message | null>(null);
   const [targetId, setTargetId] = useState<number | null>(null);
@@ -398,6 +399,7 @@ export function CommunicationBoard({ userEmail, messageId }: CommunicationBoardP
           {fullscreen ? <Minimize2 size={13} strokeWidth={1.5} /> : <Maximize2 size={13} strokeWidth={1.5} />}
           <span>{fullscreen ? '退出' : '查看交流'}</span>
         </button>
+          {!fullscreen ? headerExtra : null}
         </div>
       </div>
 

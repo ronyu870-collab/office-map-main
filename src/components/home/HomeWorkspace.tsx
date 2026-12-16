@@ -7,17 +7,19 @@ import * as React from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
-  ArrowUpRight,
-  CalendarClock,
   BookOpen,
-  Languages,
+  CalendarClock,
   ChevronDown,
   ClipboardList,
   Database,
   FileSearch,
   Handshake,
-  LogOut,
+  Languages,
+  LayoutGrid,
   Lock,
+  LogOut,
+  Map as MapIcon,
+  Presentation,
   UserRound,
 } from 'lucide-react';
 
@@ -46,25 +48,35 @@ type WorkspaceModule = {
   href: string;
   module: string;
   title: string;
-  photo?: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 };
 
-const MAP_WORKSPACE = {
+const MAP_WORKSPACE: WorkspaceModule = {
   href: '/map',
   module: 'map',
   title: '北京办公楼市场地图',
-  icon: ArrowUpRight,
-  photo: '/pitch-studio/cover-cbd-dawn.webp',
+  icon: MapIcon,
 };
 
 const COMPARE_WORKSPACE: WorkspaceModule = {
-  href: '/compare', module: 'compare', title: '楼宇对比', icon: ArrowUpRight,
-  photo: '/pitch-studio/cover-architectural-facade.webp',
+  href: '/compare',
+  module: 'compare',
+  title: '楼宇对比',
+  icon: LayoutGrid,
 };
+
 const PITCH_WORKSPACE: WorkspaceModule = {
-  href: '/intelligence/pitch', module: 'pitch-studio', title: 'PPT Studio', icon: ArrowUpRight,
-  photo: '/pitch-studio/interior-grand-lobby.webp',
+  href: '/intelligence/pitch',
+  module: 'pitch-studio',
+  title: 'PPT Studio',
+  icon: Presentation,
+};
+
+const RESEARCH_WORKSPACE: WorkspaceModule = {
+  href: '/research',
+  module: 'research',
+  title: '研究报告中心',
+  icon: BookOpen,
 };
 
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
@@ -85,12 +97,6 @@ const BUSINESS_WORKSPACES: WorkspaceModule[] = [
     module: 'update',
     title: '季度数据填报',
     icon: ClipboardList,
-  },
-  {
-    href: '/research',
-    module: 'research',
-    title: '研究报告中心',
-    icon: BookOpen,
   },
   {
     href: '/oss',
@@ -190,13 +196,16 @@ function HomeHeader({
   return (
     <div className={styles.headerContent}>
       <div className={styles.brand}>
-        <Image src="/colliers-logo.png" unoptimized alt="Colliers 高力国际" width={592} height={337} priority />
+        <div className={styles.logoBox}>
+          <Image src="/colliers-logo.png" unoptimized alt="Colliers 高力国际" width={592} height={337} priority />
+        </div>
+        <span className={styles.brandSep} aria-hidden="true" />
         <span>Colliers Beijing</span>
       </div>
       <div className={styles.tools}>
-        {canSeeAdminWorkspace && <HomeIntentLink href={ADMIN_WORKSPACE.href} mayPrefetch
-          className={styles.admin} onClick={onAdminActivate}>{t("管理后台")}</HomeIntentLink>}
         <BrokerSearchLink />
+        {canSeeAdminWorkspace && <HomeIntentLink href={ADMIN_WORKSPACE.href} mayPrefetch
+          className={styles.admin} onClick={onAdminActivate}>{t("系统管理")}</HomeIntentLink>}
         <NotificationBell />
         <div
           ref={menuRef}
@@ -219,7 +228,7 @@ function HomeHeader({
               focusFirstOnOpenRef.current = true;
               setMenuOpen(true);
             }}
-            className="inline-flex h-11 max-w-48 items-center gap-1.5 rounded-[var(--cd-radius-sm)] px-2 text-sm text-[var(--cd-color-text-secondary)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cd-color-brand)] sm:h-9"
+            className={`${styles.userTrigger} inline-flex h-10 max-w-48 items-center gap-1.5 rounded-[var(--cd-radius-sm)] px-2.5 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white sm:h-9`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-controls="home-user-menu"
@@ -324,30 +333,37 @@ function HomeHeader({
   );
 }
 
-function WorkspaceCard({ workspace, role, onActivate }: { workspace: WorkspaceModule; role: UserRole; onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void }) {
+function WorkspaceCard({
+  workspace,
+  role,
+  tier,
+  onActivate,
+}: {
+  workspace: WorkspaceModule;
+  role: UserRole;
+  tier: 'core' | 'daily';
+  onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void;
+}) {
   const { t } = useLanguage();
   const Icon = workspace.icon;
   const canAccess = canAccessModule(workspace.module, role);
   const accessibilityProps = getAccessibilityProps(workspace.module, t(workspace.title), role);
   if (!canAccess) accessibilityProps['aria-label'] = `${t(workspace.title)} - ${t('当前角色无权访问')}`;
 
+  const isCore = tier === 'core';
   return (
     <HomeIntentLink
       href={workspace.href}
       mayPrefetch={canAccess}
       onClick={(event) => onActivate(event, workspace)}
-      className={`${workspace.photo ? styles.photoLink : styles.workspaceLink} ${canAccess ? '' : styles.unavailable}`}
+      className={`${isCore ? styles.coreTile : styles.dailyTile} ${canAccess ? '' : styles.unavailable}`}
       title={canAccess ? undefined : t('当前账号无访问权限')}
       {...accessibilityProps}
     >
-      {workspace.photo ? <>
-        <Image className={styles.photo} src={workspace.photo} width={720} height={450} unoptimized loading="eager" alt="" />
-        <span>{t(workspace.title)}</span>
-        <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-      </> : <>
-        <Icon size={22} strokeWidth={1.6} aria-hidden="true" />
-        <span>{t(workspace.title)}</span>
-      </>}
+      <span className={isCore ? styles.coreIcon : styles.dailyIcon} aria-hidden="true">
+        <Icon size={isCore ? 18 : 17} strokeWidth={1.7} />
+      </span>
+      <span className={isCore ? styles.coreTitle : styles.dailyTitle}>{t(workspace.title)}</span>
       {!canAccess ? <span className={styles.restrictedLabel}>{t('无访问权限')}</span> : null}
     </HomeIntentLink>
   );
@@ -462,7 +478,22 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
 
   const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
     && evaluatePermission(permissions, 'ppt_studio'));
+  const coreWorkspaces = showPitchWorkspace
+    ? [COMPARE_WORKSPACE, PITCH_WORKSPACE, RESEARCH_WORKSPACE]
+    : [COMPARE_WORKSPACE, RESEARCH_WORKSPACE];
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
+  const feedbackTrigger = activeSession?.user.email ? (
+    <React.Suspense fallback={null}>
+      <FeedbackPanel
+        key={activeSession.user.id}
+        userId={activeSession.user.id}
+        userEmail={activeSession.user.email}
+        userName={activeSession.displayName}
+        compactTrigger
+        triggerClassName={styles.feedbackHeaderTrigger}
+      />
+    </React.Suspense>
+  ) : null;
 
   return (
     <WorkspaceShell
@@ -480,45 +511,70 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
       <div className={styles.scrollArea}>
         <div className={styles.page}>
           <h1 className="sr-only">{t("主页")}</h1>
-          {canSeeIntelligence && <AiRenderBoundary surface="workspace" resetKey={visibleQueryScope}>
-            <HomeAiEntry key={visibleQueryScope} scope={queryScope} />
-          </AiRenderBoundary>}
-          <div className={styles.desk}>
-            <nav className={styles.navigation} aria-label={t("业务入口")}>
-              <div className={styles.gallery} data-pitch={showPitchWorkspace}>
-                {canStartMap ? <HomeIntentLink
-                  href={MAP_WORKSPACE.href}
-                  mayPrefetch={Boolean(activeSession) && canAccessModule(MAP_WORKSPACE.module, activeRole)}
-                  onClick={activeSession ? (event) => handleWorkspaceActivation(event, MAP_WORKSPACE) : undefined}
-                  className={styles.photoLink}
-                  aria-label={t("地图探索") + '，' + t(MAP_WORKSPACE.title)}
-                  {...mapAccessibilityProps}
-                >
-                  <Image className={styles.photo} src={MAP_WORKSPACE.photo} width={720} height={450} alt="" unoptimized priority />
-                  <h2 id="home-heading">{t("地图探索")}</h2>
-                  <ArrowUpRight size={18} strokeWidth={1.75} aria-hidden="true" />
-                </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
-                {activeSession && <WorkspaceCard workspace={COMPARE_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
-                {showPitchWorkspace && <WorkspaceCard workspace={PITCH_WORKSPACE} role={activeRole} onActivate={handleWorkspaceActivation} />}
+          {activeSession && (
+            <div className={styles.topRow}>
+              <p className={styles.greeting}>{t("你好，")}{activeSession.displayName}。</p>
+              {canSeeIntelligence && <AiRenderBoundary surface="workspace" resetKey={visibleQueryScope}>
+                <HomeAiEntry key={visibleQueryScope} scope={queryScope} />
+              </AiRenderBoundary>}
+            </div>
+          )}
+          <nav className={styles.navigation} aria-label={t("业务入口")}>
+            {canStartMap ? <HomeIntentLink
+              href={MAP_WORKSPACE.href}
+              mayPrefetch={Boolean(activeSession) && canAccessModule(MAP_WORKSPACE.module, activeRole)}
+              onClick={activeSession ? (event) => handleWorkspaceActivation(event, MAP_WORKSPACE) : undefined}
+              className={styles.mapBanner}
+              aria-label={t("地图探索") + '，' + t(MAP_WORKSPACE.title)}
+              {...mapAccessibilityProps}
+            >
+              <div className={styles.mapBannerLeft}>
+                <span className={styles.mapBannerIcon} aria-hidden="true">
+                  <MapIcon size={21} strokeWidth={1.7} />
+                </span>
+                <h2 id="home-heading" className={styles.mapBannerTitle}>{t(MAP_WORKSPACE.title)}</h2>
               </div>
-              {activeSession && <div className={styles.businessLinks}>
-                {visibleBusinessWorkspaces.map(workspace =>
-                  <WorkspaceCard key={workspace.href} workspace={workspace} role={activeRole} onActivate={handleWorkspaceActivation} />)}
-                {activeSession.user.email && <React.Suspense fallback={null}>
-                  <FeedbackPanel key={activeSession.user.id} userId={activeSession.user.id}
-                    userEmail={activeSession.user.email} userName={activeSession.displayName} triggerClassName={styles.workspaceLink} />
-                </React.Suspense>}
-              </div>}
-            </nav>
-            {activeSession ? <aside className={styles.activity} aria-label={t("团队动态")}>
-              <h2>{t("团队动态")}</h2>
-              <DeferredHomeActivity
-                key={activeSession.user.id}
-                userEmail={activeSession.user.email ?? ''}
-                userName={activeSession.displayName}
-              />
-            </aside> : null}
-          </div>
+              <span className={styles.mapBannerCta}>{t("进入地图")}</span>
+            </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
+
+            {activeSession && (
+              <div className={styles.coreRow} data-count={coreWorkspaces.length}>
+                {coreWorkspaces.map((workspace) => (
+                  <WorkspaceCard
+                    key={workspace.href}
+                    workspace={workspace}
+                    role={activeRole}
+                    tier="core"
+                    onActivate={handleWorkspaceActivation}
+                  />
+                ))}
+              </div>
+            )}
+
+            {activeSession && (
+              <div className={styles.dailyRow} data-count={visibleBusinessWorkspaces.length}>
+                {visibleBusinessWorkspaces.map((workspace) => (
+                  <WorkspaceCard
+                    key={workspace.href}
+                    workspace={workspace}
+                    role={activeRole}
+                    tier="daily"
+                    onActivate={handleWorkspaceActivation}
+                  />
+                ))}
+              </div>
+            )}
+          </nav>
+
+          {activeSession ? <aside className={styles.activity} aria-label={t("团队动态")}>
+            <h2 className="sr-only">{t("团队动态")}</h2>
+            <DeferredHomeActivity
+              key={activeSession.user.id}
+              userEmail={activeSession.user.email ?? ''}
+              userName={activeSession.displayName}
+              feedbackTrigger={feedbackTrigger}
+            />
+          </aside> : null}
         </div>
       </div>
     </WorkspaceShell>

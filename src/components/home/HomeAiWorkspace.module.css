@@ -1,16 +1,7 @@
 .hero {
-  display: grid;
-  justify-items: center;
-  gap: 23px;
-  margin-bottom: clamp(36px, 6vh, 85px);
-}
-.hero > h2 {
-  font-size: clamp(32px, 2.5vw, 42px);
-  line-height: 1.4;
-  font-weight: 600;
-  letter-spacing: -.025em;
-}
-@media (max-width: 760px) {
-  .hero { gap: 14px; margin-bottom: 20px; }
-  .hero > h2 { font-size: 26px; }
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
