@@ -15,6 +15,7 @@ import { OWNER,ADMIN } from '../lease-change-history/database.mjs';
 import { createAiQueryTestDatabase,grantQuery,SESSION } from './database.mjs';
 import { loadAuditPrerequisites,applyAdminOnly } from '../ai-admin-only/database.mjs';
 import { addSnapshotFixture,BUILDINGS } from './snapshot-fixture.mjs';
+import { installUnifiedQueryAuthority } from './unified-fixture.mjs';
 
 const db=await createAiQueryTestDatabase();
 const root=process.cwd(), temporary=await mkdtemp(path.join(tmpdir(),'colliers-ai-rpc-'));
@@ -24,7 +25,9 @@ const check=async(name,fn)=>{await fn();passed++;console.log('PASS '+name);};
 try{
   await loadAuditPrerequisites(db);await applyAdminOnly(db);
   await db.setup.query("update public.user_roles set role='admin' where user_id=$1",[OWNER]);
-  const bundle=await rolldown({input:'\0ai-test',platform:'node',resolve:{alias:{'@':root}},plugins:[{
+  const bundle=await rolldown({input:'\0ai-test',platform:'node',resolve:{alias:{
+    '@':root,'server-only':path.join(root,'node_modules/next/dist/compiled/server-only/empty.js'),
+  }},plugins:[{
     name:'actual-ai-adapters',resolveId(id){if(id==='\0ai-test')return id;},load(id){if(id==='\0ai-test')return [
       `export {createRpcAuditPort,sanitizeAuditContent} from ${JSON.stringify(root+'/src/lib/intelligence/query/auditStore.ts')};`,
       `export {loadDataAuthority} from ${JSON.stringify(root+'/src/lib/intelligence/query/serverAuthority.ts')};`,
@@ -66,17 +69,35 @@ try{
   const keys={keyId:'isolated-v1',encryptionKey:randomBytes(32),digestKey:randomBytes(32)};
   const audit=api.createRpcAuditPort(service,identity,keys);
   const fresh=()=>api.loadDataAuthority(service,identity,new AbortController().signal);
-  await db.setup.query('update private.ai_query_control set enabled=true');await grantQuery(db,OWNER);
-  const authority=await fresh();
+  await db.setup.query('update private.ai_query_control set enabled=true');
+  await grantQuery(db,OWNER,{fields:['height'],allSubmarkets:false,submarkets:['CBD'],allBuildings:false,buildingIds:BUILDINGS.slice(0,3)});
   const fixture=await addSnapshotFixture(db);
   // Refresh PostgREST's catalog after adding the actual snapshot RPC.
   await db.setup.query("notify pgrst,'reload schema'");
+  const legacy=await service.rpc('ai_query_authority',{p_actor:OWNER,p_effective:OWNER,p_session:SESSION});
+  assert.equal(legacy.error,null);
+  assert.equal(legacy.data.access_policy,'admin-only/1');
+  const requestLegacyScope={p_actor:OWNER,p_effective:OWNER,p_session:SESSION,p_permission_revision:legacy.data.permission_revision,
+    p_fields:['height'],p_periods:[],p_inventory:'tracked',p_submarkets:['CBD'],p_building_ids:null};
+  let scoped;
   for(let attempt=0;attempt<100;attempt++){
-    const probe=await service.rpc('ai_query_snapshot_read',{p_actor:OWNER,p_effective:OWNER,p_session:SESSION,p_permission_revision:authority.permissionRevision,p_fields:[],p_periods:[],p_inventory:'tracked',p_submarkets:['CBD'],p_building_ids:null});
-    if(!probe.error)break;
-    if(probe.error.code!=='PGRST202'||attempt===99)throw new Error(`Snapshot RPC not ready: ${probe.error.code} ${probe.error.message}`);
+    scoped=await service.rpc('ai_query_snapshot_read',requestLegacyScope);
+    if(!scoped.error)break;
+    if(scoped.error.code!=='PGRST202'||attempt===99)throw new Error(`Snapshot RPC not ready: ${scoped.error.code} ${scoped.error.message}`);
     await new Promise(resolve=>setTimeout(resolve,50));
   }
+  await check('historical snapshot RPC rejects out-of-grant fields, markets and buildings',async()=>{
+    assert.deepEqual(scoped.data.rows.map(row=>row.id),BUILDINGS.slice(0,3));
+    assert.deepEqual(Object.keys(scoped.data.rows[0].brochures[0].values),['height']);
+    for(const overrides of [{p_fields:['parking']},{p_submarkets:['金融街']},{p_building_ids:[BUILDINGS[3]]}]) {
+      const response=await service.rpc('ai_query_snapshot_read',{...requestLegacyScope,...overrides});
+      assert.equal(response.error?.code,'42501');
+    }
+  });
+  await assert.rejects(fresh(),/QUERY_AUTHORITY_UNAVAILABLE/);
+  await installUnifiedQueryAuthority(db.setup);
+  await db.setup.query("notify pgrst,'reload schema'");
+  const authority=await fresh();
   const plan={operation:'rank',scope:{inventory:'tracked',submarkets:['CBD']},field:'height',period:null,direction:'desc',limit:1};
   const request=(id=randomUUID())=>({requestId:id,submittedText:'CBD最高的楼？密码="synthetic-secret"',plan,authority,signal:new AbortController().signal});
   const events=async id=>(await db.setup.query('select * from private.ai_query_audit_events where request_id=$1 order by sequence',[id])).rows;
@@ -111,9 +132,10 @@ try{
   });
   await check('withdrawal during execution suppresses delivery and persists refusal',async()=>{
     const input=request();const result=await api.runAuditedQuery(input,audit,{freshAuthority:fresh,execute:async()=>{
-      await db.setup.query('update private.ai_query_grants set enabled=false where user_id=$1',[OWNER]);return {sensitive:'not deliverable'};
+      await db.setup.query('update public.user_roles set is_offboarded=true where user_id=$1',[OWNER]);return {sensitive:'not deliverable'};
     }});
-    assert.deepEqual(result,{status:'denied'});assert.equal((await events(input.requestId)).at(-1).kind,'denied');await grantQuery(db,OWNER);
+    assert.deepEqual(result,{status:'denied'});assert.equal((await events(input.requestId)).at(-1).kind,'denied');
+    await db.setup.query('update public.user_roles set is_offboarded=false where user_id=$1',[OWNER]);
   });
   await check('large generated result survives chunk encryption, storage and exact reconstruction',async()=>{
     const input=request();input.authority=await fresh();await audit.receive(input);await audit.append(input.requestId,'running',{});
@@ -166,35 +188,33 @@ try{
     assert.ok(comparison.sources.some(source=>source.period?.quarter===2));
     assert.ok(comparison.sources.some(source=>source.period?.quarter===3));
   });
-  await check('snapshot reads enforce source predicate, allowed fields and current grant revision',async()=>{
+  await check('snapshot reads enforce source predicate, explicit field selection and current policy revision',async()=>{
     const a=await fresh();
     await db.setup.query(`create or replace function private.map_building_visible(p_building_id uuid) returns boolean language sql stable security definer set search_path='' as $$ select p_building_id<>'${BUILDINGS[3]}'::uuid and private.map_can_view_extended_inventory() $$`);
     try{const [limited]=await api.readQuerySnapshots(service,identity,a,plan,new AbortController().signal);assert.equal(limited.expectedCount,3);assert.ok(!limited.rows.some(row=>row.id===BUILDINGS[3]));}
     finally{await db.setup.query(fixture.helpers);}
-    await grantQuery(db,OWNER,{fields:['height'],allSubmarkets:false,submarkets:['CBD']});
+    await db.setup.query(`update public.site_system_config set value=value||'{"ai_entry":"role_based"}' where key='module_flags'`);
     await assert.rejects(api.readQuerySnapshots(service,identity,a,plan,new AbortController().signal),/QUERY_DENIED/);
     const scoped=await fresh();
+    assert.notEqual(scoped.permissionRevision,a.permissionRevision);
     const response=await service.rpc('ai_query_snapshot_read',{p_actor:OWNER,p_effective:OWNER,p_session:SESSION,p_permission_revision:scoped.permissionRevision,p_fields:['height'],p_periods:[],p_inventory:'tracked',p_submarkets:['CBD'],p_building_ids:null});
     assert.equal(response.error,null);assert.deepEqual(Object.keys(response.data.rows[0].brochures[0].values),['height']);assert.equal(response.data.rows[0].metrics.length,0);
-    const forbidden=await service.rpc('ai_query_snapshot_read',{p_actor:OWNER,p_effective:OWNER,p_session:SESSION,p_permission_revision:scoped.permissionRevision,p_fields:['parking'],p_periods:[],p_inventory:'tracked',p_submarkets:['CBD'],p_building_ids:null});assert.equal(forbidden.error.code,'42501');
-    await assert.rejects(api.readQuerySnapshots(service,identity,scoped,{...plan,scope:{inventory:'tracked',submarkets:['金融街']}},new AbortController().signal),/QUERY_DENIED/);
-    await grantQuery(db,OWNER);
+    const forbidden=await service.rpc('ai_query_snapshot_read',{p_actor:OWNER,p_effective:OWNER,p_session:SESSION,p_permission_revision:scoped.permissionRevision,p_fields:['company'],p_periods:[],p_inventory:'tracked',p_submarkets:['CBD'],p_building_ids:null});assert.equal(forbidden.error.code,'22023');
   });
-  await check('AI6 all-authorized quarterly groups include reference buildings and exclude ungranted rows',async()=>{
+  await check('AI6 all-authorized quarterly groups include reference buildings within the requested scope',async()=>{
     await db.setup.query("update public.buildings set tracking_scope='reference_only',submarket='金融街' where id=$1",[BUILDINGS[2]]);
-    await grantQuery(db,OWNER,{allBuildings:false,buildingIds:BUILDINGS.slice(0,3)});
     try {
-      const p={operation:'group_aggregate',scope:{inventory:'all_authorized'},metric:'rent',groupBy:'submarket',period:{year:2026,quarter:2}};
+      const p={operation:'group_aggregate',scope:{inventory:'all_authorized',buildingIds:BUILDINGS.slice(0,3)},metric:'rent',groupBy:'submarket',period:{year:2026,quarter:2}};
       const snapshots=await api.readQuerySnapshots(service,identity,await fresh(),p,new AbortController().signal);
       assert.equal(snapshots[0].rows.length,3);
       const result=api.executeQueryPlan(p,snapshots);
       const value=market=>result.table.rows.find(r=>r.cells.name.value===market).cells.value.value.numeric;
       assert.equal(value('CBD'),157.5);assert.equal(value('金融街'),160);
       assert.ok(result.sources.some(s=>s.entityId===BUILDINGS[2]));assert.ok(!result.sources.some(s=>s.entityId===BUILDINGS[3]));
-      const tracked=await api.readQuerySnapshots(service,identity,await fresh(),{...p,scope:{inventory:'tracked'}},new AbortController().signal);
+      const tracked=await api.readQuerySnapshots(service,identity,await fresh(),{...p,scope:{...p.scope,inventory:'tracked'}},new AbortController().signal);
       assert.equal(tracked[0].rows.length,2);
     } finally {
-      await db.setup.query("update public.buildings set tracking_scope='tracked',submarket='CBD' where id=$1",[BUILDINGS[2]]);await grantQuery(db,OWNER);
+      await db.setup.query("update public.buildings set tracking_scope='tracked',submarket='CBD' where id=$1",[BUILDINGS[2]]);
     }
   });
   await check('3000-plus rows remain complete despite the gateway row limit; highest row beyond first page participates',async()=>{

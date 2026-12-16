@@ -3,90 +3,134 @@
   "path": "authenticated PostgreSQL transactions; 10 warmup +100 measured; localhost only",
   "before": {
     "samples": 100,
-    "p95Ms": 1.0107500000001437,
-    "medianMs": 0.3810409999998683,
-    "backendCpuMs": 20.000000000000018,
-    "meanMs": 0.4476649499999917
+    "p95Ms": 0.5807090000000699,
+    "medianMs": 0.3574579999999514,
+    "backendCpuMs": 9.999999999999787,
+    "meanMs": 0.3659166100000016
   },
   "after": {
     "samples": 100,
-    "p95Ms": 0.6525419999998121,
-    "medianMs": 0.4678750000000491,
+    "p95Ms": 0.5558329999998932,
+    "medianMs": 0.3337500000000091,
     "backendCpuMs": 30.00000000000003,
-    "meanMs": 0.4808000000000084
+    "meanMs": 0.37146663999999874
   },
   "beforeBusiness": {
     "ordinaryRead": {
       "samples": 100,
-      "p95Ms": 0.5762920000000236,
-      "medianMs": 0.3861249999999927,
-      "backendCpuMs": 9.999999999999995,
-      "meanMs": 0.3787129099999984
+      "p95Ms": 1.5682499999999777,
+      "medianMs": 0.5504169999999817,
+      "backendCpuMs": 20.000000000000004,
+      "meanMs": 0.6801166699999971
     },
     "leaseInsert": {
       "samples": 100,
-      "p95Ms": 0.39612499999998363,
-      "medianMs": 0.308667000000014,
-      "backendCpuMs": 20.000000000000004,
-      "meanMs": 0.32320537999999827
+      "p95Ms": 1.3509159999999838,
+      "medianMs": 0.4343330000000378,
+      "backendCpuMs": 30,
+      "meanMs": 0.599943340000002
     },
     "leaseUpdate": {
       "samples": 100,
-      "p95Ms": 0.9558749999999918,
-      "medianMs": 0.6334590000000162,
-      "backendCpuMs": 60.000000000000014,
-      "meanMs": 0.6756992600000029
+      "p95Ms": 1.9982499999999845,
+      "medianMs": 0.93587500000001,
+      "backendCpuMs": 90,
+      "meanMs": 1.103195419999996
     },
     "leaseDelete": {
       "samples": 100,
-      "p95Ms": 0.5011250000000018,
-      "medianMs": 0.3231670000000122,
-      "backendCpuMs": 39.99999999999998,
-      "meanMs": 0.3585862599999996
+      "p95Ms": 0.7455420000000004,
+      "medianMs": 0.31341699999995853,
+      "backendCpuMs": 49.999999999999986,
+      "meanMs": 0.3755266699999959
     }
   },
   "afterBusiness": {
     "ordinaryRead": {
       "samples": 100,
-      "p95Ms": 1.1186659999998483,
-      "medianMs": 0.28729199999997945,
+      "p95Ms": 0.7330839999999625,
+      "medianMs": 0.3043330000000424,
       "backendCpuMs": 20.000000000000018,
-      "meanMs": 0.4081370700000025
+      "meanMs": 0.3935354299999949
     },
     "leaseInsert": {
       "samples": 100,
-      "p95Ms": 0.5738329999999223,
-      "medianMs": 0.3779589999999189,
-      "backendCpuMs": 30.00000000000003,
-      "meanMs": 0.4074058199999899
+      "p95Ms": 0.7113329999999678,
+      "medianMs": 0.40754199999992125,
+      "backendCpuMs": 40.000000000000036,
+      "meanMs": 0.4497637400000008
     },
     "leaseUpdate": {
       "samples": 100,
-      "p95Ms": 0.9981250000000728,
-      "medianMs": 0.7030839999999898,
-      "backendCpuMs": 59.99999999999983,
-      "meanMs": 0.746497900000013
+      "p95Ms": 1.054791000000023,
+      "medianMs": 0.6872499999999491,
+      "backendCpuMs": 60.00000000000006,
+      "meanMs": 0.7362782800000014
     },
     "leaseDelete": {
       "samples": 100,
-      "p95Ms": 1.8917079999998805,
-      "medianMs": 0.6870829999998023,
-      "backendCpuMs": 120.00000000000011,
-      "meanMs": 0.8996162000000186
+      "p95Ms": 0.8006659999998647,
+      "medianMs": 0.4084170000000995,
+      "backendCpuMs": 69.99999999999984,
+      "meanMs": 0.45314582000000425
     }
   },
   "beforeAuditBatch": {
     "samples": 100,
-    "p95Ms": 0.5760830000000112,
-    "medianMs": 0.4058339999999987,
-    "backendCpuMs": 30.000000000000004,
-    "meanMs": 0.4190120700000034
+    "p95Ms": 2.4502080000000035,
+    "medianMs": 0.9404580000000067,
+    "backendCpuMs": 90,
+    "meanMs": 1.1616204399999999
   },
   "afterAuditBatch": {
     "samples": 100,
-    "p95Ms": 0.8874999999998181,
-    "medianMs": 0.4908330000002934,
-    "backendCpuMs": 40.000000000000036,
-    "meanMs": 0.5445933399999922
-  }
+    "p95Ms": 0.6416669999998703,
+    "medianMs": 0.4622919999997066,
+    "backendCpuMs": 50.00000000000004,
+    "meanMs": 0.4811629800000128
+  },
+  "latency": [
+    {
+      "operation": "ordinaryRead",
+      "beforeP95Ms": 1.5682499999999777,
+      "afterP95Ms": 0.7330839999999625,
+      "addedP95Ms": -0.8351660000000152,
+      "limitMs": 10,
+      "withinBudget": true
+    },
+    {
+      "operation": "leaseInsert",
+      "beforeP95Ms": 1.3509159999999838,
+      "afterP95Ms": 0.7113329999999678,
+      "addedP95Ms": -0.639583000000016,
+      "limitMs": 10,
+      "withinBudget": true
+    },
+    {
+      "operation": "leaseUpdate",
+      "beforeP95Ms": 1.9982499999999845,
+      "afterP95Ms": 1.054791000000023,
+      "addedP95Ms": -0.9434589999999616,
+      "limitMs": 10,
+      "withinBudget": true
+    },
+    {
+      "operation": "leaseDelete",
+      "beforeP95Ms": 0.7455420000000004,
+      "afterP95Ms": 0.8006659999998647,
+      "addedP95Ms": 0.05512399999986428,
+      "limitMs": 10,
+      "withinBudget": true
+    },
+    {
+      "operation": "buildingInsert",
+      "beforeP95Ms": 0.5807090000000699,
+      "afterP95Ms": 0.5558329999998932,
+      "addedP95Ms": -0.024876000000176646,
+      "limitMs": 10,
+      "withinBudget": true
+    }
+  ],
+  "attempt": 1,
+  "latencyStatus": "within_budget"
 }

@@ -48,7 +48,50 @@ async function source(label){const id=randomUUID();sources.push(id);await db.que
  values($1,$2,$3,'合成联调楼宇',extract(year from current_date)::int-5,'Q'||extract(quarter from current_date)::int,60,'info_date_inferred_same_year','synthetic.xlsx','联调',2,'60')`,[id,'f6-auth-'+id,'合成联调 '+label]);return id;}
 async function input(person,id,revision=0){const res=await call(person);assert.equal(res.status,200);const item=res.body.items.find(item=>item.source.id===id);assert.ok(item);return {source_kind:item.source_kind,source_id:id,expected_revision:revision,source_fingerprint:item.source_fingerprint,request_id:randomUUID(),status:'missing_info',notes:'合成核实：缺起租日和原件单位',evidence_reference:'合成原件第 2 行'};}
 async function persisted(id){return (await db.query(`select (select revision from public.lease_expiry_reviews where source_id=$1) revision,(select count(*)::int from public.lease_expiry_review_events where source_id=$1) events,(select count(*)::int from public.audit_logs where target_id=$1::text and action_type='LEASE_EXPIRY_REVIEW_SAVE') audits`,[id])).rows[0];}
-async function waitRpcLock(){await until(async()=>Boolean((await db.query("select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query like '%lease_expiry_review_save%' and pid<>pg_backend_pid() limit 1")).rowCount),'RPC row lock',10000);}
+async function waitRpcLock(){
+ // A non-superuser need not see PostgREST's query text to identify our blocker.
+ await until(async()=>Boolean((await db.query(`select 1 from pg_stat_activity
+   where datname=current_database() and $1=any(pg_blocking_pids(pid)) limit 1`,[blocker.processID])).rowCount),'RPC row lock',10000);
+}
+async function installLeaseFamily(){
+ // PG17 checks SET on custom placeholders at CREATE FUNCTION time (lines 203,
+ // 464, 470 and 476). Keep the original definer, function scope and audit guards.
+ const sql=(await migration('20261215063000')).trim();
+ assert.ok(sql.startsWith('begin;') && sql.endsWith('commit;'));
+ const parameters='app.quarterly_publish_rollback, app.lease_rpc_audit_handled';
+ const check=`select current_user as owner,
+   has_parameter_privilege(current_user,'app.quarterly_publish_rollback','SET') as rollback,
+   has_parameter_privilege(current_user,'app.lease_rpc_audit_handled','SET') as audit`;
+ const before=(await db.query(check)).rows[0];
+ if(before.rollback && before.audit) return db.query(sql);
+ assert.deepEqual(before,{owner:'postgres',rollback:false,audit:false});
+ // Only the dedicated local CLI stack. No parameter grant is ever committed
+ // or visible to another connection, including the three test connections.
+ const installer=new pg.Client({host:'127.0.0.1',port:55792,database:'postgres',
+   user:'supabase_admin',password:decodeURIComponent(dbUrl.password),connectionTimeoutMillis:5000});
+ await installer.connect();
+ try{
+  await installer.query('begin');
+  await installer.query("set local statement_timeout='15s'");
+  await installer.query(`grant set on parameter ${parameters} to postgres`);
+  await installer.query('set local role postgres');
+  await installer.query(sql.slice('begin;'.length,-'commit;'.length));
+  const guards=await installer.query(`select p.proname from pg_proc p
+    where p.pronamespace='public'::regnamespace and p.prosecdef and p.proowner=current_user::regrole
+      and p.proname in ('rollback_quarterly_publish_v1','revise_lease_transaction_v1',
+        'void_lease_transaction_v1','restore_lease_transaction_v1')
+      and (case when p.proname='rollback_quarterly_publish_v1' then 'app.quarterly_publish_rollback=off'
+             else 'app.lease_rpc_audit_handled=off' end)=any(p.proconfig)`);
+  assert.equal(new Set(guards.rows.map(row=>row.proname)).size,4,'Expected four postgres-owned, function-local guards');
+  await installer.query('reset role');
+  await installer.query(`revoke set on parameter ${parameters} from postgres`);
+  await installer.query('commit');
+ }catch(error){
+  await installer.query('rollback');
+  throw error;
+ }finally{await installer.end();}
+ assert.deepEqual((await db.query(check)).rows[0],before);
+}
 try{
  const version=(await db.query('select version() v')).rows[0].v;assert.match(version,/PostgreSQL 17\./);
  if(!(await db.query("select to_regclass('public.lease_expiry_reviews') r")).rows[0].r){
@@ -71,7 +114,7 @@ try{
  if(!(await db.query("select to_regprocedure('public.lease_expiry_context_list(uuid,date,integer)') r")).rows[0].r) await db.query(await load('supabase/migrations/20261113054057_lease_expiry_context.sql'));
  if(!(await db.query("select to_regclass('public.lease_transactions_active_v1') r")).rows[0].r){
   await installLeasePrerequisites(db);
-  await db.query(await migration('20261215063000'));
+  await installLeaseFamily();
  }
  const authPrivileges=(await db.query(`select
    has_table_privilege('authenticated','auth.sessions','select') as sessions,

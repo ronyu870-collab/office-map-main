@@ -8,13 +8,18 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { TableConfig } from '@/src/components/admin/types';
 import { NextRequest } from 'next/server';
 
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 const ADMIN = '33333333-3333-4333-8333-333333333333';
 const BUILDING = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000001';
 vi.mock('@/src/services/Auth', () => ({ getSession: async () => ({ user: { id: '33333333-3333-4333-8333-333333333333' }, role: 'admin' }) }));
 // Client analytics are outside this test. Authoritative database audits remain real.
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('ag-grid-react', () => ({ AgGridReact: React.forwardRef(function UnmountedDesktopEngine() { return null; }) }));
-vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: async () => ({ identity: { effectiveRole: 'admin' } }) }));
+vi.mock('@/src/lib/server/impersonationAuth', () => ({
+  resolveEffectiveRequestIdentity: async () => ({
+    identity: { caller: { id: ADMIN }, callerRole: 'admin', effectiveUserId: ADMIN, effectiveRole: 'admin', isImpersonating: false },
+  }),
+}));
 import { GridPanel } from '@/src/components/admin/grid/GridPanel';
 import { supabase } from '@/src/services/supabaseClient';
 import { resolveBuildingId } from '@/src/services/buildingIdentity';
@@ -44,10 +49,19 @@ beforeAll(async () => {
     const url = new URL(req.url!, 'http://127.0.0.1');
     const renameRpc = url.pathname === '/rest/v1/rpc/admin_rename_building';
     const resolveRpc = url.pathname === '/rest/v1/rpc/resolve_building_id';
+    const permissionRpc = url.pathname === '/rest/v1/rpc/unified_permission_context';
     const table = url.pathname === '/rest/v1/building_metrics' ? 'building_metrics' : 'buildings';
     const columns = columnSets.get(table)!;
-    if ((!renameRpc && !resolveRpc && !['/rest/v1/buildings', '/rest/v1/building_metrics'].includes(url.pathname)) || req.headers.authorization !== 'Bearer synthetic-gateway-key') {
+    if ((!renameRpc && !resolveRpc && !permissionRpc && !['/rest/v1/buildings', '/rest/v1/building_metrics'].includes(url.pathname)) || req.headers.authorization !== 'Bearer synthetic-gateway-key') {
       res.writeHead(403); res.end(JSON.stringify({ message: 'Synthetic gateway only' })); return;
+    }
+    if (permissionRpc) {
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        role: 'admin', active: true, is_offboarded: false, aiPaused: false, budgetExhausted: false,
+        config: { module_flags: DEFAULT_SYSTEM_CONFIG.module_flags, role_ai_policy: DEFAULT_SYSTEM_CONFIG.role_ai_policy },
+      }));
+      return;
     }
     const client = await pool.connect();
     const args: unknown[] = [];
@@ -142,7 +156,9 @@ describe('real GridPanel -> shared Supabase SDK -> loopback Data API test adapte
     render(<GridPanel config={config} dicts={dicts} />);
     await screen.findByRole('button', { name: 'Synthetic merged renamed' });
     expect(screen.queryByRole('button', { name: 'Synthetic merge tower' })).toBeNull();
-    const response = await mapDataGet(new NextRequest('https://synthetic.invalid/api/map/data?mode=trend&building_id=' + old));
+    const response = await mapDataGet(new NextRequest('https://synthetic.invalid/api/map/data?mode=trend&building_id=' + old, {
+      headers: { authorization: 'Bearer synthetic-gateway-key' },
+    }));
     expect(response.status).toBe(200);
     const trend = await response.json();
     expect(trend.building_id).toBe('cccccccc-cccc-4ccc-8ccc-000000000002');

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createPitchDatabase, OWNER, OTHER, ADMIN, VIEWER, sessionFor } from "./database.mjs";
 import { checkPitchTeamSlides } from "./team-slides.mjs";
 import { TEST_SCOPE as scope } from "./business-fixtures.mjs";
+import { installPitchDataFixture } from "./business-data-fixture.mjs";
 import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial,
   pitchInventoryPin, pitchInventorySource } from "./inventory-fixture.mjs";
 import { grantQuery } from "../ai-query-authority/database.mjs";
@@ -120,6 +121,7 @@ try {
     assert.equal((await project(OTHER, projectId)).project.version, workspace.project.version);
 
     taskInput.taskId = randomUUID();
+    taskInput.sourceProjectId = randomUUID();
     await action("start", taskInput);
     for (let attempt = 1; attempt <= 3; attempt++) {
       assert.equal((await action("claim", { token })).claimed, true);
@@ -214,6 +216,8 @@ try {
     },
   );
   await check("inventory pins protect proposal save, reopen and ready internal delivery", async () => {
+    await installPitchDataFixture(db);
+    await db.setup.query("update private.ai_query_control set enabled=true");
     await installPitchInventoryFixture(db);
     await grantQuery(db, ADMIN, { capabilities: ["query:catalog", "export:internal"] });
     await grantPitchInventory(db);

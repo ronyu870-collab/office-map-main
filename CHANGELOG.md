@@ -1,5 +1,9 @@
 # 未发布 — 12 月 16 日 PR #430 回归修复
 
+- [Chrome 预检](scripts/verification/prepare-test-chrome.sh)仅在测试进程使用去除部首重复映射的 TrueType 副本。用 pdfjs 验证默认与提案字体均能提取原文。生产 Trigger 仍安装 Noto CJK，尚未验证同版浏览器的文字提取。
+- [提案夹具](supabase/tests/pitch-studio/business-data-fixture.mjs)、[业务生成](supabase/tests/pitch-studio/business.mjs)及[工作区](supabase/tests/pitch-studio/workspace.mjs)补齐实际数据和权限依赖。[查询](supabase/tests/ai-query-authority/gateway.mjs)、[追问](supabase/tests/ai-query-authority/p1-gateway.mjs)及[历史网关](supabase/tests/ai-query-history/gateway.mjs)采用[统一权限夹具](supabase/tests/ai-query-authority/unified-fixture.mjs)。历史索引直接验证数据库接口和现行审计恢复逻辑，不再引用已删除的历史模块。
+- [租约真实登录夹具](scripts/verification/verify-lease-expiry-auth.mjs)在空库安装整份 20261215063000 时，PG17 在第 203 行创建函数即校验自定义参数权限，第 464、470、476 行同理。仅在本地一次性库的安装事务内授予并收回两项 SET 权限，核验函数所有者和局部保护设置。
+- 宿主原生 PG17 [完整复跑清单和环境变量](.github/workflows/verify.yml#L301-L496)从 `business.mjs`、`workspace.mjs`、`admin-default.mjs` 到推荐目录网关，含 `phase0-foundations/run.mjs`、`lease-expiry/run.mjs`、`phase27-pg17.node-test.mjs`、`phase6-pg17.node-test.mjs`、备份还原及各 PostgREST 脚本。另见[真实登录与浏览器联调](.github/workflows/verify.yml#L875-L914)。
 - 离线评估单独解析服务端模块标记。提案专项巡检仅将提案撰写和改稿分配给 Pro，保留单值速查快档。
 - CI 在启动测试前核验 Chrome、中文字体与真实 PDF 输出。提案图表按来源说明的行数预留空间，避免解读文字与脚注重叠。
 - 数据库回归逐表核验 29 张提案表的 RLS 和写权限。真实登录测试沿用 Auth 管理的会话表，补齐离职状态、有效会话与跨账号草稿隔离检查。

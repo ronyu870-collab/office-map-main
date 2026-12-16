@@ -7,7 +7,7 @@ import {installLeaseResearchFixture,grantLeaseResearch,seedLeaseResearch} from '
 import JSZip from 'jszip';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {businessFixture,TEST_SCOPE as scope,PRIVATE_CLIENT,dynamicFixture} from './business-fixtures.mjs';
-import {installPitchDataFixture} from './business-data-fixture.mjs';
+import {installLegacyAiQueryAuthority,installUnifiedPitchDataFixture} from './business-data-fixture.mjs';
 import { installPitchInventoryFixture, grantPitchInventory, insertPitchInventoryBuilding, insertPitchInventoryMaterial } from './inventory-fixture.mjs';
 import {grantQuery} from '../ai-query-authority/database.mjs';
 import {BUILDINGS} from '../ai-query-authority/snapshot-fixture.mjs';
@@ -325,7 +325,8 @@ try {
  });
  await check('template descriptions, extension recipes and optimistic revisions are actually maintained',async()=>{const base=await db.rpc(ADMIN,{action:'business_recipe',templateId:'custom-content'}),recipe={...base,id:'synthetic-service-plan',revision:0,names:{zh:'隔离服务方案'},description:'仅用于测试扩展，不包含生产业务事实'};await assert.rejects(db.rpc(OTHER,{action:'business_recipe_save',recipe}),e=>e.code==='42501');await db.rpc(ADMIN,{action:'business_recipe_save',recipe});await assert.rejects(db.rpc(ADMIN,{action:'business_recipe_save',recipe}),e=>e.code==='23505');await workflow.generateBusinessProject(ordinary,command([staticPart(recipe.id,[ids.custom])]));});
  await check('real current authority and formal quarterly database feed the shared dynamic adapter',async()=>{
-   await installPitchDataFixture(db);await db.setup.query('update private.ai_query_control set enabled=true');await grantQuery(db,ADMIN,{capabilities:['query:catalog','query:brochure','query:quarter','export:internal'],fields:['height','floors','parking','totalArea','vacantArea','netEffectiveRent']});
+   await installUnifiedPitchDataFixture(db);
+   await db.setup.query('update private.ai_query_control set enabled=true');
    dynamicProject=command([{mode:'dynamic',parameters:dynamicFixture}]);dynamicProject.parts[0].researchAssetId=ids.research;const generated=await workflow.generateBusinessProject(admin,dynamicProject);assert.ok(generated.pages>=2);const receipt=await db.rpc(ADMIN,{action:'business_generation',projectId:dynamicProject.projectId});assert.ok(receipt.bindings.some(b=>b.id===ids.research));assert.ok(receipt.snapshots[0].content.some(c=>c.blocks.some(b=>b.kind==='chart')&&c.blocks.some(b=>b.kind==='insight')));await db.setup.query('begin read only');try{await db.setup.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:ADMIN,session_id:sessionFor(ADMIN)})]);await db.setup.query('set local role authenticated');assert.equal((await db.setup.query('select * from pitch_business_generations where project_id=$1',[dynamicProject.projectId])).rowCount,0);}finally{await db.setup.query('rollback');}assert.equal(receipt.snapshots[0].results[0].operation,'trend');assert.equal(receipt.snapshots[0].dataAsOf,'2026-09-30');assert.equal(receipt.snapshots[0].parameters.period.quarter,3);assert.ok(receipt.snapshots[0].results[0].sources.every(s=>s.table==='building_metrics'||s.table==='buildings'));await assert.rejects(workflow.generateBusinessProject(ordinary,command([{mode:'dynamic',parameters:dynamicFixture}])),/QUERY_DENIED/);
  });
  await check('the reviewed generation transaction preserves a referenced catalog image through reopen and export preparation', async () => {
@@ -460,13 +461,20 @@ try {
    const before=await db.rpc(ADMIN,{action:'get_project',projectId:dynamicProject.projectId});await db.setup.query('update building_metrics set net_effective_rent=net_effective_rent+10 where record_year=2026 and record_quarter=3');
    const next={...dynamicProject,projectId:randomUUID(),parentProjectId:dynamicProject.projectId};await workflow.generateBusinessProject(admin,next);const old=await db.rpc(ADMIN,{action:'get_project',projectId:dynamicProject.projectId});assert.deepEqual(old.slides,before.slides);const a=await db.rpc(ADMIN,{action:'business_generation',projectId:old.project.id}),b=await db.rpc(ADMIN,{action:'business_generation',projectId:next.projectId});assert.equal(workflow.compareBusinessSnapshots(a,b).changed,true);const id=randomUUID();await workflow.restoreBusinessProject(admin,{projectId:id,sourceProjectId:dynamicProject.projectId,title:'隔离历史恢复'});const restored=await db.rpc(ADMIN,{action:'get_project',projectId:id});assert.deepEqual(restored.slides.map(s=>s.content),old.slides.map(s=>s.content));
  });
- await check('dynamic snapshots cannot be client-exported or reused after independent data permission revocation',async()=>{
+ await check('dynamic snapshots cannot be client-exported or reused after live permission revocation',async()=>{
    const c={action:'export_start',projectId:dynamicProject.projectId,exportId:randomUUID(),audience:'internal',format:'pptx'};await render.prepareRenderExport(admin,c);await render.runRenderExport(admin,c);const file=await render.downloadArtifact(admin,c);await writeFile('tmp/pitch-business-fixtures/隔离正式数据_原生趋势.pptx',file.bytes);const zip=await JSZip.loadAsync(file.bytes);const chart=Object.values(zip.files).find(f=>/^ppt\/charts\/chart\d+\.xml$/.test(f.name));assert.ok(chart);assert.match(await chart.async('string'),/lineChart/);await assert.rejects(render.prepareRenderExport(admin,{...c,exportId:randomUUID(),audience:'client'}),/PITCH_DENIED/);
    const p=await db.rpc(ADMIN,{action:'get_project',projectId:dynamicProject.projectId});
    await assert.rejects(db.rpc(ADMIN,{action:'workspace_share_create',projectId:p.project.id,expectedVersion:p.project.version,
      shareId:randomUUID(),recipientId:OTHER}),error=>error.code==='42501');
-   await db.setup.query('update private.ai_query_grants set enabled=false where user_id=$1',[ADMIN]);await assert.rejects(render.downloadArtifact(admin,c),/PITCH_DENIED/);assert.equal((await db.asUser(ADMIN,'select * from pitch_business_generations where project_id=$1',[dynamicProject.projectId])).rowCount,0);await assert.rejects(db.rpc(ADMIN,{action:'get_asset',assetId:p.slides[0].asset_id}),e=>e.code==='42501');
-   await assert.rejects(render.previewPage(admin,{action:'preview',projectId:visualProject,page:0}),/QUERY_DENIED/);
+   await db.setup.query('update public.user_roles set is_offboarded=true where user_id=$1',[ADMIN]);
+   try {
+     await assert.rejects(render.downloadArtifact(admin,c),/PITCH_DENIED/);
+     assert.equal((await db.asUser(ADMIN,'select * from pitch_business_generations where project_id=$1',[dynamicProject.projectId])).rowCount,0);
+     await assert.rejects(db.rpc(ADMIN,{action:'get_asset',assetId:p.slides[0].asset_id}),e=>e.code==='42501');
+     await assert.rejects(render.previewPage(admin,{action:'preview',projectId:visualProject,page:0}),/QUERY_DENIED/);
+   } finally {
+     await db.setup.query('update public.user_roles set is_offboarded=false where user_id=$1',[ADMIN]);
+   }
  });
  await check('an unavailable data source and unauthorized history both fail without generated pages',async()=>{
   await assert.rejects(workflow.generateBusinessProject(admin,command([{mode:'dynamic',parameters:{...dynamicFixture,templateId:'lease-area-distribution'}}])),/PITCH_DATA_UNAVAILABLE/);
@@ -475,7 +483,7 @@ try {
  });
  await check('actual lease adapter requires independent grants, keeps protected customers out and denies old export after revocation',async()=>{
   const ddl=await readFile(new URL('../lease-expiry/fixture.sql',import.meta.url),'utf8');await db.setup.query(ddl.slice(ddl.indexOf('create table public.lease_transactions('),ddl.indexOf('create table public.lease_transactions_history(')));
-  await db.setup.query('alter table public.lease_transactions alter column submitter_id type varchar using submitter_id::text');await installLeaseResearchFixture(db.setup);await seedLeaseResearch(db.setup,BUILDINGS);await grantQuery(db,ADMIN,{capabilities:['query:catalog','query:brochure','query:quarter','export:internal'],fields:['totalArea','vacantArea','netEffectiveRent']});
+  await db.setup.query('alter table public.lease_transactions alter column submitter_id type varchar using submitter_id::text');await installLeaseResearchFixture(db.setup);await seedLeaseResearch(db.setup,BUILDINGS);
   const input=command([{mode:'dynamic',parameters:{...dynamicFixture,templateId:'lease-industry-distribution',chart:'bar',measure:'area'}}]);await assert.rejects(workflow.generateBusinessProject(admin,input),/QUERY_DENIED/);await grantLeaseResearch(db.setup,ADMIN);await workflow.generateBusinessProject(admin,input);const details=await workflow.generateBusinessProject(admin,command([{mode:'dynamic',parameters:{...dynamicFixture,templateId:'lease-representatives',chart:'table'}}]));assert.ok(details.pages);
   const receipt=await db.rpc(ADMIN,{action:'business_generation',projectId:input.projectId});assert.equal(receipt.snapshots[0].binding.domain,'lease');assert.ok(receipt.snapshots[0].content.some(c=>c.blocks.some(b=>b.kind==='chart')));assert.doesNotMatch(JSON.stringify(receipt),/合成保密客户/);
   const exp={action:'export_start',projectId:input.projectId,exportId:randomUUID(),audience:'internal',format:'pptx'};await render.prepareRenderExport(admin,exp);await render.runRenderExport(admin,exp);assert.ok((await render.downloadArtifact(admin,exp)).bytes.length>1000);
@@ -490,6 +498,8 @@ try {
   const leases=mixedDoc.slides.find(page=>page.content.title==='独立租赁分析');
   assert.ok(quarterly&&leases);
   await db.setup.query("update public.user_roles set role='admin' where user_id=$1",[OTHER]);
+  // The historical invitation RPC still pins both legacy grants at issuance.
+  await grantQuery(db,ADMIN,{capabilities:['query:catalog','query:quarter','export:internal'],fields:['netEffectiveRent'],allBuildings:false,buildingIds:[BUILDINGS[0]]});
   await grantQuery(db,OTHER,{capabilities:['query:catalog','query:quarter'],fields:['netEffectiveRent'],allBuildings:false,buildingIds:[BUILDINGS[0]]});
   try {
     const base={action:'workspace_share_create',projectId:mixedDoc.project.id,expectedVersion:mixedDoc.project.version,
@@ -499,7 +509,7 @@ try {
     assert.deepEqual((await db.rpc(OTHER,{action:'workspace_shared_presentation',shareId:selection.id})).pages.map(page=>page.id),[quarterly.id]);
     await assert.rejects(db.rpc(OTHER,{action:'workspace_shared_slide',shareId:selection.id,slideId:leases.id}),error=>error.code==='42501');
   } finally {
-    await db.setup.query("delete from private.ai_query_grants where user_id=$1",[OTHER]);
+    await db.setup.query("delete from private.ai_query_grants where user_id in ($1,$2)",[ADMIN,OTHER]);
     await db.setup.query("update public.user_roles set role='editor' where user_id=$1",[OTHER]);
   }
   await db.setup.query('update private.ai_lease_research_grants set enabled=false where user_id=$1',[ADMIN]);await assert.rejects(render.downloadArtifact(admin,exp),/PITCH_DENIED/);
@@ -526,6 +536,8 @@ try {
    assert.equal(await allowed(source), false);
  });
  await check('inventory requires independent live authority and reads only eligible dated owner rows in catalog scope', async () => {
+   // Replay the historical inventory contract with its original scoped-grant authority.
+   await installLegacyAiQueryAuthority(db.setup);
    await installPitchInventoryFixture(db);
    const eligible = await insertPitchInventoryBuilding(db, scope.city);
    const otherCity = await insertPitchInventoryBuilding(db, '上海');
@@ -569,8 +581,13 @@ try {
    assert.deepEqual(data.rows.map(row => [row.buildingId, row.materialId, row.rowIndex]), [[eligible, current, 1]]);
    assert.doesNotMatch(JSON.stringify(data), new RegExp(superseded + '|storage_path|synthetic.pdf|隔离资料收到日期'));
    assert.equal(data.rows[0].managementFee, 0);
-   // Earlier tests intentionally rotate the quarterly grant behind this project.
-   await assert.rejects(db.rpc(ADMIN, { ...input, projectId: dynamicProject.projectId }), error => error.code === '42501');
+   // Existing quarterly pages must be reauthorized before reading linked inventory.
+   await db.setup.query(`update public.site_system_config set value=value||'{"ppt_studio":"off"}' where key='module_flags'`);
+   try {
+     await assert.rejects(db.rpc(ADMIN, { ...input, projectId: dynamicProject.projectId }), error => error.code === '42501');
+   } finally {
+     await db.setup.query(`update public.site_system_config set value=value||'{"ppt_studio":"admin_only"}' where key='module_flags'`);
+   }
    const projectId = randomUUID();
    await db.rpc(ADMIN, { action: 'workspace_create', projectId, title: '隔离销控核对', scope,
      themeId: 'colliers-default-v1', themeVersion: 2,
