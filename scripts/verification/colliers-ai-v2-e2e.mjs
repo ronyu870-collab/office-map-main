@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { OWNER, OTHER, ADMIN } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installScopedBrowserAuthority } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
 import { installAi5QuarterlyFixture } from '../../supabase/tests/ai-query-authority/ai5-fixture.mjs';
@@ -1327,6 +1328,7 @@ try {
   }
   if (opsMode) await db.setup.query(await migrations('20261203010000_ai_operations_rollup.sql'));
   if (usePitchFixture) await installPitchHandoffFixture(db.setup, OWNER, ADMIN);
+  await installScopedBrowserAuthority(db.setup, { pitch: usePitchFixture });
   await controlVersion(db.setup);
 
   step = 'PostgREST、兼容网关与模型端';

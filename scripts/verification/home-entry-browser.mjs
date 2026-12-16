@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -38,13 +39,14 @@ try {
       const req = route.request(); const u = new URL(req.url()); calls.push({ path: u.pathname, method: req.method() });
       if (u.origin === new URL(base).origin) {
         if (u.pathname === '/api/v2/ai/status') return route.fulfill({ json: { enabled: false, examples: [] } });
+        if (u.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
         if (u.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [], data: [] } });
         return route.continue();
       }
       const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
       if (u.origin === 'https://example.supabase.co') {
         if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-        if (u.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role, full_name: 'Preview User', chinese_name: null, session_id: id, phone: null }] });
+        if (u.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role, full_name: 'Preview User', chinese_name: null, session_id: id, is_offboarded: false, phone: null }] });
         if (u.pathname === '/rest/v1/notices') return responsesHealthy ? route.fulfill({ headers, json: mode === 'empty' ? [] : notices }) : route.fulfill({ headers, status: 503, json: { message: 'synthetic unavailable' } });
         if (u.pathname === '/rest/v1/messages') {
           if (!responsesHealthy) return route.fulfill({ headers, status: 503, json: { message: 'synthetic unavailable' } });

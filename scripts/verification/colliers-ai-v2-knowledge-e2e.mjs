@@ -19,6 +19,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { OWNER, OTHER, ADMIN, VIEWER } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installScopedBrowserAuthority } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
 import { installAi5QuarterlyFixture } from '../../supabase/tests/ai-query-authority/ai5-fixture.mjs';
@@ -1393,6 +1394,7 @@ try {
   cleanup.push({ name: '测试数据库', close: () => db.close() });
   report.postgres = db.version;
   await seed(db);
+  await installScopedBrowserAuthority(db.setup);
   await controlVersion(db.setup);
   const rest = await startPostgrest(db, pgPort, postgrest, env);
   const gateway = await startGateway(db, rest, storageDir);

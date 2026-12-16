@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import { verifySubmarketDesign } from './workspace-submarket-design.mjs';
 import { verifySupplyLoading } from './workspace-supply-loading.mjs';
 import { verifyShortViewport } from './workspace-short-viewport.mjs';
@@ -151,6 +152,7 @@ try {
               trends: { all: [], a: [], b: [] }, trendError: false, quarterMethod: 'same quarter', source: 'building_metrics',
             } });
           }
+          if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
           return route.continue();
         }
@@ -161,7 +163,7 @@ try {
         if (url.origin === 'https://example.supabase.co') {
           const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, OPTIONS' };
           if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-          return route.fulfill({ headers, json: url.pathname === '/rest/v1/user_roles' ? [{ role: width === 1024 ? 'admin' : 'viewer', session_id: user.id }] : [] });
+          return route.fulfill({ headers, json: url.pathname === '/rest/v1/user_roles' ? [{ role: width === 1024 ? 'admin' : 'viewer', session_id: user.id, is_offboarded: false }] : [] });
         }
         if (url.origin === 'https://webapi.amap.com' && url.pathname === '/maps' && failSDK) return route.abort();
         if (url.origin === 'https://webapi.amap.com' && url.pathname === '/maps') return route.fulfill({ contentType: 'application/javascript', body: `(${installSyntheticMap.toString()})();(${instrumentMap.toString()})();` });

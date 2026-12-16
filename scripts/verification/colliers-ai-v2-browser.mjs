@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -132,13 +133,14 @@ try {
               { id: 'other', role: 'assistant', parts: [{ type: 'text', text: '这是另一条历史会话。' }] },
             ], evidence: [] } });
           }
+          if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [] } });
           return route.continue();
         }
         if (url.origin !== 'https://example.supabase.co') return route.abort();
         const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-        if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role: 'admin', full_name: 'Preview User', session_id: id }] });
+        if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role: 'admin', full_name: 'Preview User', session_id: id, is_offboarded: false }] });
         if (url.pathname === '/auth/v1/user') return route.fulfill({ headers, json: session.user });
         return route.fulfill({ headers, json: [] });
       });
