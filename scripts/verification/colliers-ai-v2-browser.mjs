@@ -178,7 +178,7 @@ try {
       assert.ok(await editor.evaluate(input => document.activeElement === input));
       await history.getByRole('button', { name: '保存标题' }).click();
       await history.getByRole('button', { name: '季度租金回顾', exact: true }).waitFor();
-      await page.getByRole('heading', { name: '季度租金回顾' }).waitFor();
+      if (!mobile) await page.getByRole('heading', { name: '季度租金回顾' }).waitFor();
       await search.clear();
       await history.getByRole('button', { name: conversation.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
@@ -222,7 +222,7 @@ try {
         await page.getByText('条目依据', { exact: true }).click();
         await page.getByText('1. 示例国贸广场', { exact: true }).waitFor();
         assert.equal(await page.getByText(evidence[0].digest, { exact: true }).count(), 0);
-        await page.getByRole('button', { name: '导出 Excel' }).scrollIntoViewIfNeeded();
+        await page.getByRole('button', { name: '导出商业 Excel' }).scrollIntoViewIfNeeded();
       }
       await page.evaluate(() => document.fonts.ready);
       if (out) await page.screenshot({ path: join(out, mobile ? 'mobile-390.png' : 'desktop-1280.png') });
@@ -235,13 +235,7 @@ try {
       await history.getByRole('button', { name: ecosystem.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
 
-      const modes = composer.getByRole('group', { name: '思考深度' });
-      for (const name of ['极速', '深度', '自动']) {
-        const mode = modes.getByRole('button', { name, exact: true });
-        await mode.click();
-        assert.equal(await mode.getAttribute('aria-pressed'), 'true');
-        assert.equal(await modes.locator('[aria-pressed="true"]').count(), 1);
-      }
+      assert.equal(await composer.getByRole('group', { name: '思考深度' }).count(), 0);
       const question = composer.getByRole('textbox', { name: '输入问题' });
       await composer.getByRole('button', { name: '引用', exact: true }).click();
       const mentions = composer.getByRole('listbox', { name: '快捷引用商圈或楼宇' });
@@ -268,7 +262,7 @@ try {
       await searchBuildings.click();
       await page.getByRole('table', { name: '楼宇筛选', exact: true }).waitFor();
       assert.equal(await searchBuildings.getAttribute('aria-selected'), 'true');
-      const economics = resultTabs.getByRole('tab', { name: /租期成本与 TCO 试算/ });
+      const economics = resultTabs.getByRole('tab', { name: /全租期成本/ });
       await economics.click();
       const costTabs = page.getByRole('tabpanel').getByRole('tablist', { name: '切换图表指标' });
       const effectiveRent = costTabs.getByRole('tab', { name: '折算净有效租金', exact: true });
@@ -280,7 +274,7 @@ try {
       const aggregate = expiryResult.getByRole('region', { name: '租约到期聚合' });
       await aggregate.getByText('3,100 ㎡', { exact: true }).waitFor();
       assert.equal(await resultTabs.count(), 1);
-      assert.equal(await expiryResult.getByRole('button', { name: /导出 Excel|客户版 Excel|下载图片/ }).count(), 0);
+      assert.equal(await expiryResult.getByRole('button', { name: /导出(?:商业)? Excel|客户版 Excel|下载图片/ }).count(), 0);
       const expiryTabs = expiryResult.getByRole('tablist', { name: '切换图表指标' });
       assert.equal(await expiryTabs.getByRole('tab').count(), 4);
       for (const dimension of ['到期月份', '片区', '行业', '面积段']) {

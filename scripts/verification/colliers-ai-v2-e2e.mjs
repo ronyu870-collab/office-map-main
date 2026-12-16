@@ -872,7 +872,7 @@ async function download(page, answer, toolLabel, expectedRow, directory) {
   const [file, response] = await Promise.all([
     page.waitForEvent('download'),
     page.waitForResponse(reply => new URL(reply.url()).pathname === api + '/export' && reply.request().method() === 'POST'),
-    section.getByRole('button', { name: '导出 Excel', exact: true }).click(),
+    section.getByRole('button', { name: '导出商业 Excel', exact: true }).click(),
   ]);
   assert.equal(response.status(), 200);
   assert.match(response.headers()['content-type'], /spreadsheetml/);
