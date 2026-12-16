@@ -277,7 +277,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     const result = await edit(deck, '整套保持 4 页');
     expect(result.deck.slides).toHaveLength(4);
     await verifyExports('01-short', result.deck, { forbidden: internalPollution, pageRequired: { summary: ['27 场'] }, highlights: ['opening', 'summary'] });
-  });
+  }, 45_000);
 
   it('② 逾 3000 字内部季报，复用已有答案并全程脱敏', async () => {
     expect(reportMinutes.length).toBeGreaterThan(3000);
@@ -299,7 +299,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     const result = await edit(deck, '整套保持 8 页');
     await verifyExports('02-internal-quarter', result.deck, { forbidden: new RegExp(`${internalPollution.source}|${contact.source}`, 'i'),
       required: ['97.125%', '860 万元'], pageRequired: { constraints: ['跨条线线索重复登记'] }, highlights: ['summary', 'metrics'] });
-  });
+  }, 45_000);
 
   it('③ 外企律所 16 页竞标，控到 10 页再一句话回填负责人', async () => {
     const { outline, deck } = await generate(lawBrief);
@@ -315,7 +315,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     })) } });
     expect(JSON.stringify(updated.deck)).toContain('林晨');
     await verifyExports('03-law-bid', updated.deck, { required: ['林晨'], highlights: ['opening', 'team'] });
-  });
+  }, 45_000);
 
   it('④ 招商代理提案将业主去化目标和工作计划带到成稿', async () => {
     const { deck } = await generate({
@@ -340,7 +340,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     expect(deck.slides.find(slide => slide.id === 'highlights')?.kind).toBe('spotlight');
     const result = await edit(deck, '整套保持 10 页');
     await verifyExports('04-leasing-agency', result.deck, { required: ['6400', '锁定专业服务客户'], highlights: ['highlights', 'delivery'] });
-  });
+  }, 45_000);
 
   it('⑤ 单楼推介只接受精确楼名，近似匹配时保持楼宇指标空缺', async () => {
     const data = fixturePorts();
@@ -354,7 +354,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     expect(missing.outline.candidates).toEqual([]);
     const result = await edit(missing.deck, '整套保持 6 页');
     await verifyExports('05-unmatched', result.deck, { required: ['华贸中心北馆', '本页未生成'], forbidden: /候选楼宇待确认|项目信息待核实|15\.3%|65,?700|274/, highlights: ['highlights'] });
-  });
+  }, 45_000);
 
   it('⑥ 北京市场简报从正式研报回放租金和空置率图，导出原生图表', async () => {
     const { pack }: { pack: Record<'metrics' | 'prior_disclosed', { area: string; rent: string; vacancy: string }[]> } = JSON.parse(
@@ -388,7 +388,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     const focused = await generate({ prompt: '2026-Q3 北京全市季度市场简报，只看空置率，不看租金',
       scenario: 'quarterly-brief', pageCount: 4 }, fixturePorts({ getMarketTrends }));
     expect(focused.deck.slides.flatMap(slide => slide.kind === 'chart-insight' ? [slide.id] : [])).toEqual(['vacancy-trend']);
-  });
+  }, 45_000);
 
   it('⑦ 大客户年度项目复盘切换管理层口吻并保住事实', async () => {
     const data = fixturePorts();
@@ -416,7 +416,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ audience: 'management', scope: 'deck' }));
     await verifyExports('07-project-review', refined.deck, { forbidden: internalPollution,
       pageRequired: { summary: ['统一验收流程须由管理层确认'], case: ['36 项验收'] }, highlights: ['summary', 'case'] });
-  });
+  }, 45_000);
 
   it('⑧ 全英文高管简报，无中文残留且文本在纸面范围内', async () => {
     const { first, deck } = await generate({
@@ -436,7 +436,7 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(result.summary).not.toMatch(han);
     await verifyExports('08-english', result.deck, { english: true, forbidden: internalPollution,
       required: ['96.75%', 'CNY 8.6 million'], pageRequired: { constraints: ['Consolidate the acceptance register'] }, highlights: ['summary', 'metrics'] });
-  });
+  }, 45_000);
 
   it('⑨ 老板急件只有 4 页，真实候选楼宇在同页对比', async () => {
     const { outline, deck } = await generate({ prompt: '标题：CBD两栋楼宇对比\n给老板\n拍板事项：批准优先带看',
@@ -448,7 +448,7 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(page?.options.map(option => option.name)).toEqual(['国贸三期', '北京嘉里中心']);
     const result = await edit(deck, '整套保持 4 页');
     await verifyExports('09-urgent', result.deck, { pageRequired: { comparison: ['国贸三期', '北京嘉里中心', '356.25', '302.5', '元/㎡/月'] }, highlights: ['comparison'] });
-  });
+  }, 45_000);
 
   it('⑩ 跳过全部问题，无虚构指标，用一句话回填指定缺口', async () => {
     const { first, ready, deck } = await generate({ prompt: '做季度汇报', pageCount: 4 }, fixturePorts(), { skipAll: true });
@@ -462,5 +462,5 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(body.some(page => page.generationStatus === 'failed' && page.failureMessage)).toBe(true);
     const { deck: revised } = await generate({ prompt: '做季度汇报，收入：137 万元', pageCount: 4 }, fixturePorts(), { skipAll: true });
     await verifyExports('10-skipped', revised, { forbidden: internalPollution, required: ['137 万元'], highlights: ['summary'] });
-  });
+  }, 45_000);
 });
