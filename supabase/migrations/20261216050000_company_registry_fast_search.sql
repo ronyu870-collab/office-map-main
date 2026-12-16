@@ -190,6 +190,9 @@ create index if not exists registry_keys_trgm on public.standard_company_registr
 create index if not exists registry_history_keys_trgm on public.standard_company_registry using gin (history_keys extensions.gin_trgm_ops)
   where history_hits>0;
 
+-- Ensure pg_trgm shared library is loaded in this session before setting its GUC on non-superuser PG17.
+do $$ begin perform extensions.similarity('',''); end $$;
+
 create or replace function public.search_standard_company_registry_v1(
   p_query text,p_limit integer default 8,p_include_history boolean default false,p_actor uuid default null,p_session uuid default null
 ) returns table(canonical_name text)

@@ -200,11 +200,18 @@ begin
   return private.write_quarterly_metrics_v1(p_year,p_quarter,p_building_id,p_reason,null);
 end $$;
 create or replace function public.rollback_quarterly_publish_v1(p_snapshot_id uuid,p_reason text)
-returns uuid language plpgsql security definer set search_path='' set app.quarterly_publish_rollback='off' as $$
+returns uuid language plpgsql security definer set search_path='' as $$
+declare
+  result uuid;
 begin
-  perform set_config('app.quarterly_publish_rollback','on',true);
   if p_snapshot_id is null then raise exception 'FULL_PUBLISH_SNAPSHOT_REQUIRED'; end if;
-  return private.write_quarterly_metrics_v1(null,null,null,p_reason,p_snapshot_id);
+  perform set_config('app.quarterly_publish_rollback','on',true);
+  result := private.write_quarterly_metrics_v1(null,null,null,p_reason,p_snapshot_id);
+  perform set_config('app.quarterly_publish_rollback','off',true);
+  return result;
+exception when others then
+  perform set_config('app.quarterly_publish_rollback','off',true);
+  raise;
 end $$;
 
 alter table public.lease_transactions
@@ -461,22 +468,43 @@ revoke all on function private.change_lease_version_v1(text,uuid,timestamptz,jso
 
 create or replace function public.revise_lease_transaction_v1(
   p_source_id uuid,p_expected_updated_at timestamptz,p_patch jsonb,p_reason text default null,p_request_id text default null
-) returns jsonb language plpgsql security definer set search_path='' set app.lease_rpc_audit_handled='off' as $$
+) returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+  result jsonb;
 begin
   perform set_config('app.lease_rpc_audit_handled','on',true);
-  return private.change_lease_version_v1('revise',p_source_id,p_expected_updated_at,p_patch,p_reason,p_request_id);
+  result := private.change_lease_version_v1('revise',p_source_id,p_expected_updated_at,p_patch,p_reason,p_request_id);
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  return result;
+exception when others then
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  raise;
 end $$;
 create or replace function public.void_lease_transaction_v1(p_id uuid,p_reason text,p_request_id text default null)
-returns jsonb language plpgsql security definer set search_path='' set app.lease_rpc_audit_handled='off' as $$
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+  result jsonb;
 begin
   perform set_config('app.lease_rpc_audit_handled','on',true);
-  return private.change_lease_version_v1('void',p_id,null,null,p_reason,p_request_id);
+  result := private.change_lease_version_v1('void',p_id,null,null,p_reason,p_request_id);
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  return result;
+exception when others then
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  raise;
 end $$;
 create or replace function public.restore_lease_transaction_v1(p_id uuid,p_reason text default null,p_request_id text default null)
-returns jsonb language plpgsql security definer set search_path='' set app.lease_rpc_audit_handled='off' as $$
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare
+  result jsonb;
 begin
   perform set_config('app.lease_rpc_audit_handled','on',true);
-  return private.change_lease_version_v1('restore',p_id,null,null,p_reason,p_request_id);
+  result := private.change_lease_version_v1('restore',p_id,null,null,p_reason,p_request_id);
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  return result;
+exception when others then
+  perform set_config('app.lease_rpc_audit_handled','off',true);
+  raise;
 end $$;
 
 revoke all on function public.publish_quarterly_metrics_v1(int,int,text),

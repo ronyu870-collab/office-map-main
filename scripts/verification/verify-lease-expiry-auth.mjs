@@ -54,43 +54,15 @@ async function waitRpcLock(){
    where datname=current_database() and $1=any(pg_blocking_pids(pid)) limit 1`,[blocker.processID])).rowCount),'RPC row lock',10000);
 }
 async function installLeaseFamily(){
- // PG17 checks SET on custom placeholders at CREATE FUNCTION time (lines 203,
- // 464, 470 and 476). Keep the original definer, function scope and audit guards.
  const sql=(await migration('20261215063000')).trim();
  assert.ok(sql.startsWith('begin;') && sql.endsWith('commit;'));
- const parameters='app.quarterly_publish_rollback, app.lease_rpc_audit_handled';
- const check=`select current_user as owner,
-   has_parameter_privilege(current_user,'app.quarterly_publish_rollback','SET') as rollback,
-   has_parameter_privilege(current_user,'app.lease_rpc_audit_handled','SET') as audit`;
- const before=(await db.query(check)).rows[0];
- if(before.rollback && before.audit) return db.query(sql);
- assert.deepEqual(before,{owner:'postgres',rollback:false,audit:false});
- // Only the dedicated local CLI stack. No parameter grant is ever committed
- // or visible to another connection, including the three test connections.
- const installer=new pg.Client({host:'127.0.0.1',port:55792,database:'postgres',
-   user:'supabase_admin',password:decodeURIComponent(dbUrl.password),connectionTimeoutMillis:5000});
- await installer.connect();
- try{
-  await installer.query('begin');
-  await installer.query("set local statement_timeout='15s'");
-  await installer.query(`grant set on parameter ${parameters} to postgres`);
-  await installer.query('set local role postgres');
-  await installer.query(sql.slice('begin;'.length,-'commit;'.length));
-  const guards=await installer.query(`select p.proname from pg_proc p
-    where p.pronamespace='public'::regnamespace and p.prosecdef and p.proowner=current_user::regrole
-      and p.proname in ('rollback_quarterly_publish_v1','revise_lease_transaction_v1',
-        'void_lease_transaction_v1','restore_lease_transaction_v1')
-      and (case when p.proname='rollback_quarterly_publish_v1' then 'app.quarterly_publish_rollback=off'
-             else 'app.lease_rpc_audit_handled=off' end)=any(p.proconfig)`);
-  assert.equal(new Set(guards.rows.map(row=>row.proname)).size,4,'Expected four postgres-owned, function-local guards');
-  await installer.query('reset role');
-  await installer.query(`revoke set on parameter ${parameters} from postgres`);
-  await installer.query('commit');
- }catch(error){
-  await installer.query('rollback');
-  throw error;
- }finally{await installer.end();}
- assert.deepEqual((await db.query(check)).rows[0],before);
+ await db.query(sql);
+ const guards=await db.query(`select p.proname from pg_proc p
+   where p.pronamespace='public'::regnamespace and p.prosecdef and p.proowner=current_user::regrole
+     and p.proname in ('rollback_quarterly_publish_v1','revise_lease_transaction_v1',
+       'void_lease_transaction_v1','restore_lease_transaction_v1')
+     and 'search_path=""'=any(p.proconfig)`);
+ assert.equal(new Set(guards.rows.map(row=>row.proname)).size,4,'Expected four postgres-owned, search_path-locked security definer RPCs');
 }
 try{
  const version=(await db.query('select version() v')).rows[0].v;assert.match(version,/PostgreSQL 17\./);

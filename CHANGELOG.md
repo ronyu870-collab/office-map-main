@@ -1,3 +1,8 @@
+# 未发布 — 12 月 16 日线上迁移非超管权限兼容修复
+
+- 修复[季度发布与租约活跃视图迁移](supabase/migrations/20261215063000_quarterly_publish_and_lease_family_active_view.sql)中 4 处函数头自定义参数设置（`app.quarterly_publish_rollback`、`app.lease_rpc_audit_handled`）在 Supabase 托管 PG17 非超级管理员角色下报 `42501` 的问题，改为函数体内设置并在正常返回及异常路径统一重置为 `off`，保留原有事务内回滚与审计隔离语义；同步简化[租约真实登录夹具](scripts/verification/verify-lease-expiry-auth.mjs)安装逻辑。
+- 为[租约模糊检索](supabase/migrations/20261215143000_phase3_lease_fuzzy_search_and_notifications.sql)、[标准企业库](supabase/migrations/20261215210000_phase6_standard_company_registry.sql)与[企业联想快查](supabase/migrations/20261216050000_company_registry_fast_search.sql)迁移补齐 `pg_trgm` 会话预加载，确保托管 PG17 非超管两轮幂等重放全部通过。
+
 # 未发布 — 12 月 16 日主页 C-2b、核查与发布卡片化与权限报错修复
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)切换为 C-2b 蓝白商务极简架构：深蓝机构顶栏、单行问候与 Colliers AI 提问栏、深蓝北京办公楼市场地图通栏、3 核心 + 4 日常横向无箭头无灰字模块，底部按 1∶2 栅格共线对齐极细时间轴[系统公告](src/components/NoticeBanner.tsx)与[市场交流](src/components/CommunicationBoard.tsx)（问题与建议收纳至右卡头）。

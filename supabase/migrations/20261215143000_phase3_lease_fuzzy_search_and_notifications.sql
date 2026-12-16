@@ -105,6 +105,9 @@ end $view$;
 revoke all on private.lease_search_rows_v1 from public,anon,authenticated,service_role;
 grant select on private.lease_search_rows_v1 to authenticated;
 
+-- Ensure pg_trgm shared library is loaded in this session before setting its GUC on non-superuser PG17.
+do $$ begin perform extensions.similarity('',''); end $$;
+
 create or replace function public.search_lease_transactions_fuzzy_v1(
   p_query text,p_scope text default 'live',p_submitter_id uuid default null,p_limit integer default 50
 ) returns setof private.lease_search_rows_v1
