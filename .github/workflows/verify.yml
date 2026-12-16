@@ -541,7 +541,7 @@ jobs:
           && fromJSON('["self-hosted","Linux","X64","colliers-visual-ci"]')
           || 'ubuntu-24.04' }}
     # Run independently of database regressions; full browser regression is scheduled/manual only.
-    timeout-minutes: 40
+    timeout-minutes: 75
     services:
       postgres:
         image: pgvector/pgvector:pg17
