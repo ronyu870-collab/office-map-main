@@ -10,8 +10,8 @@
       "Total Cost": 4842.26,
       "Plan Rows": 51,
       "Plan Width": 139,
-      "Actual Startup Time": 12.343,
-      "Actual Total Time": 12.347,
+      "Actual Startup Time": 11.451,
+      "Actual Total Time": 11.456,
       "Actual Rows": 51,
       "Actual Loops": 1,
       "Shared Hit Blocks": 3715,
@@ -35,8 +35,8 @@
           "Total Cost": 0.26,
           "Plan Rows": 1,
           "Plan Width": 1,
-          "Actual Startup Time": 0.078,
-          "Actual Total Time": 0.078,
+          "Actual Startup Time": 0.088,
+          "Actual Total Time": 0.088,
           "Actual Rows": 1,
           "Actual Loops": 1,
           "Shared Hit Blocks": 2,
@@ -59,8 +59,8 @@
           "Total Cost": 4894.76,
           "Plan Rows": 21155,
           "Plan Width": 139,
-          "Actual Startup Time": 12.342,
-          "Actual Total Time": 12.345,
+          "Actual Startup Time": 11.45,
+          "Actual Total Time": 11.453,
           "Actual Rows": 51,
           "Actual Loops": 1,
           "Sort Key": [
@@ -92,8 +92,8 @@
               "Total Cost": 4136.1,
               "Plan Rows": 21155,
               "Plan Width": 139,
-              "Actual Startup Time": 0.083,
-              "Actual Total Time": 7.864,
+              "Actual Startup Time": 0.092,
+              "Actual Total Time": 7.047,
               "Actual Rows": 42310,
               "Actual Loops": 1,
               "Filter": "(InitPlan 1).col1",
@@ -125,9 +125,9 @@
       "Temp Read Blocks": 0,
       "Temp Written Blocks": 0
     },
-    "Planning Time": 0.224,
+    "Planning Time": 0.291,
     "Triggers": [],
-    "Execution Time": 12.361
+    "Execution Time": 11.471
   },
   "after": {
     "Plan": {
@@ -137,9 +137,9 @@
       "Startup Cost": 0.55,
       "Total Cost": 24.44,
       "Plan Rows": 51,
-      "Plan Width": 120,
-      "Actual Startup Time": 0.077,
-      "Actual Total Time": 0.086,
+      "Plan Width": 123,
+      "Actual Startup Time": 0.088,
+      "Actual Total Time": 0.097,
       "Actual Rows": 51,
       "Actual Loops": 1,
       "Shared Hit Blocks": 6,
@@ -163,8 +163,8 @@
           "Total Cost": 0.26,
           "Plan Rows": 1,
           "Plan Width": 1,
-          "Actual Startup Time": 0.072,
-          "Actual Total Time": 0.072,
+          "Actual Startup Time": 0.082,
+          "Actual Total Time": 0.082,
           "Actual Rows": 1,
           "Actual Loops": 1,
           "Shared Hit Blocks": 2,
@@ -188,11 +188,11 @@
           "Relation Name": "audit_logs",
           "Alias": "audit_logs",
           "Startup Cost": 0.29,
-          "Total Cost": 10012.31,
+          "Total Cost": 10012.67,
           "Plan Rows": 21375,
-          "Plan Width": 120,
-          "Actual Startup Time": 0.077,
-          "Actual Total Time": 0.083,
+          "Plan Width": 123,
+          "Actual Startup Time": 0.088,
+          "Actual Total Time": 0.095,
           "Actual Rows": 51,
           "Actual Loops": 1,
           "Filter": "(InitPlan 1).col1",
@@ -211,7 +211,7 @@
       ]
     },
     "Planning": {
-      "Shared Hit Blocks": 68,
+      "Shared Hit Blocks": 62,
       "Shared Read Blocks": 0,
       "Shared Dirtied Blocks": 0,
       "Shared Written Blocks": 0,
@@ -222,8 +222,8 @@
       "Temp Read Blocks": 0,
       "Temp Written Blocks": 0
     },
-    "Planning Time": 0.29,
+    "Planning Time": 0.232,
     "Triggers": [],
-    "Execution Time": 0.093
+    "Execution Time": 0.106
   }
 }
