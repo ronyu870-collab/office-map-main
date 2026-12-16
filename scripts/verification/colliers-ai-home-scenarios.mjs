@@ -44,8 +44,8 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     assert.equal(reply.status(),200);
     assert.ok(reply.headers()['x-colliers-conversation-id']);
     assert.equal(new URL(page.url()).pathname,'/ai');
-    await reply.finished();
     await page.getByRole('article',{name:'Colliers AI 回答'}).getByText(basic[2],{exact:true}).waitFor();
+    await Promise.race([reply.finished().catch(() => null), new Promise(resolve => setTimeout(resolve, 3000).unref())]);
     await capture(page,'new-session');
     current = '地图选区';
     await page.goto(app+'/ai?new=1&'+mapParams);

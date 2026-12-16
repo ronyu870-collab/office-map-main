@@ -443,12 +443,16 @@ async function readBody(req, limit = 9 * 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
+let authQueryQueue = Promise.resolve();
 async function authenticate(sql, token) {
   const account = actors.find(candidate => candidate.token === token);
   if (!account || account.session.expires_at * 1000 <= Date.now()) return;
-  const valid = await sql.query(`select 1 from auth.sessions s join auth.users u on u.id=s.user_id
+  const runQuery = () => sql.query(`select 1 from auth.sessions s join auth.users u on u.id=s.user_id
     where s.id=$1 and u.id=$2 and (s.not_after is null or s.not_after>now()) and u.deleted_at is null
     and (u.banned_until is null or u.banned_until<=now())`, [account.sessionId, account.id]);
+  const validPromise = authQueryQueue.then(runQuery, runQuery);
+  authQueryQueue = validPromise.then(() => undefined, () => undefined);
+  const valid = await validPromise;
   return valid.rowCount === 1 ? account : undefined;
 }
 
@@ -861,9 +865,12 @@ async function ask(page, prompt) {
     assert.match(response.headers()['content-type'], /text\/event-stream/);
     let sseText;
     try {
-      sseText = await response.text();
+      sseText = await Promise.race([
+        response.text(),
+        delay(20000, undefined, { ref: false }).then(() => { throw new Error('SSE_RESPONSE_TEXT_TIMEOUT'); }),
+      ]);
     } catch (error) {
-      if (!/No data found for resource with given identifier/.test(String(error))) throw error;
+      if (!/No data found for resource with given identifier|SSE_RESPONSE_TEXT_TIMEOUT/.test(String(error))) throw error;
       sseText = await page.evaluate(async msgId => await (window.colliersE2eChatSse?.get(msgId) ?? ''), submitted.message.id);
     }
     receipt(frames(sseText), submitted);
@@ -1513,7 +1520,9 @@ try {
   if (homeMode) {
     const { verifyHomeMigration } = await import('./colliers-ai-home-scenarios.mjs');
     const { chromium } = require(process.env.PERF_PLAYWRIGHT_MODULE || 'playwright-core');
-    const browser = await chromium.launch({ headless: true, executablePath, env });
+    const browser = await chromium.launch({ headless: true, env, downloadsPath: directory,
+      ...(executablePath ? { executablePath } : { channel: process.env.PERF_BROWSER_CHANNEL === 'chromium'
+        ? undefined : process.env.PERF_BROWSER_CHANNEL }) });
     cleanup.push({ name: 'Chrome', close: () => browser.close() });
     report.chrome = browser.version();
     const port = await randomPort();
