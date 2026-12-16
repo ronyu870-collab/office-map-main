@@ -233,7 +233,7 @@ it('内部稿只允许插入中性团队页，下载请求不带旧来源', asyn
     expect(saved.slides[1]).toEqual({ ...teamSlideSkeleton(source), id: expect.not.stringMatching(/^team-template$/) });
     fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
     await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
-    expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal));
+    expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal), undefined);
   } finally { clicked.mockRestore(); }
 });
 

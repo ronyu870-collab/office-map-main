@@ -524,7 +524,7 @@ describe('native export and visual audit', () => {
     }
     expect(await zip.file('ppt/slides/slide1.xml')!.async('string')).toContain('×10^308');
     expect(await zip.file('ppt/slides/slide4.xml')!.async('string')).toContain('Chart data unavailable');
-  });
+  }, 45_000);
 
   it('reports broken and missing photos and renders both native formats with the remaining copy', async () => {
     const imagePage = (id: string, src?: string): PitchSlide => ({

@@ -189,7 +189,7 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
     await noAi(who, '返回证券');
     assert.equal(await status('返回证券'), 'claimed');
   });
-  await check('企业AI：实际缓存读取期间降权，返回前丢弃关系提示及AI按钮', async () => {
+  await check('企业AI：实际缓存读取期间降权，旧权限响应被拒绝，重新查询只返回普通结果', async () => {
     const who = await person('admin', 'company-hints');
     await db.query("update public.lease_company_ai_assessments set reviewed_relation=relation, review_evidence='synthetic review' where status='scored'");
     await db.query(`insert into public.lease_company_ai_assessments
@@ -205,15 +205,14 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
       await until(async () => (await db.query("select 1 from pg_stat_activity where wait_event_type='Lock' and query like '%lease_company_ai_hints_v1%' and pid<>pg_backend_pid()")).rowCount > 0, 'hints cache read waiting');
       await withdrawal.query("update public.user_roles set role='editor' where user_id=$1", [who.id]);
     } finally { await blocker.query('commit'); }
-    const result = await (await pending).json();
-    assert.equal(result.canAssessSimilar, undefined);
-    assert.ok(result.suggestions.every(x => x.relation === undefined));
+    assert.equal((await pending).status, 403);
+    assert.equal((await noAi(who, '准入证券')).suggestions.length, 1);
   });
-  await check('企业AI：授权服务故障时关闭AI，普通企业检索可继续', async () => {
+  await check('企业AI：统一权限不可验证时拒绝检索和评估', async () => {
     await db.query('revoke execute on function public.unified_permission_context() from authenticated');
     try {
-      assert.equal((await assess(admin, '缓存证券')).status, 503);
-      assert.equal((await noAi(admin, '缓存证券')).suggestions.length, 1);
+      assert.equal((await assess(admin, '缓存证券')).status, 403);
+      assert.equal((await hints(admin, '缓存证券')).status, 403);
     } finally { await db.query('grant execute on function public.unified_permission_context() to authenticated'); }
   });
 }

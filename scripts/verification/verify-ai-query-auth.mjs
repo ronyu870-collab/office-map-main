@@ -52,6 +52,7 @@ async function person(role,label){
   const signed=await entry.client.auth.signInWithPassword({email,password});assert.equal(signed.error,null);entry.token=signed.data.session.access_token;
   entry.sessionId=JSON.parse(Buffer.from(entry.token.split('.')[1],'base64url')).session_id;
   assert.ok((await db.query('select id from auth.sessions where id=$1 and user_id=$2',[entry.sessionId,entry.id])).rowCount);
+  assert.equal((await db.query('update public.user_roles set session_id=$1 where user_id=$2',[entry.sessionId,entry.id])).rowCount,1);
   await waitForPostgrestAuth(() => entry.client.from('user_roles').select('role').eq('user_id',entry.id).limit(1));
   return entry;
 }
@@ -138,7 +139,7 @@ try{
     section(await read('20261125165826'), 'create function private.pitch_session', 'create function private.pitch_access'),
     section(unified, '-- The submission-period', 'alter table public.industry_classification'),
     section(unified, 'insert into public.site_system_config', 'create or replace function private.site_config_change'),
-    section(unified, 'create or replace function private.unified_context', '-- Session-bearing browser writes'),
+    section(unified, '-- Login session markers', '-- Session-bearing browser writes'),
     section(unified, 'create or replace function private.unified_source_revision', '-- Recompute both old signatures'),
     section(unified, 'create or replace function private.unified_data_authority', 'create or replace function private.pitch_query_authority'),
     section(unified, 'create or replace function private.ai_control_runtime', '-- Lease review RPCs'),
@@ -179,6 +180,20 @@ try{
     assert.equal(companyFixture.calls(), 0);
     await db.query('update private.ai_query_control set enabled=true');
     assert.equal((await context()).aiPaused, false);
+  });
+  await check('管理权限和可信查询拒绝持有有效会话的离职用户', async () => {
+    const who=await person('admin','offboarding');
+    const authority=()=>service.rpc('ai_query_authority',{p_actor:who.id,p_effective:who.id,p_session:who.sessionId});
+    const before=await authority();
+    assert.equal(before.error,null);
+    assert.equal(before.data.allowed,true);
+    await db.query('update public.user_roles set is_offboarded=true where user_id=$1',[who.id]);
+    const context=await who.client.rpc('unified_permission_context');
+    assert.equal(context.error,null);
+    assert.equal(context.data,null);
+    const after=await authority();
+    assert.equal(after.error,null);
+    assert.equal(after.data.allowed,false);
   });
   await verifyCompanyAdmin({db,blocker,withdrawal,service,app,check,person,until,fixture:companyFixture,logPath:path.join(output,'next-local.log')});
   await grantQuery({setup:db},queryAdmin.id);

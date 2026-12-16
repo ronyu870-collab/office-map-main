@@ -261,7 +261,7 @@ describe('PPT Studio general Markdown department stress', () => {
       .map(file => file.async('string')));
     expect(normalized(notes.join(' '))).toContain('学习发展组');
     for (const rendered of [pdfPages, pptxPages, notes]) expect(normalized(rendered.join(' '))).not.toMatch(forbidden);
-  });
+  }, 45_000);
 
   it.each([false, true])('keeps a campus training case with an incidental rent question out of office routing (attachment=%s)', async attachment => {
     const text = '# 校招培训\n## 案例讨论\n租金由谁审批？\n## 房租报销\n财务组登记申请。';

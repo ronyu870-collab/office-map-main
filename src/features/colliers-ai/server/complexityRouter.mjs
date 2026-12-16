@@ -46,6 +46,16 @@ function singleFigure(query, context) {
     && query.match(lookupMetric)?.length === 1;
 }
 
+/** Identify proposal writing or revision for the proposal-only evaluation arm. */
+export function isProposalDraft(text) {
+  const query = text.normalize('NFKC');
+  const clauses = query.split(/[，。；？！!?;\n]+/);
+  return clauses.some(clause => !proposalLookup.test(clause) && !skipsDraft.test(clause) && (
+    commercialProposal.test(clause) && (drafting.test(clause) || proposalSection.test(clause))
+    || specificProposal.test(clause) && depthOrRevision.test(clause)
+  )) || commercialProposal.test(query) && proposalSection.test(query) && !proposalLookup.test(query) && !skipsDraft.test(query);
+}
+
 /**
  * @param {string} text
  * @param {{hasPriorScope?: boolean, selectedBuildings?: number}} context
@@ -61,11 +71,7 @@ export function routeComplexity(text, context = {}) {
   if (businessAnalysis.test(query) || (lookupIntent.test(query) && (query.match(lookupMetric)?.length ?? 0) > 1)) {
     return { mode: 'deep', reasoningEffort: 'high' };
   }
-  const clauses = query.split(/[，。；？！!?;\n]+/);
-  if (clauses.some(clause => !proposalLookup.test(clause) && !skipsDraft.test(clause) && (
-    commercialProposal.test(clause) && (drafting.test(clause) || proposalSection.test(clause))
-    || specificProposal.test(clause) && depthOrRevision.test(clause)
-  )) || commercialProposal.test(query) && proposalSection.test(query) && !proposalLookup.test(query) && !skipsDraft.test(query)) {
+  if (isProposalDraft(query)) {
     return { mode: 'deep', reasoningEffort: 'high' };
   }
   return legacyComplexity(query, context).mode === 'fast' ? { mode: 'fast' } : { mode: 'deep', reasoningEffort: 'high' };

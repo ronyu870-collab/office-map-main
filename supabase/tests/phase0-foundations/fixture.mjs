@@ -26,6 +26,9 @@ export async function installLeasePrerequisites(db) {
   const parity = await read('20260927045505');
   const unified = await read('20261215060000');
   const audit = await read('20261121105118');
+  // Auth owns this table in the real integration. The standalone SQL suite
+  // provides its own synthetic schema before installing the shared SQL.
+  assert.ok((await query("select to_regclass('auth.sessions') as relation")).rows[0].relation, 'Auth sessions must already exist');
   await query(`
     ${section(audit,'create function private.audit_critical_business_change','create trigger audit_critical_buildings')}
     ${section(await read('20260801181214'),'create table if not exists public.industry_classification','insert into public.industry_classification')}
@@ -33,7 +36,6 @@ export async function installLeasePrerequisites(db) {
     ${section(await read('20261113023341'),'create table private.ai_query_policy_events','create trigger ai_query_control_changes')}
     ${section(unified,'-- The submission-period','drop trigger if exists site_config_stamp')}
     ${section(unified,'insert into public.site_system_config','create or replace function private.site_config_change')}
-    create table if not exists auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz);
     ${section(await read('20261125165826'),'create function private.pitch_session','create function private.pitch_access')}
     create table private.ai_control_state(singleton boolean,version uuid,paused boolean);
     create table private.ai_control_versions(version uuid,config jsonb);

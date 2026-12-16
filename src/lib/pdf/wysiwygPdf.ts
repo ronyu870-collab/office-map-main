@@ -17,8 +17,8 @@ type PrintOptions = {
 
 export async function findChrome(env = process.env) {
   for (const path of [env.CHROME_EXECUTABLE_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome', '/opt/google/chrome/chrome']) {
+    '/Applications/Chromium.app/Contents/MacOS/Chromium', '/opt/google/chrome/chrome', '/usr/bin/google-chrome',
+    '/usr/bin/chromium', '/usr/bin/chromium-browser']) {
     if (path && await access(path, constants.X_OK).then(() => true, () => false)) return path;
   }
   throw Error('CHROME_NOT_INSTALLED');
@@ -31,10 +31,14 @@ function printable(html: string) {
 }
 const pdfOptions = { printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false };
 
+export function chromeLaunchOptions(executablePath: string, container = false) {
+  return { executablePath, headless: true, pipe: true,
+    args: ['--disable-background-networking', '--disable-dev-shm-usage', ...(container ? ['--no-sandbox'] : [])] };
+}
+
 export async function withLocalChromePrinter<T>(render: (print: (html: string) => Promise<Buffer>) => Promise<T>, container = false) {
   const puppeteer = await import('puppeteer-core');
-  const browser = await puppeteer.launch({ executablePath: await findChrome(), headless: true, pipe: true,
-    args: ['--disable-background-networking', '--disable-dev-shm-usage', ...(container ? ['--no-sandbox'] : [])] });
+  const browser = await puppeteer.launch(chromeLaunchOptions(await findChrome(), container));
   try {
     const page = await browser.newPage();
     await page.setJavaScriptEnabled(false);

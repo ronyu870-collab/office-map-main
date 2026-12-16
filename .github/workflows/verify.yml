@@ -137,10 +137,15 @@ jobs:
         run: npm run audit:coverage
         env:
           AUDIT_COVERAGE_BASE_SHA: ${{ needs.changes.outputs.comparison_sha }}
+      - name: Verify Chrome printing and Chinese fonts for Vitest
+        id: test_chrome
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: bash scripts/verification/prepare-test-chrome.sh
       - name: Changed-file lint, types and affected tests
         if: ${{ needs.changes.outputs.affected_only == 'true' }}
         run: npm run verify:quick
         env:
+          CHROME_EXECUTABLE_PATH: ${{ steps.test_chrome.outputs.executable }}
           CI_COMPARISON_SHA: ${{ needs.changes.outputs.comparison_sha }}
       - name: Typecheck
         if: ${{ needs.changes.outputs.affected_only != 'true' }}
@@ -155,6 +160,8 @@ jobs:
       - name: Unit and component tests
         if: ${{ needs.changes.outputs.affected_only != 'true' }}
         run: npm run test
+        env:
+          CHROME_EXECUTABLE_PATH: ${{ steps.test_chrome.outputs.executable }}
       - name: Offline AI evaluation (affected module)
         if: ${{ needs.changes.outputs.home_ai_browser == 'true' }}
         run: npm run test:ai-eval
@@ -586,8 +593,19 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Verify Chrome printing and Chinese fonts for Vitest
+        id: test_chrome
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: bash scripts/verification/prepare-test-chrome.sh
       - name: Test
-        run: npm run test
+        shell: bash
+        run: |
+          if [ -n "${TEST_CHROME_EXECUTABLE:-}" ]; then
+            export CHROME_EXECUTABLE_PATH="$TEST_CHROME_EXECUTABLE"
+          fi
+          npm run test
+        env:
+          TEST_CHROME_EXECUTABLE: ${{ steps.test_chrome.outputs.executable }}
 
       - name: Offline AI evaluation budget and replay boundaries
         run: npm run test:ai-eval
@@ -830,7 +848,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-1.58.2-${{ runner.os }}-${{ runner.arch }}
+      - name: Verify Chrome printing and Chinese fonts for Pitch
+        id: test_chrome
+        run: bash scripts/verification/prepare-test-chrome.sh
       - name: Pitch Studio real Auth, private Storage and production HTTP round trip
+        env:
+          CHROME_EXECUTABLE_PATH: ${{ steps.test_chrome.outputs.executable }}
         shell: bash
         run: |
           npm install --prefix "$RUNNER_TEMP/pitch-browser" --no-save --ignore-scripts playwright-core@1.58.2

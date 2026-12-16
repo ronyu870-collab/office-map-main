@@ -1,16 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { encryptAuditContent } from '../query/auditCrypto';
+import { auditPayloadDigest, encryptAuditContent } from '../query/auditCrypto';
 import { buildListResult, buildRankResult } from '../query/result';
 import { resolveSemanticQuestion } from '../query/semanticPlanner';
 import { parseQueryPlan } from '../query/plan';
 import { fixture } from '../query/__tests__/fixtures';
 import { sealHistoryToken } from '../query/historyToken';
-const stubs = vi.hoisted(() => ({ read: vi.fn(), recover: vi.fn(), load: vi.fn() }));
-vi.mock('../query/recovery', () => ({ readOwnResult: stubs.read, recoverOwnResult: stubs.recover }));
-vi.mock('../query/serverAuthority', async original => ({
-  ...(await original<typeof import('../query/serverAuthority')>()),
+const stubs = vi.hoisted(() => ({ recover: vi.fn(), load: vi.fn() }));
+vi.mock('../../shared-intelligence/operations/query-audit/recovery', async original => ({
+  ...(await original<typeof import('../../shared-intelligence/operations/query-audit/recovery')>()),
+  recoverOwnResult: stubs.recover,
+}));
+vi.mock('../../business-core/authority/serverAuthority', async original => ({
+  ...(await original<typeof import('../../business-core/authority/serverAuthority')>()),
   loadDataAuthority: stubs.load,
 }));
 import type { AuditKeys } from '../query/auditStore';
@@ -33,14 +36,32 @@ const authority: DataAuthority = {
 
 function event(requestId: string, kind: string, content: unknown, sequence: number) {
   const eventId = randomUUID();
-  return { request_id: requestId, event_id: eventId, sequence, kind,
-    cipher: encryptAuditContent(JSON.stringify({ content, redactionTypes: [] }), { requestId, eventId,
+  const payload = JSON.stringify({ content, redactionTypes: [] });
+  return { request_id: requestId, event_id: eventId, sequence, kind, payload_digest: auditPayloadDigest(payload, keys.digestKey),
+    cipher: encryptAuditContent(payload, { requestId, eventId,
       actorId: identity.actorId, effectiveUserId: identity.effectiveUserId },
     keys.keyId, keys.encryptionKey) };
 }
 
+function auditClient(...chains: ReturnType<typeof event>[][]) {
+  const rpc = vi.fn((name: string, args: { p_request_id: string }) => {
+    expect(args).toMatchObject({ p_actor: identity.actorId, p_effective: identity.effectiveUserId, p_session: identity.sessionId });
+    const events = chains.find(chain => chain[0]?.request_id === args.p_request_id);
+    if (name === 'ai_query_result_read') expect(args).toMatchObject({ p_action: 'archive' });
+    else expect(name).toBe('ai_query_context_read');
+    return { abortSignal: async () => ({
+      data: events ? { allowed: true, state: 'succeeded', permission_revision: authority.permissionRevision,
+        ...(name === 'ai_query_result_read' && { head_sequence: events.length, head_hash: 'f'.repeat(64) }), events }
+        : { allowed: false },
+      error: null,
+    }) };
+  });
+  return { client: { rpc } as unknown as SupabaseClient, archiveReads: () => rpc.mock.calls.filter(([name]) => name === 'ai_query_result_read') };
+}
+
+beforeEach(() => { vi.resetAllMocks(); });
+
 describe('owner-bound Agent multi-turn context from existing encrypted audit RPC', () => {
-  beforeEach(() => { vi.resetAllMocks(); });
   it('retains at most eight recent turns without admitting raw credentials', () => {
     let turns: ReturnType<typeof trimAgentHistory> = [];
     for (let index = 0; index < 12; index++) turns = trimAgentHistory(turns, `第${index}轮`, `回答${index}`);
@@ -117,8 +138,7 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
   it('reopens an original audited natural-language answer without duplicating or fabricating data', async () => {
     const requestId = randomUUID(), conversationId = randomUUID(), plainText = '你好，我可以帮你查询北京办公楼。';
     const turn = { user: '你好', assistant: plainText };
-    stubs.read.mockResolvedValueOnce({ state: 'succeeded', permission_revision: authority.permissionRevision,
-      head_hash: 'f'.repeat(64), head_sequence: 3, events: [
+    const { client } = auditClient([
         event(requestId, 'received', { sessionId: randomUUID(),
           authority: { actorId: identity.actorId, effectiveUserId: identity.effectiveUserId },
           metadata: { protocol: AGENT_CONVERSATION_PROTOCOL, conversation: { id: conversationId } } }, 1),
@@ -126,9 +146,9 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
           permissionRevision: authority.permissionRevision, history: [turn] }, 2),
         event(requestId, 'response_generated', { result: { version: 'agent-message/1',
           text: plainText, model: 'deepseek-flash' } }, 3),
-      ] });
+    ]);
     stubs.load.mockResolvedValueOnce(authority);
-    const restored = await restoreOwnAgentAnswer({} as SupabaseClient, identity, keys, authority,
+    const restored = await restoreOwnAgentAnswer(client, identity, keys, authority,
       conversationId, requestId, new AbortController().signal);
     expect(restored.message).toBe(plainText);
     expect(restored.result).toBeUndefined();
@@ -137,16 +157,15 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
 
   it('rejects altered archived AI text and never returns a forged message', async () => {
     const requestId = randomUUID(), conversationId = randomUUID();
-    stubs.read.mockResolvedValueOnce({ state: 'succeeded', permission_revision: authority.permissionRevision,
-      head_hash: 'f'.repeat(64), head_sequence: 3, events: [
+    const { client } = auditClient([
         event(requestId, 'received', { authority: { actorId: identity.actorId, effectiveUserId: identity.effectiveUserId },
           metadata: { protocol: AGENT_CONVERSATION_PROTOCOL, conversation: { id: conversationId } } }, 1),
         event(requestId, 'tool_finished', { protocol: 'agent-answer/1',
           permissionRevision: authority.permissionRevision, history: [{ user: '您好', assistant: '真实回答' }] }, 2),
         event(requestId, 'response_generated', { result: { version: 'agent-message/1',
           text: '伪造回答' } }, 3),
-      ] });
-    await expect(restoreOwnAgentAnswer({} as SupabaseClient, identity, keys, authority,
+    ]);
+    await expect(restoreOwnAgentAnswer(client, identity, keys, authority,
       conversationId, requestId, new AbortController().signal)).rejects.toThrow('QUERY_HISTORY_UNAVAILABLE');
   });
 
@@ -162,18 +181,14 @@ describe('owner-bound Agent multi-turn context from existing encrypted audit RPC
       event(requestId, 'response_generated', { result: { version: 'agent-message/1',
         text: history[0].assistant } }, 3),
     ];
-    stubs.read.mockResolvedValueOnce({ state: 'succeeded', permission_revision: authority.permissionRevision,
-      head_hash: 'f'.repeat(64), head_sequence: 3, events });
     stubs.load.mockResolvedValueOnce(authority);
-    const client = { rpc: vi.fn().mockReturnValue({ abortSignal: vi.fn().mockResolvedValue({
-      data: { allowed: true, permission_revision: authority.permissionRevision, state: 'succeeded', events }, error: null,
-    }) }) } as unknown as SupabaseClient;
+    const { client, archiveReads } = auditClient(events);
     const resumeToken = sealHistoryToken(identity, authority.permissionRevision, 'history-resume',
       { requestId, conversationId }, keys);
     const restored = await readAgentHistory(client, identity, keys, authority,
       { id: conversationId, parentRequestId: requestId, resumeToken }, new AbortController().signal);
     expect([...restored]).toEqual(history);
-    expect(stubs.read).toHaveBeenCalledOnce();
+    expect(archiveReads()).toHaveLength(1);
   });
 
   it('rejects unsafe history restore tokens as a permission denial without calling the RPC', async () => {
@@ -198,15 +213,13 @@ it('imports a chart snapshot only after owner/session/encrypted context and live
       history, chartContext: { resultId: result.resultId, chart } }, 2),
     event(requestId, 'response_generated', { result }, 3),
   ];
-  const rpc = vi.fn().mockReturnValue({ abortSignal: vi.fn().mockResolvedValue({ data: { allowed: true, permission_revision: authority.permissionRevision, state: 'succeeded', events }, error: null }) });
-  const read = { state: 'succeeded', permission_revision: authority.permissionRevision, head_hash: 'f'.repeat(64), head_sequence: 3, events };
-  stubs.read.mockResolvedValue(read);
+  const { client } = auditClient(events);
   const recheck = vi.fn().mockResolvedValue(undefined); stubs.recover.mockResolvedValue({ result, recheck });
-  const restored = await readAgentHistory({ rpc } as unknown as SupabaseClient, identity, keys, authority, { id: conversationId, parentRequestId: requestId }, new AbortController().signal);
+  const restored = await readAgentHistory(client, identity, keys, authority, { id: conversationId, parentRequestId: requestId }, new AbortController().signal);
   expect(restored.contextResult).toEqual(result); expect(restored.contextChart).toEqual({ resultId: result.resultId, chart });
   expect(recheck).toHaveBeenCalled(); expect(stubs.recover).toHaveBeenCalled();
   recheck.mockRejectedValue(new Error('QUERY_DENIED'));
-  await expect(readAgentHistory({ rpc } as unknown as SupabaseClient, identity, keys, authority, { id: conversationId, parentRequestId: requestId }, new AbortController().signal)).rejects.toThrow('QUERY_DENIED');
+  await expect(readAgentHistory(client, identity, keys, authority, { id: conversationId, parentRequestId: requestId }, new AbortController().signal)).rejects.toThrow('QUERY_DENIED');
 });
 
 it.each([[false, false], [true, false], [true, true]])('restores combined answer and chart contexts once with shared immutable snapshots (resume=%s, companion=%s)', async (resume, companion) => {
@@ -223,22 +236,19 @@ it.each([[false, false], [true, false], [true, true]])('restores combined answer
       history, answerContext: true, chartContext: { resultId: chartResult.resultId, chart } }, 2),
     event(requestId, 'response_generated', { result: selection }, 3),
   ];
-  const rpc = vi.fn().mockReturnValue({ abortSignal: vi.fn().mockResolvedValue({ data: { allowed: true,
-    permission_revision: authority.permissionRevision, state: 'succeeded', events }, error: null }) });
-  stubs.read.mockClear().mockResolvedValue({ state: 'succeeded', permission_revision: authority.permissionRevision, head_hash: 'f'.repeat(64), head_sequence: 3, events });
+  const { client, archiveReads } = auditClient(events);
   const recheck = vi.fn().mockResolvedValue(undefined);
-  stubs.recover.mockClear().mockImplementation(async () => {
+  stubs.recover.mockImplementation(async () => {
     // Real decryption creates a distinct graph on every recovery call.
     const answerSelection = structuredClone(selection);
     return { result: answerSelection.results[0].result, answerSelection, recheck };
   });
-  const client = { rpc } as unknown as SupabaseClient;
   const conversation = { id: conversationId, parentRequestId: requestId,
     ...(resume ? { resumeToken: sealHistoryToken(identity, authority.permissionRevision, 'history-resume', { requestId, conversationId }, keys) } : {}) };
   const restored = await readAgentHistory(client, identity, keys, authority, conversation, new AbortController().signal);
   expect(restored.contextResult).toBe(restored.contextResults?.[0]);
   expect(restored.contextChart).toEqual({ resultId: chartResult.resultId, chart });
-  expect(stubs.read).toHaveBeenCalledOnce(); expect(stubs.recover).toHaveBeenCalledOnce();
+  expect(archiveReads()).toHaveLength(1); expect(stubs.recover).toHaveBeenCalledOnce();
   expect(recheck).toHaveBeenCalledOnce();
   recheck.mockRejectedValue(new Error('QUERY_DENIED'));
   await expect(restored.contextRecheck?.()).rejects.toThrow('QUERY_DENIED');
@@ -247,17 +257,16 @@ it.each([[false, false], [true, false], [true, true]])('restores combined answer
 it('imports multiple completed snapshots only along this conversation encrypted parent chain and rechecks every source', async () => {
   const conversationId = randomUUID(), requestIds = [randomUUID(), randomUUID()];
   const results = [buildListResult(fixture(), ['height']), buildListResult(fixture(), ['totalArea'])];
-  const records = requestIds.map((requestId, i) => ({ state: 'succeeded', permission_revision: authority.permissionRevision,
-    head_hash: 'f'.repeat(64), head_sequence: 3, events: [
+  const chains = requestIds.map((requestId, i) => [
       event(requestId, 'received', { sessionId: identity.sessionId, authority: { actorId: identity.actorId, effectiveUserId: identity.effectiveUserId },
         metadata: { protocol: AGENT_CONVERSATION_PROTOCOL, conversation: { id: conversationId, ...(i ? { parentRequestId: requestIds[i - 1] } : {}) } } }, 1),
       event(requestId, 'tool_finished', { protocol: 'agent-answer/1', permissionRevision: authority.permissionRevision, history: [{ user: '查询', assistant: '完成' }] }, 2),
       event(requestId, 'response_generated', { result: results[i] }, 3),
-    ] }));
-  stubs.read.mockImplementation((_c, _i, requestId) => Promise.resolve(records[requestIds.indexOf(requestId)]));
+  ]);
   const checks = [vi.fn().mockResolvedValue(undefined), vi.fn().mockResolvedValue(undefined)];
   stubs.recover.mockImplementation((_c, _i, _k, requestId) => Promise.resolve({ result: results[requestIds.indexOf(requestId)], recheck: checks[requestIds.indexOf(requestId)] }));
-  const client = {} as SupabaseClient, signal = new AbortController().signal;
+  const { client } = auditClient(...chains);
+  const signal = new AbortController().signal;
   const history = await readReportHistory(client, identity, keys, authority, { id: conversationId, parentRequestId: requestIds[1] }, signal);
   expect(history.results).toEqual(results); expect(history.limited).toBe(false);
   await history.recheck(); expect(checks.every(check => check.mock.calls.length >= 2)).toBe(true);
@@ -277,8 +286,7 @@ it('reopens two comparable markets only within the authenticated chain and reche
     return { ...raw, parameters: { ...raw.parameters, executedPlan: plan } };
   });
   const scoped: DataAuthority = { ...authority, grants: ['query:catalog', 'query:brochure'], fields: ['height'], allSubmarkets: true, allBuildings: true };
-  const records = requestIds.map((requestId, index) => ({ state: 'succeeded', allowed: true,
-    permission_revision: authority.permissionRevision, head_hash: 'f'.repeat(64), head_sequence: 3, events: [
+  const chains = requestIds.map((requestId, index) => [
       event(requestId, 'received', { sessionId: identity.sessionId,
         authority: { actorId: identity.actorId, effectiveUserId: identity.effectiveUserId }, metadata: {
           protocol: AGENT_CONVERSATION_PROTOCOL, conversation: { id: conversationId, parentRequestId: requestIds[index - 1] },
@@ -286,19 +294,18 @@ it('reopens two comparable markets only within the authenticated chain and reche
       event(requestId, 'tool_finished', { protocol: 'agent-answer/1', permissionRevision: authority.permissionRevision,
         history: [{ user: '查询高度排名', assistant: '已查询' }], plan: plans[index], answerContext: true }, 2),
       event(requestId, 'response_generated', { result: results[index] }, 3),
-    ] }));
+  ]);
   const checks = [vi.fn().mockResolvedValue(undefined), vi.fn().mockResolvedValue(undefined)];
-  stubs.read.mockClear().mockImplementation(async (_c, _i, id) => records[requestIds.indexOf(id)]);
   stubs.recover.mockImplementation(async (_c, _i, _k, id) => {
     const index = requestIds.indexOf(id);
     return { result: results[index], recheck: checks[index] };
   });
-  const client = { rpc: () => ({ abortSignal: async () => ({ data: records[1], error: null }) }) } as unknown as SupabaseClient;
+  const { client, archiveReads } = auditClient(...chains);
   const conversation = { id: conversationId, parentRequestId: requestIds[1] };
   const signal = new AbortController().signal;
   const normal = await readAgentHistory(client, identity, keys, scoped, conversation, signal);
   expect(normal.contextComparisonIds).toBeUndefined();
-  expect(stubs.read).toHaveBeenCalledOnce();
+  expect(archiveReads()).toHaveLength(1);
   const comparison = await readAgentHistory(client, identity, keys, scoped, conversation, signal, true);
   expect(comparison.contextResults).toEqual(results);
   expect(comparison.contextComparisonIds).toEqual(results.map(result => result.resultId));

@@ -12,7 +12,7 @@ describe('quarterly viewer read-only parity', () => {
     expect(source).toContain("!['viewer', 'editor', 'admin'].includes(role)");
     expect(source).toContain('setUserRole(role)');
     expect(source).toContain('const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating');
-    expect(source).toContain("if (!periodReady || !editingAcknowledged || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return false");
+    expect(source).toContain("if (!periodReady || !isDraftOperator(draftUserId) || !editingAcknowledged || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return false");
     expect(source).toContain("if (readOnly || submissionLock.current) return");
   });
 

@@ -13,8 +13,10 @@ const require=createRequire(join(root,'package.json'));
 const {rolldown}=await import(require.resolve('rolldown'));
 const temporary=await mkdtemp(join(tmpdir(),'colliers-independent-bundle-'));
 await symlink(join(root,'node_modules'),join(temporary,'node_modules'),'dir');
-const build=await rolldown({input:join(directory,'acceptance.ts'),platform:'node',external:[/^[^./]/]});
-try{await build.write({file:join(temporary,'acceptance.cjs'),format:'cjs'});}finally{await build.close();}
+const build=await rolldown({input:join(directory,'acceptance.ts'),platform:'node',
+ resolve:{alias:{'@':root,'server-only':require.resolve('next/dist/compiled/server-only/empty.js')}},
+ external:id=>id!=='server-only'&&!id.startsWith('@/')&&/^[^./]/.test(id)});
+try{await build.write({file:join(temporary,'acceptance.cjs'),format:'cjs',codeSplitting:false});}finally{await build.close();}
 const guard=join(root,'scripts/intelligence/evaluation/offline-guard.cjs');
 const env={PATH:process.env.PATH,HOME:process.env.HOME,NODE_OPTIONS:`--require=${guard}`,COLLIERS_INDEPENDENT_OUTPUT:output};
 let failed=false;

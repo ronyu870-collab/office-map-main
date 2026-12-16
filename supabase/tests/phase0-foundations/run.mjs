@@ -40,6 +40,7 @@ async function install() {
   await query(`
     create schema private; create schema auth;
     create table auth.users(id uuid primary key,banned_until timestamptz,deleted_at timestamptz);
+    create table auth.sessions(id uuid primary key,user_id uuid,not_after timestamptz);
     create function auth.uid() returns uuid language sql stable as $$
       select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
     grant usage on schema auth,private to authenticated;

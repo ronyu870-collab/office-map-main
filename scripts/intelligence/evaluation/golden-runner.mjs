@@ -1,7 +1,7 @@
 import { hash } from './trace.mjs';
 import { cases, families, sources } from './golden-cases.mjs';
 import { BudgetLedger, budgetedAdapter } from './budget.mjs';
-import { routeComplexity, routeFlashComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
+import { isProposalDraft, routeFlashComplexity } from '../../../src/features/colliers-ai/server/complexityRouter.mjs';
 import { buildScopedAdvisoryPrompt, evidenceNumberRule } from '../../../src/lib/intelligence/commercialAdvisory.mjs';
 import { parseModelJson } from '../../../src/lib/intelligence/modelJson.mjs';
 import {
@@ -27,10 +27,9 @@ const routingDescriptions = {
   'proposal-pro': `proposal-pro (深度提案 → ${proModel}，其他请求及裁判 → ${model})`,
 };
 const usesPro = routing => routing === 'tiered-pro' || routing === 'proposal-pro';
-const candidateModel = (routing, family, mode) => (
-  routing === 'tiered-pro' && (family === 'C' || family === 'D') || routing === 'proposal-pro' && mode === 'deep'
+const candidateModel = (routing, family, proposalDraft) => (
+  routing === 'tiered-pro' && (family === 'C' || family === 'D') || routing === 'proposal-pro' && proposalDraft
 ) ? proModel : model;
-const proposalComplexity = (question, index) => routeComplexity(question, { hasPriorScope: index > 0 });
 const judgeAttempts = 2;
 const maxConsecutiveProviderFailures = 3;
 const budgetStops = new Set(['BUDGET_BLOCKED', 'BUDGET_HALTED', 'GOLDEN_USAGE_UNSETTLED']);
@@ -90,8 +89,8 @@ export function planGolden(preset, { routing = 'flash', ceilingCny } = {}) {
     modelPrices: { [model]: rates, ...(usesPro(routing) && { [proModel]: proPricing.rates }) },
     families: Object.entries(families).map(([key, name]) => {
       const rows = selected.filter(row => row.family === key);
-      const models = new Set(rows.flatMap(row => row.turns.map((turn, index) =>
-        candidateModel(routing, key, routing === 'proposal-pro' ? proposalComplexity(turn.question, index).mode : undefined))));
+      const models = new Set(rows.flatMap(row => row.turns.map(turn =>
+        candidateModel(routing, key, routing === 'proposal-pro' && isProposalDraft(turn.question)))));
       return { key, name, count: rows.length, candidateModel: [...models].join(' / ') };
     }),
     cases: selected.map(({ id, title, turns }) => ({ id, title, questions: turns.map(turn => turn.question) })) };
@@ -120,10 +119,10 @@ export function openGoldenMeter(file, config, adapter) {
   return {
     routing: config.routing ?? 'flash',
     ceiling: { ceilingCny: config.ceilingCny, ceilingNanoUsd: config.ceilingNanoUsd },
-    async request(messages, role, { family, mode, reasoningEffort } = {}) {
+    async request(messages, role, { family, proposalDraft, reasoningEffort } = {}) {
       // Do not send any more requests once exposure cannot be settled.
       if (unresolved || ledger.snapshot().pending) throw Error('GOLDEN_USAGE_UNSETTLED');
-      const requestedModel = role === 'candidate' ? candidateModel(config.routing, family, mode) : model;
+      const requestedModel = role === 'candidate' ? candidateModel(config.routing, family, proposalDraft) : model;
       const thinking = role === 'candidate' && (requestedModel === proModel || reasoningEffort === 'low');
       const effort = config.routing === 'proposal-pro' && requestedModel === proModel ? 'high' : 'low';
       const timeoutMs = thinking ? 35_000 : 20_000;
@@ -354,9 +353,9 @@ async function runCase(row, request, spending, variant, instructions, routing) {
       const turnMessages = [system(advisory ? basePrompt + '\n\n顾问分析\n' + advisory : basePrompt), ...messages];
       if (previousScope.length) turnMessages.push(user(JSON.stringify({ type: 'previous_tool_scope', calls: previousScope })));
       turnMessages.push(user(spec.question));
-      const complexity = routing === 'proposal-pro' ? proposalComplexity(spec.question, turnCalls.length - 1)
-        : routeFlashComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
-      const options = complexity.mode === 'slow' ? { reasoningEffort: 'low' } : undefined;
+      const proposalDraft = routing === 'proposal-pro' && isProposalDraft(spec.question);
+      const complexity = routeFlashComplexity(spec.question, { hasPriorScope: turnCalls.length > 1 });
+      const options = !proposalDraft && complexity.mode === 'slow' ? { reasoningEffort: 'low' } : undefined;
       let attempt = 0;
       const diagnostics = [];
       candidateDiagnostics.push({ turn: turnCalls.length, attempts: diagnostics });
@@ -365,7 +364,7 @@ async function runCase(row, request, spending, variant, instructions, routing) {
           if (!request) return scriptedCandidate(variant, row, spec, attempt++);
           const candidateOptions = correcting ? undefined : options;
           const routeOptions = routing === 'tiered-pro' ? { family: row.family }
-            : routing === 'proposal-pro' ? { mode: complexity.mode } : undefined;
+            : routing === 'proposal-pro' ? { proposalDraft } : undefined;
           return request(turnMessages, 'candidate', routeOptions ? { ...candidateOptions, ...routeOptions } : candidateOptions);
         }, turnMessages, calls,
         !!request || variant === 'candidate', spec.question, diagnostics,

@@ -364,7 +364,7 @@ it('原生销控分页逐页保留手填验收事项和原快照，PDF 正文显
   } finally {
     await task.destroy();
   }
-});
+}, 45_000);
 
 it('客户端删去场景和候选后仍按签发范围复核楼宇及成交，撤权时不渲染', async () => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-signing-fixture');

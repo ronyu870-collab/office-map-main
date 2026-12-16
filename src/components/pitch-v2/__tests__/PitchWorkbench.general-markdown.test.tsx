@@ -59,6 +59,13 @@ async function openNewDraft(userId: string) {
   return view;
 }
 
+// jsdom renders both the responsive reading preview and the editable sheet.
+function editableSheet() {
+  const sheets = document.querySelectorAll<HTMLElement>('[data-sheet]');
+  expect(sheets).toHaveLength(1);
+  return within(sheets[0]);
+}
+
 async function generateFromBlueprint() {
   fireEvent.click(await screen.findByRole('button', { name: '生成大纲' }));
   expect(await screen.findByRole('heading', { name: /^演示大纲/ })).toBeVisible();
@@ -111,7 +118,7 @@ it('shows every cell on the two HR table pages and adds a generic row', async ()
   const directory = within(await screen.findByRole('navigation', { name: '切换页面' }));
   for (const [i, body] of [rows.slice(0, 4), rows.slice(4)].entries()) {
     fireEvent.click(directory.getByRole('button', { name: new RegExp(`岗位汇总（${i + 1}/2）`) }));
-    const canvas = screen.getByRole('article', { name: `岗位汇总（${i + 1}/2）` });
+    const canvas = editableSheet().getByRole('article', { name: `岗位汇总（${i + 1}/2）` });
     const table = within(canvas).getByRole('table');
     expect(within(table).getAllByRole('columnheader')).toHaveLength(8);
     expect(within(table).getAllByRole('row')).toHaveLength(body.length + 1);
@@ -119,7 +126,7 @@ it('shows every cell on the two HR table pages and adds a generic row', async ()
     expect(canvas.textContent).not.toMatch(/楼宇|候选楼/);
     expect(within(canvas).queryAllByLabelText(/楼宇|候选楼/)).toEqual([]);
   }
-  const canvas = within(screen.getByRole('article', { name: '岗位汇总（2/2）' }));
+  const canvas = within(editableSheet().getByRole('article', { name: '岗位汇总（2/2）' }));
   fireEvent.click(canvas.getByRole('button', { name: '新增一行' }));
   expect(canvas.getByDisplayValue('新增项目')).toBeVisible();
   expect(canvas.getAllByRole('row')).toHaveLength(5);
@@ -142,12 +149,12 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: '需求' }));
     fireEvent.change(screen.getByRole('textbox', { name: '演示需求' }), { target: { value: second } });
     await generateFromBlueprint();
-    const cover = await screen.findByRole('article', { name: title });
+    const cover = await editableSheet().findByRole('article', { name: title });
     expect(cover).toHaveAttribute('lang', language);
     const secondRequest = api.mock.calls.filter(([path]) => path === 'plan')[1][1];
     expect(secondRequest).toMatchObject({ prompt: second, language: undefined });
     fireEvent.click(within(screen.getByRole('navigation', { name: '切换页面' })).getByRole('button', { name: new RegExp(page) }));
-    expect(within(screen.getByRole('article', { name: page })).getByDisplayValue(body)).toBeVisible();
+    expect(within(editableSheet().getByRole('article', { name: page })).getByDisplayValue(body)).toBeVisible();
   } finally {
     vi.mocked(window.confirm).mockRestore();
   }
@@ -167,7 +174,7 @@ it('keeps an explicitly selected language after replacing the source', async () 
     });
     expect(screen.getByRole('combobox', { name: '语言' })).toHaveValue('en');
     await generateFromBlueprint();
-    expect(await screen.findByRole('article', { name: 'Onboarding briefing' })).toHaveAttribute('lang', 'en');
+    expect(await editableSheet().findByRole('article', { name: 'Onboarding briefing' })).toHaveAttribute('lang', 'en');
     expect(api.mock.calls.filter(([path]) => path === 'plan')[1][1]).toMatchObject({ language: 'en' });
   } finally {
     vi.mocked(window.confirm).mockRestore();
@@ -185,13 +192,13 @@ it('uses the newest attachment to detect the language when the brief stays the s
   fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '按高力模板生成 PPT' } });
   attach('onboarding.md', englishMarkdown);
   await generateFromBlueprint();
-  expect(await screen.findByRole('article', { name: 'Campus onboarding' })).toHaveAttribute('lang', 'en');
+  expect(await editableSheet().findByRole('article', { name: 'Campus onboarding' })).toHaveAttribute('lang', 'en');
   fireEvent.click(screen.getByRole('button', { name: '大纲' }));
   fireEvent.click(screen.getByRole('button', { name: '需求' }));
   fireEvent.click(screen.getByRole('button', { name: '移除资料 onboarding.md' }));
   attach('报到.md', chineseMarkdown);
   await generateFromBlueprint();
-  expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
+  expect(await editableSheet().findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
   expect(api.mock.calls.filter(([path]) => path === 'plan')[1][1]).toMatchObject({
     language: undefined, intake: { materials: [{ name: '报到.md', text: chineseMarkdown }] },
   });
@@ -208,7 +215,7 @@ it('clears a live office handoff when the brief changes to Chinese HR Markdown',
   fireEvent.change(field, { target: { value: chineseMarkdown } });
   expect(screen.queryByText(/已带入选择的 1 栋楼/)).not.toBeInTheDocument();
   await generateFromBlueprint();
-  expect(await screen.findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
+  expect(await editableSheet().findByRole('article', { name: '校招入职安排' })).toHaveAttribute('lang', 'zh-CN');
   expect(api.mock.calls.map(([path]) => path)).toEqual(['plan', ...Array(screen.getAllByRole('button',{name:/^第 \d+ 页 /}).length).fill('generate-slide')]);
   expect(JSON.stringify(api.mock.calls)).not.toContain(buildingId);
   expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'general-business', commercialSources:false });

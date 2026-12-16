@@ -21,16 +21,19 @@ it('keeps the modern homepage input focused through renewal and IME and hands of
   render(<HomeAiEntry scope={scope} />);
   const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '输入研究问题' });
   input.focus();
-  fireEvent.change(input, { target: { value: '比较北京办公租金' } });
+  await act(async () => {
+    fireEvent.input(input, { target: { value: '比较北京办公租金' } });
+  });
+  expect(input).toHaveValue('比较北京办公租金');
   input.setSelectionRange(3, 3);
   fireEvent.compositionStart(input);
   fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
   expect(mocks.navigate).not.toHaveBeenCalled();
-  fireEvent.focus(window);
-  await waitFor(() => expect(mocks.capabilities).toHaveBeenCalledTimes(2));
+  await act(async () => { fireEvent.focus(window); });
+  expect(mocks.capabilities).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('textbox', { name: '输入研究问题' })).toBe(input);
   expect(input).toHaveFocus();
-  expect(input.selectionStart).toBe(3);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([3, 3]);
   fireEvent.compositionEnd(input);
   fireEvent.keyDown(input, { key: 'Enter' });
   const href = new URL(mocks.navigate.mock.calls[0][0], 'https://office.example');

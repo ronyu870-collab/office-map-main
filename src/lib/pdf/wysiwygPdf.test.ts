@@ -1,11 +1,19 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { wysiwygPdf } from './wysiwygPdf';
+import { chromeLaunchOptions, wysiwygPdf } from './wysiwygPdf';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@trigger.dev/sdk', () => ({ tasks: { trigger: vi.fn(async () => ({ id: 'job' })) },
   runs: { poll: vi.fn(async () => ({ isSuccess: true, output: { base64: Buffer.from('%PDF-1').toString('base64') } })) } }));
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+it('本地打印和阅读器共用管道启动，仅显式指定容器时才关闭沙箱', () => {
+  const options = chromeLaunchOptions('/test/chrome');
+  expect(options).toMatchObject({ executablePath: '/test/chrome', headless: true, pipe: true });
+  expect(options.args).toContain('--disable-dev-shm-usage');
+  expect(options.args).not.toContain('--no-sandbox');
+  expect(chromeLaunchOptions('/test/chrome', true).args).toContain('--no-sandbox');
+});
 
 it('生产默认使用独立 Trigger 容器', async () => {
   vi.stubEnv('NODE_ENV', 'production');

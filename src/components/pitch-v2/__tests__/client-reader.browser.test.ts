@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { build } from 'vite';
 import sharp from 'sharp';
 import { launch } from 'puppeteer-core';
-import { findChrome } from '@/src/lib/pdf/wysiwygPdf';
+import { chromeLaunchOptions, findChrome } from '@/src/lib/pdf/wysiwygPdf';
 import { approvedReading } from '@/src/lib/pitch-shared/workspace/client-share-source';
 import { slideSceneSchema } from '@/src/lib/pitch/contracts/scene';
 import { renderScenePng } from '@/src/lib/pitch/render/svg';
@@ -23,7 +23,10 @@ const scene = slideSceneSchema.parse({
 });
 
 it('reads the approved snapshot and submits a tour at desktop and WeChat widths', async context => {
-  const executablePath = await findChrome().catch(() => null);
+  const executablePath = await findChrome().catch(error => {
+    if (process.env.CI || !(error instanceof Error && error.message === 'CHROME_NOT_INSTALLED')) throw error;
+    return null;
+  });
   if (!executablePath) return context.skip('No local Chrome');
   const src = 'data:image/webp;base64,' + (await sharp(await renderScenePng(scene, DEFAULT_THEME, [])).webp().toBuffer()).toString('base64');
   const pageModel = { id: 'one', title, palette: { canvas: '#f7f8f5', ink: '#1b383f', accent: '#256076', line: '#dce6e7', soft: '#eef4f5' },
@@ -47,7 +50,7 @@ it('reads the approved snapshot and submits a tour at desktop and WeChat widths'
   });
   if (!('output' in bundle)) throw Error('Unexpected browser bundle');
   const chunks = bundle.output;
-  const browser = await launch({ executablePath, headless: true, pipe: true, args: ['--disable-background-networking'] });
+  const browser = await launch(chromeLaunchOptions(executablePath));
   const submissions: unknown[] = [];
   const errors: string[] = [];
   try {

@@ -30,11 +30,11 @@ const ports: PitchDataPort = {
   readTopic: vi.fn(),
   readAiReference: vi.fn(),
 };
-async function inspect(deck: PitchDeck) {
+async function inspect(deck: PitchDeck, edition: 'client' | 'internal' = 'client') {
   vi.stubGlobal('fetch', async () => {
     throw Error('Use local artwork');
   });
-  const audit = await inspectDeck(await exportPitchV2Pptx(deck, { edition: 'client' }));
+  const audit = await inspectDeck(await exportPitchV2Pptx(deck, { edition }));
   const visible = audit.text + ' ' + JSON.stringify(audit.charts);
   expect(audit.pages).toHaveLength(deck.slides.length);
   expect(visible).not.toMatch(jargon);
@@ -96,7 +96,24 @@ describe('交付一票否决线', () => {
       ports,
     );
     const deck = await generateDeckFromOutline(plan, ports);
-    const { text, charts } = await inspect(deck);
+    await expect(exportPitchV2Pptx(deck, { edition: 'client' })).rejects.toThrow('PITCH_CLIENT_RESTRICTED');
+    const { text, charts } = await inspect(deck, 'internal');
+    // These synthetic charts stand in for a separately reviewed customer copy.
+    const reviewed: PitchDeck = {
+      title: 'Beijing leasing trends',
+      themeId: deck.themeId,
+      language: 'en',
+      scenario: 'quarterly-brief',
+      slides: deck.slides.flatMap(slide => {
+        if (slide.kind !== 'chart-insight') return [];
+        const { id, title, kind, variant, chart, insights, sourcePeriods } = slide;
+        return [{ id, title, kind, variant, chart, insights, sourcePeriods, provenance: 'unverified' }];
+      }),
+    };
+    const client = await inspect(reviewed);
+    expect(client.charts).toEqual(charts);
+    expect(client.text).not.toMatch(/Colliers Official Quarterly Data|\p{Script=Han}/iu);
+    expect(client.text).toContain('Reference figures (outside the official quarterly dataset)');
     expect(text + JSON.stringify(charts)).not.toMatch(/\p{Script=Han}/u);
     expect(text).toContain('RMB/m²/mo');
     expect(text).toContain('19.8%');

@@ -212,6 +212,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
   const { darkSurface, darkInk, darkMuted, darkAccent, highlightSoft } = theme;
   const darkLine = deck.themeId === 'colliers-official' ? colliersBrandColors.darkLine : darkMuted;
   const type = pitchTypography;
+  const costNote = slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined;
+  const source = [slide.sourceNote, costNote].filter(Boolean).join(' ');
+  const multilineSource = estimatePitchTextWidth(source, type.caption) > contentWidth;
+  const sourceTop = multilineSource ? 441 : 450;
   const marks: PitchMark[] = [];
   let diagram: PitchPage['diagram'];
 
@@ -1023,6 +1027,7 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
       break;
     }
     case 'chart-insight': {
+      const contentBottom = source ? sourceTop - 8 : 478;
       if (slide.variant === 'kpi-band-chart') {
         const metrics = slide.metrics ?? slide.chart.series.slice(0, 3).map(({ name, values }) => ({
           label: name, value: decimal(values[values.length - 1], 2),
@@ -1030,20 +1035,23 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const w = contentWidth / metrics.length;
         rule(margin, 122, contentWidth);
         metrics.forEach((item, i) => metric(item, { x: margin + i * w + 17, y: 132, w: w - 34, h: 83 }, 25));
-        chart(slide.chart, { x: margin, y: 230, w: 540, h: 212 });
+        chart(slide.chart, { x: margin, y: 230, w: 540, h: Math.min(212, contentBottom - 230) });
         notes(slide.insights, { x: 614, y: 245, w: 298, h: 174 }, false);
       } else if (slide.variant === 'dual-split') {
-        chart(slide.chart, { x: margin, y: contentTop, w: 552, h: 302 });
+        chart(slide.chart, { x: margin, y: contentTop, w: 552, h: Math.min(302, contentBottom - contentTop) });
         notes(slide.insights, { x: 638, y: 149, w: 274, h: 256 });
       } else {
         const hasInsights = slide.insights.some(item => visiblePitchCopy(item.heading) || visiblePitchCopy(item.body));
-        chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: hasInsights ? 250 : 350 });
+        const insightHeight = 86;
+        const insightTop = contentBottom - insightHeight;
+        const chartBottom = hasInsights ? insightTop - 20 : Math.min(472, contentBottom);
+        chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: chartBottom - 122 });
         const step = contentWidth / slide.insights.length;
         slide.insights.forEach((item, i) => {
           if (!visiblePitchCopy(item.heading) && !visiblePitchCopy(item.body)) return;
           const x = margin + i * step;
-          rule(x, 382, step - 20);
-          note(item, { x, y: 392, w: step - 20, h: 86 }, false, true, 12);
+          rule(x, insightTop - 10, step - 20);
+          note(item, { x, y: insightTop, w: step - 20, h: insightHeight }, false, true, 12);
         });
       }
       break;
@@ -2254,12 +2262,9 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
     return { language, palette, chartColors: theme.chart, highlightSoft, marks };
   }
 
-  const costNote = slide.kind === 'cost-model' ? tr('按 365 天/年计租，物业费计全租期，押金单列。', '365-day year. Fees run throughout the term; deposits are separate.') : undefined;
-  const source = [slide.sourceNote, costNote].filter(Boolean).join(' ');
   const footerColor = fullBleed ? darkMuted : secondary;
   if (source) {
-    const multiline = estimatePitchTextWidth(source, type.caption) > contentWidth;
-    write(source, { x: margin, y: multiline ? 441 : 450, w: contentWidth, h: multiline ? 36 : 26 },
+    write(source, { x: margin, y: sourceTop, w: contentWidth, h: multilineSource ? 36 : 26 },
       type.caption, footerColor, false, 'left', false, true, 12);
   }
   rule(margin, 478, contentWidth, fullBleed ? darkMuted : line);
