@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowUp, Sparkle } from 'lucide-react';
+import { Sparkle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { createQuestionHandoff, type HandoffIdentity } from '@/src/features/colliers-ai/client/drafts';
 import { createQuestionDraft } from './questionDraft';
@@ -32,10 +32,10 @@ export function HomeQuestionEntry({ scope, disabled }: { scope: HandoffIdentity;
     <div className={styles.entryComposer}>
       <form onSubmit={event => { event.preventDefault(); submit(); }}>
         <label className={styles.entryMark} htmlFor="home-query">
-          <Sparkle size={20} strokeWidth={1.6} aria-hidden="true" />Colliers AI
+          <Sparkle size={16} strokeWidth={1.8} aria-hidden="true" />Colliers AI
         </label>
         <textarea disabled={disabled} id="home-query" aria-label="输入研究问题" rows={1} maxLength={6000}
-          placeholder="找房源、算租金、写邮件或查成交"
+          placeholder="输入楼宇对比、净有效租金测算、楼书条款核对或市场成交查询"
           value={draft} onChange={event => edit(event.target.value)}
           onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={() => { composingRef.current = false; }}
@@ -45,7 +45,7 @@ export function HomeQuestionEntry({ scope, disabled }: { scope: HandoffIdentity;
             submit();
           }} />
         <button type="submit" className={styles.entrySend} aria-label="发送问题" disabled={disabled || !draft.trim() || navigating}>
-          <ArrowUp size={21} strokeWidth={2} aria-hidden="true" />
+          开始分析
         </button>
       </form>
     </div>

@@ -39,7 +39,8 @@ export function ProjectAssignmentWorkbench({ year, quarter, activePeriod, histor
 function Assignments({ kind, year, quarter, historical, historicalNames, periodUnavailable }:
   AssignmentPeriod & Pick<Props, 'historicalNames'> & { kind: AssignmentKind; historical: boolean; periodUnavailable: boolean }) {
   const orders = useSystemConfig().submarket_order
-  const allowed = evaluatePermission(usePermissionContext(), 'manage')
+  const permissions = usePermissionContext()
+  const allowed = evaluatePermission(permissions, 'manage')
   const [filter, setFilter] = React.useState(() => ({ ...filters, status: kind === 'stock' && typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('filter') === 'unassigned' ? '未分配' : '' }))
   const [selected, setSelected] = React.useState<string[]>([])
@@ -58,7 +59,10 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   }, allowed)
   const model = React.useMemo(() => read.data && assignmentModel(read.data, orders, historical ? historicalNames ?? {} : undefined),
     [read.data, orders, historical, historicalNames])
-  if (!allowed) return <p role="status">当前账号暂无法管理分配</p>
+  if (permissions.configError) {
+    return <p role="alert" className="text-red-800">管理权限校验失败，请稍后重试 <button type="button" className="ml-2 underline" onClick={() => permissions.reloadConfig?.()}>重试</button></p>
+  }
+  if (!allowed) return <p role="status">{permissions.configLoading ? '正在核对管理权限…' : '当前账号暂无法管理分配'}</p>
   if (!model) return read.error ? <p role="alert">{notice} {read.error} <button className="underline" onClick={read.reload}>重试</button></p>
     : <p role="status">正在读取项目…</p>
 

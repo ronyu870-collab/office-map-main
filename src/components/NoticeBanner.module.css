@@ -1,14 +1,100 @@
-.notices { min-width: 0; }
-.heading { display: flex; align-items: center; min-height: 36px; margin-bottom: 4px; color: var(--cd-color-text-primary); font-size: 14px; font-weight: 500; }
-.list { display: grid; }
-.row { display: grid; gap: 4px; padding-block: 12px; font-size: 14px; line-height: 24px; }
-.row + .row { border-top: 1px solid var(--cd-color-border); }
-.row:first-child { padding-top: 4px; }
-.expand { min-height: 44px; padding: 8px 0; text-underline-offset: 4px; }
-.expand:hover { text-decoration: underline; }
-@media (min-width: 960px) {
-  .row { grid-template-columns: 5.5em minmax(0, 1fr); column-gap: 16px; }
+.notices {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-@media (max-width: 639px) {
-  .heading { min-height: 44px; }
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eaf0f6;
+}
+
+.heading {
+  color: #0e1b2a;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.list {
+  position: relative;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.list::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1.5px;
+  background: #dce6f2;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.node {
+  position: absolute;
+  left: -20px;
+  top: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #9fb6cf;
+}
+
+.nodeCurrent {
+  background: #003e7e;
+  border-color: #003e7e;
+}
+
+.content {
+  min-width: 0;
+  flex: 1 1 auto;
+  color: #1e2e42;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.contentCurrent {
+  color: #0e1b2a;
+  font-weight: 600;
+}
+
+.time {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #3d5269;
+}
+
+.expand {
+  min-height: 36px;
+  padding: 4px 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #003e7e;
+  text-underline-offset: 4px;
+}
+
+.expand:hover {
+  text-decoration: underline;
 }

@@ -42,8 +42,7 @@ export function HomeAiEntry({ scope }: { scope: HandoffIdentity }) {
 
   if (state === 'pending' || state === 'closed') return null;
 
-  return <section className={workspace.hero} id="colliers-ai" aria-labelledby="home-question-title">
-    <h2 id="home-question-title">今天想研究什么？</h2>
+  return <section className={workspace.hero} id="colliers-ai" aria-label="Colliers AI">
     <HomeQuestionEntry scope={scope} disabled={state !== 'open'} />
     {state === 'unavailable' && <p className={styles.status} role="status">连接暂时中断，恢复后可以继续提问。</p>}
   </section>;

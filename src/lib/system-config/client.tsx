@@ -10,12 +10,18 @@ import { systemConfigSchema } from './schema';
 import type { PermissionContext } from '../permissions';
 
 const response = z.strictObject({ config: systemConfigSchema, aiPaused: z.boolean(), budgetExhausted: z.boolean() });
-const Context = createContext<(PermissionContext & { config: z.infer<typeof systemConfigSchema> }) | null>(null);
+export type ClientPermissionContext = PermissionContext & {
+  config: z.infer<typeof systemConfigSchema>;
+  configLoading?: boolean;
+  configError?: boolean;
+  reloadConfig?: () => void;
+};
+const Context = createContext<ClientPermissionContext | null>(null);
 export function SystemConfigProvider({ children }: { children: ReactNode }) {
   const { session, status } = useAppSession();
   const { isImpersonating, targetUserId } = useImpersonation();
   const token = status === 'authenticated' && session?.session?.access_token;
-  const { data, mutate } = useSWR(token ? ['/api/system-config', session?.user.id, session?.sessionId, session?.role] : null, async () => {
+  const { data, error, isLoading, mutate } = useSWR(token ? ['/api/system-config', session?.user.id, session?.sessionId, session?.role] : null, async () => {
     const result = await fetch('/api/system-config', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
     if (!result.ok) throw new Error('CONFIG_UNAVAILABLE');
     return response.parse(await result.json());
@@ -26,12 +32,18 @@ export function SystemConfigProvider({ children }: { children: ReactNode }) {
     channel.onmessage = () => { void mutate(); };
     return () => channel.close();
   }, [token, mutate]);
-  const value = { role: session?.role, isImpersonating: isImpersonating || !!targetUserId,
+  const value: ClientPermissionContext = {
+    role: session?.role,
+    isImpersonating: isImpersonating || !!targetUserId,
     active: !!data && !!token && !session?.user.app_metadata?.must_change_password,
-    ...(data ?? { config: DEFAULT_SYSTEM_CONFIG, aiPaused: true, budgetExhausted: true }) };
+    configLoading: Boolean(token && isLoading && !data && !error),
+    configError: Boolean(token && error && !data),
+    reloadConfig: () => { void mutate(); },
+    ...(data ?? { config: DEFAULT_SYSTEM_CONFIG, aiPaused: true, budgetExhausted: true }),
+  };
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
-export function usePermissionContext(role?: string | null) {
+export function usePermissionContext(role?: string | null): ClientPermissionContext {
   const context = useContext(Context);
   return context ?? { role, active: true, isImpersonating: false, aiPaused: false, budgetExhausted: false, config: DEFAULT_SYSTEM_CONFIG };
 }

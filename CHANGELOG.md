@@ -1,3 +1,9 @@
+# 未发布 — 12 月 16 日主页 C-2b、核查与发布卡片化与权限报错修复
+
+- [主页工作台](src/components/home/HomeWorkspace.tsx)切换为 C-2b 蓝白商务极简架构：深蓝机构顶栏、单行问候与 Colliers AI 提问栏、深蓝北京办公楼市场地图通栏、3 核心 + 4 日常横向无箭头无灰字模块，底部按 1∶2 栅格共线对齐极细时间轴[系统公告](src/components/NoticeBanner.tsx)与[市场交流](src/components/CommunicationBoard.tsx)（问题与建议收纳至右卡头）。
+- [核查与发布](src/components/admin/quarterly-report/ReviewWorkspace.tsx)与[市场看板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)升级为卡片分层方案 1：顶部独立发布状态与主操作卡、中部硬性错误与异常波动双白卡（带色标芯片）、底部全城汇总带与清晰浅蓝灰表头对比表。
+- [系统配置上下文](src/lib/system-config/client.tsx)暴露配置加载与错误状态；[楼宇与资料](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)、[系统设置](src/components/admin/SystemSettingsWorkspace.tsx)与[项目分配](src/components/admin/ProjectAssignmentWorkbench.tsx)在权限校验失败时直接呈现可重试错误提示，不再卡死在“正在读取”或“正在核对”。
+
 # 未发布 — 12 月 16 日 PR #430 回归修复
 
 - [Chrome 预检](scripts/verification/prepare-test-chrome.sh)仅在测试进程使用去除部首重复映射的 TrueType 副本。用 pdfjs 验证默认与提案字体均能提取原文。生产 Trigger 仍安装 Noto CJK，尚未验证同版浏览器的文字提取。

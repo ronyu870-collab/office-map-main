@@ -31,6 +31,7 @@ import { logAction } from '@/src/utils/audit';
 type FeedbackTab = 'submit' | 'mine';
 
 interface FeedbackPanelProps {
+  compactTrigger?: boolean;
   triggerClassName?: string;
   userId: string;
   userEmail: string;
@@ -250,7 +251,7 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
   );
 }
 
-export function FeedbackPanel({ userId, userEmail, triggerClassName }: FeedbackPanelProps) {
+export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrigger = false }: FeedbackPanelProps) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const closeRef = React.useRef<HTMLButtonElement>(null);
@@ -473,7 +474,7 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName }: FeedbackP
         className={triggerClassName ?? "group mt-3 flex min-h-[52px] w-full items-center gap-3 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/20"}
         aria-haspopup="dialog"
       >
-        {triggerClassName ? <MessageSquareMore size={22} strokeWidth={1.6} aria-hidden="true" /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-brand)]">
+        {compactTrigger ? null : triggerClassName ? <MessageSquareMore size={22} strokeWidth={1.6} aria-hidden="true" /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-brand)]">
           <MessageSquareMore size={15} strokeWidth={1.5} />
         </span>}
         <span className={triggerClassName ? undefined : "min-w-0 flex-1 text-[13px] font-medium text-[var(--cd-color-text-primary)]"}>问题与建议</span>

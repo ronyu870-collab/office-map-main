@@ -4,6 +4,8 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { Plus, Search } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
+import { evaluatePermission } from '@/src/lib/permissions'
+import { usePermissionContext } from '@/src/lib/system-config/client'
 import { baselineGrade, gradeGroups, gradeLabels } from '@/src/lib/buildings/baselineSort'
 import { useAdminEditProtection } from './AdminEditProtection'
 import { BuildingForm } from './buildings/BuildingForm'
@@ -31,6 +33,8 @@ export function BuildingsAndMaterialsWorkspace({ tab, filter, quarter, ledgerBui
 
 function BuildingDirectoryWorkspace({ tab, filter, ledgerBuildingId }: { tab: DirectoryTab; filter: string | null; ledgerBuildingId?: string | null }) {
   const pipeline = tab==='pipeline'
+  const permissions = usePermissionContext()
+  const allowed = evaluatePermission(permissions, 'manage')
   const read=useRead<Directory>(root+(pipeline?'/pipeline':''))
   const [search,setSearch]=useState('')
   const [grade,setGrade]=useState('')
@@ -73,7 +77,9 @@ function BuildingDirectoryWorkspace({ tab, filter, ledgerBuildingId }: { tab: Di
       </>}
     </div>
     {message && <p role="status">{message}</p>}
-    {read.error ? <p role="alert">楼宇读取失败，<button onClick={()=>void read.mutate()}>重试</button></p> :
+    {permissions.configError ? <p role="alert">管理权限校验失败，请稍后重试 <button type="button" className="underline" onClick={()=>permissions.reloadConfig?.()}>重试</button></p> :
+      !allowed && !permissions.configLoading ? <p role="status">当前账号暂无管理权限</p> :
+      read.error ? <p role="alert">楼宇读取失败，<button onClick={()=>void read.mutate()}>重试</button></p> :
       !data ? <p>正在读取楼宇…</p> : !current ? <p>没有符合条件的楼宇</p> :
       pipeline ? <section className={s.panel}><h3>准入市项目 · {rows.length} 栋</h3>{rows.map(row=>
         <div className={s.pipeline} key={row.id}>

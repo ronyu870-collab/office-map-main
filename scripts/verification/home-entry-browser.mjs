@@ -81,7 +81,7 @@ try {
     if (variant === 'after') {
       const pitch = role === 'admin' && businessOrder.includes('/intelligence/pitch') ? ['/intelligence/pitch'] : [];
       const expiry = role === 'admin' && businessOrder.includes('/lease-submission/expiry') ? ['/lease-submission/expiry'] : [];
-      assert.deepEqual(businessOrder, ['/map', '/compare', ...pitch, '/lease-submission', ...expiry, '/update', '/research', '/oss']);
+      assert.deepEqual(businessOrder, ['/map', '/compare', ...pitch, '/research', '/lease-submission', ...expiry, '/update', '/oss']);
       await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
       assert.equal(await nav.getByRole('link', { name: 'AI 选址', exact: true }).count(), 0, 'AI 选址');
       for (const consolidatedName of ['北京写字楼季度研究', '企业选址洞察报告']) {
