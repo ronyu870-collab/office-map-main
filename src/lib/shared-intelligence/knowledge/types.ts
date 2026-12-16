@@ -18,9 +18,11 @@ export const embeddingVectorSchema = vectorSchema.refine(vector =>
 export const embeddingResponseSchema = z.object({
   data: z.array(z.object({ index: z.number().int().nonnegative(), embedding: vectorSchema })).max(EMBEDDING_BATCH_SIZE),
 });
+export const externalModelSchema = z.enum(['prohibited', 'requires_disclosure_check']);
 export const embeddingInputSchema = z.strictObject({
   texts: z.array(z.string().min(1).max(1200)).min(1).max(EMBEDDING_BATCH_SIZE).readonly(),
   classification: classificationSchema,
+  externalModel: externalModelSchema.optional(),
 });
 export type EmbeddingInput = z.infer<typeof embeddingInputSchema> & Readonly<{ signal?: AbortSignal }>;
 export type EmbeddingProvider = Readonly<{
@@ -64,6 +66,7 @@ const passageFields = {
   locator: z.string().min(1).max(160),
   excerpt: z.string().min(1).max(1200),
   classification: classificationSchema,
+  externalModel: externalModelSchema.optional(),
 };
 function hasValidLines(passage: { lineStart: number | null; lineEnd: number | null }) {
   return passage.lineStart === null

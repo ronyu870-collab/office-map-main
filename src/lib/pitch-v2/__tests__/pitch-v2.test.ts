@@ -7,7 +7,7 @@ import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStre
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { computeLeaseCostModel, confirmedDailyRent, DAYS_PER_RENT_MONTH } from '../cost-model';
-import { exportPitchV2Pdf } from '../export-pdf';
+import { drawPitchPdf, exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx, preparePitchExportImage, preparePitchImageMark } from '../export-pptx';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 import { layoutPitchPage, resolveSpotlightVariant } from '../themes';
@@ -80,9 +80,9 @@ describe('租赁成本', () => {
 });
 
 describe('北京选址样板', () => {
-  it('保留原五套配色并以暖石金画册打开三张代表页', () => {
+  it('四套浅色配色与三张代表页', () => {
     expect(pitchThemeIds).toEqual([
-      'colliers-official', 'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate', 'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
+      'colliers-official', 'warm-atelier', 'pine-editorial', 'swiss-slate',
     ]);
     const sample = createSampleSiteSelectionDeck();
     expect(sample.themeId).toBe('warm-atelier');
@@ -125,7 +125,7 @@ describe('北京选址样板', () => {
     expect(pitchSlideSchema.safeParse(slide).success).toBe(false);
   });
 
-  it('执行摘要和双楼画册约束字段数量，并能识别缺图和修正长小数', () => {
+  it('双楼画册缺照片时显示文字，失效图片仍告警，执行摘要可修正长小数', () => {
     const { slides: [cover, summary, showcase], ...sample } = createSampleSiteSelectionDeck();
     if (cover.kind !== 'cover' || summary.kind !== 'executive-summary' || showcase.kind !== 'dual-showcase') {
       throw new Error('样稿前三页不匹配');
@@ -139,8 +139,13 @@ describe('北京选址样板', () => {
     const deck = { ...sample, slides: [cover, summary, showcase] };
     expect(auditPitchDeck(deck)).toEqual(expect.arrayContaining([
       expect.objectContaining({ slideId: summary.id, kind: 'long-decimal', autoFixable: true }),
-      expect.objectContaining({ slideId: showcase.id, kind: 'missing-photo', autoFixable: false }),
     ]));
+    expect(auditPitchDeck(deck).filter(issue => issue.kind === 'missing-photo')).toEqual([]);
+    const broken = { ...showcase, properties: showcase.properties.map((row, index) =>
+      index ? row : { ...row, image: pitchPhotos.lobby }) };
+    expect(auditPitchDeck({ ...deck, slides: [broken] }, new Set([pitchPhotos.lobby.src]))).toContainEqual(
+      expect.objectContaining({ slideId: showcase.id, kind: 'missing-photo', autoFixable: false }),
+    );
     expect(autoFixPitchDeck(deck).deck.slides[1]).toMatchObject({ metrics: [{ ...summary.metrics[0], value: '1500.12 ㎡' }, ...summary.metrics.slice(1)] });
   });
 });
@@ -189,7 +194,7 @@ describe('原生导出', () => {
     expect(cover.replace(/<a:ln\b[^>]*>[\s\S]*?<\/a:ln>/g, '')).not.toContain('<a:alpha');
     const summary = await read('ppt/slides/slide2.xml');
     expect(summary).toMatch(/typeface="Arial"/);
-    expect(summary).toMatch(/typeface="DengXian"/);
+    expect(summary).toMatch(/typeface="Microsoft YaHei"/);
     expect(summary).toContain('推进路线');
     expect(summary).toContain('三年总成本对比');
     expect(summary).toContain('<p:sp>');
@@ -231,7 +236,7 @@ describe('原生导出', () => {
   });
 
   it('PDF 19 页均有文字对象，中文字体带 TrueType 子集和 Unicode 映射，图表页保留矢量路径', async () => {
-    const bytes = await exportPitchV2Pdf(createSampleSiteSelectionDeck());
+    const bytes = await drawPitchPdf(createSampleSiteSelectionDeck());
     const document = await PDFDocument.load(bytes);
     expect(document.getPageCount()).toBe(19);
     for (const [i, page] of document.getPages().entries()) {
@@ -261,7 +266,7 @@ describe('原生导出', () => {
     deck.themeId = 'warm-atelier';
     const cover = { ...deck.slides[0], title };
     expect(layoutPitchPage(deck, cover, 0).marks).toContainEqual(expect.objectContaining({ kind: 'text', text: title, serif: true }));
-    const doc = await PDFDocument.load(await exportPitchV2Pdf({ ...deck, slides: [cover] }));
+    const doc = await PDFDocument.load(await drawPitchPdf({ ...deck, slides: [cover] }));
     const fonts = doc.getPage(0).node.Resources()!.lookup(PDFName.of('Font'), PDFDict);
     const faces = fonts.keys().map(key => fonts.lookup(key, PDFDict));
     const titleFace = faces.find(face => {
@@ -282,7 +287,7 @@ describe('原生导出', () => {
     const png = await sharp({ create: { width: 10, height: 6, channels: 3, background: '#45718e' } }).png().toBuffer();
     cover.image.src = `data:image/png;base64,${png.toString('base64')}`;
     cover.image.fit = 'contain';
-    const document = await PDFDocument.load(await exportPitchV2Pdf({ ...deck, slides: [cover] }));
+    const document = await PDFDocument.load(await drawPitchPdf({ ...deck, slides: [cover] }));
     const resources = document.getPage(0).node.Resources()!;
     const images = resources.lookup(PDFName.of('XObject'), PDFDict);
     // The official cover also embeds the Colliers logo.

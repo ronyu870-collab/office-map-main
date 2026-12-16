@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import type { ProjectRoadmapPayload } from '@/src/types/projectRoadmap';
 
 import { GET, PATCH } from './route';
@@ -23,6 +24,16 @@ const adminId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 const sessionId = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 const pitchHref = '/intelligence/pitch';
 
+function authority(enabled=true) {
+  const permission_context = permissionFixture();
+  if (!enabled) permission_context.config.module_flags.ppt_studio='off';
+  return { data: {
+    allowed:true, access_policy:'unified-role/1', permission_context, actor_id:adminId,
+    effective_user_id:adminId, session_id:sessionId, policy_version:'unified-role/1', permission_revision:'a'.repeat(64),
+    capabilities:['query:catalog'], fields:[], all_submarkets:true, submarkets:[], all_buildings:true, building_ids:[],
+  },error:null };
+}
+
 function request({ token = adminToken(), target }: { token?: string | null; target?: string } = {}) {
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -39,12 +50,11 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-service-key');
-  vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   mock.getUser.mockImplementation(async (token: string) => token === 'invalid'
     ? { data: { user: null }, error: { status: 401 } }
     : { data: { user: { id: adminId, app_metadata: {} } }, error: null });
-  mock.role.mockResolvedValue({ data: { user_id: adminId, role: 'admin' }, error: null });
-  mock.rpc.mockImplementation(async name => name === 'admin_project_roadmap_read'
+  mock.role.mockResolvedValue({ data: { user_id: adminId, role: 'admin',session_id:sessionId,is_offboarded:false }, error: null });
+  mock.rpc.mockImplementation(async name => name === 'pitch_query_authority' ? authority() : name === 'admin_project_roadmap_read'
     ? { data: { counts: [], overrides: [] }, error: null }
     : { data: { scopes: [{ organizationId: 'synthetic-scope' }] }, error: null });
 });
@@ -57,6 +67,13 @@ describe('管理员项目路线图', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).not.toHaveProperty('projects');
+    expect(mock.rpc).not.toHaveBeenCalled();
+  });
+
+  it('离职管理员未过期令牌不得读取或修改管理数据', async () => {
+    mock.role.mockResolvedValue({data:{role:'admin',session_id:sessionId,is_offboarded:true}});
+    expect((await GET(request())).status).toBe(403);
+    expect((await PATCH(patch({}))).status).toBe(403);
     expect(mock.rpc).not.toHaveBeenCalled();
   });
 
@@ -99,6 +116,7 @@ describe('管理员项目路线图', () => {
     let pitchCalls = 0;
     mock.rpc.mockImplementation(async name => {
       if (name === 'admin_project_roadmap_read') return { data: { overrides: [], counts: [] }, error: null };
+      if (name === 'pitch_query_authority') return authority();
       return ++pitchCalls === 1 ? result : { data: { scopes: [{ organizationId: 'synthetic-scope' }] }, error: null };
     });
     const response = await GET(request());
@@ -111,13 +129,16 @@ describe('管理员项目路线图', () => {
     expect(authorized.projects['pitch-ppt'].links).toContainEqual({ label: '客户提案', href: pitchHref });
   });
 
-  it('关闭 Pitch 开关时不查询资格，仍返回路线图', async () => {
-    vi.stubEnv('PITCH_STUDIO_ENABLED', 'false');
+  it('统一权限关闭 Pitch 时不读取提案目录，仍返回路线图', async () => {
+    mock.rpc.mockImplementation(async name => name==='pitch_query_authority' ? authority(false) :
+      {data:{counts:[],overrides:[]},error:null});
     const response = await GET(request());
     const data: ProjectRoadmapPayload = await response.json();
     expect(response.status).toBe(200);
     expect(data.projects['pitch-ppt'].links).toEqual([]);
-    expect(mock.rpc).toHaveBeenCalledExactlyOnceWith('admin_project_roadmap_read', { p_actor: adminId });
+    expect(mock.rpc).toHaveBeenCalledWith('admin_project_roadmap_read', { p_actor: adminId });
+    expect(mock.rpc).toHaveBeenCalledWith('pitch_query_authority',{p_actor:adminId,p_effective:adminId,p_session:sessionId});
+    expect(mock.rpc.mock.calls.some(([name])=>name==='pitch_studio_access')).toBe(false);
   });
 });
 

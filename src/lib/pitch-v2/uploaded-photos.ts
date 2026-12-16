@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { mediaSnapshot, searchMediaCatalog, type MediaAsset } from '@/src/lib/media-library/catalog';
 import { pitchMediaFromAsset } from './media-catalog';
 import { pitchSlideImages } from './image-source';
-import { type PitchOutlinePlan } from './outline-types';
+import { isNonOfficePitchScenario, type PitchOutlinePlan } from './outline-types';
 import type { PitchDeck, PitchMedia } from './types';
 
 export const pitchUploadPhotoExtensions = /\.(?:png|jpe?g|webp)$/i;
@@ -49,14 +49,16 @@ export async function readPitchUploadedPhoto(file: File, signal?: AbortSignal) {
 type AttachmentPhoto = { name: string; photo?: string; photoTone?: MediaAsset['tone'] };
 
 export function withPitchUploadedPhotos(deck: PitchDeck, plan: PitchOutlinePlan, attachments: readonly AttachmentPhoto[]): PitchDeck {
-  if (plan.documentMode === 'faithful') return deck;
+  if (plan.documentMode === 'faithful' || !isNonOfficePitchScenario(plan.scenario) || plan.candidates.length) return deck;
   const used = new Set(deck.slides.flatMap(page => pitchSlideImages(page).flatMap(image => image?.src ?? [])));
   const pool = Array.from(new Map(attachments.filter(item => item.photo && !used.has(item.photo))
     .map(item => [item.photo!, item])).values());
   if (!pool.length) return deck;
   const photoPages = new Set(plan.slides.filter(page => page.visualIntent === 'photo' ||
     ['photo-notes', 'gallery-strip', 'photo-essay', 'photo-comparison', 'decision-hero', 'photo-points'].includes(page.variant)).map(page => page.id));
-  const ordered = deck.slides.filter(page => !page.locked).sort((a, b) => Number(photoPages.has(b.id)) - Number(photoPages.has(a.id)));
+  const bound = new Set(plan.slides.filter(page => page.buildingId).map(page => page.id));
+  const ordered = deck.slides.filter(page => !page.locked && !bound.has(page.id))
+    .sort((a, b) => Number(photoPages.has(b.id)) - Number(photoPages.has(a.id)));
   const edits = new Map<string, typeof deck.slides[number]>();
   const reserved = new Map<AttachmentPhoto, string>();
   for (const page of ordered) {
@@ -107,8 +109,7 @@ export function withPitchUploadedPhotos(deck: PitchDeck, plan: PitchOutlinePlan,
         images.push(alternate ? { ...pitchMediaFromAsset(alternate, deck.language), fallbackSrc: current.fallbackSrc } : current);
       }
       edits.set(page.id, { ...page, images, variant: gallery || page.variant === 'decision-hero' ? page.variant : 'photo-notes' });
-    } else if (page.kind === 'cover' || page.kind === 'key-points' && page.variant === 'photo-points'
-      || photoPages.has(page.id) && (page.kind === 'spotlight' || page.kind === 'monograph-spread')) {
+    } else if (page.kind === 'cover' || page.kind === 'key-points' && page.variant === 'photo-points') {
       const item = page.image?.origin !== 'client-upload' && take(page.title, page.id);
       if (item) edits.set(page.id, { ...page, image: imageOf(item) });
     }

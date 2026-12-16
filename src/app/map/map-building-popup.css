@@ -217,8 +217,6 @@ body:has(#map-container) .amap-info:has(.building-popup) .amap-info-close {
 }
 .building-popup__action:not(:disabled):active { background-color: var(--popup-action-hover, var(--cd-color-brand-soft)); }
 .building-popup__action:disabled { color: var(--cd-color-text-secondary); cursor: default; }
-.building-popup__proposal { margin-top: .5rem; flex-shrink: 0; }
-.building-popup__proposal button { width: 100%; }
 .building-popup[data-trend-open] .building-popup__body {
   display: block;
   overflow: auto;

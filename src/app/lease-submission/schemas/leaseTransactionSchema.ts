@@ -1,3 +1,4 @@
+import { matchesLeasePeriod } from '../leaseEntryModel';
 import { z } from 'zod';
 import { cleanDistrict } from '@/src/utils/dataCleaners';
 
@@ -239,6 +240,9 @@ export const leaseTransactionSchema = z.object({
     .optional(),
 
 }).superRefine((data, ctx) => {
+  if (!matchesLeasePeriod(data.transaction_date, data.transaction_year, data.transaction_quarter)) {
+    ctx.addIssue({code:'custom', path:['transaction_date'], message:'成交日期须落在所选年份和季度内'});
+  }
   // 动态必填：搬迁时原址子市场、原楼宇、原址区域、原址楼宇等级和面积变化必填
   if (data.demand_type === '搬迁') {
     if (!data.old_sub_market || data.old_sub_market.trim() === '') {

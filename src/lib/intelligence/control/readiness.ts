@@ -1,4 +1,5 @@
 import 'server-only';
+import { resolvePermissionContext } from '@/src/lib/permissions/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { buildingPhotoPreviewMode, leaseExpiryReviewEnabled, pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import { colliersAiRolloutSummary, getColliersAiV2Status } from '@/src/features/colliers-ai/server/featureFlag';
@@ -68,9 +69,10 @@ export async function handleAiReadiness(request: Request, client: SupabaseClient
     const actor = await verifyQueryIdentity(request, client, { requireAdmin: true });
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
     const control = await readModelControl(client, actor, signal);
-    const pitch = pitchStudioEnabled();
+    const permissions = resolvePermissionContext(control.permission_context);
+    const pitch = pitchStudioEnabled(permissions);
     const [aiAccess, pitchAccess, teamAccess, gate] = await Promise.all([
-      getColliersAiV2Status(actor).enabled ? currentAccess(client, actor, signal) : 'denied',
+      getColliersAiV2Status(permissions).enabled ? currentAccess(client, actor, signal) : 'denied',
       pitch ? currentAccess(client, actor, signal, true) : 'denied',
       pitch ? currentTeamAccess(client, actor, signal) : 'denied',
       queryGate(client, actor, signal),
@@ -80,10 +82,10 @@ export async function handleAiReadiness(request: Request, client: SupabaseClient
     return readinessJson(readinessSchema.parse({
       model: { ...modelReadinessSummary(control, actor.actorId), knowledge: knowledgeReadiness() },
       modules: {
-        ai: { ...colliersAiRolloutSummary(), access: aiAccess, paidPaused: control.paused, queryGate: gate },
-        pitch: { enabled: pitch, classicEnabled: process.env.PITCH_STUDIO_ENABLED === 'true', access: pitchAccess, teamAccess },
-        leaseReview: leaseExpiryReviewEnabled(),
-        photoPreview: buildingPhotoPreviewMode(),
+        ai: { ...colliersAiRolloutSummary(permissions), access: aiAccess, paidPaused: control.paused, queryGate: gate },
+        pitch: { enabled: pitch, access: pitchAccess, teamAccess },
+        leaseReview: leaseExpiryReviewEnabled(permissions),
+        photoPreview: buildingPhotoPreviewMode(permissions),
       },
     }));
   } catch (error) {

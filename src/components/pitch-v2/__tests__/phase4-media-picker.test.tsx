@@ -113,21 +113,25 @@ const buildingPages: PitchSlide[] = [
   { id: 'showcase', kind: 'dual-showcase', variant: 'side-by-side', title: '双楼对比', takeaway: '核对交付条件', properties: [building, other] },
 ];
 
-it.each(buildingPages)('preserves the reference-image identity after replacing a real photo on $kind', initial => {
+it.each(buildingPages)('limits replacement to the same building and preserves real photo identity on $kind', initial => {
+  const real = {id:'building-photo',buildingId:'selected',buildingName:building.name,caption:'本楼实景',dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='};
   let current = initial;
   function Harness() {
     const [slide, setSlide] = useState(initial);
     return <SlideCanvas themeId="colliers-official" pageNumber={1} deckTitle="选址" slide={slide}
+      buildingPhotos={[real,{...real,id:'elsewhere',buildingId:'unrelated',buildingName:other.name,caption:'另一栋楼'}]}
       onChange={next => { current = next; setSlide(next); }} />;
   }
   render(<Harness />);
   expect(screen.queryByText('商圈环境参考')).toBeNull();
   fireEvent.click(screen.getByLabelText(initial.kind === 'spotlight' ? '更换楼宇图片' : '更换演示大厦图片'));
-  fireEvent.click(screen.getByRole('button', { name: '北京商圈' }));
-  const asset = mediaSnapshot.find(item => item.category === 'beijing-submarkets')!;
-  fireEvent.click(screen.getByRole('button', { name: asset.altZh }));
-  expect(screen.getByText('商圈环境参考')).toBeVisible();
+  expect(screen.queryByRole('button', { name:'北京商圈' })).toBeNull();
+  expect(screen.queryByRole('button', { name:'另一栋楼' })).toBeNull();
+  expect(screen.getByRole('button', { name:'本地上传' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: real.caption }));
+  expect(screen.queryByText('商圈环境参考')).toBeNull();
   const media = current.kind === 'spotlight' ? current.image
     : current.kind === 'property-gallery' || current.kind === 'dual-showcase' ? current.properties[0].image : undefined;
-  expect(media).toMatchObject({ src: asset.publicUrl, illustrative: true });
+  expect(media).toMatchObject({ src: real.dataUrl, alt:real.caption });
+  expect(media?.illustrative).not.toBe(true);
 });

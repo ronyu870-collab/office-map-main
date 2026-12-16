@@ -1,5 +1,6 @@
 import 'server-only';
-import { redactSubmittedCredentials } from '../../intelligence/query/auditCrypto';
+import { emergencyPaused } from '@/src/lib/permissions/server';
+import { redactSubmittedCredentials } from '../operations/query-audit/auditCrypto';
 import {
   EMBEDDING_DIMENSION, embeddingInputSchema, embeddingModelSchema, embeddingResponseSchema, embeddingVectorSchema,
   type EmbeddingInput, type EmbeddingProvider,
@@ -29,10 +30,14 @@ type BgeM3Options = Readonly<{
   modelId?: string;
   apiKey?: string;
   timeoutMs?: number;
-  // Deployment configuration, set only for a vetted, organization-controlled service.
-  endpointTrust?: 'external' | 'compliant-internal';
+  // Configured BGE may process ordinary business text, never confidential material.
+  endpointTrust?: 'external' | 'configured' | 'compliant-internal';
   fetcher?: typeof fetch;
 }>;
+
+export function permitsRemoteEmbedding({ classification, externalModel }: Pick<EmbeddingInput, 'classification' | 'externalModel'>) {
+  return externalModel !== 'prohibited' && (classification === 'public' || classification === 'internal');
+}
 
 export function createBgeM3EmbeddingProvider(options: BgeM3Options): EmbeddingProvider {
   const { endpointTrust = 'external', timeoutMs = 10_000, apiKey, fetcher = fetch } = options;
@@ -45,16 +50,18 @@ export function createBgeM3EmbeddingProvider(options: BgeM3Options): EmbeddingPr
   endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/embeddings';
 
   return {
+    execution: 'remote',
     modelId,
     async embed({ signal, ...request }: EmbeddingInput) {
-      const { texts, classification } = embeddingInputSchema.parse(request);
+      const { texts, ...policy } = embeddingInputSchema.parse(request);
       signal?.throwIfAborted();
-      if (classification === 'restricted' || (classification !== 'public' && endpointTrust !== 'compliant-internal')) {
+      if (!permitsRemoteEmbedding(policy) || (policy.classification === 'internal' && endpointTrust === 'external')) {
         throw new Error('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
       }
       for (const text of texts) assertKnowledgeTextSafe(text);
       const timeout = AbortSignal.timeout(timeoutMs);
       const admission = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      if (emergencyPaused()) throw new Error('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
       try {
         const response = await fetcher(endpoint, {
           method: 'POST', redirect: 'error', cache: 'no-store', signal: admission,
@@ -82,6 +89,10 @@ export function createBgeM3EmbeddingProvider(options: BgeM3Options): EmbeddingPr
 }
 
 const synonyms = [
+  ['airport express', '大兴机场线', '大兴机场快轨', '机场快线', '机场专线', '机场轨道快线'],
+  ['net absorption', '净吸纳量', '净去化', '净吸纳', '净新增租用面积'],
+  ['new supply', '新增供应', '新增入市', '新入市面积', '新增交付'],
+  ['headquarters', '总部经济', '总部集聚', '跨国总部', '总部选址'],
   ['net effective rent', '净有效租金', '净租金', 'ner'],
   ['property management fee', '物业管理费', '物业费', '管理费', '物业收费', '物业管理服务费', '物业服务费'],
   ['air conditioning included', '物业费含空调', '物业费包含空调', '物业管理费包含空调', '是否含空调', '含不含空调', '包不包空调', '是否包含空调', '含空调费'],
@@ -89,7 +100,7 @@ const synonyms = [
   ['cleaning service', '保洁', '清洁服务', '公共区域清洁', '公区清洁'],
   ['deposit', '租赁押金', '押金', '保证金', 'security deposit'],
   ['payment terms', '付款方式', '支付方式', '租金支付', 'payment method'],
-  ['rent-free period', '免租期', 'rent free period', '免租', '免租天数', '租金优惠期'],
+  ['rent-free period', '免租期', 'rent free period', '免租', '免租天数', '租金优惠期', '免付租金', '不交房租', '租金减免'],
   ['fit-out period', '装修期', '装修免租期', '装修工期', '施工期', '装修期限', '装修给多久', 'fit out period'],
   ['fit-out deposit', '装修押金', '施工押金', '装修保证金', '施工保证金'],
   ['fit-out management fee', '施工管理费', '装修管理费', '装修服务费'],
@@ -97,7 +108,7 @@ const synonyms = [
   ['asking rent', '租金报价', '报价', '叫价', 'quoted rent'],
   ['ceiling height', '吊顶净高', '净高', '吊顶高度', '室内净高', '吊顶下净高', '吊顶下高度', '天花下净高', '到吊顶多高', 'clear ceiling height'],
   ['floor-to-floor height', '层高', '结构层高', 'floor to floor height'],
-  ['raised floor', '架空地板', '网络地板', '高架地板', 'access floor'],
+  ['raised floor', '架空地板', '网络地板', '架高地台', '架空地台', '高架地板', 'access floor'],
   ['floor loading', '楼板承重', '承重', '楼面承重', '承载力', 'floor load capacity'],
   ['air conditioning', '中央空调', 'central air', 'hvac', '空调', '冷气', 'air-conditioning'],
   ['variable refrigerant volume', 'VRV空调', 'vrv', 'vrf', '多联机', '变制冷剂流量'],
@@ -110,7 +121,7 @@ const synonyms = [
   ['fresh air', '新风系统', '新风', 'fresh air supply', 'outdoor air'],
   ['pm2.5', 'PM2.5过滤', 'pm 2.5', '细颗粒物过滤'],
   ['elevator', '电梯', 'lift', '垂直交通'],
-  ['passenger elevator', '客梯', '乘客电梯', 'passenger lift'],
+  ['passenger elevator', '客梯', '乘客电梯', '载客电梯', '乘客梯', 'passenger lift'],
   ['freight elevator', '货梯', '货运电梯', 'freight lift', 'service lift'],
   ['fire elevator', '消防梯', '消防电梯', 'fireman lift'],
   ['elevator speed', '电梯速度', '梯速', 'lift speed'],
@@ -155,7 +166,7 @@ const synonyms = [
   ['ceiling and white walls', '吊顶白墙', '白墙吊顶', '白墙加吊顶'],
   ['ceiling and lighting', '吊顶照明', '吊顶及照明', '吊顶灯具', '带灯带吊顶', '吊顶和灯具'],
   ['floor plate', '标准层面积', 'floorplate', '标准层', '单层面积'],
-  ['vacancy rate', '空置率', '空置比例'],
+  ['vacancy rate', '空置率', '空置比例', '空置水平', '空置占比'],
   ['office leasing', '写字楼租赁', '办公租赁'],
 ] as const;
 const aliases = new Map(synonyms.flatMap(([concept, label, ...forms]) =>
@@ -203,6 +214,11 @@ function localVector(text: string): number[] {
     return ' ';
   });
   for (const concept of concepts) add('concept:' + concept, 6);
+  for (const line of text.split('\n')) {
+    if (!line.includes('|')) continue;
+    const field = line.replace(/^\s*\|/, '').split('|')[0];
+    for (const [form] of queryText(field).matchAll(aliasPattern)) add('concept:' + aliases.get(form)!.concept, 2);
+  }
   for (const group of relatedConcepts) {
     if (group.some(concept => concepts.has(concept))) add('topic:' + group[0], 2.5);
   }
@@ -210,8 +226,8 @@ function localVector(text: string): number[] {
   for (const word of words) {
     const chars = Array.from(word);
     if (chars.length === 1 || !/\p{Script=Han}/u.test(word)) add('word:' + word, 1);
-    for (const size of [2, 3]) {
-      for (let i = 0; i + size <= chars.length; i++) add(chars.slice(i, i + size).join(''), 1);
+    for (const size of [2, 3, 4]) {
+      for (let i = 0; i + size <= chars.length; i++) add(chars.slice(i, i + size).join(''), size === 4 ? 0.5 : 1);
     }
   }
   if (!words.length) add('literal:' + canonical, 1);
@@ -223,7 +239,7 @@ export function createDeterministicLocalEmbeddingProvider(): EmbeddingProvider {
   return {
     execution: 'local',
     // The model ID keeps different generations of local feature vectors in separate indexes.
-    modelId: 'local-deterministic-1024-v3',
+    modelId: 'local-deterministic-1024-v4',
     async embed({ signal, ...request }) {
       const { texts } = embeddingInputSchema.parse(request);
       signal?.throwIfAborted();
@@ -234,6 +250,6 @@ export function createDeterministicLocalEmbeddingProvider(): EmbeddingProvider {
 
 export function configuredKnowledgeEmbeddingProvider() {
   const baseUrl = process.env.KNOWLEDGE_EMBEDDING_API_URL?.trim();
-  return baseUrl ? createBgeM3EmbeddingProvider({ baseUrl, apiKey: process.env.KNOWLEDGE_EMBEDDING_API_KEY, endpointTrust: 'compliant-internal' })
+  return baseUrl ? createBgeM3EmbeddingProvider({ baseUrl, apiKey: process.env.KNOWLEDGE_EMBEDDING_API_KEY, endpointTrust: 'configured' })
     : createDeterministicLocalEmbeddingProvider();
 }

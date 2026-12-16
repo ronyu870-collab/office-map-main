@@ -16,13 +16,15 @@ const { write, rewrite, checkAuthority, actorId, building } = vi.hoisted(() => (
   actorId: 'test-pitch-actor',
   building: { id: 'east', name: '启明中心', submarket: 'CBD', quarterLabel: '2026-Q2', effectiveRent: 260 },
 }));
+const readBuildingPhotos = vi.fn<NonNullable<PitchDataPort['readBuildingPhotos']>>().mockResolvedValue([]);
+const traceRpc = vi.fn(() => ({ abortSignal: async () => ({ error: null }) }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/src/lib/pitch-v2/server-data', () => ({ checkPitchAuthority: checkAuthority }));
 vi.mock('@/src/lib/pitch-v2/http', async original => ({
   ...await original<typeof import('@/src/lib/pitch-v2/http')>(),
   withPitchRequest: (handler: (context: unknown) => Promise<Response>) => (request: Request) => handler({
-    request, actor: { actorId }, ports: (): PitchDataPort => ({
-      searchBuildings: async () => [building], getMarketTrends: async () => undefined,
+    request, client: { rpc: traceRpc }, actor: { actorId }, ports: (): PitchDataPort => ({
+      readBuildingPhotos, searchBuildings: async () => [building], getMarketTrends: async () => undefined,
       readTopic: async () => ({ title: '', caption: '', sections: [], available: false }),
       readAiReference: async () => ({ title: '', caption: '', sections: [], buildingIds: [] }),
       searchBrochureHighlights: async () => [],
@@ -103,7 +105,8 @@ it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送�
       return { pages: pages.map(contents) };
     } finally { active--; }
   });
-  const reader = readEvents(await send({ plan: input }));
+  const jobId = 'ec76cf76-ddc2-497f-97c0-cc26e071f109';
+  const reader = readEvents(await send({ plan: input, jobId }));
   try {
     for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
     const events: PitchGenerationEvent[] = [];
@@ -121,12 +124,20 @@ it('15 页分批并发，只重试超时页，锁页保持原文并逐页推送�
     expect(calls.filter(batch => batch.includes('page-6'))).toEqual([['page-4', 'page-5', 'page-6'], ['page-6']]);
     expect(calls.flat()).not.toContain('page-9');
     expect(peak).toBe(3);
+    expect(traceRpc).toHaveBeenCalledTimes(1);
+    expect(traceRpc).toHaveBeenCalledWith('record_ai_trace_v1', { p_run: expect.objectContaining({
+      request_kind: 'ppt_generate', job_id: jobId, expected_slide_count: 15,
+      status: 'partial', slide_count: 15, failed_slide_count: 1, retry_count: 3,
+      page_results: expect.arrayContaining([{ page_number: 6, status: 'failed', retried: true, page_token: expect.any(String) }]),
+      retry_reasons: [4,5,6,6].map((page_number, index) => ({ page_number, page_id: 'page' + page_number,
+        reason: 'timeout', event: index < 3 ? 'retry' : 'failed' })),
+    }) });
     const done = events.at(-1);
     if (done?.type !== 'done') throw new Error('Expected a final deck');
     expect(done.deck.slides.map(({ id }) => id)).toEqual(ids);
     expect(done.deck.generation).toMatchObject({ fallback: true, fallbackPageIds: ['page-6'] });
     expect(readPitchSourceReceipt(done.deck, actorId)?.buildingIds).toEqual([building.id]);
-    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'pitch_page_fallback', pageId: 'page-6', reason: 'timeout' }));
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'pitch_page_fallback', jobId, pageNumber: 6, reason: 'timeout' }));
   } finally { gate.resolve(); await reader.cancel(); log.mockRestore(); }
 });
 
@@ -257,10 +268,10 @@ it('直接从 brief 生成时，默认 JSON 与 SSE 保留 plan 和 deck', async
   const response = await send(input, false);
   expect(response.status).toBe(200);
   const original = await response.json();
-  expect(original).toMatchObject({ plan: { scenario: 'project-review' }, deck: { scenario: 'project-review' } });
+  expect(original).toMatchObject({ plan: { scenario: 'general-business' }, deck: { scenario: 'general-business' } });
   const events = await collect(await send(input));
   expect(events.slice(0, 3).map(event => event.type)).toEqual(['stage', 'evidence_ready', 'outline_ready']);
-  expect(events.at(-1)).toMatchObject({ type: 'done', plan: { scenario: 'project-review' }, deck: { scenario: 'project-review' } });
+  expect(events.at(-1)).toMatchObject({ type: 'done', plan: { scenario: 'general-business' }, deck: { scenario: 'general-business' } });
 });
 
 it('重试时仅保留有明确记录的其他失败页入口，再次回退时保留手改页和回执', async () => {
@@ -292,7 +303,8 @@ it('办公洞察慢响应不阻塞后续逐页写作，依赖洞察的页仍可�
     ids.forEach(id => writing(id));
     return { pages: ids.filter(id => !['requirements', 'compare', 'cost'].includes(id)).map(contents) };
   });
-  const reader = readEvents(await send({ plan: input }));
+  const jobId = 'ec76cf76-ddc2-497f-97c0-cc26e071f109';
+  const reader = readEvents(await send({ plan: input, jobId }));
   try {
     for (const type of ['stage', 'evidence_ready', 'outline_ready']) expect((await reader.next())?.type).toBe(type);
     // Even pages already waiting to be delivered cannot hold a model-writing slot.
@@ -328,4 +340,19 @@ it.each(['project-review', 'site-selection'] as const)('%s 的回退沿用整套
   for (const text of achievements) {
     expect(original.slides.filter(slide => JSON.stringify(slide).includes(text)).map(({ id }) => id)).toEqual(['outcomes']);
   }
+});
+
+it('重生成从签名回执复核实景授权，原稿内嵌的过期图片不会留在画布', async () => {
+  const propertyPlan = { ...plan, slides: [{ ...plan.slides[0], kind: 'spotlight', variant: 'photo-top',
+    buildingId: building.id, title: building.name, visualIntent: 'photo' }] };
+  const deck = pitchDeckSchema.parse(await (await send({ plan: propertyPlan }, false)).json());
+  expect(deck.slides[0].kind).toBe('spotlight');
+  const submitted = { ...deck, slides: [{ ...deck.slides[0], variant: 'photo-top',
+    image: { src: 'data:image/jpeg;base64,YWJj', alt: '已撤销的实景', buildingId: building.id } }] };
+  readBuildingPhotos.mockClear();
+  const result = await send({ plan: propertyPlan, deck: submitted, regenerateLocked: true }, false);
+  expect(readBuildingPhotos).toHaveBeenCalledWith([building.id]);
+  const current = pitchDeckSchema.parse(await result.json());
+  expect(current.slides[0]).toMatchObject({ kind: 'spotlight', variant: 'data-only' });
+  expect(JSON.stringify(current)).not.toContain('YWJj');
 });

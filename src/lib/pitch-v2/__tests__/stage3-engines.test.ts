@@ -180,13 +180,13 @@ describe('Stage 3 顶部换楼全文联动', () => {
 });
 
 describe('Stage 3 一句话 AI 改稿引擎', () => {
-  it('支持新增专题页、拆页与模型润色，且严禁模型捏造新数字', async () => {
+  it('无依据时拒绝新增专题页，模型润色不能捏造新数字', async () => {
     const sample = createSampleSiteSelectionDeck();
     const added = await refinePitchDeck({
       deck: sample, activeSlideId: sample.slides[0].id, scope: 'slide', instruction: '加一页讲地铁与周边商业配套',
     });
-    expect(added.deck.slides.length).toBe(sample.slides.length + 1);
-    expect(added.deck.slides[1].title).toContain('地铁与周边商业配套');
+    expect(added.rejected).toBe(true);
+    expect(added.deck).toEqual(sample);
 
     const refined = await refinePitchDeck({
       deck: sample, activeSlideId: sample.slides[2].id, scope: 'slide', instruction: '语气更克制专业',
@@ -221,7 +221,9 @@ describe('Stage 3 一句话 AI 改稿引擎', () => {
     await expect(refinePitchDeck({ deck: { ...sample, slides: [page] }, activeSlideId: page.id, scope: 'slide', instruction: '改为顾问口吻' }, {
       write: async () => ({ 'points.0.body': '捏造了 999 元每平米的虚假数据。',
         'points.1.body': page.points[1].body + '同步复核通勤效率。' }),
-    })).resolves.toMatchObject({ rejected: true, affectedSlideIds: [] });
+    })).resolves.toMatchObject({ affectedSlideIds: ['brief'], deck: { slides: [{ points: [
+      page.points[0], { ...page.points[1], body: page.points[1].body + '同步复核通勤效率。' },
+    ] }] } });
   });
 
   it('整稿改写客户策略和正文，覆盖后续页面并锁定事实句与结构数据', async () => {

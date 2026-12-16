@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import * as snapshotReader from '../snapshotReader';
-import * as authorityReader from '../serverAuthority';
+import * as snapshotReader from '@/src/lib/business-core/queries/snapshotReader';
+import * as authorityReader from '@/src/lib/business-core/authority/serverAuthority';
 import { prepareBuildingIntent, resolveBuildingCandidates } from '../buildingIntent';
 import { resultBuildingRows } from '../buildingCards';
-import { buildingAnalysisHref, readMapQueryContext, parseQueryMapContext, queryMapHref } from '../buildingNavigation';
+import { buildingAnalysisHref, readMapQueryContext } from '../buildingNavigation';
 import { buildListResult } from '../result';
 import { resultViewSchema } from '../presentation';
 import { composeResponse } from '../responsePresentation';
@@ -117,18 +117,10 @@ describe('P2 building identity and result contract', () => {
   });
   it('T07 navigation only carries explicit bounded identities and intent, never data or names', () => {
     const link = buildingAnalysisHref([a, b], 'compare'), params = new URL(link, 'https://example.invalid').searchParams;
+    expect(link).toMatch(/^\/ai\?new=1&/);
     expect(readMapQueryContext(params)).toEqual({ selection: { ids: [a, b], intent: 'compare' }, question: '比较选中楼宇最新有数据季度的净有效租金和空置面积' });
     expect(readMapQueryContext(new URLSearchParams('aiBuilding=同名楼宇'))).toBeNull();
     expect(() => buildingAnalysisHref(Array.from({ length: 21 }, (_, i) => `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`))).toThrow();
-  });
-  it('T04 map links recover the source query and preserve an exact optional detail identity', () => {
-    const params = new URL(queryMapHref(a, b, true), 'https://example.invalid').searchParams;
-    expect(parseQueryMapContext(params)).toEqual({ requestId: a, buildingId: b, details: true });
-    expect(parseQueryMapContext(new URLSearchParams('aiRequest=other&aiBuilding=wrong'))).toBeNull();
-    const selected = new URL(queryMapHref(a, b, true, b), 'https://example.invalid').searchParams;
-    expect(parseQueryMapContext(selected)).toEqual({ requestId: a, resultId: b, buildingId: b, details: true });
-    expect(parseQueryMapContext(new URLSearchParams(`aiRequest=${a}&aiResult=invalid`))).toBeNull();
-    expect(() => queryMapHref(a, undefined, false, 'invalid')).toThrow();
   });
   it('T04 presentation wording uses the existing P1 planner and preserves metric/period ambiguity and every unsupported condition', () => {
     const normalize = (question: string) => mapPresentationQuestion(question).question;

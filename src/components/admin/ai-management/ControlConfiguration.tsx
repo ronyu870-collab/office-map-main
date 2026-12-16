@@ -1,22 +1,25 @@
 'use client';
 import * as React from 'react';
 import { TOOL_GROUPS, TOOL_LABELS } from '@/src/features/colliers-ai/tool-labels';
-import { controlConfigSchema, SLOW_CHAT_TIMEOUT_MS, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
+import { controlConfigSchema, DEEP_CHAT_TIMEOUT_MS, SLOW_CHAT_OUTPUT_TOKENS, SLOW_CHAT_TIMEOUT_MS, type ControlConfig, type RegisteredModel } from '@/src/lib/intelligence/control/config';
 import { configurationDiff, type ManagementRead } from '@/src/lib/intelligence/control/managementView';
 import type { ControlAction } from './common';
 import { labels } from './common';
 
 type Props={read:ManagementRead;initial:ControlConfig|null;onDirty:(dirty:boolean)=>void;act:ControlAction;busy:boolean;budgetOnly?:boolean;availableTools?:string[];hardLimits?:{tokens:number;usd:number;outputTokens:number;timeoutMs:number;deepTimeoutMs?:number}};
-export function defaultConfiguration(model:RegisteredModel,hard?:Props['hardLimits']):ControlConfig{
- const policy={model:model.id,fallback:null,limits:{tokens:60000,usd:.25,outputTokens:1800,timeoutMs:18000,attempts:4,tools:4}};
+export function defaultConfiguration(model:RegisteredModel,hard?:Props['hardLimits'],quickModel = model):ControlConfig{
+ const policy={model:model.id,fallback:null,limits:{tokens:128000,usd:1.50,outputTokens:Math.min(SLOW_CHAT_OUTPUT_TOKENS,model.outputLimit??Infinity),timeoutMs:SLOW_CHAT_TIMEOUT_MS,attempts:4,tools:4}};
  if(hard)policy.limits={...policy.limits,tokens:hard.tokens,usd:hard.usd,timeoutMs:Math.min(hard.timeoutMs,SLOW_CHAT_TIMEOUT_MS),outputTokens:Math.min(hard.outputTokens,model.outputLimit??hard.outputTokens)};
- const deep={...policy,limits:{...policy.limits,timeoutMs:hard?.deepTimeoutMs??policy.limits.timeoutMs}};
- return controlConfigSchema.parse({protocol:'ai-control-config/1',modes:{quick:policy,professional:policy,deep},purposes:{semantic_intent:null,synthesis:null},budget:{kind:'observe',dailyUsd:1,monthlyUsd:10,testDailyUsd:0,warningPercent:[85],providerLimits:{deepseek:null,openai:null},modelLimits:{}},disabledTools:[]});
+ const deep={...policy,limits:{...policy.limits,timeoutMs:hard?.deepTimeoutMs??hard?.timeoutMs??DEEP_CHAT_TIMEOUT_MS}};
+ const quick={...policy,model:quickModel.id,limits:{...policy.limits,outputTokens:Math.min(1800,quickModel.outputLimit??Infinity,policy.limits.outputTokens)}};
+ return controlConfigSchema.parse({protocol:'ai-control-config/1',modes:{quick,professional:policy,deep},purposes:{semantic_intent:null,synthesis:null},budget:{kind:'observe',dailyUsd:1,monthlyUsd:10,testDailyUsd:0,warningPercent:[85],providerLimits:{deepseek:null,openai:null},modelLimits:{}},disabledTools:[]});
 }
 export function ControlConfiguration({read,initial,onDirty,act,busy,budgetOnly=false,availableTools=[],hardLimits}:Props){
- const first=read.models.find(m=>m.enabled&&m.verification!=='unverified'&&m.tools&&m.streaming);
+ const eligible=read.models.filter(m=>m.enabled&&m.verification!=='unverified'&&m.tools&&m.streaming);
+ const first=eligible.find(m=>m.model==='deepseek-v4-pro')??eligible[0];
+ const quick=eligible.find(m=>m.model==='deepseek-flash');
  const [modelSearch,setModelSearch]=React.useState(''),[provider,setProvider]=React.useState('');
- const [config,setConfig]=React.useState<ControlConfig|null>(initial??(first?defaultConfiguration(first,hardLimits):null)),[reason,setReason]=React.useState(''),[preview,setPreview]=React.useState<unknown>(null),[draftId,setDraftId]=React.useState<string|null>(null);
+ const [config,setConfig]=React.useState<ControlConfig|null>(initial??(first?defaultConfiguration(first,hardLimits,quick):null)),[reason,setReason]=React.useState(''),[preview,setPreview]=React.useState<unknown>(null),[draftId,setDraftId]=React.useState<string|null>(null);
  const baseRevision=React.useRef(read.state.revision);
  const [baseline,setBaseline]=React.useState(()=>JSON.stringify(initial));
  const changed=JSON.stringify(config)!==baseline;

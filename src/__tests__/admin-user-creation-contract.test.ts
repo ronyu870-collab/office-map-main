@@ -12,7 +12,7 @@ describe('admin user creation contract', () => {
 
     expect(createRoute).toContain("normalized === 'user' ? 'viewer' : normalized")
     expect(usersRoute).toContain("normalized === 'user' ? 'viewer' : normalized")
-    expect(usersRoute).toContain("normalized === 'viewer' ? 'user' : normalized")
+    expect(usersRoute).toContain("'editor', 'viewer'")
   })
 
   it('upserts the trigger-created user profile instead of inserting the same primary key twice', () => {
@@ -51,7 +51,7 @@ describe('admin user creation contract', () => {
   it('keeps success feedback and returns all three login credentials', () => {
     const manager = source('src/components/admin/UserManager.tsx')
 
-    expect(manager).toContain('setOneTimeCredential({ email: createForm.email.trim(), phone, password: createPassword })')
+    expect(manager).toContain('setOneTimeCredential({ email: createForm.email.trim(), phone, password: result.temporaryPassword })')
     expect(manager).toContain('await fetchUsers()')
     expect(manager).toContain('临时登录信息')
     expect(manager).toContain('手机号：${oneTimeCredential.phone}')

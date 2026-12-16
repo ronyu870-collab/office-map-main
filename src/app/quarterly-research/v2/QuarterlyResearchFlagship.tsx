@@ -12,7 +12,9 @@ import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import { canReadQuarterlyResearch, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
+import { parseUserRole } from '@/src/types/auth';
+import { PublishedQuarter } from './components/PublishedQuarter';
+import { canReadQuarterlyResearch, isResearchEdition, isResearchEditionId, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition, type ResearchEditionId } from '@/src/config/quarterlyResearch';
 import { formatVacancyChange } from '@/src/lib/quarterly-research/formatVacancyChange';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import {
@@ -43,7 +45,13 @@ const SCENE_ANCHORS = [
 const ACCESS_CHANGED = '访问状态已变化，请重新登录或重试。';
 const TEMP_UNAVAILABLE = '报告暂时无法加载，请重试。';
 
-function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescriptor {
+type Report = QuarterlyFlagshipPayload<ResearchEditionId>;
+
+function isStaticReport(payload: Report): payload is QuarterlyFlagshipPayload {
+  return isResearchEdition(payload.edition);
+}
+
+function buildDescriptor(payload: Report): ReportDocumentDescriptor {
   return {
     id: payload.edition,
     edition: payload.edition,
@@ -52,7 +60,7 @@ function buildDescriptor(payload: QuarterlyFlagshipPayload): ReportDocumentDescr
     readingEntry: 'quarterly_research',
     title: payload.title,
     shortTitle: payload.shortTitle,
-    accessScope: 'admin-only',
+    accessScope: isStaticReport(payload) ? 'admin-only' : 'authenticated',
     scenes: SCENE_ANCHORS,
     provenance: {
       status: 'reported',
@@ -77,13 +85,18 @@ type FlagshipOptions = {
 export function QuarterlyResearchFlagship(options: FlagshipOptions = {}) {
   const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
-  const { isImpersonating } = useImpersonation();
+  const { isImpersonating, targetUserId } = useImpersonation();
   const outerSearch = useReadingSearch();
   const embedded = options.embedded || new URLSearchParams(outerSearch).get('embed') === '1';
 
+  const params = new URLSearchParams(outerSearch);
+  const requested = params.get('edition') || '';
+  const dynamicEdition = !options.edition && isResearchEditionId(requested)
+    && !isResearchEdition(requested) && requested.includes('Q') ? requested : undefined;
+  const preview = Boolean(dynamicEdition && params.get('preview') === '1');
   const allowed =
     status === 'authenticated'
-    && canReadQuarterlyResearch(session?.role, isImpersonating)
+    && (dynamicEdition && !preview ? Boolean(parseUserRole(session?.role)) : canReadQuarterlyResearch(session?.role, isImpersonating))
     && !session?.user.app_metadata?.must_change_password;
   const token = allowed ? session?.session.access_token : undefined;
   const owner = allowed ? session?.user.id : undefined;
@@ -103,15 +116,16 @@ export function QuarterlyResearchFlagship(options: FlagshipOptions = {}) {
     );
   }
 
-  const reader = <FlagshipReader key={owner} {...options} owner={owner} token={token} embedded={embedded} />;
+  const readerKey = JSON.stringify([owner, session?.role, targetUserId, isImpersonating, dynamicEdition, preview]);
+  const reader = <FlagshipReader key={readerKey} {...options} dynamicEdition={dynamicEdition} preview={preview} owner={owner} token={token} embedded={embedded} />;
   return embedded ? (
     <ResearchReadingScope key={owner} initialSearch={options.embedded ? '' : outerSearch}>{reader}</ResearchReadingScope>
   ) : reader;
 }
 
 function FlagshipReader({
-  owner, token, embedded, visible = true, edition: controlledEdition, mediaAssets, scrollRoot, onReadingHrefChange, onAccessRevoked,
-}: FlagshipOptions & { owner: string; token: string }) {
+  owner, token, dynamicEdition, preview, embedded, visible = true, edition: controlledEdition, mediaAssets, scrollRoot, onReadingHrefChange, onAccessRevoked,
+}: FlagshipOptions & { owner: string; token: string; dynamicEdition?: ResearchEditionId; preview: boolean }) {
   const Content = scrollRoot ? 'div' : 'main';
   const Heading = scrollRoot ? 'h3' : 'h1';
   const origin = useWorkspaceOrigin();
@@ -120,14 +134,14 @@ function FlagshipReader({
   useLayoutEffect(() => { tokenRef.current = token; }, [token]);
 
   const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', LATEST_RESEARCH_EDITION, researchEditions);
-  const edition = controlledEdition ?? urlEdition;
+  const edition = dynamicEdition ?? controlledEdition ?? urlEdition;
   const legacyHref = `/quarterly-research?edition=${edition}`;
   const compareHref = `/quarterly-research/compare?edition=${edition}`;
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{
     owner: string;
-    edition: ResearchEdition;
-    payload: QuarterlyFlagshipPayload;
+    edition: ResearchEditionId;
+    payload: Report;
   } | null>(null);
   const [loadingEdition, setLoadingEdition] = useState(false);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
@@ -143,7 +157,7 @@ function FlagshipReader({
   const requestKey = `${owner}:${edition}:${attempt}`;
   const error = failure?.key === requestKey ? failure.message : '';
   const payload = loaded && loaded.owner === owner && loaded.edition === edition ? loaded.payload : null;
-  const catalog = useMediaCatalog(visible && !mediaAssets);
+  const catalog = useMediaCatalog(visible && !mediaAssets && !dynamicEdition);
   const assets = mediaAssets ?? catalog;
   const cover = resolveResearchCoverPhoto({
     coverImage: '/occupier-insights/office-cover.webp', coverImageAlt: '北京办公建筑',
@@ -203,7 +217,7 @@ function FlagshipReader({
     if (!shouldLoad) return;
     const controller = new AbortController();
     let stopped = false;
-    const endpoint = `/api/quarterly-research/v2?edition=${edition}`;
+    const endpoint = `/api/quarterly-research/v2?edition=${edition}${preview ? '&preview=1' : ''}`;
 
     const clearProtected = () => {
       stopped = true;
@@ -214,7 +228,7 @@ function FlagshipReader({
 
     const revokeAccess = () => {
       clearProtected();
-      setFailure({ key: requestKey, message: ACCESS_CHANGED });
+      setFailure({ key: requestKey, message: dynamicEdition ? '本期季报已下架或无权访问。' : ACCESS_CHANGED });
       onAccessRevoked?.();
     };
 
@@ -231,18 +245,19 @@ function FlagshipReader({
       try {
         const response = await request();
         if (stopped) return;
-        if (response.status === 401 || response.status === 403) {
+        if ([401, 403, 404].includes(response.status)) {
           revokeAccess();
           return;
         }
         if (!response.ok) throw new Error(TEMP_UNAVAILABLE);
-        const data = (await response.json()) as { payload?: QuarterlyFlagshipPayload };
+        const data = (await response.json()) as { payload?: Report };
         if (stopped) return;
-        if (!data.payload || data.payload.edition !== edition) throw new Error(TEMP_UNAVAILABLE);
+        if (!data.payload || data.payload.edition !== edition || (dynamicEdition && !data.payload.publication)) throw new Error(TEMP_UNAVAILABLE);
         const nextPayload = data.payload;
         setLoaded({ owner, edition, payload: nextPayload });
         setFailure(null);
         setOffline(false);
+        if (dynamicEdition) return;
         setSelectedArea(prev => (nextPayload.coreAreas.includes(prev) ? prev : nextPayload.defaultRegions[0]));
         setCompareArea(prev =>
           prev === '全市' || nextPayload.coreAreas.includes(prev) ? prev : '全市',
@@ -259,7 +274,7 @@ function FlagshipReader({
       try {
         const response = await request('HEAD');
         if (stopped) return;
-        if ([401,403].includes(response.status)) {
+        if ([401, 403, 404].includes(response.status)) {
           revokeAccess();
         } else setOffline(!response.ok);
       } catch {
@@ -293,7 +308,7 @@ function FlagshipReader({
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [owner, edition, attempt, requestKey, setSelectedArea, setCompareArea, shouldLoad, onAccessRevoked]);
+  }, [owner, edition, dynamicEdition, preview, attempt, requestKey, setSelectedArea, setCompareArea, shouldLoad, onAccessRevoked]);
 
   const descriptor = useMemo(() => (payload ? buildDescriptor(payload) : null), [payload]);
   const loggedEditions = useRef(new Set<string>());
@@ -334,7 +349,7 @@ function FlagshipReader({
     return (
       <Content className={embedded ? `${styles.statusPage} ${styles.embedded}` : styles.statusPage}>
         <Heading>北京写字楼季度研究</Heading>
-        {!embedded && <div className={styles.segmented} role="group" aria-label="季度版本切换">{researchEditions.map(value =>
+        {!embedded && !dynamicEdition && <div className={styles.segmented} role="group" aria-label="季度版本切换">{researchEditions.map(value =>
           <button key={value} className={styles.segmentBtn} aria-pressed={value === edition} onClick={() => setEdition(value)}>{value.replace('Q',' Q')}</button>)}</div>}
         <p role="status">{error || '正在载入季度报告…'}</p>
         <div className={styles.statusActions}>
@@ -344,12 +359,17 @@ function FlagshipReader({
             </button>
           )}
           {!embedded && <>
-            {error !== ACCESS_CHANGED && <Link href={legacyHref} className={styles.statusLink}>老版本</Link>}
+            {dynamicEdition && <Link href="/research" className={styles.statusLink}>研究报告中心</Link>}
+            {!dynamicEdition && error !== ACCESS_CHANGED && <Link href={legacyHref} className={styles.statusLink}>老版本</Link>}
             <Link href={origin.href} className={styles.statusLink}>{origin.label}</Link>
           </>}
         </div>
       </Content>
     );
+  }
+
+  if (!isStaticReport(payload)) {
+    return <PublishedQuarter payload={payload} preview={preview} offline={offline} />;
   }
 
   return (

@@ -15,13 +15,11 @@ export const readinessSchema = z.strictObject({
   modules: z.strictObject({
     ai: z.strictObject({
       scope: z.enum(['paused', 'global', 'limited', 'off']),
-      listedCount: z.number().int().nonnegative(),
-      percent: z.number().int().min(0).max(100),
       access,
       paidPaused: z.boolean(),
       queryGate: z.enum(['open', 'paused', 'unknown']),
     }),
-    pitch: z.strictObject({ enabled: z.boolean(), classicEnabled: z.boolean(), access, teamAccess: access }),
+    pitch: z.strictObject({ enabled: z.boolean(), access, teamAccess: access }),
     leaseReview: z.boolean(),
     photoPreview: z.enum(['inline', 'link', 'original']),
   }),

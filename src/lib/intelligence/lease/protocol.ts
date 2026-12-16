@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { Decimal } from '../../business-core/queries/decimal';
+const areaBound = z.number().min(0).max(1e9).refine(value => Decimal.parse(value) !== null).optional();
 export const LEASE_DOMAIN = 'lease-research/1';
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s => {
   const d = new Date(s + 'T00:00:00Z'); return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
@@ -11,6 +13,7 @@ export const leasePlanSchema = z.strictObject({
   groupBy: z.enum(['total', 'quarter', 'building', 'industry', 'submarket', 'area_band']).default('total'),
   submarkets: z.array(z.string().trim().min(1).max(80)).min(1).max(30).optional(),
   buildingIds: z.array(z.uuid()).min(1).max(100).optional(),
+  minArea: areaBound, maxArea: areaBound,
   buildingName: z.string().trim().min(1).max(100).optional(),
   industry: z.string().trim().min(1).max(100).optional(),
   industries: z.array(z.string().trim().min(1).max(100)).min(1).max(30).optional(),
@@ -19,6 +22,7 @@ export const leasePlanSchema = z.strictObject({
   direction: z.enum(['asc', 'desc']).default('desc'),
   topN: z.number().int().min(1).max(1000).optional(),
 }).superRefine((p, ctx) => {
+  if (p.minArea !== undefined && p.maxArea !== undefined && p.minArea > p.maxArea) ctx.addIssue({ code: 'custom', message: '面积下限不能超过上限。' });
   if (p.industry && p.industries) ctx.addIssue({ code: 'custom', message: 'LEASE_AMBIGUOUS_INDUSTRY_FILTER' });
   if (p.from > p.to || Number(p.to.slice(0, 4)) - Number(p.from.slice(0, 4)) > 20) ctx.addIssue({ code: 'custom', message: 'LEASE_INVALID_PERIOD' });
   if (p.mode === 'aggregate' && p.fields) ctx.addIssue({ code: 'custom', message: 'LEASE_AGGREGATE_FIELDS_FIXED' });

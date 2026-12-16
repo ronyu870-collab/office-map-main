@@ -1,3 +1,5 @@
+import { readEditPeriod } from '@/src/app/update/quarterlyEditLinks';
+import { getShanghaiCalendarParts } from '@/src/app/update/quarterlyPeriodStatus';
 import * as React from 'react';
 import { supabase } from '@/src/services/supabaseClient';
 import { parseSubmissionPeriod } from './submissionReliability';
@@ -23,19 +25,30 @@ export function useSubmissionRead<T>(key: string, read: (signal: AbortSignal) =>
 
 export function useSubmissionPeriod() {
   const [calendarPeriod] = React.useState(() => {
-    const now = new Date();
-    return { year: now.getFullYear(), quarter: Math.ceil((now.getMonth() + 1) / 3) };
+    const { year, quarter } = getShanghaiCalendarParts();
+    return { year, quarter };
   });
-  const [manualPeriod, setManualPeriod] = React.useState<typeof calendarPeriod | null>(null);
-  const configured = useSubmissionRead('configured-quarter', async () => {
+  const [manualPeriod, setManualPeriod] = React.useState<typeof calendarPeriod | null>(() =>
+    typeof window === 'undefined' ? null : readEditPeriod(new URLSearchParams(window.location.search),true));
+  const settings = useSubmissionRead('configured-quarter', async () => {
     const { data, error } = await supabase.from('app_settings').select('key,value').in('key', ['current_submission_year', 'current_submission_quarter']);
     if (error) throw error;
-    return parseSubmissionPeriod(data || []);
+    if (!data) throw new Error('未能读取填报季度');
+    try {
+      return { period: parseSubmissionPeriod(data) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : '当前填报季度配置无效' };
+    }
   });
+  const configured = { ...settings, data: settings.data?.period, error: settings.error ?? settings.data?.error };
+  // Only a successful settings read can establish the assignment boundary.
+  // Missing or invalid keys fall back in the assignment RPC, never in publishing.
+  const assignmentPeriod = settings.data ? configured.data ?? calendarPeriod : undefined;
   const defaultPeriod = configured.data ?? calendarPeriod;
   return {
     ...(manualPeriod ?? defaultPeriod),
     configured,
+    ...(assignmentPeriod && { assignmentPeriod }),
     ready: manualPeriod !== null || !configured.loading,
     setYear: (year: number) => setManualPeriod(previous => ({ ...(previous ?? defaultPeriod), year })),
     setQuarter: (quarter: number) => setManualPeriod(previous => ({ ...(previous ?? defaultPeriod), quarter })),

@@ -1,17 +1,21 @@
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-  userId: 'synthetic-user', operatorId: null as string | null, simulationTarget: null as string | null, role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
+  query:new URLSearchParams(), noTasks:false, userId: 'synthetic-user', operatorId: null as string | null, simulationTarget: null as string | null, role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
   impersonating: false, year: 2026, quarter: 4,
   authCallback: null as ((event: string, session: { user: { id: string } } | null) => void) | null,
   router: { replace: vi.fn() }, rpc: vi.fn(),
   draftRead: vi.fn<(tab: string) => Promise<{ data: unknown; error: unknown }>>(),
   assignmentRead: vi.fn<() => Promise<void>>(),
   metricRead: vi.fn<() => Promise<void>>(),
+  formalRead: vi.fn<() => Promise<void>>(),
   extraAssignments: [] as string[],
-  formal: [] as Record<string, unknown>[], reads: [] as Array<{ table: string; filters: Record<string, unknown>; from: number | undefined }>,
+  futureAssignments: [] as { id: string; future_supply_id: string }[],
+  futureSupplies: [] as { id: string; name: string; grade: string; total_area: number }[],
+  formal: [] as Record<string, unknown>[], formalReadFailure: false, reads: [] as Array<{ table: string; filters: Record<string, unknown>; from: number | undefined }>,
   fetch: vi.fn(),
   metrics: [] as Record<string, unknown>[],
   buildings: [
@@ -20,7 +24,7 @@ const state = vi.hoisted(() => ({
     { id: 'synthetic-bp', name: 'Synthetic Business Park', grade: 'BP', submarket: '亦庄', total_area: 3000 },
   ],
 }));
-vi.mock('next/navigation', () => ({ useRouter: () => state.router, useSearchParams: () => ({ get: () => state.preview }) }));
+vi.mock('next/navigation', () => ({ useRouter: () => state.router, useSearchParams: () => ({ get: (key:string) => key==='as' ? state.preview : state.query.get(key) }) }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => state.loggedIn ? ({
   user: { id: state.userId, email: 'synthetic@example.invalid', user_metadata: { full_name: 'Synthetic Person' } },
   session: { access_token: 'synthetic-token', user: { id: state.operatorId ?? state.userId } },
@@ -40,13 +44,18 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       state.reads.push({ table, filters: { ...filters }, from: range?.[0] });
       if (table === 'building_assignments') await state.assignmentRead();
       if (table === 'building_metrics') await state.metricRead();
+      if (table === 'quarterly_submissions') await state.formalRead();
       if (table === 'app_settings' && state.settingsFailure) return { data: null, error: new Error('synthetic settings failure') };
       if (table === 'app_settings' && state.missingSettings) return { data: [], error: null };
       if (table === 'future_supply_assignments' && state.supplyFailure) return { data: null, error: new Error('synthetic assignment failure') };
       if (table === 'update_drafts') return state.draftRead(String(filters.tab));
+      if (table === 'quarterly_submissions' && state.formalReadFailure) return { data: null, error: new Error('formal records unavailable') };
       let data: unknown = [];
       if (table === 'user_roles') data = filters.user_id === state.userId ? { role: state.role } : { full_name: 'Synthetic Preview' };
-      if (table === 'building_assignments') data = [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
+      if (table === 'buildings') data = state.buildings;
+      if (table === 'building_assignments') data = state.noTasks ? [] : [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
+      if (table === 'future_supply_assignments') data = state.futureAssignments;
+      if (table === 'future_supplies') data = state.futureSupplies;
       if (table === 'app_settings') data = [{ key: 'current_submission_year', value: String(state.year) }, { key: 'current_submission_quarter', value: String(state.quarter) }];
       if (table === 'quarterly_submissions') data = state.formal;
       if (table === 'building_metrics') data = state.metrics.filter(row => (filters.building_id as string[]).includes(String(row.building_id)));
@@ -54,7 +63,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       return { data, error: null };
     };
     const query = {
-      select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
+      not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
       in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
@@ -87,7 +96,10 @@ function openRecovery() {
 function draft(quote: string) { return { data: { draft_data: { 'synthetic-a': { qQuote: quote }, 'synthetic-b': { qQuote: quote }, __quarterly_meta__: { version: 2, year: 2026, quarter: 4, revision: 1 } }, revision: 1, updated_at: '2026-10-08T00:00:00.000Z', record_year: 2026, record_quarter: 4 }, error: null }; }
 
 beforeEach(() => {
-  state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
+  state.query=new URLSearchParams();state.noTasks=false;state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
+  state.futureAssignments = []; state.futureSupplies = [];
+  state.formalReadFailure = false;
+  state.formalRead.mockReset().mockResolvedValue(undefined);
   state.operatorId = null; state.simulationTarget = null;
   state.fetch.mockReset().mockImplementation(async () => Response.json([]));
   vi.stubGlobal('fetch', state.fetch);
@@ -1008,10 +1020,10 @@ describe('mobile history beside current-quarter entry', () => {
     expect(mobile.getByLabelText('空置率对照')).toHaveTextContent('历史0.0%');
   });
 
-  it.each([0.125, 12.5])('uses the same historical vacancy display convention as desktop for %s', async (vacancy_rate) => {
+  it.each([[0.125, '12.5%'], [0.005, '0.5%'], [12.5, '—']] as const)('reads only official historical vacancy ratios for %s', async (vacancy_rate, expected) => {
     state.metrics = [{ ...metric, vacancy_rate }];
     render(<QuarterlyUpdateWorkspace />); await ready();
-    expect(mobileCard().getByLabelText('空置率对照')).toHaveTextContent('历史12.5%');
+    expect(mobileCard().getByLabelText('空置率对照')).toHaveTextContent('历史' + expected);
   });
 
   it('shows a compact empty-history state without inventing a quarter or populating current inputs', async () => {
@@ -1238,11 +1250,13 @@ it('shows a non-duplicate notice instead of green success when repeating an iden
   });
   render(<QuarterlyUpdateWorkspace />); await ready();
   fireEvent.change(quoteInputs()[0], { target: { value: '120' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: '提交当前分类' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
   fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
   await screen.findByText('提交成功');
   expect(state.rpc.mock.calls.filter(([name]) => name === 'submit_quarterly_batch_v2')).toHaveLength(1);
 
+  await waitFor(() => expect(screen.getByRole('button', { name: '提交当前分类' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
   fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
   await screen.findByText('未重复写入');
@@ -1286,4 +1300,330 @@ it('keeps the quarter warning accessible in the header and opens its details on 
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('管理员代改与草稿隔离',()=>{
+  it('opens the assigned project from a reminder even when its category is not the default', async () => {
+    state.query = new URLSearchParams({ buildingId: 'synthetic-bp', kind: 'stock' });
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(screen.getByRole('button', { name: '产业园' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: '选择项目' })).toHaveValue('building:synthetic-bp');
+    expect(document.querySelector('tr[aria-current]')).toHaveTextContent('Synthetic Business Park');
+    expect(screen.getByRole('region', { name: 'Synthetic Business Park填报' })).toBeInTheDocument();
+  });
+
+  it('selects the specific future-supply project when the active tab also has existing stock', async () => {
+    state.futureAssignments = [{ id: 'future-assignment', future_supply_id: 'future-project' }];
+    state.futureSupplies = [{ id: 'future-project', name: '未来供应楼', grade: 'B', total_area: 1000 }];
+    state.query = new URLSearchParams({ buildingId: 'future-project', kind: 'future' });
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: '选择项目' })).toHaveValue('future:future-assignment');
+    expect(document.querySelector('tr[aria-current]')).toHaveTextContent('未来供应楼');
+  });
+
+  it('keeps tab navigation and draft changes local while a category still needs its override scan', async () => {
+    let release!: (value: ReturnType<typeof draft>) => void;
+    const waiting = new Promise<ReturnType<typeof draft>>(resolve => { release = resolve; });
+    state.draftRead.mockImplementation(async tab => tab === 'GradeB' ? waiting : draft('321'));
+    state.formal = [
+      { id: 'new-a', building_id: 'synthetic-a', asking_rent: 440, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' },
+      { id: 'new-b', building_id: 'synthetic-b', asking_rent: 550, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' },
+    ];
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    window.localStorage.setItem(key, JSON.stringify({
+      version: 1, identity: { userId: state.userId, year: 2026, quarter: 4, tab: 'GradeA' },
+      payload: { regular: { 'synthetic-a': { qQuote: '333' } }, future: {} },
+      revision: 1, dirty: true, updatedAt: null, cachedAt: Date.now(),
+    }));
+    render(<QuarterlyUpdateWorkspace />);
+    await screen.findByText('正在核对管理员修改…');
+    expect(screen.queryByRole('button', { name: '提交当前分类' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '核验原提交' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
+    expect(state.rpc).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(key)).toContain('333');
+    await act(async () => release(draft('321')));
+    expect(await screen.findByText('管理员已更新 2 栋楼的数据')).toBeVisible();
+  });
+
+  it('shows all affected categories together and saves each decision to its own draft', async () => {
+    state.draftRead.mockImplementation(async tab => tab === 'BP' ? { data: null, error: null } : draft('321'));
+    state.formal = [
+      { id: 'new-a', building_id: 'synthetic-a', asking_rent: 440, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override', actual_operator_name: '王经理' },
+      { id: 'new-b', building_id: 'synthetic-b', asking_rent: 550, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override', actual_operator_name: '周经理' },
+    ];
+    render(<QuarterlyUpdateWorkspace />);
+    await screen.findByText('管理员已更新 2 栋楼的数据');
+    const alpha = within(screen.getByRole('region', { name: 'Synthetic Tower A' }));
+    const beta = within(screen.getByRole('region', { name: 'Synthetic Tower B' }));
+    expect(alpha.getByText(/321.*440/)).toBeVisible();
+    expect(beta.getByText(/321.*550/)).toBeVisible();
+    expect(screen.getByRole('button', { name: '甲级' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(beta.getByRole('button', { name: '同步管理员新版' }));
+    expect(screen.queryByRole('region', { name: 'Synthetic Tower B' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '提交当前分类' })).toBeNull();
+    fireEvent.click(alpha.getByRole('button', { name: '保留草稿核对' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(quoteInputs()[0]).toHaveValue(321);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc.mock.calls.filter(([name]) => name === 'save_quarterly_draft_v2').map(([, args]) => args))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ p_tab: 'GradeA', p_draft_data: expect.objectContaining({
+          'synthetic-a': { qQuote: '321' }, __acknowledgedOverrideIds__: { 'synthetic-a': 'new-a' },
+        }) }),
+        expect.objectContaining({ p_tab: 'GradeB', p_draft_data: expect.objectContaining({
+          'synthetic-b': expect.objectContaining({ qQuote: '550' }), __acknowledgedOverrideIds__: { 'synthetic-b': 'new-b' },
+        }) }),
+      ]));
+  });
+
+  it('keeps local edits during a formal read failure and checks overrides before allowing cloud writes on retry', async () => {
+    state.formalReadFailure = true;
+    state.draftRead.mockResolvedValue(draft('321'));
+    render(<QuarterlyUpdateWorkspace />);
+    const retry = await screen.findByRole('button', { name: '重试读取提交记录' });
+    fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
+    expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '提交当前分类' })).toBeDisabled();
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    fireEvent.click(screen.getByRole('button', { name: '甲级' }));
+    expect(quoteInputs()[0]).toHaveValue(322);
+    expect(state.rpc).not.toHaveBeenCalled();
+
+    state.formalReadFailure = false;
+    state.formal = [{ id: 'latest', building_id: 'synthetic-a', asking_rent: 440, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' }];
+    fireEvent.click(retry);
+    await screen.findByText(/322.*440/);
+    expect(state.rpc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '保留草稿核对' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(state.rpc).toHaveBeenCalledWith('save_quarterly_draft_v2', expect.objectContaining({
+      p_draft_data: expect.objectContaining({ 'synthetic-a': { qQuote: '322' }, __acknowledgedOverrideIds__: { 'synthetic-a': 'latest' } }),
+    })));
+  });
+
+  it('rechecks and saves a staged draft once in the background after formal records finish loading', async () => {
+    vi.useFakeTimers();
+    let finishRead!: () => void;
+    state.formalRead.mockReturnValueOnce(new Promise<void>(resolve => { finishRead = resolve; }));
+    const aReads = () => state.reads.filter(row => row.table === 'update_drafts' && row.filters.tab === 'GradeA').length;
+    render(<QuarterlyUpdateWorkspace />);
+    await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); });
+    fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('甲级草稿待同步。')).toBeVisible();
+    expect(aReads()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(state.rpc).not.toHaveBeenCalled();
+
+    await act(async () => finishRead());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(aReads()).toBe(2);
+    expect(state.rpc).toHaveBeenCalledExactlyOnceWith('save_quarterly_draft_v2', expect.objectContaining({
+      p_tab: 'GradeA', p_year: 2026, p_quarter: 4, p_expected_revision: 0,
+      p_draft_data: expect.objectContaining({ 'synthetic-a': { qQuote: '322' } }),
+    }));
+    expect(screen.queryByText('甲级草稿待同步。')).toBeNull();
+    expect(screen.getByRole('button', { name: '乙级' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('waits for the queued category to acknowledge the latest override after a read failure', async () => {
+    state.formalReadFailure = true;
+    state.draftRead.mockResolvedValue(draft('321'));
+    render(<QuarterlyUpdateWorkspace />);
+    const retry = await screen.findByRole('button', { name: '重试读取提交记录' });
+    fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    expect(screen.getByText('甲级草稿待同步。')).toBeVisible();
+
+    state.formalReadFailure = false;
+    state.formal = [{ id: 'latest', building_id: 'synthetic-a', asking_rent: 440, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' }];
+    fireEvent.click(retry);
+    await screen.findByText(/322.*440/);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '保留草稿核对' }));
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc).toHaveBeenCalledExactlyOnceWith('save_quarterly_draft_v2', expect.objectContaining({
+      p_tab: 'GradeA', p_draft_data: expect.objectContaining({ 'synthetic-a': { qQuote: '322' }, __acknowledgedOverrideIds__: { 'synthetic-a': 'latest' } }),
+    }));
+  });
+
+  it('offers the queued draft for review when its cloud version changed while formal records were unavailable', async () => {
+    state.formalReadFailure = true;
+    state.draftRead.mockResolvedValue(draft('321'));
+    render(<QuarterlyUpdateWorkspace />);
+    const retry = await screen.findByRole('button', { name: '重试读取提交记录' });
+    fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    state.formalReadFailure = false;
+    const editedElsewhere = draft('444');
+    editedElsewhere.data.revision = 2;
+    editedElsewhere.data.draft_data.__quarterly_meta__.revision = 2;
+    state.draftRead.mockImplementation(async tab => tab === 'GradeA' ? editedElsewhere : draft('321'));
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: '提交当前分类' })).toBeEnabled());
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: '查看甲级草稿' }));
+    expect(await screen.findByText('草稿版本冲突')).toBeVisible();
+  });
+
+  it.each(['account', 'quarter', 'permission'] as const)('keeps a pending draft out of another %s scope', async scope => {
+    state.formalReadFailure = true;
+    render(<QuarterlyUpdateWorkspace />);
+    await screen.findByRole('button', { name: '重试读取提交记录' });
+    fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
+    fireEvent.click(screen.getByRole('button', { name: '乙级' }));
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    const oldCopy = localStorage.getItem(key);
+    expect(oldCopy).toContain('322');
+
+    state.formalReadFailure = false;
+    if (scope === 'account') state.userId = 'synthetic-other';
+    if (scope === 'quarter') state.quarter = 3;
+    if (scope === 'permission') state.role = 'viewer';
+    state.reads = [];
+    await act(async () => state.authCallback?.('SIGNED_OUT', null));
+    await ready();
+    await waitFor(() => expect(screen.queryByRole('button', { name: '重试读取提交记录' })).toBeNull());
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc).not.toHaveBeenCalled();
+    expect(localStorage.getItem(key)).toBe(oldCopy);
+  });
+
+  it.each([['viewer','other'],['editor','other'],['editor',''],['admin','']])('带 as 的 %s 一律只读，不能保存或提交',async(role,preview)=>{
+    state.role=role; state.preview=preview;
+    render(<QuarterlyUpdateWorkspace/>); await ready();
+    expect(quoteInputs()[0]).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button',{name:'保存草稿'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'提交当前分类'})).toBeNull();
+    expect(state.reads.some(r=>r.filters.user_id==='other')).toBe(false);
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+  it('管理员筛选全部楼宇时保留搜索框焦点和光标',async()=>{
+    state.role='admin';state.noTasks=true;
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.buildings.push({...state.buildings[0],id:'synthetic-search',name:'北辰商务楼'});
+    try {
+      const user=userEvent.setup();
+      render(<QuarterlyUpdateWorkspace/>);
+      const search=await screen.findByRole('searchbox',{name:'搜索全部楼宇'}) as HTMLInputElement;
+      const rows=within(screen.getByRole('region',{name:'全部楼宇填报'}));
+      await rows.findByText('北辰商务楼');
+      await user.click(search);
+      await user.keyboard('Synth');
+      expect(rows.getByText('Synthetic Tower A')).toBeVisible();
+      expect(rows.queryByText('北辰商务楼')).not.toBeInTheDocument();
+      expect(search).toHaveFocus();
+      expect(search.selectionStart).toBe(5);
+
+      await user.keyboard('etic');
+      expect(search).toHaveValue('Synthetic');
+      expect(search).toHaveFocus();
+      expect(search.selectionStart).toBe(9);
+
+      await user.clear(search);
+      expect(rows.getByText('北辰商务楼')).toBeVisible();
+      expect(search).toHaveFocus();
+    } finally {
+      state.buildings.pop();
+    }
+  });
+
+  it('历史季度直改不进入当前季度编辑器，并保留后台统计季度',async()=>{
+    state.role='admin';
+    state.query=new URLSearchParams({mode:'all',buildingId:'synthetic-a',year:'2026',quarter:'2',
+      returnYear:'2026',returnQuarter:'2',returnTo:'/admin?section=submissions&tab=review'});
+    render(<QuarterlyUpdateWorkspace/>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('来源季度为 2026 Q2，当前开放季度为 2026 Q4');
+    expect(screen.getByText('返回填报管理')).toHaveAttribute('href','/admin?section=submissions&tab=review&returnYear=2026&returnQuarter=2');
+    expect(screen.queryByLabelText('Synthetic Tower A 报价')).toBeNull();
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+  it('总面积原为空时补齐档案面积和空置率，保留已有净有效租金',async()=>{
+    state.role='admin';state.noTasks=true;
+    state.formal=[{id:'v1',building_id:'synthetic-a',total_area:null,vacant_area:null,net_effective_rent:237}];
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    render(<QuarterlyUpdateWorkspace/>);
+    fireEvent.change(await screen.findByLabelText('Synthetic Tower A 空置面积'),{target:{value:'125'}});
+    fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+    fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+    await screen.findByText('返回填报管理');
+    const call=state.fetch.mock.calls.find(c=>c[0]==='/api/update/admin-override');
+    expect(JSON.parse(call![1].body).p_regular_rows).toEqual([{building_id:'synthetic-a',expected_id:'v1',total_area:1000,vacant_area:125,vacancy_rate:12.5}]);
+  });
+  it('乙楼自动保存时间晚于甲楼代改时，仍须逐栋确认后才提交甲楼版本',async()=>{
+    const saved=draft('321');
+    saved.data.updated_at='2026-12-11T00:00:00Z';
+    Object.assign(saved.data.draft_data,{__acknowledgedOverrideIds__:{'synthetic-a':'old','synthetic-b':'b1'}});
+    state.draftRead.mockResolvedValue(saved);
+    state.formal=[{id:'new',building_id:'synthetic-a',asking_rent:440,created_at:'2026-12-10T00:00:00Z',submission_source:'admin_override'}];
+    render(<QuarterlyUpdateWorkspace/>);
+    expect(await screen.findByText('管理员已更新本楼数据，是否同步新版')).toHaveTextContent('321 → 440');
+    expect(state.rpc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'保留草稿核对'}));
+    fireEvent.click(screen.getByRole('button',{name:'提交当前分类'}));
+    fireEvent.click(await screen.findByRole('button',{name:'提交已填数据'}));
+    await waitFor(()=>expect(state.rpc).toHaveBeenCalledWith('submit_quarterly_batch_v2',expect.objectContaining({
+      p_regular_rows:[expect.objectContaining({building_id:'synthetic-a',seen_override_id:'new',asking_rent:321})],
+    })));
+    expect(state.rpc.mock.calls[0][1].p_draft_data.__acknowledgedOverrideIds__).toEqual({'synthetic-a':'new','synthetic-b':'b1'});
+  });
+
+  it('零任务管理员自动进入全部，修改后还原不计入提交，确认时只写实际改过的楼',async()=>{
+    state.role='admin';state.noTasks=true;
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    const untouched={...state.buildings[0],id:'synthetic-untouched',name:'未改动楼宇'};
+    state.buildings.push(untouched);
+    try {
+      render(<QuarterlyUpdateWorkspace/>);
+      const input=await screen.findByLabelText('Synthetic Tower A 报价');
+      expect(screen.queryByText('暂无填报任务')).toBeNull();
+      expect(screen.getByRole('button',{name:'仅提交已修改的 0 栋'})).toBeDisabled();
+      fireEvent.change(input,{target:{value:'100'}});
+      fireEvent.change(screen.getByLabelText('未改动楼宇 报价'),{target:{value:'220'}});
+      expect(screen.getByRole('button',{name:'仅提交已修改的 2 栋'})).toBeEnabled();
+      fireEvent.change(screen.getByLabelText('未改动楼宇 报价'),{target:{value:''}});
+      fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+      fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+      await screen.findByText('返回填报管理');
+      const call=state.fetch.mock.calls.find(c=>c[0]==='/api/update/admin-override');
+      expect(JSON.parse(call![1].body)).toMatchObject({p_regular_rows:[{building_id:'synthetic-a',asking_rent:100}],p_future_rows:[]});
+    } finally {state.buildings.pop()}
+  });
+  it('未上传的本机旧稿也要先核对，不自动覆盖',async()=>{
+    const identity={userId:state.userId,year:2026,quarter:4,tab:'GradeA'};
+    const payload={regular:{'synthetic-a':{qQuote:'312'}},future:{}};
+    window.localStorage.setItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA',JSON.stringify({
+      version:1,identity,payload,revision:0,dirty:true,updatedAt:null,cachedAt:Date.now(),
+    }));
+    state.formal=[{id:'new-formal',building_id:'synthetic-a',asking_rent:440,created_at:'2026-12-10T00:00:00Z',submission_source:'admin_override',actual_operator_name:'王经理'}];
+    render(<QuarterlyUpdateWorkspace/>);
+    expect(await screen.findByText('管理员已更新本楼数据，是否同步新版')).toHaveTextContent('312 → 440');
+    expect(quoteInputs()[0]).toHaveAttribute('readonly');
+    expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['同步管理员新版','保留草稿核对'])('旧云端草稿遇到更新必须核对，选择%s',async(choice)=>{
+    state.draftRead.mockResolvedValue(draft('321'));
+    state.formal=[{id:'new-formal',building_id:'synthetic-a',asking_rent:440,created_at:'2026-12-10T00:00:00Z',submission_source:'admin_override',actual_operator_name:'王经理'}];
+    render(<QuarterlyUpdateWorkspace/>);
+    const dialog=await screen.findByText('管理员已更新本楼数据，是否同步新版');
+    expect(dialog).toHaveTextContent('321 → 440');
+    expect(quoteInputs()[0]).toHaveAttribute('readonly');
+    expect(state.rpc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:choice}));
+    expect(quoteInputs()[0].value).toBe(choice==='同步管理员新版'?'440':'321');
+  });
 });

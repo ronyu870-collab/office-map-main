@@ -9,7 +9,7 @@ import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from '@/src/app/map/model/ma
 import { readSubmarketProfileRow } from '@/src/app/map/model/submarketProfile';
 import { publicBriefReviewErrors, visibleSubmarketProfile } from '@/src/app/map/model/submarketPublication';
 import { loadBusinessSnapshot } from '@/src/lib/intelligence/business/research';
-import type { SourceRef } from '@/src/lib/intelligence/query/contracts';
+import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
 import type { z } from 'zod';
 import { resultBarChart } from './barChart';
 import { toolSchemas } from './schemas';

@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import { verifySubmarketDesign } from './workspace-submarket-design.mjs';
 import { verifySupplyLoading } from './workspace-supply-loading.mjs';
 import { verifyShortViewport } from './workspace-short-viewport.mjs';
@@ -107,7 +108,7 @@ try {
         const url = new URL(route.request().url());
         if (url.origin === base.origin) {
           if (url.pathname === '/data/beijing_map_data.json') return route.fulfill({ json: transitMapData });
-          if (url.pathname === '/api/intelligence/query/capabilities') return route.fulfill({json:{enabled:width===1024,examples:[]}});
+          if (url.pathname === '/api/v2/ai/status') return route.fulfill({json:{enabled:width===1024,examples:[]}});
           if (url.pathname === '/api/map/building-photos') {
             assert.equal(url.searchParams.get('building_id'),stock[0].id, 'photo lookup must use its owning fixture building');
             assert.ok(stock[0].photos.some(photo => photo.id === url.searchParams.get('photo_id')), 'photo ID must belong to the requested building');
@@ -151,6 +152,7 @@ try {
               trends: { all: [], a: [], b: [] }, trendError: false, quarterMethod: 'same quarter', source: 'building_metrics',
             } });
           }
+          if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
           return route.continue();
         }
@@ -161,7 +163,7 @@ try {
         if (url.origin === 'https://example.supabase.co') {
           const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, OPTIONS' };
           if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-          return route.fulfill({ headers, json: url.pathname === '/rest/v1/user_roles' ? [{ role: width === 1024 ? 'admin' : 'viewer', session_id: user.id }] : [] });
+          return route.fulfill({ headers, json: url.pathname === '/rest/v1/user_roles' ? [{ role: width === 1024 ? 'admin' : 'viewer', session_id: user.id, is_offboarded: false }] : [] });
         }
         if (url.origin === 'https://webapi.amap.com' && url.pathname === '/maps' && failSDK) return route.abort();
         if (url.origin === 'https://webapi.amap.com' && url.pathname === '/maps') return route.fulfill({ contentType: 'application/javascript', body: `(${installSyntheticMap.toString()})();(${instrumentMap.toString()})();` });
@@ -845,7 +847,7 @@ try {
         await ai.waitFor();
         assert.ok(await ai.evaluate(el=>el.closest('.workspace-business-actions') && getComputedStyle(el).borderTopStyle==='solid'),'AI has the same real action styling');
         await page.screenshot({path:'/tmp/map-layout-ai-1024.png'});
-        await ai.click();await page.waitForURL(u=>u.searchParams.get('aiBuilding')===stock[0].id && u.hash==='#colliers-ai');
+        await ai.click();await page.waitForURL(u=>u.searchParams.get('aiBuilding')===stock[0].id && u.pathname==='/ai'&&u.searchParams.get('new')==='1');
         await page.goBack();await detail.waitFor();
         assert.equal(await detail.getByRole('tab',{name:'行情',exact:true}).getAttribute('aria-selected'),'true');
         await detail.getByRole('tab',{name:'概览',exact:true}).click();

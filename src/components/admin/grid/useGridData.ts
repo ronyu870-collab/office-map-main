@@ -47,7 +47,7 @@ export function useGridData(
       const selectFields = readPlan?.columns ?? '*'
       for (let offset = 0; ; offset += PAGE) {
         if (gen !== generationRef.current) return false
-        const query = supabase.from(tableName).select(selectFields).range(offset, offset + PAGE - 1)
+        const query = supabase.from(tableName === 'lease_transactions' ? 'lease_transactions_active_v1' : tableName).select(selectFields).range(offset, offset + PAGE - 1)
         if (tableName === 'buildings') query.is('merged_into_id', null)
         if (config.filterField && config.filterValue != null) query.eq(config.filterField, config.filterValue)
         if (Array.isArray(config.orderBy)) {

@@ -3,13 +3,13 @@ import type { AgentCompletion, AgentMessage } from './modelProtocol';
 import { REGISTERED_AGENT_TOOL_NAMES, PRESENTATION_TOOL_NAMES, STRUCTURED_DATA_TOOL_NAMES, parseAgentToolArguments } from './toolRegistry';
 import { BUSINESS_TOOL_NAMES } from '../business/protocol';
 import { RESEARCH_TOOL_NAMES } from '../research/protocol';
-import type { QueryPlan } from '../query/plan';
+import type { QueryPlan } from '../../business-core/queries/plan';
 import { requestedArtifactFormats } from './artifactFulfillment';
 import { preferredChartRequest } from './resultTools';
-import { resultViewSchema } from '../query/presentation';
-import { resultAvailability } from '../query/resultAvailability';
-import { resultBuildingRows } from '../query/buildingCards';
-import { restoredResultTableView } from '../query/tableView';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
+import { resultAvailability } from '../../shared-intelligence/delivery/query-results/resultAvailability';
+import { resultBuildingRows } from '../../business-core/queries/buildingCards';
+import { restoredResultTableView } from '../../shared-intelligence/delivery/query-results/tableView';
 import { structuredQueryPlan } from './structuredQueryPlan';
 import type { StructuredDataToolName } from './toolRegistry';
 import type { TaskRoute } from './taskRouting';
@@ -17,9 +17,9 @@ import { ModelProviderError } from './modelProvider';
 import { requiresDataFactEvidence } from './queryObligation';
 
 export const AGENT_LIMITS = { rounds: 9, tools: 12, maxToolText: 12000,
-  maxHistoryTurns: 8, maxTotalTokens: 60000, recoveriesPerTool: 2 } as const;
+  maxHistoryTurns: 8, maxTotalTokens: 128_000, recoveriesPerTool: 2 } as const;
 export type AgentPhase = 'understanding' | 'tool_selection' | 'executing' | 'verification' | 'synthesis' | 'completed';
-export type AgentToolObservation<T> = { content: string; result?: T; clarificationContext?: import('../query/semanticPlanner').SemanticContext };
+export type AgentToolObservation<T> = { content: string; result?: T; clarificationContext?: import('../../business-core/queries/semanticPlanner').SemanticContext };
 export type AgentLoopResult<T> = {
   answer: string; result?: T; model: string; calls: number; toolCalls: number;
   inputTokens: number | null; outputTokens: number | null; toolNames: string[];

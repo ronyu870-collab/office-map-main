@@ -5,7 +5,7 @@ import { computeLeaseCostModel, hasConfirmedLeaseCostAssumptions } from './cost-
 import { localizedTerm } from './localized-copy';
 import { publicPitchModelText } from './model-input';
 import type { PitchKnowledgeHighlight, PitchMarketSnapshot, PitchOutlinePlan } from './outline-types';
-import { collectPublicPitchPageFacts, pageFieldLabel } from './page-writing-evidence';
+import { collectPublicPitchPageFacts, nonOfficePitchTableSource, pageFieldLabel } from './page-writing-evidence';
 import { isNonOfficePitchScenario } from './scenarios';
 import type { PitchBuilding } from './server-data';
 import type { LeaseCostCandidate } from './types';
@@ -208,9 +208,14 @@ export function buildVerifiedFactLedger({ plan, buildings = [], market, highligh
   }
 
   if (plan) {
-    const merged = plan.documentMode !== 'faithful' && (plan.scenario === 'general-document' || plan.directorProfile || plan.documentMode === 'enrich')
+    const merged = plan.documentMode !== 'faithful' && (plan.scenario === 'general-document' || plan.directorProfile || plan.documentMode === 'enrich' && plan.slides.some(page => /^(?:markdown-|document-)/.test(page.id)))
       ? reconcilePitchAttachments(plan.prompt, plan.intake?.materials ?? [], language, office) : undefined;
-    for (const fact of merged?.facts ?? []) add(fact);
+    // A regular business brief can contain an original KPI table alongside unrelated office data.
+    const tables = !office && !merged && plan.documentMode !== 'faithful'
+      ? reconcilePitchAttachments('', (plan.intake?.materials ?? []).map(material => ({
+          ...material, text: nonOfficePitchTableSource(material.text),
+        })).filter(material => material.text.trim()), language, false) : undefined;
+    for (const fact of merged?.facts ?? tables?.facts ?? []) add(fact);
     const sourcePlan = merged ? { ...plan, prompt: merged.prompt,
       intake: plan.intake && { ...plan.intake, materials: merged.materials } } : plan;
     for (const fact of collectPublicPitchPageFacts({ plan: sourcePlan, buildings: office ? buildings : [], market: office ? market : undefined, highlights }, office)) {

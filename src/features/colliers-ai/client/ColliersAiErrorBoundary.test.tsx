@@ -13,6 +13,6 @@ it('catches a render error and remounts the workspace on retry', () => {
   expect(screen.getByRole('heading', { name: '页面暂时无法显示' })).toBeInTheDocument();
   expect(onCaughtError).toHaveBeenCalled();
   broken = false;
-  fireEvent.click(screen.getByRole('button', { name: '重新加载工作区' }));
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(screen.getByRole('heading', { name: 'Colliers AI' })).toBeInTheDocument();
 });

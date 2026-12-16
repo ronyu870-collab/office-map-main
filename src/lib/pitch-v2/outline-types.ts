@@ -5,7 +5,7 @@ import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { pitchHandoffNavigationSchema } from '@/src/lib/pitch-shared/handoff-navigation';
 import { aiEvidenceSourceSchema } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { z } from 'zod';
-import { isConsultingDiagramKind, latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
+import { isConsultingDiagramKind, latitudeSchema, longitudeSchema, leaseCostAssumptionsSchema, pitchDataProvenanceSchema, pitchDeckSchema, pitchThemeIdSchema, pitchVariants, slideKindSchema } from './types';
 import { pitchScenarioSchema } from './scenarios';
 import { MAX_PITCH_BRIEF_LENGTH, pitchIntakeSchema } from './intake';
 import { pitchMarketRequestSchema } from './market-request';
@@ -14,6 +14,7 @@ import { PITCH_EVIDENCE_MAX_REFERENCES, PITCH_EVIDENCE_PAGE_ID, pitchEvidenceRef
 export const MAX_PITCH_CANDIDATES = 20;
 export const MAX_PITCH_OUTLINE_BODY_PAGES = 30;
 export const MAX_PITCH_OUTLINE_PAGES = 120;
+export const PITCH_COMPACT_HANDOFF_PAGE_ID = 'handoff-reference-compact-';
 export { isNonOfficePitchScenario, pitchScenarioSchema } from './scenarios';
 export type { PitchScenario } from './scenarios';
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -35,10 +36,10 @@ export const outlineBuildingCandidateSchema = z.object({
   name: text(200),
   submarket: text(100),
   grade: text(60).optional(),
-  effectiveRent: amount.describe('正式季度净有效租金，元/㎡/月'),
+  effectiveRent: amount.describe('季度净有效租金，元/㎡/月'),
   rentPerSqmDay: amount.describe('同季度业主报价，元/㎡/天'),
   managementFee: amount.describe('同季度物业费，元/㎡/月'),
-  vacancyRate: z.number().min(0).max(1).nullish().describe('正式季度空置率，以 0–1 比例表示'),
+  vacancyRate: z.number().min(0).max(1).nullish().describe('季度空置率，以 0–1 比例表示'),
   totalArea: amount.describe('季度总面积，㎡'),
   vacantArea: amount.describe('季度空置面积，㎡'),
   completionYear: z.number().int().positive().nullish(),
@@ -49,6 +50,7 @@ export const outlineBuildingCandidateSchema = z.object({
   matchReason: text(400),
   photoSrc: text(4_000_000).optional(),
   quarterLabel: quarterLabel.optional(),
+  provenance: pitchDataProvenanceSchema.optional(),
 });
 
 export const outlineVisualIntentSchema = z.enum(['chart', 'table', 'diagram', 'photo', 'metrics', 'cards', 'timeline', 'text']);
@@ -65,11 +67,14 @@ const outlineSlideContent = z.object({
   sectionIds: z.array(id).max(8).optional(),
   visualIntent: outlineVisualIntentSchema.optional(),
   marketMetric: outlineMarketMetricSchema.optional(),
+  marketView: z.enum(['trend', 'cross-section']).optional(),
+  businessTopic: z.enum(['terms', 'tenants', 'channels', 'pricing', 'pipeline', 'outlook', 'demand', 'supply']).optional(),
   customTopic: text(300).optional(),
   buildingId: id.optional(),
 });
 
 export const outlineSlideDraftSchema = outlineSlideContent.extend({
+  continuationOf: id.optional(),
   locked: z.literal(true).optional(),
   manualPurpose: z.literal(true).optional(),
   manualTitle: z.literal(true).optional(),
@@ -103,6 +108,7 @@ const marketSeriesSchema = z.object({
 
 export const pitchMarketSnapshotSchema = z.object({
   quarterLabel,
+  provenance: pitchDataProvenanceSchema.optional(),
   series: z.array(marketSeriesSchema).max(8),
   headlineMetrics: z.array(z.object({ label: text(120), value: text(120), detail: text(160) })).max(8),
   sourceNote: text(300),
@@ -134,6 +140,7 @@ export const pitchOutlinePlanSchema = z.object({
   prompt: text(MAX_PITCH_BRIEF_LENGTH),
   clientSummary: text(800),
   aiSummary: text(90).optional(),
+  handoffEconomics: z.literal(true).optional(),
   themeId: pitchThemeIdSchema,
   quarterLabel: quarterLabel.optional(),
   assumptions: leaseCostAssumptionsSchema,
@@ -145,10 +152,22 @@ export const pitchOutlinePlanSchema = z.object({
   marketRequest: pitchMarketRequestSchema.optional(),
   knowledgeHighlights: z.array(pitchKnowledgeHighlightSchema).max(24).optional(),
   retrievedEvidence: z.array(pitchEvidenceReferenceSchema).max(PITCH_EVIDENCE_MAX_REFERENCES).optional(),
+  optionalHints: z.array(text(400)).max(20).optional(),
   dataNotes: z.array(text(400)).max(20),
   engineMode: z.enum(['ai', 'structured']),
 }).superRefine(({ slides, candidates, scenario }, ctx) => {
-  if (scenario !== 'general-document' && slides.filter(page => !isOutlineSourcePage(page)).length > MAX_PITCH_OUTLINE_BODY_PAGES)
+  // Only the continuation pages required by a real comparison or cost table are outside the editorial budget.
+  const body = slides.filter(page => !isOutlineSourcePage(page));
+  const capacity = new Map(body.filter(page => !page.continuationOf &&
+    (page.kind === 'comparison' || page.kind === 'cost-model')).map(page => [page.id,
+    { kind: page.kind, remaining: Math.ceil(candidates.length / (page.kind === 'comparison' ? 4 : 6)) - 1 }]));
+  const authored = body.filter(page => {
+    const root = page.continuationOf && capacity.get(page.continuationOf);
+    if (!root || root.kind !== page.kind || root.remaining <= 0) return true;
+    root.remaining--;
+    return false;
+  });
+  if (scenario !== 'general-business' && authored.length > MAX_PITCH_OUTLINE_BODY_PAGES)
     ctx.addIssue({ code: 'custom', path: ['slides'], message: '正文最多 30 页，来源页单独计数。' });
   for (const [key, values] of [['slides', slides], ['candidates', candidates]] as const) {
     if (new Set(values.map(({ id }) => id)).size !== values.length) {
@@ -176,12 +195,12 @@ export const planRequestSchema = z.strictObject({
 });
 
 export const generateRequestSchema = z.union([
-  z.strictObject({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, retrySlideId: id }),
-  z.strictObject({ plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, regenerateLocked: z.literal(true), applyEditedOutline: z.literal(true).optional() }),
-  z.strictObject({ deck: pitchDeckSchema, retrySlideId: id }),
-  z.strictObject({ deck: pitchDeckSchema, regenerateLocked: z.literal(true) }),
-  z.strictObject({ plan: pitchOutlinePlanSchema }),
-  z.strictObject({ brief: planRequestSchema }),
+  z.strictObject({ jobId: z.uuid().optional(), plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, retrySlideId: id }),
+  z.strictObject({ jobId: z.uuid().optional(), plan: pitchOutlinePlanSchema, deck: pitchDeckSchema, regenerateLocked: z.literal(true), applyEditedOutline: z.literal(true).optional() }),
+  z.strictObject({ jobId: z.uuid().optional(), deck: pitchDeckSchema, retrySlideId: id }),
+  z.strictObject({ jobId: z.uuid().optional(), deck: pitchDeckSchema, regenerateLocked: z.literal(true) }),
+  z.strictObject({ jobId: z.uuid().optional(), plan: pitchOutlinePlanSchema }),
+  z.strictObject({ jobId: z.uuid().optional(), brief: planRequestSchema }),
 ]);
 export type PlanPitchRequest = z.infer<typeof planRequestSchema>;
 export type PitchOutlinePlan = z.infer<typeof pitchOutlinePlanSchema>;

@@ -4,15 +4,15 @@ import { loadBusinessSnapshot, businessCapabilities, buildBusinessResult } from 
 import { BUSINESS_DOMAIN, businessPlanSchema, profileFields, profileFieldNames, type BusinessPlan, type BusinessSnapshot } from '@/src/lib/intelligence/business/protocol';
 import { buildLeaseResult, loadLeaseSnapshot } from '@/src/lib/intelligence/lease/research';
 import { LEASE_DOMAIN, leasePlanSchema, type LeasePlan } from '@/src/lib/intelligence/lease/protocol';
-import { readAvailablePeriodGroups } from '@/src/lib/intelligence/query/availablePeriods';
-import { quarterKey, type BuildingFacts, type FactSnapshot, type Quarter } from '@/src/lib/intelligence/query/contracts';
-import type { AggregateMetric } from '@/src/lib/intelligence/query/analytics';
-import type { QueryPlan } from '@/src/lib/intelligence/query/plan';
-import type { NumericField } from '@/src/lib/intelligence/query/registry';
-import { shiftQuarter } from '@/src/lib/intelligence/query/relativeQuarter';
-import { buildAggregateResult, buildCompareResult, buildGroupedResult, buildListResult, buildTrendResult, type QueryResult } from '@/src/lib/intelligence/query/result';
-import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
-import { loadDataAuthority, type DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
+import { readAvailablePeriodGroups } from '@/src/lib/business-core/queries/availablePeriods';
+import { quarterKey, type BuildingFacts, type FactSnapshot, type Quarter } from '@/src/lib/business-core/queries/contracts';
+import type { AggregateMetric } from '@/src/lib/business-core/queries/analytics';
+import type { QueryPlan } from '@/src/lib/business-core/queries/plan';
+import type { NumericField } from '@/src/lib/business-core/queries/registry';
+import { shiftQuarter } from '@/src/lib/business-core/queries/relativeQuarter';
+import { buildAggregateResult, buildCompareResult, buildGroupedResult, buildListResult, buildTrendResult, type QueryResult } from '@/src/lib/business-core/queries/result';
+import { readQuerySnapshots } from '@/src/lib/business-core/queries/snapshotReader';
+import { loadDataAuthority, type DataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import { aliases, comparableGradeA, filterPitchCandidates, readPitchCatalogMetadata, resolvePitchBuilding, shortlistPitchPeers, type Metadata } from './unified-catalog';
 import { buildingAge, catalogValue, evidenceHash, missingValue, projectValue, quarterEnd, resultDataVersion } from './unified-evidence';
@@ -117,7 +117,7 @@ function leasePlans(input: UnifiedPitchRequest, period: Quarter | null, markets:
   if (!requested && !period) return [];
   const start = period && { year: Math.max(1900, period.year - 1), quarter: period.quarter };
   const from = requested?.from ?? (start!.year + '-' + String((start!.quarter - 1) * 3 + 1).padStart(2, '0') + '-01');
-  const base = { source: requested?.source ?? 'combined', from, to: requested?.to ?? quarterEnd(period!),
+  const base = { source: requested?.source ?? 'live', from, to: requested?.to ?? quarterEnd(period!),
     ...(markets.length ? { submarkets: markets } : {}) };
   const grouping = [
     { id: 'lease-trend', groupBy: 'quarter', sort: 'period', direction: 'asc' },
@@ -133,15 +133,13 @@ function leasePlans(input: UnifiedPitchRequest, period: Quarter | null, markets:
   ];
 }
 
-async function readLease(ctx: PitchContext, plans: { id: string; plan: LeasePlan }[], entityId: string, gaps: PitchGap[], sourceExplicit: boolean) {
-  if (!plans.length) return [];
+async function readLease(ctx: PitchContext, plans: { id: string; plan: LeasePlan }[], entityId: string, gaps: PitchGap[]) {
+  const [first] = plans;
+  if (!first) return [];
   try {
-    const snapshot = await loadLeaseSnapshot(ctx.client, ctx.identity, ctx.signal);
+    const snapshot = await loadLeaseSnapshot(ctx.client, ctx.identity, ctx.signal, first.plan.source);
     if (!snapshot.export) throw new Error('QUERY_DENIED');
-    const fallbackSource = !sourceExplicit && snapshot.sources.length === 1 ? snapshot.sources[0] : null;
-    if (fallbackSource) gaps.push({ section: 'lease', reason: 'only_authorized_source:' + fallbackSource });
-    return plans.flatMap(({ id, plan: requested }) => {
-      const plan = fallbackSource ? { ...requested, source: fallbackSource } : requested;
+    return plans.flatMap(({ id, plan }) => {
       try {
         const result = buildLeaseResult(snapshot, plan, { includeDetailSources: true });
         return [boundResult(id, entityId, result, 'lease', snapshot.permission_revision, LEASE_DOMAIN, plan.to)];
@@ -307,7 +305,7 @@ async function capture(ctx: PitchContext, input: UnifiedPitchRequest, source: Da
       towerIds.length && caps.modules.includes('stacking') ? readPitchTowerIdentities(ctx, towerIds) : null,
     ]);
   };
-  const [[profile, research, towerRead], lease] = await Promise.all([businessReads(), readLease(ctx, leaseJobs, canonicalCity(input.city), gaps, Boolean(input.lease?.source))]);
+  const [[profile, research, towerRead], lease] = await Promise.all([businessReads(), readLease(ctx, leaseJobs, canonicalCity(input.city), gaps)]);
   if (profileIds.length && !profile) gaps.push({ section: 'building', reason: 'dossier_unavailable_or_not_authorized' });
   if (researchMarkets.length && !research) gaps.push({ section: 'research', reason: 'research_unavailable_or_not_authorized' });
   if (research) for (const market of researchMarkets) {

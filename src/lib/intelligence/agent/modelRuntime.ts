@@ -1,5 +1,6 @@
+import { emergencyPaused } from '@/src/lib/permissions/server';
 import { modelFinishReasonSchema } from './modelProtocol';
-import { deploymentLimits, selectConfiguredModel, type RegisteredModel } from '../control/config';
+import { deepDeploymentTimeout, deploymentLimits, selectConfiguredModel, type RegisteredModel } from '../control/config';
 import { environmentControl } from '../control/environment';
 import type { RuntimeControlBinding } from '../control/runtimeControl';
 import { requiresDataFactEvidence } from './queryObligation';
@@ -27,8 +28,7 @@ export function chooseModelMode(question: string, requested?: ModelMode): ModelM
     : /比较|趋势|图|导出|Excel|CSV|排名|最高|最低|租金|空置|所有楼|哪些楼|权限|高度|子市场|列出|查询|季度|翻页|楼宇|查|租赁|成交|行业|租户|TMT|空调|停车|地铁|竣工|认证/i.test(question) ? 'professional' : 'quick');
 }
 function openAIAllowed(actorId: string) {
-  return process.env.AI_OPENAI_ENABLED === 'true'
-    && (process.env.AI_OPENAI_ACTOR_IDS ?? '').split(',').map(s => s.trim()).includes(actorId);
+  return !!actorId && process.env.AI_OPENAI_ENABLED === 'true';
 }
 export function modelAvailability(actorId: string, configuration?: ScopedModelProfile | readonly RegisteredModel[]) {
   const scopedProfile = configuration && !Array.isArray(configuration) ? scopedModelProfileSchema.parse(configuration) : undefined;
@@ -167,13 +167,13 @@ export function createModelRuntime(input: { actorId: string; question: string; m
   const rejectBudget = (reason: NonNullable<ModelProviderError['budgetReason']>): never => {
     budgetRejection = reason; throw new ModelProviderError('budget_exceeded', reason);
   };
-  const maxTokens = Math.min(scoped?.maxTokens ?? Infinity, policy?.limits.tokens ?? Infinity, Math.floor(boundedNumber('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)));
-  const maxUsd = Math.min(scoped?.maxUsd ?? Infinity, policy?.limits.usd ?? Infinity, boundedNumber('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5));
-  const configuredOutput = process.env.AI_AGENT_MAX_OUTPUT_TOKENS === undefined ? undefined
-    : Math.floor(boundedNumber('AI_AGENT_MAX_OUTPUT_TOKENS', 1800, 256, 8192));
-  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, 4096);
-  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity, 18000,
-    Math.floor(boundedNumber('AI_AGENT_PROVIDER_TIMEOUT_MS', 18000, 1000, 35000)));
+  const hard = deploymentLimits();
+  const maxTokens = Math.min(scoped?.maxTokens ?? Infinity, policy?.limits.tokens ?? Infinity, hard.tokens);
+  const maxUsd = Math.min(scoped?.maxUsd ?? Infinity, policy?.limits.usd ?? Infinity, hard.usd);
+  const configuredOutput = process.env.AI_AGENT_MAX_OUTPUT_TOKENS === undefined ? undefined : hard.outputTokens;
+  const maxOutputTokens = Math.min(scoped?.maxOutputTokens ?? Infinity, policy?.limits.outputTokens ?? Infinity, hard.outputTokens);
+  const timeoutMs = Math.min(scoped?.timeoutMs ?? Infinity, policy?.limits.timeoutMs ?? Infinity,
+    mode === 'deep' ? deepDeploymentTimeout(process.env, hard) : hard.timeoutMs);
   const records: ModelAttempt[] = [];
   const openai = createOpenAIAdapter();
   const deepseek = createDeepSeekAdapter(input.legacyInvoke);
@@ -197,11 +197,13 @@ export function createModelRuntime(input: { actorId: string; question: string; m
   type InterpretationLimits = { maxOutputTokens: number; timeoutMs: number };
   const invokeInternal = async (originalMessages: AgentMessage[], signal: AbortSignal, onDelta?: (delta: string) => Promise<void>,
     purpose: 'agent' | 'semantic_intent' | 'synthesis' = 'agent', interpretation?: InterpretationLimits): Promise<AgentCompletion> => {
+    if (emergencyPaused()) throw new ModelProviderError('disclosure_denied');
     if (!['deepseek', 'openai'].includes(configured)) throw new ModelProviderError('invalid_configuration');
     if (externalModelForbidden(input.question)) throw new ModelProviderError('disclosure_denied');
     const messages = compactModelContext(originalMessages);
     for (;;) {
       signal.throwIfAborted(); await input.revalidate(signal);
+      if (emergencyPaused()) throw new ModelProviderError('disclosure_denied');
       const selected = snapshot ? selectConfiguredModel(snapshot, mode, purpose, fallbackUsed) : undefined;
       const provider = selected?.provider ?? active, started = Date.now();
       let configurationFailure: unknown;
@@ -226,7 +228,7 @@ export function createModelRuntime(input: { actorId: string; question: string; m
           : undefined;
       const tools = scoped ? [] : input.protocolTest ? input.protocolTest === 'tools' ? [{name:'synthetic_sum',description:'Return the sum of the two synthetic integers.',parameters:{type:'object',properties:{a:{type:'integer'},b:{type:'integer'}},required:['a','b'],additionalProperties:false}}] : [] : purpose === 'semantic_intent' ? [] : modelToolCatalogue(input.question, mode, messages, input.hasChartContext, input.contextDomains)
         .filter(tool => !snapshot?.config.disabledTools.includes(tool.name));
-      const requestedOutput = purpose === 'semantic_intent' ? interpretation?.maxOutputTokens ?? 1200 : configuredOutput ?? 1800;
+      const requestedOutput = purpose === 'semantic_intent' ? interpretation?.maxOutputTokens ?? 1200 : configuredOutput ?? (mode === 'deep' || purpose === 'synthesis' ? maxOutputTokens : 1800);
       const outputLimit = Math.min(requestedOutput, configuredOutput ?? Infinity, maxOutputTokens, selected?.outputLimit ?? Infinity);
       const context = modelContextEnvelope(provider, messages, tools);
       const upperInput = context.inputUpperTokens;
@@ -249,6 +251,7 @@ export function createModelRuntime(input: { actorId: string; question: string; m
       try {
         if (configurationFailure) throw configurationFailure;
         await input.control?.beforeCall(provider, model, signal, {attempt:attempts,reserveUsd,modelId:selected?.id??model});
+        if (emergencyPaused()) throw new ModelProviderError('disclosure_denied');
         sent = true;
         result = await (input.adapters?.[provider] ?? (provider === 'deepseek' ? deepseek : openai))(messages, signal,
           onDelta ? async delta => { deltas.push(delta); if (deltas.join('').length > 12000) throw new ModelProviderError('invalid_response'); } : undefined,

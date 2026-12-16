@@ -5,18 +5,25 @@ import { extname, join } from 'node:path';
 const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 const READ_ONLY_RPCS = new Set([
+  'unified_permission_context',
+  'search_standard_company_registry_v1',
+  'quarterly_research_available_quarters_v1',
+  'quarterly_research_source_v1',
+  'pitch_v2_share_management_list_v1',
+  'search_lease_transactions_fuzzy_v1',
+  'check_lease_fuzzy_duplicates_v1',
   'lease_expiry_context_list',
   'lease_expiry_review_list',
   'get_all_tables',
   'get_table_columns',
   'get_all_memo_tags',
-  'verify_backup_password',
   'admin_get_auth_audit_logs',
   'get_quarterly_submission_summary',
 ]);
-// Explicit managed lifecycle is allowed only through the runtime-guarded B-class helper.
-const MANAGED_AUDIT_CALL = /\bscheduleAuditBestEffort\s*\(/;
-const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building']);
+const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building',
+  'pitch_v2_share_revoke_v1', 'pitch_v2_tour_request_update_v1',
+  'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1',
+  'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']);
 
 const SERVER_MUTATION_AUDIT_EXEMPTIONS = new Map([
   [
@@ -28,6 +35,16 @@ const SERVER_MUTATION_AUDIT_EXEMPTIONS = new Map([
 // These contracts complement the actual HTTP/PG tests; they do not prove control flow.
 
 const errors = [];
+// The share manager has two independent mutation branches. Check both RPCs
+// and the matching in-transaction audit statements.
+const pitchShareManagementAudit = {
+  route: 'src/app/api/intelligence/pitch/v2/shares/route.ts',
+  migration: 'supabase/migrations/20261215212000_phase6_pitch_share_management_and_notifications.sql',
+  mutations: [
+    ['pitch_v2_share_revoke_v1', 'PITCH_SHARE_REVOKE'],
+    ['pitch_v2_tour_request_update_v1', 'PITCH_TOUR_REQUEST_UPDATE'],
+  ],
+};
 
 function walk(directory) {
   const output = [];
@@ -57,6 +74,15 @@ function mutationSignals(text) {
   const hasUnknownRpc = rpcNames(text).some(name => !READ_ONLY_RPCS.has(name));
   const hasOssMutation = /\bclient\.(?:put|copy|delete|deleteMulti|multipartUpload)\s*\(/.test(text);
   return { hasPostgrestMutation, hasAuthAdminMutation, hasUnknownRpc, hasOssMutation };
+}
+
+const pitchShareRpcs = rpcNames(source(pitchShareManagementAudit.route));
+const pitchShareMigration = source(pitchShareManagementAudit.migration);
+for (const [rpc, action] of pitchShareManagementAudit.mutations) {
+  const sql = pitchShareMigration.split('function public.' + rpc + '(')[1]?.split('end $$;')[0];
+  if (!pitchShareRpcs.includes(rpc) || !sql?.includes('insert into public.audit_logs') || !sql.includes("'" + action + "'")) {
+    errors.push(`${pitchShareManagementAudit.route}: transactional audit source for ${rpc} is missing or changed`);
+  }
 }
 
 const supabaseClient = source('src/services/supabaseClient.ts');

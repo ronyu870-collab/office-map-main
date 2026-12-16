@@ -168,7 +168,6 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
           </section> : null}
         </div> : null}
       </div>
-      <div data-map-proposal-slot hidden />
       {!future ? <div ref={trendHost} className="workspace-project-trend-host" hidden={tab !== 'market'} aria-busy={trendPending || undefined} style={{ minHeight: trendPending ? state.current.trendHeight : undefined }}><section id="info-chart-panel" aria-label="项目历史趋势" style={{ display: 'none' }}>
         <div className="workspace-chart-heading"><h3>租金与空置率趋势</h3>{workspace && workspace.mode !== 'full' ? <button type="button" className="workspace-business-action" onClick={() => workspace.setMode('full')}>展开图表</button> : null}</div>
         <div className="workspace-trend-switch" role="group" aria-label="趋势指标"><button type="button" id="chart-btn-rent" aria-pressed="true" data-chart="rent">净有效租金</button><button type="button" id="chart-btn-vac" aria-pressed="false" data-chart="vac">空置率</button></div>

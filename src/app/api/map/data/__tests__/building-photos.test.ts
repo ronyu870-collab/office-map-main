@@ -5,6 +5,7 @@ import { GET } from '../route';
 const mocks = vi.hoisted(() => ({ identity: vi.fn(), catalog: vi.fn(), from: vi.fn() }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: mocks.identity }));
 vi.mock('@/src/lib/building-photos/catalog', () => ({ readBuildingPhotoCatalog: mocks.catalog }));
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: async () => true }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: mocks.from }) }));
 const building = '11111111-1111-4111-8111-111111111111';
 const photo = { id: '22222222-2222-4222-8222-222222222222', caption: '楼宇外观' };

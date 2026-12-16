@@ -1,64 +1,90 @@
 'use client';
+import { Checklist, EditLink, PublishQuarter } from './ReviewWorkspace';
+import styles from './market.module.css';
+import { evaluatePermission } from '@/src/lib/permissions';
+import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/client';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import * as React from 'react';
 import { Button } from '@/src/components/ui';
 import { logAction } from '@/src/utils/audit';
 import { useSubmissionRead, type useSubmissionPeriod } from '../useSubmissionRead';
-import { loadReport } from './data';
+import { loadReport, loadFutureSupply } from './data';
 import { formatNumber, formatRate, METHOD_NOTE, periodLabel, snapshotLabel, type Aggregate, type Report } from './model';
 
 type PeriodControl = ReturnType<typeof useSubmissionPeriod>;
-const control = 'h-8 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2 text-sm';
 function sampleTitle(a: Aggregate, metric: 'rent' | 'vacancy') {
   return `有效样本：${metric === 'rent' ? a.rentCount : a.vacancyCount}栋 / 共${a.count}栋`;
 }
 export function MarketDashboard({ report }: { report: Report }) {
-  return <div className="space-y-6">
-    <p className="text-xs leading-5 text-zinc-500">{METHOD_NOTE}</p>
-    {report.markets.map(group => <section key={group.key} aria-label={group.label}>
-      <h3 className="mb-2 text-sm font-semibold text-[var(--cd-color-brand)]">{group.label}</h3>
-      <div className="overflow-x-auto rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)]">
-        <table className="w-full min-w-[850px] border-collapse text-sm tabular-nums">
-          <thead className="bg-zinc-50 text-xs text-zinc-500"><tr>
-            {['子市场', '本季栋数', '上季栋数', `${periodLabel(report.previous)}租金`, `${periodLabel(report.period)}租金`, '租金环比', `${periodLabel(report.previous)}空置率`, `${periodLabel(report.period)}空置率`, '变化(pp)'].map((h, i) =>
-              <th key={h} scope="col" className={`px-3 py-3 font-medium whitespace-nowrap ${i ? 'text-right' : 'text-left'}`}>{h}</th>)}
-          </tr></thead>
-          <tbody className="divide-y divide-zinc-100">{group.rows.map(row => <tr key={row.name} className={row.total ? 'bg-slate-50 font-medium' : 'bg-white'}>
-            <th scope="row" className={`whitespace-nowrap px-3 py-2.5 text-left ${row.total ? 'font-medium' : 'font-normal'}`}>{row.name}</th>
-            <td className="px-3 py-2.5 text-right">{row.current.count}</td><td className="px-3 py-2.5 text-right">{row.previous.count}</td>
-            <td className="px-3 py-2.5 text-right" title={sampleTitle(row.previous, 'rent')}>{formatNumber(row.previous.rent)}</td>
-            <td className="px-3 py-2.5 text-right" title={sampleTitle(row.current, 'rent')}>{formatNumber(row.current.rent)}</td>
-            <td className="px-3 py-2.5 text-right">{formatRate(row.rentChange, true)}</td>
-            <td className="px-3 py-2.5 text-right" title={sampleTitle(row.previous, 'vacancy')}>{formatRate(row.previous.vacancy)}</td>
-            <td className="px-3 py-2.5 text-right" title={sampleTitle(row.current, 'vacancy')}>{formatRate(row.current.vacancy)}</td>
-            <td className="px-3 py-2.5 text-right">{formatRate(row.vacancyChange, true, true)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
+  const [open,setOpen] = React.useState('');
+  const columns = ['商圈','本季栋数','上季栋数',periodLabel(report.previous)+'租金',periodLabel(report.period)+'租金','租金环比',
+    periodLabel(report.previous)+'空置率',periodLabel(report.period)+'空置率','变化(pp)'];
+  return <div className="space-y-5 text-sm text-slate-800">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-base font-semibold">北京整体 · {report.city.current.count} 栋</h3>
+      <span>净有效租金 {formatNumber(report.city.current.rent)} 元/㎡/月 · 环比 {formatRate(report.city.rentChange,true)}</span>
+      <span>空置率 {formatRate(report.city.current.vacancy)} · 环比 {formatRate(report.city.vacancyChange,true,true)} 个百分点</span>
+    </div>
+    {report.markets.map(group=><section key={group.key} aria-label={group.label}>
+      <h3 className="mb-2 font-semibold text-[#003e7e]"><span>{group.label}</span>{group.key==='A' && '（含超甲）'}</h3>
+      <table className={styles.table}>
+        <thead><tr>{columns.map(c=><th scope="col" key={c}>{c}</th>)}</tr></thead>
+        <tbody>{group.rows.map(row=>{
+          const id = group.key+'/'+row.name;
+          const expanded = open === id;
+          const buildings = expanded ? report.latest.filter(d=>d.grade===group.key && d.submarket===row.name) : [];
+          return <React.Fragment key={id}>
+            <tr className={row.total?'font-medium bg-slate-50/50':''}>
+              <th scope="row">{row.total ? row.name :
+                <button className="min-h-10 text-left text-[#003e7e] hover:underline" aria-expanded={expanded}
+                  onClick={()=>setOpen(expanded?'':id)}>{row.name} <span aria-hidden>{expanded?'−':'+'}</span></button>}</th>
+              <td data-label="本季栋数">{row.current.count}</td><td data-label="上季栋数">{row.previous.count}</td>
+              <td data-label="上季租金" title={sampleTitle(row.previous,'rent')}>{formatNumber(row.previous.rent)}</td>
+              <td data-label="本季租金" title={sampleTitle(row.current,'rent')}>{formatNumber(row.current.rent)}</td>
+              <td data-label="租金环比">{formatRate(row.rentChange,true)}</td>
+              <td data-label="上季空置率" title={sampleTitle(row.previous,'vacancy')}>{formatRate(row.previous.vacancy)}</td>
+              <td data-label="本季空置率" title={sampleTitle(row.current,'vacancy')}>{formatRate(row.current.vacancy)}</td>
+              <td data-label="变化(百分点)">{formatRate(row.vacancyChange,true,true)}</td>
+            </tr>
+            {expanded && <tr><td colSpan={9} className={styles.detail}>
+              {!buildings.length && <p className="py-3">该商圈本季尚无提交</p>}
+              <ul className="divide-y divide-slate-200">{buildings.map(d=><li key={d.source.building_id}
+                className="grid items-center gap-x-4 py-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto]">
+                <strong className="break-words font-medium">{d.name}</strong>
+                <span>面积 {formatNumber(d.values.area,0)} ㎡</span><span>租金 {formatNumber(d.values.rent)}</span>
+                <span>空置率 {formatRate(d.values.vacancy)}</span><EditLink id={d.source.building_id} period={report.period}/>
+              </li>)}</ul>
+            </td></tr>}
+          </React.Fragment>;
+        })}</tbody>
+      </table>
     </section>)}
-    {(report.currentIssueCount > 0 || report.previousIssueCount > 0) && <p className="text-xs leading-5 text-amber-800" role="note">
-      本季{report.currentIssueCount}栋、上季{report.previousIssueCount}栋数据需核查；无效指标未计入。悬停指标可查看有效样本数，本季问题在导出的「本季最新」表标注。
-      {report.unclassifiedCount > 0 && ' 未识别类型的楼宇未计入分类统计。'}
-    </p>}
+    <details><summary className="cursor-pointer py-2">统计口径 · 截至 {snapshotLabel(report.capturedAt)}</summary>{METHOD_NOTE}</details>
   </div>;
 }
 
-/** One market snapshot drives both the on-screen aggregates and all four export sheets. */
-export function QuarterlyReportPanel({ period, history }: { period: PeriodControl; history: React.ReactNode }) {
-  const [view, setView] = React.useState<'market' | 'raw'>('market');
+export function QuarterlyReportPanel({ period, history, future }: { period: PeriodControl; history: React.ReactNode; future?: React.ReactNode }) {
+  const [view, setView] = React.useState<'market' | 'raw' | 'future'>('market');
   const [refresh, setRefresh] = React.useState(0);
-  const { year, quarter, setYear, setQuarter, configured } = period;
-  const key = `${year}:Q${quarter}:${refresh}`;
-  const read = useSubmissionRead(key, () => loadReport({ year, quarter }), !configured.loading);
+  const { year, quarter, configured } = period;
+  const config = useSystemConfig();
+  const allowed = evaluatePermission(usePermissionContext(), 'manage');
+  const reload = React.useCallback(()=>setRefresh(n=>n+1),[]);
+  React.useEffect(()=>{
+    const restored = (event:PageTransitionEvent)=>{ if (event.persisted) reload(); };
+    window.addEventListener('pageshow',restored);
+    return ()=>window.removeEventListener('pageshow',restored);
+  },[reload]);
+  const key = JSON.stringify([year, quarter, refresh, config.submarket_order, config.anomaly_thresholds]);
+  const read = useSubmissionRead(key, () => loadReport({ year, quarter }, config), !configured.loading);
   const [exportState, setExportState] = React.useState<{ key: string; busy: boolean; error?: string }>({ key: '', busy: false });
   const generation = React.useRef(0);
   const busyKey = React.useRef<string | null>(null);
   React.useEffect(() => () => { generation.current++; busyKey.current = null; }, [key]);
   const exporting = exportState.key === key && exportState.busy;
   const error = exportState.key === key ? exportState.error : undefined;
-  const years = [...new Set([year, configured.data?.year ?? year, ...Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i)])].sort((a, b) => a - b);
 
-  async function handleExport() {
+  async function handleExport(supply = false) {
     const report = read.data;
     if (!report || read.loading || read.error || busyKey.current === key) return;
     const request = ++generation.current;
@@ -66,17 +92,20 @@ export function QuarterlyReportPanel({ period, history }: { period: PeriodContro
     setExportState({ key, busy: true });
     try {
       // FileSaver is CommonJS/UMD; webpack dynamic imports expose its callable as default.
-      const [{ reportBytes }, { default: saveAs }] = await Promise.all([import('./workbook'), import('file-saver')]);
-      const bytes = await reportBytes(report);
+      const [workbook, { default: saveAs }] = await Promise.all([import('./workbook'), import('file-saver')]);
+      const forecast = supply ? await loadFutureSupply({year,quarter},config) : null;
+      const bytes = forecast ? await workbook.futureSupplyBytes(forecast) : await workbook.reportBytes(report);
+      const count = forecast ? forecast.rows.length : report.raw.length;
+      const scope = forecast ? 'future_supply_submissions' : 'quarterly_submissions';
       if (generation.current !== request) return; // Quarter changed or component unmounted while preparing the file.
-      const filename = `季度市场数据_${year}Q${quarter}.xlsx`;
-      await authorizeCriticalExport('EXPORT_DATA', 'quarterly_submissions', report.raw.length);
+      const filename = (forecast ? '未来供应表' : '存量季度总表') + `_${year}Q${quarter}.xlsx`;
+      await authorizeCriticalExport('EXPORT_DATA', scope, count);
       if (generation.current !== request) return;
       saveAs(new Blob([new Uint8Array(bytes)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
       logAction(undefined, 'EXPORT_DATA', {
-        export_type: 'quarterly_submissions', record_count: report.raw.length, latest_building_count: report.latest.length,
+        export_type: scope, record_count: count, latest_building_count: forecast?.rows.length ?? report.latest.length,
         file_name: filename, year, quarter, baseline_year: report.previous.year, baseline_quarter: report.previous.quarter,
-        export_mode: 'quarterly_market_workbook', snapshot_at: report.capturedAt, target_name: filename,
+        export_mode: forecast ? 'future_supply_workbook' : 'quarterly_market_workbook', snapshot_at: forecast?.capturedAt ?? report.capturedAt, target_name: filename,
       });
       setExportState({ key, busy: false });
     } catch (cause) {
@@ -86,34 +115,34 @@ export function QuarterlyReportPanel({ period, history }: { period: PeriodContro
     }
   }
 
-  return <div className="flex h-full min-h-0 flex-col">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col">
     <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
-      <div className="flex items-center rounded-[var(--cd-radius-md)] bg-zinc-100 p-0.5" role="tablist" aria-label="填报数据视图">
-        {([{ key: 'market', label: '市场看板' }, { key: 'raw', label: '原始记录' }] as const).map(t =>
+      <div className="flex flex-wrap items-center rounded-[var(--cd-radius-md)] bg-zinc-100 p-0.5" role="tablist" aria-label="填报数据视图">
+        {([{ key: 'market', label: '市场看板' }, { key: 'raw', label: '原始记录' }, { key: 'future', label: '未来供应' }] as const).filter(t => t.key !== 'future' || future).map(t =>
           <button type="button" key={t.key} role="tab" aria-selected={view === t.key} onClick={() => setView(t.key)}
-            className={`rounded-[var(--cd-radius-md)] px-3 py-1.5 text-sm ${view === t.key ? 'bg-white font-medium text-[var(--cd-color-brand)] shadow-sm' : 'text-zinc-500'}`}>{t.label}</button>)}
+            className={`rounded-[var(--cd-radius-md)] px-3 py-1.5 text-sm max-sm:min-h-11 ${view === t.key ? 'bg-[var(--cd-color-surface)] font-medium text-[var(--cd-color-brand)] shadow-sm' : 'text-zinc-600'}`}>{t.label}</button>)}
       </div>
-      <div className="ml-auto flex items-center gap-2">
-        <Button size="sm" variant="secondary" onClick={() => setRefresh(n => n + 1)} disabled={read.loading || configured.loading || exporting}>刷新</Button>
-        <Button size="sm" variant="secondary" onClick={() => void handleExport()} disabled={!read.data || read.loading || !!read.error || exporting}
-          title="导出所选季度全部人员的数据，包含季度环比、本季最新、原始记录和市场看板">{exporting ? '正在导出…' : '导出 Excel'}</Button>
+      <Button className="ml-auto" size="sm" variant="secondary" onClick={reload} disabled={read.loading || configured.loading || exporting}>刷新</Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {[false,true].map(supply=><Button key={String(supply)} size="sm" variant="secondary"
+          onClick={()=>void handleExport(supply)} disabled={!read.data || read.loading || !!read.error || exporting}>
+          {supply?'导出未来供应表 (.xlsx)':'导出存量季度总表 (.xlsx)'}</Button>)}
+        {exporting && <span role="status">正在导出…</span>}
       </div>
     </div>
     {error && <p role="alert" className="mb-2 text-sm text-red-700">{error}</p>}
     {read.error && <p role="alert" className="mb-2 text-sm text-red-700">数据读取失败：{read.error} <button type="button" className="underline" onClick={() => setRefresh(n => n + 1)}>重试</button></p>}
-    {view === 'market' ? <>
-      <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
-        <select aria-label="统计年份" className={control} value={year} disabled={exporting} onChange={e => setYear(Number(e.target.value))}>{years.map(y => <option key={y} value={y}>{y}年</option>)}</select>
-        <select aria-label="统计季度" className={control} value={quarter} disabled={exporting} onChange={e => setQuarter(Number(e.target.value))}>{[1, 2, 3, 4].map(q => <option key={q} value={q}>Q{q}</option>)}</select>
-        <span className="text-xs text-zinc-500">租金：元/㎡/月 · 空置率：%</span>
-        {read.data && <span className="ml-auto text-xs text-zinc-400">截至 {snapshotLabel(read.data.capturedAt)}（北京时间）</span>}
-      </div>
-      {configured.error && <p role="alert" className="mb-2 text-xs text-amber-800">默认季度读取失败，当前使用所选季度。</p>}
-      <div className="min-h-0 flex-1 overflow-auto" role="tabpanel" aria-label="市场看板">
-        {(read.loading || configured.loading) ? <p role="status" className="py-10 text-center text-sm text-zinc-500">正在读取季度数据…</p> : read.data ? <MarketDashboard report={read.data} /> : null}
+    {view === 'future' ? <React.Fragment key={key}>{future}</React.Fragment> : view === 'market' ? <>
+      <div className="min-h-0 flex-1 overflow-y-auto" role="tabpanel" aria-label="市场看板">
+        {(read.loading || configured.loading) ? <p role="status" className="py-10 text-center text-sm text-zinc-600">正在读取季度数据…</p> :
+          read.data ? <React.Fragment key={key}>
+            {allowed && <PublishQuarter report={read.data} refresh={reload}/>}
+            <Checklist report={read.data}/>
+            <MarketDashboard report={read.data}/>
+          </React.Fragment> : null}
       </div>
     </> : <>
-      <p className="mb-2 text-xs text-zinc-500">人员筛选仅影响下方记录；导出始终包含所选季度全部数据。</p>
+      <p className="mb-2 text-xs text-zinc-500">筛选仅影响下方记录，导出始终包含所选季度全部数据。</p>
       <div key={key} className="min-h-0 flex-1" role="tabpanel" aria-label="原始记录">{history}</div>
     </>}
   </div>;

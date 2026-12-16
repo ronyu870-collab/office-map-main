@@ -1,3 +1,5 @@
+const businessRead = vi.hoisted(() => vi.fn());
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: businessRead }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLogBadgeStyle, parseAuditLog } from '@/src/utils/auditTranslator';
 import { NextResponse } from 'next/server';
@@ -11,6 +13,7 @@ const row={id,title:'空置面积表',storage_path:`${building}/${id}/original.p
 const identity=(role='viewer',isImpersonating=false)=>({caller:{id:'caller',email:'synthetic@invalid.test'},effectiveRole:role,isImpersonating});
 const request=(extra='')=>new Request(`https://synthetic.invalid/api/map/sales-materials?building_id=${building}${extra}`);
 beforeEach(()=>{
+  businessRead.mockResolvedValue(true);
   vi.clearAllMocks();mocks.calls.length=0;vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://synthetic.invalid');vi.stubEnv('SUPABASE_SECRET_KEY','synthetic');
   mocks.identity.mockResolvedValue({identity:identity()});mocks.audit.mockResolvedValue(true);
   mocks.query.mockImplementation((table:string,operations:{op:string;args:unknown[]}[])=>table==='audit_complete_operation'?{data:true,error:null}:table==='buildings'?{data:{id:building,name:'测试楼宇'},error:null}:operations.some(item=>item.op==='range')?{data:[row],count:1,error:null}:{data:row,error:null});
@@ -92,6 +95,7 @@ describe('building media pilot', () => {
  const original={...row,id:pilotMaterial,storage_path:'original.docx',original_name:'楼书.docx',original_location:'cloud'};
  const pilotRequest=(extra:string,buildingId=pilotBuilding)=>new Request(`https://synthetic.invalid/api/map/sales-materials?building_id=${buildingId}&${extra}`);
  beforeEach(()=>{
+  businessRead.mockResolvedValue(true);
   vi.stubEnv('NEXT_PUBLIC_MAP_BUILDING_MEDIA_PILOT','1');
   mocks.query.mockImplementation((table:string)=>table==='audit_complete_operation'?{data:true,error:null}:({data:table==='buildings'?{id:pilotBuilding,name:'试点楼宇'}:original,error:null}));
  });
@@ -155,3 +159,15 @@ describe('building media pilot', () => {
   expect((await route.GET(request(`&material_id=${id}&download=1`))).status).toBe(403);expect(mocks.sign).not.toHaveBeenCalled();
   expect((await route.GET(request(`&material_id=${id}`))).status).toBe(200);
  });
+
+it('withholds the signed URL when access is withdrawn during lookup', async () => {
+  businessRead.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  const result = await route.GET(request('&material_id=' + id));
+  expect(mocks.sign).toHaveBeenCalled();
+  expect(result.status).toBe(403);
+  expect(await result.text()).not.toContain('signed');
+  mocks.from.mockClear();
+  businessRead.mockResolvedValueOnce(false);
+  expect((await route.GET(request())).status).toBe(403);
+  expect(mocks.from).not.toHaveBeenCalled();
+});

@@ -4,7 +4,7 @@ export async function resolveImportActor(client, userId) {
     throw new Error('正式导入必须提供 --actor-user-id，不能用工具名代替操作账号');
   }
   const { data, error } = await client.from('user_roles').select('user_id,role').eq('user_id',userId).maybeSingle();
-  if (error || !data || data.user_id.toLowerCase() !== userId.toLowerCase() || !['admin','super_admin'].includes(data.role)) {
+  if (error || !data || data.user_id.toLowerCase() !== userId.toLowerCase() || data.role !== 'admin') {
     throw new Error('导入操作账号不存在、无法核验或不是管理员；未执行资料写入');
   }
   return data.user_id;

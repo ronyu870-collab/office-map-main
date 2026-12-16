@@ -27,19 +27,4 @@ export function isDemoMode(email?: string | null): boolean {
   return _demoEmails.has(email.toLowerCase())
 }
 
-/**
- * 团队视图中需要排除的账号名称（演示/测试账号）
- * 用于 TeamSubmissionMonitor、SubmissionDetailTable 等团队汇总视图
- */
-const EXCLUDED_TEAM_NAMES = new Set([
-  '演示账号',
-  'Demo User',
-  '测试账号',
-  'Hannah Wang',
-  '王楚涵',
-])
-
-export function isExcludedFromTeamView(name?: string | null): boolean {
-  if (!name?.trim()) return false
-  return EXCLUDED_TEAM_NAMES.has(name.trim())
-}
+export { isExcludedFromTeamView } from '@/src/lib/system-config/defaults';

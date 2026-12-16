@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -132,13 +133,14 @@ try {
               { id: 'other', role: 'assistant', parts: [{ type: 'text', text: '这是另一条历史会话。' }] },
             ], evidence: [] } });
           }
+          if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [] } });
           return route.continue();
         }
         if (url.origin !== 'https://example.supabase.co') return route.abort();
         const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-        if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role: 'admin', full_name: 'Preview User', session_id: id }] });
+        if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role: 'admin', full_name: 'Preview User', session_id: id, is_offboarded: false }] });
         if (url.pathname === '/auth/v1/user') return route.fulfill({ headers, json: session.user });
         return route.fulfill({ headers, json: [] });
       });
@@ -176,7 +178,7 @@ try {
       assert.ok(await editor.evaluate(input => document.activeElement === input));
       await history.getByRole('button', { name: '保存标题' }).click();
       await history.getByRole('button', { name: '季度租金回顾', exact: true }).waitFor();
-      await page.getByRole('heading', { name: '季度租金回顾' }).waitFor();
+      if (!mobile) await page.getByRole('heading', { name: '季度租金回顾' }).waitFor();
       await search.clear();
       await history.getByRole('button', { name: conversation.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
@@ -188,10 +190,11 @@ try {
       assert.ok(await original.evaluate(element => element.scrollWidth <= element.clientWidth &&
         element.getBoundingClientRect().right <= innerWidth));
       const tableRegion = page.getByRole('region', { name: '楼层与单元分布数据表' });
-      for (const state of ['受控不披露', '来源冲突', '未核验']) await tableRegion.getByRole('cell', { name: state, exact: true }).waitFor();
+      await tableRegion.getByRole('cell', { name: '—', exact: true }).first().waitFor();
+      for (const state of ['来源冲突', '未核验']) await tableRegion.getByRole('cell', { name: state, exact: true }).waitFor();
       const methodology = page.getByRole('region', { name: '统计口径' });
       assert.equal(await methodology.isVisible(), false);
-      await page.getByText('查看口径', { exact: true }).click();
+      await page.getByText('口径与数据来源', { exact: true }).click();
       await methodology.getByText(limitation, { exact: true }).waitFor();
       const canvas = page.getByRole('img', { name: '季度与空置率趋势图' }).locator('canvas');
       await canvas.waitFor();
@@ -219,7 +222,7 @@ try {
         await page.getByText('条目依据', { exact: true }).click();
         await page.getByText('1. 示例国贸广场', { exact: true }).waitFor();
         assert.equal(await page.getByText(evidence[0].digest, { exact: true }).count(), 0);
-        await page.getByRole('button', { name: '导出 Excel' }).scrollIntoViewIfNeeded();
+        await page.getByRole('button', { name: '导出商业 Excel' }).scrollIntoViewIfNeeded();
       }
       await page.evaluate(() => document.fonts.ready);
       if (out) await page.screenshot({ path: join(out, mobile ? 'mobile-390.png' : 'desktop-1280.png') });
@@ -232,13 +235,7 @@ try {
       await history.getByRole('button', { name: ecosystem.title, exact: true }).click();
       if (mobile) await history.waitFor({ state: 'hidden' });
 
-      const modes = composer.getByRole('group', { name: '思考深度' });
-      for (const name of ['极速', '深度', '自动']) {
-        const mode = modes.getByRole('button', { name, exact: true });
-        await mode.click();
-        assert.equal(await mode.getAttribute('aria-pressed'), 'true');
-        assert.equal(await modes.locator('[aria-pressed="true"]').count(), 1);
-      }
+      assert.equal(await composer.getByRole('group', { name: '思考深度' }).count(), 0);
       const question = composer.getByRole('textbox', { name: '输入问题' });
       await composer.getByRole('button', { name: '引用', exact: true }).click();
       const mentions = composer.getByRole('listbox', { name: '快捷引用商圈或楼宇' });
@@ -265,7 +262,7 @@ try {
       await searchBuildings.click();
       await page.getByRole('table', { name: '楼宇筛选', exact: true }).waitFor();
       assert.equal(await searchBuildings.getAttribute('aria-selected'), 'true');
-      const economics = resultTabs.getByRole('tab', { name: /租期成本与 TCO 试算/ });
+      const economics = resultTabs.getByRole('tab', { name: /全租期成本/ });
       await economics.click();
       const costTabs = page.getByRole('tabpanel').getByRole('tablist', { name: '切换图表指标' });
       const effectiveRent = costTabs.getByRole('tab', { name: '折算净有效租金', exact: true });
@@ -277,7 +274,7 @@ try {
       const aggregate = expiryResult.getByRole('region', { name: '租约到期聚合' });
       await aggregate.getByText('3,100 ㎡', { exact: true }).waitFor();
       assert.equal(await resultTabs.count(), 1);
-      assert.equal(await expiryResult.getByRole('button', { name: /导出 Excel|客户版 Excel|下载图片/ }).count(), 0);
+      assert.equal(await expiryResult.getByRole('button', { name: /导出(?:商业)? Excel|客户版 Excel|下载图片/ }).count(), 0);
       const expiryTabs = expiryResult.getByRole('tablist', { name: '切换图表指标' });
       assert.equal(await expiryTabs.getByRole('tab').count(), 4);
       for (const dimension of ['到期月份', '片区', '行业', '面积段']) {

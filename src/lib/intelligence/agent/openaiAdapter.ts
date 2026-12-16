@@ -1,3 +1,4 @@
+import { emergencyPaused } from '@/src/lib/permissions/server';
 import { randomUUID } from 'node:crypto';
 import type { ResponseInput, ResponseOutputItem, Response as OpenAIResponse } from 'openai/resources/responses/responses';
 import { AGENT_TOOLS, ModelProviderError } from './modelProvider';
@@ -16,6 +17,7 @@ export function createOpenAIAdapter(): ModelAdapter {
     const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY.trim(), baseURL: 'https://api.openai.com/v1',
       maxRetries: 0, timeout: options.timeoutMs, logLevel: 'off',
       fetch: async (url, init) => {
+        if (emergencyPaused()) throw new ModelProviderError('disclosure_denied');
         const response = await fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
         httpStatus = response.status;
         return response;
@@ -101,6 +103,7 @@ export function createOpenAIAdapter(): ModelAdapter {
       return result;
     } catch (error) {
       if (signal.aborted || error instanceof Error && error.message === 'QUERY_DENIED') throw error;
+      if (error instanceof OpenAI.APIConnectionError && error.cause instanceof ModelProviderError) throw error.cause;
       if (error instanceof ModelProviderError) throw new ModelProviderError(error.code, error.budgetReason, httpStatus, response?.status);
       if (deadline.aborted || error instanceof OpenAI.APIConnectionTimeoutError) throw new ModelProviderError('timeout', undefined, httpStatus);
       if (error instanceof SyntaxError || error instanceof TypeError) throw new ModelProviderError('invalid_response', undefined, httpStatus);

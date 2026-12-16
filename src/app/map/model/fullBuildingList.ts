@@ -1,3 +1,4 @@
+import { officialVacancyPercent } from '@/src/lib/quarterly';
 import type { BuildingMetric } from '@/src/types';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import { getLatestMetric } from '@/src/utils/filterBuildings';
@@ -50,7 +51,7 @@ export function listBuildingValues(building: FullListBuilding) {
   };
 }
 export function listVacancyPercent(value: number | null) {
-  return value === null ? null : value <= 1 ? value * 100 : value;
+  return value === null ? null : officialVacancyPercent(value);
 }
 export function sortFullList(buildings: FullListBuilding[], sort: FullListSort) {
   if (sort === 'default') return buildings;

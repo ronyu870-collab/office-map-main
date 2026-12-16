@@ -40,7 +40,7 @@ describe('quarterly report panel', () => {
     render(<Panel />);
     await screen.findByText('甲级写字楼');
     expect(screen.getAllByRole('region').map(n => n.getAttribute('aria-label'))).toEqual(['甲级写字楼', '乙级写字楼', '产业园']);
-    expect(screen.getAllByRole('columnheader', { name: '2026 Q3租金' })).toHaveLength(3);
+    expect(screen.getAllByRole('columnheader', { name: '2026 Q2租金' })).toHaveLength(3);
     fireEvent.click(screen.getByRole('tab', { name: '原始记录' }));
     expect(screen.getByText('原始记录及操作日志')).toBeTruthy();
     expect(screen.getByText(/导出始终包含所选季度全部数据/)).toBeTruthy();
@@ -49,11 +49,11 @@ describe('quarterly report panel', () => {
     let reject!: (cause: Error) => void;
     vi.mocked(loadReport).mockReturnValue(new Promise((_resolve, r) => { reject = r; }));
     render(<Panel />);
-    expect(screen.getByRole('button', { name: '导出 Excel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' })).toBeDisabled();
     await act(async () => { reject(new Error('读取失败测试')); });
     expect(screen.getByRole('alert').textContent).toContain('读取失败测试');
     expect(screen.queryByText('甲级写字楼')).toBeNull();
-    expect(screen.getByRole('button', { name: '导出 Excel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' })).toBeDisabled();
   });
   it('ignores an old-quarter response that arrives after the new quarter', async () => {
     let resolveOld!: (r: Report) => void;
@@ -62,7 +62,7 @@ describe('quarterly report panel', () => {
     view.rerender(<Panel quarter={4} />);
     await screen.findByText('甲级写字楼');
     await act(async () => { resolveOld(report(3)); });
-    expect(screen.getByRole('combobox', { name: '统计季度' })).toHaveValue('4');
+    expect(screen.queryByRole('columnheader', { name: '2026 Q2租金' })).toBeNull();
     expect(screen.getAllByRole('columnheader', { name: '2026 Q4租金' })).toHaveLength(3);
   });
   it('exports the same snapshot as the dashboard once, with one audit event', async () => {
@@ -70,11 +70,11 @@ describe('quarterly report panel', () => {
     vi.mocked(loadReport).mockResolvedValue(snapshot);
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    const button = screen.getByRole('button', { name: '导出 Excel' });
+    const button = screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' });
     fireEvent.click(button); fireEvent.click(button);
     await waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1));
     expect(reportBytes).toHaveBeenCalledWith(snapshot);
-    expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度市场数据_2026Q3.xlsx');
+    expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('存量季度总表_2026Q3.xlsx');
     expect(logAction).toHaveBeenCalledTimes(1);
     expect(logAction).toHaveBeenCalledWith(undefined, 'EXPORT_DATA', expect.objectContaining({ year: 2026, quarter: 3, record_count: 1, latest_building_count: 1 }));
   });
@@ -83,7 +83,7 @@ describe('quarterly report panel', () => {
     vi.mocked(reportBytes).mockReturnValue(new Promise(r => { resolveBytes = r; }));
     const view = render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' }));
     await waitFor(() => expect(reportBytes).toHaveBeenCalledTimes(1));
     view.rerender(<Panel quarter={4} />);
     await act(async () => { resolveBytes(new Uint8Array([80, 75])); });
@@ -93,15 +93,15 @@ describe('quarterly report panel', () => {
     vi.mocked(reportBytes).mockRejectedValue(new Error('文件生成失败测试'));
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出 Excel' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('文件生成失败测试');
     expect(saveAs).not.toHaveBeenCalled(); expect(logAction).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '导出 Excel' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出存量季度总表 (.xlsx)' })).not.toBeDisabled();
   });
 });
 
 it('withholds the workbook if durable delivery authorization fails',async()=>{
   vi.mocked(authorizeCriticalExport).mockRejectedValueOnce(new Error('授权未完成'));
-  render(<Panel />);await screen.findByText('甲级写字楼');fireEvent.click(screen.getByRole('button',{name:/导出/}));
+  render(<Panel />);await screen.findByText('甲级写字楼');fireEvent.click(screen.getByRole('button',{name:/导出存量/}));
   await screen.findByText('授权未完成');expect(saveAs).not.toHaveBeenCalled();
 });

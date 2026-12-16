@@ -1,5 +1,5 @@
 import { handleAuditConsole } from '@/src/lib/intelligence/query/auditConsole';
-import { queryHttpDependencies } from '@/src/lib/intelligence/query/http';
+import { queryHttpDependencies } from '@/src/lib/intelligence/query/dependencies';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

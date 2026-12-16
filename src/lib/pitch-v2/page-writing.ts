@@ -1,21 +1,22 @@
+import { quarterlyPitchSource } from './provenance';
+import { failedPitchSlide } from './classic-generation';
 import { documentVisuals } from './document-visuals';
 import { reconcilePitchAttachments } from './attachment-facts';
 import { directorDocuments, directorSourceSections, publicDirectorSection } from './director-source';
 import type { PitchRetrievedFact } from './evidence-contract';
 import { buildVerifiedFactLedger, compactFactLedger, type VerifiedFactLedger } from './fact-ledger';
-import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
+import { isScenarioLayout, layoutGuide } from './layout-catalog';
 import { outlineEvidenceTopic, type PitchOutlinePlan } from './outline-types';
 import { pitchGroundingTables, pitchTableReferencesFact } from './chart-grounding';
-import { acceptsStructuredPage, buildStructuredPage, pendingEvidencePage, structuredPageFields } from './structured-page';
+import { acceptsStructuredPage, buildStructuredPage, structuredPageFields } from './structured-page';
 import { pitchNoteCopy, visiblePitchCopy } from './document-copy';
 import { z } from 'zod';
-import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
 import { pitchTeamLeadRole } from './business-slides';
 import { pitchCopy } from './locale';
 import { cleanPitchText } from './intake';
 import { isOfficialPitchChart } from './outline-copy';
 import { englishPitchCopy, ensureEnglishPitchContent } from './localized-copy';
-import { hasDocumentRule, officePitchContent, safeRefinedText } from './copy-guard';
+import { hasDocumentRule, officePitchContent, refineSentenceCopy } from './copy-guard';
 import { briefNameKey, pitchBudgetText } from './brief-material';
 import { publicPitchModelText, redactPitchForModel, withoutPitchPlaceholders } from './model-input';
 import type { MarkdownTranslationSource } from './markdown-deck';
@@ -79,10 +80,10 @@ const worthComparing: PageField[] = ['budget', 'fee', 'total', 'lease', 'asking'
 
 export async function preparePitchPageWriting(input: EvidenceInput & { write?: PitchEngineOptions['write']; onlySlideId?: string;
   allocationBase?: PitchPageWriting; retrievedFacts?: readonly PitchRetrievedFact[]; readReferences?: PitchReferenceReader;
-  signal?: AbortSignal; onStart?: (id: string) => void | Promise<void>; onRetry?: (id: string) => void | Promise<void>; onPageReady?: (page: OutlineSlideDraft, writing: PitchPageWriting) => void | Promise<void> }): Promise<PitchPageWriting> {
+  signal?: AbortSignal; onStart?: (id: string) => void | Promise<void>; onRetry?: (id: string, reason: PitchWriteFailureCode) => void | Promise<void>; onPageReady?: (page: OutlineSlideDraft, writing: PitchPageWriting) => void | Promise<void> }): Promise<PitchPageWriting> {
   const { buildings, write } = input;
   let plan = input.plan;
-  const directed = plan.scenario === 'general-document' && plan.documentMode !== 'faithful' && Boolean(plan.directorProfile);
+  const directed = plan.scenario === 'general-business' && plan.documentMode === 'enrich' && Boolean(plan.directorProfile);
   const merged = directed ? reconcilePitchAttachments(plan.prompt, plan.intake?.materials ?? [], plan.language) : undefined;
   const profile = plan.directorProfile;
   const sections = merged && profile ? new Map(directorSourceSections(directorDocuments(merged.prompt, merged.materials))
@@ -110,19 +111,20 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
   const officialChart = (page: OutlineSlideDraft) => office && isOfficialPitchChart(page);
   const aiCharts = (page: OutlineSlideDraft) => page.kind === 'chart-insight' && !officialChart(page)
     || page.kind === 'decision-matrix' && page.variant === 'weighted-bars';
-  const canWrite = (page: OutlineSlideDraft) => !officialChart(page)
+  const canWrite = (page: OutlineSlideDraft) => !officialChart(page) && (!writing.chartFallbacks.has(page.id) || writing.chartFallbacks.get(page.id)?.generationStatus === 'failed')
     && (!office || !outlineEvidenceTopic(page)) && !(office && page.kind === 'cost-waterfall')
     && (!plan.scenario || isScenarioLayout(plan.scenario, page.kind, page.variant) || isWrittenKind(page.kind));
   const tables = pitchGroundingTables(sources, office);
   for (const page of slides.filter(aiCharts)) {
     if (office && !write && page.kind === 'decision-matrix') continue;
-    writing.chartFallbacks.set(page.id, chartFallback(page, plan, tables, ledger));
+    const direct = chartFallback(page, plan, tables, ledger, office ? buildings : []);
+    writing.chartFallbacks.set(page.id, direct);
   }
   const finalize = () => {
     if (!input.allocationBase) allocatePageClaims(writing, slides);
     return writing;
   };
-  if (!slides.length || !write || plan.modelWithheld || !facts.length && !ledger.facts.length) return finalize();
+  if (!slides.length || !write || plan.modelWithheld) return finalize();
   const { placeholders } = redactPitchForModel('', !nonOffice);
   const safe = (value: string) => redactPitchForModel(value, !nonOffice, '', placeholders).text;
   const factKey = (fact: PageFact) => JSON.stringify([fact.field, fact.label, fact.value, fact.source.id ?? fact.source.kind, fact.source.name, fact.buildingId]);
@@ -171,7 +173,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
     signal: input.signal,
     retryable: isPitchFallbackBody,
     onStart: page => input.onStart?.(page.id),
-    onRetry: page => input.onRetry?.(page.id),
+    onRetry: (page, reason) => input.onRetry?.(page.id, reason),
     deep: page => kinds.get(page.id) ?? false,
     async attempt(group, signal, deep, retry) {
       const failures = new Map<OutlineSlideDraft, PitchWriteFailureCode>();
@@ -197,7 +199,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
           pages: group.map(page => {
             const { id, kind, variant, title, purpose, customTopic, coreClaim, evidenceIds, manualTitle, manualPurpose } = page;
             const excerpt = pageSources(page);
-            const layout = pitchLayoutCatalog[kind];
+            const layout = layoutGuide(kind);
             const styleReferences = pitchReferenceHints(references, plan.scenario, [title, purpose, customTopic].filter(Boolean).join('\n'), kind);
             return { pageId: id, kind, variant, title: safe(title), purpose: safe(purpose), coreClaim: coreClaim && safe(coreClaim),
               evidenceIds, manualTitle, manualPurpose, customTopic: customTopic && safe(customTopic),
@@ -249,6 +251,11 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
           const evidence = [...pageSources(page), ...originals, ...local];
           if (page.manualTitle) delete copy.title;
           if (page.manualPurpose) delete copy.subtitle;
+          if (page.kind === 'executive-summary') {
+            copy.metrics = scoped.facts.filter(fact => fact.modelAllowed !== false
+              && fact.label && !/[|\t]/.test(fact.value) && fact.value.length <= 44 && /[0-9]/.test(fact.value))
+              .slice(0, 4).map(fact => ({ label: [fact.subject, fact.label].filter(Boolean).join(' · '), value: fact.value }));
+          }
           const written = acceptsStructuredPage(page.kind) && buildStructuredPage(copy, {
             id: pageId, kind: page.kind, variant: page.variant, title: page.title, subtitle: page.manualPurpose ? page.purpose : undefined,
           }, { ledger: scoped, sources: evidence, language: plan.language, internal: nonOffice, allowOfficeTerms: directed });
@@ -263,7 +270,7 @@ export async function preparePitchPageWriting(input: EvidenceInput & { write?: P
         if (matching.length) {
           selection.set(pageId, new Set(matching));
           writing.engineMode = 'ai';
-        } else if (factIds.length) reject(page);
+        } else reject(page);
       }
       return failures;
     },
@@ -298,7 +305,20 @@ function sourceTexts(plan: PitchOutlinePlan, office: boolean) {
 }
 
 function chartFallback(draft: OutlineSlideDraft, plan: PitchOutlinePlan, tables: ReturnType<typeof pitchGroundingTables>,
-  ledger: VerifiedFactLedger): PitchSlide {
+  ledger: VerifiedFactLedger, buildings: readonly PitchBuilding[]): PitchSlide {
+  if (draft.kind === 'chart-insight' && /净有效租金|effective rent/i.test(draft.title)
+    && buildings.length > 1 && buildings.length <= 8 && buildings.every(row => row.effectiveRent != null)
+    && new Set(buildings.map(row => row.quarterLabel)).size === 1) {
+    const tr = (zh: string, en: string) => pitchCopy(plan.language, zh, en);
+    const name = tr('净有效租金', 'Net effective rent');
+    const unit = tr('元/㎡/月', 'CNY/m²/month');
+    const values = buildings.map(row => row.effectiveRent!);
+    const lowest = buildings[values.indexOf(Math.min(...values))];
+    return { id: draft.id, title: draft.title, kind: 'chart-insight', variant: 'wide-chart',
+      chart: { type: 'bar', unit, categories: buildings.map(row => row.name), series: [{ name, values }] },
+      insights: [{ heading: tr('最低租金', 'Lowest rent'), body: `${lowest.name} · ${lowest.effectiveRent} ${unit}` }],
+      ...quarterlyPitchSource(buildings, plan.language, 'building') };
+  }
   const ids = new Set(draft.evidenceIds);
   const related = ledger.facts.filter(fact => ids.has(fact.id));
   const topics = [draft.title, draft.purpose, draft.coreClaim, draft.customTopic].filter(Boolean).join(' ').normalize('NFKC').toLowerCase();
@@ -324,7 +344,7 @@ function chartFallback(draft: OutlineSlideDraft, plan: PitchOutlinePlan, tables:
         name, values: Object.fromEntries(values.flatMap((value, index) => value ? [[columns[index].key, value]] : [])),
       })) };
   }
-  return pendingEvidencePage(draft, plan.language);
+  return failedPitchSlide(draft, plan.language);
 }
 
 function orderedFacts(draft: OutlineSlideDraft, writing: PitchPageWriting, buildings: readonly PitchBuilding[]) {
@@ -395,53 +415,6 @@ const openHeadings = [
   ['指标与核对口径', 'Metrics and definitions'], ['风险与处置', 'Risks and responses'],
   ['经验与改进', 'Lessons and improvements'],
 ] as const;
-const confirmationItems: Partial<Record<PageField, ReadonlyArray<readonly [string, string, string, string]>>> = {
-  outcome: [
-    ['核对实际成果', 'Verify results', '对照本期目标和实际完成量', 'Match actual results to the period targets'],
-    ['验收依据', 'Acceptance evidence', '补充验收记录或交付清单', 'Attach sign-off or delivery records'],
-  ],
-  decision: [
-    ['需拍板事项', 'Decision required', '列清需要批准的事项及取舍条件', 'Identify the approval and its trade-offs'],
-    ['批准时点', 'Approval timing', '确认审批人与最晚决策日期', 'Confirm the approver and decision deadline'],
-  ],
-  blocker: [
-    ['影响范围', 'Impact', '确认受阻的交付和受影响团队', 'Identify affected deliveries and teams'],
-    ['处置与跟进', 'Mitigation', '确定处置负责人和复核节点', 'Assign the response owner and review point'],
-  ],
-  lesson: [
-    ['适用范围', 'Where to apply it', '确认哪些团队适用同一改进做法', 'Identify teams that can adopt the same change'],
-    ['改进验证', 'Verify improvement', '明确用哪项结果检验改进是否有效', 'Choose the measure that will test the change'],
-  ],
-  period: [
-    ['工作安排', 'Work plan', '明确交付物、负责人和交接顺序', 'Confirm deliverables, owners and handoff order'],
-    ['验收节点', 'Acceptance point', '补充到期时间和验收条件', 'Confirm due dates and acceptance criteria'],
-  ],
-  resource: [
-    ['资源缺口', 'Resource gap', '确认所缺人员或预算及所需时段', 'Confirm the staffing or budget gap and timing'],
-    ['审批条件', 'Approval conditions', '说明对交付的影响及可用替代安排', 'State the delivery impact and available alternatives'],
-  ],
-  action: [
-    ['行动负责人', 'Action owner', '将每项行动交给明确的负责人', 'Assign a named owner to each action'],
-    ['关闭条件', 'Close-out criteria', '确认提交要求、完成时间和回查方式', 'Confirm what to submit, when and how it will be checked'],
-  ],
-  member: [
-    ['责任分工', 'Responsibilities', '确认各条线的主责人与交付边界', 'Confirm workstream owners and scope'],
-    ['交接联系人', 'Handoff contacts', '补充跨团队对接人和升级渠道', 'Name cross-team contacts and escalation routes'],
-  ],
-  metric: [
-    ['统计范围', 'Measurement scope', '注明指标的分母、单位和统计期间', 'Record denominators, units and reporting period'],
-    ['核对实际值', 'Verify actuals', '核对原始记录与汇报数值', 'Reconcile reported figures with the underlying records'],
-  ],
-  option: [
-    ['备选方案', 'Available options', '确认可执行的方案及适用条件', 'Confirm viable options and their conditions'],
-    ['比较标准', 'Decision criteria', '用同一成本和交付口径比较方案', 'Use the same cost and delivery basis across options'],
-  ],
-  scope: [
-    ['交付范围', 'Scope', '确认本轮交付边界和排除项', 'Agree what is in and out of scope'],
-    ['验收标准', 'Acceptance criteria', '明确由哪方验收及判定条件', 'Confirm who signs off and on what criteria'],
-  ],
-};
-
 function specificPageTitle(draft: OutlineSlideDraft, slide: PitchSlide, language?: Parameters<typeof pitchCopy>[0]) {
   if (draft.manualTitle || draft.customTopic || draft.manualPurpose || draft.title !== draft.purpose) return;
   if (!openHeadings.some(([zh, en]) => [zh, en, `${zh} / ${en}`].includes(draft.title))) return;
@@ -524,7 +497,6 @@ function allocatePageClaims(writing: PitchPageWriting, slides: OutlineSlideDraft
 function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, buildings: readonly PitchBuilding[]) {
   const language = writing.evidence.plan.language;
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
-  const pending = tr('待补充', 'To confirm');
   const label = (field: PageField) => pageFieldLabel(field, language);
   const heading = (fact: PageFact) => {
     const provided = fact.label;
@@ -617,19 +589,14 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     return source;
   };
   const base = { id: draft.id, title: draft.title };
-  const metricValues = () => hits(['metric', 'outcome', 'rent', 'vacancy', 'area', 'availability'])
+  // Values in a KPI card may also have appeared in earlier narrative pages.
+  const metricValues = () => considered.filter(fact => ['metric', 'outcome', 'rent', 'vacancy', 'area', 'availability'].includes(fact.field))
     .filter(fact => !optionRecords.has(fact.record) && fact.value.length <= 36 && isPitchMetricValue(fact.value));
 
   const references = () => {
     const pages = [...new Set(considered.flatMap(fact => allocated?.get(fact.id) ?? []))].slice(0, 2);
     return pages.length ? [{ heading: tr('详见', 'See also'), body: pages.join(' · ') }] : [];
   };
-  const extendedInternal = isNonOfficePitchScenario(writing.evidence.plan.scenario) && writing.evidence.plan.slides.length >= 7;
-  function openItems(gap: PageField) {
-    return (confirmationItems[gap] ?? confirmationItems.evidence ?? confirmationItems.scope ?? []).map(([zh, en, detail, english]) =>
-      ({ heading: tr(zh, en), body: tr(detail, english) }));
-  }
-
   function relevantResponses() {
     const pairs = group(['blocker', 'lesson', 'need'], 4).flatMap(row => {
       const issue = first(row, 'blocker', 'lesson', 'need');
@@ -649,7 +616,7 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     });
   }
 
-  function fallback(gap: PageField): SlideOf<'freeform' | 'key-points'> {
+  function fallback(): SlideOf<'freeform' | 'key-points'> {
     used.clear();
     usedText.clear();
     const recordKeys: PageField[] = ['member', 'option', 'stage', 'stream', 'client', 'project', 'market', 'need'];
@@ -661,14 +628,7 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
       return [{ heading: take(title, 68) ?? heading(title), body: details.map(fact => take(fact)!).join(' · ') }];
     });
     const selected = [...paired, ...notes(facts.filter(fact => !usedText.has(fact.value)), 3 - paired.length)];
-    const related = references();
-    if (extendedInternal && selected.length < 2) {
-      return { ...base, kind: 'key-points', variant: 'numbered-brief', points: [
-        ...selected, ...openItems(gap), ...related,
-      ].slice(0, 4) };
-    }
-    if (selected.length) selected.push({ heading: label(gap), body: pending });
-    else selected.push(...(related.length ? related : [{ heading: label(gap), body: pending }]));
+    if (!selected.length) return failedPitchSlide(base, language);
     return { ...base, kind: 'freeform', variant: 'two-column-story', sections: selected };
   }
 
@@ -677,16 +637,24 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
     switch (kind) {
       case 'freeform':
       case 'key-points': {
+        if (draft.id === 'team') {
+          const people = group(['member']).flatMap(record => {
+            const name = field(record, 'member', 42);
+            const role = field(record, 'role', 42);
+            const job = field(record, 'job', 42);
+            if (!name || !role && !job) return [];
+            return [{ heading: name, body: [role, job].filter(Boolean).join(' · '), lead: pitchTeamLeadRole.test(role ?? '') }];
+          }).sort((a, b) => Number(b.lead) - Number(a.lead));
+          if (people.length) return { ...base, kind: 'key-points', variant: 'structured-grid',
+            points: people.slice(0, 5).map(({ heading, body }) => ({ heading, body })) };
+        }
         const pairs = relevantResponses();
         const paired = isNonOfficePitchScenario(writing.evidence.plan.scenario) && draft.id === 'constraints'
           ? pairs.slice(0, 2).flatMap(({ issue, response }) => [asNote(issue), asNote(response)]) : responseNotes(pairs);
-        const selected = [...paired, ...notes(facts, 4 - paired.length)];
+        const ordered = draft.id === 'case'
+          ? [...considered.filter(fact => fact.field === 'outcome'), ...facts] : facts;
+        const selected = [...paired, ...notes(ordered, 4 - paired.length)];
         if (!selected.length) return;
-        if (facts.every(fact => fact.field === 'focus')) {
-          selected.splice(3);
-          selected.push({ heading: label(facts[0].focusOn ?? 'evidence'), body: pending });
-        }
-        if (extendedInternal && selected.length === 1) selected.push(...openItems(preferredPageFields(draft)[0]));
         if (kind === 'freeform' && !paired.length
           && (selected.length > 1 || !isNonOfficePitchScenario(writing.evidence.plan.scenario))) {
           return { ...base, kind, variant: draft.copySource === 'ai' ? draft.variant as SlideOf<'freeform'>['variant'] : 'two-column-story',
@@ -705,7 +673,8 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         const actions = notes(hits(['action', 'decision']), 2);
         const gaps = Number(metrics.length === 0) + Number(rationale.length === 0) + Number(actions.length === 0);
         if (verdict && gaps <= 1) {
-          return { ...base, kind, variant: draft.variant as SlideOf<'executive-summary'>['variant'], verdict, metrics, rationale, actions,
+          return { ...base, kind, variant: draft.variant as SlideOf<'executive-summary'>['variant'],
+            verdict, metrics, rationale, actions,
             partialEvidence: metrics.length < 2 || rationale.length < 2 || !actions.length ? true : undefined };
         }
         used.clear();
@@ -715,7 +684,6 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         const proof = internal ? first(considered, 'outcome', 'metric') : undefined;
         const available = notes(distinct([decision, proof, ...facts].filter(fact => fact !== undefined), fact => fact.value), 4);
         if (!available.length) return;
-        if (!decision && available.length < 4) available.push({ heading: label('decision'), body: pending });
         const related = references();
         if (available.length === 1 && related.length) available.push(...related);
         return internal
@@ -728,17 +696,18 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         const period = first(facts, 'period');
         const hasSummary = writing.evidence.plan.slides.some(slide => slide.kind === 'executive-summary');
         const anchor = hasSummary ? period : first(facts, 'decision', 'period', 'outcome');
-        return { ...base, kind, variant: draft.variant as SlideOf<'kpi-showcase'>['variant'], metrics,
-          conclusion: take(anchor) ?? pending };
+        const conclusion = take(anchor);
+        if (!conclusion) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'kpi-showcase'>['variant'], metrics, conclusion };
       }
       case 'decision-matrix': {
         const conclusion = take(first(facts, 'decision'));
         const pillars = notes(hits(['blocker', 'action', 'need', 'option', 'outcome', 'benefit', 'consideration']), 3);
-        if (pillars.length < 3) return;
-        return { ...base, kind, variant: 'three-pillar-verdict', conclusion: conclusion ?? pending, pillars };
+        if (!conclusion || pillars.length < 3) return;
+        return { ...base, kind, variant: 'three-pillar-verdict', conclusion, pillars };
       }
       case 'timeline': {
-        const milestones = group(['checkpoint', 'action', 'task', 'deliverable'], 6).flatMap(row => {
+        const milestones = group(['checkpoint', 'action', 'task', 'deliverable'], 5).flatMap(row => {
           const task = first(row, 'checkpoint', 'action', 'task', 'deliverable');
           const period = field(row, 'period', 35) ?? field(row, 'timing', 35) ?? field(row, 'end', 35);
           if (!task || !period) return [];
@@ -777,10 +746,11 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           ? { ...row, fee: tr('待核对', 'Verify fee') } : row);
         if (stages.length < 2) return;
         const commitments = notes(hits(['commitment']), 3);
+        if (!commitments.length) return;
         const totalValue = take(first(facts, 'total'), 72);
         return { ...base, kind, variant: draft.variant as SlideOf<'fee-structure'>['variant'], rows: stages,
           basis: take(first(facts, 'basis'), 115), totalLabel: totalValue ? label('total') : undefined, totalValue,
-          commitments: commitments.length ? commitments : [{ heading: label('commitment'), body: pending }],
+          commitments,
         };
       }
       case 'scenario-options': {
@@ -814,7 +784,7 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         });
         const featured = editorial || records[0];
         return { ...base, kind, variant: editorial ? 'editorial-case' : 'track-record',
-          ...(editorial ? { image: colliersDefaultMedia('brand-rings') }
+          ...(editorial ? { image: undefined }
             : records.length > 1 && { records: records.map(({ client, highlight, location, service, scale }) => ({ client, highlight, location, service, scale })) }),
           client: featured.client, outcome: featured.highlight,
           facts: [{ label: label('location'), value: featured.location }, { label: label('scope'), value: featured.service },
@@ -864,10 +834,11 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
         const trends = distinct(marketFacts.filter(fact => fact.field === 'trend'), fact => fact.value).slice(0, 4).map(fact => ({
           trend: take(fact)!, impact: field(recordOf(marketFacts, fact), 'impact', 60) ?? heading(fact),
         }));
-        if (metrics.length < 3 || submarkets.length < 2 || trends.length < 2) return;
+        const takeaway = take(first(facts, 'decision'), 94);
+        if (!takeaway || metrics.length < 3 || submarkets.length < 2 || trends.length < 2) return;
         return { ...base, kind, variant: draft.variant as SlideOf<'market-overview'>['variant'],
           periodLabel: quarter ?? take(first(facts, 'period'), 55), metrics, submarkets, trends,
-          takeaway: take(first(facts, 'decision'), 94) ?? pending };
+          takeaway };
       }
       case 'project-highlights': {
         const namedRecords = facts.filter(fact => fact.field === 'project' && fact.source.kind !== 'building');
@@ -885,9 +856,9 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           return details ? { heading: take(fact, 48) ?? label('strength'), body: details }
             : asNote(fact);
         });
-        if (!projectName || specs.length < 3 || highlights.length < 3) return;
-        return { ...base, kind, variant: draft.variant as SlideOf<'project-highlights'>['variant'], projectName, positioning: positioning ?? pending,
-          specs, highlights, image: row?.photoSrc ? { src: row.photoSrc, alt: row.name } : colliersDefaultMedia('brand-rings') };
+        if (!projectName || !positioning || specs.length < 3 || highlights.length < 3) return;
+        return { ...base, kind, variant: draft.variant as SlideOf<'project-highlights'>['variant'], projectName, positioning,
+          specs, highlights, image: row?.photoSrc ? { src: row.photoSrc, alt: row.name } : undefined };
       }
       case 'value-proposition': {
         const pairs = relevantResponses();
@@ -902,17 +873,18 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
           if (!selected.length) return;
           return { ...base, kind: 'key-points', variant: 'anchor-split', points: [...selected, ...notes(hits(['impact', 'blocker', 'response', 'lesson', 'action']), 4 - selected.length)] };
         }
+        const commitment = take(first(facts, 'commitment'), 110);
+        if (!commitment) return;
         const demands = pairs.map(({ issue, response }) => ({ need: take(issue)!, response: take(response)! }));
         return { ...base, kind, variant: draft.variant as SlideOf<'value-proposition'>['variant'],
           clientContext: take(first(facts, 'context', 'scope', 'goal'), 110) ?? dash, demands, pillars,
-          commitment: take(first(facts, 'commitment'), 110) ?? pending };
+          commitment };
       }
     }
   }
 
   if (!isWrittenKind(draft.kind)) return;
-  const gap = ['freeform', 'key-points'].includes(draft.kind) ? preferredPageFields(draft)[0] : gaps[draft.kind];
-  let authored = construct() ?? fallback(gap);
+  let authored = construct() ?? fallback();
   const manual = authoredOutlinePurpose(draft);
   if (manual && !usedText.has(manual) && manual !== authored.subtitle
     && (!isNonOfficePitchScenario(writing.evidence.plan.scenario) || !officePitchContent.test(manual))) {
@@ -923,10 +895,20 @@ function pageFromEvidence(draft: OutlineSlideDraft, writing: PitchPageWriting, b
   }
   const title = specificPageTitle(draft, authored, language);
   if (title) authored = { ...authored, title };
-  const gapNote = authored.kind === 'executive-summary' && (!authored.metrics.length || !authored.actions.length || !authored.rationale.length)
-    ? tr('待核验：', 'Verify: ') + label(!authored.metrics.length ? 'metric' : !authored.rationale.length ? 'evidence' : 'action')
-    : undefined;
-  return { page: { ...authored, sourceNote: [sourceNote(authored), gapNote].filter(Boolean).join(' · ') || undefined }, used };
+  const note = sourceNote(authored);
+  // Project reports cite the supplied documents. Their KPIs have no quarterly
+  // property-market attribution, even when the source includes a reporting date.
+  if (isNonOfficePitchScenario(writing.evidence.plan.scenario)) return { page: { ...authored, sourceNote: note }, used };
+  const measures = shownFacts(authored, used).filter(fact => /\d/u.test(fact.value)
+    && ['rent', 'asking', 'fee', 'vacancy', 'area', 'availability', 'supply', 'metric', 'total', 'trend'].includes(fact.field));
+  const basis = measures.map(fact => ({
+    provenance: fact.source.provenance ?? (['asking', 'fee'].includes(fact.field) && fact.source.kind !== 'knowledge' ? 'user_quote' as const : 'unverified' as const),
+    quarterLabel: fact.period,
+  }));
+  const kind = measures.some(fact => fact.marketUse) ? 'market' : measures.some(fact => fact.source.kind === 'building') ? 'building' : undefined;
+  const plainNote = basis.length && note?.startsWith(tr('資料', 'Sources') + ' · ')
+    ? note.slice(tr('資料', 'Sources').length + 3) : note;
+  return { page: { ...authored, ...quarterlyPitchSource(basis, writing.evidence.plan.language, kind, plainNote) }, used };
 }
 
 export function writePitchPage(
@@ -938,9 +920,12 @@ export function writePitchPage(
   if (structured) {
     structured.marketUses.forEach(use => recordMarket?.(use));
     markAi?.(draft.id);
-    const source = structured.marketUses.length
-      ? pitchCopy(writing.evidence.plan.language, '高力国际正式季度数据', 'Colliers official quarterly data') : undefined;
-    return { ...structured.page, sourceNote: [source, structured.page.sourceNote].filter(Boolean).join(' · ') || undefined };
+    const { market, plan } = writing.evidence;
+    if (!market || !structured.marketUses.length) return structured.page;
+    // A prose page can combine market references with brief-supplied values.
+    // The dedicated market renderer carries the official attribution for locked data.
+    const provenance = market.provenance === 'official_locked' ? 'unverified' : market.provenance;
+    return { ...structured.page, ...quarterlyPitchSource([{ ...market, provenance }], plan.language, 'market', structured.page.sourceNote) };
   }
   if (writing.chartFallbacks.has(draft.id)) return writing.chartFallbacks.get(draft.id);
   if (!isWrittenKind(draft.kind)) return;
@@ -994,7 +979,7 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
     const results = await Promise.all(batches.map(async ({ target, pages }) => {
       try {
         const output = pitchDocumentTranslationSchema.parse(await write({
-          stage: 'document-translation', scenario: 'general-document', language: target,
+          stage: 'document-translation', scenario: 'general-business', language: target,
           brief: JSON.stringify({ pages: pages.map(({ pageId, title, body }) => ({ pageId, title, body })) }),
         }));
         const requested = new Set(pages.map(({ pageId }) => pageId));
@@ -1010,8 +995,8 @@ export async function translateDocumentPages(slides: PitchSlide[], sources: Read
       if (bilingual && hasDocumentRule(value)) return;
       const boundary = { language: locale, propertyEvidence: source } as const;
       return value.trim() === source.trim()
-        ? safeRefinedText(value, '', max, source, boundary)
-        : safeRefinedText(value, source, max, undefined, boundary);
+        ? refineSentenceCopy(value, '', max, source, boundary)
+        : refineSentenceCopy(value, source, max, undefined, boundary);
     };
     const translatedPages = new Set<string>();
     let addedPages = 0;

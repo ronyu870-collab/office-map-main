@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+import { usePermissionContext } from '@/src/lib/system-config/client';
+import { evaluatePermission } from '@/src/lib/permissions';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
@@ -22,11 +24,12 @@ const value = (text: unknown) => text === null || text === undefined || text ===
 export function LeaseExpiryWorkspace() {
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
-  const permitted = status === 'authenticated' && session?.role === 'admin' && !isImpersonating;
+  const permissions = usePermissionContext(session?.role);
+  const permitted = status === 'authenticated' && !isImpersonating && evaluatePermission(permissions, 'lease_expiry');
   return <WorkspaceShell className="h-[100dvh]" header={<AppHeader title="预计到期线索" />}>
     <div className="h-full overflow-y-auto overscroll-contain">
     {permitted && session ? <LeaseExpiryReviewPanel key={session.user.id} token={session.session.access_token} /> :
-      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '请使用管理员本人账号查看到期线索。'}</p><Link className="mt-4 inline-flex min-h-11 items-center underline" href="/">返回首页</Link></div>}
+      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '当前账号无权查看到期线索。'}</p><Link className="mt-4 inline-flex min-h-11 items-center underline" href="/">返回首页</Link></div>}
     </div>
   </WorkspaceShell>;
 }

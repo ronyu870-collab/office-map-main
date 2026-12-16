@@ -26,3 +26,14 @@ it('flags labeled quantities lacking units beside other confident fields', () =>
   expect(result.values.map(v=>v.field)).toEqual(['company']);
   expect(result.notes).toHaveLength(2);
 });
+
+it('uses enabled demand aliases while omitting inactive terms from pasted records', () => {
+  const types = [
+    { name: '新租' as const, aliases: ['首次入驻'], enabled: true },
+    { name: '续租' as const, aliases: ['续约'], enabled: false },
+  ];
+  const value = (term: string) => parseLeasePaste('需求类型：' + term, buildings, now, types).values.find(v => v.field === 'demand_type');
+  expect(value('首次入驻')?.value).toBe('新租');
+  expect(value('续租')).toBeUndefined();
+  expect(value('续约')).toBeUndefined();
+});

@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { createAdminSessionGuard } from '@/src/lib/intelligence/adminSession';
-import { readStackingSnapshot } from '@/src/lib/stacking-plan/readSnapshot';
+import { managementClient } from '@/src/app/api/admin/managementAccess';
+import { readRequestedFloors, requestSchema } from '@/src/lib/stacking-plan/initialization';
+import { readQuarterlyReference, readStackingSnapshot } from '@/src/lib/stacking-plan/readSnapshot';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -40,7 +42,12 @@ async function authorize(request: NextRequest): Promise<Authorized | Failure> {
     return { response: reply({ error: '仅真实管理员可访问 Stacking Plan' }, 403) };
   }
   try {
-    const guard = await createAdminSessionGuard(request, client);
+    if (!await managementClient(request)) return { response: reply({ error: '管理权限已变更' }, 403) };
+    const sessionGuard = await createAdminSessionGuard(request, client);
+    const guard = async () => {
+      await sessionGuard();
+      if (!await managementClient(request)) throw new Error('MANAGEMENT_DENIED');
+    };
     return { client, actorId: identity.identity.caller.id, guard };
   } catch {
     return { response: reply({ error: '管理员身份或会话无法通过校验' }, 403) };
@@ -67,6 +74,7 @@ async function getId(context: RouteContext) {
 }
 function databaseUnavailable(error: unknown) {
   console.error('[stacking-plan] database operation failed', error);
+  if (error instanceof Error && error.message === 'MANAGEMENT_DENIED') return reply({ error: '管理权限已变更' }, 403);
   return reply({ error: '楼宇堆叠图读取或保存失败，请稍后重试' }, 503);
 }
 
@@ -101,7 +109,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       if (fileError || !file) return databaseUnavailable(fileError ?? new Error('Missing original'));
       await guard();
       const extension = ORIGINAL_MIMES[source.evidence_mime as string] ?? 'bin';
-      return withCriticalAudit(client,{user_id:actorId,action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD',module:'stacking-plan',target_table:'stacking_plan_sources',target_id:source.id,details:{entry:'stacking_plan',building_id:id,source_id:source.id,source_sha256:source.evidence_sha256,version_recorded_at:source.evidence_uploaded_at,phase:'download_requested'}},'stacking-plan/original',async record=>{ await guard();record({phase:'download_response_prepared',byte_count:file.size}); return new NextResponse(await file.arrayBuffer(), { headers: {
+      return withCriticalAudit(client,{user_id:actorId,action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD',module:'stacking-plan',target_table:'stacking_plan_sources',target_id:source.id,details:{entry:'stacking_plan',building_id:id,source_id:source.id,source_sha256:source.evidence_sha256,version_recorded_at:source.evidence_uploaded_at,phase:'download_requested'}},'stacking-plan/original',async record=>{ const bytes = await file.arrayBuffer(); await guard();record({phase:'download_response_prepared',byte_count:file.size}); return new NextResponse(bytes, { headers: {
         ...HEADERS, 'Content-Type': 'application/octet-stream',
         'Content-Disposition': 'attachment; filename="stacking-original.' + extension + '"',
         'X-Content-Type-Options': 'nosniff',
@@ -111,9 +119,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
     if (buildingError) return databaseUnavailable(buildingError);
     if (!building) return reply({ error: '楼宇不存在' }, 404);
 
-    const snapshot = await readStackingSnapshot(client, id, request.signal);
+    const [snapshot, quarterly] = await Promise.all([
+      readStackingSnapshot(client, id, request.signal),
+      readQuarterlyReference(client, id, request.signal),
+    ]);
     await guard();
-    return reply({ building, ...snapshot });
+    return reply({ building, ...snapshot, ...quarterly });
   } catch (error) {
     return databaseUnavailable(error);
   }
@@ -263,6 +274,33 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
     const input: unknown = await request.json().catch(() => null);
     const body = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    if (body.action === 'create_tower' || body.action === 'import_units') {
+      const parsed = requestSchema.safeParse(body);
+      if (!parsed.success) return reply({ error: '请核对楼座、楼层与单元信息' }, 422);
+      const operation = parsed.data;
+      if (operation.action === 'create_tower' &&
+          !readRequestedFloors(operation.start, operation.end, operation.skip).length) {
+        return reply({ error: '起止楼层与跳过楼层无法生成有效楼层' }, 422);
+      }
+      const operator = await managementClient(request);
+      if (!operator) return reply({ error: '管理员权限已失效' }, 403);
+      await guard();
+      // The database checks the operator's role and records the audit in the same transaction.
+      const { data, error } = await operator.rpc('stacking_plan_initialize_v1', {
+        p_building_id: id, p_request: operation,
+      });
+      if (error?.code === '42501') return reply({ error: '管理员权限已失效' }, 403);
+      if (error?.code === 'P0002') return reply({ error: '楼宇不存在' }, 404);
+      if (error?.code === '23505' || error?.code === '40001') {
+        return reply({ error: '楼座、楼层面积或单元与现有记录冲突，请刷新后核对' }, 409);
+      }
+      if (error?.code === '22023' || error?.code === '23514') {
+        return reply({ error: '请核对楼座、楼层与单元信息' }, 422);
+      }
+      if (error) return databaseUnavailable(error);
+      await guard();
+      return reply({ result: data }, 201);
+    }
     if (body.action !== 'export' || !['xlsx','png','svg'].includes(String(body.format))) {
       return reply({ error: '无效的导出类型' }, 400);
     }

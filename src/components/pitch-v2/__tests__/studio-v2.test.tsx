@@ -9,6 +9,7 @@ import { pitchCostWan } from '@/src/lib/pitch-v2/themes';
 import { checkPitchBeforeSend } from '@/src/lib/pitch-v2/executive-critic';
 import { presentationPageFromSlide } from '@/src/lib/pitch-v2/presentation';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
+import { PITCH_PDF_ATTEMPT_HEADER, PITCH_PDF_JOB_HEADER } from '@/src/lib/pitch-v2/pdf-export-protocol';
 import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 import { PitchWorkbench } from '../PitchWorkbench';
 
@@ -52,12 +53,12 @@ describe('方案工作台', () => {
     const prompt = await screen.findByLabelText('演示需求');
     vi.useFakeTimers();
     fireEvent.change(prompt, { target: { value: '为律所拟选址提案。' } });
-    fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
-    expect(screen.getByRole('button', { name: '正在阅读资料…' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
+    expect(screen.getByRole('button', { name: '正在整理大纲…' })).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
-    expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
-    expect(screen.getByRole('button', { name: '查看蓝图' })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('生成时间较长，草稿已保留');
+    expect(screen.getByRole('button', { name: '生成大纲' })).toBeEnabled();
   });
 
   it('下载响应体挂起时解除按钮锁定，并在卸载时中止后续下载', async () => {
@@ -70,6 +71,7 @@ describe('方案工作台', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(screen.getByRole('alert')).toHaveTextContent('请求超时，请稍后重试。');
     expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
     expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -79,6 +81,94 @@ describe('方案工作台', () => {
     await act(async () => {});
     expect(signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('PDF 排队超过 60 秒仍可轮询，短时服务故障后继续回收同一任务', async () => {
+    let polls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer test-session');
+      if (init?.method === 'GET') {
+        expect(headers.get(PITCH_PDF_JOB_HEADER)).toBe('pdf-fixture');
+        polls++;
+        if (polls === 2) return Response.json({ error: '暂时不可用' }, { status: 503 });
+        if (polls >= 28) return Response.json({ state: 'ready', completed: 19, total: 19 });
+        return Response.json({ state: 'rendering', completed: 6, total: 19 });
+      }
+      if (headers.get(PITCH_PDF_JOB_HEADER)) {
+        expect(headers.get(PITCH_PDF_JOB_HEADER)).toBe('pdf-fixture');
+        return new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="test.pdf"' } });
+      }
+      expect(headers.get(PITCH_PDF_ATTEMPT_HEADER)).toMatch(/^[a-f0-9-]{36}$/);
+      return Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pdf-fixture');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+      fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('PDF 正在排队…')).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
+      expect(screen.getByText('已生成 6 / 19 页…')).toBeVisible();
+      expect(click).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+      expect(createUrl).toHaveBeenCalledOnce();
+      expect(click).toHaveBeenCalledOnce();
+      expect(revokeUrl).toHaveBeenCalledWith('blob:pdf-fixture');
+      expect(screen.getByRole('button', { name: '下载 PDF' })).toBeEnabled();
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2);
+    } finally {
+      createUrl.mockRestore();
+      revokeUrl.mockRestore();
+      click.mockRestore();
+    }
+  });
+
+  it('带导航的工作台在导出菜单关闭后仍展示 PDF 排队、页数和下载进度', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ state: 'rendering', completed: 6, total: 19 }))
+      .mockResolvedValueOnce(Response.json({ state: 'ready', completed: 19, total: 19 }))
+      .mockImplementationOnce(() => new Promise(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const { unmount } = render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} navigation={<nav>工作台</nav>} />);
+    const menu = screen.getByText('一键导出');
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole('button', { name: 'PDF' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(menu.closest('details')).not.toHaveAttribute('open');
+    expect(screen.getByText('PDF 正在排队…')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText('已生成 6 / 19 页…')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText('PDF 已生成，正在下载…')).toBeVisible();
+    expect(fetchMock.mock.calls[3][1]?.method).toBe('POST');
+    unmount();
+    await act(async () => {});
+  });
+
+  it('PDF 任务失败后显示重试并发起新的队列任务', async () => {
+    const attempts: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      if (init?.method === 'GET') return Response.json({ state: 'failed', completed: 0, total: 19 });
+      attempts.push(new Headers(init?.headers).get(PITCH_PDF_ATTEMPT_HEADER)!);
+      return Response.json({ job: 'pdf-fixture', state: 'queued', completed: 0, total: 19 }, { status: 202 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.useFakeTimers();
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PDF' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByRole('alert')).toHaveTextContent('PDF 生成未完成');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]).not.toBe(attempts[1]);
   });
 
   it('执行摘要输入中文时保留焦点，切换十套配色和排法后保留内容', async () => {
@@ -95,8 +185,8 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['高力官方', '国际咨询墨翠', '投行黑曜陶土', '瑞士石板', '科技浅银蓝', '城市暮色深蓝', '律所大理石', '洁净生命绿', '现代人才暖杏', '暖石金画册'];
-    let current = '暖石金画册';
+    const choices = ['高力浅雾', '浅青石韵', '柔沙画册', '暖雅米白'];
+    let current = '暖雅米白';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));
       const palette = within(screen.getByRole('group', { name: '方案配色' }));
@@ -162,11 +252,11 @@ describe('方案工作台', () => {
     expect(screen.getByRole('img', { name: /^CBD$/ }).querySelector('polygon')).toBeInTheDocument();
   });
 
-  it('四组页面菜单能添加全部二十九种模板并切到新页', () => {
+  it('四组页面菜单能添加十二种商业模板并切到新页', () => {
     const sample = createSampleSiteSelectionDeck();
     render(<PitchStudioV2Preview initialDeck={sample} />);
-    const names = ['方案封面', '方案目录', '章节扉页', '项目理解与优势', '关键要点', '执行时间轴', '跨条线协同', '专属团队', '图表洞察', '市场概览', '指标大屏', '决策矩阵', '三情景策略', '项目亮点', '楼宇精讲',
-      '多楼画廊', '业绩案例卡', '候选对比', '成本测算', '服务收费方案', '自由图文', '执行摘要', '楼宇深度对标', '租赁成本瀑布', '双维定位矩阵', '区位交通核验', '楼层可租分布', '顾问团队与方法', '封底与联系'];
+    const names = ['方案封面', '方案目录', '关键要点', '执行时间轴', '图表洞察', '楼宇精讲',
+      '候选对比', '成本测算', '自由图文', '执行摘要', '租赁成本瀑布', '封底与联系'];
     const directory = within(screen.getByRole('navigation', { name: '切换页面' }));
     expect(directory.getAllByRole('button', { current: 'page' })).toHaveLength(1);
     expect(directory.getAllByRole('listitem')).toHaveLength(19);
@@ -180,11 +270,10 @@ describe('方案工作台', () => {
       const inserted = within(screen.getByRole('region', { name: `第 ${20 + index} 页` }));
       expect((inserted.getByLabelText('页面标题') as HTMLTextAreaElement).value).toBe(name);
       if (name === '租赁成本瀑布') expect(inserted.getByLabelText('起点金额')).toHaveValue(1980);
-      if (name === '楼层可租分布') expect(within(inserted.getByRole('img', { name })).getByText('24F')).toBeInTheDocument();
       change('页面标题', `新增${name}`, inserted);
       expect(directory.getByRole('button', { name: new RegExp(`新增${name}`), current: 'page' })).toBeTruthy();
     }
-    expect(directory.getAllByRole('listitem')).toHaveLength(48);
+    expect(directory.getAllByRole('listitem')).toHaveLength(19 + names.length);
     expect(screen.queryByLabelText('页面副标题')).toBeNull();
   }, 60_000);
 
@@ -222,7 +311,7 @@ describe('方案工作台', () => {
     expect(addCover()).not.toBe(addCover());
   });
 
-  it('reserves gallery backups for inserted pages and reuses them after the pool runs out', () => {
+  it('reserves cover backups for inserted pages and reuses them after the pool runs out', () => {
     const changed = vi.fn();
     const sample = createSampleSiteSelectionDeck();
     const approved = new Set(pitchMediaCatalog.map(photo => photo.src));
@@ -234,10 +323,10 @@ describe('方案工作台', () => {
       const freeBeforeInsert = [...approved].filter(src => !previousBackups.has(src)).length;
       fireEvent.click(screen.getByRole('button', { name: '加一页' }));
       const gallery = within(screen.getByRole('dialog', { name: '选择页面模板' }));
-      fireEvent.click(gallery.getByRole('button', { name: '多楼画廊' }));
+      fireEvent.click(gallery.getByRole('button', { name: '方案封面' }));
       const deck = pitchDeckSchema.parse(changed.mock.lastCall?.[0]);
       const images = pitchSlideImages(deck.slides.at(-1)!);
-      expect(images).toHaveLength(3);
+      expect(images).toHaveLength(1);
       for (const image of images) {
         expect(image?.src).toContain('/colliers-media-library/');
         expect(insertedUrls.has(image!.src)).toBe(false);
@@ -245,20 +334,24 @@ describe('方案工作台', () => {
         expect(approved.has(image!.fallbackSrc!)).toBe(true);
       }
       const fresh = images.map(image => image?.fallbackSrc).filter(src => !previousBackups.has(src));
-      expect(new Set(fresh).size).toBe(Math.min(3, freeBeforeInsert));
+      expect(new Set(fresh).size).toBe(Math.min(1, freeBeforeInsert));
     }
   }, 30_000);
 
   it('直接换楼图和改评分，切换排法后保留内容与复算结果', async () => {
     const user = userEvent.setup();
-    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()} />);
+    const buildingId = '11111111-1111-4111-8111-111111111111';
+    render(<PitchStudioV2Preview initialDeck={createSampleSiteSelectionDeck()}
+      candidates={[{id:buildingId,name:'首看楼宇',grade:'A',submarket:'CBD',matchStatus:'pinned',matchReason:'已选择'}]}
+      loadBuildingPhotos={async()=>[{id:'lobby',buildingId,buildingName:'首看楼宇',caption:'电梯厅与垂直动线',
+        dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}]}/>);
     selectPage('首轮并看两栋');
     change('候选楼宇 1 名称', '首看楼宇');
     const photo = screen.getByLabelText('更换首看楼宇图片');
     await user.click(photo);
     const picker = photo.closest('details')!;
     expect(picker.open).toBe(true);
-    await user.click(within(picker).getByRole('button', { name: '内置图库' }));
+    expect(within(picker).queryByRole('button',{name:'内置图库'})).toBeNull();
     await user.type(within(picker).getByRole('searchbox', { name: '搜索图片' }), '电梯');
     await user.click(within(picker).getByRole('button', { name: '电梯厅与垂直动线' }));
     const image = screen.getByRole('img', { name: '电梯厅与垂直动线' });

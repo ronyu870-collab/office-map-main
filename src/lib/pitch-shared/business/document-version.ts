@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { resultAuditSummary, resultViewSchema, type QueryResultView } from '@/src/lib/intelligence/query/presentation';
-import type { QueryResult } from '@/src/lib/intelligence/query/result';
+import { resultAuditSummary, resultViewSchema, type QueryResultView } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
+import type { QueryResult } from '@/src/lib/business-core/queries/result';
 import { digest } from '../data/store';
 
 const { operation, table, sources } = resultViewSchema.shape;

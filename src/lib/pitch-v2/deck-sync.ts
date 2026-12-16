@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, quarterlyPitchSource } from './provenance';
 import { pitchLocationFromCandidates, refreshPitchLocation } from './location-catalog';
 import { editPlainPitchText, pitchTextRuns, plainPitchText, replacePitchSelection, slicePitchRuns, type PitchTextRun } from './emphasis';
 import { DAYS_PER_RENT_MONTH } from './cost-model';
@@ -21,18 +22,13 @@ const officialComparisonKeys = new Set(['market', 'rent', 'vacancy', 'area', 'gr
 const scenarioFee = 30;
 const scenarioDailyRent = 6;
 
-function quarterNote(buildings: readonly PitchBuilding[]) {
-  const quarters = [...new Set(buildings.flatMap(row => row.quarterLabel ?? []))].sort();
-  return quarters.length ? `高力国际正式季度数据 · ${quarters.join('、')}` : undefined;
-}
-
 function rentRef(row: PitchBuilding, market?: PitchMarketSnapshot, record?: RecordPitchMarketUse) {
   if (row.effectiveRent != null) return { value: row.effectiveRent / DAYS_PER_RENT_MONTH, basis: '楼宇净有效租金折算' };
   const series = market?.series.find(s => s.name === row.submarket && (s.metric ?? 'rent') === 'rent');
   const marketRent = series?.values.at(-1), period = series?.categories.at(-1);
   if (series && marketRent != null && period) {
     record?.({ name: series.name, metric: 'rent', periods: [period] });
-    return { value: marketRent / DAYS_PER_RENT_MONTH, basis: '商圈正式净有效租金折算' };
+    return { value: marketRent / DAYS_PER_RENT_MONTH, basis: '商圈净有效租金折算' };
   }
   return { value: scenarioDailyRent, basis: `情景价 ${scenarioDailyRent} 元/㎡/天` };
 }
@@ -143,6 +139,12 @@ export async function syncDeckWithCandidates(
   const catalogLocation = deck.slides.some(slide => slide.kind === 'location-schematic' && slide.followCandidates)
     ? await pitchLocationFromCandidates(candidates, deck.language) : undefined;
   const nextSlides: PitchSlide[] = deck.slides.map(slide => {
+    // Sync retains authored labels and notes. Only a previously confirmed official
+    // slide can keep that attribution while some of its content is retained.
+    const refreshSource = (rows: readonly PitchBuilding[], hasManualContent = false, note?: string) =>
+      quarterlyPitchSource(rows.map(row => row.provenance === 'official_locked'
+        && (hasManualContent || slide.provenance !== 'official_locked') ? { ...row, provenance: 'unverified' } : row),
+      deck.language, 'building', note);
     switch (slide.kind) {
       case 'cover': {
         const nextRec = syncCoverSummary(slide.recommendation, candidates);
@@ -178,7 +180,10 @@ export async function syncDeckWithCandidates(
           };
         });
         updatedAreas.add('对比表');
-        return { ...slide, options };
+        const hasManualMetrics = slide.columns.some(column => !officialComparisonKeys.has(column.key))
+          || slide.options.some(row => row.score !== undefined);
+        const source = refreshSource(subset, hasManualMetrics);
+        return { ...slide, options, ...source };
       }
 
       case 'dual-showcase': {
@@ -220,15 +225,15 @@ export async function syncDeckWithCandidates(
         });
         updatedAreas.add('楼宇对标画册');
         const takeaway = replace(slide.takeaway);
-        const quarter = quarterNote(subset);
         const hasCatalogPhoto = properties.some(item => pitchMediaCatalog.some(photo => photo.src === item.image.src));
-        const sourceNote = [quarter && localizedTerm(quarter, deck.language),
-          hasCatalogPhoto && tr('图库图片为环境参考', 'Reference photography')].filter(Boolean).join(' · ');
+        const hasManualTerms = leaseTerms.length || slide.properties.some(property =>
+          property.facts.some(fact => !/商圈|楼宇等级|租金|rent|面积|area|物业费|mgmt fee/i.test(fact.label)));
+        const source = refreshSource(subset, Boolean(hasManualTerms), hasCatalogPhoto ? tr('图库图片为环境参考', 'Reference photography') : undefined);
         return { ...slide, title: replace(slide.title), properties,
           takeaway: takeaway === slide.takeaway ? takeaway : tr('核对候选楼宇报价、免租期与交付条件', 'Verify asking rents, rent-free periods and handover terms'),
           takeawayMetric: changed ? undefined : slide.takeawayMetric,
           speakerNotes: slide.speakerNotes && replace(slide.speakerNotes) === slide.speakerNotes ? slide.speakerNotes : undefined,
-          sourceNote: sourceNote || (!changed ? slide.sourceNote : undefined) };
+          ...source };
       }
 
       case 'executive-summary': {
@@ -271,7 +276,7 @@ export async function syncDeckWithCandidates(
           ],
         }));
         updatedAreas.add('楼宇画廊');
-        return { ...slide, properties, sourceNote: quarterNote(candidates.slice(0, 4)) ?? slide.sourceNote };
+        return { ...slide, properties, ...refreshSource(candidates.slice(0, 4)) };
       }
 
       case 'spotlight': {
@@ -298,7 +303,7 @@ export async function syncDeckWithCandidates(
             { label: '空置率', value: matched.vacancyRate == null ? pending : pctFmt.format(matched.vacancyRate) },
             { label: '季度总面积', value: measure(matched.totalArea, '㎡') },
           ],
-          sourceNote: quarterNote([matched]) ?? slide.sourceNote,
+          ...refreshSource([matched], renamed),
         };
       }
 
@@ -326,13 +331,14 @@ export async function syncDeckWithCandidates(
           };
         });
         const sourceNote = [
-          quarterNote(candidates.slice(0, 6)),
-          bases.size ? `缺报价用${[...bases].join('、')}估算` : null,
-          candidates.slice(0, 6).some(r => r.managementFee == null) ? `缺物业费按 ${scenarioFee} 元/㎡/月估算` : null,
-        ].filter(Boolean).join('；') + '。';
+          bases.size ? tr(`缺报价用${[...bases].join('、')}估算`, 'Missing quotes are estimated') : null,
+          candidates.slice(0, 6).some(r => r.managementFee == null)
+            ? tr(`缺物业费按 ${scenarioFee} 元/㎡/月估算`, `Missing management fees assume RMB ${scenarioFee}/m²/mo`) : null,
+        ].filter(Boolean).join(' · ');
         updatedAreas.add('成本测算');
         const recommendedBuilding = nextCandidates.find(candidate => candidate.buildingName === recommended?.name)?.buildingName;
-        return { ...slide, candidates: nextCandidates, recommendedBuilding, sourceNote };
+        return { ...slide, candidates: nextCandidates, recommendedBuilding,
+          ...quarterlyPitchSource([{ provenance: 'simulated' }], deck.language, undefined, sourceNote) };
       }
 
       default:
@@ -345,7 +351,7 @@ export async function syncDeckWithCandidates(
     : '候选楼宇清单已更新。';
 
   return {
-    deck: pitchDeckSchema.parse({ ...deck, slides: nextSlides }),
+    deck: pitchDeckSchema.parse({ ...deck, slides: nextSlides.map(slide => normalizePitchSlideSource(slide, deck.language)) }),
     summary,
   };
 }

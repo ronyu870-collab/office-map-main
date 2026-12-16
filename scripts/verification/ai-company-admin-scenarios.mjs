@@ -7,7 +7,6 @@ import { readFile } from 'node:fs/promises';
 // Seed synthetic names into the governed read layer when available; retain the
 // narrow view fixture for standalone legacy checks. Auth/session/RPC/Next are real and local.
 export async function setupCompanyAdmin(db, load) {
-  await db.query(await load('20261114070036_ai_legacy_admin_session.sql'));
   if ((await db.query("select to_regclass('public.lease_transactions_read_v1') r")).rows[0].r) {
     await db.query(`insert into public.lease_transactions(id,company,new_building,transaction_year,transaction_quarter)
       select gen_random_uuid(),name,'合成楼宇',2026,'Q4' from unnest(array['准入证券股份有限公司','出队证券股份有限公司','返回证券股份有限公司','缓存证券股份有限公司']) name;
@@ -34,33 +33,37 @@ export async function setupCompanyAdmin(db, load) {
   const semanticInputs = [];
   const provider = createServer(async (req, res) => {
     try {
-      if (req.url === '/chat/completions') {
-        let raw = ''; for await (const part of req) raw += part;
-        const body = JSON.parse(raw); semanticCalls++; semanticInputs.push(body);
-        assert.equal(body.max_tokens, 1200); assert.equal(body.stream, false);
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ model: 'deepseek-flash', choices: [{ finish_reason: 'stop',
-          message: { role: 'assistant', content: JSON.stringify(semanticReply ?? { invalid: 'no synthetic semantic reply configured' }) } }],
-          usage: { prompt_tokens: 100, completion_tokens: 50 } })); return;
-      }
-      assert.equal(req.url, '/responses');
+      assert.equal(req.url, '/chat/completions');
       let raw = ''; for await (const part of req) raw += part;
-      const pairs = JSON.parse(JSON.parse(raw).input); calls++;
-      if (hold) await new Promise(resolve => { release = resolve; });
+      const body = JSON.parse(raw);
+      assert.equal(body.model, 'deepseek-flash');
+      assert.ok(!body.stream);
+      let result;
+      if (body.max_tokens === 1200) {
+        semanticCalls++; semanticInputs.push(body);
+        result = semanticReply ?? { invalid: 'no synthetic semantic reply configured' };
+      } else {
+        assert.ok(body.max_tokens > 0 && body.max_tokens <= 600);
+        const pairs = JSON.parse(body.messages.at(-1).content);
+        assert.ok(Array.isArray(pairs) && pairs.length > 0 && pairs.length <= 4);
+        calls++;
+        if (hold) await new Promise(resolve => { release = resolve; });
+        result = { results: pairs.map(p => ({ pair: p.pair, relation: 'same_company', strength: 'strong' })) };
+      }
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ status: 'completed', output: [{ type: 'message', content: [{
-        type: 'output_text', text: JSON.stringify({ results: pairs.map(p => ({ pair: p.pair, relation: 'same_company', strength: 'strong' })) }),
-      }] }] }));
+      res.end(JSON.stringify({ id: 'synthetic-company', object: 'chat.completion', created: 1, model: body.model,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(result) } }],
+        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 } }));
     } catch { res.statusCode = 500; res.end(); }
   });
   provider.listen(0, '127.0.0.1'); await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
-  const model = 'synthetic-company-admin';
+  const model = 'deepseek-flash';
   const officialBase = 'https://api.deepseek.com';
   return {
     providerTarget: baseUrl,
-    env: { LEASE_COMPANY_AI_MODE: 'hints', DEEPSEEK_API_KEY: 'synthetic-local-only', DEEPSEEK_API_BASE_URL: officialBase, DEEPSEEK_MODEL: model, DEEPSEEK_CHAT_MODEL: 'deepseek-flash' },
-    policy: createHash('sha256').update(JSON.stringify(['lease-company-pair-v1', officialBase, model])).digest('hex'),
+    env: { LEASE_COMPANY_AI_MODE: 'hints', DEEPSEEK_API_KEY: 'synthetic-local-only', DEEPSEEK_API_BASE_URL: officialBase, DEEPSEEK_CHAT_MODEL: model },
+    policy: createHash('sha256').update(JSON.stringify(['lease-company-pair-v2', 'deepseek', model, null])).digest('hex'),
     calls: () => calls,
     semanticCalls: () => semanticCalls,
     semanticInputs: () => semanticInputs,
@@ -80,8 +83,9 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
   });
   const hints = (who, company) => fetch(base + '?' + new URLSearchParams({ company_lookup: 'suggestions', company }), { headers: headers(who) });
   const authority = async who => {
-    const r = await service.rpc('ai_admin_session_authority', { p_actor: who.id, p_session: who.sessionId });
-    assert.equal(r.error, null); return r.data;
+    const r = await service.rpc('ai_control_runtime', { p_actor: who.id, p_session: who.sessionId });
+    assert.equal(r.error, null);
+    return r.data.allowed === true && r.data.permission_context.role === 'admin' && !r.data.paused;
   };
   const status = async company => (await db.query('select status from public.lease_company_ai_assessments where key_a=$1 or key_b=$1', [company])).rows[0]?.status;
   const noAi = async (who, company) => {
@@ -98,24 +102,52 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
       assert.equal((await assess(who, '准入证券')).status, 403);
       const ordinary = await noAi(who, '准入证券'); assert.equal(ordinary.suggestions.length, 1);
       assert.equal((await noAi(who, '归档专属')).suggestions.length, 0);
-      const direct = await who.client.rpc('ai_admin_session_authority', { p_actor: admin.id, p_session: admin.sessionId });
+      const direct = await who.client.rpc('ai_control_runtime', { p_actor: admin.id, p_session: admin.sessionId });
       assert.ok(direct.error, 'Client RPC cannot impersonate an admin');
       const cache = await who.client.rpc('lease_company_ai_hints_v1', { p_policy: fixture.policy, p_query_key: '准入证券', p_source: 'all' });
       assert.ok(cache.error);
     }
     assert.equal(fixture.calls(), 0);
   });
+  await check('企业AI：暂停、供应商或模型禁用时不请求模型或占用预算', async () => {
+    const attempts = async () => (await db.query('select count(*)::int n from private.ai_model_budget_attempts where actor_id=$1',[admin.id])).rows[0].n;
+    for (const setting of ["paused=true", "disabled_providers=array['deepseek']", "disabled_models=array['deepseek-flash']"]) {
+      await db.query('update private.ai_control_state set ' + setting);
+      try {
+        const before = await deniedCount();
+        const reply = await assess(admin, '缓存证券');
+        if (setting === 'paused=true') assert.equal(reply.status, 403);
+        else {
+          assert.equal(reply.status, 202);
+          await until(async () => await deniedCount() > before, 'disabled route blocked before admission');
+        }
+        await noAi(admin, '缓存证券');
+        assert.equal(fixture.calls(), 0);
+        assert.equal(await attempts(), 0);
+      } finally {
+        await db.query("update private.ai_control_state set paused=false, disabled_providers='{}', disabled_models='{}'");
+      }
+    }
+  });
   await check('企业AI：当前admin正常异步执行一次，自模拟/空模拟头均拒绝', async () => {
     for (const value of ['', admin.id]) assert.equal((await assess(admin, '准入证券', { 'x-colliers-impersonate-user': value })).status, 403);
     assert.equal(await authority(admin), true);
     const other = await person('admin', 'company-other-session');
-    const mismatched = await service.rpc('ai_admin_session_authority', { p_actor: admin.id, p_session: other.sessionId });
-    assert.equal(mismatched.error, null); assert.equal(mismatched.data, false);
+    const mismatched = await service.rpc('ai_control_runtime', { p_actor: admin.id, p_session: other.sessionId });
+    assert.equal(mismatched.error, null); assert.equal(mismatched.data.allowed, false);
     const response = await hints(admin, '准入证券'); assert.equal((await response.json()).canAssessSimilar, true);
     assert.equal(fixture.calls(), 0, 'GET must never start a model call');
     assert.equal((await assess(admin, '准入证券')).status, 202);
     await until(async () => await status('准入证券') === 'scored', 'local synthetic company completion');
     assert.equal(fixture.calls(), 1);
+    const { rows } = await db.query(`select b.provider,b.model_id,b.state,b.reserved_nanos,b.held_nanos,b.settled_at
+      from private.ai_model_budget_attempts b join private.ai_query_audit_streams s using(request_id)
+      where b.actor_id=$1 and b.session_id=$2 and s.actor_id=b.actor_id`, [admin.id, admin.sessionId]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].provider, 'deepseek');
+    assert.equal(rows[0].state, 'provider_reported');
+    assert.ok(rows[0].settled_at && Number(rows[0].reserved_nanos)>0 && Number(rows[0].held_nanos)>0);
+    assert.equal((await db.query("select policy_key from public.lease_company_ai_assessments where status='scored'")).rows[0].policy_key, fixture.policy);
   });
   await check('企业AI：当前角色、停用及会话删除复查，旧JWT不能继续启动', async () => {
     const who = await person('admin', 'company-session');
@@ -150,13 +182,14 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
     try {
       assert.equal((await assess(who, '返回证券')).status, 202);
       await until(async () => fixture.calls() === 2, 'synthetic provider waiting');
+      assert.equal((await db.query('select state from private.ai_model_budget_attempts where actor_id=$1',[who.id])).rows[0].state,'reserved');
       await db.query("update public.user_roles set role='viewer' where user_id=$1", [who.id]);
     } finally { fixture.release(); }
     await until(async () => await deniedCount() > before, 'provider response denied before save');
     await noAi(who, '返回证券');
     assert.equal(await status('返回证券'), 'claimed');
   });
-  await check('企业AI：实际缓存读取期间降权，返回前丢弃关系提示及AI按钮', async () => {
+  await check('企业AI：实际缓存读取期间降权，旧权限响应被拒绝，重新查询只返回普通结果', async () => {
     const who = await person('admin', 'company-hints');
     await db.query("update public.lease_company_ai_assessments set reviewed_relation=relation, review_evidence='synthetic review' where status='scored'");
     await db.query(`insert into public.lease_company_ai_assessments
@@ -172,15 +205,14 @@ export async function verifyCompanyAdmin({ db, blocker, withdrawal, service, app
       await until(async () => (await db.query("select 1 from pg_stat_activity where wait_event_type='Lock' and query like '%lease_company_ai_hints_v1%' and pid<>pg_backend_pid()")).rowCount > 0, 'hints cache read waiting');
       await withdrawal.query("update public.user_roles set role='editor' where user_id=$1", [who.id]);
     } finally { await blocker.query('commit'); }
-    const result = await (await pending).json();
-    assert.equal(result.canAssessSimilar, undefined);
-    assert.ok(result.suggestions.every(x => x.relation === undefined));
+    assert.equal((await pending).status, 403);
+    assert.equal((await noAi(who, '准入证券')).suggestions.length, 1);
   });
-  await check('企业AI：授权服务故障时关闭AI，普通企业检索可继续', async () => {
-    await db.query('revoke execute on function public.ai_admin_session_authority(uuid,uuid) from service_role');
+  await check('企业AI：统一权限不可验证时拒绝检索和评估', async () => {
+    await db.query('revoke execute on function public.unified_permission_context() from authenticated');
     try {
-      assert.equal((await assess(admin, '缓存证券')).status, 503);
-      assert.equal((await noAi(admin, '缓存证券')).suggestions.length, 1);
-    } finally { await db.query('grant execute on function public.ai_admin_session_authority(uuid,uuid) to service_role'); }
+      assert.equal((await assess(admin, '缓存证券')).status, 403);
+      assert.equal((await hints(admin, '缓存证券')).status, 403);
+    } finally { await db.query('grant execute on function public.unified_permission_context() to authenticated'); }
   });
 }

@@ -131,31 +131,61 @@ export async function verifyDelivery(sql, gateway, serviceKey, actor) {
   } finally { resume.resolve(); await new Promise(resolve=>server.close(resolve)); }
 }
 
-export async function verifyRollout(boot, owner, limited, denied, request) {
-  const cohort = {COLLIERS_AI_V2_ROLLOUT_PERCENT:'20'};
-  const global = {...cohort, COLLIERS_AI_V2_ENABLED:'true'};
-  const steps = [
-    ['',{},'off','off'], [limited.id,{},'off','actor'], [limited.id,cohort,'cohort','actor'],
-    [limited.id,global,'global','global'], [limited.id,cohort,'cohort','actor'],
-    [limited.id,{},'off','actor'], ['',{},'off','off'],
-    [limited.id,{...global,COLLIERS_AI_V2_PAUSED:'true'},'off','off'], [limited.id,global,'global','global'],
-  ];
-  for (const [ids,flags,ownerStage,limitedStage] of steps) {
-    const {app, close} = await boot(ids,flags);
-    try {
-      for (const [account,stage] of [[owner,ownerStage],[limited,limitedStage]]) {
-        const r = await request(app,account,'/status'); assert.equal(r.status,200);
-        const body = await r.json(); assert.deepEqual([body.enabled,body.rollout],[stage !== 'off',stage]);
-        const history = await request(app,account,'/conversations');
-        assert.equal(history.status,stage === 'off' ? 403 : 200);
-        if (stage === 'off') assert.equal((await history.json()).error.code,'FEATURE_DISABLED');
+export async function verifyRollout(boot, owner, limited, denied, request, sql, setAiAccess) {
+  async function toggleEditor(app, account, enabled, allowed = true) {
+    const response = await fetch(app + '/api/system-config', {
+      method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { authorization: 'Bearer ' + account.token, 'content-type': 'application/json', origin: app },
+      body: JSON.stringify({ editorAi: enabled }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, allowed ? 200 : 403, JSON.stringify(result));
+    assert.deepEqual(result, allowed ? { success: true } : { error: '无权修改配置' });
+  }
+  async function verifyAccess(app, adminAllowed, editorAllowed, stage) {
+    for (const [account, allowed, role] of [[owner, adminAllowed, 'Admin'], [limited, editorAllowed, 'Editor'], [denied, false, '未获查询权限']]) {
+      for (const path of ['/status', '/conversations']) {
+        const label = stage + ' · ' + role + ' ' + path;
+        const response = await request(app, account, path);
+        assert.equal(response.status, allowed ? 200 : 403, label);
+        const result = await response.json();
+        if (!allowed) {
+          assert.equal(result.error?.code, 'FORBIDDEN', label);
+          assert.equal(result.conversations, undefined, label);
+        } else if (path === '/status') {
+          assert.deepEqual([result.enabled, result.rollout, result.model.available], [true, 'global', true], label);
+        } else assert.ok(Array.isArray(result.conversations), label);
       }
-      const refused = await request(app,denied,'/conversations');
-      assert.equal(refused.status,403);
-      assert.equal((await refused.json()).error.code,'FORBIDDEN');
-      const legacy = await fetch(app+'/api/intelligence/query/agent',{method:'POST',body:'{}', headers:{'content-type':'application/json'}});
-      assert.equal(legacy.status,401,'旧入口仍执行登录检查');
-    } finally { await close(); }
+    }
+  }
+  const { app, close } = await boot();
+  try {
+    await verifyAccess(app, true, false, '默认仅管理员');
+    await setAiAccess('admin_only', true);
+    await verifyAccess(app, true, false, '仅开启 Editor 角色权限');
+    await setAiAccess('role_based', false);
+    await verifyAccess(app, true, false, '仅切换模块为按角色开放');
+    await setAiAccess('admin_only', false);
+    await toggleEditor(app, limited, true, false);
+    await verifyAccess(app, true, false, 'Editor 无法自行开启');
+    await toggleEditor(app, owner, true);
+    await verifyAccess(app, true, true, '管理员快捷开放 Editor');
+    await setAiAccess('off', true);
+    await verifyAccess(app, false, false, '关闭模块');
+    await setAiAccess('role_based', true);
+    await verifyAccess(app, true, true, '重新开放模块');
+    await sql.query('update private.ai_control_state set paused=true where singleton');
+    try { await verifyAccess(app, false, false, '暂停模型服务'); }
+    finally { await sql.query('update private.ai_control_state set paused=false where singleton'); }
+    await verifyAccess(app, true, true, '恢复模型服务');
+    const paused = await boot({ COLLIERS_AI_V2_PAUSED: 'true' });
+    try { await verifyAccess(paused.app, false, false, '紧急暂停'); }
+    finally { await paused.close(); }
+    await toggleEditor(app, owner, false);
+    await verifyAccess(app, true, false, '恢复仅管理员');
+  } finally {
+    await setAiAccess('admin_only', false);
+    await close();
   }
 }
 
@@ -179,7 +209,7 @@ export async function verifyPrompts(app, directory, owner, limited, denied) {
   for (const item of result.results) {
     if (!item.success) throw new Error(item.testCase.description+' · '+String(item.error || item.gradingResult?.reason || '').slice(0,450)+' · '+String(item.response?.output || '').slice(0,400));
   }
-  assert.equal(result.stats.successes,8);
+  assert.equal(result.stats.successes,9);
   assert.equal(result.stats.failures + (result.stats.errors ?? 0),0);
   if (failure) throw new Error('Promptfoo 运行异常退出');
 }

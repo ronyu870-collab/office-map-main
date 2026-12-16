@@ -137,7 +137,7 @@ export async function GET(request: NextRequest) {
   if (!client) return json({ error: '服务器数据连接未配置' }, 500);
 
   try {
-    const result = await resolveEffectiveRequestIdentity(request, client);
+    const result = await resolveEffectiveRequestIdentity(request, client, 'business-read');
     if ('response' in result) return result.response;
     if (!parseUserRole(result.identity.effectiveRole)) return json({ error: '无权读取子市场' }, 403);
 

@@ -1,10 +1,11 @@
+import { materialExcerpt } from './material-excerpt';
 import { briefTableText } from './brief-table';
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { children, first, openSafeArchive, paragraphText } from '@/src/lib/intelligence/knowledge/safeArchive';
 import { readPitchBriefDocument } from './brief-files';
 import { extractBriefMaterial, mergeBriefMaterials, type BriefMaterial } from './brief-material';
-import { cleanPitchText, MAX_PITCH_MATERIAL_LENGTH } from './intake';
+import { cleanPitchText } from './intake';
 import { withInterviewDeadline } from './interview-deadline';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchInterviewRequestSchema, type PitchInterviewNotice, type PitchInterviewRequest } from './interview';
@@ -68,7 +69,8 @@ async function readDocument(file: File, signal: AbortSignal) {
       const material = mergeBriefMaterials([extractBriefMaterial(text), {
         markets: [], quotes: [], review: privateMaterial ? ['private-boundary'] : undefined,
       }]);
-      return { text, material, redactedContact, redaction };
+      const excerpt = materialExcerpt(text);
+      return { text: excerpt, truncated: excerpt !== text, material, redactedContact, redaction };
     }
     for (const name of archive.names) archive.read(name);
   }
@@ -78,7 +80,7 @@ async function readDocument(file: File, signal: AbortSignal) {
 function uploadNotice(language: PitchLanguage, name: string, code: PitchInterviewNotice['code']): PitchInterviewNotice {
   const copy = code === 'duplicate-material' ? ['已合并重复资料', 'Duplicate material combined']
     : code === 'empty-material' ? ['没有可读取的正文，请粘贴关键段落', 'No readable text. Paste the key passages.']
-      : ['此资料超过读取上限，请拆分后重新上传', 'This file exceeds the reading limit. Split it and upload it again.'];
+      : ['已摘取各章节和表格中的部分内容', 'Selected excerpts from sections and tables.'];
   return { code, message: `${name} · ${pitchCopy(language, copy[0], copy[1])}` };
 }
 
@@ -113,9 +115,8 @@ async function addDocuments(input: PitchInterviewRequest, files: File[], signal:
     }
     const text = document?.text ?? '';
     const redactedContact = label.redactedContact || document?.redactedContact;
-    if (text.length > MAX_PITCH_MATERIAL_LENGTH) {
+    if (document?.truncated) {
       notices.push(uploadNotice(language, pitchCopy(language, `资料 ${i + 1}`, `Document ${i + 1}`), 'material-limited'));
-      continue;
     }
     if (document) retained.push({ name, material: document.material, redactedContact });
     else if (redactedContact) retained.push({ name, material: { markets: [], quotes: [] }, redactedContact });

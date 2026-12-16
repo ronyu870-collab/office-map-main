@@ -17,7 +17,7 @@ const historicSlide = {
   speakerNotes: '独有复核记录和内部价',
 };
 const privateData = /青屿资本|栖湖中心|739\.12|7401|historical-project|historic-project|13800000000|内部价/;
-const teamReference = extractPitchReference(historicSlide, 'executive-report', 100)!;
+const teamReference = extractPitchReference(historicSlide, 'general-business', 100)!;
 const ports: PitchDataPort = {
   readTopic: async () => ({ available: false, title: '', caption: '', sections: [] }),
   readAiReference: async () => ({ title: '', caption: '', sections: [], buildingIds: [] }),
@@ -26,21 +26,21 @@ const ports: PitchDataPort = {
 
 it('仅保留布局、论证顺序与槽位，拒绝混入任意旧项目字段', () => {
   expect(teamReference).toEqual({
-    scenario: 'executive-report', slide_kind: 'executive-summary', layout_variant: 'decision-split',
+    scenario: 'general-business', slide_kind: 'executive-summary', layout_variant: 'decision-split',
     structure_summary: 'answer', reference_tags: ['decision', 'cost', 'evidence-band', 'action-tail'], reference_score: 100,
   });
   expect(JSON.stringify(teamReference)).not.toMatch(privateData);
-  expect(extractPitchReference(historicSlide, 'executive-report', 84)).toBeUndefined();
-  expect(extractPitchReference({ ...historicSlide, restrictedSource: true }, 'executive-report', 100)).toBeUndefined();
-  expect(extractPitchReference({ ...historicSlide, id: 'handoff-restricted-project' }, 'executive-report', 100)).toBeUndefined();
+  expect(extractPitchReference(historicSlide, 'general-business', 84)).toBeUndefined();
+  expect(extractPitchReference({ ...historicSlide, restrictedSource: true }, 'general-business', 100)).toBeUndefined();
+  expect(extractPitchReference({ ...historicSlide, id: 'handoff-restricted-project' }, 'general-business', 100)).toBeUndefined();
   const references = [{ ...teamReference, reference_score: 99, reference_tags: ['schedule'] as const },
     { ...teamReference, layout_variant: 'board-brief', reference_score: 89, reference_tags: ['cost'] as const }]
     .map(reference => ({ ...reference, reference_tags: [...reference.reference_tags] }));
-  const hints = pitchReferenceHints(references, 'executive-report', '比较租赁成本', 'executive-summary');
+  const hints = pitchReferenceHints(references, 'general-business', '比较租赁成本', 'executive-summary');
   expect(hints.map(hint => hint.variant)).toEqual(['board-brief', 'decision-split']);
-  expect(pitchReferenceHints(references, 'project-review', '比较租赁成本')).toEqual([]);
-  expect(isPitchReferenceHints(hints, 'executive-report')).toBe(true);
-  expect(isPitchReferenceHints([{ ...hints[0], summary: historicSlide.verdict }], 'executive-report')).toBe(false);
+  expect(pitchReferenceHints(references, 'quarterly-brief', '比较租赁成本')).toEqual([]);
+  expect(isPitchReferenceHints(hints, 'general-business')).toBe(true);
+  expect(isPitchReferenceHints([{ ...hints[0], summary: historicSlide.verdict }], 'general-business')).toBe(false);
 });
 
 it('查范例只使用用户会话的 RLS 客户端，只取结构字段并按请求缓存', async () => {
@@ -54,11 +54,11 @@ it('查范例只使用用户会话的 RLS 客户端，只取结构字段并按�
   const request = new Request('https://test.invalid');
   const port = createPitchDataPort({ client: service, userClient, request,
     actor: {}, authority: { grants: [] } } as unknown as Parameters<typeof createPitchDataPort>[0]);
-  await expect(port.readReferences?.('executive-report')).resolves.toEqual([teamReference]);
-  await expect(port.readReferences?.('executive-report')).resolves.toEqual([teamReference]);
+  await expect(port.readReferences?.('general-business')).resolves.toEqual([teamReference]);
+  await expect(port.readReferences?.('general-business')).resolves.toEqual([teamReference]);
   expect(userClient.from).toHaveBeenCalledExactlyOnceWith('pitch_v2_team_slides');
   expect(builder.select).toHaveBeenCalledExactlyOnceWith(pitchReferenceColumns);
-  expect(builder.eq).toHaveBeenCalledWith('scenario', 'executive-report');
+  expect(builder.eq).toHaveBeenCalledWith('scenario', 'general-business');
   expect(service.from).not.toHaveBeenCalled();
   expect(service.rpc).not.toHaveBeenCalled();
 });
@@ -67,7 +67,7 @@ it('大纲与单页从获权范例读取风格，事实账本和成稿仅保留�
   const write = vi.fn<PitchWritingPort>(async ({ stage }) => stage === 'pages' ? { pages: [] } : {});
   const readReferences = vi.fn(async () => [teamReference]);
   const service = { ...ports, readReferences };
-  const request = { scenario: 'executive-report' as const, pageCount: 4,
+  const request = { scenario: 'general-business' as const, pageCount: 4,
     prompt: '经营汇报：本季完成北港站点迁移。成果：归档验收记录。建议集中复核交接工作。' };
   const plan = await planPitchOutline(request, service, { write });
   const deck = await generateDeckFromOutline(plan, service, { write });
@@ -80,7 +80,7 @@ it('大纲与单页从获权范例读取风格，事实账本和成稿仅保留�
   }));
   expect(pages.flatMap(payload => payload.factLedger)).not.toEqual([]);
   expect(JSON.stringify([write.mock.calls, plan, deck])).not.toMatch(privateData);
-  expect(readReferences).toHaveBeenCalledWith('executive-report', expect.anything());
+  expect(readReferences).toHaveBeenCalledWith('general-business', expect.anything());
 });
 
 it.each([{ privateBrief: true as const }, { modelWithheld: true as const }])(
@@ -88,7 +88,7 @@ it.each([{ privateBrief: true as const }, { modelWithheld: true as const }])(
     const readReferences = vi.fn(async () => [teamReference]);
     const service = { ...ports, readReferences };
     const write = vi.fn<PitchWritingPort>(async () => ({}));
-    const plan = await planPitchOutline({ scenario: 'executive-report', prompt: '经营汇报：已完成新站点迁移', ...privacy },
+    const plan = await planPitchOutline({ scenario: 'general-business', prompt: '经营汇报：已完成新站点迁移', ...privacy },
       service, { write });
     await generateDeckFromOutline(plan, service, { write });
     expect(readReferences).not.toHaveBeenCalled();
@@ -139,6 +139,6 @@ it('同版图表的所有项目数值和标签都替换成相同的演示数据'
 it('同场景的无关议题不因高分被推荐，有明确结构要求时优先匹配结构', () => {
   const high = { ...teamReference, reference_tags: ['schedule'], reference_score: 100 };
   const fit = { ...teamReference, layout_variant: 'board-brief', reference_tags: ['cost', 'evidence-band'], reference_score: 86 };
-  expect(pitchReferenceHints([high] as typeof teamReference[], 'executive-report', '市场空置率趋势')).toEqual([]);
-  expect(pitchReferenceHints([high, fit] as typeof teamReference[], 'executive-report', '财务数据与租赁成本')[0]?.variant).toBe('board-brief');
+  expect(pitchReferenceHints([high] as typeof teamReference[], 'general-business', '市场空置率趋势')).toEqual([]);
+  expect(pitchReferenceHints([high, fit] as typeof teamReference[], 'general-business', '财务数据与租赁成本')[0]?.variant).toBe('board-brief');
 });

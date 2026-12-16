@@ -13,6 +13,7 @@ describe('controlled multi-tool research execution', () => {
   it('resolves completed Shanghai quarters and compiles a bounded DAG solely from existing governed schemas', () => {
     const task = researchPlan({ submarkets: ['CBD', '金融街'], metrics: ['rent', 'vacancy', 'totalArea'], leases: 'quarter', supply: true, profiles: true, jointRentVacancy: true }, randomUUID(), new Date('2026-11-22T01:00:00Z'));
     expect(task.start).toEqual({ year: 2025, quarter: 4 }); expect(task.end).toEqual({ year: 2026, quarter: 3 });
+    expect(task.steps.filter(step => step.tool === 'query_lease_transactions').map(step => step.args.source)).toEqual(['live', 'live']);
     expect(task.steps.at(-1)?.dependsOn).toEqual(task.steps.slice(0, -1).map(s => s.id));
     for (const s of task.steps.slice(0, -1)) {
       const schema = s.tool === 'query_lease_transactions' ? leasePlanSchema

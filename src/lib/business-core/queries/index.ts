@@ -2,17 +2,18 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import type { input as SchemaInput } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { evaluatePermission } from '@/src/lib/permissions';
 import { businessPlanSchema, type BusinessPlan } from '../../intelligence/business/protocol';
 import { buildBusinessResult, loadBusinessSnapshot } from '../../intelligence/business/research';
 import { leasePlanSchema } from '../../intelligence/lease/protocol';
 import { authorizeLeasePlan, buildLeaseResult, leaseRecordEntityId, leaseSnapshotHash, loadLeaseSnapshot } from '../../intelligence/lease/research';
-import { readAvailablePeriods, readCommonMarketPeriods } from '../../intelligence/query/availablePeriods';
-import { quarterSchema, type Quarter } from '../../intelligence/query/contracts';
-import { executeQueryPlan } from '../../intelligence/query/executePlan';
-import { parseQueryPlan, type QueryPlan } from '../../intelligence/query/plan';
-import { readQuarterlyCoverage } from '../../intelligence/query/quarterlySources';
-import { numericFields, type NumericField } from '../../intelligence/query/registry';
-import type { QueryResult } from '../../intelligence/query/result';
+import { readAvailablePeriods, readCommonMarketPeriods } from './availablePeriods';
+import { quarterSchema, type Quarter } from './contracts';
+import { executeQueryPlan } from './executePlan';
+import { parseQueryPlan, type QueryPlan } from './plan';
+import { readQuarterlyCoverage } from './quarterlySources';
+import { numericFields, type NumericField } from './registry';
+import type { QueryResult } from './result';
 import { authorizeScopedPlan, loadDataAuthority, readQuerySnapshots, restrictRankProjection, verifyQueryIdentity } from '../authority';
 import type { VerifiedQueryIdentity } from '../authority';
 import { createEvidence, createEvidencePackage, type EvidenceAccessPolicy, type EvidencePackage, type EvidenceValue } from '../evidence';
@@ -20,7 +21,7 @@ import { leaseCategory, readLeaseMetadata } from './leaseMetadata';
 import { assessPeriodCoverage, latestFormalQuarter } from '../semantics';
 
 /** Supply the server RPC client and the original authenticated request. */
-export type BusinessQueryContext = Readonly<{ client: SupabaseClient; request: Request; actor?: VerifiedQueryIdentity }>;
+export type BusinessQueryContext = Readonly<{ client: SupabaseClient; request: Request; actor?: VerifiedQueryIdentity; catalogBatch?: object }>;
 export type { QueryPlan, QueryResult, BusinessPlan, Quarter, NumericField };
 export type LeaseQuery = SchemaInput<typeof leasePlanSchema>;
 export type ProjectQuery = SchemaInput<typeof businessPlanSchema>;
@@ -149,7 +150,9 @@ export async function queryProject(context: BusinessQueryContext, input: Project
   const { client, request } = context, { signal } = request;
   const plan = businessPlanSchema.parse(input);
   const identity = await businessIdentity(context);
+  const stackingAuthority = plan.tool === 'query_stacking_plan' ? await requireStackingPlanManagement({ ...context, actor: identity }) : undefined;
   const snapshot = await loadBusinessSnapshot(client, identity, signal, plan);
+  if (stackingAuthority) await requireStackingPlanManagement({ ...context, actor: identity }, stackingAuthority.permissionRevision);
   const built = buildBusinessResult(snapshot, plan);
   const result = project ? project(built) : built;
   return delivery(result, accessPolicy(identity, { policyVersion: snapshot.version, permissionRevision: snapshot.permission_revision,
@@ -157,13 +160,21 @@ export async function queryProject(context: BusinessQueryContext, input: Project
   { sourceType: snapshot.version, observedAt: null, period: 'period' in plan ? plan.period ?? null : null, metric: plan.tool });
 }
 
+export async function requireStackingPlanManagement(context: BusinessQueryContext, permissionRevision?: string) {
+  const identity = await businessIdentity(context);
+  const authority = await loadDataAuthority(context.client, identity, context.request.signal);
+  if (!authority.permissions || !evaluatePermission(authority.permissions, 'manage')
+    || (permissionRevision !== undefined && permissionRevision !== authority.permissionRevision)) throw new Error('QUERY_DENIED');
+  return authority;
+}
+
 export async function queryTransactions(context: BusinessQueryContext, input: LeaseQuery, options?: {
-  category?: 'office' | 'business_park'; includeRecordMetadata?: boolean; districts?: string[];
+  category?: 'office' | 'business_park'; summarize?: boolean; includeRecordMetadata?: boolean; districts?: string[];
 }) {
   const { client, request } = context, { signal } = request;
   const plan = leasePlanSchema.parse(input);
   const identity = await businessIdentity(context);
-  const snapshot = await loadLeaseSnapshot(client, identity, signal);
+  const snapshot = await loadLeaseSnapshot(client, identity, signal, plan.source);
   authorizeLeasePlan(plan, snapshot);
   if (plan.industry?.toUpperCase() === 'TMT') {
     return { kind: 'clarification', reason: 'ambiguous_industry', explicitFilter: { industries: ['TMT'] } } as const;
@@ -175,15 +186,15 @@ export async function queryTransactions(context: BusinessQueryContext, input: Le
     return (!options.category || leaseCategory(details?.building_grade) === options.category)
       && (!options.districts || !!details?.district && options.districts.includes(details.district));
   } : undefined;
-  const base = buildLeaseResult(snapshot, plan, { includeRow });
+  const base = buildLeaseResult(snapshot, plan, { includeRow, summarize: options?.summarize && !options.includeRecordMetadata });
   const ids = new Set(base.table.rows.map(row => row.entityId));
   // Read identifiable fields only for the selected, ranked records.
   const metadata = options?.includeRecordMetadata ? await readLeaseMetadata(client, {
     ...snapshot, rows: snapshot.rows.filter(row => ids.has(leaseRecordEntityId(row.id))),
   }, plan, signal, true) : undefined;
-  const result = metadata ? buildLeaseResult(snapshot, plan, { includeRow, includeDetailSources: true, metadata }) : base;
+  const result = metadata ? buildLeaseResult(snapshot, plan, { includeRow, summarize: options?.summarize, includeDetailSources: true, metadata }) : base;
   if (metadata || categories) {
-    const current = await loadLeaseSnapshot(client, identity, signal);
+    const current = await loadLeaseSnapshot(client, identity, signal, plan.source);
     if (leaseSnapshotHash(current) !== leaseSnapshotHash(snapshot)) throw new Error('QUERY_DENIED');
   }
   const scope = options ?? {};

@@ -72,7 +72,7 @@ async function checkAdminScope() {
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
           if (scenario === 'admin' || scenario === 'editor') await page.screenshot({ path: `${output}/scope-${scopeBefore ? 'before' : 'after'}-${scenario}-${entry}-${width}.png`, fullPage: true });
         }
-        for (const target of ['/lease-submission/expiry', '/intelligence/lease-expiry']) {
+        for (const target of ['/lease-submission/expiry']) {
           await page.goto(new URL(target, base).href);
           if (canUseExpiry) {
             await page.getByText('合成科技企业', { exact: true }).waitFor();
@@ -134,7 +134,7 @@ try {
       await page.locator('#nprogress').waitFor({ state: 'detached' });
       await page.screenshot({ path: `${output}/entry-${width}.png`, fullPage: true });
       assert.equal(await entry.count(), 0);
-      await page.goto(new URL('/intelligence/lease-expiry', base).href);
+      await page.goto(new URL('/lease-submission/expiry', base).href);
       await page.getByRole('button').filter({ hasText: '合成科技企业' }).waitFor();
       await page.locator('#nprogress').waitFor({ state: 'detached' });
       await page.locator('#nprogress').waitFor({ state: 'detached' });
@@ -181,7 +181,7 @@ try {
     mode = 'denied'; await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.getByRole('alert').filter({ has: page.getByRole('button', { name: '重新读取', exact: true }) }).waitFor(); assert.equal(await page.getByRole('table').count(), 0);
     await page.screenshot({ path: `${output}/denied-${width}.png`, fullPage: true });
-    mode = 'normal'; await page.goto(new URL('/intelligence/lease-expiry', base).href);
+    mode = 'normal'; await page.goto(new URL('/lease-submission/expiry', base).href);
     await page.waitForURL(new URL('/lease-submission/expiry', base).href);
     await page.getByText('合成科技企业', { exact: true }).waitFor();
     await page.getByRole('link', { name: '返回租赁成交', exact: true }).click();
@@ -189,7 +189,7 @@ try {
     await page.goto(new URL('/lease-submission/history', base).href);
     await entry.waitFor(); await page.screenshot({ path: `${output}/database-entry-${width}.png`, fullPage: true });
     assert.deepEqual(pageErrors, []);
-    results.push({ width, navigation: true, legacyRedirect: true, databaseEntry: true, readonly: true, pagination: true, errorRecovery: true, empty: true, revocationClearsData: true, noOverflow: true, reads, pageErrors });
+    results.push({ width, navigation: true, directEntry: true, databaseEntry: true, readonly: true, pagination: true, errorRecovery: true, empty: true, revocationClearsData: true, noOverflow: true, reads, pageErrors });
     await context.close();
   }
   if (!baseline && !contextBefore) await checkAdminScope();

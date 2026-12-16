@@ -1,0 +1,119 @@
+.workspace,.form {
+  --accent:#14528b; --ink:#20354a; --muted:#435e72;
+  color:var(--ink);font-size:14px;line-height:1.55;overflow-wrap:anywhere;
+}
+.workspace {height:100%;min-width:0;overflow:auto;background:#eff3f6;padding:clamp(16px,1.8vw,36px)}
+.workspace :is(h2,h3),.form h3 {font-size:18px;line-height:1.45;font-weight:600;margin:0}
+.workspace :is(button,input,select),.form :is(button,input,select,textarea) {min-width:0;max-width:100%;min-height:42px;font-size:14px;border-radius:9px}
+.workspace :is(input,select),.form :is(input,select,textarea) {width:100%;background:#f0f4f7;color:var(--ink);padding:8px 11px;border:1px solid #c9d5de}
+.workspace :is(button,a),.form button {display:inline-flex;align-items:center;justify-content:center;gap:6px;color:var(--accent);font-weight:600;cursor:pointer}
+.workspace button:disabled,.form button:disabled {cursor:default;color:#526475}
+.workspace :is(button,input,select):focus-visible,.form :is(button,input,textarea,select):focus-visible {outline:2px solid #2472ae;outline-offset:2px}
+.workspace button:not(:disabled):hover,.form button:not(:disabled):hover {background-color:#dceaf3}
+.workspace .primary,.form .primary,.workspace .secondary,.form .secondary {padding:9px 16px;background:#dcebf7;color:#114d7c}
+.workspace .primary,.form .primary {color:#fff;background:#15578c}
+.workspace .primary:enabled:hover,.form .primary:enabled:hover {background:#0e426e}
+.workspace .primary:disabled,.form .primary:disabled {background:#d7e1e8;color:#425969}
+.toolbar {display:grid;grid-template-columns:minmax(190px,1fr) repeat(3,minmax(132px,.46fr)) auto;gap:12px;align-items:center;margin-bottom:20px}
+.toolbar select,.search input {background:#f9fbfc}
+.search {position:relative;min-width:0}
+.search svg {position:absolute;top:13px;left:12px;color:#48677f}
+.search input {padding-left:38px}
+.workspace > header {margin-bottom:20px;justify-content:flex-start}
+.workspace > header .search {margin-left:auto;flex:0 1 320px}
+.layout {display:grid;grid-template-columns:minmax(210px,22%) minmax(0,1fr);gap:clamp(14px,1.5vw,34px);align-items:start}
+.list {display:grid;gap:12px;position:sticky;top:0;min-width:0;padding:10px 0}
+.list > div {display:grid;overflow:auto;max-height:calc(100dvh - 300px);gap:4px}
+.list > strong {padding-inline:12px;color:var(--muted)}
+.list button {display:grid;text-align:left;justify-content:stretch;gap:2px;padding:12px;color:var(--ink);font-weight:400}
+.list button[aria-current=true] {background:#d7e7f4;color:#114a76}
+.list select {display:none}
+.list span,.between span,.record span,.actions span {color:var(--muted)}
+.panel,.ledger {min-width:0;background:#f9fbfc;border-radius:16px;padding:clamp(18px,2vw,38px)}
+.between,.actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;min-width:0}
+.between {justify-content:space-between}
+.form,.form fieldset,.media {display:grid;min-width:0;gap:14px}
+.form {margin-top:16px}
+.form fieldset {border:none;padding:0;margin:0}
+.form label {display:grid;align-content:start;gap:5px;min-width:0;color:var(--muted)}
+.form h3,.media {margin-top:10px;padding-top:20px;border-top:1px solid #dce4ea}
+.fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+.fields:has(>label:nth-child(3)) {grid-template-columns:repeat(3,minmax(0,1fr))}
+.address {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
+.map {position:relative;isolation:isolate;height:200px;overflow:hidden;border-radius:12px;background:#e8eff3}
+.tiles,.form .gridMap {position:absolute;inset:0;width:100%;height:100%}
+.form .gridMap {cursor:crosshair;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;padding:12px;background-color:#e3edf1;
+  background-image:linear-gradient(#cbdbe3 1px,transparent 1px),linear-gradient(90deg,#cbdbe3 1px,transparent 1px);background-size:36px 36px;background-position:center}
+.gridMap span {color:#344f61;background:#f1f6f9;padding:3px 8px;border-radius:5px}
+.gridMap svg {position:absolute;left:50%;top:50%;transform:translate(-50%,-100%)}
+.photos {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr));gap:16px}
+.photos img {width:100%;aspect-ratio:1.6;object-fit:cover;border-radius:10px}
+.good,.warn,.neutral {display:inline-flex;align-items:center;width:fit-content;padding:4px 9px;border-radius:7px;font-weight:600}
+.good {color:#14634f;background:#dbf0e7}
+.warn {color:#754314;background:#f8ead4}
+.neutral {color:#35526a;background:#e5edf3}
+.workspace [role=alert],.form [role=alert],.workspace [role=status] {padding:10px 14px;margin-block:10px;background:#f8ead4;color:#71370c;border-radius:9px}
+.workspace [role=status] {background:#daf0e8;color:#15634f}
+.pipeline,.columns,.record {display:grid;grid-template-columns:1.15fr 1fr 1fr .83fr;align-items:start;gap:clamp(12px,1.6vw,32px);padding:20px 0}
+.pipeline {align-items:center;grid-template-columns:1.5fr 1fr 1fr auto}
+.pipeline,.record {border-top:1px solid #dce5eb}
+.pipeline:first-of-type {margin-top:18px}
+.ledger {padding-block:6px}
+.workspace .ledgerLink {min-height:44px;text-decoration:underline;text-underline-offset:3px}
+.ledgerScope {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin:-8px 0 12px}
+.ledgerScope a {min-height:44px;text-decoration:underline;text-underline-offset:3px}
+.columns {padding-block:14px;color:var(--muted)}
+.record > div {display:flex;align-items:flex-start;flex-direction:column;gap:6px;min-width:0}
+.record strong svg {display:inline;margin-right:7px;vertical-align:text-bottom;color:#266696}
+.record button {min-width:44px;padding-inline:10px}
+.record .publicationActions {grid-column:1/-1;border-top:1px solid #e2e8ed;padding-top:8px}
+.workspace .unpublish {background:#f4eaea;color:#8c3439}
+.workspace .unpublish:not(:disabled):hover {background:#ecd9da}
+.record .toggle {gap:9px;color:var(--ink)}
+.toggle:before {content:'';width:34px;height:20px;border-radius:20px;background:radial-gradient(circle at 10px center,#fff 6px,transparent 7px),#677c90}
+.toggle[aria-checked=true]:before {background:radial-gradient(circle at 24px center,#fff 6px,transparent 7px),#16745c}
+@media(min-width:1800px) {
+  .panel .form {grid-template-columns:minmax(0,1fr)}
+  .panel .fields:has(>label:nth-child(5)) {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .map {height:275px}
+}
+@media(max-width:1140px) {
+  .toolbar {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .toolbar .search {grid-column:span 2}
+  .fields:has(>label:nth-child(3)) {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .record,.columns {grid-template-columns:1fr 1fr 1fr 150px}
+}
+@media(max-width:800px) {
+  .workspace {padding:14px}
+  .workspace > header .search {margin-left:0;flex:1 1 100%}
+  .workspace :is(button,input,select),.form :is(button,input,select) {min-height:44px}
+  .toolbar {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+  .toolbar .primary {padding:8px 4px}
+  .layout {grid-template-columns:minmax(0,1fr);gap:12px}
+  .list {position:static;display:flex;align-items:center;gap:10px;padding:0}
+  .list select {display:block;flex:1}
+  .list > strong {padding:0}
+  .list > div,.columns {display:none}
+  .panel,.ledger {padding:16px}
+  .ledger {padding-block:0}
+  .fields,.fields:has(>label:nth-child(3)) {gap:12px 8px}
+  .fields label:last-child:nth-child(odd) {grid-column:1/-1}
+  .pipeline,.record {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .record:first-of-type {border:0}
+  .record > div:nth-child(-n+2) {grid-column:1/-1;gap:2px}
+  .record > div:nth-child(2) {flex-direction:row;align-items:center;flex-wrap:wrap;column-gap:10px}
+  .record .actions {gap:8px}
+  .record .actions button {background:#e7eff5}
+  .record .publicationActions {margin-top:4px;padding-top:12px}
+  .record .toggle {gap:5px}
+  .pipeline .secondary {padding:8px}
+}
+.list > div {grid-auto-rows:max-content}
+.workspace input::placeholder,.form input::placeholder {color:#516b7d;opacity:1}
+
+.count {font-weight:400;white-space:nowrap}
+.workspace > header a {min-height:44px}
+@media(max-width:800px) {
+  .workspace > header {gap:8px 12px}
+  .workspace > header a {margin-left:auto}
+}

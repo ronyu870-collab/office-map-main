@@ -24,8 +24,9 @@ export const HISTORY_EXPORT_COLUMNS = [
 export type HistoryExportRow = Partial<Record<(typeof HISTORY_EXPORT_COLUMNS)[number][0], Cell>>;
 
 export async function createHistoryWorkbook(records: HistoryExportRow[], scope: string) {
-  const XLSX = await import('xlsx');
-  const worksheet = XLSX.utils.aoa_to_sheet([
+  const { createWorkbook, addSheet } = await import('@/src/lib/excel');
+  const book = createWorkbook();
+  addSheet(book, '筛选成交', [
     HISTORY_EXPORT_COLUMNS.map(([, label]) => label),
     ...records.map(row => HISTORY_EXPORT_COLUMNS.map(([key]) => {
       if (key === 'record_source') return row[key] === 'live' ? '系统成交' : row[key] === 'history' ? '归档历史' : null;
@@ -34,13 +35,8 @@ export async function createHistoryWorkbook(records: HistoryExportRow[], scope: 
       }
       return row[key] ?? null;
     })),
-  ]);
-  worksheet['!cols'] = HISTORY_EXPORT_COLUMNS.map(([, , wch]) => ({ wch }));
-  worksheet['!autofilter'] = { ref: `A1:${XLSX.utils.encode_col(HISTORY_EXPORT_COLUMNS.length - 1)}${records.length + 1}` };
-  const manifest = XLSX.utils.aoa_to_sheet([['筛选范围', scope], ['实际记录数', records.length], ['导出时间', new Date().toISOString()]]);
-  manifest['!cols'] = [{ wch: 18 }, { wch: 75 }];
-  const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, worksheet, '筛选成交');
-  XLSX.utils.book_append_sheet(book, manifest, '导出范围');
-  return { XLSX, book };
+  ], { widths: HISTORY_EXPORT_COLUMNS.map(([, , width]) => width), autoFilter: true });
+  addSheet(book, '导出范围', [['筛选范围', scope], ['实际记录数', records.length], ['导出时间', new Date().toISOString()]],
+    { widths: [18, 75] });
+  return book;
 }

@@ -7,7 +7,7 @@ import type { ColDef as AgColDef, GridApi } from 'ag-grid-community'
 ModuleRegistry.registerModules([AllCommunityModule])
 
 const submissionTheme = themeQuartz.withParams({
-  backgroundColor: 'var(--cd-color-surface)',
+  backgroundColor: 'var(--submission-reading-surface, var(--cd-color-surface))',
   foregroundColor: 'var(--cd-color-text-primary)',
   headerBackgroundColor: 'var(--cd-color-surface-alt)',
   headerTextColor: 'var(--cd-color-text-secondary)',
@@ -16,6 +16,7 @@ const submissionTheme = themeQuartz.withParams({
   fontSize: 13,
   rowHeight: 40,
   headerHeight: 44,
+  cellHorizontalPadding: 8,
 })
 
 // 进度条渲染器
@@ -76,7 +77,8 @@ export function SubmissionGrid({
     resizable: true,
     sortable: true,
     filter: false,
-    minWidth: 80,
+    minWidth: 46,
+    tooltipValueGetter: (params: { valueFormatted?: string | null; value?: unknown }) => params.valueFormatted ?? params.value,
   }), [])
 
   const rowSelection = useMemo(() => {
@@ -85,7 +87,7 @@ export function SubmissionGrid({
   }, [enableSelection])
 
   return (
-    <div className={`w-full h-full min-h-[200px] ${className}`}>
+    <div className={`w-full h-full min-h-[200px] tabular-nums ${className}`}>
       <AgGridReact
         ref={gridRef}
         theme={submissionTheme}
@@ -94,6 +96,7 @@ export function SubmissionGrid({
         defaultColDef={defaultColDef}
         onGridReady={onGridReady}
         animateRows={true}
+        tooltipShowMode="whenTruncated"
         rowSelection={rowSelection}
         onSelectionChanged={onSelectionChanged ? () => {
           if (gridApi) onSelectionChanged(gridApi.getSelectedRows())

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { adminPermissions, permissionFixture } from '@/src/lib/permissions/testing';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DELETE, GET, PUT } from './route';
@@ -50,7 +51,7 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'synthetic-client');
   mocks.create.mockImplementation((_url, key) => key === 'synthetic-server' ? mocks.service : mocks.user);
   mocks.verify.mockResolvedValue({ actorId, effectiveUserId: actorId, sessionId });
-  mocks.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'current' });
+  mocks.authority.mockResolvedValue({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'current' });
 });
 
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
@@ -151,33 +152,55 @@ it('两台设备通过实际 PUT/GET 无损交换超过 4MB 的重复照片草�
   } finally { transport.mockRestore(); }
 });
 
-it('本人普通草稿不请求企业查询权限，带来源草稿必须重新检查，模拟身份不得保存', async () => {
-  mocks.authority.mockRejectedValue(new Error('QUERY_DENIED'));
+it('降级后的编辑读取旧版云草稿时也收不到叠楼页，未绑定来源的明细同样清除', async () => {
+  const { createSampleSiteSelectionDeck } = await import('@/src/lib/pitch-v2/sample-deck');
+  const deck = createSampleSiteSelectionDeck();
+  const floor = deck.slides.find(slide => slide.kind === 'stacking-plan')!;
+  mocks.authority.mockResolvedValue({ permissions: { ...permissionFixture('editor', true), isImpersonating: false },
+    grants: ['query:catalog', 'export:internal'], permissionRevision: 'current' });
+  mocks.service.rpc.mockReturnValue(query(organizationId));
+  mocks.user.rpc.mockReturnValue(query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(),
+    payload: { ...draft, deck: { ...deck, slides: [deck.slides[0], floor] }, slideCount: 2 } }));
+  const response = await GET(request('GET', undefined, { query: '?id=' + id + '&organizationId=' + organizationId }));
+  expect(response.status).toBe(200);
+  const { unpackDraft } = await import('@/src/lib/pitch-v2/draft-packing');
+  const visible = await unpackDraft((await response.json()).item.payload);
+  expect(visible).toMatchObject({ slideCount: 1, deck: { slides: [deck.slides[0]] } });
+  expect(JSON.stringify(visible)).not.toContain('stacking-plan');
+});
+
+it('本人普通草稿也核验工作台权限，带来源草稿核对版本，模拟身份不得保存', async () => {
+  mocks.authority.mockResolvedValue({ permissions: adminPermissions, grants: [] });
   mocks.service.rpc.mockReturnValue(query({ id, revision: 1 }));
   expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(200);
-  expect(mocks.authority).not.toHaveBeenCalled();
+  expect(mocks.authority).toHaveBeenCalledOnce();
   const bound = { ...draft, projectId: randomUUID() };
   expect((await PUT(request('PUT', { ...mutation, draft: bound }))).status).toBe(403);
   expect(mocks.service.rpc).toHaveBeenCalledTimes(1);
-  mocks.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'], permissionRevision: 'new' });
+  mocks.authority.mockResolvedValue({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'], permissionRevision: 'new' });
   mocks.service.rpc.mockReturnValue(query(organizationId));
   mocks.user.rpc.mockReturnValue(query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(),
     payload: { ...bound, draftAccessRevision: 'revoked' } }));
   const response = await GET(request('GET', undefined, { query: '?id=' + id + '&organizationId=' + organizationId }));
   expect(response.status).toBe(403);
   expect(await response.text()).not.toContain(bound.projectId);
+  mocks.user.rpc.mockReturnValue(query({ draft_id: id, revision: 1, updated_at: new Date().toISOString(),
+    payload: { ...bound, draftAccessRevision: 'new' } }));
+  const upgraded = await GET(request('GET', undefined, { query: '?id=' + id + '&organizationId=' + organizationId }));
+  expect(upgraded.status).toBe(200);
+  expect((await upgraded.json()).item.revision).toBe(1);
   mocks.verify.mockResolvedValue({ actorId, effectiveUserId: randomUUID(), sessionId });
   expect((await PUT(request('PUT', { ...mutation, draft }))).status).toBe(403);
 });
 
-it('个人拆页标记不授予或要求企业权限，检索证据和知识摘要必须核验', async () => {
+it('拆页标记不授予企业权限，检索证据和知识摘要必须核验', async () => {
   const { createPitchPreset } = await import('@/src/lib/pitch-v2/sample-deck');
   const { plan, deck } = createPitchPreset('law-firm');
-  mocks.authority.mockRejectedValue(new Error('QUERY_DENIED'));
+  mocks.authority.mockResolvedValue({ permissions: adminPermissions, grants: [] });
   mocks.service.rpc.mockReturnValue(query({ id, revision: 1 }));
   const personal = { ...draft, deck: { ...deck, slides: [{ ...deck.slides[0], sourcePageIds: ['markdown-1'] }] }, slideCount: 1 };
   expect((await PUT(request('PUT', { ...mutation, draft: personal }))).status).toBe(200);
-  expect(mocks.authority).not.toHaveBeenCalled();
+  expect(mocks.authority).toHaveBeenCalledOnce();
   expect(mocks.service.rpc.mock.calls[0][1].p_payload.draftAccessRevision).toBe('personal');
   const hash = 'a'.repeat(64);
   for (const binding of [
@@ -186,31 +209,20 @@ it('个人拆页标记不授予或要求企业权限，检索证据和知识摘�
   ]) {
     expect((await PUT(request('PUT', { ...mutation, draft: { ...personal, plan: { ...plan, ...binding } } }))).status).toBe(403);
   }
-  expect(mocks.authority).toHaveBeenCalledTimes(2);
+  expect(mocks.authority).toHaveBeenCalledTimes(3);
   expect(mocks.service.rpc).toHaveBeenCalledTimes(1);
 });
 
-it('迁移前仅在 RPC 未注册时使用本人 RLS，列表无正文，来源稿仍复核权限', async () => {
-  const row = { draft_id: id, revision: 2, updated_at: new Date().toISOString() };
-  const list = query([row]);
-  const detail = query({ ...row, payload: { ...draft, draftAccessRevision: 'personal' } });
-  const bound = query({ ...row, payload: { ...draft, projectId: randomUUID(), draftAccessRevision: 'old' } });
+it('可见草稿 RPC 未注册时，列表与明细均返回 503 且不读取旧表', async () => {
   mocks.service.rpc.mockReturnValue(query(organizationId));
   mocks.user.rpc.mockReturnValue(query(null, { code: 'PGRST202' }));
-  mocks.user.from.mockReturnValueOnce(list).mockReturnValueOnce(detail).mockReturnValueOnce(bound);
-  expect(await (await GET(request('GET'))).json()).toEqual({ organizationId, items: [row] });
-  expect(list.select).toHaveBeenCalledWith('draft_id,revision,updated_at');
-  const read = () => GET(request('GET', undefined, { query: '?' + new URLSearchParams({ id, organizationId }) }));
-  expect(await (await read()).json()).toMatchObject({ item: { payload: { id, title: draft.title } } });
-  expect(mocks.authority).not.toHaveBeenCalled();
-  expect((await read()).status).toBe(403);
-  expect(mocks.authority).toHaveBeenCalledOnce();
-  expect(mocks.user.from).toHaveBeenCalledWith('pitch_v2_drafts');
-  for (const builder of [list, detail, bound]) {
-    expect(builder.eq).toHaveBeenCalledWith('owner_id', actorId);
-    expect(builder.eq).toHaveBeenCalledWith('organization_id', organizationId);
+  for (const search of ['', '?' + new URLSearchParams({ id, organizationId })]) {
+    const response = await GET(request('GET', undefined, { query: search }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: '暂时无法同步草稿。' });
   }
-  expect(detail.eq).toHaveBeenCalledWith('draft_id', id);
+  expect(mocks.user.rpc.mock.calls).toEqual([['pitch_v2_visible_drafts'], ['pitch_v2_visible_drafts']]);
+  expect(mocks.user.from).not.toHaveBeenCalled();
 });
 
 it.each(['42501', 'PGRST301', '57014', ''])('权限或服务故障 %s 不回退到表读取', async code => {

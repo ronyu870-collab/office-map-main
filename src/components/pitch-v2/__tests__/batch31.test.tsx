@@ -9,21 +9,21 @@ import { PitchStudioV2Preview } from '../PitchStudioV2Preview';
 
 afterEach(cleanup);
 
-function open(slide: PitchSlide, language: PitchDeck['language'] = 'zh') {
+function open(slide: PitchSlide, language: PitchDeck['language'] = 'zh', photo?:string) {
   const onDeckChange = vi.fn<(value: PitchDeck) => void>();
   render(<PitchStudioV2Preview initialDeck={{ title: 'Batch 3-1', themeId: 'warm-atelier', language, slides: [slide] }}
-    onDeckChange={onDeckChange} />);
+    {...(photo && {
+      candidates:[{id:'selected',name:'嘉里中心',submarket:'CBD',matchStatus:'pinned' as const,matchReason:'已选择'}],
+      loadBuildingPhotos:async()=>[{id:'boardroom',buildingId:'selected',buildingName:'嘉里中心',caption:'本楼董事会议室',dataUrl:photo}],
+    })} onDeckChange={onDeckChange} />);
   return () => pitchDeckSchema.parse(onDeckChange.mock.lastCall?.[0]).slides;
 }
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe('比稿模板画布', () => {
-  it('插入英文现金流模板，输入成本和补贴，切换横条版式', () => {
-    const slides = open(createCommercialTemplate('location-schematic', 'first', 'Access'), 'en');
-    click('加一页');
-    click('Renewal vs relocation');
-    expect(slides().at(-1)).toMatchObject({ kind: 'renewal-relocation', title: 'Renewal vs relocation' });
+  it('旧稿的英文现金流仍能编辑成本和补贴、切换横条版式', () => {
+    const slides = open(createBidPage('renewal-relocation', 'first', 'en'), 'en');
     fireEvent.click(screen.getByText('Edit cash flow', { selector: 'summary' }));
     for (const [name, rent] of [['Renew', '900'], ['Relocate', '700']]) {
       change(`${name} · Rent & fees`, rent);
@@ -53,8 +53,9 @@ describe('比稿模板画布', () => {
     expect(within(screen.getByRole('table')).queryByText('夜间独立空调')).toBeNull();
   });
 
-  it('画册可更换细节照片、改楼名，并在主图上保留新的构图焦点', () => {
-    const slides = open(createBidPage('monograph-spread', 'spread'));
+  it('画册可更换细节照片、改楼名，并在主图上保留新的构图焦点', async () => {
+    const src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const slides = open(createBidPage('monograph-spread', 'spread'),'zh',src);
     fireEvent.change(screen.getByRole('textbox', { name: '楼宇名称' }), { target: { value: '嘉里中心' } });
     const photo = screen.getByRole('group', { name: '调整构图 · 核心区总部立面' });
     const img = within(photo).getByRole('img');
@@ -67,9 +68,9 @@ describe('比稿模板画布', () => {
     fireEvent.pointerUp(photo, { ...pointer, clientX: 60 });
     expect(slides()[0]).toMatchObject({ title: '嘉里中心', image: { focalX: 75, focalY: 50 } });
     fireEvent.click(screen.getByLabelText('更换左侧细节图'));
-    click('内置图库');
-    click('高空董事会议室');
-    expect(slides()[0]).toMatchObject({ detailLeft: { src: '/pitch-studio/interior-boardroom-skyline.webp' } });
+    expect(screen.queryByRole('button',{ name:'内置图库' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button',{name:'本楼董事会议室'}));
+    expect(slides()[0]).toMatchObject({ detailLeft: { src } });
   });
 
   it('窄画布按主图框裁切，换图菜单使用视窗边距，宽画布继续沿用照片比例', () => {

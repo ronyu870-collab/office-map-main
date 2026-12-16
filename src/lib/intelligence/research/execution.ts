@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { RESEARCH_TOOL_SCHEMAS, researchPlan, researchTaskSchema, type ResearchTask } from './protocol';
 import { buildResearchWorkspace, researchSections, reviewResearch, researchObservation } from './workspace';
-import type { QueryResult } from '../query/result';
+import type { QueryResult } from '../../business-core/queries/result';
 import type { AgentToolObservation } from '../agent/agentOrchestrator';
 
 /** Request-local execution; encrypted owner-bound archives are the only resume input. */

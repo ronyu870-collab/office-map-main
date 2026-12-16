@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextResponse } from 'next/server';
 import { getLogBadgeStyle, parseAuditLog } from '@/src/utils/auditTranslator';
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import * as route from '../route';
 
 const mocks = vi.hoisted(() => ({
-  identity: vi.fn(), audit: vi.fn(), from: vi.fn(), query: vi.fn(), sign: vi.fn(), bucket: vi.fn(),
+  preview: 'role_based', identity: vi.fn(), canRead: vi.fn(), audit: vi.fn(), from: vi.fn(), query: vi.fn(), sign: vi.fn(), bucket: vi.fn(),
   calls: [] as { table: string; op: string; args: unknown[] }[],
 }));
 vi.mock('@/src/lib/server/impersonationAuth', async original => ({...await original(), resolveEffectiveRequestIdentity: mocks.identity }));
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: mocks.canRead }));
 vi.mock('@/src/lib/serverAudit', async original => ({...await original(), scheduleAuditBestEffort: mocks.audit }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: mocks.from, rpc:(...args:unknown[])=>mocks.query('audit_complete_operation',args), storage: { from: mocks.bucket } }) }));
 const buildingId = '11111111-1111-4111-8111-111111111111';
@@ -27,12 +29,16 @@ beforeEach(() => {
   vi.clearAllMocks(); mocks.calls.length = 0;
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic');
-  vi.stubEnv('BUILDING_PHOTO_PREVIEWS_ENABLED', '1');
+  mocks.preview = 'role_based';
   vi.stubEnv('BUILDING_PHOTO_INLINE_PREVIEWS_ENABLED', '1');
   mocks.identity.mockResolvedValue({ identity: identity() });
   mocks.audit.mockResolvedValue(true);
+  mocks.canRead.mockReset().mockResolvedValue(true);
   mocks.query.mockImplementation((table: string) => table==='audit_complete_operation'?{data:true,error:null}:({ data: table === 'buildings' ? { id: buildingId, name: '测试楼宇' } : photo, error: null }));
   mocks.from.mockImplementation((table: string) => {
+    if (table === 'site_system_config') return { select: async () => ({ data: [{
+      key: 'module_flags', schema_version: 1, value: { ...DEFAULT_SYSTEM_CONFIG.module_flags, building_photo_previews: mocks.preview },
+    }] }) };
     if(table==='audit_operation_receipts')return {insert:(row:unknown)=>mocks.query(table,row)};
     const chain: Record<string, unknown> = {};
     for (const op of ['select', 'eq']) chain[op] = (...args: unknown[]) => { mocks.calls.push({ table, op, args }); return chain; };
@@ -70,6 +76,27 @@ describe('楼宇图片授权访问', () => {
       finishBuilding({ data: { id: buildingId, name: '测试楼宇' } });
     }
     expect((await result).status).toBe(200);
+  });
+  it.each(['', '&download=1'])('discards a signed URL if business access was revoked during signing (%s)', async suffix => {
+    mocks.sign.mockImplementationOnce(async () => {
+      mocks.canRead.mockResolvedValue(false);
+      return { data: { signedUrl: 'https://synthetic.invalid/revoked' }, error: null };
+    });
+    const response = await route.GET(request(suffix));
+    expect(mocks.sign).toHaveBeenCalledOnce();
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: expect.any(String) });
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+  it('discards inline bytes and metadata if access was revoked during rendering', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      mocks.canRead.mockResolvedValue(false);
+      return new Response(webpHeader, { headers: { 'Content-Type': 'image/webp' } });
+    }));
+    const response = await route.GET(request('&preview=1', true));
+    expect(response.status).toBe(403);
+    expect(response.headers.get('x-building-photo-metadata')).toBeNull();
+    expect(await response.json()).toEqual({ error: expect.any(String) });
   });
   it('signs a bounded private preview for a large photo without issuing an original link', async () => {
     const response = await route.GET(request('&preview=1&width=5000'));
@@ -146,7 +173,7 @@ describe('楼宇图片授权访问', () => {
     mocks.query.mockImplementationOnce(() => ({ data: { id: buildingId, name: '测试楼宇' } }))
       .mockImplementationOnce(() => ({ data: { ...photo, file_size: 32_000 } }));
     expect(await (await route.GET(request('&preview=1'))).json()).toMatchObject({ is_preview: false });
-    vi.stubEnv('BUILDING_PHOTO_PREVIEWS_ENABLED', '0');
+    mocks.preview = 'off';
     expect(await (await route.GET(request('&preview=1'))).json()).toMatchObject({ is_preview: false });
     expect(mocks.sign.mock.calls).toEqual([[path, 300], [path, 300]]);
   });

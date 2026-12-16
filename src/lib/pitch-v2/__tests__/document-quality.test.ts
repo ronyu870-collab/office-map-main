@@ -136,7 +136,7 @@ it('retains public authorization and price limits while masking explicitly inter
 
 it('generates and exports grounded Markdown visuals, action copy and one themed agenda', async () => {
   const plan = await planPitchOutline({ prompt: source, commercialSources: false, documentMode: 'enrich', authoring: 'guided' }, ports);
-  expect(plan.scenario).toBe('general-document');
+  expect(plan.scenario).toBe('general-business');
   expect(plan.modelWithheld).toBeUndefined();
   // An unavailable model must still leave a usable source-based deck.
   const write = vi.fn(async () => undefined);
@@ -169,7 +169,9 @@ it('generates and exports grounded Markdown visuals, action copy and one themed 
       slide.variant === 'colliers-signature' ? palette.darkSurface : palette.canvas,
     );
     expect(marks.some(mark => mark.kind === 'surface' && mark.color === '#0B1C42')).toBe(false);
-    expect(marks.some(mark => mark.kind === 'image' && /brand-3d-blue|closing-waves/.test(mark.media.src))).toBe(false);
+    expect(marks.filter(mark => mark.kind === 'image' && !mark.logo)).toEqual([
+      expect.objectContaining({ media: expect.objectContaining({ src: expect.stringMatching(/\/(brand-3d-blue|brand-rings|closing-waves)\.jpg$/) }) }),
+    ]);
   }
   const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(warm), exportPitchV2Pdf(warm)]);
   const zip = await JSZip.loadAsync(pptx, { checkCRC32: true });

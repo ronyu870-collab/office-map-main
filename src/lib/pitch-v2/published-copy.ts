@@ -1,9 +1,10 @@
 import { cleanPitchText, isPitchContactHeader } from './intake';
 import { isSensitivePitchField, redactedPitchFragment } from './redaction';
-import type { PitchSlide } from './types';
+import { hasRestrictedClientCopy, isRestrictedClientRecord, sanitizeForClientEdition, stripRestrictedSentences } from '../shared-intelligence/delivery/desensitization';
+import { pitchSlideSchema, type PitchSlide } from './types';
 
 function sensitiveLabel(value: unknown) {
-  return typeof value === 'string' && (isSensitivePitchField(value) || isPitchContactHeader(value));
+  return typeof value === 'string' && (hasRestrictedClientCopy(value) || isSensitivePitchField(value) || isPitchContactHeader(value));
 }
 
 const structuralFields = new Set(['src', 'id', 'kind', 'variant', 'key', 'themeId', 'layoutId', 'parentId',
@@ -41,7 +42,7 @@ export function publicPitchDeckText(value: unknown, field?: string): unknown {
 }
 
 export function pitchSlideHasRestrictedData(slide: PitchSlide) {
-  if (sensitiveLabel(slide.title)) return true;
+  if (sensitiveLabel(slide.title) || isRestrictedClientRecord(slide)) return true;
   if (slide.kind === 'chart-insight') {
     return [slide.chart.xAxis?.name, slide.chart.size?.name, slide.chart.changes?.name, slide.chart.budgetLabel].some(sensitiveLabel)
       || slide.chart.series.some(series => sensitiveLabel(series.name)) || slide.chart.categories.some(sensitiveLabel);
@@ -54,11 +55,85 @@ export function hasRestrictedPublishedPitchCopy(value: unknown) {
   return JSON.stringify(publicPitchDeckText(value)) !== JSON.stringify(value);
 }
 
+export function publicClientPitchText(value: string): string | undefined {
+  const legacy = cleanPitchText(value);
+  if (legacy.redactedContact) return;
+  // The confidentiality pass understands protected headings and multiline blocks.
+  // Its marked fragments must also disappear before any customer rendering.
+  const clean = stripRestrictedSentences(legacy.privateMaterial ? legacy.text : value, unsafeClientCopy);
+  if (!clean || unsafeClientCopy(clean) || hasRestrictedPublishedPitchCopy(clean)) return;
+  return clean;
+}
+
+// Columns and their numeric values travel together. Unknown draft columns cannot
+// add fields to the customer edition.
+const clientComparisonFields = new Set(['market', 'submarket', 'district', 'rent', 'ask', 'rentPerSqm',
+  'vacancy', 'vacancyRate', 'area', 'totalArea', 'availableArea', 'netEffectiveRent', 'grade', 'quarter', 'management',
+  'managementFee', 'handover', 'delivery', 'standardFloorArea', 'clearHeight', 'height', 'floors', 'parking', 'metro',
+  'transport', 'address', 'fitout', 'term', 'termMonths', 'rentFree', 'rentFreeMonths', 'availability']);
+
+export function publicClientPitchSlide(slide: PitchSlide): PitchSlide | undefined {
+  if (slide.kind === 'stacking-plan') return;
+  const title = slide.kind === 'cover' || slide.kind === 'freeform' ? publicClientPitchText(slide.title) : slide.title;
+  if (!title || pitchSlideHasRestrictedData({ ...slide, title })) return;
+  const page = { ...slide, title };
+  delete page.speakerNotes;
+  delete page.sourceNote;
+  if (page.subtitle) {
+    const subtitle = publicClientPitchText(page.subtitle);
+    if (subtitle) page.subtitle = subtitle;
+    else delete page.subtitle;
+  }
+  if (page.kind === 'cover' && page.meta) {
+    const meta = page.meta.flatMap(item => {
+      if (sensitiveLabel(item.label) || isRestrictedClientRecord(item)) return [];
+      const value = publicClientPitchText(item.value);
+      if (!value) return [];
+      const projected = { ...item, value };
+      return unsafeClientCopy(projected) || hasRestrictedPublishedPitchCopy(projected) ? [] : [projected];
+    });
+    if (meta.length) page.meta = meta;
+    else delete page.meta;
+  }
+  let visible: unknown = page;
+  if (slide.kind === 'freeform') {
+    const sections = slide.sections.flatMap(section => {
+      if (sensitiveLabel(section.heading) || isRestrictedClientRecord(section)) return [];
+      const body = publicClientPitchText(section.body);
+      if (!body) return [];
+      const projected = { ...section, body };
+      return unsafeClientCopy(projected) || hasRestrictedPublishedPitchCopy(projected) ? [] : [projected];
+    });
+    visible = { ...page, sections };
+  }
+  if (slide.kind === 'comparison') {
+    const columns = slide.columns.filter(({ key, label, commentary }) =>
+      clientComparisonFields.has(key) && !commentary && !sensitiveLabel(label));
+    const keys = new Set(columns.map(column => column.key));
+    const options = slide.options.flatMap(option => {
+      if (sensitiveLabel(option.name) || isRestrictedClientRecord(option)) return [];
+      const values: [string, string | number][] = [];
+      for (const [key, value] of Object.entries(option.values)) {
+        if (!keys.has(key)) continue;
+        const clean = typeof value === 'string' ? publicClientPitchText(value) : value;
+        if (clean !== undefined) values.push([key, clean]);
+      }
+      return [{ name: option.name, recommended: option.recommended, values: Object.fromEntries(values) }];
+    });
+    if (!columns.length || !options.length) return;
+    visible = { ...page, columns, options };
+  }
+
+  const safe = pitchSlideSchema.safeParse(sanitizeForClientEdition(visible));
+  if (!safe.success || unsafeClientCopy(safe.data) || hasRestrictedPublishedPitchCopy(safe.data)) return;
+  return safe.data;
+}
+
 // Reject unresolved private markers even if their display text was already masked.
 export function unsafeClientCopy(value: unknown): boolean {
   if (typeof value === 'string') {
     const plain = value.normalize('NFKC').replace(/[\p{Cf}*_`]/gu, '');
-    return /底\s*价|内部口播|内部备注|保密原文|〔已遮蔽〕|\{\{\s*REDACTED|\b(?:confidential price|reservation price|internal only)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)1[3-9](?:[ -]?\d){9}(?!\d)|(?<!\d)\d{17}[\dX](?!\d)/iu.test(plain);
+    return hasRestrictedClientCopy(value) || /底\s*价|内部口播|内部备注|受限租户|租户(?:名单|名称|明细)|restricted\s+tenant|tenant\s+(?:list|names?|details?)\b|保密原文|〔已遮蔽〕|\{\{\s*REDACTED|\b(?:confidential price|reservation price|internal only)\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?<!\d)1[3-9](?:[ -]?\d){9}(?!\d)|(?<!\d)\d{17}[\dX](?!\d)/iu.test(plain);
   }
   return Boolean(value && typeof value === 'object' && Object.entries(value).some(([key, child]) =>
     !['id', 'src', 'color', 'palette', 'sourcePageIds'].includes(key) && unsafeClientCopy(child)));

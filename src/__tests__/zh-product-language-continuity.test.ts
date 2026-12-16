@@ -11,7 +11,10 @@ describe('Product language continuity', () => {
     const wrapper = source('src/app/lease-submission/components/LeaseTransactionForm.tsx');
     const form = source('src/app/lease-submission/components/LeaseTransactionWorkspaceForm.tsx');
     const saveStatus = source('src/components/data-entry/SaveStatus.tsx');
-    const combined = `${page}\n${wrapper}\n${form}\n${saveStatus}`;
+    const registry = source('src/app/lease-submission/components/CompanyRegistryField.tsx');
+    const combined = [page, wrapper, form, registry, saveStatus].join('\n');
+    expect(form).toContain('<CompanyRegistryField');
+    expect(registry).toContain('查官方全称');
 
     const legacyVisibleCopy = [
       'LEASE SUBMISSION',
@@ -70,7 +73,9 @@ describe('Product language continuity', () => {
     expect(form).toContain('onSubmit={handleSubmit(submitValidated, invalidSubmit)}');
     expect(form).toContain('transaction_quarter: data.transaction_quarter');
     expect(form).toContain('await submitTransaction(payload)');
-    expect(form).toContain('await updateTransaction(initialData.id, payload, userId, initialData.updated_at)');
+    expect(form.replace(/\s+/g, ' ')).toContain(
+      "await updateTransaction(initialData.id, initialData.transaction_date && !payload.transaction_date ? {...payload, transaction_date:''} : payload, userId, initialData.updated_at)",
+    );
   });
 
   it('preserves Q1-Q4 as the professional quarter notation', () => {

@@ -24,7 +24,7 @@ export function EvidenceDownload({ conversationId, reference, clientExportable, 
     setLoading(variant);
     setError('');
     try {
-      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant === 'client' ? 'client' : undefined, fromResearchReport);
+      await downloadEvidenceExcel(conversationId, reference, controller.signal, variant, fromResearchReport);
     } catch (error) {
       if (!controller.signal.aborted && !onAccessError?.(error)) {
         setError(evidenceExportError(error));
@@ -37,7 +37,7 @@ export function EvidenceDownload({ conversationId, reference, clientExportable, 
   return <div className={styles.downloadGroup}>
     <div className={styles.actions}>
       <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('internal')}>
-        <Download aria-hidden />{loading === 'internal' ? '正在准备 Excel…' : '导出 Excel'}
+        <Download aria-hidden />{loading === 'internal' ? '正在准备 Excel…' : '内部版 Excel'}
       </button>
       {clientExportable && <button type="button" className={styles.control} disabled={disabled || loading !== null} onClick={() => void download('client')}>
         <Download aria-hidden />{loading === 'client' ? '正在准备客户版…' : '客户版 Excel'}

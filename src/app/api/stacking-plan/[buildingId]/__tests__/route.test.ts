@@ -6,6 +6,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 
 const mocks = vi.hoisted(() => ({
   createClient: vi.fn(),
+  managementClient: vi.fn(),
   resolveIdentity: vi.fn(),
   sessionGuard: vi.fn(),
 }));
@@ -17,6 +18,8 @@ vi.mock('@/src/lib/server/impersonationAuth', () => ({
 vi.mock('@/src/lib/intelligence/adminSession', () => ({
   createAdminSessionGuard: mocks.sessionGuard,
 }));
+
+vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: mocks.managementClient }));
 
 import { GET, PATCH, POST } from '../route';
 
@@ -66,12 +69,16 @@ describe('Stacking Plan identity and read/write boundary', () => {
   const buildings = { select: vi.fn(() => ({ eq: vi.fn(() => ({ maybeSingle: vi.fn(async () => ({ data: { id: ID, name: '霄云路33号' }, error: null })) })) })) };
   const insert = vi.fn(async () => ({ error: null }));
   const exportsTable = { insert };
-  const rpc = vi.fn(async (_name:string):Promise<{data:unknown;error:null}> => ({ data: { id: SPACE, revision: 2, notes: '更新' }, error: null }));
+  const rpc = vi.fn<(name: string) => Promise<{ data: unknown; error: null }>>();
   const upload = vi.fn(async () => ({ data: { path: 'private' }, error: null }));
   const download = vi.fn(async () => ({ data: new NodeBlob(['test']), error: null }));
   const getBucket = vi.fn(async () => ({ data: { public: false }, error: null }));
   const createBucket = vi.fn(async () => ({ data: { name: 'stacking-plan-evidence' }, error: null }));
   const storage = { getBucket, createBucket, from: vi.fn(() => ({ upload, download })) };
+  const metric = vi.fn(async () => ({
+    data: { record_year: 2026, record_quarter: 3, vacant_area: '123.5', vacancy_rate: 0.152 },
+    error: null,
+  }));
   const db = { storage, from: vi.fn((table: string) => {
     if (table === 'buildings') return buildings;
     if (table === 'stacking_plan_sources') return sources;
@@ -79,11 +86,12 @@ describe('Stacking Plan identity and read/write boundary', () => {
     if (table === 'audit_operation_receipts') return exportsTable;
     if (table === 'stacking_plan_export_events') {
       const history:Record<string,unknown>={};
-      for(const method of ['select','eq','order','limit','lt','abortSignal'])history[method]=(..._args:unknown[])=>history;
+      for(const method of ['select','eq','order','limit','lt','abortSignal'])history[method]=()=>history;
       history.then=(resolve:(value:unknown)=>unknown)=>resolve({data:Array.from({length:51},(_,i)=>({id:100-i,building_id:ID,actor_id:'tester',export_format:'xlsx',recorded_at:'2026-11-21T00:00:00Z'})),error:null});return history;
     }
     throw new Error('Unexpected table ' + table);
-  }), rpc };
+  }), rpc: vi.fn((name: string, ...args: unknown[]) => name === 'stacking_plan_quarterly_reference_v1'
+    ? { abortSignal: metric } : Reflect.apply(rpc, undefined, [name, ...args])) };
 
   beforeEach(() => {
     vi.clearAllMocks();rpc.mockImplementation(async(name)=>name==='audit_complete_operation'?{data:true,error:null}:{data:{id:SPACE,revision:2,notes:'更新'},error:null});
@@ -92,6 +100,7 @@ describe('Stacking Plan identity and read/write boundary', () => {
     process.env.SUPABASE_SECRET_KEY = 'test-service-secret';
     mocks.createClient.mockReturnValue(db);
     mocks.sessionGuard.mockResolvedValue(guard);
+    mocks.managementClient.mockResolvedValue({ rpc });
     mocks.resolveIdentity.mockResolvedValue(identity('admin'));
   });
 
@@ -120,6 +129,9 @@ describe('Stacking Plan identity and read/write boundary', () => {
     const payload = await response.json();
     expect(payload.sources[0].source_as_of).toBeNull();
     expect(payload.towers).toEqual([]);
+    expect(payload.quarterly_reference).toEqual({ quarter: '2026Q3', vacant_area: 123.5, vacancy_rate: 0.152 });
+    expect(db.rpc).toHaveBeenCalledWith('stacking_plan_quarterly_reference_v1', { p_building_id: ID });
+    expect(metric).toHaveBeenCalledWith(expect.anything());
     expect(guard).toHaveBeenCalled();
   });
 
@@ -135,6 +147,33 @@ describe('Stacking Plan identity and read/write boundary', () => {
     expect(result.basis).toBe('source_snapshot_unverified');
     expect(result.evidence_storage_ready).toBe(false);
     expect(sources.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('withholds an already read snapshot when manage is revoked', async () => {
+    mocks.managementClient.mockResolvedValueOnce({ rpc }).mockResolvedValueOnce(null);
+    const result = await GET(req(), params);
+    expect(result.status).toBe(403);
+    expect(await result.text()).not.toContain('quarterly_reference');
+  });
+
+  it('requires canonical management permission for initialization', async () => {
+    mocks.managementClient.mockResolvedValue(null);
+    const payload = { action: 'create_tower', tower: '东座', start: 1, end: 5, skip: [4], floorArea: 350 };
+    expect((await POST(req('POST', payload), params)).status).toBe(403);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('validates tower ranges and submits one authenticated atomic write', async () => {
+    const payload = { action: 'create_tower', tower: '东座', start: 1, end: 5, skip: [4], floorArea: 350 };
+    expect((await POST(req('POST', { ...payload, skip: [6] }), params)).status).toBe(422);
+    expect(rpc).not.toHaveBeenCalled();
+    expect((await POST(req('POST', payload), params)).status).toBe(201);
+    expect(rpc).toHaveBeenCalledWith('stacking_plan_initialize_v1', { p_building_id: ID, p_request: payload });
+  });
+
+  it('does not pass malformed imported rows to the write RPC', async () => {
+    expect((await POST(req('POST', { action: 'import_units', rows: [{ area: 0 }] }), params)).status).toBe(422);
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it('rejects non-whitelisted patches before RPC', async () => {

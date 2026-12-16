@@ -13,7 +13,8 @@ import { UNCONFIRMED_GUIDED_COST_INPUT } from '@/src/lib/pitch-v2/cost-model';
 import { inferDirectorProfile } from '@/src/lib/pitch-v2/director-profile';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { isConsultingDiagramKind, MAX_LEASE_TERM_MONTHS, pitchVariants, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
+import { layoutLimits } from '@/src/lib/shared-intelligence/design/spec';
+import { isConsultingDiagramKind, pitchThemeIds, MAX_LEASE_TERM_MONTHS, pitchVariants, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { scenarioNames, slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
 import { LayoutThumbnail } from './LayoutThumbnail';
@@ -83,7 +84,7 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
   const scenario = plan.scenario ?? pitchIntent(plan.prompt).scenario;
   const internal = isNonOfficePitchScenario(scenario);
   const profile = plan.directorProfile ?? inferDirectorProfile(plan.prompt, plan.title);
-  const document = scenario === 'general-document';
+  const document = (scenario === 'general-document' || scenario === 'general-business');
   const [kind, setKind] = useState<SlideKind>('freeform');
   const [after, setAfter] = useState('');
   const [instruction, setInstruction] = useState('');
@@ -207,7 +208,7 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
   }, [internal, scenario, plan.prompt, plan.authoring, plan.areaEstimate, plan.briefMaterial?.areaSqm, plan.assumptions.areaSqm, plan.confirmedCostFields, plan.quarterLabel]);
 
   return <>
-    <h1>演示蓝图</h1>
+    <h1>演示大纲</h1>
       {!personal && <div className={styles.outlineAdjustment}>
         <label htmlFor={instructionId}>一句话 AI 调大纲</label>
         <div className={styles.outlineAdjustmentRow}>
@@ -263,7 +264,7 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
         </li>;
       })}</ol>
       <div className={styles.add}><select aria-label="新增页类型" value={kind} onChange={e => setKind(e.target.value as SlideKind)}>
-        {Object.entries(slideNames).filter(([key]) => !document || isBusinessSlideKind(key as SlideKind) || isConsultingDiagramKind(key))
+        {Object.entries(slideNames).filter(([key]) => Object.hasOwn(layoutLimits, key) && (!document || isBusinessSlideKind(key as SlideKind)))
           .map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>
@@ -280,7 +281,7 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
       </div>{!personal && !internal && <BuildingPicker plan={plan} onChange={onChange}/>}
       <details><summary>{internal ? '方案配色' : '配色与测算条件'}</summary>
         <label>方案配色<select value={plan.themeId} onChange={e => onChange({ ...plan, themeId: e.target.value as PitchOutlinePlan['themeId'] })}>
-          {Object.entries(themeNames).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+          {pitchThemeIds.map(id => <option key={id} value={id}>{themeNames[id]}</option>)}</select></label>
         {!internal && ([['areaSqm','租赁面积（㎡）'], ['termMonths','租期（月）'], ['fitOutPerSqm','装修单价（元/㎡）'], ['depositMonths','押金（月）']] as const).map(([key, label]) =>
           <label key={key}>{label}<input type="number" required step="any" min={key === 'areaSqm' || key === 'termMonths' ? 0.01 : 0}
             max={key === 'termMonths' ? MAX_LEASE_TERM_MONTHS : undefined} value={Number.isFinite(plan.assumptions[key]) ? plan.assumptions[key] : ''}
@@ -299,6 +300,6 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
           }} /></label>;
         })}
       </details>
-      {plan.dataNotes.length > 0 && <details><summary>资料与口径</summary><ul>{plan.dataNotes.map(n => <li key={n}>{n}</li>)}</ul></details>}
+      {(plan.optionalHints ?? plan.dataNotes).length > 0 && <details><summary>可选补充</summary><ul>{(plan.optionalHints ?? plan.dataNotes).map(n => <li key={n}>{n}</li>)}</ul></details>}
     </aside></div></>;
 }

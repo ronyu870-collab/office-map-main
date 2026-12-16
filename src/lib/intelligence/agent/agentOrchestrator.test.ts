@@ -167,7 +167,7 @@ describe('Colliers AI 4.0 native Agent loop', () => {
 
   it('fails closed at the cumulative token cap before executing requested tools', async () => {
     const runTool = vi.fn();
-    const answer = { ...completion(null, [{ id: 'big', question: '查询CBD' }]), inputTokens: 60001, outputTokens: 12 };
+    const answer = { ...completion(null, [{ id: 'big', question: '查询CBD' }]), inputTokens: 128001, outputTokens: 12 };
     await expect(runAgentLoop({ question: '研究CBD', signal, runTool,
       invoke: vi.fn().mockResolvedValue(answer) })).rejects.toThrow('AGENT_TOKEN_BUDGET_EXCEEDED');
     expect(runTool).not.toHaveBeenCalled();

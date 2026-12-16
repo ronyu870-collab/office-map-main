@@ -59,9 +59,11 @@ await check('H4',async()=>{
  const result=buildListResult(snap,['netEffectiveRent','totalArea']);
  const bytes=await buildXlsx(result);await writeFile(join(outputDir,'holdout.xlsx'),bytes);
  const workbook=XLSX.read(bytes,{type:'array'}),sheet=workbook.Sheets['数据'];
- const rows=XLSX.utils.sheet_to_json<(string|number)[]>(sheet,{header:1});
+ const rows=XLSX.utils.sheet_to_json<(string|number|null)[]>(sheet,{header:1,defval:null});
  assert.equal(rows.length,4);assert.deepEqual(rows[0],['entity_id','楼宇','净有效租金 (CNY/m2/month)','季度总面积 (m2)']);
- assert.deepEqual(rows[1],[ids[0],'=中文楼甲',120,100]);assert.deepEqual(rows[2],[ids[1],'中文楼乙',240,300]);assert.deepEqual(rows[3],[ids[2],'中文楼丙','未记录',600]);
+ assert.deepEqual(rows[1],[ids[0],'=中文楼甲',120,100]);assert.deepEqual(rows[2],[ids[1],'中文楼乙',240,300]);assert.deepEqual(rows[3],[ids[2],'中文楼丙',null,600]);
+ assert.equal(sheet.C4.t,'z');assert.equal(sheet.C4.v,undefined);assert.equal(sheet.C4.f,undefined);
+ assert.deepEqual(sheet.C4.c?.map((comment: {t:string})=>comment.t),['未记录']);
  assert.equal(sheet.B2.t,'s');assert.equal(sheet.B2.f,undefined);assert.equal(sheet.C2.t,'n');
  const metadata=JSON.stringify(XLSX.utils.sheet_to_json(workbook.Sheets['口径与快照'],{header:1}));assert.ok(metadata.includes('holdout-v1'));assert.ok(metadata.includes('2026'));
  const sources=JSON.stringify(XLSX.utils.sheet_to_json(workbook.Sheets['来源'],{header:1}));assert.ok(sources.includes(ids[0]));assert.ok(sources.includes('net_effective_rent'));

@@ -1,4 +1,5 @@
 export * from './roles';
+export * from './structuredJson';
 export * from './policy';
 export * from './budget';
 export * from './service';

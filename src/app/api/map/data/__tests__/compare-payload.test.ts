@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 import { GET } from '../route';
 
-const calls = vi.hoisted(() => ({ identity: vi.fn(), from: vi.fn(), queries: [] as { table: string; fields?: string; ids?: string[]; scope?: string[]; range?: number[] }[] }));
+const calls = vi.hoisted(() => ({ identity: vi.fn(), canRead: vi.fn(), paged: false, from: vi.fn(), queries: [] as { table: string; fields?: string; ids?: string[]; scope?: string[]; range?: number[] }[] }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: calls.identity }));
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: calls.canRead }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: calls.from }) }));
 const target = '11111111-1111-4111-8111-111111111111';
 const untracked = '22222222-2222-4222-8222-222222222222';
@@ -14,6 +15,8 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic');
   calls.queries.length = 0;
+  calls.paged = false;
+  calls.canRead.mockReset().mockResolvedValue(true);
   calls.identity.mockReset().mockResolvedValue({ identity: { effectiveRole: 'viewer' } });
   calls.from.mockReset().mockImplementation((table: string) => {
     const query: typeof calls.queries[number] = { table, scope: [] };
@@ -27,12 +30,15 @@ beforeEach(() => {
       in(_column: string, ids: string[]) { query.ids = ids; return builder; },
       range(from: number, to: number) { query.range = [from, to]; return builder; },
       then(resolve: (result: { data: unknown[]; error: null }) => unknown) {
+        if (calls.paged && query.range?.[0] === 1000) calls.canRead.mockResolvedValue(false);
         const withMetrics = query.fields?.includes('building_metrics');
         const rows = table === 'buildings' ? [target, other].filter(id => !query.ids || query.ids.includes(id)).map(id => ({
           id, name: '候选楼宇', grade: 'A', submarket: 'CBD', district: '朝阳区',
           ...(withMetrics ? { building_metrics: [{ record_year: 2026, record_quarter: 2, vacancy_rate: 0.1 }] } : {}),
         })) : [target, other, untracked].filter(id => !query.ids || query.ids.includes(id)).map(id => ({ building_id: id, developer: '合成开发商' }));
-        return Promise.resolve({ data: rows, error: null }).then(resolve);
+        return Promise.resolve({ data: calls.paged && query.range?.[0] === 0
+          ? Array.from({ length: 1000 }, () => rows[0])
+          : rows, error: null }).then(resolve);
       },
     };
     return builder;
@@ -51,6 +57,15 @@ describe('authorized comparison data split', () => {
     expect(calls.queries).toHaveLength(1);
     expect(calls.queries[0]?.fields).not.toContain('building_metrics');
     expect(calls.queries[0]?.scope).toContain('tracking_scope:tracked');
+  });
+
+  it('withholds every record if access is revoked while the catalog is paginated', async () => {
+    calls.paged = true;
+    const response = await GET(request('&scope=catalog'));
+    expect(calls.queries.map(query => query.range)).toEqual([[0, 999], [1000, 1999]]);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: expect.any(String) });
+    expect(calls.canRead).toHaveBeenCalledOnce();
   });
 
   it('reads selected metrics and only authorized brochure IDs, preserving the original values', async () => {

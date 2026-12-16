@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { BuildingFacts, Quarter, SourceRef } from '@/src/lib/intelligence/query/contracts';
-import type { QueryResult, ResultCell } from '@/src/lib/intelligence/query/result';
+import type { BuildingFacts, Quarter, SourceRef } from '@/src/lib/business-core/queries/contracts';
+import type { QueryResult, ResultCell } from '@/src/lib/business-core/queries/result';
 import type { PitchValue } from './unified-context-protocol';
 
 export const evidenceHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

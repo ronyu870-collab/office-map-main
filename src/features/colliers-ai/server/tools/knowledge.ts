@@ -1,41 +1,27 @@
 import 'server-only';
-import { z } from 'zod';
 import type { BusinessQueryContext, Evidence } from '@/src/lib/business-core';
 import {
   configuredKnowledgeEmbeddingProvider, expandKnowledgeConcepts, hybridSearchInputSchema, originalAccessInputSchema,
-  readKnowledgePassage, resolveKnowledgeReference, searchHybridKnowledge, sha256Schema,
-  synchronizePendingKnowledge, type HybridSearchInput, type KnowledgePassage, type ModelDisclosure,
+  readKnowledgePassage, resolveKnowledgeReference, searchHybridKnowledge,
+  type HybridSearchInput, type KnowledgePassage, type ModelDisclosure,
 } from '@/src/lib/shared-intelligence/knowledge';
 import type { DataClassification } from '@/src/lib/shared-intelligence/models';
-import type { DisclosureMode } from '../disclosurePolicy';
+import { mayDiscloseEvidenceToModel, type DisclosureMode } from '../disclosurePolicy';
 import { ColliersError } from '../errors';
 import { brochureCell, brochureTopics } from './brochureClauses';
 import { toolSchemas, type KnowledgeTool, type ToolInput } from './schemas';
 
-export type KnowledgeScheduler = (task: () => Promise<void>) => void;
 
 function knowledgeContext({ client, request, actor }: BusinessQueryContext) {
   if (!actor) throw new ColliersError('FORBIDDEN');
   return { client, signal: request.signal, identity: actor };
 }
 
-const approvalsSchema = z.array(z.strictObject({
-  actorId: z.uuid(), documentId: z.uuid(), sourceVersion: sha256Schema, permissionRevision: sha256Schema,
-  provider: z.enum(['deepseek', 'openai']), modelId: z.string().min(1), role: z.literal('chat.agent'),
-  expiresAt: z.iso.datetime(),
-}));
-
-// Deployment approvals are version-, grant- and destination-specific. Tool arguments cannot grant disclosure.
+// Every passage is returned by a live role + document ACL join. Re-read
+// the same version before sending it, keeping confidential/restricted text local.
 export function knowledgeDisclosure(destination: Pick<ModelDisclosure, 'provider' | 'modelId'>): ModelDisclosure {
-  let approvals: z.infer<typeof approvalsSchema> = [];
-  const configured = process.env.KNOWLEDGE_MODEL_APPROVALS;
-  if (configured) {
-    try { approvals = approvalsSchema.parse(JSON.parse(configured)); } catch { /* Invalid approvals grant nothing. */ }
-  }
-  return { ...destination, role: 'chat.agent', authorizeInternal: ({ identity, passage, permissionRevision, provider, modelId, role }) =>
-    approvals.some(approval => approval.actorId === identity.actorId && approval.documentId === passage.documentId
-      && approval.sourceVersion === passage.sourceVersion && approval.permissionRevision === permissionRevision
-      && approval.provider === provider && approval.modelId === modelId && approval.role === role && Date.parse(approval.expiresAt) > Date.now()) };
+  return { ...destination, role: 'chat.agent', authorizeInternal: ({ identity, passage }) =>
+    identity.actorId === identity.effectiveUserId && passage.classification === 'internal' };
 }
 
 type BoundPassage = KnowledgePassage & { evidence: Evidence; modelAllowed: boolean };
@@ -62,32 +48,6 @@ function groupCitations(passages: readonly BoundPassage[]) {
 type AllowedKnowledgeSearch = Extract<Awaited<ReturnType<typeof searchHybridKnowledge>>, { allowed: true }>;
 type SearchCitation = AllowedKnowledgeSearch['citations'][number];
 type Context = ReturnType<typeof knowledgeContext>;
-type SearchFilters = NonNullable<HybridSearchInput['filters']>;
-const indexingActors = new Set<string>();
-
-function scheduleIndexing(schedule: KnowledgeScheduler | undefined, current: Context, filters: SearchFilters, revision: string) {
-  if (!schedule || current.signal.aborted) return;
-  const key = current.identity.actorId;
-  if (indexingActors.has(key)) return;
-  indexingActors.add(key);
-  try {
-    schedule(async () => {
-      try {
-        // The response signal has ended. Every RPC revalidates the captured session.
-        const signal = AbortSignal.timeout(20_000);
-        await synchronizePendingKnowledge({ ...current, signal }, configuredKnowledgeEmbeddingProvider(),
-          { filters, maxDocuments: 5, expectedPermissionRevision: revision });
-      } catch {
-        // Pending documents are eligible on the next authorized request.
-      } finally {
-        indexingActors.delete(key);
-      }
-    });
-  } catch {
-    indexingActors.delete(key);
-  }
-}
-
 function takeDistinctCitations(citations: readonly SearchCitation[], limit: number) {
   const distinct = new Map<string, SearchCitation>();
   for (const citation of citations) {
@@ -132,7 +92,7 @@ function knowledgeSearch(current: Context, disclosure?: ModelDisclosure, queryCl
   };
 }
 
-async function searchKnowledgeTool(current: Context, input: ToolInput, search: ReturnType<typeof knowledgeSearch>, schedule?: KnowledgeScheduler) {
+async function searchKnowledgeTool(input: ToolInput, search: ReturnType<typeof knowledgeSearch>) {
   const { query, extraQueries = [], limit: requestedLimit, ...filters } = toolSchemas.search_knowledge_base.parse(input);
   const limit = hybridSearchInputSchema.shape.limit.parse(requestedLimit);
   const buildingIds = [...new Set(filters.buildingIds?.map(id => id.toLowerCase()))];
@@ -166,13 +126,11 @@ async function searchKnowledgeTool(current: Context, input: ToolInput, search: R
     scopes.push(await searchScope(filters, limit, primary));
   }
   const citations = isComparison ? balanceBuildingCitations(scopes, limit) : scopes[0];
-  if (primary.unindexedAuthorizedCount) scheduleIndexing(schedule, current, filters, knowledgeRevision);
   return { knowledgeRevision, unindexedAuthorizedCount: primary.unindexedAuthorizedCount,
     evidence: { evidence: citations.map(item => item.evidence) } };
 }
 
-async function compareBrochureClauses(current: Context, input: ToolInput, search: ReturnType<typeof knowledgeSearch>,
-  schedule?: KnowledgeScheduler) {
+async function compareBrochureClauses(input: ToolInput, search: ReturnType<typeof knowledgeSearch>) {
   const { buildingIds: ids, topics } = toolSchemas.compare_brochure_clauses.parse(input);
   const buildingIds = ids.map(id => id.toLowerCase());
   const filters = { buildingIds };
@@ -191,15 +149,14 @@ async function compareBrochureClauses(current: Context, input: ToolInput, search
     }));
     for (const citation of results.flat()) evidence.set(citation.chunkId, citation.evidence);
   }
-  if (unindexedAuthorizedCount) scheduleIndexing(schedule, current, filters, knowledgeRevision);
   return { knowledgeRevision, unindexedAuthorizedCount, evidence: { evidence: [...evidence.values()] } };
 }
 
 export async function readKnowledgeTool(context: BusinessQueryContext, name: KnowledgeTool,
-  input: ToolInput, disclosure?: ModelDisclosure, queryClassification?: DataClassification, schedule?: KnowledgeScheduler) {
+  input: ToolInput, disclosure?: ModelDisclosure, queryClassification?: DataClassification) {
   const current = knowledgeContext(context);
-  if (name === 'search_knowledge_base') return searchKnowledgeTool(current, input, knowledgeSearch(current, disclosure, queryClassification), schedule);
-  if (name === 'compare_brochure_clauses') return compareBrochureClauses(current, input, knowledgeSearch(current, disclosure, queryClassification), schedule);
+  if (name === 'search_knowledge_base') return searchKnowledgeTool(input, knowledgeSearch(current, disclosure, queryClassification));
+  if (name === 'compare_brochure_clauses') return compareBrochureClauses(input, knowledgeSearch(current, disclosure, queryClassification));
   const args = toolSchemas[name].parse(input);
   let bound;
   if (args.expectedSourceSha256) bound = { ...args, expectedSourceSha256: args.expectedSourceSha256 };
@@ -227,7 +184,8 @@ async function recheckKnowledgeEvidence(context: BusinessQueryContext, prior: Ev
     || JSON.stringify(current.evidence.scope) !== JSON.stringify(scope))) || current.evidence.value !== prior.value) {
     throw new ColliersError('FORBIDDEN');
   }
-  return { ...current.passage, evidence: current.evidence, modelAllowed: current.modelAllowed };
+  return { ...current.passage, evidence: current.evidence, modelAllowed: current.modelAllowed
+    && mayDiscloseEvidenceToModel(prior.accessPolicy) && mayDiscloseEvidenceToModel(current.evidence.accessPolicy) };
 }
 
 export async function restoreKnowledgeCitations(context: BusinessQueryContext, evidence: readonly Evidence[], revision?: string,
@@ -241,7 +199,7 @@ export async function restoreKnowledgeCitations(context: BusinessQueryContext, e
   let unavailable = 0;
   const recheck = async (prior: Evidence) => {
     if (prior.accessPolicy.permissionRevision !== revision) throw new ColliersError('INVALID_EVIDENCE');
-    const destination = prior.accessPolicy.externalModel === 'prohibited' ? undefined : options.disclosure;
+    const destination = mayDiscloseEvidenceToModel(prior.accessPolicy) ? options.disclosure : undefined;
     try {
       return await recheckKnowledgeEvidence(context, prior, destination, options.historical);
     } catch (error) {
@@ -256,14 +214,14 @@ export async function restoreKnowledgeCitations(context: BusinessQueryContext, e
     current.forEach((passage, index) => {
       if (!passage) unavailable++;
       else {
-        passages.push({ ...passage, modelAllowed: options.mode === 'open' || passage.modelAllowed });
+        passages.push(passage);
         accessibleEvidence.push(batch[index]);
         liveEvidence.push(passage.evidence);
       }
     });
   }
   if (!chunkEvidence.length && !options.historical) {
-    // An empty search still binds to a grant. Check it without re-embedding the previous question.
+    // An empty search still binds to the current document scope. Check it without re-embedding the previous question.
     const access = await searchHybridKnowledge(knowledgeContext(context), { query: '资料', limit: 1 });
     if (!access.allowed || access.permissionRevision !== revision) throw new ColliersError('FORBIDDEN');
   }
@@ -277,29 +235,28 @@ export async function modelKnowledgeCitations(context: BusinessQueryContext, evi
   const visible: Evidence[] = [];
   for (const item of evidence) {
     if (item.sourceType === 'compare_brochure_clauses') continue;
-    if (mode === 'strict' && item.accessPolicy.externalModel === 'prohibited') continue;
+    if (!mayDiscloseEvidenceToModel(item.accessPolicy)) continue;
     const current = await recheckKnowledgeEvidence(context, item, disclosure).catch(error => {
       if (mode === 'open' && error instanceof ColliersError && error.code === 'FORBIDDEN') return undefined;
       throw error;
     });
     if (!current) continue;
-    if (mode === 'open' || current.modelAllowed) {
-      const { documentId, title, buildingName, submarket, sourceSha256, chunkId, locator, excerpt } = current;
+    if (current.modelAllowed) {
+      const { documentId, title, buildingName, submarket, sourceSha256, chunkId, locator, sectionLabel, excerpt } = current;
       visible.push(item);
-      citations.push({ documentId, title, buildingName, submarket, expectedSourceSha256: sourceSha256, chunkId, locator, excerpt });
+      citations.push({ documentId, title, buildingName, submarket, expectedSourceSha256: sourceSha256, chunkId, locator, sectionLabel, excerpt });
     }
   }
-  if (mode === 'strict' && onDisclosed) visible.forEach(onDisclosed);
+  if (onDisclosed) visible.forEach(onDisclosed);
   return citations;
 }
 
 /** Keep the complete turn's disclosed versions, including excerpts still present in older SDK steps. */
-export function knowledgeDisclosureLedger(mode: DisclosureMode) {
+export function knowledgeDisclosureLedger() {
   const disclosed = new Map<string, Evidence>();
   return {
     remember(item: Evidence) { disclosed.set(item.digest, item); },
     async check(context: BusinessQueryContext, destination: Pick<ModelDisclosure, 'provider' | 'modelId'>) {
-      if (mode === 'open') return;
       const policy = knowledgeDisclosure(destination);
       const items = [...disclosed.values()];
       for (let offset = 0; offset < items.length; offset += 8) {

@@ -43,7 +43,8 @@ describe('lease transaction change history', () => {
     expect(form).toContain('buildLeaseTransactionChanges(initialData, payload)');
     expect(form).toContain('initialData.updated_at');
     expect(service).toContain('expectedUpdatedAt?: string');
-    expect(service).toContain('.eq("updated_at", expectedUpdatedAt)');
+    expect(service).toContain("rpc('revise_lease_transaction_v1'");
+    expect(service).toContain('p_expected_updated_at: expectedUpdatedAt ?? existing.updated_at');
     expect(service).toContain('避免覆盖最新数据');
   });
 
@@ -68,7 +69,7 @@ describe('lease transaction change history', () => {
     expect(table).toContain('canManageTeamRecords && (');
     expect(table).toContain('变更记录');
     expect(table).toContain('<LeaseTransactionHistoryDrawer');
-    expect(drawer).toContain(".eq('action_type', 'LEASE_TRANSACTION_UPDATE')");
+    expect(drawer).toContain(".in('action_type', ['LEASE_TRANSACTION_UPDATE','LEASE_TRANSACTION_REVISE','LEASE_TRANSACTION_VOID','LEASE_TRANSACTION_RESTORE'])");
     expect(drawer).toContain(".eq('target_table', 'lease_transactions')");
   });
 

@@ -1,12 +1,12 @@
 import { mediaTermsMatch, searchMediaCatalog, type MediaAsset, type MediaCategory, type MediaSearch } from '@/src/lib/media-library/catalog';
-import { configuredMediaPrefix, isMediaImageUrl } from '@/src/lib/media-library/urls';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
 import { isPlausiblePitchImage, pitchMediaIdentity, pitchSlideImageUrls, pitchSlideImages } from './image-source';
 import { matchPitchPhoto, pitchMediaCatalog, pitchMediaFromAsset } from './media-catalog';
 import { isNonOfficePitchScenario } from './scenarios';
 import { editorialPhotos } from './editorial-visuals';
 import { isPinnedPitchSourcePage } from './source-replay';
 import { layoutPitchPage, type PitchMark } from './themes';
-import { themeCoverPhoto } from './theme-covers';
+import { businessArtwork, themeCoverPhoto } from './theme-covers';
 import { pitchThemeIds, pitchMediaSchema, type PitchDeck, type PitchMedia, type PitchSlide } from './types';
 import { publicPitchModelText } from './model-input';
 
@@ -84,6 +84,11 @@ function pitchMediaSearch(slide: PitchSlide, deck: PitchDeck, mark: ImageMark | 
   };
 }
 
+function businessSubject(asset: MediaAsset) {
+  return (asset.category === 'functional-general' || asset.category === 'corporate-business' || asset.category.startsWith('industry-'))
+    && !/写字楼|办公楼|玻璃幕墙|大堂|商圈|楼群|天际线|CBD|tower|skyline|facade|façade|office building|lobby/i.test(asset.altZh + ' ' + asset.altEn);
+}
+
 export function createDeckMediaAssigner(options: DeckMediaOptions) {
   const { assets, keepPageIds, topics, title } = options;
   const authorized = new Set(options.authorizedUrls);
@@ -101,6 +106,12 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       pitchSlideImages(slide).forEach(image => { if (image) claim(image); });
       return slide;
     }
+    const business = isNonOfficePitchScenario(deck.scenario);
+    if (business && (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider' || slide.kind === 'closing-contact')) {
+      if (slide.image?.origin === 'client-upload' || slide.image?.origin === 'library-selection') return slide;
+      return { ...slide, image: claim(businessArtwork(slide.kind, deck.language)) };
+    }
+    const pool = business ? assets.filter(businessSubject) : assets;
     const marks = layoutPitchPage(deck, slide, index).marks.filter((mark): mark is ImageMark =>
       mark.kind === 'image' && !mark.logo);
     const topic = [topics?.get(slide.id), title].filter(Boolean).join(' ');
@@ -111,22 +122,22 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       if (!image) return;
       const real = authorized.has(image.src);
       const owner = options.primaryPhotoPages?.get(image.src);
-      if (real && (!owner || owner === slide.id) && unused(image.src)) return claim(image);
+      if (real && slide.kind !== 'cover' && (!owner || owner === slide.id) && unused(image.src)) return claim(image);
       if (real && slide.kind !== 'cover') {
         const alternative = options.authorizedAlternatives?.get(image.src)?.find(photo =>
           unused(photo.src) && (!options.primaryPhotoPages?.has(photo.src) || options.primaryPhotoPages.get(photo.src) === slide.id)
           && isPlausiblePitchImage(photo.src) && !isMediaImageUrl(photo.src));
-        // If a building has only one cleared photo, it can appear on both property pages.
-        return claim(alternative ?? image);
+        return alternative ? claim(alternative) : undefined;
       }
-      // Offline installations keep the bundled property reference for named buildings.
-      if (!configuredMediaPrefix() && market && slide.kind === 'spotlight' && localArt.has(image.src) && unused(image.src))
-        return claim(pitchMediaSchema.parse(image));
+      // A stock image is never evidence of a specific building.
+      if (slide.kind === 'spotlight' || (!options.templateFallbacks && (
+        slide.kind === 'dual-showcase' || slide.kind === 'property-gallery' || slide.kind === 'monograph-spread'
+        || slide.kind === 'project-highlights'))) return;
       const replaceable = real || localArt.has(image.src) || isMediaImageUrl(image.src);
       if (!replaceable) return unused(image.src) ? claim(image) : undefined;
       const mark = marks.find(mark => mark.media.src === image.src);
       const query = pitchMediaSearch(slide, deck, mark, [caption ?? slide.title, topic].join(' · '), market);
-      const available = assets.filter(asset => unused(asset.publicUrl));
+      const available = pool.filter(asset => unused(asset.publicUrl));
       const matchingMarket = market && available.filter(asset => asset.submarkets.some(name => mediaTermsMatch(market, name)));
       const preferred = query.safeZone
         ? available.filter(asset => asset.tone === 'dark' && (asset.safeZone === 'left' || asset.safeZone === 'bottom'))
@@ -135,8 +146,14 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       const light = pageTone && available.filter(asset => asset.tone === pageTone);
       const detail = sceneDetail(caption ?? slide.title) ?? sceneDetail(topic);
       const scenes = detail && (light || preferred).filter(asset => detail.test(asset.altZh + ' ' + asset.altEn));
-      const asset = (scenes && find(scenes, query)) || (light && find(light, query)) || (matchingMarket && find(matchingMarket, query)) || find(preferred, query) || find(available, query)
+      const asset = (scenes && find(scenes, query)) || (light && find(light, query))
+        || (business && light && find(light, { ...query, category: undefined })) || (matchingMarket && find(matchingMarket, query)) || find(preferred, query) || find(available, query)
         || find(available, { ...query, category: market ? ['beijing-submarkets', 'architecture-details'] : undefined });
+      if (business) {
+        if (!asset) return;
+        pageTone ??= asset.tone;
+        return claim({ ...pitchMediaFromAsset(asset, deck.language), origin: 'auto-library' });
+      }
       const originalFallback = localArt.has(image.src) && !authorized.has(image.src) ? image
         : allowedBackups.find(photo => photo.src === image.fallbackSrc);
       const availableBackup = (src: string) => !usedBackups.has(pitchMediaIdentity(src));
@@ -151,7 +168,9 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
     if (slide.kind === 'property-gallery' || slide.kind === 'dual-showcase') {
       return { ...slide, properties: slide.properties.map(property => {
         const market = 'submarket' in property ? property.submarket : property.facts.find(({ label }) => /商圈|submarket/i.test(label))?.value;
-        const reference = property.image ?? { ...matchPitchPhoto({ scenario: deck.scenario, submarket: market, use: 'market' }), illustrative: true };
+        const reference = property.image ?? (options.templateFallbacks
+          ? { ...matchPitchPhoto({ scenario: deck.scenario, submarket: market, use: 'market' }), illustrative: true }
+          : undefined);
         return { ...property, image: assign(reference, market, property.name) };
       }) } as PitchSlide;
     }
@@ -162,7 +181,7 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
       const gallery = slide.variant === 'photo-essay' || slide.variant === 'photo-comparison';
       if (gallery) {
         // Choose the lighting across all slots before the first photo commits the page to a tone.
-        const remaining = assets.filter(asset => unused(asset.publicUrl));
+        const remaining = pool.filter(asset => unused(asset.publicUrl));
         const candidates = slide.sections.map(section => {
           const { category } = pitchMediaSearch(slide, deck, undefined, section.heading + ' · ' + topic);
           const detail = sceneDetail(section.heading);
@@ -173,10 +192,11 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
         const coverage = (tone: MediaAsset['tone']) => candidates.filter(group => group.some(asset => asset.tone === tone)).length;
         pageTone = [...tones].sort((a, b) => coverage(b) - coverage(a))[0];
       }
-      const slots = gallery ? editorialPhotos(slide.sections.length) : slide.variant === 'decision-hero' ? editorialPhotos(1) : [];
+      const slots = gallery ? editorialPhotos(slide.sections.length, business) : slide.variant === 'decision-hero' ? editorialPhotos(1, business) : [];
       const images = slots.length ? slots.map((fallback, i) => slide.images?.[i] ?? fallback) : slide.images;
       return images?.length ? { ...slide, images: images.flatMap((image, i) => assign(image, undefined, gallery ? slide.sections[i].heading : undefined) ?? []) } : slide;
     }
+    if (slide.kind === 'spotlight' && !slide.image) return { ...slide, variant: 'data-only' };
     const implicit = marks.find(mark => localArt.has(mark.media.src))?.media;
     if ('image' in slide || implicit) {
       const image = 'image' in slide ? slide.image : undefined;
@@ -261,21 +281,22 @@ export function recommendPitchBlockMedia(deck: PitchDeck, slide: PitchSlide, pat
   const implicit = !block.image && path === 'image' && slide.kind !== 'monograph-spread';
   const mark = implicit && marks.length === 1 ? marks[0]
     : marks.find(mark => mark.media === block.image) ?? marks.find(mark => mark.media.src === block.image?.src);
-  if (implicit && !mark) return;
+  if (implicit && !mark && !block.building) return;
   const used = new Set(deck.slides.flatMap(pitchSlideImageUrls).map(pitchMediaIdentity));
   const available = (src: string) => !used.has(pitchMediaIdentity(src)) && isPlausiblePitchImage(src);
   const real = realPhotos.find(photo => available(photo.src) && !photo.illustrative && !isMediaImageUrl(photo.src));
   if (real) return block.replace(real);
-  // Retain a current building photo when the authorized catalog has no alternative for that building.
-  if (block.building && block.image && !block.image.illustrative && !isMediaImageUrl(block.image.src)
-    && !localArt.has(block.image.src)) return;
+  if (block.building) {
+    if (slide.kind === 'spotlight' && block.image?.illustrative) return { ...slide, variant: 'data-only', image: undefined };
+    return;
+  }
   const publicSlide = { ...slide, title: publicPitchModelText(slide.title, true),
     subtitle: slide.subtitle ? publicPitchModelText(slide.subtitle, true) : undefined };
   const sibling = pitchSlideImages(slide).find(photo => photo && photo.src !== block.image?.src && isMediaImageUrl(photo.src));
   const tone = sibling && assets.find(asset => asset.publicUrl === sibling.src)?.tone;
   const caption = slide.kind === 'freeform' && path.startsWith('images.') ? slide.sections[Number(path.slice(7))]?.heading : undefined;
   const search = pitchMediaSearch(publicSlide, deck, mark, [caption, deck.title].filter(Boolean).join(' · '), block.market && publicPitchModelText(block.market, true));
-  const pool = assets.filter(asset => available(asset.publicUrl));
+  const pool = assets.filter(asset => available(asset.publicUrl) && (!isNonOfficePitchScenario(deck.scenario) || businessSubject(asset)));
   const asset = (tone && searchMediaCatalog(pool.filter(asset => asset.tone === tone), { ...search, limit: 1 })[0]) || searchMediaCatalog(pool, { ...search, limit: 1 })[0];
   if (asset) return block.replace({ ...pitchMediaFromAsset(asset, deck.language), illustrative: true });
 }

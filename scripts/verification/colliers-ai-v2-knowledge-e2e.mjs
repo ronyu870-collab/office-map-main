@@ -19,13 +19,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { OWNER, OTHER, ADMIN, VIEWER } from '../../supabase/tests/lease-change-history/database.mjs';
+import { installScopedBrowserAuthority, section } from '../../supabase/tests/ai-query-authority/unified-fixture.mjs';
 import { createAiQueryTestDatabase, grantQuery, SESSION } from '../../supabase/tests/ai-query-authority/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../../supabase/tests/ai-query-authority/snapshot-fixture.mjs';
 import { installAi5QuarterlyFixture } from '../../supabase/tests/ai-query-authority/ai5-fixture.mjs';
-import { applyAdminOnly, loadAuditPrerequisites } from '../../supabase/tests/ai-admin-only/database.mjs';
+import { loadAuditPrerequisites } from '../../supabase/tests/ai-admin-only/database.mjs';
 import { installLeaseResearchFixture } from '../../supabase/tests/ai-lease-research/fixture.mjs';
 import { installBusinessFixture } from '../../supabase/tests/ai-business-research/fixture.mjs';
-import { grantKnowledge, installKnowledgeFixture, seedDocument, sha } from '../../supabase/tests/ai-knowledge-retrieval/fixture.mjs';
+import { installKnowledgeFixture, seedDocument, sha } from '../../supabase/tests/ai-knowledge-retrieval/fixture.mjs';
 
 import { loadKnowledgeIndexer } from '../sales-materials/sync-knowledge-index.mjs';
 import { PDFDocument } from 'pdf-lib';
@@ -57,6 +58,7 @@ const materialBucket = 'building-sales-materials';
 const migrations = file => readFile(join(root, 'supabase/migrations', file), 'utf8');
 const cleanup = [];
 const writesByDocument = new Map();
+const originalReadsByDocument = new Map();
 const report = { model: 'local-sse', gates: [], samples: [], citations: { checked: 0, originals: 0 },
   privacy: { requests: 0, authorizedReplies: 0, violations: 0 }, browsers: [],
   errors: { console: 0, page: 0, gateway: 0, model: 0, cleanup: 0 } };
@@ -87,7 +89,7 @@ function actor(id, sessionId, label) {
     refresh_token: 'synthetic', expires_in: 3600, expires_at: exp } };
 }
 const owner = actor(OWNER, SESSION, 'owner');
-const denied = actor(OTHER, randomUUID(), 'ungranted');
+const denied = actor(OTHER, randomUUID(), 'editor');
 const limited = actor(ADMIN, randomUUID(), 'limited');
 const indexer = actor(VIEWER, randomUUID(), 'indexer');
 const actors = [owner, denied, limited, indexer];
@@ -219,18 +221,17 @@ async function seed(db) {
   const sql = db.setup;
   const apply = async file => sql.query(await migrations(file));
   await sql.query(`alter table public.user_roles add column full_name text, add column email text,
-    add column session_id text, add column phone text;
+    add column session_id uuid, add column phone text;
     grant select on public.user_roles to service_role;`);
   for (const { id, sessionId, session } of actors) {
-    await sql.query("update public.user_roles set role='admin',full_name=chinese_name,email=$2,session_id=$3 where user_id=$1",
-      [id, session.user.email, sessionId]);
+    await sql.query('update public.user_roles set role=$4,full_name=chinese_name,email=$2,session_id=$3 where user_id=$1',
+      [id, session.user.email, sessionId, id === denied.id ? 'editor' : 'admin']);
   }
   for (const { id, sessionId } of [denied, limited, indexer]) {
     await sql.query('insert into auth.sessions(id,user_id) values($1,$2)', [sessionId, id]);
   }
   await installCoreAuditFixture(sql);
   await loadAuditPrerequisites(db);
-  await applyAdminOnly(db);
   await addSnapshotFixture(db);
   for (const migration of ['20261026095401_fix_lease_transaction_audit_change_count.sql', '20261113042352_ai_query_result_recovery.sql', '20261113063257_ai_query_internal_export_grant.sql',
     '20261113145743_ai_query_group_dimensions.sql', '20261115103701_ai_query_available_periods.sql']) await apply(migration);
@@ -260,9 +261,6 @@ async function seed(db) {
   assert.equal(buckets.rowCount, 2);
   for (const account of [owner, denied, indexer]) await grantQuery(db, account.id);
   await grantQuery(db, ADMIN, { allSubmarkets: false, submarkets: ['CBD'], allBuildings: false, buildingIds: [BUILDINGS[0]] });
-  await grantKnowledge(sql, VIEWER, docs.map(doc => doc.id));
-  await grantKnowledge(sql, OWNER, docs.filter(doc => doc.key !== 'secret').map(doc => doc.id));
-  await grantKnowledge(sql, ADMIN, [docs[0].id]);
   for (const [i, [name, market, aliases]] of buildings.entries()) {
     assert.equal((await sql.query('update public.buildings set name=$2,submarket=$3,former_names=$4 where id=$1',
       [BUILDINGS[i], name, market, JSON.stringify(aliases)])).rowCount, 1);
@@ -285,6 +283,26 @@ async function seed(db) {
     assert.ok(indexes.rows.some(row => row.amname === method && row.ddl.includes(op)), '缺少有效索引 ' + method);
   }
 }
+async function installKnowledgeAuthority(sql) {
+  await installScopedBrowserAuthority(sql);
+  const unified = await migrations('20261215060000_unified_system_config_and_role_permissions.sql');
+  const ledger = await migrations('20261215123000_phase2_buildings_media_and_kb_ledger.sql');
+  const formal = await migrations('20261215160000_colliers_ai_formal_knowledge.sql');
+  const defaults = await migrations('20261216010000_rls_unify_and_kb_default.sql');
+  await sql.query(section(unified, 'create or replace function private.ai_control_runtime', '-- Lease review RPCs'));
+  await sql.query(section(unified, '-- Exclude authorization and Markdown sidecar metadata', '-- Never accept a role'));
+  await sql.query(section(unified, '-- document_ids is now derived', 'create or replace function private.ai_business_research_snapshot'));
+  await sql.query(await migrations('20261215080000_knowledge_markdown_priority.sql'));
+  await sql.query(section(ledger, 'alter table public.building_sales_materials', 'create or replace function public.admin_ledger_read_v1'));
+  await sql.query(section(defaults, 'alter table public.building_sales_materials alter column ai_visibility', '-- Service-only readers'));
+  await sql.query(section(formal, '-- The existing private classification ACL', '-- Retain the existing RPC ACL'));
+  await sql.query(`do $migration$
+    declare definition text; prior text;
+    begin
+    ${section(formal, "definition := pg_get_functiondef('private.ai_knowledge_pending_sync_documents", '-- Explicit admin requests')}
+    end $migration$;`);
+}
+
 async function controlVersion(sql) {
   const model = { id: 'stage-2-deepseek', provider: 'deepseek', model: modelId, name: 'Stage 2 synthetic',
     enabled: true, verification: 'verified', verifiedAt: new Date().toISOString(), tools: true, structured: true,
@@ -356,20 +374,21 @@ async function proxyRest(req, res, url, token, data) {
     upstream.end(data);
   });
 }
-const indexPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
-const objectPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
-const prefixPattern = /^colliers-ai-v2\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
+const indexPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/index\.json$/;
+const objectPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}\/(?:index|deleted-[a-f0-9-]{36}|title-[a-f0-9-]{36}-\d{13}-[a-f0-9-]{36}|[a-f0-9-]{36}\/(?:conversation|title|deleted|turn-\d{2}|unwritten-[a-f0-9-]{36}))\.json$/;
+const prefixPattern = /^colliers-ai-v2\/current\/[a-f0-9-]{36}\/[a-f0-9-]{36}(?:\/[a-f0-9-]{36})?$/;
 async function storage(req, res, path, directory) {
   const missing = () => json(res, 404, { statusCode: '404', message: 'Object not found' });
   if (req.method === 'POST' && path === 'list/' + bucket) {
-    const { prefix, limit, offset } = JSON.parse(await readBody(req));
+    const { prefix, limit, offset, search } = JSON.parse(await readBody(req));
     assert.match(prefix, prefixPattern);
     assert.ok(Number.isInteger(limit) && limit > 0 && limit <= 100 && Number.isInteger(offset) && offset >= 0);
     const items = await readdir(join(directory, prefix), { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
-    return json(res, 200, items.sort((a, b) => a.name.localeCompare(b.name)).slice(offset, offset + limit)
+    return json(res, 200, items.filter(item => !search || item.name.includes(search))
+      .sort((a, b) => a.name.localeCompare(b.name)).slice(offset, offset + limit)
       .map(item => ({ name: item.name, id: item.isDirectory() ? null : item.name, metadata: null })));
   }
   if (req.method === 'DELETE' && path === bucket) {
@@ -380,8 +399,9 @@ async function storage(req, res, path, directory) {
   }
   if (path.startsWith(materialBucket + '/')) {
     const key = path.slice(materialBucket.length + 1);
-    const doc = docs.find(doc => doc.path === key);
+    const doc = docs.find(doc => doc.path === key || doc.markdownPath === key);
     if (!doc) return missing();
+    const original = doc.path === key;
     const file = join(directory, materialBucket, key);
     if (req.method === 'POST') {
       await mkdir(dirname(file), { recursive: true });
@@ -389,7 +409,8 @@ async function storage(req, res, path, directory) {
       return json(res, 200, { Key: path, Id: doc.id });
     }
     if (req.method !== 'GET' || !await exists(file)) return missing();
-    res.writeHead(200, { 'content-type': doc.mime });
+    if (original) originalReadsByDocument.set(doc.id, (originalReadsByDocument.get(doc.id) ?? 0) + 1);
+    res.writeHead(200, { 'content-type': original ? doc.mime : 'text/markdown' });
     return res.end(await readFile(file));
   }
   if (!path.startsWith(bucket + '/')) return missing();
@@ -478,7 +499,7 @@ globalThis.fetch = (input, init) => {
 };
 `;
 
-async function startNext(gateway, model, env, preloadPath, allowlist) {
+async function startNext(gateway, model, env, preloadPath) {
   const port = await randomPort();
   const app = originFor(port);
   const proc = child('Next.js', process.execPath, ['--require', preloadPath, require.resolve('next/dist/bin/next'),
@@ -487,12 +508,9 @@ async function startNext(gateway, model, env, preloadPath, allowlist) {
     NEXT_PUBLIC_SUPABASE_URL: gateway, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
     SUPABASE_SECRET_KEY: serviceKey, E2E_GATEWAY: gateway, E2E_MODEL: model, E2E_APP: app,
     AI_QUERY_AUDIT_KEY_ID: 'colliers-ai-v2-e2e', AI_QUERY_AUDIT_ENCRYPTION_KEY: encryption.toString('hex'),
-    AI_QUERY_AUDIT_DIGEST_KEY: bytes(32), COLLIERS_AI_V2_ENABLED: '', COLLIERS_AI_V2_ACTOR_IDS: allowlist,
-    COLLIERS_AI_DISCLOSURE_MODE: '',
-    AI_AGENT_MAX_TOKENS: '60000', AI_AGENT_MAX_ESTIMATED_USD: '0.25',
-    AI_AGENT_MAX_OUTPUT_TOKENS: '1800', AI_AGENT_PROVIDER_TIMEOUT_MS: '18000',
+    AI_QUERY_AUDIT_DIGEST_KEY: bytes(32),
     DEEPSEEK_API_KEY: 'synthetic-model-transport', DEEPSEEK_API_BASE_URL: deepSeekOrigin, OPENAI_API_KEY: '',
-    KNOWLEDGE_MODEL_APPROVALS: '[]', KNOWLEDGE_EMBEDDING_API_URL: embeddingOrigin, KNOWLEDGE_EMBEDDING_API_KEY: '',
+    KNOWLEDGE_EMBEDDING_API_URL: embeddingOrigin, KNOWLEDGE_EMBEDDING_API_KEY: '',
     ...(embeddingOrigin ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
   });
   await ready(app + '/ai', proc);
@@ -548,8 +566,11 @@ const docs = [
     ['临时占用停车区域的建议已取消。', '后续公示以正式批文为准。']]],
 ].map(([key, b, title, extension, pages], i) => {
   const id = 'dddddddd-dddd-4ddd-8ddd-' + String(i + 1).padStart(12, '0');
+  const prefix = BUILDINGS[b] + '/' + id + '/';
+  const markdownPath = key === 'terms' ? prefix + 'rendition.md' : null;
+  const indexSource = markdownPath ? 'offline_converted_markdown' : extension === 'pdf' && key !== 'secret' ? 'markdown_direct' : 'raw_document';
   return { key, id, buildingId: BUILDINGS[b], buildingName: buildings[b][0], submarket: buildings[b][1],
-    title, extension, mime: mimeTypes[extension], pages, path: BUILDINGS[b] + '/' + id + '/original.' + extension };
+    title, extension, mime: mimeTypes[extension], pages, path: prefix + 'original.' + extension, markdownPath, indexSource };
 });
 const samples = [
   ['spec', '辰光中心低区客梯共有几部？'], ['spec', '晨曦大厦的标准层结构层高是多少？'],
@@ -567,12 +588,15 @@ const samples = [
 ];
 const canaries = new Set();
 const canaryFor = (doc, page, line) => 'KBP' + (docs.indexOf(doc) + 1) + 'P' + (page + 1) + 'L' + (line + 1) + 'Z';
-async function makeOriginal(doc, fontBytes) {
-  const pages = doc.pages.map((lines, i) => lines.map((text, j) => {
+function markedPages(doc) {
+  return doc.pages.map((lines, i) => lines.map((text, j) => {
     const marker = canaryFor(doc, i, j);
     canaries.add(marker);
     return text + ' ' + marker;
   }));
+}
+async function makeOriginal(doc, fontBytes) {
+  const pages = markedPages(doc);
   if (doc.extension === 'pdf') {
     const pdf = await PDFDocument.create();
     pdf.registerFontkit(fontkit);
@@ -595,19 +619,26 @@ async function makeOriginal(doc, fontBytes) {
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
 }
 
-async function indexDocument(ctx, doc) {
+function indexContext(ctx, identity = { actorId: indexer.id, effectiveUserId: indexer.id, sessionId: indexer.sessionId,
+  expiresAt: indexer.session.expires_at * 1000 }) {
+  return { client: ctx.client, identity, signal: AbortSignal.timeout(30000) };
+}
+async function sourceBinding(ctx, doc) {
   const version = (await ctx.sql.query('select private.ai_document_version(m) v from public.building_sales_materials m where id=$1',
     [doc.id])).rows[0].v;
-  const identity = { actorId: indexer.id, effectiveUserId: indexer.id, sessionId: indexer.sessionId,
-    expiresAt: indexer.session.expires_at * 1000 };
-  const result = await ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
-    { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, ctx.provider);
+  return { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version };
+}
+async function indexDocument(ctx, doc, { binding, alreadyIndexed = false,
+  model = doc.key === 'secret' ? ctx.localProvider.modelId : ctx.provider.modelId } = {}) {
+  binding ??= await sourceBinding(ctx, doc);
+  const version = binding.expectedSourceVersion;
+  const result = alreadyIndexed ? undefined : await ctx.lib.synchronizeKnowledgeDocument(indexContext(ctx), binding, ctx.provider);
+  if (result) assert.equal(result.allowed, true);
   const rows = (await ctx.sql.query(`select c.id,c.ordinal,c.text,c.page,c.location,e.chunk_sha256,e.source_sha256,i.source_version
     from private.ai_document_chunks c join private.ai_document_indexes i using(document_id)
     join private.ai_knowledge_chunk_embeddings e on e.chunk_id=c.id and e.document_id=c.document_id
-    where c.document_id=$1 and e.embedding_model=$2 order by c.ordinal`, [doc.id, ctx.provider.modelId])).rows;
-  assert.equal(result.allowed, true);
-  assert.equal(rows.length, result.count);
+    where c.document_id=$1 and e.embedding_model=$2 order by c.ordinal`, [doc.id, model])).rows;
+  if (result) assert.equal(rows.length, result.count);
   assert.equal(rows.length, doc.extension === 'pdf' ? doc.pages.length : doc.pages.flat().length);
   for (const [i, row] of rows.entries()) {
     assert.equal(row.ordinal, i);
@@ -615,46 +646,78 @@ async function indexDocument(ctx, doc) {
     assert.equal(row.source_sha256, doc.digest);
     assert.equal(row.chunk_sha256, sha(row.text));
     const p = doc.extension === 'pdf' ? i : Math.floor(i / 2);
-    const locator = { pdf: '第 ' + (p + 1) + ' 页', docx: '正文第 ' + (i + 1) + ' 段',
+    const markdown = doc.indexSource !== 'raw_document';
+    const locator = { pdf: markdown ? '第 ' + (p + 1) + ' 页 · 行 ' + (p * 4 + 2) : '第 ' + (p + 1) + ' 页',
+      docx: '正文第 ' + (i + 1) + ' 段',
       xlsx: '工作表 ' + ['费用', '停车'][p] + ' · 第 ' + (i % 2 + 1) + ' 行' }[doc.extension];
     assert.equal(row.location, locator);
-    assert.equal(row.page, doc.extension === 'pdf' ? p + 1 : null);
+    assert.equal(row.page, doc.extension === 'pdf' && !markdown ? p + 1 : null);
     const lines = doc.extension === 'pdf' ? [0, 1] : [i % 2];
     for (const j of lines) {
       assert.ok(row.text.replace(/\s/g, '').includes(doc.pages[p][j].replace(/\s/g, '')), '原件定位不匹配 ' + doc.key + ' ' + locator);
       assert.ok(row.text.includes(canaryFor(doc, p, j)), '切片缺失对应的私有标记');
     }
   }
+  const { rows: [ledger] } = await ctx.sql.query(
+    'select ai_index_status,ai_index_source,ai_chunk_count from public.building_sales_materials where id=$1', [doc.id]);
+  assert.deepEqual(ledger, { ai_index_status: 'indexed', ai_index_source: doc.indexSource, ai_chunk_count: rows.length });
   Object.assign(doc, { version, chunks: rows });
 }
 
 async function indexCorpus(ctx) {
   const font = await readFile(join(root, 'private/chart-fonts/NotoSansSC-PdfRegular.ttf'));
-  for (const doc of docs) {
+  for (const [i, doc] of docs.entries()) {
     const bytes = await makeOriginal(doc, font);
     const { digest } = await seedDocument(ctx.sql, { ...doc, bytes });
     doc.digest = digest;
+    const upload = async (path, contentType, body) => {
+      const response = await fetch(ctx.gateway + '/storage/v1/object/' + materialBucket + '/' + path, {
+        method: 'POST', headers: { apikey: serviceKey, 'content-type': contentType }, body });
+      assert.equal(response.status, 200, '私有资料上传失败');
+      await response.body.cancel();
+    };
+    await upload(doc.path, doc.mime, bytes);
+    const { rows: [access] } = await ctx.sql.query('select ai_enabled,ai_visibility from public.building_sales_materials where id=$1', [doc.id]);
+    assert.deepEqual(access, { ai_enabled: false, ai_visibility: 'admin_only' });
+    assert.deepEqual(uniqueDocs(await search(ctx, indexer, doc.title, { documentIds: [doc.id] })), []);
+    await setDocumentAvailability(ctx, [doc.id], true);
     if (doc.key === 'secret') await ctx.sql.query(
       "insert into private.ai_knowledge_document_classifications(document_id,source_sha256,classification) values($1,$2,'confidential')", [doc.id, digest]);
-    const response = await fetch(ctx.gateway + '/storage/v1/object/' + materialBucket + '/' + doc.path, {
-      method: 'POST', headers: { apikey: serviceKey, 'content-type': doc.mime }, body: bytes });
-    assert.equal(response.status, 200, '私有原件上传失败');
-    await response.body.cancel();
     const pending = await search(ctx, indexer, doc.title, { documentIds: [doc.id] });
     assert.equal(pending.unindexedAuthorizedCount, 1);
     assert.deepEqual(pending.candidates, []);
     const scope = { p_parser_version: 'local-text/1', p_embedding_model: ctx.provider.modelId,
       p_filters: { documentIds: [doc.id], documentTypes: [doc.mime] }, p_limit: 1 };
     const list = (account, overrides) => rpc(ctx, account, 'ai_knowledge_pending_sync_documents', { ...scope, ...overrides });
-    const { rows: [{ version }] } = await ctx.sql.query(`select private.ai_document_version(m) version
-      from public.building_sales_materials m where m.id=$1`, [doc.id]);
-    const expected = { allowed: true, documents: [{ documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }] };
-    assert.deepEqual(await list(indexer), expected);
     assert.deepEqual(await list(denied), { allowed: false });
+    const empty = { allowed: true, documents: [] };
+    let offlineCount;
+    if (doc.extension === 'pdf') {
+      assert.deepEqual(await list(indexer), empty);
+      const beforeReads = originalReadsByDocument.get(doc.id);
+      await assert.rejects(ctx.lib.synchronizeKnowledgeDocument(indexContext(ctx), await sourceBinding(ctx, doc), ctx.provider),
+        /KNOWLEDGE_OFFLINE_INDEX_REQUIRED/);
+      assert.equal(originalReadsByDocument.get(doc.id), beforeReads, '缺少 Markdown 时线上读取了原件');
+      assert.equal(writesByDocument.has(doc.id), false);
+      if (doc.indexSource === 'raw_document') {
+        offlineCount = await ctx.lib.synchronizeAuthorizedKnowledge(indexContext(ctx), ctx.provider);
+        assert.equal(offlineCount, i + 1, '仅离线同步可解析无 Markdown 的 PDF');
+        assert.equal(originalReadsByDocument.get(doc.id), 1);
+      } else {
+        const markdown = markedPages(doc).map((lines, page) => '# 第 ' + (page + 1) + ' 页\n' + lines.join('\n')).join('\n\n');
+        if (doc.markdownPath) await upload(doc.markdownPath, 'text/markdown', markdown);
+        await ctx.sql.query('update public.building_sales_materials set markdown_body=$2,markdown_storage_path=$3,markdown_synced_at=now() where id=$1',
+          [doc.id, doc.markdownPath ? null : markdown, doc.markdownPath]);
+      }
+    }
+    const binding = await sourceBinding(ctx, doc);
+    const expected = { allowed: true, documents: [binding] };
+    assert.deepEqual(await list(indexer), offlineCount === undefined ? expected : empty);
     assert.deepEqual(await list(indexer, { p_filters: { documentIds: [doc.id], documentTypes: ['text/plain'] } }), { allowed: true, documents: [] });
-    await indexDocument(ctx, doc);
-    assert.deepEqual(await list(indexer), { allowed: true, documents: [] });
-    assert.deepEqual(await list(indexer, { p_embedding_model: 'other-test-model' }), expected);
+    await indexDocument(ctx, doc, { binding, alreadyIndexed: offlineCount !== undefined });
+    assert.deepEqual(await list(indexer), empty);
+    assert.deepEqual(await list(indexer, { p_embedding_model: 'other-test-model' }), doc.key === 'secret' ? empty : expected);
+    if (doc.indexSource !== 'raw_document') assert.equal(originalReadsByDocument.has(doc.id), false);
     assert.equal((await search(ctx, indexer, doc.title, { documentIds: [doc.id] })).unindexedAuthorizedCount, 0);
   }
   const state = async () => (await ctx.sql.query(`select c.id,c.document_id,c.ordinal,e.embedding_model,e.chunk_sha256,
@@ -662,31 +725,33 @@ async function indexCorpus(ctx) {
     full join private.ai_knowledge_chunk_embeddings e on c.id=e.chunk_id order by c.document_id,c.ordinal`)).rows;
   const before = await state();
   assert.equal(before.length, docs.reduce((n, doc) => n + doc.chunks.length, 0));
-  assert.ok(before.every(row => row.embedding_dim === 1024 && row.embedding_model === ctx.provider.modelId && Math.abs(row.norm - 1) < 1e-5));
+  assert.ok(before.every(row => row.embedding_dim === 1024 && Math.abs(row.norm - 1) < 1e-5));
   const identity = await ctx.lib.verifyQueryIdentity(new Request(ctx.gateway, {
     headers: { Authorization: 'Bearer ' + indexer.token },
   }), ctx.client);
   const synced = await ctx.lib.synchronizeAuthorizedKnowledge({ client: ctx.client, identity, signal: AbortSignal.timeout(90000) }, ctx.provider);
   assert.equal(synced, docs.length);
   assert.deepEqual(await state(), before, '重复写入改变了切片、向量行数或时间戳');
-  assert.ok(docs.every(doc => writesByDocument.get(doc.id) === 2), '未观察到每份原件两次完整向量 RPC 写入');
+  assert.ok(docs.every(doc => writesByDocument.get(doc.id) === 1), '复用已验证索引时不应再次写入向量');
   // Change a live grant or review after embedding but before the transaction publishes a new model.
   const doc = docs[0];
   for (const boundary of ['grant', 'classification']) {
     const provider = { modelId: 'stale-' + boundary, async embed(input) {
       const vectors = await ctx.provider.embed(input);
-      if (boundary === 'grant') await ctx.sql.query("update private.ai_knowledge_grants set change_reference='changed during embedding' where user_id=$1", [indexer.id]);
+      if (boundary === 'grant') await setDocumentAvailability(ctx, [docs[1].id], false);
       else await ctx.sql.query("insert into private.ai_knowledge_document_classifications values($1,$2,'confidential')", [doc.id, doc.digest]);
       return vectors;
     } };
     await assert.rejects(ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
       { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: doc.version }, provider), /KNOWLEDGE_INDEX_AUTHORITY_CHANGED/);
     assert.deepEqual(await state(), before, '过期任务发布了部分索引');
+    if (boundary === 'grant') await setDocumentAvailability(ctx, [docs[1].id], true);
   }
   await ctx.sql.query('delete from private.ai_knowledge_document_classifications where document_id=$1', [doc.id]);
   report.corpus = docs.map(doc => ({ documentId: doc.id, title: doc.title, sha256: doc.digest, chunks: doc.chunks.length }));
   // Keep its formerly valid ID for the stale passage tests after the trigger fires.
   await ctx.sql.query("update public.building_sales_materials set status='archived',archived_at=now() where id=$1", [docs.at(-1).id]);
+  await setDocumentAvailability(ctx, [docs.find(doc => doc.key === 'secret').id], false);
 }
 
 async function rpc(ctx, account, name, args) {
@@ -769,7 +834,9 @@ async function rankings(ctx) {
   console.log('检索模型 ' + ctx.provider.modelId + ' · Top-1 ' + top1 + '/20 · Top-3 ' + top3 + '/20 · 纯关键词漏召回后找回 ' + gains.length + ' 题 · 无关问题无引用');
 }
 
-const toolNames = ['search_knowledge_base'];
+const knowledgeReader = 'search_knowledge_base';
+const knowledgeTool = 'brochure_and_research_kb';
+const toolNames = [knowledgeReader];
 const answerText = '已找到对应原文，引用中附有片段位置。';
 const plans = new Map();
 const hasCanary = value => [...canaries].some(marker => value.includes(marker));
@@ -794,26 +861,36 @@ async function startModel() {
       throw new Error('模型请求含本轮未授权摘录');
     }
     if (plan.priorAnswer) {
-      assert.ok(body.messages.slice(0, user).some(m => m.role === 'assistant' && textOf(m.content) === plan.priorAnswer),
-        '楼书追问缺少上一轮助手回复');
+      assert.ok(body.messages.slice(0, user).some(m => m.role === 'assistant' && textOf(m.content) === plan.businessAnswer),
+        '楼书追问缺少前序业务对话');
+      assert.ok(body.messages.slice(0, user).every(m => m.role !== 'assistant' || textOf(m.content) !== plan.priorAnswer),
+        '楼书追问重新向模型发送了上一轮知识库回答');
     }
     const namesById = new Map(body.messages.flatMap(m => (m.tool_calls ?? []).map(c => [c.id, c.function.name])));
     assert.ok(body.messages.slice(0, user).every(m => m.role !== 'tool'), '历史原始工具结果应按引用重新核验');
     const replies = body.messages.slice(user + 1).filter(m => m.role === 'tool');
-    const [toolName, toolInput] = plan.tool ?? [toolNames[0], plan.searchInput];
+    const [toolName, toolInput] = plan.tool ?? [knowledgeTool, plan.searchInput];
     const step = replies.length;
     assert.deepEqual(replies.map(m => namesById.get(m.tool_call_id)), step ? [toolName] : []);
-    if (step && toolName === toolNames[0]) {
-      const text = textOf(replies[0].content);
-      if (plan.denied) assert.equal(text, '当前账号无权执行此操作。');
+    if (step && toolName === knowledgeTool) {
+      const { status, sections } = JSON.parse(textOf(replies[0].content));
+      assert.equal(sections.length, 1);
+      const [{ data }] = sections;
+      if (plan.denied) {
+        assert.equal(status, 'error');
+        assert.equal(data, '当前账号无权执行此操作。');
+      }
       else {
-        const { citations } = JSON.parse(text);
+        assert.equal(status, 'ok');
+        const { citations } = data;
         assert.equal(citations.length, 1);
         const [citation] = citations;
         const passage = plan.doc.chunks.find(row => row.id === citation.chunkId);
         assert.ok(passage, '模型收到错误片段');
         assert.deepEqual([citation.documentId, citation.expectedSourceSha256, citation.locator, citation.excerpt],
           [plan.doc.id, plan.doc.digest, passage.location, passage.text]);
+        assert.deepEqual(Object.keys(citation).sort(),
+          ['buildingName', 'chunkId', 'documentId', 'excerpt', 'expectedSourceSha256', 'locator', 'sectionLabel', 'submarket', 'title']);
         plan.modelCitation = citation;
         report.privacy.authorizedReplies++;
       }
@@ -863,18 +940,22 @@ async function verifyOriginal(ctx, account, ref) {
 async function verifyCitation(ctx, citation) {
   const doc = docs.slice(0, 6).find(doc => doc.id === citation.documentId);
   assert.ok(doc, '引用了未授权文档');
+  assert.deepEqual(Object.keys(citation).sort(),
+    ['buildingId', 'buildingName', 'documentId', 'documentType', 'parserVersion', 'passages', 'sourceSha256', 'sourceVersion', 'submarket', 'title']);
   assert.deepEqual([citation.title, citation.buildingId, citation.buildingName, citation.submarket, citation.documentType,
     citation.sourceVersion, citation.sourceSha256, citation.parserVersion],
   [doc.title, doc.buildingId, doc.buildingName, doc.submarket, doc.mime, doc.version, doc.digest, 'local-text/1']);
   assert.ok(citation.passages.length > 0);
   for (const p of citation.passages) {
+    assert.deepEqual(Object.keys(p).sort(), ['chunkId', 'chunkSha256', 'excerpt', 'lineEnd', 'lineStart', 'locator',
+      'modelAllowed', 'pageNumber', 'sectionLabel']);
     const row = doc.chunks.find(c => c.id === p.chunkId);
     assert.ok(row, '切片并非来自当前原件');
     const ref = reference(doc, p.chunkId);
     const { allowed, passage } = await readPassage(ctx, owner, ref);
     assert.equal(allowed, true);
     const line = doc.extension === 'xlsx' ? row.ordinal % 2 + 1 : null;
-    const section = doc.extension === 'xlsx' ? row.location.split(' · ')[0] : doc.extension === 'docx' ? row.location : null;
+    const section = doc.extension === 'xlsx' ? row.location.split(' · ')[0] : row.page === null ? row.location : null;
     const expected = [doc.id, doc.version, doc.digest, row.id, row.chunk_sha256, row.text, row.page, row.location, section, line, line];
     for (const source of [{ ...citation, ...p }, passage]) {
       assert.deepEqual([source.documentId, source.sourceVersion, source.sourceSha256, source.chunkId, source.chunkSha256,
@@ -911,18 +992,29 @@ async function verifyTurn(ctx, plan, sse, submitted) {
   assert.ok(chunks.some(c => c.type === 'data-turn-persisted' && c.data.messageId === submitted.message.id
     && c.data.conversationId === submitted.conversationId), '会话未落盘');
   const calls = chunks.filter(c => c.type === 'tool-input-available');
-  assert.deepEqual(calls.map(c => c.toolName), toolNames);
+  assert.deepEqual(calls.map(c => c.toolName), [knowledgeTool, knowledgeReader]);
+  const [progress, receipt] = calls;
+  assert.deepEqual(progress.input, {});
+  assert.equal(receipt.toolCallId, progress.toolCallId);
+  assert.deepEqual(receipt.input, plan.searchInput);
   const outputs = chunks.filter(c => c.type === 'tool-output-available');
-  assert.deepEqual(outputs.map(c => c.toolCallId), calls.map(c => c.toolCallId));
+  assert.deepEqual(outputs.map(c => c.toolCallId), [receipt.toolCallId]);
   const history = await getJson(apiRequest(ctx.app, owner, '/conversations/' + submitted.conversationId));
   assert.ok(history.confirmedMessageIds.includes(submitted.message.id));
   const restored = history.messages.at(-1)?.parts.filter(p => p.type.startsWith('tool-'));
-  assert.deepEqual(restored?.map(p => [p.type, p.toolCallId, p.state]), calls.map(c => ['tool-' + c.toolName, c.toolCallId, 'output-available']));
+  assert.deepEqual(restored?.map(p => [p.type, p.toolCallId, p.state]),
+    [['tool-' + knowledgeReader, receipt.toolCallId, 'output-available']]);
   for (const [i, { output }] of outputs.entries()) {
     assert.equal(output.status, 'ok', toolNames[i] + ' ' + (output.code ?? output.status));
     assert.equal(output.modelAllowed, true);
     assert.ok(output.evidence?.length);
-    assert.deepEqual(restored[i].output.citations, output.citations, '历史回读与实时交付不一致');
+    const historical = restored[i].output;
+    assert.equal(historical.modelAllowed, false, '历史引用不应重新授权发送给模型');
+    assert.deepEqual(historical.citations, output.citations.map(citation => ({ ...citation,
+      passages: citation.passages.map(passage => ({ ...passage, modelAllowed: false })) })), '历史引用内容与实时交付不一致');
+    for (const summary of [...output.evidence, ...historical.evidence]) {
+      assert.deepEqual(Object.keys(summary).sort(), ['digest', 'evidenceId', 'period', 'quality', 'sourceVersion']);
+    }
     assert.deepEqual(output.citations.map(c => c.documentId), [plan.doc.id]);
     assert.equal(output.citations[0].passages.length, 1);
     assert.equal(plan.modelCitation?.chunkId, output.citations[0].passages[0].chunkId);
@@ -938,7 +1030,7 @@ async function deliveredCitations(ctx) {
   ctx.historyId = await create();
   const history = () => getJson(apiRequest(ctx.app, owner, '/conversations/' + ctx.historyId));
   const seedPlan = { prompt: '先按 2026Q2 净有效租金给辰光中心排名。', answer: '已按指定季度对辰光中心排名。',
-    tool: ['rank_buildings', { buildingIds: [docs[0].buildingId], period: { year: 2026, quarter: 2 }, field: 'netEffectiveRent' }] };
+    tool: ['building_profile_and_compare', { buildingIds: [docs[0].buildingId], period: { year: 2026, quarter: 2 }, field: 'netEffectiveRent' }] };
   plans.set(seedPlan.prompt, seedPlan);
   const seedTurn = await submitTurn(ctx, owner, ctx.historyId, seedPlan);
   const seeded = await history();
@@ -950,10 +1042,11 @@ async function deliveredCitations(ctx) {
   for (const [i, query] of questions.entries()) {
     const plan = planQuestion(docs[i], query);
     if (i === 0) plan.answer = firstAnswer;
-    if (i === 1) plan.priorAnswer = firstAnswer;
+    if (i === 1) Object.assign(plan, { priorAnswer: firstAnswer, businessAnswer: seedPlan.answer });
     const { submitted, sse } = await submitTurn(ctx, owner, i < 2 ? ctx.historyId : await create(), plan);
     await verifyTurn(ctx, plan, sse, submitted);
-    if (i < 2) assert.deepEqual((await history()).businessState, seeded.businessState);
+    if (i === 0) assert.deepEqual((await history()).businessState, seeded.businessState);
+    if (i === 1) assert.equal((await history()).businessState, undefined, '连续知识追问不应继承先前的业务筛选');
   }
   assert.equal(report.citations.checked, questions.length);
   assert.equal(report.citations.checked, report.citations.originals);
@@ -984,10 +1077,10 @@ async function deniedReference(ctx, account, ref) {
 }
 async function isolation(ctx) {
   const doc = docs[0];
-  for (const actor of [denied, limited]) {
-    const status = await getJson(apiRequest(ctx.app, actor, '/status'));
-    assert.equal(status.enabled, true, '应到达知识授权边界');
-  }
+  const visibleToLimited = [doc, docs[5]];
+  assert.equal((await getJson(apiRequest(ctx.app, denied, '/status'), 403)).error?.code, 'FORBIDDEN');
+  assert.equal((await getJson(original(ctx, denied, reference(doc)), 403)).error?.code, 'FORBIDDEN');
+  assert.equal((await getJson(apiRequest(ctx.app, limited, '/status'))).enabled, true);
   assert.deepEqual(await search(ctx, denied, '楼宇'), { allowed: false });
   assert.deepEqual(await rpc(ctx, denied, 'ai_knowledge_access_check', {}), { allowed: false });
   assert.deepEqual(await rpc(ctx, denied, 'ai_knowledge_sync_documents', {}), { allowed: false });
@@ -995,33 +1088,54 @@ async function isolation(ctx) {
   assert.equal(foreign.error?.code, 'NOT_FOUND');
   assert.equal(foreign.messages, undefined);
   assert.equal(hasPrivateText(JSON.stringify(foreign)), false);
-  const deniedPlan = planQuestion(doc, '查询辰光中心低区电梯的调度依据。');
-  deniedPlan.denied = true;
-  deniedPlan.answer = '当前账号无权查询知识库。';
-  const { conversation } = await getJson(apiRequest(ctx.app, denied, '/conversations', 'POST'), 201);
-  const deniedTurn = await submitTurn(ctx, denied, conversation.id, deniedPlan);
-  assert.equal(hasPrivateText(deniedTurn.sse), false);
-  const deniedHistory = await getJson(apiRequest(ctx.app, denied, '/conversations/' + conversation.id));
-  assert.ok(deniedHistory.confirmedMessageIds.includes(deniedTurn.submitted.message.id));
-  assert.equal(deniedHistory.messages.at(-1).parts.find(p => p.type === 'tool-search_knowledge_base')?.output.code, 'FORBIDDEN');
-  assert.equal(hasPrivateText(JSON.stringify(deniedHistory)), false);
+  await ctx.sql.query(`update public.site_system_config set value=jsonb_set(value,'{ai_entry}','"role_based"') where key='module_flags';
+    update public.site_system_config set value=jsonb_set(value,'{editor,ai_chat}','true') where key='role_ai_policy'`);
+  try {
+    assert.equal((await getJson(apiRequest(ctx.app, denied, '/status'))).enabled, true);
+    assert.deepEqual(await rpc(ctx, denied, 'ai_knowledge_sync_documents', {}), { allowed: true, documents: [] });
+    assert.deepEqual(uniqueDocs(await search(ctx, denied, doc.title)), []);
+    for (const target of docs) {
+      await deniedReference(ctx, denied, reference(target));
+      await deniedOriginal(ctx, denied, { documentId: target.id, expectedSourceSha256: target.digest });
+    }
+    await ctx.sql.query("update public.building_sales_materials set ai_visibility='all' where id=$1", [doc.id]);
+    try {
+      assert.deepEqual(uniqueDocs(await search(ctx, denied, doc.title)), [doc.id]);
+      await verifyOriginal(ctx, denied, reference(doc));
+      await deniedReference(ctx, denied, reference(doc, docs[5].chunks[0].id));
+      await setEditorKnowledge(ctx, false);
+      const deniedPlan = planQuestion(doc, '查询辰光中心低区电梯的调度依据。');
+      deniedPlan.denied = true;
+      deniedPlan.answer = '当前账号无权查询知识库。';
+      const { conversation } = await getJson(apiRequest(ctx.app, denied, '/conversations', 'POST'), 201);
+      const deniedTurn = await submitTurn(ctx, denied, conversation.id, deniedPlan);
+      assert.equal(hasPrivateText(deniedTurn.sse), false);
+      const deniedHistory = await getJson(apiRequest(ctx.app, denied, '/conversations/' + conversation.id));
+      assert.ok(deniedHistory.confirmedMessageIds.includes(deniedTurn.submitted.message.id));
+      assert.equal(deniedHistory.messages.at(-1).parts.find(p => p.type === 'tool-' + knowledgeReader)?.output.code, 'FORBIDDEN');
+      assert.equal(hasPrivateText(JSON.stringify(deniedHistory)), false);
+      await deniedReference(ctx, denied, reference(doc));
+    } finally {
+      await setEditorKnowledge(ctx, true);
+      await ctx.sql.query("update public.building_sales_materials set ai_visibility='admin_only' where id=$1", [doc.id]);
+    }
+  } finally {
+    await ctx.sql.query(`update public.site_system_config set value=jsonb_set(value,'{editor,ai_chat}','false') where key='role_ai_policy';
+      update public.site_system_config set value=jsonb_set(value,'{ai_entry}','"admin_only"') where key='module_flags'`);
+  }
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_access_check', {}), { allowed: true });
   assert.deepEqual(await rpc(ctx, limited, 'ai_knowledge_sync_documents', {}), { allowed: true,
-    documents: [{ documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: doc.version }] });
-  const eligible = uniqueDocs(await search(ctx, limited, doc.title));
-  assert.deepEqual(eligible, [doc.id]);
+    documents: visibleToLimited.map(item => ({ documentId: item.id, expectedSourceSha256: item.digest, expectedSourceVersion: item.version })) });
+  assert.deepEqual(uniqueDocs(await search(ctx, limited, doc.title, { documentIds: [doc.id] })), [doc.id]);
   assert.equal((await readPassage(ctx, limited, reference(doc))).allowed, true);
   await verifyOriginal(ctx, limited, reference(doc));
   for (const target of docs) {
-    await deniedReference(ctx, denied, reference(target));
-    const documentOnly = { documentId: target.id, expectedSourceSha256: target.digest };
-    await deniedOriginal(ctx, denied, documentOnly);
-    if (target === doc) continue;
+    if (target !== doc) await deniedReference(ctx, limited, reference(doc, target.chunks[0].id));
+    if (visibleToLimited.includes(target)) continue;
     const result = await search(ctx, limited, target.title, { documentIds: [target.id] });
     assert.deepEqual(uniqueDocs(result), []);
     await deniedReference(ctx, limited, reference(target));
-    await deniedOriginal(ctx, limited, documentOnly);
-    await deniedReference(ctx, limited, reference(doc, target.chunks[0].id));
+    await deniedOriginal(ctx, limited, { documentId: target.id, expectedSourceSha256: target.digest });
   }
   for (const filters of [{ buildingIds: [BUILDINGS[1]] }, { submarkets: ['望京'] }]) {
     assert.deepEqual(uniqueDocs(await search(ctx, limited, '租赁', filters)), []);
@@ -1048,10 +1162,14 @@ async function isolation(ctx) {
   await raw.body.cancel();
 }
 
-async function setOwnerGrant(ctx, enabled) {
-  const changed = await ctx.sql.query('update private.ai_knowledge_grants set enabled=$2 where user_id=$1 and enabled<>$2',
-    [owner.id, enabled]);
+async function setEditorKnowledge(ctx, enabled) {
+  const changed = await ctx.sql.query("update public.site_system_config set value=jsonb_set(value,'{editor,knowledge}',to_jsonb($1::boolean)) where key='role_ai_policy'", [enabled]);
   assert.equal(changed.rowCount, 1);
+}
+async function setDocumentAvailability(ctx, ids, enabled) {
+  const changed = await ctx.sql.query('update public.building_sales_materials set ai_enabled=$2 where id=any($1) and ai_enabled<>$2',
+    [ids, enabled]);
+  assert.equal(changed.rowCount, ids.length);
 }
 async function positive(ctx, doc) {
   assert.deepEqual(uniqueDocs(await search(ctx, owner, doc.title, { documentIds: [doc.id] })), [doc.id]);
@@ -1066,7 +1184,7 @@ async function revoked(ctx, doc, ref) {
 }
 
 function unavailableCitation(message) {
-  const output = message.parts.find(part => part.type === 'tool-search_knowledge_base')?.output;
+  const output = message.parts.find(part => part.type === 'tool-' + knowledgeReader)?.output;
   assert.deepEqual([output?.status, output?.unavailableCitationCount, output?.modelAllowed], ['no_data', 1, false]);
   assert.deepEqual(output.citations, []);
   assert.deepEqual(output.evidence, []);
@@ -1095,21 +1213,21 @@ async function revocations(ctx) {
     } else assert.deepEqual(second, before.messages.at(-1));
   };
   const ref = reference(doc);
-  assert.equal((await ctx.sql.query(
-    'update private.ai_knowledge_grants set document_ids=array_remove(document_ids,$2) where user_id=$1',
-    [owner.id, doc.id])).rowCount, 1);
+  await setDocumentAvailability(ctx, [doc.id], false);
   try {
     await revoked(ctx, doc, ref);
     await checkUnavailable();
-  } finally { await grantKnowledge(ctx.sql, owner.id, docs.filter(item => item.key !== 'secret').map(item => item.id)); }
+  } finally { await setDocumentAvailability(ctx, [doc.id], true); }
   assert.deepEqual((await history()).messages, before.messages);
 
-  await setOwnerGrant(ctx, false);
+  const liveIds = docs.slice(0, 6).map(item => item.id);
+  await setDocumentAvailability(ctx, liveIds, false);
   try {
-    assert.deepEqual(await search(ctx, owner, doc.title), { allowed: false });
+    assert.deepEqual(uniqueDocs(await search(ctx, owner, doc.title)), []);
+    assert.deepEqual(await rpc(ctx, owner, 'ai_knowledge_access_check', {}), { allowed: false });
     await revoked(ctx, doc, reference(doc));
     await checkUnavailable(true);
-  } finally { await setOwnerGrant(ctx, true); }
+  } finally { await setDocumentAvailability(ctx, liveIds, true); }
   await positive(ctx, doc);
 
   // ready => confirmed is a real CHECK constraint. The legal unconfirmation
@@ -1174,11 +1292,12 @@ async function revocations(ctx) {
     const bge = ctx.lib.createBgeM3EmbeddingProvider({ baseUrl: 'https://bge.example.test', endpointTrust: 'compliant-internal',
       async fetcher() { externalRequests++; throw new Error('受限原件不得发送给 BGE-M3'); } });
     const identity = await ctx.lib.verifyQueryIdentity(new Request(ctx.gateway, { headers: { Authorization: 'Bearer ' + indexer.token } }), ctx.client);
-    await assert.rejects(ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
-      { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, bge), /KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED/);
+    const replacement = await ctx.lib.synchronizeKnowledgeDocument({ client: ctx.client, identity, signal: AbortSignal.timeout(30000) },
+      { documentId: doc.id, expectedSourceSha256: doc.digest, expectedSourceVersion: version }, bge);
+    assert.equal(replacement.allowed, true);
+    assert.equal(replacement.count, doc.pages.length);
     assert.equal(externalRequests, 0);
-    // Use a local provider for this replacement even when the ranking run uses BGE-M3.
-    await indexDocument({ ...ctx, provider: ctx.lib.createDeterministicLocalEmbeddingProvider() }, doc);
+    await indexDocument(ctx, doc, { alreadyIndexed: true, model: ctx.localProvider.modelId });
     assert.equal((await readPassage(ctx, owner, reference(doc))).passage.classification, 'restricted');
     const review = await ctx.sql.query("update private.ai_knowledge_document_classifications set source_sha256=$2,classification='public' where document_id=$1",
       [doc.id, doc.digest]);
@@ -1284,7 +1403,13 @@ async function browserTurn(ctx, browser, mobile) {
     if (mobile) await page.getByRole('button', { name: '会话历史', exact: true }).click();
     const historyLoaded = page.waitForResponse(r => r.url() === ctx.app + api + '/conversations/' + conversationId);
     await page.locator('#ai-history button[aria-current="true"]').click();
-    assert.equal((await historyLoaded).status(), 200);
+    const restoredHistory = await historyLoaded;
+    assert.equal(restoredHistory.status(), 200);
+    const { conversation: { title } } = await restoredHistory.json();
+    assert.ok(title);
+    const threadTitle = page.locator('h1').filter({ hasText: title });
+    await threadTitle.waitFor({ state: 'attached' });
+    await threadTitle.waitFor({ state: mobile ? 'hidden' : 'visible' });
     await cards.last().locator('blockquote').filter({ hasText: citations[0].passages[0].excerpt }).waitFor();
     const button = cards.last().getByRole('button', { name: '查看原件', exact: true });
     await button.scrollIntoViewIfNeeded();
@@ -1296,7 +1421,7 @@ async function browserTurn(ctx, browser, mobile) {
     assert.equal(ok.status(), 200);
     assert.equal(await download.failure(), null);
     assert.equal(sha(await readFile(await download.path())), plan.doc.digest);
-    await setOwnerGrant(ctx, false);
+    await setDocumentAvailability(ctx, [plan.doc.id], false);
     try {
       checkingRevocation = true;
       const [denial] = await Promise.all([page.waitForResponse(r => r.url() === proxyUrl), button.click()]);
@@ -1318,7 +1443,7 @@ async function browserTurn(ctx, browser, mobile) {
       assert.equal(await page.locator('blockquote').count(), 0);
       await noOverflow();
       assert.ok(network404Diagnostics <= 1, '重复的下载失权诊断');
-    } finally { await setOwnerGrant(ctx, true); }
+    } finally { await setDocumentAvailability(ctx, [plan.doc.id], true); }
     assert.deepEqual(errors, []);
     assert.deepEqual(exceptions, []);
     assert.equal(report.privacy.requests - before.requests, 2, '缺少搜索及获权摘录的模型 HTTP 往返');
@@ -1394,20 +1519,22 @@ try {
   cleanup.push({ name: '测试数据库', close: () => db.close() });
   report.postgres = db.version;
   await seed(db);
+  await installKnowledgeAuthority(db.setup);
   await controlVersion(db.setup);
   const rest = await startPostgrest(db, pgPort, postgrest, env);
   const gateway = await startGateway(db, rest, storageDir);
   const client = createClient(gateway, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const localProvider = lib.createDeterministicLocalEmbeddingProvider();
   const provider = embeddingOrigin ? lib.createBgeM3EmbeddingProvider({ baseUrl: embeddingOrigin, endpointTrust: 'compliant-internal' })
-    : lib.createDeterministicLocalEmbeddingProvider();
+    : localProvider;
   report.embeddingModel = provider.modelId;
-  const ctx = { sql: db.setup, storageDir, gateway, client, lib, provider };
+  const ctx = { sql: db.setup, storageDir, gateway, client, lib, provider, localProvider };
   await indexCorpus(ctx);
   await gate('固定 20 题原件 Top-5 命中率', () => rankings(ctx), () => report.hits + '/20');
   const model = await startModel();
   const preloadPath = join(directory, 'transport.cjs');
   await writeFile(preloadPath, preload, { mode: 0o600 });
-  ctx.app = (await startNext(gateway, model, env, preloadPath, [OWNER, OTHER, ADMIN].join(','))).app;
+  ctx.app = (await startNext(gateway, model, env, preloadPath)).app;
   const status = await getJson(apiRequest(ctx.app, owner, '/status'));
   assert.ok(status.enabled && status.model.available);
   await gate('交付引用版本、定位与代理原件回查', () => deliveredCitations(ctx),

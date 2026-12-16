@@ -20,7 +20,8 @@ function liveLink(receipt: { id: string; expiresAt: string }): Result | undefine
   if (path && Date.parse(receipt.expiresAt) > Date.now()) return { ...receipt, path, url: new URL(path, window.location.origin).href };
 }
 
-export function ClientShareMenu({ sourceProject: approvedSource, projectIdToCheck, onPickProject, disabled, historyOnly = false, onClientFile, onCheck, checkResult }: {
+export function ClientShareMenu({ label, sourceProject: approvedSource, projectIdToCheck, onPickProject, disabled, historyOnly = false, onClientFile, onCheck, checkResult }: {
+  label?: string;
   onClientFile?: (format: 'pptx' | 'pdf') => void;
   projectIdToCheck?: string; sourceProject?: ApprovedShareSource; onPickProject?: () => void; disabled?: boolean; historyOnly?: boolean; onCheck?: () => void; checkResult?: ReactNode;
 }) {
@@ -67,7 +68,7 @@ export function ClientShareMenu({ sourceProject: approvedSource, projectIdToChec
       const { response, payload } = await withRequestTimeout(20_000, controller.signal, async signal => {
         const headers = await pitchHeaders();
         signal.throwIfAborted();
-        const response = await fetch('/api/intelligence/pitch/workspace?' + query, { cache: 'no-store', headers, signal });
+        const response = await fetch('/api/intelligence/pitch/v2/projects?' + query, { cache: 'no-store', headers, signal });
         return { response, payload: response.ok ? await response.json() : null };
       });
       if (readSequence.current !== sequence) return;
@@ -183,7 +184,7 @@ export function ClientShareMenu({ sourceProject: approvedSource, projectIdToChec
         const headers = await pitchHeaders().catch(() => null);
         signal.throwIfAborted();
         if (!headers) return null;
-        const response = await fetch('/api/intelligence/pitch/workspace?action=share_v2_create', {
+        const response = await fetch('/api/intelligence/pitch/v2/projects?action=share_v2_create', {
           method: 'POST', cache: 'no-store', signal,
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -223,7 +224,7 @@ export function ClientShareMenu({ sourceProject: approvedSource, projectIdToChec
   return <details ref={menu} onToggle={event => { if (event.currentTarget.open) void refresh(); }}
     name={historyOnly ? undefined : 'pitch-studio-toolbar'} data-pitch-layer data-share-history={historyOnly || undefined}
     className={`${styles.toolbarMenu} ${styles.shareMenu}`}>
-    <summary className={styles.button}><Link2 size={17} aria-hidden="true" />{historyOnly ? '分享记录' : '分享链接'}</summary>
+    <summary className={styles.button}><Link2 size={17} aria-hidden="true" />{historyOnly ? '分享记录' : label ?? '分享链接'}</summary>
     <section className={styles.sharePanel} aria-label="客户只读分享">
       <div className={styles.shareHeading}>
         <h2>客户只读分享</h2>

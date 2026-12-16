@@ -106,7 +106,7 @@ describe('read-only Agent presentation tools bound to formal result snapshots', 
     expect(unavailable.status).toBe('unsupported');
     expect(unsupportedChart.result).toBeUndefined();
   });
-  it('binds map selections to server-known UUID buildings and only an opaque result reference', () => {
+  it('binds map selections to server-known UUID buildings using the map candidate protocol', () => {
     const raw = buildListResult(fixture(), ['height']);
     const changed = new Map(raw.table.rows.map(row => [row.entityId, randomUUID()]));
     const result = { ...raw, table: { ...raw.table, rows: raw.table.rows.map(row => ({
@@ -116,8 +116,10 @@ describe('read-only Agent presentation tools bound to formal result snapshots', 
     const map = JSON.parse(runResultPresentationTool('prepare_map_selection', requestId, result).content);
     expect(map.status).toBe('ready');
     expect(map.buildingCount).toBe(4);
-    expect(map.mapHref).toBe(`/map?aiRequest=${requestId}&aiResult=${result.resultId}`);
-    expect(map.mapHref).not.toContain([...changed.values()][0]);
+    const params = new URL(map.mapHref, 'https://example.invalid').searchParams;
+    expect(params.getAll('candidate')).toEqual([...changed.values()]);
+    expect(params.get('source')).toBe('intelligence');
+    expect(params.get('v')).toBe('1');
   });
   it('prepares a reusable researcher-facing summary solely from stored facts', () => {
     const result = trend();

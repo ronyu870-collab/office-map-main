@@ -6,8 +6,9 @@ export const DEEPSEEK_PRO_MODEL = 'deepseek-v4-pro';
 export const DEEPSEEK_PRO_PEAK_RATES = { input: 1.32, output: 3.96 } as const;
 export function deepSeekModelForMode(mode?: 'quick' | 'professional' | 'deep', env: NodeJS.ProcessEnv = process.env) {
   const modeModel = mode && env[`DEEPSEEK_CHAT_MODEL_${mode.toUpperCase()}`]?.trim();
-  return { model: modeModel || env.DEEPSEEK_CHAT_MODEL?.trim() || env.DEEPSEEK_MODEL?.trim() || DEFAULT_AGENT_MODEL,
-    thinkingConfigured: !!modeModel && mode !== 'quick' };
+  const fallback = mode === 'deep' || mode === 'professional' ? DEEPSEEK_PRO_MODEL : DEFAULT_AGENT_MODEL;
+  const model = modeModel || env.DEEPSEEK_CHAT_MODEL?.trim() || env.DEEPSEEK_MODEL?.trim() || fallback;
+  return { model, thinkingConfigured: mode !== 'quick' && (!!modeModel || mode === 'deep' && model === DEEPSEEK_PRO_MODEL) };
 }
 
 /** Exact deployed identities and existing planning upper rates. No discovery or paid probe. */

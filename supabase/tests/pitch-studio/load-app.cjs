@@ -5,6 +5,8 @@ const fs = require('node:fs'), path = require('node:path'), Module = require('no
 const root = path.resolve(__dirname, '../../..');
 const priorResolve = Module._resolveFilename;
 Module._resolveFilename = function(request, parent, ...rest) {
+  // These runners execute server modules directly, outside Next's React server aliases.
+  if (request === 'server-only') return priorResolve.call(this, 'next/dist/compiled/server-only/empty.js', parent, ...rest);
   return priorResolve.call(this, request.startsWith('@/') ? path.join(root, request.slice(2)) : request, parent, ...rest);
 };
 require.extensions['.ts'] = function(mod, filename) {

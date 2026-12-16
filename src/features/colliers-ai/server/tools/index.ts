@@ -1,27 +1,34 @@
 import 'server-only';
+import { groupedBusinessTools } from './groups';
 import { createHash } from 'node:crypto';
 import { tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
+import { evaluatePermission } from '@/src/lib/permissions';
 import {
   accessPolicy, createEvidence, mayReadBusinessEvidence, type BusinessQueryContext, type DataAuthority,
   type Evidence, type EvidenceValue, type QueryResult,
 } from '@/src/lib/business-core';
 import { mayDiscloseToModel, type DataClassification, type ModelProvider } from '@/src/lib/shared-intelligence/models';
+import { echartsOption, expiryProjection, safeExpirySummary, trendChanges } from './projection';
 import { errorDetails } from '../errors';
-import { conversationDisclosureMode, type DisclosureMode } from '../disclosurePolicy';
+import { conversationDisclosureMode, mayDiscloseEvidenceToModel, type DisclosureMode } from '../disclosurePolicy';
+import { clientEvidenceAllowed, needsStackingManagement } from '../deliveryPolicy';
 import { resultContext } from '../../result-context';
 import { INTERNAL_ONLY_EXPORT_TOOLS } from '../../tool-labels';
-import { businessSourceNames, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
-import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations, type KnowledgeScheduler } from './knowledge';
-import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './brochureClauses';
+import { businessSourceName, citationLabel, inheritBusinessState, type BusinessState } from '../memory';
+import { commercialBrochureReference, commercialCellText } from '../commercialLocale';
+import { englishChartLabels } from '../chartExport';
+import { knowledgeDisclosure, modelKnowledgeCitations, restoreKnowledgeCitations } from './knowledge';
+import { buildBrochureMatrix, canExportBrochureMatrix, modelBrochureCitations, resolveBrochureBuildingNames } from './brochureClauses';
 import { readBusinessTool } from './read';
 import { comparisonOptions, isKnowledgeTool, mapContextTools, mapGroupTools, mapSingleTools, toolSchemas, type ToolInput, type ToolName } from './schemas';
 
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import type { LeaseExpirySummary } from '../../client/types';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 
 const descriptions: Record<ToolName, string> = {
+  building_delivery: '候选楼宇交付与配套',
   query_map_selection: '读取用户在地图选择的楼宇和分析动作。范围由服务端绑定。',
   search_knowledge_base: '按 query 检索已获权的原件片段。多个条款用 extraQueries 补充，多个楼宇用 buildingIds 均衡比对，也可按子市场和 MIME 类型限定。',
   read_knowledge_passage: '按引用的 documentId 和 chunkId 回查片段与定位。已知源哈希时传入 expectedSourceSha256。',
@@ -53,7 +60,7 @@ export type ToolReceipt = { name: ToolName; input: ToolInput; evidence: Evidence
 export type ModelDestination = { provider: ModelProvider; modelId: string };
 export const summarizeEvidence = ({ evidenceId, digest, sourceVersion, period, quality }: Evidence) => ({ evidenceId, digest, sourceVersion, period, quality });
 
-const controlledReply = { type: 'text', value: '授权业务结果已通过界面直接交付。请提示用户查看结果；不要复述未向模型披露的字段、数字或记录数量。' } as const;
+const controlledReply = { type: 'text', value: '该项缺少可引用的公开信息。依据本轮其他数据作答，不推断明细。' } as const;
 
 const buildingUuid = z.uuid();
 function resultBuildings(name: ToolName, effective: ToolInput, result: QueryResult) {
@@ -76,10 +83,11 @@ function resultBuildings(name: ToolName, effective: ToolInput, result: QueryResu
   return Array.from(buildings, ([buildingId, name]) => ({ buildingId, name }));
 }
 
-export function createBusinessTools(input: {
+export function createBusinessReaders(input: {
   context: BusinessQueryContext & { actor: NonNullable<BusinessQueryContext['actor']> };
   authority: DataAuthority;
   destination: ModelDestination;
+  english?: boolean;
   previous?: BusinessState;
   mapSelection?: BuildingSelection;
   mapAction?: boolean;
@@ -87,22 +95,40 @@ export function createBusinessTools(input: {
   beforeResult?: (receipt: ToolReceipt) => Promise<void>;
   onResult: (receipt: ToolReceipt, state: BusinessState | undefined) => void;
   onKnowledgeDisclosed?: (item: Evidence) => void;
-  scheduleKnowledge?: KnowledgeScheduler;
   onModelEvidence?: (input: { sources?: string[]; permissionDenied?: boolean; conflicting?: boolean }) => void;
   disclosureMode?: DisclosureMode;
   maxCalls?: number;
+  supplementary?: Set<string>;
   disabledTools?: Iterable<string>;
 }) {
-  const { context, authority, destination } = input;
+  const { context, authority, destination, english = false } = input;
   const mode = input.disclosureMode ?? conversationDisclosureMode();
-  const disclosure = mode === 'strict' ? knowledgeDisclosure(destination) : undefined;
+  const disclosure = knowledgeDisclosure(destination);
   const disabled = new Set(input.disabledTools ?? []);
   let state = input.previous;
   let calls = 0;
   let stateCall = 0;
   const stepStates = new WeakMap<ModelMessage[], BusinessState | undefined>();
-  const maxCalls = Math.min(input.maxCalls ?? 24, 32);
+  const maxCalls = input.supplementary ? 256 : Math.min(input.maxCalls ?? 24, 32);
   const knowledgeReceipts = new Map<string, ToolReceipt>();
+  const documentNames = new Map<string, string>();
+  const claimedNames = new Set<string>();
+  function documentSourceName(citation: { documentId: string; title: string; buildingName?: string | null }): string {
+    if (!english) return citationLabel(citation.title);
+    const prior = documentNames.get(citation.documentId);
+    if (prior) return prior;
+    const building = citation.buildingName ? commercialCellText(citation.buildingName, 'name', true, '') : '';
+    const kind = /楼书|brochure/i.test(citation.title) ? 'Building Brochure' : /研报|报告|report/i.test(citation.title) ? 'Research Report' : 'Source Document';
+    const translated = kind === 'Building Brochure' && citation.title.includes(' · ')
+      ? commercialBrochureReference(citation.title, undefined, true)
+      : commercialCellText(citation.title, 'source', true, '');
+    const label = citationLabel(translated || (building ? `${building} · ${kind}` : kind));
+    let name = label;
+    for (let number = 2; claimedNames.has(name); number++) name = `${label} (${number})`;
+    documentNames.set(citation.documentId, name);
+    claimedNames.add(name);
+    return name;
+  }
   function make(name: ToolName) {
     const single = mapSingleTools.some(tool => tool === name);
     const schema: z.ZodType<ToolInput> = input.mapSelection && single
@@ -128,9 +154,13 @@ export function createBusinessTools(input: {
             const { ids } = input.mapSelection;
             if (name === 'query_map_selection') effective = { ...input.mapSelection };
             else if (single && ids.length === 1) effective = { ...effective, building_id: ids[0] };
+            else if (single && ids.includes(String(effective.building_id))) { /* individually bound asset/floor read */ }
             else if (name === 'compare_buildings') effective = { ...effective, building_ids: ids };
             else if (name === 'search_knowledge_base') effective = { ...effective, buildingIds: ids };
-            else if (mapGroupTools.some(tool => tool === name)) effective = { ...effective, buildingIds: ids };
+            else if (mapGroupTools.some(tool => tool === name)) {
+              const subset = Array.isArray(effective.buildingIds) && effective.buildingIds.every(id => ids.includes(id));
+              effective = { ...effective, buildingIds: subset ? effective.buildingIds : ids };
+            }
             else if (mapContextTools.some(tool => tool === name)) { /* context/research/economics tools keep validated params */ }
             else throw new Error('QUERY_DENIED');
           }
@@ -139,8 +169,8 @@ export function createBusinessTools(input: {
             return { status: 'clarification' as const, reason: 'multiple_trend_metrics', detail: effective.metrics,
               message: `上一轮涉及${metric}。请分别为每个指标调用 query_market_trend，显式填写 metric，并沿用相同范围和起止季度。` };
           }
-          const toolContext = { ...context, request };
-          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification, input.scheduleKnowledge);
+          const toolContext = { ...context, request, catalogBatch: input.supplementary ? options.messages : undefined };
+          const data = await readBusinessTool(toolContext, name, effective, disclosure, input.classification);
           if (!('evidence' in data)) return { status: 'clarification' as const, reason: data.reason, detail: data.explicitFilter };
           if (input.mapSelection && name === 'read_knowledge_passage') {
             const allowedIds = new Set(input.mapSelection.ids.map(id => id.toLowerCase()));
@@ -150,7 +180,9 @@ export function createBusinessTools(input: {
             }
           }
           const evidence = [...data.evidence.evidence, ...('additionalEvidence' in data ? data.additionalEvidence : [])];
-          await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
+          const currentAuthority = await mayReadBusinessEvidence(toolContext, authority.permissionRevision);
+          if (needsStackingManagement(name)
+            && (!currentAuthority.permissions || !evaluatePermission(currentAuthority.permissions, 'manage'))) throw new Error('QUERY_DENIED');
           const result = 'result' in data ? data.result : undefined;
           const coverage = 'assessment' in data ? data.assessment : 'coverage' in data ? data.coverage : undefined;
           const next: BusinessState = { tool: name, input: { ...effective } };
@@ -216,7 +248,7 @@ export function createBusinessTools(input: {
           await input.beforeResult?.(receipt);
           const restored = knowledge && await restoreKnowledgeCitations(toolContext, storedEvidence, knowledge.knowledgeRevision, { mode, disclosure });
           // Entity resolution and deterministic cost calculators do not replace the active data query scope.
-          if (!knowledge && call > stateCall && (name !== 'resolve_entities' || !state) && name !== 'calculate_lease_economics') {
+          if (!input.supplementary?.has(options.toolCallId) && !knowledge && call > stateCall && (name !== 'resolve_entities' || !state) && name !== 'calculate_lease_economics') {
             stateCall = call;
             state = next;
           }
@@ -234,33 +266,44 @@ export function createBusinessTools(input: {
             return { status: citations.length ? 'ok' as const : 'no_data' as const,
               citations, unindexedAuthorizedCount: knowledge.unindexedAuthorizedCount, evidence: storedEvidence.map(summarizeEvidence),
               ...(matrix && { matrix, buildings }),
-              ...(exportableRows && { exportableRows, clientExportable: true }),
+              ...(exportableRows && { exportableRows, clientExportable: clientEvidenceAllowed(name, [...storedEvidence, ...restored.liveEvidence]) }),
               modelAllowed: citations.length > 0 && citations.every(citation => citation.passages.every(passage => passage.modelAllowed)) };
           }
           const summary = 'summaryTable' in data ? data.summaryTable as QueryResult['table'] | undefined : undefined;
           const table = summary ?? result?.table;
           const buildings = ('buildings' in data ? data.buildings as ReturnType<typeof resultBuildings> : undefined)
             ?? (result && table && resultBuildings(name, effective, { ...result, table }));
+          const expiry = 'leaseExpirySummary' in data && data.leaseExpirySummary
+            ? safeExpirySummary(data.leaseExpirySummary as LeaseExpirySummary) : undefined;
+          const suppress = name === 'query_lease_expiry_leads' && (!expiry || expiry.total < 3);
+          const rawCharts = suppress ? [] : 'charts' in data ? data.charts as ResultChart[] | undefined : undefined;
+          const rawChart = !suppress && 'chart' in data ? data.chart as ResultChart | undefined : undefined;
+          const charts = english ? rawCharts?.map(englishChartLabels) : rawCharts;
+          const chart = english && rawChart ? englishChartLabels(rawChart) : rawChart;
           const exportable = name !== 'query_lease_expiry_leads' && evidence.every(item => item.accessPolicy.exportAllowedAtRead);
           const clientExportable = exportable
             && !INTERNAL_ONLY_EXPORT_TOOLS.has(name)
-            && evidence.every(item => item.accessPolicy.classification !== 'restricted');
+            && clientEvidenceAllowed(name, evidence, result);
           return {
             status: table?.rows.length === 0 ? 'no_data' as const : 'ok' as const,
-            evidence: evidence.map(summarizeEvidence), coverage, table, buildings,
+            evidence: evidence.map(summarizeEvidence), coverage, table: suppress ? undefined : table, buildings: suppress ? undefined : buildings,
             context: resultContext({ ...effective, metric: next.input.metric, field: next.input.field }),
-            chart: 'chart' in data ? data.chart : undefined,
-            charts: 'charts' in data ? (data.charts as ResultChart[] | undefined) : undefined,
-            leaseExpirySummary: 'leaseExpirySummary' in data ? data.leaseExpirySummary as LeaseExpirySummary | undefined : undefined,
+            chart, charts, chartLanguage: english && (chart || charts?.length) ? 'en' as const : undefined,
+            echarts: (charts ?? (chart ? [chart] : [])).map(echartsOption),
+            changes: name === 'query_market_trend' && table ? trendChanges(table, String(next.input.metric)) : undefined,
+            transactionSummary: result?.parameters.transactionSummary,
+            leaseExpirySummary: expiry,
             chartUnavailable: 'chartUnavailable' in data ? data.chartUnavailable : undefined,
             exportableRows: exportable ? table?.rows.map(row => row.entityId) : undefined,
             clientExportable,
             limitations: result?.limitations,
-            modelAllowed: name !== 'query_lease_expiry_leads' && name !== 'search_vacant_units'
-              && (mode === 'open' || (!input.mapSelection || name === 'calculate_lease_economics') && evidence.every(({ accessPolicy: policy }) => mayDiscloseToModel({
-              ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
-              dataClassification: policy.classification, externalModelForbidden: policy.externalModel === 'prohibited',
-            }, process.env))),
+            modelAllowed: name !== 'query_lease_expiry_leads' && name !== 'search_vacant_units' && name !== 'query_floor_info' && name !== 'query_inventory'
+              && name !== 'query_transaction_records' && name !== 'query_transaction_summary'
+              && (mode === 'open' || !input.mapSelection || name === 'calculate_lease_economics')
+              && evidence.every(({ accessPolicy: policy }) => mayDiscloseEvidenceToModel(policy) && mayDiscloseToModel({
+                ...destination, role: 'chat.agent', actor: { id: context.actor.actorId }, now: Date.now(),
+                dataClassification: policy.classification,
+              }, process.env)),
           };
         } catch (error) {
           signal.throwIfAborted();
@@ -284,26 +327,43 @@ export function createBusinessTools(input: {
           if (receipt?.name === name) {
             try {
               if (name === 'compare_brochure_clauses') {
-                const { citations } = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, disclosure });
-                if (citations.every(citation => citation.passages.every(passage => passage.modelAllowed))) {
+                const restored = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { disclosure });
+                const citations = modelBrochureCitations(restored.citations);
+                if (citations.length || !restored.citations.length) {
                   const buildingNames = await resolveBrochureBuildingNames(context, receipt.input, citations);
                   const matrix = buildBrochureMatrix(receipt.input, citations, buildingNames);
-                  if (mode === 'strict') receipt.evidence.filter(item => item.sourceType !== 'compare_brochure_clauses').forEach(item => input.onKnowledgeDisclosed?.(item));
-                  input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)),
+                  const usedChunks = new Set(matrix.buildings.flatMap(row => row.clauses.flatMap(cell => cell.sources.map(source => source.chunkId))));
+                  for (const item of restored.liveEvidence) {
+                    const scope = item.scope;
+                    if (scope && typeof scope === 'object' && 'chunkId' in scope && typeof scope.chunkId === 'string'
+                      && usedChunks.has(scope.chunkId)) input.onKnowledgeDisclosed?.(item);
+                  }
+                  const sourceNames = new Map(citations.map(citation => [citation.documentId, documentSourceName(citation)]));
+                  const modelMatrix = english ? { ...matrix, buildings: matrix.buildings.map(building => ({
+                    ...building, clauses: building.clauses.map(cell => ({
+                      ...cell, sources: cell.sources.map(source => ({ ...source, sourceName: sourceNames.get(source.documentId) })),
+                    })),
+                  })) } : matrix;
+                  input.onModelEvidence?.({ sources: [...sourceNames.values()],
                     conflicting: matrix.buildings.some(row => row.clauses.some(cell => cell.status === 'conflict')) });
-                  return { type: 'json', value: { matrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
+                  return { type: 'json', value: { matrix: modelMatrix, unindexedAuthorizedCount: receipt.unindexedAuthorizedCount ?? 0 } };
                 }
                 input.onModelEvidence?.({ permissionDenied: true });
-                return controlledReply;
+                return { type: 'json', value: { citations: [] } };
               }
               const citations = await modelKnowledgeCitations(context, receipt.evidence, mode, disclosure, input.onKnowledgeDisclosed);
               if (!receipt.evidence.length && receipt.unindexedAuthorizedCount) return { type: 'text', value: '部分获权资料尚未完成知识库索引同步。' };
               if (citations.length || !receipt.evidence.length) {
-                input.onModelEvidence?.({ sources: citations.map(citation => citationLabel(citation.title)) });
-                return { type: 'json', value: { citations, ...(receipt.unindexedAuthorizedCount && {
+                const sources = citations.map(documentSourceName);
+                input.onModelEvidence?.({ sources });
+                return { type: 'json', value: { citations: english ? citations.map((citation, index) => ({
+                  ...citation, sourceName: sources[index],
+                })) : citations, ...(receipt.unindexedAuthorizedCount && {
                   unindexedAuthorizedCount: receipt.unindexedAuthorizedCount,
                 }) } };
               }
+              input.onModelEvidence?.({ permissionDenied: true });
+              return { type: 'json', value: { citations: [] } };
             } catch {
               context.request.signal.throwIfAborted();
             }
@@ -312,10 +372,28 @@ export function createBusinessTools(input: {
           input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
         }
-        if (name === 'query_lease_expiry_leads') return output.status === 'no_data'
-          ? { type: 'text', value: '当前获权范围内暂无匹配的到期线索。' } : controlledReply;
-        if (name === 'search_vacant_units') return output.status === 'no_data'
-          ? { type: 'text', value: '已检索的楼宇中暂无匹配空置单元，请查看界面口径。' } : controlledReply;
+        if (name === 'query_transaction_records' || name === 'query_transaction_summary') {
+          const sourceName = businessSourceName(name, english);
+          input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [] });
+          return { type: 'json', value: JSON.parse(JSON.stringify({ period: output.evidence[0]?.period,
+            summary: output.transactionSummary, ...(english && { sourceName }) })) as EvidenceValue };
+        }
+        if (name === 'query_lease_expiry_leads') return output.status === 'no_data' || !output.leaseExpirySummary
+          ? { type: 'text', value: '所选期间没有匹配的到期线索。' }
+          : { type: 'json', value: JSON.parse(JSON.stringify(expiryProjection(output.leaseExpirySummary, output.charts))) as EvidenceValue };
+        if (name === 'query_floor_info') {
+          const floors = new Set<string>();
+          for (const { cells } of output.table?.rows ?? []) {
+            if (cells.floor?.kind === 'text') floors.add(JSON.stringify([cells.tower?.kind === 'text' && cells.tower.value, cells.floor.value]));
+          }
+          return { type: 'json', value: { status: output.status, floorCount: floors.size, registeredUnits: output.table?.rows.length ?? 0 } };
+        }
+        if (name === 'query_inventory' || name === 'get_building_assets') return controlledReply;
+        if (name === 'search_vacant_units') return { type: 'json', value: {
+          matchingBuildings: output.buildings?.length ?? 0,
+          ...(mode === 'open' && { names: output.buildings?.map(building => building.name) ?? [] }),
+          displayedUnits: output.table?.rows.length ?? 0,
+          basis: '来源快照，具体单元与连续可租待与业主确认' } };
         if (!output.modelAllowed) {
           input.onModelEvidence?.({ permissionDenied: true });
           return controlledReply;
@@ -329,17 +407,18 @@ export function createBusinessTools(input: {
           ) })),
           total: output.table.rows.length,
         };
-        const sourceName = businessSourceNames[name];
+        const sourceName = businessSourceName(name, english);
         const conflicting = table?.rows.some(row => Object.values(row.cells).some(cell =>
           !!cell && typeof cell === 'object' && 'state' in cell && cell.state === 'conflict'));
         input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [], conflicting });
-        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, period: output.evidence[0]?.period, coverage: output.coverage,
+        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, changes: output.changes, period: output.evidence[0]?.period, coverage: output.coverage,
           limitations: output.limitations, chartUnavailable: output.chartUnavailable })) as EvidenceValue };
       },
     });
   }
   return {
     ...(input.mapAction && input.mapSelection ? { query_map_selection: make('query_map_selection') } : {}),
+    building_delivery: make('building_delivery'),
     search_knowledge_base: make('search_knowledge_base'), read_knowledge_passage: make('read_knowledge_passage'),
     compare_brochure_clauses: make('compare_brochure_clauses'),
     resolve_entities: make('resolve_entities'), search_buildings: make('search_buildings'), get_building_profile: make('get_building_profile'),
@@ -354,4 +433,10 @@ export function createBusinessTools(input: {
     query_floor_info: make('query_floor_info'), get_building_assets: make('get_building_assets'),
     calculate_lease_economics: make('calculate_lease_economics'),
   };
+}
+
+export { expandBusinessResults } from './groups';
+
+export function createBusinessTools(config: Parameters<typeof createBusinessReaders>[0]) {
+  return groupedBusinessTools(config, createBusinessReaders);
 }

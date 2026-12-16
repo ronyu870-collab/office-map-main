@@ -19,20 +19,24 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ replace: state.routerReplace }),
 }));
 
 vi.mock('next/link', () => ({
-  default: ({ href, children, prefetch: _prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => (
-    <a href={href} {...props}>{children}</a>
-  ),
+  default: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: React.ReactNode; prefetch?: boolean }) => {
+    delete props.prefetch;
+    return <a href={href} {...props}>{children}</a>;
+  },
 }));
 
 vi.mock('next/image', () => ({
-  default: ({ priority: _priority, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean }) => (
+  default: ({ alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean; unoptimized?: boolean }) => {
+    delete props.priority;
+    delete props.unoptimized;
     // eslint-disable-next-line @next/next/no-img-element
-    <img {...props} />
-  ),
+    return <img alt={alt} {...props} />;
+  },
 }));
 
 vi.mock('@/src/components/SessionProvider', () => ({
@@ -52,9 +56,8 @@ vi.mock('@/src/config/demoMode', () => ({ isDemoMode: () => false }));
 vi.mock('@/src/components/CommunicationBoard', () => ({ CommunicationBoard: () => <div>communication</div> }));
 vi.mock('@/src/components/NoticeBanner', () => ({ NoticeBanner: () => <div>notice</div> }));
 vi.mock('@/src/services/Auth', () => ({ signOut: state.signOut }));
-vi.mock('@/src/services/trustedQueryClient', () => ({
-  queryScopeKey: () => 'synthetic-home-session',
-  trustedQueryClient: { capabilities: async () => ({ enabled: false, examples: [] }) },
+vi.mock('@/src/features/colliers-ai/client/http', () => ({
+  fetchAiStatus: async () => ({ enabled: false }),
 }));
 vi.mock('@/src/utils/audit', () => ({
   logAction: state.logAction,
@@ -99,20 +102,14 @@ describe('Home workspace behavior', () => {
     expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
   });
 
-  it('shows an authorized editor the personal entry and hides it immediately on account change', async () => {
+  it('does not request a personal grant for editors during the trial', () => {
     setSession('editor');
-    state.session!.session = { user: { id: 'editor-a' }, access_token: 'local-editor' };
-    const request = vi.fn().mockResolvedValue(Response.json({ organization: 'org-a' }));
+    const request = vi.fn();
     vi.stubGlobal('fetch', request);
     try {
-      const view = render(<HomeWorkspace pitchStudioVisible />);
-      const link = await screen.findByRole('link', { name: 'PPT Studio' });
-      expect(link).toHaveAttribute('href', '/intelligence/pitch');
-      expect(link).not.toHaveAttribute('aria-disabled', 'true');
-      expect(request).toHaveBeenCalledWith('/api/intelligence/pitch/v2/personal', expect.objectContaining({ cache: 'no-store' }));
-      setSession('editor');
-      view.rerender(<HomeWorkspace pitchStudioVisible />);
+      render(<HomeWorkspace pitchStudioVisible />);
       expect(screen.queryByRole('link', { name: 'PPT Studio' })).not.toBeInTheDocument();
+      expect(request).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -124,7 +121,7 @@ describe('Home workspace behavior', () => {
 
     state.earlyNavigation = true;
     rerender(<HomeWorkspace />);
-    const map = screen.getByRole('link', { name: '北京办公楼市场地图' });
+    const map = screen.getByRole('link', { name: /地图探索，北京办公楼市场地图/ });
     map.focus();
     expect(map).toHaveAttribute('href', '/map');
     expect(fireEvent.click(map)).toBe(true);
@@ -134,7 +131,7 @@ describe('Home workspace behavior', () => {
     setSession('viewer');
     state.status = 'authenticated';
     rerender(<HomeWorkspace />);
-    expect(screen.getByRole('link', { name: '北京办公楼市场地图' })).toBe(map);
+    expect(screen.getByRole('link', { name: /地图探索，北京办公楼市场地图/ })).toBe(map);
     expect(map).toHaveFocus();
     expect(screen.getByRole('link', { name: '租赁成交填报' })).toBeInTheDocument();
   });
@@ -142,13 +139,9 @@ describe('Home workspace behavior', () => {
   it.each(['admin', 'editor', 'viewer'] as const)('keeps the new query unavailable for %s without replacing existing navigation', (role) => {
     setSession(role);
     render(<HomeWorkspace />);
-    const query = screen.queryByRole('textbox', { name: '向 Colliers AI 提问' });
-    if (role === 'admin') {
-      expect(query).toBeDisabled(); expect(query).toHaveValue('');
-      expect(query).toHaveAttribute('placeholder', '对话查询尚未开放');
-      expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
-    } else { expect(query).not.toBeInTheDocument(); expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument(); }
-    expect(screen.getByRole('link', { name: '北京办公楼市场地图' })).toHaveAttribute('href', '/map');
+    expect(screen.queryByRole('textbox', { name: /输入研究问题|向 Colliers AI 提问/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /地图探索，北京办公楼市场地图/ })).toHaveAttribute('href', '/map');
     expect(screen.getByRole('link', { name: '季度数据填报' })).toHaveAttribute('href', '/update');
     expect(screen.queryByRole('link', { name: 'AI 选址' })).not.toBeInTheDocument();
   });
@@ -183,7 +176,7 @@ describe('Home workspace behavior', () => {
     const trigger = screen.getByRole('button', { name: '用户菜单' });
     fireEvent.click(trigger);
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'English' }));
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Beijing Office Market Map' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('link', { name: /Explore Map，Beijing Office Market Map/ })).toBeInTheDocument());
     expect(window.localStorage.getItem('colliers.interface-language.v1')).toBe('en-US');
     const englishTrigger = screen.getByRole('button', { name: 'User Menu' });
     expect(englishTrigger).toHaveFocus();
@@ -191,7 +184,7 @@ describe('Home workspace behavior', () => {
     expect(screen.getByRole('menuitem', { name: 'Change Password' })).toBeInTheDocument();
     expect(screen.getByRole('menuitemradio', { name: 'English' })).toHaveAttribute('aria-checked', 'true');
     fireEvent.click(screen.getByRole('menuitemradio', { name: '中文' }));
-    expect(screen.getByRole('link', { name: '北京办公楼市场地图' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /地图探索，北京办公楼市场地图/ })).toBeInTheDocument();
     expect(window.localStorage.getItem('colliers.interface-language.v1')).toBe('zh-CN');
   });
 
@@ -212,13 +205,13 @@ describe('Home workspace behavior', () => {
   it.each([
     ['viewer', 'viewer@colliers.com'],
     ['editor', 'tony.yan@colliers.com'],
-  ] as const)('shows the four shared business entries to a %s', (role, email) => {
+  ] as const)('shows shared business entries without restricted tools to a %s', (role, email) => {
     setSession(role, email);
     render(<HomeWorkspace />);
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss', '/research',
+      '/map', '/compare', '/lease-submission', '/update', '/research', '/oss',
     ]);
   });
 
@@ -227,7 +220,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/lease-submission', '/update', '/oss', '/research',
+      '/map', '/compare', '/lease-submission', '/lease-submission/expiry', '/update', '/research', '/oss',
     ]);
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
@@ -243,7 +236,7 @@ describe('Home workspace behavior', () => {
     if (role === 'admin') {
       expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
       expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-        '/map', '/intelligence/pitch', '/lease-submission', '/update', '/oss', '/research',
+        '/map', '/compare', '/intelligence/pitch', '/lease-submission', '/lease-submission/expiry', '/update', '/research', '/oss',
       ]);
     }
     else expect(pitchLink).not.toBeInTheDocument();
@@ -252,7 +245,11 @@ describe('Home workspace behavior', () => {
 
     for (const link of navigation.getAllByRole('link')) {
       expect(link.getAttribute('href')).not.toMatch(/^\/(quarterly-research|occupier-insights)(?:[/?]|$)/);
-      expect(link.querySelector('img, picture, svg image')).toBeNull();
+      const image = link.querySelector('img');
+      if (['/map', '/compare', '/intelligence/pitch'].includes(link.getAttribute('href')!)) {
+        expect(image).toHaveAttribute('alt', '');
+        expect(image?.getAttribute('src')).toMatch(/^\/pitch-studio\/.+\.webp$/);
+      } else expect(image).toBeNull();
       const icons = link.querySelectorAll('svg');
       expect(icons).toHaveLength(1);
       expect(icons[0]).toHaveAttribute('stroke', 'currentColor');
@@ -260,11 +257,25 @@ describe('Home workspace behavior', () => {
     }
   });
 
+  it('connects the feedback dialog, search and administration to their real entries', async () => {
+    render(<HomeWorkspace pitchStudioVisible />);
+    expect(screen.getByRole('link', { name: '统一搜索' })).toHaveAttribute('href', '/search');
+    expect(screen.getByRole('link', { name: '管理后台' })).toHaveAttribute('href', '/admin');
+    expect(screen.getByRole('link', { name: '楼宇对比' })).toHaveAttribute('href', '/compare');
+    expect(screen.getByRole('link', { name: '租约到期' })).toHaveAttribute('href', '/lease-submission/expiry');
+    const trigger = await screen.findByRole('button', { name: '问题与建议' });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('dialog', { name: '问题与建议' })).toBeInTheDocument();
+  });
+
   it('does not expose the admin entry while impersonating', () => {
     state.impersonating = true;
     render(<HomeWorkspace />);
 
     fireEvent.click(screen.getByRole('button', { name: '用户菜单' }));
+    expect(screen.queryByRole('link', { name: '管理后台' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '租约到期' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '系统管理' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();

@@ -198,15 +198,15 @@ export async function renderResearchPptx(raw: QueryResult) {
 
 /** Merge the existing workbook renderer's sheets, never recalculate business cells. */
 export async function renderResearchXlsx(raw: QueryResult) {
-  const model = readReportModel(raw), XLSX = await import('xlsx');
-  const { buildXlsx } = await import('./exports');
-  const workbook = XLSX.utils.book_new();
+  const model = readReportModel(raw);
+  const { createWorkbook, addSheet } = await import('@/src/lib/excel');
+  const { appendQuerySheets } = await import('./exports');
+  const workbook = createWorkbook();
   for (const [i, section] of model.sections.entries()) {
-    const source = XLSX.read(await buildXlsx(section.result as QueryResult), { type: 'array', cellNF: true });
-    for (const name of source.SheetNames) XLSX.utils.book_append_sheet(workbook, source.Sheets[name], `${i + 1}_${name}`.slice(0, 31));
+    await appendQuerySheets(workbook, section.result as QueryResult, { prefix: (i + 1) + '_' });
   }
-  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['研究用途', '仅供内部研究，对客发布须另行授权'],
-    ...content(model).map(s => ['范围与限制', s]), ['结果版本', model.root.dataVersion]]), '研究说明');
+  addSheet(workbook, '研究说明', [['研究用途', '仅供内部研究，对客发布须另行授权'],
+    ...content(model).map(s => ['范围与限制', s]), ['结果版本', model.root.dataVersion]]);
   const { presentWorkbook } = await import('./workbookPresentation');
-  return presentWorkbook(new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer));
+  return presentWorkbook(workbook);
 }

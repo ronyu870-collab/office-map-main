@@ -1,3 +1,4 @@
+import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 
@@ -31,11 +32,12 @@ async function verifyAdmin(req: NextRequest): Promise<{ error: NextResponse } | 
 
   const { data: roleRow, error: roleError } = await supabaseAdmin
     .from('user_roles')
-    .select('role')
+    .select('role,session_id,is_offboarded')
     .eq('user_id', caller.id)
     .single();
 
-  if (roleError || !roleRow || roleRow.role !== 'admin') {
+  if (caller.app_metadata?.must_change_password || roleError || !roleRow || roleRow.role !== 'admin' || !roleRow.session_id || roleRow.is_offboarded
+    || (caller.banned_until && Date.parse(caller.banned_until) > Date.now()) || !await managementClient(req)) {
     return { error: NextResponse.json({ error: '权限不足，仅管理员可执行此操作' }, { status: 403 }) };
   }
 
@@ -54,8 +56,8 @@ async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId:
     return NextResponse.json({ error: '模拟用户校验失败，请重试' }, { status: 500 });
   }
   if (!data?.user) return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
-  if (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now()) {
-    return NextResponse.json({ error: '不能模拟已停用的账号' }, { status: 403 });
+  if (data.user.app_metadata?.must_change_password || (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now())) {
+    return NextResponse.json({ error: '该账号已停用或尚未完成密码修改' }, { status: 403 });
   }
   return data.user;
 }
@@ -80,14 +82,15 @@ export async function GET(req: NextRequest) {
 
     const { data: profile, error: profileError } = await supabaseAdmin
       .from('user_roles')
-      .select('user_id, email, role, full_name, chinese_name')
+      .select('user_id, email, role, full_name, chinese_name, is_offboarded')
       .eq('user_id', userId)
       .single();
 
-    if (profileError || !profile) {
+    if (profileError || !profile || profile.is_offboarded) {
       return NextResponse.json({ error: '用户不存在' }, { status: 404 });
     }
 
+    if (!await managementClient(req)) return NextResponse.json({ error: '管理权限已变更' }, { status: 403 });
     const displayName = profile.chinese_name || profile.full_name || (profile.email ? profile.email.split('@')[0] : '未知用户');
 
     return NextResponse.json({
@@ -127,17 +130,18 @@ export async function POST(req: NextRequest) {
       verifiedTargetEmail = target.email;
       const { data: targetProfile, error: targetError } = await supabaseAdmin
         .from('user_roles')
-        .select('user_id')
+        .select('user_id,is_offboarded')
         .eq('user_id', target_user_id)
         .maybeSingle();
       if (targetError) {
         return NextResponse.json({ error: '模拟用户校验失败' }, { status: 500 });
       }
-      if (!targetProfile?.user_id) {
+      if (!targetProfile?.user_id || targetProfile.is_offboarded) {
         return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
       }
     }
 
+    if (!await managementClient(req)) return NextResponse.json({ error: '管理权限已变更' }, { status: 403 });
     const { error: insertError } = await supabaseAdmin
       .from('audit_logs')
       .insert({

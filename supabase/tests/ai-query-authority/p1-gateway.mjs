@@ -12,10 +12,11 @@ import { createRequire } from 'node:module';
 import { rolldown } from 'rolldown';
 import { createClient } from '@supabase/supabase-js';
 import { OWNER, ADMIN } from '../lease-change-history/database.mjs';
-import { createAiQueryTestDatabase, grantQuery, SESSION } from './database.mjs';
+import { createAiQueryTestDatabase, SESSION } from './database.mjs';
 import { loadAuditPrerequisites, applyAdminOnly } from '../ai-admin-only/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from './snapshot-fixture.mjs';
 import { installAi5QuarterlyFixture } from './ai5-fixture.mjs';
+import { installUnifiedQueryAuthority } from './unified-fixture.mjs';
 
 const db = await createAiQueryTestDatabase(), results = [];
 const root = process.cwd(), temporary = await mkdtemp(path.join(tmpdir(), 'colliers-p1-rpc-'));
@@ -28,8 +29,9 @@ try {
   await db.setup.query(await migration('20261113042352_ai_query_result_recovery.sql'));
   await db.setup.query(await migration('20261115103701_ai_query_available_periods.sql'));
   await installAi5QuarterlyFixture(db.setup, migration);
+  await installUnifiedQueryAuthority(db.setup);
   await db.setup.query("update public.user_roles set role='admin' where user_id=$1", [OWNER]);
-  await db.setup.query('update private.ai_query_control set enabled=true'); await grantQuery(db, OWNER);
+  await db.setup.query('update private.ai_query_control set enabled=true');
   await db.setup.query("update public.buildings set submarket='金融街' where id=$1", [BUILDINGS[1]]);
   const exports = {
     auditStore: ['createRpcAuditPort'], serverAuthority: ['loadDataAuthority'], admission: ['runAuditedSubmission'],
@@ -37,7 +39,9 @@ try {
     conversationProtocol: ['SEMANTIC_PROTOCOL_VERSION'], semanticExecution: ['prepareSemanticExecution', 'attachSemanticExecution'],
     snapshotReader: ['readQuerySnapshots'], executePlan: ['executeQueryPlan'], resultArchive: ['decodeGeneratedArchive'],
   };
-  const bundle = await rolldown({ input: '\0p1-adapters', platform: 'node', resolve: { alias: { '@': root } }, plugins: [{
+  const bundle = await rolldown({ input: '\0p1-adapters', platform: 'node', resolve: { alias: {
+    '@': root, 'server-only': path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js'),
+  } }, plugins: [{
     name: 'actual-p1-adapters', resolveId(id) { if (id === '\0p1-adapters') return id; },
     load(id) { if (id === '\0p1-adapters') return Object.entries(exports).map(([file, names]) =>
       `export {${names.join(',')}} from ${JSON.stringify(root + '/src/lib/intelligence/query/' + file + '.ts')};`).join('\n'); },
@@ -146,7 +150,8 @@ try {
   });
   await check('T11 同账号新会话、其他账号及其他 conversation 均不能继承已保存上下文', async () => {
     const a = await fresh(), secondSession = randomUUID(), adminSession = randomUUID();
-    await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2),($3,$4)', [secondSession, OWNER, adminSession, ADMIN]); await grantQuery(db, ADMIN);
+    await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2),($3,$4)', [secondSession, OWNER, adminSession, ADMIN]);
+    await db.setup.query('update public.user_roles set session_id=$1 where user_id=$2', [adminSession, ADMIN]);
     const otherIdentity = { ...identity, actorId: ADMIN, effectiveUserId: ADMIN, sessionId: adminSession };
     const otherAuthority = await api.loadDataAuthority(service, otherIdentity, signal());
     await assert.rejects(api.readConversation(service, otherIdentity, keys, otherAuthority, conversation, first.requestId, signal()), /QUERY_DENIED/);
@@ -172,10 +177,10 @@ try {
   });
   await check('T11 撤权阻断下一次期别和上下文读取，重新授权的版本也不能接回旧上下文', async () => {
     const stale = await fresh();
-    await db.setup.query('update private.ai_query_grants set enabled=false where user_id=$1', [OWNER]);
+    await db.setup.query(`update public.site_system_config set value=value||'{"ai_entry":"off"}' where key='module_flags'`);
     await assert.rejects(api.readAvailablePeriods(service, identity, stale, { inventory: 'tracked', submarkets: ['CBD'] }, ['totalArea'], signal()), /QUERY_DENIED/);
     await assert.rejects(api.readConversation(service, identity, keys, stale, conversation, first.requestId, signal()), /QUERY_DENIED/);
-    await grantQuery(db, OWNER);
+    await db.setup.query(`update public.site_system_config set value=value||'{"ai_entry":"role_based"}' where key='module_flags'`);
     await assert.rejects(api.readConversation(service, identity, keys, await fresh(), conversation, first.requestId, signal()), /QUERY_DENIED/);
   });
   await mkdir('verification/ai-query-p1', { recursive: true });

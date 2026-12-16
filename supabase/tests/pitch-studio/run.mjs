@@ -31,10 +31,13 @@ function ctx(uid) {
 }
 const owner=ctx(OWNER);let assetId,projectId,artifact;
 try {
- await check('migration has RLS and denies direct authenticated inserts on all 27 exposed tables',async()=>{
+ await check('migration has RLS and denies direct authenticated inserts on all 29 exposed tables',async()=>{
   const rows=(await db.setup.query("select relname,relrowsecurity from pg_class where relnamespace='public'::regnamespace and relname like 'pitch_%' and relkind='r'")).rows;
-  assert.equal(rows.length,27);assert.ok(rows.some(r=>r.relname==='pitch_v2_team_slides'));
-  assert.ok(rows.some(r=>r.relname==='pitch_v2_drafts'));assert.ok(rows.every(r=>r.relrowsecurity));
+  assert.equal(rows.length,29);
+  for(const table of ['pitch_v2_team_slides','pitch_v2_drafts','pitch_v2_client_shares','pitch_v2_share_tour_requests']){
+   assert.ok(rows.some(r=>r.relname===table),table);
+  }
+  assert.ok(rows.every(r=>r.relrowsecurity));
   for(const r of rows)assert.equal((await db.setup.query("select has_table_privilege('authenticated',$1,'INSERT') allowed",[r.relname])).rows[0].allowed,false);
  });
  await check('only the server role can enter the public Pitch RPC',async()=>{
@@ -281,7 +284,7 @@ try {
   assert.equal(after.slides.length,12);assert.deepEqual(after.slides.map(s=>s.content),before.slides.map(s=>s.content));assert.equal(after.slides[11].scene.elements.find(e=>e.purpose==='footer').text,'12');assert.equal(after.project.parent_project_id,studioProject);
  });
  await check('workspace save, reopen and revision retain the exact visual receipt in existing source snapshots',async()=>{
-  const {getWorkspace}=require('../../../src/lib/pitch/workspace/workflow.ts');
+  const getWorkspace = (actor, projectId) => db.rpc(actor, {action:'workspace_get', projectId});
   const {layoutSlides}=require('../../../src/lib/pitch/layout/engine.ts');
   const {digest}=require('../../../src/lib/pitch-shared/data/store.ts');
   const {pinVisual}=require('../../../src/lib/pitch/visual-data/reference.ts');
@@ -289,7 +292,7 @@ try {
   const project=randomUUID(),visualAsset=randomUUID();
   await db.rpc(OWNER,{action:'workspace_create',projectId:project,title:'视觉引用往返',scope,context:{},
    themeId:STUDIO_THEME.id,themeVersion:STUDIO_THEME.version});
-  const current=await getWorkspace(owner,project),buildingId=randomUUID();
+  const current=await getWorkspace(OWNER,project),buildingId=randomUUID();
   const reference=pinVisual({id:randomUUID(),kind:'map',buildingIds:[buildingId],origin:{type:'building-locations',buildingIds:[buildingId]},
    contentHash:'a'.repeat(64),dimensions:{width:1920,height:1080},businessDate:null,sourceDateBasis:'catalog-observed',disclosure:'internal',
    rights:{scope:'internal',holder:null,attribution:'隔离楼宇目录',licenseName:null,sourceUrl:null,licenseUrl:null,
@@ -311,14 +314,14 @@ try {
     templateId:STUDIO_TEMPLATE.id,templateVersion:1,content:mainContent,scene},{id:plainSlideId,assetId:visualAsset,assetVersion:1,
     templateId:STUDIO_TEMPLATE.id,templateVersion:1,content:plainContent,scene}]});
   await save(current);
-  const reopened=await getWorkspace(owner,project);
+  const reopened=await getWorkspace(OWNER,project);
   assert.deepEqual(getVisualPageReceipts(reopened.slides.map(slide=>slide.content)),[reference.source.visual]);
   const persisted=(await db.setup.query('select source_snapshot from pitch_project_slides where id=$1',[slideId])).rows[0].source_snapshot;
   assert.deepEqual(persisted,[reference.source]);
   await save(reopened);
   const revision=await db.rpc(OWNER,{action:'workspace_revision',projectId:project,revision:reopened.project.version});
   assert.deepEqual(revision.slides[0].source_snapshot,[reference.source]);
-  await assert.rejects(getWorkspace(ctx(OTHER),project),/PITCH_DENIED/);
+  await assert.rejects(getWorkspace(OTHER,project),e=>e.code==='42501');
   const selected=randomUUID(), unrelated=randomUUID();
   const capture=(exportId,page)=>prepareRenderExport(owner,{action:'export_start',projectId:project,exportId,audience:'internal',format:'svg',page});
   await capture(selected,0);
@@ -326,7 +329,7 @@ try {
   const sources=async exportId=>(await db.setup.query('select visual_source_snapshot from pitch_exports where id=$1',[exportId])).rows[0].visual_source_snapshot;
   assert.deepEqual(await sources(selected),[reference.source]);
   assert.deepEqual(await sources(unrelated),[]);
-  await save(await getWorkspace(owner,project),plainContent);
+  await save(await getWorkspace(OWNER,project),plainContent);
   assert.deepEqual(await sources(selected),[reference.source]);
   await assert.rejects(db.setup.query("update pitch_exports set visual_source_snapshot='[]' where id=$1",[selected]),e=>e.code==='23505');
  });

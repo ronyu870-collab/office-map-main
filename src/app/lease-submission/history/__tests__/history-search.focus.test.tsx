@@ -146,3 +146,9 @@ it('carries the applied time and source scope, and withholds handoff when a comp
   expect(screen.queryByRole('link', { name })).toBeNull();
   expect(screen.getByText('Pitch 支持的筛选')).toBeInTheDocument();
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

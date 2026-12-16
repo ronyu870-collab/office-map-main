@@ -1,4 +1,4 @@
-import type { QuarterlyCoverage } from '../../intelligence/query/quarterlySources';
+import type { QuarterlyCoverage } from '../queries/quarterlySources';
 
 export const syntheticQ3: QuarterlyCoverage = {
   version: 'quarterly-source-coverage/1', permission_revision: 'a'.repeat(64), year: 2026, quarter: 3,

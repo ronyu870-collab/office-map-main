@@ -9,7 +9,6 @@ import { getSessionFast } from '@/src/services/Auth';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { logAction } from '@/src/utils/audit';
 import {
-  LEASE_EXPORT_COLUMNS,
   buildLeaseExportRows,
   leaseExportColumnWidths,
   leaseExportFileName,
@@ -59,18 +58,13 @@ export function AdminLeaseExportButton() {
 
       const records = Array.isArray(body.records) ? body.records : [];
       if (!Number.isSafeInteger(body.count) || body.count !== records.length) throw new Error('返回数量与导出范围不一致，文件未生成。');
-      const XLSX = await import('xlsx');
-      const rows = buildLeaseExportRows(records);
-      const worksheet = XLSX.utils.aoa_to_sheet(rows);
-      worksheet['!cols'] = leaseExportColumnWidths();
-      worksheet['!autofilter'] = {
-        ref: `A1:${XLSX.utils.encode_col(LEASE_EXPORT_COLUMNS.length - 1)}${Math.max(1, rows.length)}`,
-      };
-
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, '租赁成交');
+      const { createWorkbook, addSheet, downloadWorkbook } = await import('@/src/lib/excel');
+      const workbook = createWorkbook();
+      addSheet(workbook, '租赁成交', buildLeaseExportRows(records), {
+        widths: leaseExportColumnWidths().map(column => column.wch), autoFilter: true,
+      });
       const filename = leaseExportFileName();
-      XLSX.writeFile(workbook, filename, { compression: true });
+      await downloadWorkbook(workbook, filename);
 
       logAction(session.user?.email || '未知用户', 'EXPORT_LEASE_TRANSACTIONS', {
         record_count: records.length,

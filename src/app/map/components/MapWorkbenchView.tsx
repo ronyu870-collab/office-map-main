@@ -52,7 +52,6 @@ import {
   type SupplyCalendarCategory,
 } from '../model/mapDomain';
 
-const ProposalDraftBasket = dynamic(() => import('@/src/components/intelligence/ProposalDraftBasket'), { ssr: false });
 
 const FloatingBuildingList = dynamic(() => import('./FloatingBuildingList'), {
   ssr: false,
@@ -508,7 +507,6 @@ export function MapWorkbenchView({
 }: MapWorkbenchViewProps) {
   const origin = useWorkspaceOrigin();
 
-  const showProposalBasket = Boolean(intelligenceContext && mapReady && !mapError && !isFilterPanelOpen && !isSupplyOpen && !isListVisible);
   const reading = React.useContext(MapReadingContext);
   const [filterSections, setFilterSections] = useMapReadingState<Record<string, boolean>>('filterSections', {});
   const filterScroll = React.useRef<HTMLDivElement>(null);
@@ -949,7 +947,7 @@ export function MapWorkbenchView({
         <div id="map-container" className="absolute inset-0 bg-[#f3f6f8]" aria-label="北京办公楼地理分布" />
 
         {mapReady && !mapError && onZoom && onResetCamera ? (
-          <div className="map-camera-controls" data-basket={showProposalBasket || undefined} data-map-avoidance role="group" aria-label="地图视角">
+          <div className="map-camera-controls" data-map-avoidance role="group" aria-label="地图视角">
             <button type="button" aria-label="放大" title="放大" onClick={() => onZoom(1)}><Plus size={14} aria-hidden="true" /></button>
             <button type="button" aria-label="缩小" title="缩小" onClick={() => onZoom(-1)}><Minus size={14} aria-hidden="true" /></button>
             <button type="button" aria-label="复位视角" title="复位视角" onClick={onResetCamera}><RotateCcw size={14} aria-hidden="true" /></button>
@@ -984,7 +982,6 @@ export function MapWorkbenchView({
           </div>
         ) : null}
 
-        {showProposalBasket ? <div className="map-workspace-feedback absolute inset-0 pointer-events-none"><ProposalDraftBasket /></div> : null}
 
 
       </main>

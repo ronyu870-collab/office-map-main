@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
+import { installUnifiedPermissionContext, section } from '../ai-query-authority/unified-fixture.mjs';
 import { ADMIN, OWNER, VIEWER } from '../lease-change-history/database.mjs';
 
 async function listen(server) {
@@ -26,8 +27,28 @@ async function waitFor(url, accepts, child) {
   throw new Error(`Server failed its readiness check at ${url}`);
 }
 
+async function installResearchSessions(sql, source) {
+  await sql.query(`
+    create table auth.users(id uuid primary key, banned_until timestamptz, deleted_at timestamptz);
+    create table auth.sessions(id uuid primary key, user_id uuid not null references auth.users(id), not_after timestamptz);
+    alter table public.user_roles add column session_id uuid;
+    insert into auth.users(id) select user_id from public.user_roles;
+    insert into auth.sessions(id,user_id) select gen_random_uuid(),id from auth.users;
+    update public.user_roles r set session_id=s.id from auth.sessions s where s.user_id=r.user_id;
+  `);
+  // The permission RPC reads the query switch and budget state even for map users.
+  await sql.query(section(await source('20261113023341_ai_query_authority.sql'),
+    'create table private.ai_query_control', 'create table private.ai_query_grants'));
+  await sql.query(section(await source('20261125152942_ai_control_center.sql'),
+    'create table private.ai_control_versions', 'create table private.ai_control_drafts'));
+  await installUnifiedPermissionContext(sql);
+  const { rows } = await sql.query('select user_id, id from auth.sessions');
+  return new Map(rows.map(row => [row.user_id, row.id]));
+}
+
 export async function verifySubmarketHttp(db, edition, source, covers) {
   const sql = db.setup;
+  const sessions = await installResearchSessions(sql, source);
   const receiptMigration = await source('20261121105118_audit_2_query_and_session_governance.sql');
   await sql.query(receiptMigration.slice(receiptMigration.indexOf('create table public.audit_operation_receipts'), receiptMigration.indexOf('-- Auth trigger remains')));
   await sql.query(await source('20261121140949_fix_audit_export_role_check.sql'));
@@ -49,7 +70,7 @@ export async function verifySubmarketHttp(db, edition, source, covers) {
   `);
   const sign = (role, subject) => {
     const part = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const jwt = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ role, sub: subject, exp: Math.floor(Date.now() / 1000) + 120 })}`;
+    const jwt = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ role, sub: subject, session_id: role === 'authenticated' ? sessions.get(subject) : undefined, exp: Math.floor(Date.now() / 1000) + 120 })}`;
     return `${jwt}.${createHmac('sha256', secret).update(jwt).digest('base64url')}`;
   };
   const testUsers = new Map([ADMIN, OWNER, VIEWER].map(user => [sign('authenticated', user), user]));
@@ -67,6 +88,10 @@ export async function verifySubmarketHttp(db, edition, source, covers) {
       const user = testUsers.get((req.headers.authorization ?? '').replace('Bearer ', ''));
       res.writeHead(user ? 200 : 401, { 'content-type': 'application/json' });
       res.end(JSON.stringify(user ? { id: user, email: 'synthetic@example.org', role: 'authenticated' } : { message: 'Invalid token' }));
+      return;
+    }
+    if (req.url === '/auth/v1/admin/users/' + VIEWER && req.headers.authorization === 'Bearer ' + serviceKey) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ id: VIEWER, role: 'authenticated' }));
       return;
     }
     if (coverUrls.includes(req.url)) {
@@ -95,7 +120,8 @@ export async function verifySubmarketHttp(db, edition, source, covers) {
   try {
     await waitFor(gatewayBase, status => status === 200, gateway);
     next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', String(nextPort)], {
-      env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${bridgePort}`, SUPABASE_SECRET_KEY: serviceKey, NEXT_TELEMETRY_DISABLED: '1' },
+      env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${bridgePort}`, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_synthetic',
+        SUPABASE_SECRET_KEY: serviceKey, NEXT_TELEMETRY_DISABLED: '1' },
       stdio: ['ignore', 'ignore', 'inherit'],
     });
     await waitFor(base + '?submarket=CBD', status => status === 401, next);
@@ -125,6 +151,9 @@ export async function verifySubmarketHttp(db, edition, source, covers) {
     const cover = market => fetch(base + '-cover?' + new URLSearchParams({ submarket: market }), {
       headers: { authorization: 'Bearer ' + viewerToken },
     });
+    const simulated = await read(await call('CBD', adminToken, { headers: { 'x-colliers-impersonate-user': VIEWER } }));
+    assert.equal(simulated.draftProfile, undefined);
+    assert.equal((await read(await call('CBD', editorToken))).draftProfile, undefined);
     const publicProfile = await read(await call('CBD', viewerToken));
     assert.equal(publicProfile.profile.hasCover, true);
     assert.doesNotMatch(JSON.stringify(publicProfile), /cover_storage_path|submarket-covers\/v1/);

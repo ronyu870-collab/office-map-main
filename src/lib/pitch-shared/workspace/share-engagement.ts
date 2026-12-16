@@ -33,7 +33,7 @@ export async function postShareEngagement(request: Request, shareId: string, kin
       })
       : client.rpc('pitch_v2_tour_request', {
         ...common, p_request: data.data.requestId, p_buildings: data.data.buildings, p_slot: data.data.slot,
-        p_name: data.data.name, p_contact: data.data.contact,
+        p_company: data.data.company ?? null, p_name: data.data.name, p_contact: data.data.contact,
       });
     const { error } = await rpc.abortSignal(signal);
     if (!error) return empty(204);

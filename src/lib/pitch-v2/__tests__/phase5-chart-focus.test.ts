@@ -4,7 +4,8 @@ import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream } from 'pdf-lib
 import { SaxesParser } from 'saxes';
 import { describe, expect, it } from 'vitest';
 import { exportPitchV2Pptx } from '../export-pptx';
-import { exportPitchV2Pdf } from '../export-pdf';
+// These assertions inspect the PDF-lib painter's raw graphics operators.
+import { drawPitchPdf } from '../export-pdf';
 import { applyDataPresentation } from '../refine-data';
 import { pitchThemes } from '../themes';
 import type { PitchChart, PitchDeck, PitchSlide } from '../types';
@@ -77,7 +78,7 @@ describe('native chart category highlights', () => {
       const deck: PitchDeck = { title: '交付复核', themeId: 'colliers-official', slides: [
         chartPage('columns', { type: 'bar', unit: '件', categories, series: [primary], focusIndex }),
       ] };
-      const pdf = await PDFDocument.load(await exportPitchV2Pdf(deck));
+      const pdf = await PDFDocument.load(await drawPitchPdf(deck));
       const contents = pdf.getPage(0).node.Contents();
       const text = (contents instanceof PDFArray ? contents.asArray() : contents ? [contents] : []).map(ref => {
         const stream = pdf.context.lookup(ref);

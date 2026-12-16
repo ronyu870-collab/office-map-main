@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GET as access } from '@/src/app/api/intelligence/pitch/v2/access/route';
 import { GET as buildings } from '@/src/app/api/intelligence/pitch/v2/buildings/route';
@@ -21,7 +22,7 @@ const buildingId = 'ddbabcc3-4860-4d2f-af44-49413c6bba5d';
 const building = { id: buildingId, name: '获权楼宇', submarket: 'CBD', grade: 'A', is_active: true, tracking_scope: 'tracked' };
 const digest = 'a'.repeat(64);
 const authorityRecord = {
-  allowed: true, access_policy: 'pitch-admin-default/1', policy_version: 'pitch-admin-default/1',
+  allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), policy_version: 'pitch-admin-default/1',
   actor_id: actorId, effective_user_id: actorId, session_id: sessionId, permission_revision: digest,
   capabilities: ['query:catalog', 'query:quarter', 'export:internal'], fields: ['totalArea', 'vacantArea', 'netEffectiveRent'],
   all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
@@ -76,16 +77,24 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each(['admin', 'editor'] as const)('工作台入口按实时权限告知 %s 能否恢复叠楼明细', async role => {
+  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, permission_context: permissionFixture(role, true) }));
+  const result = await access(request('access'));
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ enabled: true, canManage: role === 'admin' });
+});
+
 it('默认管理员走实际季度查询路径，返回楼宇、正式租金、空置率和走势', async () => {
   expect((await access(request('access'))).status).toBe(200);
   const res = await buildings(request('buildings?q=获权'));
   expect(res.status).toBe(200);
-  expect(await res.json()).toMatchObject({ buildings: [{ id: buildingId, effectiveRent: 210, vacancyRate: 0.1, quarterLabel: '2026-Q3' }] });
+  expect(await res.json()).toMatchObject({ buildings: [{ id: buildingId, effectiveRent: 210, vacancyRate: 0.1, quarterLabel: '2026-Q3', provenance: 'official_locked' }] });
   const client = { rpc: mocks.rpc, from: mocks.from } as unknown as Parameters<typeof loadDataAuthority>[0];
   const actor = identity();
   const req = request('plan');
   const authority = await loadDataAuthority(client, actor, req.signal, 'pitch');
   const trend = await createPitchDataPort({ client, userClient: client, actor, request: req, authority }).getMarketTrends(['CBD']);
+  expect(trend?.provenance).toBe('official_locked');
   expect(trend?.series).toEqual([
     { name: 'CBD', metric: 'rent', categories: ['2026-Q2', '2026-Q3'], values: [200, 210] },
     { name: 'CBD', metric: 'vacancy', categories: ['2026-Q2', '2026-Q3'], values: [0.1, 0.1] },
@@ -96,7 +105,7 @@ it('默认管理员走实际季度查询路径，返回楼宇、正式租金、�
 });
 
 it('显式收窄字段和楼宇后仍可查目录，季度接口只请求获权字段', async () => {
-  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, access_policy: 'admin-only/1',
+  mocks.rpc.mockReturnValueOnce(response({ ...authorityRecord, access_policy: 'unified-role/1',
     fields: ['netEffectiveRent'], all_buildings: false, building_ids: [buildingId] }));
   const res = await buildings(request('buildings?q=获权'));
   expect(res.status).toBe(200);
@@ -106,7 +115,7 @@ it('显式收窄字段和楼宇后仍可查目录，季度接口只请求获权�
   }));
 });
 
-it('默认管理员使用正式季度数据成稿，复核来源后导出 PPTX 和 PDF', async () => {
+it.each([['pptx', 'PK'], ['pdf', '%PDF']] as const)('默认管理员使用正式季度数据成稿，复核来源后导出 %s', async (format, signature) => {
   const planned = await plan(post('plan', { prompt: '用 CBD 正式季度租金和空置率制作市场简报', scenario: 'quarterly-brief' }));
   expect(planned.status).toBe(200);
   const outline = await planned.json();
@@ -114,11 +123,12 @@ it('默认管理员使用正式季度数据成稿，复核来源后导出 PPTX �
   expect(generated.status).toBe(200);
   const deck = await generated.json();
   expect(JSON.stringify(deck)).toContain('2026-Q3');
-  for (const [format, signature] of [['pptx', 'PK'], ['pdf', '%PDF']] as const) {
-    const result = await download(post('download', { plan: outline, deck, format }));
-    expect(result.status).toBe(200);
-    expect(Buffer.from(await result.arrayBuffer()).subarray(0, signature.length).toString()).toBe(signature);
-  }
+  expect(deck.slides).toEqual(expect.arrayContaining([expect.objectContaining({
+    provenance: 'official_locked', sourceNote: expect.stringContaining('高力国际正式季度数据'),
+  })]));
+  const result = await download(post('download', { plan: outline, deck, format }));
+  expect(result.status).toBe(200);
+  expect(Buffer.from(await result.arrayBuffer()).subarray(0, signature.length).toString()).toBe(signature);
 });
 
 it('拦截禁权、过期会话和自指模拟头，分开返回状态', async () => {

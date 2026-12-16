@@ -6,6 +6,7 @@ import type { RegisteredModel } from '@/src/lib/intelligence/control/config';
 import { routeComplexity } from './complexityRouter.mjs';
 import { errorDetails } from './errors';
 import { briefImageModelAvailable, controlledSdkModel, estimateRequestTokens, readModelControl } from './modelControl';
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { fixture, identity, sessionId } from './testFixture';
 
 vi.mock('server-only', () => ({}));
@@ -57,7 +58,7 @@ it.each([undefined, 'pitch-writing'] as const)('reserves before the SDK fetch an
   const checkAuthority = vi.fn().mockResolvedValue(undefined);
   const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal, checkAuthority,
     workload, pitchPermissionRevision: workload && 'pitch-permission' });
-  expect(runtime.timeout).toBe(workload ? 35_000 : 18_000);
+  expect(runtime.timeout).toBe(90_000);
   const result = streamText({ model: runtime.model, prompt: '合成查询', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
   expect(await result.text).toBe('结果');
   await runtime.settle({ inputTokens: 20, outputTokens: 2 });
@@ -66,6 +67,24 @@ it.each([undefined, 'pitch-writing'] as const)('reserves before the SDK fetch an
   expect(db.calls.find(call => call.args.p_action === 'settle')?.args).toMatchObject({
     p_input: { attempt: 1, usageStatus: 'provider_reported' },
   });
+});
+
+it.each([undefined, 'pitch-writing'] as const)('checks the environment again immediately before the SDK fetch for %s', async workload => {
+  const db = fixture(), actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const fetchProvider = vi.fn();
+  vi.stubGlobal('fetch', fetchProvider);
+  const runtime = controlledSdkModel({ client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    workload, pitchPermissionRevision: workload && 'pitch-permission', checkAuthority: async () => {},
+    checkKnowledgeDisclosure: async () => { vi.stubEnv('COLLIERS_AI_V2_PAUSED', '1'); } });
+  const result = streamText({ model: runtime.model, prompt: '合成查询', maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens });
+  const parts = await Array.fromAsync(result.fullStream);
+  expect(parts.some(part => part.type === 'error')).toBe(true);
+  expect(fetchProvider).not.toHaveBeenCalled();
+  await runtime.settle();
+  expect(runtime.estimatedUsd()).toBe(0);
+  expect(db.calls.find(call => call.args.p_action === 'settle')?.args.p_input)
+    .toMatchObject({ usageStatus: 'not_sent', estimateUsd: 0 });
 });
 
 it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admitted SDK tool loop', async reasoningEffort => {
@@ -99,11 +118,11 @@ it.each(['low', 'high'] as const)('enables %s DeepSeek thinking inside the admit
   expect(execute).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(3);
   expect(bodies.map(body => [body.thinking, body.reasoning_effort])).toEqual(Array(3).fill([{ type: 'enabled' }, reasoningEffort]));
-  expect(bodies.map(body => body.max_tokens)).toEqual([8192, 8192, 8192]);
+  expect(bodies.map(body => body.max_tokens)).toEqual([16384, 16384, 16384]);
   expect(bodies[2].messages.filter(message => message.tool_calls).map(message => message.reasoning_content))
     .toEqual(['provider-private-1', 'provider-private-2']);
-  expect(runtime.maxOutputTokens).toBe(8192);
-  expect(runtime.timeout).toBe(35_000);
+  expect(runtime.maxOutputTokens).toBe(16384);
+  expect(runtime.timeout).toBe(90_000);
   expect(db.calls.filter(call => call.name === 'ai_model_budget' && call.args.p_action === 'reserve')).toHaveLength(3);
 });
 
@@ -136,7 +155,7 @@ it.each([
   const runtime = controlledSdkModel({ ...args, complexity: routeComplexity('写一份企业选址提案') });
   expect(runtime.destination).toMatchObject({ modelId: 'deepseek-v4-pro', registrationId,
     rates: { inputUsdPerMillion: 1.32, outputUsdPerMillion: 3.96 } });
-  if (published) expect(runtime.destination.limits.maxTaskUsd).toBe(.1);
+  if (published) expect(runtime.destination.limits.maxTaskUsd).toBe(.2);
   const response = streamText({ model: runtime.model, providerOptions: runtime.providerOptions,
     prompt: '分析选址取舍', maxOutputTokens: runtime.maxOutputTokens, maxRetries: 0 });
   expect(await response.text).toBe('结果');
@@ -146,7 +165,8 @@ it.each([
     reserveUsd: (estimateRequestTokens(body) * 1.32 + runtime.maxOutputTokens * 3.96) / 1e6 });
   await runtime.settle({ inputTokens: 20, outputTokens: 2 });
   expect(db.calls.find(call => call.args.p_action === 'settle')?.args.p_input).toMatchObject({ estimateUsd: (20 * 1.32 + 2 * 3.96) / 1e6 });
-  for (const [query, options] of [['你好', undefined], ['对比两楼的租金', { deepseek: { reasoningEffort: 'low' } }]] as const) {
+  expect(controlledSdkModel({ ...args, complexity: routeComplexity('对比两楼的租金') }).destination.modelId).toBe('deepseek-v4-pro');
+  for (const [query, options] of [['你好', undefined], ['金融街中心净高是多少', undefined]] as const) {
     const ordinary = controlledSdkModel({ ...args, complexity: routeComplexity(query) });
     expect(ordinary.destination.modelId).toBe('deepseek-flash');
     expect(ordinary.providerOptions).toEqual(options);
@@ -176,7 +196,7 @@ it.each(['unconfigured', 'unverified', 'disabled'])('falls back to low-thinking 
 it('uses the approved OpenAI professional model for deep pitch writing with no DeepSeek fallback', async () => {
   const db = fixture(), actor = identity();
   vi.stubEnv('AI_OPENAI_ENABLED', 'true');
-  vi.stubEnv('AI_OPENAI_ACTOR_IDS', actor.actorId);
+
   vi.stubEnv('OPENAI_API_KEY', 'test-openai-token');
   vi.stubEnv('DEEPSEEK_API_KEY', undefined);
   publishModels(db);
@@ -218,14 +238,14 @@ it('blocks a prepared Pro request when the control center disables it before adm
   expect(db.calls.some(call => call.name === 'ai_model_budget')).toBe(false);
 });
 
-it('keeps Pro behind the explicit deep setting when a legacy chat setting names Pro', async () => {
+it('honors explicit global Pro selection for all modes', async () => {
   vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-pro');
   const db = fixture(), actor = identity();
   const control = await readModelControl(db.client, actor, signal);
   const args = { client: db.client, identity: actor, requestId, control, signal, classification: 'internal' as const,
     checkAuthority: async () => undefined };
   for (const query of ['你好', '两栋楼各自的租金', '写季度市场简报']) {
-    expect(controlledSdkModel({ ...args, complexity: routeComplexity(query) }).destination.modelId).toBe('deepseek-flash');
+    expect(controlledSdkModel({ ...args, complexity: routeComplexity(query) }).destination.modelId).toBe('deepseek-v4-pro');
   }
 });
 
@@ -244,7 +264,7 @@ it('keeps smaller deployment caps and rejects slow mode before fetch when its re
   expect(fetchProvider).not.toHaveBeenCalled();
 });
 
-it('does not construct a model for restricted data or non-whitelisted OpenAI actors', async () => {
+it('does not construct a model for restricted data or a disabled OpenAI provider', async () => {
   const { client } = fixture();
   const actor = identity();
   const control = await readModelControl(client, actor, signal);
@@ -252,7 +272,7 @@ it('does not construct a model for restricted data or non-whitelisted OpenAI act
   expect(() => controlledSdkModel({ ...args, classification: 'restricted' })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
   vi.stubEnv('V2_MODEL_ROLE_CHAT_AGENT', 'openai');
   vi.stubEnv('AI_OPENAI_ENABLED', 'true');
-  vi.stubEnv('AI_OPENAI_ACTOR_IDS', '');
+  vi.stubEnv('AI_OPENAI_ENABLED', 'false');
   expect(() => controlledSdkModel({ ...args, classification: 'internal' })).toThrow(expect.objectContaining({ code: 'POLICY_DENIED' }));
 });
 
@@ -362,6 +382,18 @@ it('charges a fixed budget for each image part while estimating text normally', 
   expect(estimateRequestTokens(makeBody('', image))).toBeGreaterThan(1_000_000);
 });
 
+it('counts large padded images once without exempting malformed or non-image payloads', () => {
+  const body = (url: string) => JSON.stringify({ messages: [{ content: [{ type: 'image_url', image_url: { url } }] }] });
+  const bytes = 'A'.repeat(4 * 1024 * 1024 - 4);
+  const image = 'data:image/webp;base64,' + bytes;
+  const expected = estimateRequestTokens(body('')) + 2000;
+  for (const tail of ['AA+/', 'AA+=', 'AA==']) expect(estimateRequestTokens(body(image + tail))).toBe(expected);
+  for (const url of [image + 'A===', image + 'A=A=', image + 'AA$=', 'data:text/plain;base64,' + bytes]) {
+    expect(estimateRequestTokens(body(url))).toBeGreaterThan(1_000_000);
+  }
+  expect(estimateRequestTokens(body('data:image/png;base64,=='))).toBeLessThan(2000);
+});
+
 it('pins vision to a live Flash registration with reasoning off and one attempt', async () => {
   const db = fixture(), actor = identity();
   publishModels(db);
@@ -453,7 +485,7 @@ it('shares the published vision capability and registration gates between status
   const both = { ...noTools, models: [openai, ...noTools.models] };
   vi.stubEnv('OPENAI_API_KEY', 'fixture');
   vi.stubEnv('AI_OPENAI_ENABLED', 'true');
-  vi.stubEnv('AI_OPENAI_ACTOR_IDS', actor.actorId);
+
   expect(controlledSdkModel({ ...args, control: both }).destination.modelId).toBe(flash.model);
   expect(controlledSdkModel({ ...args, control: { ...both, disabledModels: [flash.id] } }).destination.modelId).toBe(openai.model);
   expect(fetch).not.toHaveBeenCalled();
@@ -501,4 +533,18 @@ it('uses the same minimum image and output budget in status and execution', asyn
   expect(briefImageModelAvailable(withTokenLimit(3312), actor.actorId)).toBe(true);
   expect(controlledSdkModel({ ...args, control: withTokenLimit(3312) }).maxOutputTokens).toBe(800);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('checks the role, budget and emergency stop before creating an AI or PPT model', async () => {
+  const { client } = fixture();
+  const actor = identity();
+  const control = await readModelControl(client, actor, signal);
+  const args = { client, identity: actor, requestId, signal, classification: 'internal' as const, checkAuthority: async () => undefined };
+  for (const workload of [undefined, 'pitch-writing'] as const) {
+    for (const permission_context of [undefined, permissionFixture('viewer'), permissionFixture('editor'),
+      { ...permissionFixture(), aiPaused: true }, { ...permissionFixture(), budgetExhausted: true }]) {
+      expect(() => controlledSdkModel({ ...args, workload, control: { ...control, permission_context } })).toThrow();
+    }
+    expect(controlledSdkModel({ ...args, workload, control: { ...control, permission_context: permissionFixture('editor', true) } }).model).toBeDefined();
+  }
 });

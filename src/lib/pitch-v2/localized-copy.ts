@@ -1,3 +1,4 @@
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 import { pitchCopy, type PitchLanguage } from './locale';
 import type { PitchDeck } from './types';
 
@@ -71,6 +72,16 @@ const terms = new Map<string, string>([
   ['测算租期', 'Lease term'], ['候选楼宇', 'Shortlist'], ['待核实', 'To verify'], ['待确认', 'Pending'],
   ['商圈', 'Submarket'], ['楼宇', 'Building'], ['区位', 'Location'], ['交付条件', 'Handover'], ['租赁成本', 'Lease cost'],
   ['空置率', 'Vacancy'], ['净有效租金', 'Effective rent'], ['可租面积', 'Available area'], ['总面积', 'Total area'],
+  ['全市', 'Citywide'], ['高力国际北京甲级写字楼季度研究', 'Colliers Beijing Grade A office research'],
+  ['连续比较同一商圈的季度净有效租金，判断报价调整是否持续。', 'Check whether changes in asking rents persist in the same submarket.'],
+  ['结合新增供应和净吸纳量，区分交付增加与租户退租的影响。', 'Compare completions with net absorption to separate new supply from tenant exits.'],
+  ['对即将到期的租约，同时取得续租和搬迁报价。', 'Get renewal and relocation quotes before the lease expires.'],
+  ['租金', 'Rent'], ['空置', 'Vacancy'], ['决策', 'Lease decision'],
+  ['续租', 'Renewal'], ['搬迁', 'Relocation'], ['竞品', 'Competition'], ['去化', 'Take-up'],
+  ['将原址续租条件与同商圈净有效租金放在同一期比较。', 'Compare renewal terms with effective rents in the same market and quarter.'],
+  ['比较可选楼宇的交付条件，将搬迁与装修支出计入预算。', 'Compare handover terms and include moving and fit-out costs.'],
+  ['比较同商圈租金变化与空置率，识别报价压力。', 'Compare rent and vacancy changes in the same market to assess pricing pressure.'],
+  ['回访未签约客户，区分租金、交付和面积分割的影响。', 'Ask prospects why they declined an offer. Check rent, timing and floor configuration.'],
   ['北京', 'Beijing'], ['金融街', 'Financial Street'], ['中关村', 'Zhongguancun'], ['丽泽', 'Lize'], ['燕莎', 'Lufthansa Area'],
   ['建议', 'Advice'], ['成本构成（万元）', 'Occupancy cost (RMB 10k)'], ['租金与物业费', 'Rent + fees'], ['一次性装修', 'Fit-out'],
   ['来源：高力国际北京写字楼季报，2026 年第二季度', 'Source: Colliers Beijing Office Report, Q2 2026'],
@@ -78,8 +89,6 @@ const terms = new Map<string, string>([
   ['先说为什么正大中心进首轮：接待动线和到访效率更贴近律所需求。\n540 万元是同面积、同租期的测算差额；现在先确认交付日与免租起点。', "Lead with CP Center's client arrival and reception. RMB 5.40m is the estimated gap on matched area and lease term. Confirm handover and rent-free start."],
   ['三项条款必须写进同一份报价。确认免租从起租还是进场算，再核实装修补贴何时支付。', 'Ask for all three terms in one offer. Confirm when rent-free starts and when the allowance is paid.'],
   ['20–21 层为测算情景。现场核对电梯分区、楼梯连通和业主能否同时交付。', 'Floors 20–21 are illustrative. Verify lift zoning, stair connections and simultaneous handover.'],
-  ["带看核验", "Site checks"],
-  ["形成取舍", "Decision criteria"],
   ["请各业主按同一口径提交书面资料，把已确认事项和待跟进条件分开记录。", "Request matched written offers and record open points separately."],
   ["推进对象", "Shortlist"],
   ["补齐候选楼宇后再安排首轮带看。", "Confirm the shortlist before booking tours."],
@@ -308,13 +317,13 @@ function englishTerm(value: string): string {
   if (count) return count[1];
   const matchBasis = /^按 (.+) ㎡及 (\d+) 个月比较。$/.exec(value);
   if (matchBasis) return `Comparison basis: ${matchBasis[1]} m² and ${matchBasis[2]} months.`;
-  if (value.startsWith('高力国际正式季度数据 · ')) return value.replace('高力国际正式季度数据', 'Colliers quarterly data').replaceAll('、', ', ');
-  const partialMarket = /^高力正式季度统计 · (.+)部分楼宇，按获准样本面积加权。$/.exec(value);
+  const partialMarket = /^(?:高力正式季度统计 · )?([^·]+)部分楼宇，按(?:获准)?样本面积加权。?$/.exec(value);
   if (partialMarket) {
     const areas = partialMarket[1].split('、').map(name => englishPitchCopy(name));
-    const scope = areas.every(Boolean) ? areas.join(', ') : `${areas.length} selected submarkets`;
-    return `Colliers market statistics · Partial sample in ${scope}, area weighted.`;
+    const scope = areas.every(Boolean) ? areas.join(', ') : `${areas.length} selected submarket${areas.length === 1 ? '' : 's'}`;
+    return `Partial sample in ${scope}, weighted by area.`;
   }
+  if (value === '按当期有效样本面积加权') return 'Weighted by current sample area';
   if (value.startsWith('楼书 · ')) return value.replace('楼书', 'Building brochures');
   if (value.includes('、') && value.split('、').every(term => terms.has(term))) return value.split('、').map(term => englishTerm(term)).join(', ');
   const amount = /^([\d,.–−-]+) 万元$/.exec(value);
@@ -397,7 +406,7 @@ const shortBilingual = new Map<string, string>([
   ["谈判目标", "目标 / Goal"],
 ]);
 
-const structural = new Set(['id', 'kind', 'variant', 'src', 'alt', 'type', 'key', 'fit', 'position', 'preferred', 'status', 'themeId', 'language', 'tone']);
+const structural = new Set(['id', 'kind', 'variant', 'src', 'alt', 'type', 'key', 'fit', 'position', 'preferred', 'status', 'themeId', 'language', 'tone', 'provenance', 'sourcePeriods', 'sourceKind']);
 
 export function localizePitchContent<T>(data: T, language?: PitchLanguage): T {
   if (!language || language === 'zh') return data;
@@ -432,5 +441,7 @@ export function ensureEnglishPitchContent<T>(data: T, buildingNames?: ReadonlySe
 }
 
 export function localizePitchDeck(deck: PitchDeck, language?: PitchLanguage): PitchDeck {
-  return { ...localizePitchContent(deck, language), ...(language && { language }) };
+  const localized = localizePitchContent(deck, language);
+  return { ...localized, title: normalizePitchSourceCopy(localized.title, undefined, language),
+    ...(language && { language }), slides: localized.slides.map(slide => normalizePitchSlideSource(slide, language)) };
 }

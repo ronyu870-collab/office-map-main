@@ -42,7 +42,7 @@ export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, readi
   const intake = documentIntakeSummary(source);
   const hasSource = Boolean(sourceLabel || draft.pinnedBuildingIds?.length || draft.aiEvidence || draft.handoff || draft.projectId);
   const explicitScenario = draft.selectedScenario;
-  const direct = Boolean(source && (explicitScenario === 'general-document' || !explicitScenario && !hasSource));
+  const direct = Boolean(source && ((explicitScenario === 'general-document' || explicitScenario === 'general-business') || !explicitScenario && !hasSource));
   const commercial = explicitScenario ? !isNonOfficePitchScenario(explicitScenario)
     : !direct && !isNonOfficePitchScenario(pitchIntent(draft.prompt, undefined, undefined, true).scenario);
   const hasInput = Boolean(draft.prompt.trim() || materials?.length);
@@ -82,7 +82,7 @@ export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, readi
         </BriefAttachments>
       </div>
       {redactionCount > 0 && <details className={styles.privacyStrip}>
-        <summary>精准保密保护 · <span>已遮蔽 {redactionCount} 处敏感信息</span><small>其余公开条款照常用于策划和生成</small></summary>
+        <summary><span>已遮蔽 {redactionCount} 处敏感信息</span></summary>
         <ul>{redactions.flatMap(({ source, summary }) => summary?.locations.map(({ kind, line, chapter, sheet }, index) =>
           <li key={source + index}>{source} · {sheet ? `工作表 ${sheet} · ` : ''}{chapter ? `第 ${chapter} 章 · ` : ''}第 {line} 行 ·
             {kind === 'credential' ? ' 凭据' : kind === 'contact' ? ' 个人信息' : ' 保密条款'}</li>) ?? [])}</ul>
@@ -92,7 +92,7 @@ export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, readi
           <input type="radio" name="document-mode" value={mode} disabled={disabled || reading || mode === 'faithful' && !canUseOriginal}
             checked={(canUseOriginal && draft.documentMode === 'faithful' ? 'faithful' : 'enrich') === mode}
             onChange={() => onChange({ documentMode: mode })} />
-          <strong>{mode === 'enrich' ? personal ? '自动整理与排版' : 'AI 深度策划与润色' : '忠实原稿直排'}</strong>
+          <strong>{mode === 'enrich' ? personal ? '自动整理与排版' : 'AI 深度策划与润色' : '保留原文排版'}</strong>
           <span>{mode === 'enrich' ? personal ? '按自备资料安排页序和版式' : '推荐 · 提炼结论、规划页序与图表' : canUseOriginal ? '按原有章节和措辞排版' : '导入原稿后可选'}</span>
         </label>)}
       </fieldset>
@@ -154,7 +154,7 @@ export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, readi
             && <button type="button" className={styles.textAction} disabled={locked} onClick={onReview}>查看已答问题</button>}
           {stage && <span className={styles.loadingText} role="status">{stage}</span>}
           <button className={styles.primary} disabled={disabled || reading || (!hasInput && !draft.attachments?.length)}>
-            {stage ?? (reading ? '正在读取资料…' : '查看蓝图')}
+            {stage ?? (reading ? '正在读取资料…' : error ? '重试' : '查看大纲')}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         </div>
@@ -166,11 +166,11 @@ export function GuidedBrief({ personal, draft, sourceLabel, stage, locked, readi
         <div className={`${styles.choiceBody} ${styles.audienceOptions}`}>
           <label><span>听众</span>
             <input type="text" aria-label="听众" value={audience} disabled={disabled} maxLength={160}
-              placeholder="例如：带教人和直属主管" onChange={event => onChange({ audience: event.target.value })} />
+              placeholder="例如：企业行政负责人和财务总监" onChange={event => onChange({ audience: event.target.value })} />
           </label>
           <label><span>想重点讲什么</span>
             <input type="text" disabled={disabled} maxLength={240} value={draft.emphasis ?? ''}
-              placeholder="例如：入职第一周的安排和责任人"
+              placeholder="例如：三年租赁成本、通勤与交付日期"
               onChange={event => onChange({ emphasis: event.target.value })} />
           </label>
           <label><span>行业语气</span>

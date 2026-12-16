@@ -14,6 +14,7 @@ interface FormFieldProps {
   type: 'text' | 'number' | 'date' | 'select' | 'textarea';
   placeholder?: string;
   options?: string[];
+  matches?: React.ComponentProps<typeof SearchableSelect>['matches'];
   register: UseFormRegister<LeaseTransactionFormData>;
   control?: any;
   error?: FieldError;
@@ -21,7 +22,7 @@ interface FormFieldProps {
   disabled?: boolean;
 }
 
-export function FormField({ name, label, labelAction, labelDescription, type, placeholder, options, register, control, error, required = false, disabled = false }: FormFieldProps) {
+export function FormField({ name, label, labelAction, labelDescription, type, placeholder, options, matches, register, control, error, required = false, disabled = false }: FormFieldProps) {
   const inputClass = `min-h-9 w-full rounded-md border px-2.5 py-2 text-sm outline-none transition-[border-color,box-shadow,background-color] focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/15 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 ${error ? 'border-rose-400 bg-rose-50/40 text-rose-900 placeholder:text-rose-300' : 'border-slate-300 bg-white text-slate-900 hover:border-slate-400'}`;
   const registered = type === 'number' ? register(name, { valueAsNumber: true }) : register(name);
 
@@ -43,6 +44,7 @@ export function FormField({ name, label, labelAction, labelDescription, type, pl
               id={name}
               value={(field.value as string) ?? ''}
               onChange={field.onChange}
+              matches={matches}
               options={options?.filter(Boolean) ?? []}
               placeholder="请选择"
               disabled={disabled}

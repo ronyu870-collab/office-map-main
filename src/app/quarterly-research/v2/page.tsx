@@ -1,4 +1,3 @@
-import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { QuarterlyResearchFlagship } from './QuarterlyResearchFlagship';
@@ -9,9 +8,8 @@ export const metadata: Metadata = {
 };
 
 export default function QuarterlyResearchV2Page() {
-  const enabled = pitchStudioEnabled();
   return (
-    <PitchHandoffProvider enabled={enabled}>
+    <PitchHandoffProvider>
       <QuarterlyResearchFlagship />
     </PitchHandoffProvider>
   );

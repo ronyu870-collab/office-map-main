@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenAIAdapter } from './openaiAdapter';
 import { createModelRuntime, chooseModelMode, modelAvailability, modelToolCatalogue } from './modelRuntime';
-import { ModelProviderError } from './modelProvider';
+import { completeWithDeepSeek, ModelProviderError } from './modelProvider';
 import type { AgentCompletion, AgentMessage, ModelAdapter, ProviderId } from './modelProtocol';
 import { nextAgentMemory } from './agentMemory';
 import { summarizeModelOperations } from './modelOperationsView';
@@ -18,7 +18,7 @@ function setup() {
   // repository DOM setup for component suites; never enable SDK browser keys.
   vi.stubGlobal('window', undefined);
   vi.stubEnv('OPENAI_API_KEY', 'synthetic-secret-never-log'); vi.stubEnv('OPENAI_AGENT_MODEL', options.model);
-  vi.stubEnv('AI_OPENAI_ENABLED', 'true'); vi.stubEnv('AI_OPENAI_ACTOR_IDS', actorId);
+  vi.stubEnv('AI_OPENAI_ENABLED', 'true');
   vi.stubEnv('OPENAI_AGENT_INPUT_USD_PER_MILLION', '.5'); vi.stubEnv('OPENAI_AGENT_OUTPUT_USD_PER_MILLION', '2');
   vi.stubEnv('AI_MODEL_FALLBACK_ENABLED', 'true'); vi.stubEnv('AI_PROVIDER_QUICK', 'deepseek');
   vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000'); vi.stubEnv('AI_AGENT_MAX_ESTIMATED_USD', '.25');
@@ -88,6 +88,17 @@ describe('official OpenAI Responses SDK adapter (simulated supplier, no live key
 });
 
 describe('bounded routing, fallback and model cost governance', () => {
+  it('stops both direct model adapter paths before they reach the supplier', async () => {
+    setup();
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', '1');
+    vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-only');
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    await expect(completeWithDeepSeek([{ role: 'user', content: '合成测试' }], signal(), undefined, { ...options, model: 'deepseek-flash' }))
+      .rejects.toMatchObject({ code: 'disclosure_denied' });
+    await expect(createOpenAIAdapter()(messages, signal(), undefined, options)).rejects.toMatchObject({ code: 'disclosure_denied' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it.each([
     ['quick', 'deepseek-flash', undefined],
     ['professional', 'deepseek-flash', 'low'],
@@ -129,7 +140,7 @@ describe('bounded routing, fallback and model cost governance', () => {
     for (const error of [new Error('QUERY_DENIED'), new ModelProviderError('unauthorized'), new ModelProviderError('payment_required'), new ModelProviderError('rate_limited'), new ModelProviderError('invalid_response')]) {
       await expect(runtime({ deepseek: vi.fn().mockRejectedValue(error), openai }).invoke(messages, signal())).rejects.toBe(error);
     }
-    vi.stubEnv('AI_OPENAI_ACTOR_IDS', 'another-user');
+    vi.stubEnv('AI_OPENAI_ENABLED', 'false');
     await expect(runtime({ deepseek: vi.fn().mockRejectedValue(new ModelProviderError('rate_limited')), openai }).invoke(messages, signal())).rejects.toMatchObject({ code: 'rate_limited' });
     expect(openai).not.toHaveBeenCalled(); expect(modelAvailability(actorId).openai).toBe(false);
     const abort = new AbortController(); abort.abort(); const deepseek = vi.fn();
@@ -193,7 +204,7 @@ describe('bounded routing, fallback and model cost governance', () => {
     expect(result.toolCalls).toBe(0); expect(runTool).not.toHaveBeenCalled();
     expect(result.answer.length).toBeLessThanOrEqual(40);
     expect(modelToolCatalogue('你好', 'quick', messages)).toEqual([]);
-    vi.stubEnv('AI_OPENAI_ACTOR_IDS', 'someone-else'); const deepseek = vi.fn().mockResolvedValue(success('deepseek'));
+    vi.stubEnv('AI_OPENAI_ENABLED', 'false'); const deepseek = vi.fn().mockResolvedValue(success('deepseek'));
     expect((await runtime({ deepseek, openai }).invoke(messages, signal())).provider).toBe('deepseek');
     const names = modelToolCatalogue('CBD研究Word报告', 'deep', messages).map(t => t.name);
     expect(names).toContain('plan_research_task'); expect(names).not.toContain('export_chart');

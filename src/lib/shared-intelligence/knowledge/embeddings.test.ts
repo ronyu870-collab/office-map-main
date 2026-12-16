@@ -13,7 +13,7 @@ describe('knowledge embedding providers', () => {
     const provider = createDeterministicLocalEmbeddingProvider();
     const passage = { texts: ['中央空调运行时间', '冷气运行时段', '写字楼空置率', 'HVAC', '中央空调', '甲', '%'], classification: 'restricted' } as const;
     const vectors = await provider.embed(passage);
-    expect(provider.modelId).toBe('local-deterministic-1024-v3');
+    expect(provider.modelId).toBe('local-deterministic-1024-v4');
     expect(await provider.embed(passage)).toEqual(vectors);
     for (const vector of vectors) {
       expect(vector).toHaveLength(1024);
@@ -82,6 +82,19 @@ describe('knowledge embedding providers', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ model: 'BAAI/bge-m3', input: ['车位', '空调'], encoding_format: 'float' });
   });
 
+  it('does not send embeddings to the HTTP supplier during an environment pause', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    const provider = createBgeM3EmbeddingProvider({ baseUrl: 'https://embeddings.example.test/v1/', fetcher });
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'true');
+    try {
+      await expect(provider.embed({ texts: ['公共车位'], classification: 'public' }))
+        .rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     [{ index: 0, embedding: [1, 2] }],
     [{ index: 0, embedding: axis(0, 0) }],
@@ -109,6 +122,9 @@ describe('knowledge embedding providers', () => {
       await expect(external.embed({ texts: ['未公开资料'], classification })).rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
     }
     const internal = createBgeM3EmbeddingProvider({ baseUrl, endpointTrust: 'compliant-internal', fetcher });
+    await expect(internal.embed({ texts: ['机密资料'], classification: 'confidential' })).rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
+    await expect(internal.embed({ texts: ['禁止外发'], classification: 'public', externalModel: 'prohibited' }))
+      .rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
     await expect(internal.embed({ texts: ['受限资料'], classification: 'restricted' })).rejects.toThrow('KNOWLEDGE_EMBEDDING_DISCLOSURE_DENIED');
     await expect(internal.embed({ texts: ['password=example-secret'], classification: 'internal' })).rejects.toThrow('KNOWLEDGE_SENSITIVE_CONTENT');
     expect(fetcher).not.toHaveBeenCalled();

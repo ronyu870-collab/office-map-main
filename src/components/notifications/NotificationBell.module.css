@@ -1,0 +1,59 @@
+.bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  color: #747b80;
+  border-radius: 50%;
+}
+.bell:hover, .bell[aria-expanded="true"] { color: #36434e; background: #2333410a; }
+.dot {
+  position: absolute;
+  top: 11px;
+  right: 11px;
+  width: 6px;
+  height: 6px;
+  background: #c4413b;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--cd-color-surface, #fcfcfa);
+}
+.panel {
+  position: fixed;
+  z-index: var(--cd-z-popover, 60);
+  display: flex;
+  flex-direction: column;
+  width: min(390px, 100vw - 24px);
+  padding: 6px 8px 10px;
+  border-radius: 20px;
+  background: #fcfcfa;
+  box-shadow: 0 12px 48px #23334122, 0 3px 10px #2333410c;
+  color: #26323d;
+  font-size: 14px;
+  line-height: 1.55;
+  outline: none;
+}
+.head { display: flex; align-items: center; padding-left: 12px; }
+.head strong { flex: 1; font-size: 16px; font-weight: 600; }
+.head button { display: grid; place-items: center; min-width: 44px; height: 44px; color: #38586a; }
+.head button:disabled { color: #68717b; cursor: default; }
+.panel > p { padding: 12px; color: #59616d; }
+.list { overflow-y: auto; overscroll-behavior: contain; }
+.item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.item:hover, .head button:enabled:hover { background: #eef1f3; border-radius: 12px; }
+.item[data-unread="true"] > span { font-weight: 600; }
+.quarterItem .item { padding-bottom: 6px; }
+.projects { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 6px; padding: 0 12px 8px; }
+.projects span { min-width: 0; }
+.projects a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 0; color: #31586d; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.list time { font-size: 12px; line-height: 22px; color: #606974; }
+.list p { grid-column: 1 / -1; color: #59616d; }
+.bell:focus-visible, .panel :is(a, button):focus-visible { outline: 2px solid #38586a; outline-offset: -2px; }

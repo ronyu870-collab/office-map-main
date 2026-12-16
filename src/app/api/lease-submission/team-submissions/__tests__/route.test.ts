@@ -3,8 +3,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GET } from '../route';
 import { leaseFilterOptions } from '@/src/app/lease-submission/leaseTableQuery';
 
-const mocks = vi.hoisted(() => ({ identity: vi.fn(), read: vi.fn(), listUsers: vi.fn() }));
+const mocks = vi.hoisted(() => ({ identity: vi.fn(), read: vi.fn(), listUsers: vi.fn(), canRead: vi.fn() }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: mocks.identity }));
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: mocks.canRead }));
 vi.mock('../readTeamTransactions', () => ({ readTeamTransactions: mocks.read }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { admin: { listUsers: mocks.listUsers } } }) }));
 
@@ -13,6 +14,8 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-key');
   mocks.identity.mockResolvedValue({ identity: { effectiveRole: 'viewer' } });
+  mocks.canRead.mockImplementation(async (_request, identity) =>
+    ['admin', 'editor', 'viewer'].includes(identity.effectiveRole));
   mocks.listUsers.mockResolvedValue({ data: { users: [{ id: 'active', banned_until: null }, { id: 'left', banned_until: '2099-01-01T00:00:00Z' }] }, error: null });
   mocks.read.mockResolvedValue([{ id: '1', submitter_id: 'active', submitter_name: '在职顾问' }, { id: '2', submitter_id: 'left', submitter_name: '离职顾问', original_submitter_name: '原提交人' }]);
 });
@@ -45,6 +48,16 @@ describe('团队成交完整读取授权边界', () => {
     expect(await (await GET(request('?access=1'))).json()).toEqual({ canViewTeamSubmissions: true });
     expect(mocks.read).not.toHaveBeenCalled();
     expect(mocks.listUsers).not.toHaveBeenCalled();
+  });
+  it('withholds records if business_read is revoked before the response', async () => {
+    mocks.canRead.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const response = await GET(request());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: expect.any(String), code: 'LEASE_TEAM_ACCESS_DENIED',
+    });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    expect(mocks.canRead).toHaveBeenCalledTimes(2);
   });
   it('returns an error for failed pagination without exposing a partial list', async () => {
     mocks.read.mockRejectedValue(new Error('synthetic page 2 failure'));

@@ -52,8 +52,16 @@ describe('工作台语言与行业语气', () => {
 });
 
 describe('新版式调稿', () => {
+  it.each(['加一页执行摘要', '加一页双楼对标', '加一页楼宇对标'])('%s 缺少有效依据时原样保留', async instruction => {
+    for (const write of [undefined, async () => undefined, async () => ({})]) {
+      const result = await refinePitchDeck({ deck: sample, activeSlideId: sample.slides[0].id, instruction, scope: 'slide' }, { write });
+      expect(result).toMatchObject({ rejected: true, affectedSlideIds: [], changes: [] });
+      expect(result.deck).toEqual(sample);
+      expect(result.summary).toContain('保留原稿');
+    }
+  });
   const kinds = [
-    ['executive-summary', '执行摘要'], ['dual-showcase', '楼宇对标'], ['cost-waterfall', '谈判成本瀑布'],
+    ['cost-waterfall', '谈判成本瀑布'],
     ['positioning-matrix', '四象限矩阵'], ['location-schematic', '区位交通'],
     ['stacking-plan', '楼层叠楼销控'], ['credentials-team', '顾问团队'], ['closing-contact', '封底'],
   ] as const;
@@ -153,16 +161,12 @@ it.each([
   expect(pitchIntent(prompt)).toMatchObject({ termMonths, assumedTerm });
 });
 
-it.each(['en', 'bilingual'] as const)('模型不可用时专题页仍使用 %s', async language => {
+it.each(['en', 'bilingual'] as const)('模型不可用时 %s 专题页不插入通勤套话', async language => {
   const { deck } = createPitchPreset('law-firm', language);
   const output = await refinePitchDeck({ deck, activeSlideId: deck.slides[0].id, scope: 'slide', instruction: 'Add a slide on commute' },
     { write: async () => { throw new Error('timeout'); } });
-  const inserted = output.deck.slides[1];
-  expect(inserted).toMatchObject({ kind: 'freeform', subtitle: expect.stringContaining('Verify conditions') });
-  expect(inserted.kind === 'freeform' && inserted.sections[0].body).toContain('Time the commute');
-  const copy = JSON.stringify(inserted);
-  if (language === 'en') expect(copy).not.toMatch(/\p{Script=Han}/u);
-  else expect(copy).toContain('现场核验');
+  expect(output.rejected).toBe(true);
+  expect(output.deck).toEqual(deck);
 });
 
 it('无候选楼宇时封面也不会带出项目私密备注，测算保留解析后的租期', async () => {

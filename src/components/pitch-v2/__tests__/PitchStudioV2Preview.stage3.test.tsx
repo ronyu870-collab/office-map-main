@@ -126,7 +126,7 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
     expect(input).toHaveFocus();
   });
 
-  it('supports visual audit auto-fix, undo/redo, custom column removal and one-sentence refine preview', async () => {
+  it('supports audit fixes, undo/redo and column removal while refusing unsupported slide insertion', async () => {
     render(<PitchStudioV2Preview initialDeck={deck} />);
 
     // 1. The preview repairs the missing-photo layout without rounding source numbers.
@@ -144,15 +144,18 @@ describe('PitchStudioV2Preview Stage 3 interactions', () => {
     fireEvent.click(screen.getByRole('button', { name: '重做' }));
     expect(screen.getByRole('textbox', { name: '页面标题' }).closest('article')).toHaveAttribute('data-variant', 'data-only');
 
-    // 3. Bottom one-sentence refine previews adding a slide, applies cleanly, and can be undone
+    // Unsupported additions must not become a preview or mutate the canvas.
     fireEvent.change(screen.getByLabelText('一句话改稿要求'), { target: { value: '加一页讲周边商业配套' } });
     fireEvent.click(screen.getByRole('button', { name: '调整' }));
-    await waitFor(() => expect(screen.getByRole('region', { name: '改稿预览' })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: '应用改动' }));
-    expect(screen.getByText('3 页')).toBeInTheDocument();
+    expect(await screen.findByText(/现有资料不足以新增这一页/)).toBeVisible();
+    expect(screen.queryByRole('region', { name: '改稿预览' })).toBeNull();
+    expect(screen.getByText('2 页')).toBeInTheDocument();
 
     // 4. Switch to comparison slide and remove custom column
     fireEvent.click(screen.getByRole('button', { name: /候选楼宇对比/ }));
+    const heading = screen.getByRole('columnheader', { name: /看房备注/ });
+    expect(within(heading).queryByRole('button')).toBeNull();
+    fireEvent.click(screen.getByText('管理对比项', { selector: 'summary' }));
     fireEvent.click(screen.getByRole('button', { name: '删除列 看房备注' }));
     expect(screen.queryByRole('button', { name: '删除列 看房备注' })).toBeNull();
   });

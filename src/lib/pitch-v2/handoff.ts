@@ -21,7 +21,7 @@ export function pitchHandoffPrompt(handoff: PitchHandoffNavigation | null | unde
     case 'submarket': return copy(`为 ${source.key} 做季度市场简报，比较租金与空置率。`, `Prepare a quarterly market brief for ${source.key}, focusing on rent and vacancy.`);
     case 'quarterly-research': return copy(`用 ${source.edition} 研究口径制作季度市场简报。`, `Prepare a quarterly market brief using the ${source.edition} research edition.`);
     case 'analysis-result': return copy('沿用分析结果和查询口径，制作办公选址提案。', 'Prepare an office proposal from the original analysis and scope.');
-    case 'ai-evidence': return copy('请用这次对话中的研究结果，做一份四页的选址简报。', 'Turn the research from this conversation into a four-page office brief.');
+    case 'ai-evidence': return source.turnId ? copy('沿用本轮问答的结论、数据和图表。', 'Use the findings and figures from this answer.') : copy('请用这次对话中的研究结果，做一份四页的选址简报。', 'Turn the research from this conversation into a four-page office brief.');
     case 'lease-search': return copy('沿用成交检索范围，整理租赁议价参照。', 'Summarize the selected transactions as lease negotiation benchmarks.');
     case 'stacking-plan': return copy('制作单楼提案，重点呈现所选楼层销控和交付窗口。', 'Prepare a building proposal focused on the selected floors and handover window.');
     default: return projectId ? copy('沿用项目的候选清单与租期条件，制作办公提案。', 'Use the saved shortlist and lease assumptions to prepare an office proposal.') : '';

@@ -6,6 +6,13 @@ export interface SubmissionPeriodLag {
   configuredQuarter: number;
 }
 
+export function configuredSubmissionPeriod(rows: readonly { key: string; value: unknown }[]) {
+  const year = String(rows.find(row => row.key === 'current_submission_year')?.value ?? '');
+  const quarter = String(rows.find(row => row.key === 'current_submission_quarter')?.value ?? '');
+  if (!/^[0-9]{4}$/.test(year) || Number(year) < 2000 || Number(year) > 2100 || !/^[1-4]$/.test(quarter)) return null;
+  return { year: Number(year), quarter: Number(quarter) };
+}
+
 export function getShanghaiCalendarParts(now: Date = new Date()): {
   year: number;
   month: number;

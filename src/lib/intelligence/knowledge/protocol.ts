@@ -10,7 +10,9 @@ export type KnowledgeToolName = keyof typeof KNOWLEDGE_TOOL_SCHEMAS;
 export const KNOWLEDGE_TOOL_NAMES = new Set<string>(Object.keys(KNOWLEDGE_TOOL_SCHEMAS));
 export const chunkSchema = z.strictObject({ ordinal: z.number().int().min(0).max(1999), text: z.string().min(1).max(1200), location: z.string().min(1).max(160), page: z.number().int().min(1).max(500).nullable() });
 export type DocumentChunk = z.infer<typeof chunkSchema>;
-export const documentSchema = z.object({ id: z.uuid(), buildingId: z.uuid(), title: z.string().max(160), version: z.string().regex(/^[a-f0-9]{64}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/), mime: z.string(), size: z.number().int().positive(), date: z.string().nullable(), updatedAt: z.string(), online: z.boolean(), indexed: z.boolean() });
+export const documentSchema = z.object({
+    externalModel: z.enum(['prohibited', 'requires_disclosure_check']).optional(),
+    id: z.uuid(), buildingId: z.uuid(), title: z.string().max(160), version: z.string().regex(/^[a-f0-9]{64}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/), mime: z.string(), size: z.number().int().positive(), date: z.string().nullable(), updatedAt: z.string(), online: z.boolean(), indexed: z.boolean() });
 export type KnowledgeDocument = z.infer<typeof documentSchema>;
 export const knowledgeBindingSchema = z.strictObject({ revision: z.string().regex(/^[a-f0-9]{64}$/), documents: z.array(z.strictObject({ id: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/) })).max(100) });
 export const isKnowledgeResult = (r: {

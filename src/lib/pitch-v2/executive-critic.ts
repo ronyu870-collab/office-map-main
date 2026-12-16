@@ -11,9 +11,9 @@ import { z } from 'zod';
 import { pitchDeckSchema } from './types';
 import { pitchGeometryRisks, auditPitchDeck, hasPitchVisualRegression } from './visual-audit';
 import { isPinnedPitchSourcePage } from './source-replay';
-import { isScenarioLayout, pitchLayoutCatalog } from './layout-catalog';
+import { isScenarioLayout, storedLayoutCatalog } from './layout-catalog';
 import { resolvePitchScenario } from './scenarios';
-import { hasDocumentRule, pitchModelInstruction, safeRefinedText } from './copy-guard';
+import { hasDocumentRule, pitchModelInstruction, refineSentenceCopy } from './copy-guard';
 import { publicPitchModelText } from './model-input';
 import { privatePitchPattern } from './brief-material';
 import { isPitchContactHeader } from './intake';
@@ -168,7 +168,7 @@ export function checkPitchBeforeSend(deck: PitchDeck): CriticIssue[] {
 }
 
 function baselinePitchChecks(deck: PitchDeck): CriticIssue[] {
-  if (deck.scenario === 'general-document') return documentReview(deck);
+  if (deck.scenario === 'general-business') return documentReview(deck);
   return isBusinessPitchDeck(deck) ? [] : officePitchChecks(deck);
 }
 
@@ -406,7 +406,7 @@ function proposalTitle(deck: PitchDeck, page: PitchSlide, selected?: string) {
     && text.length <= (deck.language === 'en' ? 100 : deck.language === 'bilingual' ? 108 : 48)
     && !/[\r\n；;]/.test(text) && !filler.test(text) && !hasDocumentRule(text) && specificClaim.test(text)
     && (isFlatTitle(page.title) || standaloneFiller.test(plainPitchText(page.title))
-      || Boolean(safeRefinedText(text, page.title, 112, text, { language: deck.language })))
+      || Boolean(refineSentenceCopy(text, page.title, 112, text, { language: deck.language })))
     && Boolean(approved(text)));
 }
 
@@ -751,19 +751,18 @@ type CriticModelPage = {
   kind: PitchSlide['kind'];
   variant: PitchSlide['variant'];
   protected: boolean;
-  weight: typeof pitchLayoutCatalog[PitchSlide['kind']]['visualWeight'];
+  weight: typeof storedLayoutCatalog[PitchSlide['kind']]['visualWeight'];
   dense: boolean;
   title?: string;
   evidence?: string[];
   metrics?: string[];
 };
 
-const quarterlyMarketSource = /^(?:高力国际正式季度数据|高力季度楼宇资料|Colliers quarterly (?:office )?data)(?:\s*[·•]\s*20\d{2}-Q[1-4](?:[、,]\s*20\d{2}-Q[1-4]){0,3})?$/i;
 const publicQuarterlyMetrics = /^(?:市场空置率|空置率|新增供应|净吸纳量|办公空置率|vacancy rate|office vacancy|net absorption|new supply)$/i;
 
 function privateCriticSlots(deck: PitchDeck, page: PitchSlide) {
   const title = isFlatTitle(page.title) ? plainPitchText(page.title).normalize('NFKC').trim() : undefined;
-  const labels = deck.scenario === 'quarterly-brief' && page.kind === 'market-overview' && quarterlyMarketSource.test(page.sourceNote ?? '')
+  const labels = deck.scenario === 'quarterly-brief' && page.kind === 'market-overview' && page.provenance === 'official_locked' && page.sourceKind === 'market'
     ? page.metrics.map(({ label }) => plainPitchText(label).normalize('NFKC').trim()).filter(label => publicQuarterlyMetrics.test(label)) : [];
   return { title, metrics: labels.length ? labels : undefined };
 }
@@ -774,7 +773,7 @@ function criticModelPages(deck: PitchDeck): CriticModelPage[] {
   const denseIds = new Set(audit.filter(item => item.kind === 'text-overflow' || item.kind === 'crowded-comparison').map(item => item.slideId));
   return deck.slides.map((page, index) => {
     const shape = { page: index + 1, kind: page.kind, variant: page.variant, protected: Boolean(protectedPage(page, deck)),
-      weight: pitchLayoutCatalog[page.kind].visualWeight, dense: denseIds.has(page.id) };
+      weight: storedLayoutCatalog[page.kind].visualWeight, dense: denseIds.has(page.id) };
     if (protectedPage(page, deck) || !modelTextKinds.has(page.kind)) return shape;
     // Generic headings and names of established public indicators are safe slots. Draft values and arbitrary copy remain private.
     if (!approved) return { ...shape, ...privateCriticSlots(deck, page) };

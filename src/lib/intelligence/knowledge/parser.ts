@@ -1,3 +1,4 @@
+import { chunkMarkdown } from './markdown';
 import { openSafeArchive, DocumentError } from './safeArchive';
 import { createHash } from 'node:crypto';
 import { chunkSchema, type DocumentChunk } from './protocol';
@@ -61,9 +62,19 @@ export function xmlText(xml: string, tag: 'w:t' | 'a:t'): string {
     }
     return out;
 }
+export function parseMarkdownDocument(bytes: Uint8Array): DocumentChunk[] {
+    try { return chunkMarkdown(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+    catch (error) {
+        if (error instanceof TypeError) throw new Error('KNOWLEDGE_UNSAFE_DOCUMENT');
+        throw error;
+    }
+}
 export async function parseDocument(bytes: Uint8Array, mime: string): Promise<DocumentChunk[]> {
     if (bytes.length > 24 * 1024 * 1024)
         throw new Error('KNOWLEDGE_DOCUMENT_LIMIT');
+    if (/^(?:text\/(?:x-)?markdown(?:\s*;.*)?|.*\.md)$/i.test(mime.trim())) {
+        return parseMarkdownDocument(bytes);
+    }
     if (mime === 'application/pdf') {
         if (Buffer.from(bytes.slice(0, 5)).toString() !== '%PDF-')
             throw new Error('KNOWLEDGE_UNSAFE_DOCUMENT');

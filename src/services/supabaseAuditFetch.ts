@@ -4,10 +4,12 @@ import {
   type SupabaseMutationNotice,
   type SupabaseMutationOperation,
 } from '@/src/utils/auditMutationBridge';
+import { withImpersonationHeaders } from './impersonationHeaders';
 import { invalidateCompareSnapshot } from './compareSnapshot';
 
 const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts']);
 const READ_ONLY_RPCS = new Set([
+  'project_assignment_snapshot_v1',
   'resolve_building_id',
   'admin_audit_health',
   'lease_expiry_context_list',
@@ -15,15 +17,17 @@ const READ_ONLY_RPCS = new Set([
   'get_all_tables',
   'get_table_columns',
   'get_all_memo_tags',
-  'verify_backup_password',
   'admin_get_auth_audit_logs',
   'get_quarterly_submission_summary',
 ]);
 // These RPCs already persist authoritative evidence in the business transaction.
-const TRANSACTION_AUDITED_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building', 'set_current_submission_period_v2', 'admin_set_audit_retention']);
+const QUARTERLY_PUBLICATION_RPCS = ['publish_quarterly_metrics_v1', 'patch_published_building_metric_v1', 'rollback_quarterly_publish_v1'];
+const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'lease_expiry_review_save',
+  'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1']);
+const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const COMPARE_TABLES = new Set(['buildings', 'building_metrics', 'building_brochure_data']);
-const COMPARE_RPCS = new Set(['admin_rename_building', 'submit_quarterly_batch_v2']);
+const COMPARE_RPCS = new Set([...QUARTERLY_PUBLICATION_RPCS, 'admin_rename_building', 'submit_quarterly_batch_v2']);
 
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -122,6 +126,12 @@ export function createAuditAwareFetch(baseFetch?: typeof fetch): typeof fetch {
   const transport: typeof fetch = baseFetch ?? ((input, init) => globalThis.fetch(input, init));
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const origin = captureSupabaseMutationOrigin();
+    const restPath = requestUrl(input).split('?')[0].split('/rest/v1/')[1];
+    const rpc = restPath?.startsWith('rpc/') && restPath.slice(4);
+    const leaseWrite = restPath === 'lease_transactions' && WRITE_METHODS.has(requestMethod(input, init));
+    if (leaseWrite || (rpc && REAL_ACTOR_RPCS.has(rpc))) {
+      init = { ...init, headers: withImpersonationHeaders(mergedHeaders(input, init)) };
+    }
     const response = await transport(input, init);
     if (response.ok && typeof window !== 'undefined' && WRITE_METHODS.has(requestMethod(input, init))) {
       const status = response.status;

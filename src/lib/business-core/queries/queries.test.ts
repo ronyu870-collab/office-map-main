@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { queryMarket, queryPeriodCoverage, queryProject, queryTransactions } from './index';
@@ -16,7 +17,7 @@ const readAt = '2026-11-20T00:00:00Z';
 const scope = { inventory: 'tracked', submarkets: ['CBD'] } as const;
 const marketScope = { ...scope, submarkets: [...scope.submarkets] };
 const authority = {
-  allowed: true, access_policy: 'admin-only/1', actor_id: buildingId, effective_user_id: buildingId,
+  allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(), actor_id: buildingId, effective_user_id: buildingId,
   session_id: sessionId, policy_version: 'market-test', permission_revision: revision,
   capabilities: ['query:catalog', 'query:brochure', 'query:quarter', 'export:internal'], fields: ['height', 'netEffectiveRent', 'totalArea'],
   all_submarkets: false, submarkets: ['CBD'], all_buildings: false, building_ids: [buildingId],

@@ -1,13 +1,15 @@
 import 'server-only';
+import { fuseKnowledge } from './hybrid';
+import { emergencyPaused } from '@/src/lib/permissions/server';
 import { z } from 'zod';
 import { createEvidence } from '../../business-core/evidence';
 import { bytesDigest } from '../../intelligence/knowledge/parser';
 import { SALES_MATERIAL_BUCKET } from '../../sales-materials/model';
 import { mayDiscloseToModel, type DataClassification, type ModelProvider } from '../models/policy';
 import type { ModelRole } from '../models/roles';
-import { assertKnowledgeTextSafe, validateEmbeddingVector } from './embeddings';
+import { assertKnowledgeTextSafe, createDeterministicLocalEmbeddingProvider, permitsRemoteEmbedding, validateEmbeddingVector } from './embeddings';
 import {
-  HYBRID_KNOWLEDGE_VERSION, classificationSchema, embeddingModelSchema, hybridSearchInputSchema,
+  HYBRID_KNOWLEDGE_VERSION, MAX_KNOWLEDGE_RESULTS, classificationSchema, embeddingModelSchema, hybridSearchInputSchema,
   hybridSearchResponseSchema, knowledgeDeniedSchema, originalAccessInputSchema, passageReadInputSchema, passageReadResponseSchema,
   rerankerInputSchema, rerankerOutputSchema,
   type EmbeddingProvider, type HybridSearchInput, type KnowledgeCandidate, type KnowledgeContext,
@@ -41,7 +43,7 @@ type SearchOptions = Readonly<{
 
 export function hasCurrentKnowledgeIdentity({ identity, signal }: KnowledgeContext) {
   signal.throwIfAborted();
-  return Number.isSafeInteger(identity.expiresAt) && identity.expiresAt > Date.now()
+  return !emergencyPaused() && Number.isSafeInteger(identity.expiresAt) && identity.expiresAt > Date.now()
     && identity.actorId === identity.effectiveUserId;
 }
 
@@ -89,7 +91,7 @@ function bindEvidence(context: KnowledgeContext, passage: KnowledgePassage, revi
 }
 
 function canDisclosePassage(context: KnowledgeContext, passage: Readonly<KnowledgePassage>, permissionRevision: string, disclosure?: ModelDisclosure) {
-  if (!disclosure || passage.classification === 'restricted' || passage.classification === 'confidential') return false;
+  if (!disclosure || !permitsRemoteEmbedding(passage)) return false;
   const { provider, modelId, role = 'knowledge.answer' } = disclosure;
   if (!modelId.trim() || (provider !== 'deepseek' && provider !== 'openai')) return false;
   const identity = context.identity;
@@ -102,7 +104,7 @@ function canDisclosePassage(context: KnowledgeContext, passage: Readonly<Knowled
 async function rerankCandidates(candidates: KnowledgeCandidate[], query: string, classification: DataClassification,
   reranker: RerankerProvider | undefined, signal: AbortSignal) {
   if (!reranker || (reranker.execution !== 'local' && classification !== 'public')) return candidates;
-  const eligible = candidates.filter(candidate => reranker.execution === 'local' || candidate.classification === 'public');
+  const eligible = candidates.filter(candidate => reranker.execution === 'local' || (candidate.classification === 'public' && candidate.externalModel !== 'prohibited'));
   if (eligible.length < 2) return candidates;
   const passages = eligible.map(({ chunkId, excerpt, classification }) => ({ chunkId, excerpt, classification }));
   const request = rerankerInputSchema.parse({ query, passages });
@@ -122,7 +124,8 @@ export async function searchHybridKnowledge(context: KnowledgeContext, input: Hy
   const { query, filters, limit } = hybridSearchInputSchema.parse(input);
   const classification = classificationSchema.parse(options.queryClassification ?? 'internal');
   assertKnowledgeTextSafe(query);
-  const { embeddingProvider } = options;
+  const embeddingProvider = options.embeddingProvider && options.embeddingProvider.execution !== 'local' && !permitsRemoteEmbedding({ classification })
+    ? createDeterministicLocalEmbeddingProvider() : options.embeddingProvider;
   const modelId = embeddingProvider ? embeddingModelSchema.parse(embeddingProvider.modelId) : null;
   let queryVector: number[] | null = null;
   if (embeddingProvider) {
@@ -134,18 +137,21 @@ export async function searchHybridKnowledge(context: KnowledgeContext, input: Hy
     if (vectors.length !== 1) throw new Error('KNOWLEDGE_INVALID_EMBEDDING');
     queryVector = validateEmbeddingVector(vectors[0]);
   }
+  // Rank a wider authorized shortlist so a top-one query can still benefit from table fields.
+  const candidateLimit = embeddingProvider ? Math.min(MAX_KNOWLEDGE_RESULTS, limit * 3) : limit;
   const response = hybridSearchResponseSchema.safeParse(await knowledgeRpc(context, 'ai_knowledge_hybrid_search', {
     p_query: query, p_embedding: queryVector === null ? null : JSON.stringify(queryVector), p_embedding_model: modelId,
-    p_filters: filters, p_limit: limit,
+    p_filters: filters, p_limit: candidateLimit,
   }));
   if (!response.success) throw new Error('KNOWLEDGE_INVALID_RESPONSE');
   if (!response.data.allowed) return denied;
   const { candidates, permission_revision: revision, version } = response.data;
-  if (candidates.length > limit || new Set(candidates.map(candidate => candidate.chunkId)).size !== candidates.length
+  if (candidates.length > candidateLimit || new Set(candidates.map(candidate => candidate.chunkId)).size !== candidates.length
     || candidates.some(candidate => !hasValidChunkDigest(candidate))) throw new Error('KNOWLEDGE_INVALID_RESPONSE');
   const relevant = candidates.filter(candidate =>
     (candidate.keywordScore ?? 0) >= 0.25 || (candidate.vectorScore ?? 0) > MIN_KNOWLEDGE_VECTOR_SCORE);
-  const ranked = await rerankCandidates(relevant, query, classification, options.reranker, context.signal);
+  const fused = embeddingProvider ? fuseKnowledge(query, relevant).map(row => row.hit) : relevant;
+  const ranked = await rerankCandidates(fused.slice(0, limit), query, classification, options.reranker, context.signal);
   if (!hasCurrentKnowledgeIdentity(context)) return denied;
   const citations = ranked.map(candidate => {
     const passage = Object.freeze(candidate);

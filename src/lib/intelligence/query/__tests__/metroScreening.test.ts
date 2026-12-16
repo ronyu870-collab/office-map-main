@@ -10,7 +10,7 @@ import { sanitizeAuditContent } from '../auditStore';
 import { fixture, nameSource } from './fixtures';
 
 const read = vi.hoisted(() => vi.fn());
-vi.mock('../snapshotReader', () => ({ readQuerySnapshots: read }));
+vi.mock('@/src/lib/business-core/queries/snapshotReader', () => ({ readQuerySnapshots: read }));
 
 const actor = {} as VerifiedQueryIdentity;
 const authority = {} as DataAuthority;

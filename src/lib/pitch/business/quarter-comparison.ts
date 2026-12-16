@@ -1,6 +1,6 @@
-import { Decimal } from "@/src/lib/intelligence/query/decimal";
-import { quarterSchema, type Quarter } from "@/src/lib/intelligence/query/contracts";
-import { cellText, formatExact, type DisplayCell, type QueryResultView } from "@/src/lib/intelligence/query/presentation";
+import { Decimal } from "@/src/lib/business-core/queries/decimal";
+import { quarterSchema, type Quarter } from "@/src/lib/business-core/queries/contracts";
+import { cellText, formatExact, type DisplayCell, type QueryResultView } from "@/src/lib/shared-intelligence/delivery/query-results/presentation";
 
 export function comparisonQuarters(current: Quarter) {
   return {

@@ -8,7 +8,6 @@ import pg from 'pg';
 import {createPitchDatabase,OWNER,OTHER,ADMIN,VIEWER,sessionFor} from './database.mjs';
 import {materialFixtures,NOTE_SECRET,HIDDEN_SECRET} from './library-fixtures.mjs';
 const require=createRequire(import.meta.url),workflow=require('../../../src/lib/pitch/library/workflow.ts'),{digest}=require('../../../src/lib/pitch-shared/data/store.ts'),{CHUNK_SIZE,formats}=require('../../../src/lib/pitch/library/protocol.ts'),render=require('../../../src/lib/pitch/data/renderWorkflow.ts');
-const {handleLibraryRequest}=require('../../../src/lib/pitch/library/http.ts');
 const db=await createPitchDatabase(),fixtures=await materialFixtures(),files=new Map(),scope={organizationId:'synthetic-org',region:'test-region',city:'test-city',businessLine:'test-line'};let n=0;
 const check=async(name,fn)=>{await fn();n++;console.log('PASS '+name);};
 function ctx(uid,connection){return {identity:{actorId:uid,effectiveUserId:uid,sessionId:sessionFor(uid),expiresAt:Date.now()+120000},signal:new AbortController().signal,client:{rpc(name,args){assert.equal(name,'pitch_studio_access');return {async abortSignal(){try{return {data:await db.rpc(args.p_actor,args.p_input,connection),error:null};}catch(e){return {data:null,error:{code:e.code,message:e.message}};}}};},storage:{from(){return {async upload(path,bytes){if(files.has(path))return {error:{message:'exists'}};files.set(path,new Uint8Array(bytes));return {error:null};},async download(path){const bytes=files.get(path);return bytes?{data:new Blob([bytes]),error:null}:{data:null,error:{message:'missing'}};}};}}}};}
@@ -31,32 +30,17 @@ try{
  await check('corruption fails explicitly, unknown business dates stay manual and no guessed candidates are published',async()=>{const damaged=await prep(new Uint8Array([1,2,3]),'损坏.pptx');await upload(damaged,new Uint8Array([1,2,3]));await workflow.runParseSlice(owner,damaged.job.id);assert.equal((await db.rpc(OWNER,{action:'library_job_status',jobId:damaged.job.id})).job.state,'failed');const raw=new TextEncoder().encode('公司介绍\n未知日期的完整原文'),unknown=await prep(raw,'未知日期.txt',{metadata:{...metadata,dataAsOf:null}});await upload(unknown,raw);await workflow.runParseSlice(owner,unknown.job.id);const p=(await db.setup.query('select * from pitch_source_pages where document_id=$1',[unknown.documentId])).rows[0];assert.equal(p.asset_id,null);assert.match(p.structure.warnings.join(' '),/日期未知/);});
  await check('maintainers can edit/review scoped enterprise drafts; version source references cannot disappear',async()=>{const current=await workflow.assetContext(ctx(ADMIN),caseAsset),input=workflow.assetInput(current.asset,current.version.content);input.names.zh='人工确认的案例标题';input.content.title=input.names.zh;input.content.dataAsOf='2026-03-31';input.state='draft';await workflow.saveLibraryAsset(ctx(ADMIN),{action:'save_asset',assetId:caseAsset,expectedVersion:2,asset:input,acknowledgePartial:true});assert.equal((await workflow.assetContext(owner,caseAsset)).asset.current_version,3);const bad=structuredClone(input);bad.content.sources[0].sha256='c'.repeat(64);await assert.rejects(workflow.saveLibraryAsset(owner,{action:'save_asset',assetId:caseAsset,expectedVersion:3,asset:bad,acknowledgePartial:true}),/PITCH_SOURCE_REQUIRED/);await workflow.confirmAssets(owner,{action:'confirm',items:[{assetId:caseAsset,expectedVersion:3}],acknowledgePartial:true});});
  await check('a reviewed prior material version can be reused after publishing a newer revision', async () => {
-   const {readDocumentBindings}=require('../../../src/lib/pitch/workspace/documentBindings.ts');
    const id = randomUUID();
    const pinned = { action:'normalize', projectId:id, assetId:caseAsset, assetVersion:2, title:'隔离版本锁定',
      themeId:'colliers-default-v1', themeVersion:2 };
    const latest = await workflow.assetContext(ordinary, caseAsset);
    assert.equal(latest.asset.current_version, 4);
    const original = await db.rpc(OTHER, { action:'library_asset', assetId:caseAsset, version:2 });
-   const token = 'fixture.'+Buffer.from(JSON.stringify({
-     sub:OTHER,session_id:sessionFor(OTHER),exp:Math.floor(Date.now()/1000)+120,
-   })).toString('base64url')+'.fixture';
-   const request = (input,context=ordinary) => handleLibraryRequest(new Request('http://localhost/api/intelligence/pitch/library',{
-     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(input),
-   }),{enabled:true,client:{
-     ...context.client,
-     auth:{async getUser(value) { assert.equal(value,token);return {data:{user:{id:OTHER}},error:null}; }},
-     from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:{role:'editor'},error:null})})})}),
-   }});
-   assert.equal((await request({...pinned,assetVersion:'2'})).status,400);
    const concurrent = new pg.Client({...db.config,database:db.database});
    await concurrent.connect();
    let receipts;
    try {
-     const replies=await Promise.all([request(pinned),request(pinned,ctx(OTHER,concurrent))]);
-     receipts=await Promise.all(replies.map(async reply=>{
-       const body=await reply.json();assert.equal(reply.status,200,JSON.stringify(body));return body;
-     }));
+     receipts=await Promise.all([workflow.normalizeAsset(ordinary,pinned),workflow.normalizeAsset(ctx(OTHER,concurrent),pinned)]);
    } finally { await concurrent.end(); }
    assert.ok(receipts.every(receipt => receipt.projectId === id));
    assert.equal(receipts.filter(receipt => receipt.replayed).length, 1);
@@ -67,22 +51,8 @@ try{
    assert.deepEqual(rendered.slides[0].source_snapshot, original.version.content.sources);
    assert.equal(rendered.project.normalization_report.assetVersion, 2);
    assert.equal(rendered.project.data_as_of, '2025-12-31');
-   const bindings=await readDocumentBindings(ordinary,id);
-   const tableBinding=bindings.pages.find(page=>page.objects.some(object=>object.kind==='table'));
-   assert.equal(bindings.projectVersion,rendered.project.version);
-   assert.deepEqual(tableBinding.materials.asset,{
-     id:caseAsset,version:2,sha256:original.version.sha256,dataAsOf:'2025-12-31',scope,
-     policy:{visibility:'organization',disclosure:'internal',internalGeneration:true,clientExport:false,externalAi:false,isTestData:true},
-   });
-   const originalSource=original.version.content.sources[0];
-   const documentBinding=tableBinding.materials.documents[0];
-   assert.deepEqual({id:documentBinding.documentId,page:documentBinding.pageId,version:documentBinding.version,sha256:documentBinding.sha256},
-     {id:prepared.documentId,page:originalSource.pageId,version:1,sha256:digest(fixtures.pptx)});
-   assert.equal(documentBinding.dataAsOf,'2025-12-31');
-   assert.ok(tableBinding.objects.find(object=>object.kind==='table').sourceIds.includes(documentBinding.sourceId));
-   assert.equal(tableBinding.objects.find(object=>object.kind==='table').valueOrigin,'asset');
-   assert.doesNotMatch(JSON.stringify(bindings),/storage_path|extracted_text/);
-   await assert.rejects(readDocumentBindings(owner,id),/PITCH_DENIED/);
+   assert.equal(original.version.content.sources[0].documentId, prepared.documentId);
+   await assert.rejects(db.rpc(OWNER, { action:'workspace_get', projectId:id }), error => error.code === '42501');
 
    const skipLayout = { ...ordinary, client: { ...ordinary.client, rpc(name, args) {
      assert.notEqual(args.p_input.action, 'registry', 'replaying a receipt need not lay out the pages again');
@@ -90,7 +60,7 @@ try{
    } } };
    assert.equal((await workflow.normalizeAsset(skipLayout, pinned)).replayed, true);
    await assert.rejects(workflow.normalizeAsset(owner, pinned), /PITCH_CONFLICT/);
-   assert.equal((await request({...pinned,assetVersion:4})).status,409);
+   await assert.rejects(workflow.normalizeAsset(ordinary,{...pinned,assetVersion:4}),/PITCH_CONFLICT/);
    await assert.rejects(workflow.normalizeAsset(owner, { ...pinned, assetVersion:3, projectId:randomUUID() }), /PITCH_DENIED/);
    const current = { ...pinned, projectId:randomUUID(), assetVersion:4 };
    await workflow.normalizeAsset(ordinary, current);
@@ -109,8 +79,8 @@ try{
    assert.ok(!xml.includes(latest.version.content.title));
    await db.setup.query("update public.pitch_source_documents set state='archived' where id=$1", [prepared.documentId]);
    try {
-     assert.equal((await request(pinned)).status,403);
-     await assert.rejects(readDocumentBindings(ordinary,id),/PITCH_DENIED/);
+     await assert.rejects(workflow.normalizeAsset(ordinary,pinned),/PITCH_DENIED/);
+     await assert.rejects(db.rpc(OTHER, { action:'workspace_get', projectId:id }), error => error.code === '42501');
      await assert.rejects(render.downloadArtifact(ordinary, command), /PITCH_DENIED/);
    } finally {
      await db.setup.query("update public.pitch_source_documents set state='published' where id=$1", [prepared.documentId]);

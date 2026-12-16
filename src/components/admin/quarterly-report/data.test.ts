@@ -5,10 +5,10 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     mock.calls.push(`from:${table}`);
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
     const q = {
-      select(_columns: string) { return q; },
+      select() { return q; },
       eq(key: string, value: unknown) { mock.calls.push(`${table}:eq:${key}:${value}`); filters.push(r => r[key] === value); return q; },
       lte(key: string, value: string) { mock.calls.push(`${table}:lte:${key}`); filters.push(r => Date.parse(String(r[key])) <= Date.parse(value)); return q; },
-      order(key: string, _options?: unknown) { mock.calls.push(`${table}:order:${key}`); return q; },
+      order(key: string) { mock.calls.push(`${table}:order:${key}`); return q; },
       async range(from: number, to: number) {
         mock.calls.push(`${table}:range:${from}`);
         if (mock.fail === table) return { data: null, error: { message: 'synthetic read failure' } };
@@ -19,7 +19,8 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     return q;
   },
 } }));
-import { loadReport } from './data';
+import { loadFutureSupply, loadReport } from './data';
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 
 beforeEach(() => { mock.tables = {}; mock.calls = []; mock.fail = ''; });
 describe('quarterly report reads', () => {
@@ -41,4 +42,23 @@ describe('quarterly report reads', () => {
     mock.fail = 'building_metrics';
     await expect(loadReport({ year: 2026, quarter: 3 })).rejects.toThrow('synthetic read failure');
   });
+});
+
+it('reads the selected future submissions, retains unsubmitted tracked projects and uses configured order', async () => {
+  const period = {year:2026,quarter:4};
+  const current = {record_year:2026,record_quarter:4};
+  mock.tables.future_supplies = [
+    {id:'a',name:'甲',submarket:'CBD',grade:'P',launch_year:'2027',launch_quarter:'H1'},
+    {id:'b',name:'乙',submarket:'金融街',grade:'A',is_entered_market:true},
+    {id:'c',name:'丙',submarket:'金融街',grade:'A',is_entered_market:true},
+  ];
+  mock.tables.future_supply_assignments = [{...current,future_supply_id:'a',user_id:'u',user_name:'负责人甲'}];
+  mock.tables.future_supply_submissions = [
+    {...current,id:'01',future_supply_id:'b',created_at:'2026-11-01T00:00:00Z',asking_rent:100},
+    {...current,id:'02',future_supply_id:'b',created_at:'2026-11-02T00:00:00Z',asking_rent:200,owner_user_name:'负责人乙'},
+    {...current,record_year:2025,id:'03',future_supply_id:'c',created_at:'2025-11-03T00:00:00Z'},
+  ];
+  const result = await loadFutureSupply(period,{...DEFAULT_SYSTEM_CONFIG,submarket_order:{...DEFAULT_SYSTEM_CONFIG.submarket_order,A:['金融街','CBD']}});
+  expect(result.rows.map(r=>[r.id,r.responsible,r.submission?.asking_rent])).toEqual([['b','负责人乙',200],['a','负责人甲',undefined]]);
+  expect(result.submissions).toHaveLength(2);
 });

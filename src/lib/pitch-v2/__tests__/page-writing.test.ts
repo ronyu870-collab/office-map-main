@@ -54,7 +54,7 @@ describe('source-grounded pages', () => {
       trends: expect.arrayContaining([expect.objectContaining({ trend: '2026-Q2 332 元/㎡/月 → 2026-Q3 312.28 元/㎡/月' })]),
     });
     const draftPage = { ...draft('market-overview'), variant: 'pulse-submarkets' };
-    const writing = await preparePitchPageWriting({ plan: plan([draftPage]), buildings: [], highlights: [], market });
+    const writing = await preparePitchPageWriting({ plan: plan([draftPage], { prompt: '建议：金融街逐楼核对真实交付条件' }), buildings: [], highlights: [], market });
     const capture = vi.fn();
     expect(writePitchPage(draftPage, writing, [], capture)).toMatchObject({
       variant: 'pulse-submarkets', submarkets: expect.arrayContaining([expect.objectContaining({ name: '望京' })]),
@@ -80,12 +80,12 @@ describe('source-grounded pages', () => {
     expect(JSON.stringify(slide)).not.toContain('健身中心');
   });
 
-  it('uses abstract brand artwork when project facts are available without a verified photo', async () => {
+  it('keeps project facts without a substitute when no verified photo is available', async () => {
     const slide = await page('project-highlights', [
       '项目名为源汇中心', '定位：研发办公', '优势：独立接待', '优势：能耗分项计量', '优势：独立门禁',
     ].join('\n'), { buildings: [{ ...building, photoSrc: undefined }] });
     expect(slide).toMatchObject({ kind: 'project-highlights', projectName: '源汇中心', highlights: expect.any(Array),
-      image: { src: expect.stringContaining('brand-rings') },
+      image: undefined,
     });
   });
 
@@ -174,14 +174,14 @@ describe('source-grounded pages', () => {
     ].join('\n'));
     expect(slide).toMatchObject({
       kind: 'case-study', variant: 'editorial-case', client: '晴川运营', challenge: '原始台账分散',
-      strategy: '按门店归档凭证', outcome: '收回 EUR 174,352.50', image: { src: expect.stringContaining('brand-rings') },
+      strategy: '按门店归档凭证', outcome: '收回 EUR 174,352.50', image: undefined,
     });
     expect(slide).not.toHaveProperty('records');
   });
 
-  it('offers the weighted decision chart across scenarios', () => {
+  it('keeps old weighted decision charts readable outside the new picker', () => {
     expect(compactCatalogForScenario('executive-report').find(({ kind }) => kind === 'decision-matrix')?.variants)
-      .toEqual(['three-pillar-verdict', 'weighted-bars']);
+      .toBeUndefined();
     expect(isScenarioLayout('project-review', 'decision-matrix', 'weighted-bars')).toBe(true);
     expect(isScenarioLayout('site-selection', 'decision-matrix', 'weighted-bars')).toBe(true);
   });
@@ -293,7 +293,7 @@ describe('source-grounded page boundaries', () => {
       buildings: [], highlights: [],
     });
     expect(writePitchPage(slide, writing)).toMatchObject({ sections: [
-      { heading: '关注事项', body: '收入与利润' }, { heading: '成果', body: '待补充' },
+      { heading: '关注事项', body: '收入与利润' },
     ] });
   });
 
@@ -322,14 +322,14 @@ describe('source-grounded page boundaries', () => {
   it('filters confidential content and only marks the missing information once', async () => {
     const slide = await page('team-roster', '姓名：方启明；分工：方案统筹\n## 内部备注\n姓名：高私密\n底价：88 万美元');
     expect(slide).toMatchObject({ kind: 'freeform', sections: [
-      { heading: '方启明', body: '方案统筹' }, { heading: '姓名', body: '待补充' },
+      { heading: '方启明', body: '方案统筹' },
     ] });
     expect(JSON.stringify(slide)).not.toMatch(/88|高私密|内部备注/);
   });
 
-  it('returns a single confirmation field when all questions are skipped', async () => {
+  it('returns a failed slide when no fee information exists', async () => {
     const slide = await page('fee-structure', ' ');
-    expect(slide).toMatchObject({ kind: 'freeform', sections: [{ heading: '费用', body: '待补充' }] });
+    expect(slide).toMatchObject({ generationStatus: 'failed', failureMessage: expect.stringContaining('资料') });
   });
 });
 
@@ -415,10 +415,7 @@ describe('guided source allocation', () => {
       buildings: [], highlights: [],
     });
     const second = writePitchPage(followUp, writing);
-    expect(second).toMatchObject({ kind: 'key-points', points: expect.arrayContaining([
-      { heading: '影响范围', body: '确认受阻的交付和受影响团队' },
-      { heading: '处置与跟进', body: '确定处置负责人和复核节点' },
-    ]) });
+    expect(second).toMatchObject({ generationStatus: 'failed', failureMessage: expect.stringContaining('资料') });
     expect(JSON.stringify(second)).not.toMatch(/审批权限尚未统一|联合核对两地审批流程/);
   });
 });

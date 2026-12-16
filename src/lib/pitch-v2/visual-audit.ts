@@ -30,44 +30,20 @@ export interface VisualAuditIssue {
 
 const longDecimalPattern = /\d+\.\d{4,}/g;
 
-function estimateWrappedLines(text: string, width: number, fontSize: number): number {
-  if (!text.trim() || width <= 0 || fontSize <= 0) return 1;
-  const maxCharsPerLine = Math.max(4, Math.floor(width / (fontSize * 0.96)));
-  let total = 0;
-  for (const para of text.replace(/\r\n?/g, '\n').split('\n')) {
-    if (!para.trim()) {
-      total += 1;
-      continue;
-    }
-    let units = 0;
-    for (const ch of para) {
-      units += /[\u0000-\u00ff]/.test(ch) ? 0.56 : 1.0;
-    }
-    total += Math.max(1, Math.ceil(units / maxCharsPerLine));
-  }
-  return total;
-}
-
 function unbrokenOverflow(text: string, w: number, size: number) {
   return (plainPitchText(text).match(/[\p{Script=Latin}\d\p{P}\p{S}]{24,}/gu) ?? [])
     .reduce((extra, token) => Math.max(extra, Math.ceil(estimatePitchTextWidth(token, size) / w) - 1), 0);
 }
 
-function textOverflow(text: string, w: number, h: number, size: number) {
-  if (w <= 0 || h <= 0) return Number(Boolean(text.trim()));
-  const lines = Math.max(1, 1 + Math.floor((h - size * 1.21) / (size * 1.31)));
-  return Math.max(0, unbrokenOverflow(text, w, size), estimateWrappedLines(plainPitchText(text), w, size) - lines);
-}
 
-type TextMark = Extract<PitchMark, { kind: 'text' }>;
-
-function textMarkOverflow(mark: TextMark) {
-  const minSize = mark.minSize ?? Math.min(mark.size, 12);
-  const resized = mark.complete && !unbrokenUrl.test(mark.text)
-    ? fitCompletePitchText(mark.text, mark.box.w - (mark.bold ? .5 : .1), mark.box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize)
-    : undefined;
-  return resized?.fits && resized.size >= minSize ? unbrokenOverflow(mark.text, mark.box.w, resized.size)
-    : Math.max(resized && !resized.fits ? 1 : 0, textOverflow(mark.text, mark.box.w, mark.box.h, resized ? minSize : mark.size));
+function textMarkOverflow(mark: TextFit) {
+  const { text, box, size, bold } = mark;
+  if (!text.trim()) return 0;
+  if (box.w <= 0 || box.h <= 0) return 1;
+  const min = mark.complete && !unbrokenUrl.test(text) ? mark.minSize ?? Math.min(size, 12) : size;
+  const fit = fitCompletePitchText(text, box.w - (bold ? .5 : .1), box.h, size, estimatePitchTextWidth, mark.balanced, min);
+  const capacity = Math.floor((box.h / fit.size - 1.21 + 1e-6) / pitchTextLeading) + 1;
+  return Math.max(Number(!fit.fits), fit.lines.length - capacity, unbrokenOverflow(text, box.w, fit.size));
 }
 
 function pageOverflow(deck: PitchDeck, slide: PitchSlide, index: number, slots?: Map<string, number>) {
@@ -450,8 +426,8 @@ export function auditPitchDeck(deck: PitchDeck, failedImages?: ReadonlySet<strin
       });
     }
     const missingEditorialImage = (slide.kind === 'cover' && slide.variant === 'atelier-editorial' && !slide.image)
-      || (slide.kind === 'dual-showcase' && slide.properties.some(property => !property.image))
-      || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => !slide[key]));
+      || (slide.kind === 'monograph-spread' && monographImageSlots.some(key => slide[key])
+        && monographImageSlots.some(key => !slide[key]));
     const brokenImage = [...pitchSlideImages(slide), ...(slide.kind === 'cover' ? [deck.clientLogo] : [])]
       .some(image => image && (!isPlausiblePitchImage(image.src) || failedImages?.has(image.src) || failedImages?.has(pitchImageProbeKey(image))));
     if (missingEditorialImage || brokenImage) {
@@ -642,27 +618,18 @@ function uniqueContinuationId(id: string, used: Set<string>) {
   return next;
 }
 
-export function paginatePitchTimelines(deck: PitchDeck, eligible?: ReadonlySet<string>, measure = estimatePitchTextWidth): PitchDeck {
-  const ids = new Set(deck.slides.map(({ id }) => id));
+export function paginatePitchTimelines(deck: PitchDeck, eligible?: ReadonlySet<string>, measure = estimatePitchTextWidth,
+  reserved?: ReadonlySet<string>): PitchDeck {
+  const ids = new Set([...deck.slides.map(({ id }) => id), ...reserved ?? []]);
   let changed = false;
   function splitTimeline(slide: PitchSlide, index: number): PitchSlide[] {
-    if (slide.kind !== 'timeline') return [slide];
+    if (slide.kind !== 'timeline' || protectedVisualPage(slide)) return [slide];
     const overflow = layoutPitchPage(deck, slide, index).marks.some(mark => mark.kind === 'text' && mark.minSize !== undefined
       && !fitCompletePitchText(mark.text, mark.box.w - .1, mark.box.h, mark.size, measure, mark.balanced, mark.minSize).fits);
     if (!overflow) return [slide];
 
-    let pair = proposedSplit(slide);
-    if (!pair) {
-      const [milestone] = slide.milestones;
-      const runs = pitchTextRuns(milestone.body);
-      const text = runs.map(run => run.text).join('');
-      const glyphs = Array.from(text);
-      if (glyphs.length < 2) return [slide];
-      const middle = glyphs.slice(0, Math.ceil(glyphs.length / 2)).join('').length;
-      const bodies = [slicePitchRuns(runs, 0, middle), slicePitchRuns(runs, middle)];
-      pair = [{ ...slide, milestones: [{ ...milestone, body: encodePitchRuns(bodies[0]) }] },
-        { ...slide, milestones: [{ ...milestone, body: encodePitchRuns(bodies[1]) }] }];
-    }
+    const pair = proposedSplit(slide);
+    if (!pair || ids.size >= 120 || !pair.every(part => pitchSlideSchema.safeParse(part).success)) return [slide];
     const next = continuationPage(pair[1], deck);
     const id = uniqueContinuationId(next.id, ids);
     ids.add(id);
@@ -744,10 +711,10 @@ export function autoFixPitchDeck(deck: PitchDeck, onlySlideId?: string, options?
   };
 }
 
-type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold' | 'complete'>;
+type TextFit = Pick<Extract<PitchMark, { kind: 'text' }>, 'text' | 'size' | 'box' | 'bold' | 'complete' | 'balanced' | 'minSize'>;
 const fitProtected = new Set(['id', 'kind', 'variant', 'key', 'type', 'status', 'preferred', 'speakerNotes', 'stackingReference', 'chart', 'matrix', 'sourcePageIds', 'src', 'fallbackSrc', 'alt', 'fit']);
 const oneLine = (text: string) => plainPitchText(text).replace(/\s+/g, ' ').trim();
-const wordSegments = new Intl.Segmenter(undefined, { granularity: 'word' });
+const sentenceSegments = new Intl.Segmenter(['zh-CN', 'en'], { granularity: 'sentence' });
 const unbrokenUrl = /^https?:\/\/\S{24,}$/i;
 
 function fitLines(text: string, mark: TextFit) {
@@ -758,8 +725,8 @@ function fitLines(text: string, mark: TextFit) {
 
 function fitsGeneratedText(text: string, mark: TextFit, singleLine: boolean) {
   if (singleLine) return estimatePitchTextWidth(text, mark.size) <= mark.box.w - 1;
-  const lines = Math.max(1, 1 + Math.floor((mark.box.h - mark.size * 1.21) / (mark.size * pitchTextLeading)));
-  return fitLines(text, mark).length <= lines;
+  return fitCompletePitchText(text, mark.box.w - (mark.bold ? .5 : .1), mark.box.h, mark.size,
+    estimatePitchTextWidth, mark.balanced, mark.minSize ?? Math.min(12, mark.size)).fits;
 }
 
 function tableTextOverflow(mark: TextFit) {
@@ -793,17 +760,6 @@ function tableTextMarks(mark: Extract<PitchMark, { kind: 'table' }>) {
     const box = { ...mark.box, w: mark.columns[col].width - 2 * inset, h: mark.rowHeight - 2 + .1 };
     return { row, col, mark: { text, size, bold, box } };
   }));
-}
-
-function prefixCuts(text: string) {
-  const safe = (end: number) => !/[$¥€£]\s*$/.test(text.slice(0, end))
-    && !/^[\s,，]*(?:[.%％]|㎡|m²|m2|RMB\b|USD\b|(?:万|亿)?元|平方米|个?月|年|天|日)/i.test(text.slice(end))
-    && !(/\d$/.test(text.slice(0, end)) && /^[,.\d]/.test(text.slice(end)));
-  const sentenceEnds = /[。！？；;!?\n]+|(?<=[A-Za-z]{3})\.\s+(?=[A-Z][a-z])/gu;
-  const sentences = [...text.matchAll(sentenceEnds)].map(match => match.index + match[0].length).filter(safe).reverse();
-  const words = [...wordSegments.segment(text)].filter(({ isWordLike }) => isWordLike)
-    .map(({ index, segment }) => index + segment.length).filter(safe).reverse();
-  return { sentences, words };
 }
 
 const areaUnit = '(?:㎡|m²|m2|sqm|平方米|平米|平方英尺|sq\\.?\\s*(?:ft|m)\\b|square\\s+(?:feet|foot|met(?:ers?|res?))\\b)';
@@ -894,7 +850,7 @@ function visualAlternatives(slide: PitchSlide): readonly string[] {
 }
 
 function textOnlyDocumentScenarios(deck: PitchDeck, slide: PitchSlide) {
-  if (deck.scenario !== 'general-document' || slide.kind !== 'scenario-options' || slide.criteria?.length
+  if (deck.scenario !== 'general-business' && deck.scenario !== 'general-document' || slide.kind !== 'scenario-options' || slide.criteria?.length
     || slide.scenarios.some(item => item.recommended || visiblePitchCopy(item.metric) || visiblePitchCopy(item.timing)
       || [...item.benefits, ...item.considerations].some(visiblePitchCopy))) return;
   return slide.scenarios.map(({ name, headline }) => ({ heading: name, body: headline }));
@@ -1393,8 +1349,19 @@ export async function healPitchDeck(deck: PitchDeck, options: VisualHealingOptio
     slides.push(accepted);
   }
   signal?.throwIfAborted();
-  return finishDelivery(deck, slides, fixes, options);
+  const result = finishDelivery(deck, slides, fixes, options);
+  if (options.delivery || options.allowSplit === undefined) return result;
+  const overflowing = new Set(result.deck.slides.flatMap((slide, index) =>
+    scopedVisualSlide(slide, options) && pageOverflow(result.deck, slide, index) ? [slide.id] : []));
+  if (!overflowing.size) return result;
+  const fitted = fitGeneratedPitchDeck(result.deck, overflowing, {
+    allowPagination: options.allowSplit, reservedPageIds: options.reservedPageIds,
+  });
+  return { deck: fitted, fixes };
 }
+
+// A separate sentence can define the price, denominator or eligibility of a figure.
+const figureQualification = /(?:不|未)?含|包括|除外|另(?:行)?(?:计|收|收费|约定|列)|单独(?:计费|收费)|计价|计费|收费标准|起计|起订|仅(?:限|供|适用|当|计|在)|只(?:限|适用|计|在)|限于|限特定|不(?:计入|纳入)|口径|分母|统计范围|按.{0,12}(?:计算|折算|收取)|\b(?:includ(?:e[sd]?|ing)|exclud(?:e[sd]?|ing)|without|except|separately|extra charge|subject to|only|limited to|appl(?:y|ies|icable)|minimum|denominator|calculated|based on|per (?:day|month|year|hour))\b/iu;
 
 function fittingCopy(value: string, text: string, fits: (text: string) => boolean): string | undefined {
   if (unbrokenUrl.test(text)) {
@@ -1414,67 +1381,28 @@ function fittingCopy(value: string, text: string, fits: (text: string) => boolea
     const shown = visibleFigures(candidate).map(figure => figure.text);
     return figures.length === shown.length && figures.every(({ text }, i) => text === shown[i]);
   };
-  const fitsFactually = (candidate: string) => keepsFigures(candidate) && fits(candidate);
-  // Keep numerical conclusions even when they occur after a long setup. Whole clauses are
-  // preferred because their labels, units, and qualifiers stay beside the value.
-  function evidenceExcerpt(): string | undefined {
-    if (!figures.length) return;
-    const clauses = text.split(/[；;。！？]\s*|(?<=[A-Za-z])\.\s+(?=[A-Z])/u).filter(clause => visibleFigures(clause).length);
-    const extract = clauses.join(' · ').trim();
-    if (extract !== text && fitsFactually(extract)) return extract;
-    const words = [...wordSegments.segment(text)].map(({ index }) => index);
-    for (const context of [40, 24, 12]) {
-      const selected: { start: number; end: number }[] = [];
-      for (const { start, end } of figures) {
-        const left = words.find(index => index >= start - context) ?? start;
-        const right = words.find(index => index >= end + context) ?? text.length;
-        const previous = selected.at(-1);
-        if (previous && left <= previous.end) previous.end = right;
-        else selected.push({ start: Math.min(start, left), end: right });
-      }
-      const snippets = selected.map(({ start, end }) => text.slice(start, end).trim());
-      const next = snippets.join(' … ');
-      if (next !== text && fitsFactually(next)) return next;
-    }
-  }
-
-  const numeric = evidenceExcerpt();
-  if (numeric) return numeric;
-  const cuts = prefixCuts(text);
-  const run = pitchTextRuns(value);
+  // Both the compact version and any shorter prefix must retain every
+  // qualification in full. Otherwise leave the field for pagination or rejection.
+  const segments = [...sentenceSegments.segment(text)];
+  const required = segments.filter(({ segment }) => visibleFigures(segment).length || figureQualification.test(segment));
+  const facts = required.map(({ segment }) => segment.trim()).join(' ');
+  if (facts && facts !== text && keepsFigures(facts) && fits(facts)) return facts;
+  const last = required.at(-1);
+  const requiredEnd = last ? last.index + last.segment.trimEnd().length : 0;
+  const runs = pitchTextRuns(value);
   const plain = plainPitchText(value);
-  const toDisplay = (next: string) => {
-    const prefix = next.replace(/…$/, '');
-    return plain.startsWith(prefix) ? encodePitchRuns(slicePitchRuns(run, 0, prefix.length)) + next.slice(prefix.length) : next;
-  };
-  const pair = text.split(/\s+\/\s+/);
-  if (pair.length === 2 && /\p{Script=Han}/u.test(pair[0]) && /[A-Za-z]/.test(pair[1])) {
-    const [zh, en] = pair;
-    const splitCuts = [prefixCuts(zh), prefixCuts(en)];
-    for (const ratio of [.9, .75, .6, .45, .3, .2]) {
-      const parts = [zh, en].map((part, index) => {
-        const end = [...splitCuts[index].sentences, ...splitCuts[index].words].find(cut => cut <= part.length * ratio);
-        return end ? `${part.slice(0, end).trimEnd().replace(/[。；;.]$/, '')}…` : part;
-      });
-      const next = parts.join(' / ');
-      if (next !== text && fitsFactually(next)) return next;
-    }
-    return;
-  }
-  for (const end of cuts.sentences) {
-    const next = text.slice(0, end).trimEnd().replace(/[。；;.]$/, '');
-    if (next && fitsFactually(next)) return toDisplay(next);
-  }
-  for (const end of cuts.words) {
-    const next = `${text.slice(0, end).trimEnd()}…`;
-    if (next.length < text.length && fitsFactually(next)) return toDisplay(next);
+  for (const { index, segment } of segments.reverse()) {
+    const prefix = text.slice(0, index + segment.trimEnd().length);
+    if (prefix.length < requiredEnd) break;
+    if (prefix === text || !/[。！？.!?][”’"'」』）)]*$/u.test(prefix) || !keepsFigures(prefix) || !fits(prefix)) continue;
+    return plain.startsWith(prefix) ? encodePitchRuns(slicePitchRuns(runs, 0, prefix.length)) : prefix;
   }
 }
 
 /** Compact new drafts with the shared canvas metrics, keeping complete excerpts in notes. */
 export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<string>,
-  options?: { sourceFormattingOnly?: boolean; allowPagination?: boolean }): PitchDeck {
-  const paged = options?.allowPagination === false ? deck : paginatePitchTimelines(deck, eligible);
+  options?: { sourceFormattingOnly?: boolean; allowPagination?: boolean; reservedPageIds?: ReadonlySet<string> }): PitchDeck {
+  const paged = options?.allowPagination === false ? deck : paginatePitchTimelines(deck, eligible, undefined, options?.reservedPageIds);
   if (eligible && paged !== deck) {
     const originalIds = new Set(deck.slides.map(({ id }) => id));
     eligible = new Set([...eligible, ...paged.slides.flatMap(({ id }) => originalIds.has(id) ? [] : [id])]);
@@ -1484,7 +1412,7 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
   const photoFallback = new Set(issues.filter(issue => issue.kind === 'missing-photo' && issue.autoFixable).map(issue => issue.slideId));
   const comparisonFallback = new Set(issues.filter(issue => issue.kind === 'crowded-comparison').map(issue => issue.slideId));
   const slides = deck.slides.map((original, index) => {
-    if (eligible && !eligible.has(original.id)) return original;
+    if (original.locked || isPinnedPitchSourcePage(original) || eligible && !eligible.has(original.id)) return original;
     let slide = original;
     if (photoFallback.has(slide.id)) {
       if (slide.kind === 'spotlight') slide = { ...slide, variant: 'data-only' };
@@ -1496,7 +1424,7 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
       const marks = generatedTextMarks(deck, slide, index).filter(mark => {
         const text = plainPitchText(mark.text);
         if (options?.sourceFormattingOnly && !unbrokenUrl.test(text)) return false;
-        return (!mark.complete || unbrokenUrl.test(text)) && !fitsGeneratedText(text, mark, unbrokenUrl.test(text));
+        return unbrokenUrl.test(text) ? !fitsGeneratedText(text, mark, true) : textMarkOverflow(mark) > 0;
       });
       if (!marks.length) break;
       let changed = false;
@@ -1525,7 +1453,35 @@ export function fitGeneratedPitchDeck(deck: PitchDeck, eligible?: ReadonlySet<st
     if (!excerpts.size) return slide;
     return { ...slide, speakerNotes: [slide.speakerNotes, pitchCopy(deck.language, '完整表述', 'Full wording'), ...excerpts].filter(Boolean).join('\n\n') };
   });
-  return pitchDeckSchema.parse({ ...deck, slides });
+  const fitted = pitchDeckSchema.parse({ ...deck, slides });
+  return options?.allowPagination === false || options?.sourceFormattingOnly ? fitted : splitOverflowingPages(fitted, eligible, options?.reservedPageIds);
+}
+
+function splitOverflowingPages(deck: PitchDeck, eligible?: ReadonlySet<string>, reserved?: ReadonlySet<string>) {
+  const used = new Set([...deck.slides.map(slide => slide.id), ...reserved ?? []]);
+  function split(slide: PitchSlide, index: number): PitchSlide[] {
+    if (used.size >= 120 || protectedVisualPage(slide) || slide.kind === 'cover') return [slide];
+    const parts = improvingSplit(deck, slide, index);
+    if (!parts || !parts.every(part => pitchSlideSchema.safeParse(part).success)) return [slide];
+    const id = uniqueContinuationId(parts[1].id, used);
+    used.add(id);
+    return [...split(parts[0], index), ...split({ ...parts[1], id }, index + 1)];
+  }
+  const slides = deck.slides.flatMap((slide, index) => eligible && !eligible.has(slide.id) ? [slide] : split(slide, index));
+  return slides.length === deck.slides.length ? deck : { ...deck, slides };
+}
+
+/** Final check after redaction and layout changes, shared by PPTX and print. */
+export function fitPitchExport(deck: PitchDeck) {
+  const overflow = (value: PitchDeck) => value.slides.filter((slide, i) => pageOverflow(value, slide, i) > 0);
+  const issues = overflow(deck);
+  if (!issues.length) return deck;
+  const eligible = new Set(issues.filter(page => !protectedVisualPage(page)).map(page => page.id));
+  const reflowed = healPitchDeckSync(deck, { eligible }).deck;
+  const fitted = fitGeneratedPitchDeck(reflowed, eligible);
+  const unresolved = overflow(fitted);
+  if (unresolved.length) throw Error('PITCH_TEXT_OVERFLOW:' + unresolved.map(page => fitted.slides.indexOf(page) + 1).join(','));
+  return fitted;
 }
 
 /** Compare occupied lines rather than decorative layers or overlapping text-box padding. */
@@ -1562,4 +1518,12 @@ export function pitchGeometryRisks(deck: PitchDeck, slide: PitchSlide, index: nu
     });
   }
   return [...risks];
+}
+
+
+export function pitchOverflowMessage(error: unknown) {
+  if (!(error instanceof Error)) return;
+  const match = /^PITCH_TEXT_OVERFLOW(?::(\d+(?:,\d+)*))?$/.exec(error.message);
+  if (match) return (match[1] ? '第 ' + match[1].replaceAll(',', '、') + ' 页' : '部分页面')
+    + '的文字超出可用空间。请精简文字或拆页后重新导出。';
 }

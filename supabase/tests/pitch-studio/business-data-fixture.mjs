@@ -2,8 +2,15 @@
 import {readFile} from 'node:fs/promises';
 import {addSnapshotFixture} from '../ai-query-authority/snapshot-fixture.mjs';
 import {installAi5QuarterlyFixture} from '../ai-query-authority/ai5-fixture.mjs';
+import {installUnifiedQueryAuthority,section} from '../ai-query-authority/unified-fixture.mjs';
 
 const load=file=>readFile(new URL('../../migrations/'+file,import.meta.url),'utf8');
+
+export async function installLegacyAiQueryAuthority(sql) {
+ const admin = await load('20261113123123_ai_admin_only_access.sql');
+ await sql.query(section(admin, 'create or replace function private.ai_query_authority',
+   'create or replace function private.ai_audit_console_authority'));
+}
 
 export async function ensurePitchExecutionMigrations(sql) {
  const { rows: [state] } = await sql.query(`select
@@ -21,8 +28,7 @@ export async function installPitchDataFixture(db) {
  if (await ensurePitchExecutionMigrations(db.setup)) return;
  for(const file of ['20261113003933_ai_query_audit_foundation.sql','20261113023341_ai_query_authority.sql','20261113063257_ai_query_internal_export_grant.sql'])await db.setup.query(await load(file));
  // Keep the exact current admin-only authority; other audit-console functions are outside this fixture.
- const admin=await load('20261113123123_ai_admin_only_access.sql');
- await db.setup.query(admin.slice(admin.indexOf('create or replace function private.ai_query_authority'),admin.indexOf('create or replace function private.ai_audit_console_authority')));
+ await installLegacyAiQueryAuthority(db.setup);
  await db.setup.query('create or replace function private.is_admin() returns boolean language sql stable security definer set search_path=\'\' as $$select exists(select 1 from public.user_roles where user_id=auth.uid() and role=\'admin\')$$');
  await addSnapshotFixture(db);await installAi5QuarterlyFixture(db.setup,load);
  // Preserve the reviewed public metadata entry point while retaining the newer
@@ -33,4 +39,11 @@ export async function installPitchDataFixture(db) {
  await db.setup.query(wrapper);
  await db.setup.query('revoke all on function private.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]),public.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]) from public,anon,authenticated;grant execute on function private.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]),public.ai_query_available_periods(uuid,uuid,uuid,text,text[],text,text[],uuid[]) to service_role');
  await ensurePitchExecutionMigrations(db.setup);
+}
+
+// The generation adapter uses current query authority. Keep historical Pitch
+// workspace, inventory and share SQL fixtures isolated from this setup.
+export async function installUnifiedPitchDataFixture(db) {
+ await installPitchDataFixture(db);
+ await installUnifiedQueryAuthority(db.setup,{pitch:true});
 }

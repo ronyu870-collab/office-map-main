@@ -27,8 +27,6 @@ beforeEach(() => {
   vi.stubEnv('KNOWLEDGE_EMBEDDING_API_KEY', undefined);
   vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
   vi.stubEnv('COLLIERS_AI_V2_PAUSED', undefined);
-  vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', 'private-test-id,another-private-test-id');
-  vi.stubEnv('COLLIERS_AI_V2_ROLLOUT_PERCENT', '12');
   vi.stubEnv('PITCH_STUDIO_ENABLED', 'true');
   vi.stubEnv('PITCH_STUDIO_V2_ENABLED', 'true');
   vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
@@ -51,7 +49,7 @@ it('sends an allowlisted read-only summary with inactive vision, local retrieval
       knowledge: 'local',
     },
     modules: {
-      ai: { scope: 'limited', listedCount: 2, percent: 12 },
+      ai: { scope: 'limited' },
       pitch: { enabled: true, access: 'available', teamAccess: 'available' },
       leaseReview: true,
       photoPreview: 'link',

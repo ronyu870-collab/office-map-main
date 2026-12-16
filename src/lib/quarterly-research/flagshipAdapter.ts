@@ -671,13 +671,13 @@ export async function matchFocusProjectsToBuildings(
           .select('id,building_id,caption')
           .in('building_id', matchedIds)
           .eq('status', 'ready')
-          .order('sort_order')
+          .order('is_cover', { ascending: false }).order('sort_order')
           .limit(200),
         client
           .from('building_sales_materials')
           .select('id,building_id,title,original_name,created_at')
           .in('building_id', matchedIds)
-          .eq('status', 'ready')
+          .eq('status', 'ready').eq('is_attachment', true)
           .order('created_at', { ascending: false })
           .limit(200),
       ]);

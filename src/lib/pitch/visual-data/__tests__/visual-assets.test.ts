@@ -1,3 +1,4 @@
+import { permissionFixture } from '@/src/lib/permissions/testing';
 import { createClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
 import sharp from 'sharp';
@@ -76,9 +77,13 @@ function fixture(options: { rows?: PhotoRow[]; files?: Record<string, Uint8Array
     }
     if (path === 'ai_query_authority') {
       authReads++;
-      return Response.json(options.allowed === false ? { allowed: false } : {
-        allowed: true, access_policy: 'admin-only/1', actor_id: actor, effective_user_id: actor, session_id: session,
-        policy_version: 'pilot/1', permission_revision: revision, capabilities: ['query:catalog', 'export:internal'], fields: [],
+      if (options.allowed === false) return Response.json({ allowed: false });
+      const role = options.stackingAdmin === false ? 'editor' : 'admin';
+      return Response.json({
+        allowed: true, access_policy: 'unified-role/1', permission_context: permissionFixture(role, true),
+        actor_id: actor, effective_user_id: actor, session_id: session,
+        policy_version: 'pilot/1', permission_revision: revision,
+        capabilities: ['query:catalog', ...(options.stackingExport === false ? [] : ['export:internal'])], fields: [],
         all_submarkets: true, submarkets: [], all_buildings: true, building_ids: [],
       });
     }
@@ -102,9 +107,6 @@ function fixture(options: { rows?: PhotoRow[]; files?: Record<string, Uint8Array
       if (singleId) return Response.json(options.incompatiblePhoto ? scoped : scoped.filter(row => singleId === `eq.${row.id}`));
       return Response.json(scoped);
     }
-    if (path === 'ai_admin_session_authority') return Response.json(options.stackingAdmin !== false);
-    if (path === 'ai_business_research_snapshot') return Response.json({ allowed: true, version: 'business-research/1',
-      permission_revision: 'd'.repeat(64), export: options.stackingExport !== false, records: [] });
     if (path === 'stacking_plan_towers') return Response.json(towers);
     if (path === 'stacking_plan_floors') return Response.json(floors);
     if (path === 'stacking_plan_spaces') return Response.json(spaces);
@@ -301,10 +303,11 @@ describe('project preview visual sources', () => {
     const scene = { ...appendix.scenes[0], elements: appendix.scenes[0].elements.filter(element => element.kind !== 'image') };
     const content = { ...appendix.content, blocks: appendix.content.blocks.filter(block => block.kind !== 'image') };
     let checks = 0;
-    const { ctx, calls } = fixture({ get stackingAdmin() { return ++checks <= 2; },
+    // The first resolution checks management and catalogue authority before and after the snapshot read.
+    const { ctx, calls } = fixture({ get stackingAdmin() { return ++checks <= 4; },
       previewSnapshot: { slides: [{ id: id(100), content, scene }], themes: [{ definition: STUDIO_THEME }], media: [] } });
     await expect(previewPage(ctx, { action: 'preview', projectId: id(101), page: 0 })).rejects.toThrow('QUERY_DENIED');
-    expect(checks).toBe(3);
+    expect(checks).toBe(5);
     expect(calls.filter(path => path.endsWith('/pitch_studio_access'))).toHaveLength(1);
     expect(calls.filter(path => path.endsWith('/stacking_plan_spaces'))).toHaveLength(1);
   });

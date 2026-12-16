@@ -1,4 +1,3 @@
-import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { BROKER_ID, brokerReturn } from '@/src/lib/broker/links';
 import { MapSalesMaterialsBridge } from './MapSalesMaterialsBridge';
@@ -7,9 +6,7 @@ import './map-native-overlays.css';
 import './map-building-popup.css';
 import { MapCompetitorModeGuard } from './MapCompetitorModeGuard';
 import { MapLeaseTransactionsBridge } from './MapLeaseTransactionsBridge';
-import { MapProposalBridge } from './MapProposalBridge';
 import { MapRouteGate } from './MapRouteGate';
-import { parseQueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
 import { parseIntelligenceMapHandoff } from './model/intelligenceMapHandoff';
 
 type MapPageProps = {
@@ -32,7 +29,6 @@ export default async function MapPage({ searchParams }: MapPageProps) {
   const resolvedSearchParams = await searchParams;
   const params = toUrlSearchParams(resolvedSearchParams);
   const initialIntelligenceHandoff = parseIntelligenceMapHandoff(params);
-  const queryContext = parseQueryMapContext(params);
   const future = params.get('future');
   const id = future ?? params.get('building');
   const section = params.get('section');
@@ -45,10 +41,9 @@ export default async function MapPage({ searchParams }: MapPageProps) {
     <>
       <MapLeaseTransactionsBridge />
       <MapSalesMaterialsBridge />
-      {initialIntelligenceHandoff ? <MapProposalBridge enabled /> : null}
       <MapCompetitorModeGuard />
-      <PitchHandoffProvider enabled={pitchStudioEnabled()}>
-        <MapRouteGate resume={params.get('resume')} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} queryContext={queryContext} />
+      <PitchHandoffProvider>
+        <MapRouteGate resume={params.get('resume')} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} />
       </PitchHandoffProvider>
     </>
   );

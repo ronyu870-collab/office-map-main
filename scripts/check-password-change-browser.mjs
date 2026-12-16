@@ -82,7 +82,7 @@ async function login(page, password, trusted) {
 async function home(page) {
   await page.waitForURL(`http://127.0.0.1:${appPort}/`);
   await page.getByRole('button', { name: '用户菜单', exact: true }).waitFor();
-  await page.getByRole('link', { name: '北京办公楼市场地图', exact: true }).waitFor();
+  await page.getByRole('link', { name: /^(?:地图探索，)?北京办公楼市场地图$/ }).waitFor();
   await page.waitForTimeout(300);
   assert.equal(new URL(page.url()).pathname, '/');
 }

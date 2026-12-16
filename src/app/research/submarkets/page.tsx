@@ -1,4 +1,3 @@
-import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
@@ -10,9 +9,8 @@ export const metadata: Metadata = {
 };
 
 export default function BeijingSubmarketAtlasRoute() {
-  const enabled = pitchStudioEnabled();
   return (
-    <PitchHandoffProvider enabled={enabled}>
+    <PitchHandoffProvider>
       <Suspense fallback={null}>
         <SubmarketAtlasPage />
       </Suspense>

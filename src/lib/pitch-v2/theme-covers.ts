@@ -1,3 +1,6 @@
+import { colliersDefaultMedia } from '@/src/lib/presentation/colliers-brand';
+import { isNonOfficePitchScenario } from './scenarios';
+import { designSpec } from '../shared-intelligence/design/spec';
 import { pitchMediaFallback, pitchMediaIdentity, pitchSlideImages } from './image-source';
 import { pitchMediaCatalog } from './media-catalog';
 import { isPinnedPitchSourcePage } from './source-replay';
@@ -17,15 +20,15 @@ interface CoverStyle {
 
 // IDs remain stable for saved decks. Photos are offline copies of the named library assets.
 export const pitchCoverStyles = {
-  'colliers-official': { name: '高力官方', variant: 'colliers-editorial', photo: 'beijing-submarkets-003',
+  'colliers-official': { name: designSpec.themes['colliers-official'].name, variant: 'colliers-editorial', photo: 'beijing-submarkets-003',
     zh: '晨光中的玻璃幕墙楼群', en: "Glass towers in the morning light", focalX: 56, focalY: 43 },
-  'warm-atelier': { name: '暖石金画册', variant: 'atelier-editorial', photo: 'architecture-details-002',
+  'warm-atelier': { name: designSpec.themes['warm-atelier'].name, variant: 'atelier-editorial', photo: 'architecture-details-002',
     zh: '拉丝古铜入口门厅', en: "Brushed bronze entry vestibule", focalX: 60, focalY: 47 },
-  'pine-editorial': { name: '国际咨询墨翠', variant: 'editorial-split', photo: 'esg-sustainability-003',
+  'pine-editorial': { name: designSpec.themes['pine-editorial'].name, variant: 'editorial-split', photo: 'esg-sustainability-003',
     zh: '带绿化的自然采光中庭', en: "Naturally lit planted atrium", focalX: 48, focalY: 43 },
   'obsidian-bronze': { name: '投行黑曜陶土', variant: 'architectural-frame', photo: 'cover-hero-005',
     zh: '玄武岩总部入口', en: "Basalt-clad headquarters entrance", focalX: 76, focalY: 54 },
-  'swiss-slate': { name: '瑞士石板', variant: 'editorial-split', photo: 'architecture-details-004',
+  'swiss-slate': { name: designSpec.themes['swiss-slate'].name, variant: 'editorial-split', photo: 'architecture-details-004',
     zh: '带竖纹石材的接待大堂', en: "Ribbed stone reception lobby", focalX: 69, focalY: 54 },
   'modern-slate': { name: '科技浅银蓝', variant: 'editorial-split', photo: 'industry-tech-ai-005',
     zh: '无牌硬件创新展厅', en: "Unbranded hardware showroom", focalX: 63, focalY: 60 },
@@ -39,6 +42,11 @@ export const pitchCoverStyles = {
     zh: '河湾暮色中的商务楼群', en: "Office towers past a river bend at dusk", focalX: 66, focalY: 33 },
 } as const satisfies Record<PitchThemeId, CoverStyle>;
 
+export function businessArtwork(kind: 'cover' | 'agenda' | 'chapter-divider' | 'closing-contact', language?: PitchLanguage): PitchMedia {
+  const role = kind === 'cover' ? 'brand-3d-blue' : kind === 'closing-contact' ? 'closing-signature' : 'brand-rings';
+  return { ...colliersDefaultMedia(role, language), origin: 'auto-library' };
+}
+
 export function themeCoverPhoto(theme: PitchThemeId, language?: PitchLanguage): PitchMedia {
   const style = pitchCoverStyles[theme];
   return { src: `/pitch-studio/theme-photography/${style.photo}.webp`,
@@ -47,6 +55,14 @@ export function themeCoverPhoto(theme: PitchThemeId, language?: PitchLanguage): 
 
 export function applyPitchTheme(deck: PitchDeck, themeId: PitchThemeId): PitchDeck {
   if (themeId === deck.themeId) return deck;
+  if (isNonOfficePitchScenario(deck.scenario)) {
+    return { ...deck, themeId, slides: deck.slides.map(slide => {
+      if (slide.locked || isPinnedPitchSourcePage(slide) || slide.kind !== 'cover') return slide;
+      const image = slide.image?.origin === 'client-upload' || slide.image?.origin === 'library-selection'
+        ? slide.image : businessArtwork(slide.kind, deck.language);
+      return { ...slide, variant: pitchCoverStyles[themeId].variant, image };
+    }) };
+  }
   const target = themeCoverPhoto(themeId, deck.language);
   const targetId = pitchMediaIdentity(target.src);
   const automatic = (slide: PitchSlide) => slide.kind === 'cover' && !slide.locked

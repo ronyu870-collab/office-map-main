@@ -1,3 +1,4 @@
+import { NotificationBell } from "@/src/components/notifications/NotificationBell";
 import type { ReactNode } from "react";
 
 import { ChevronLeft } from "lucide-react";
@@ -49,6 +50,7 @@ export function AppHeader({
         </h1>
       </div>
       {status ? <div className="hidden shrink-0 sm:block">{status}</div> : null}
+      <NotificationBell />
       {homePosition === "end" ? homeLink : null}
       {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
     </div>

@@ -18,9 +18,9 @@ function adminClient(): SupabaseClient {
   return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false } });
 }
 
-async function validContext(request: NextRequest) {
+async function validContext(request: NextRequest, purpose: 'identity' | 'business-read') {
   const client = adminClient();
-  const context = await resolveEffectiveRequestIdentity(request, client);
+  const context = await resolveEffectiveRequestIdentity(request, client, purpose);
   if ('response' in context) return context;
   if (!['viewer', 'editor', 'admin'].includes(context.identity.effectiveRole)) {
     return { response: response({ error: '账号没有市场交流权限' }, 403) };
@@ -30,7 +30,7 @@ async function validContext(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
-    const context = await validContext(request);
+    const context = await validContext(request, 'business-read');
     if ('response' in context) return context.response;
 
     // A missing, partial or malformed name must never return the directory.
@@ -80,7 +80,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const context = await validContext(request);
+    const context = await validContext(request, 'identity');
     if ('response' in context) return context.response;
     const denied = denyImpersonatedMutation(context.identity);
     if (denied) return denied;

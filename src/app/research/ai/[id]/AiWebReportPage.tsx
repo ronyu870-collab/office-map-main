@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
-import { HomeQueryMarkdown } from '@/src/components/home/HomeQueryMarkdown';
+import { AiMarkdownContent } from '@/src/components/shared/AiMarkdownContent';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { ReportTocDrawer, ReportTopBar } from '@/src/components/research-studio/ReportChrome';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -222,7 +222,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
 
           {saved && <article className={styles.latestAnswer}>
             <h2>最新答复</h2>
-            <HomeQueryMarkdown text={report.executiveSummary} navigation={false} />
+            <AiMarkdownContent text={report.executiveSummary} navigation={false} />
             {latestAnswer && sourceLinks(latestAnswer.evidenceRefs)}
           </article>}
 
@@ -252,7 +252,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
                   <article key={section.id}>
                     <h3>{section.title}</h3>
                     {section.question && <p className={styles.turnQuestion}>{section.question}</p>}
-                    {saved ? <HomeQueryMarkdown text={section.body} navigation={false} /> : <p>{section.body}</p>}
+                    {saved ? <AiMarkdownContent text={section.body} navigation={false} /> : <p>{section.body}</p>}
                     {sourceLinks(section.evidenceRefs)}
                   </article>
                 ))}

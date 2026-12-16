@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { QUESTION_SUBMARKETS } from "@/src/lib/intelligence/query/question";
+import { QUESTION_SUBMARKETS } from "@/src/lib/business-core/queries/question";
 import { readProposalRequirements, type ProposalRequirements, type ProposalRequirementText } from "./proposal-requirements";
 import { proposalPageSelectionSchema } from "./proposal-page-protocol";
 

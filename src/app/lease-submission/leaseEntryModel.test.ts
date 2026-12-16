@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
-import { dbGradeToFormGrade, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from './leaseEntryModel';
+import { matchesLeasePeriod, dbGradeToFormGrade, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from './leaseEntryModel';
+
+it('保留历史记录原季度，其他年份不放宽，并按自然季度检查成交日期', () => {
+  const now = new Date(2026,11,15);
+  const original = {transaction_year:2026, transaction_quarter:'Q2'};
+  expect(getAvailableLeasePeriods(now,2026,original).quarters).toEqual(['Q2','Q3','Q4']);
+  expect(getAvailableLeasePeriods(now,2023,{...original,transaction_year:2023})).toEqual({years:[2023,2026],quarters:['Q2']});
+  expect(matchesLeasePeriod('2026-04-01',2026,'Q2')).toBe(true);
+  expect(matchesLeasePeriod('2026-07-01',2026,'Q2')).toBe(false);
+  expect(matchesLeasePeriod('2026-04-31',2026,'Q2')).toBe(false);
+  expect(matchesLeasePeriod(null,2026,'Q2')).toBe(true);
+});
 
 describe('lease entry model', () => {
   it('maps an existing record without dropping transaction fields', () => {

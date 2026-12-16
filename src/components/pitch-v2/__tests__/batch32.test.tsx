@@ -40,9 +40,7 @@ it('从需求框放入文本、删除胶囊，出稿请求只包含提取字段�
   expect(await screen.findByRole('button', { name: '移除资料 我的微信转发.txt' })).toBeVisible();
   fireEvent.change(screen.getByLabelText('选择资料'), { target: { files: [file('过期报价.txt', '预算 11 万元')] } });
   fireEvent.click(await screen.findByRole('button', { name: '移除资料 过期报价.txt' }));
-  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: '跳过直接生成' })).toBeVisible());
-  fireEvent.click(screen.getByRole('button', { name: '查看蓝图' }));
+  fireEvent.click(screen.getByRole('button', { name: '生成大纲' }));
   await waitFor(() => expect(vi.mocked(pitchRequest).mock.lastCall?.[0]).toBe('plan'));
   expect(vi.mocked(pitchRequest).mock.lastCall).toMatchObject(['plan', {
     prompt: '为望京做办公选址\n〔已遮蔽〕', privateBrief: true, briefMaterial: { areaSqm: 1800, markets: ['望京-酒仙桥'] },
@@ -235,7 +233,7 @@ it('内部稿只允许插入中性团队页，下载请求不带旧来源', asyn
     expect(saved.slides[1]).toEqual({ ...teamSlideSkeleton(source), id: expect.not.stringMatching(/^team-template$/) });
     fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
     await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
-    expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal));
+    expect(pitchDownload).toHaveBeenCalledWith('download', { deck: saved, format: 'pptx', plan }, expect.any(AbortSignal), undefined);
   } finally { clicked.mockRestore(); }
 });
 

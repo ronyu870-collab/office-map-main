@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { PitchMarketSnapshot } from './outline-types';
 import type { PitchBuilding } from './server-data';
+import type { PitchDataProvenance } from './types';
 
 const buildingIds = z.array(z.uuid()).min(1).max(20);
 const submarkets = z.array(z.string().trim().min(1).max(40)).max(8);
@@ -39,6 +40,7 @@ export type PitchRetrievedFact = {
   period?: string;
   source: string;
   modelAllowed: boolean;
+  provenance?: PitchDataProvenance;
 };
 export type PitchEvidenceResult = {
   status: 'ok' | 'empty' | 'denied' | 'error';

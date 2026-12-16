@@ -53,3 +53,15 @@ it('selects core module files, high-risk actions and personnel changes via the a
   expect(people.get('module')).toBe('in.(ai,intelligence)');
   expect(people.getAll('action_type')).toEqual([expect.stringContaining('AI_GRANT_UPDATE'), 'eq.AI_GRANT_UPDATE']);
 });
+
+it('管理员代改视图仅纳入代改修订，同时保留季度、作废、恢复和离职释放', async () => {
+  const urls:URL[]=[]
+  const client=createClient('https://example.supabase.co','synthetic',{
+    auth:{persistSession:false,autoRefreshToken:false},
+    global:{fetch:async input=>{urls.push(new URL(String(input)));return Response.json([])}},
+  })
+  await applyAuditFilters(client.from('audit_logs').select('id'),auditFiltersSchema.parse({view:'overrides'}))
+  expect(urls[0].searchParams.getAll('or')).toContain(
+    '(action_type.in.(ADMIN_QUARTERLY_OVERRIDE,LEASE_TRANSACTION_VOID,LEASE_TRANSACTION_RESTORE,USER_OFFBOARDED_AND_RELEASED),and(action_type.in.(LEASE_TRANSACTION_REVISE,LEASE_TRANSACTION_UPDATE),details->>is_admin_override.eq.true))'
+  )
+})

@@ -1,3 +1,4 @@
+import { layoutLimits, type ClassicLayout } from '../shared-intelligence/design/spec';
 import { isNonOfficePitchScenario, type PitchScenario } from './scenarios';
 import { pitchVariants, type SlideKind } from './types';
 
@@ -56,13 +57,26 @@ const featuredVariants: Partial<Record<SlideKind, readonly string[]>> = {
   freeform: ['two-column-story', 'open-story', 'dark-quote-split', 'decision-hero', 'photo-essay', 'photo-comparison'],
 };
 
-export const pitchLayoutCatalog = Object.fromEntries((Object.keys(guidance) as SlideKind[]).map(kind => {
+export const storedLayoutCatalog = Object.fromEntries((Object.keys(guidance) as SlideKind[]).map(kind => {
   const [narrativeRole, scope, visualWeight, slots, charsPerSlot] = guidance[kind];
   return [kind, { kind, variants: featuredVariants[kind] ?? pitchVariants[kind], narrativeRole, scope, visualWeight, slots, charsPerSlot }];
 })) as Record<SlideKind, {
   kind: SlideKind; variants: readonly string[]; narrativeRole: NarrativeRole; scope: LayoutScope;
   visualWeight: VisualWeight; slots: string; charsPerSlot: number;
 }>;
+
+export const pitchLayoutCatalog = Object.fromEntries((Object.keys(layoutLimits) as ClassicLayout[]).map(kind => {
+  const limits = layoutLimits[kind];
+  const base = storedLayoutCatalog[kind];
+  return [kind, { ...base, limits, charsPerSlot: limits.pointChars,
+    variants: base.variants.filter(id => !/dark|midnight/.test(id)),
+    slots: '标题最多 ' + limits.title + ' 字，最多 ' + limits.points + ' 项，每项 ' + limits.pointChars
+      + ' 字以内' + (limits.rows ? '，表格最多 ' + limits.rows + ' 行 ' + limits.columns + ' 列' : '') }];
+})) as unknown as Record<ClassicLayout, typeof storedLayoutCatalog[SlideKind] & { limits: typeof layoutLimits[ClassicLayout] }>;
+
+// Compatibility for authored, pinned and imported pages outside the creation catalogue.
+export const layoutGuide = (kind: SlideKind) => Object.hasOwn(pitchLayoutCatalog, kind)
+  ? pitchLayoutCatalog[kind as ClassicLayout] : storedLayoutCatalog[kind];
 
 function inScenario(scope: LayoutScope, scenario: PitchScenario) {
   return scope === 'all' || scope === (isNonOfficePitchScenario(scenario) ? 'general' : 'office');
@@ -88,7 +102,7 @@ export function compactCatalogForScenario(scenario: PitchScenario) {
 export function isScenarioLayout(scenario: PitchScenario, kind: string, variant: string) {
   if (!Object.hasOwn(pitchVariants, kind)) return false;
   const registered = kind as SlideKind;
-  return inScenario(pitchLayoutCatalog[registered].scope, scenario)
+  return inScenario(storedLayoutCatalog[registered].scope, scenario)
     && canGenerateVariant(registered, variant)
     && (pitchVariants[registered] as readonly string[]).includes(variant);
 }

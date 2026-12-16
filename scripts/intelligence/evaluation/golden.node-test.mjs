@@ -715,7 +715,8 @@ test('harvest clusters repeated golden misses and drafts only sanitized, novel s
 
 test('proposal patrol plans Pro only for the four proposal types and meters actual routing with a fake provider', async t => {
   const plan = planGolden('full', { routing: 'proposal-pro' });
-  assert.deepEqual(plan.families.filter(item => item.candidateModel === 'deepseek-v4-pro').map(item => item.key), ['D']);
+  assert.deepEqual(plan.families.map(item => [item.key, item.candidateModel]),
+    [['A', model], ['B', model], ['C', model], ['D', 'deepseek-v4-pro'], ['E', model]]);
   assert.equal(plan.ceilingCny, 5);
   const seen = new Set();
   const result = await runFakeGolden(t, { routing: 'proposal-pro',

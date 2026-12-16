@@ -42,7 +42,14 @@ export async function registeredEvaluation() {
   await check('全部获权分组正式计算',()=>result.table.rows.length===2&&result.table.rows.some(r=>r.cells.value?.kind==='number'&&r.cells.value.value.numeric===150)&&result.table.rows.some(r=>r.cells.value?.kind==='number'&&r.cells.value.value.numeric===300));
   await check('多轮季度续问',()=>{const next=routeTask('那2026Q3呢',plan);return next.route==='deterministic_query'&&next.plan?.operation==='group_aggregate'&&next.plan.period?.quarter===3;});
   await check('图表数值与结果绑定',()=>{const chart=buildResultChart(view,{kind:'bar',field:'value'});return chart.resultId===result.resultId&&chart.points.length===2&&chart.points.some(p=>p.y===150);});
-  await check('Excel 实际内容',async()=>{const XLSX=await import('xlsx'),book=XLSX.read(await buildXlsx(result),{type:'array'}),rows=XLSX.utils.sheet_to_json<Record<string,unknown>>(book.Sheets['数据']);return rows.length===2&&rows.some(r=>Object.values(r).includes(150))&&rows.some(r=>Object.values(r).includes(300));});
+  await check('Excel 实际内容', async () => {
+    const { createWorkbook } = await import('@/src/lib/excel');
+    const book = createWorkbook();
+    await book.xlsx.load(new Uint8Array(await buildXlsx(result)).buffer);
+    const sheet = book.getWorksheet('数据');
+    const values = sheet?.getSheetValues().slice(2).flat() ?? [];
+    return sheet?.rowCount === 3 && values.includes(150) && values.includes(300);
+  });
   // Independent synthetic quarters with distinct membership and fractional
   // values. Never use live business facts as an offline test fixture.
   const q1={year:2026,quarter:1},q2={year:2026,quarter:2};

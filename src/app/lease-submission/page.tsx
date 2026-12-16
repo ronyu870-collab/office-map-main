@@ -11,11 +11,11 @@ import { useRouter } from 'next/navigation';
 import { Building2, Edit2, Gift, Plus, RotateCcw } from 'lucide-react';
 
 import { getSessionFast } from '@/src/services/Auth';
-import { getAllBrokers, getAllSubmissions, getMySubmissions, getWeeklyProgress, readOwnLeaseForRecovery } from '@/src/services/leaseTransactionSubmitService';
+import { getAllBrokers, getAllSubmissions, getMySubmissions, searchMySubmissions, getWeeklyProgress, readOwnLeaseForRecovery } from '@/src/services/leaseTransactionSubmitService';
 import { logAction } from '@/src/utils/audit';
 import { discardUnsentLeaseTransfer, getPendingLeaseTransfers, LeaseTransferError, prepareLeaseTransfer, submitLeaseTransfer } from '@/src/services/leaseTransferService';
 import type { LeaseTransferRecord, PendingLeaseTransfer } from '@/src/services/leaseTransferService';
-import { getImpersonationTargetUserId, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import { canViewLeaseTeamSubmissions, canWriteBusinessData, isUserAdmin } from '@/src/utils/accessControl';
 import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
@@ -68,7 +68,39 @@ interface HistoryProps {
   onTransfer: (record: LeaseTransaction) => void;
 }
 
-function MySubmissionTable({ items, pending, userName, canWrite, onEdit, onTransfer }: HistoryProps) {
+function localSearchKey(text: string) {
+  return text.toLowerCase().replace(/[\s()（）\[\]［］【】%_\\]/g,'')
+    .replace(/北京市?|股份有限公司|有限责任公司|有限公司|集团|科技|发展|有限|公司|co\.|ltd\.?/g,'');
+}
+
+function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit, onTransfer }: HistoryProps) {
+  const [draft,setDraft] = React.useState('');
+  const [composing,setComposing] = React.useState(false);
+  const [result,setResult] = React.useState<{query:string;rows:LeaseTransaction[] | null;source:typeof recent} | null>(null);
+  const query = draft.trim();
+  React.useEffect(() => {
+    if (!query || composing) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const rows = await searchMySubmissions(query,controller.signal);
+        if (!controller.signal.aborted) setResult({query,rows,source:recent});
+      } catch {
+        if (!controller.signal.aborted) setResult({query,rows:null,source:recent});
+      }
+    },220);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  },[query,composing,recent]);
+  const match = result?.query===query && result.source===recent ? result : null;
+  const items = React.useMemo(() => {
+    if (!query) return recent;
+    if (match?.rows) return match.rows;
+    const terms = query.split(/\s+/).map(localSearchKey).filter(Boolean);
+    return recent?.filter(row => {
+      const key = localSearchKey([row.company,row.new_building,row.sub_market,row.district,row.remarks].join('|'));
+      return terms.length>0 && terms.every(term=>key.includes(term));
+    }) ?? null;
+  },[recent,query,match]);
   const [page, setPage] = React.useState(1);
   const pageSize = 12;
   const totalPages = Math.max(1, Math.ceil((items?.length ?? 0) / pageSize));
@@ -81,9 +113,15 @@ function MySubmissionTable({ items, pending, userName, canWrite, onEdit, onTrans
       <div className={`flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5 ${items?.length ? 'border-b border-slate-200/80' : ''}`}>
         <div>
           <h2 className="text-[13px] font-semibold text-slate-900">我的提交记录</h2>
-          <p className="mt-0.5 text-xs text-slate-400">{userName || '用户'}{items ? ` · 共 ${items.length} 条成交记录` : ''}</p>
+          <p className="mt-0.5 text-xs text-slate-600">{userName || '用户'}{items ? ` · 共 ${items.length} 条成交记录` : ''}</p>
         </div>
-        {items?.length === 0 && <p className="text-xs text-slate-500">暂无提交记录</p>}
+        <input type="search" value={draft} maxLength={200} aria-label="搜索我的提交" placeholder="搜索企业、楼宇、区域或备注"
+          onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+          onChange={event => { setDraft(event.target.value); setPage(1); setResult(null); }}
+          className="min-h-10 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 placeholder:text-slate-500 focus:border-[var(--cd-color-brand)] focus:outline-none focus:ring-2 focus:ring-[var(--cd-color-focus)] sm:w-72" />
+        <span role="status" className="text-xs text-slate-600 empty:hidden">{query
+          ? !match ? '搜索中…' : !match.rows ? '搜索暂不可用，仅筛选近期记录' : !items?.length ? '没有匹配的成交' : ''
+          : items?.length===0 ? '暂无提交记录' : ''}</span>
         {totalPages > 1 && (
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page === 1} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">上一页</button>
@@ -135,6 +173,7 @@ export default function LeaseSubmissionPage() {
   const { data: progress, pending: progressPending, error: progressError, load: loadProgress } = usePersonalRead<WeeklyProgress>(getWeeklyProgress);
   const { data: submissions, pending: submissionsPending, error: submissionsError, load: loadSubmissions } = usePersonalRead<LeaseTransaction[]>(getMySubmissions);
   const [teamSubmissions, setTeamSubmissions] = React.useState<LeaseTransaction[]>([]);
+  const [teamSelected,setTeamSelected] = React.useState(false);
   const [teamAccessEnabled, setTeamAccessEnabled] = React.useState(false);
   const [teamLoading, setTeamLoading] = React.useState(false);
   const [teamError, setTeamError] = React.useState<string | null>(null);
@@ -368,7 +407,7 @@ export default function LeaseSubmissionPage() {
 
   const complete = Boolean(progress && progress.submittedCount >= progress.targetCount);
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
-  const admin = isUserAdmin(userRole);
+  const admin = isUserAdmin(userRole) && !getImpersonationTargetUserId();
   const monitoringLinkClass = 'items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]';
 
   return (
@@ -437,9 +476,29 @@ export default function LeaseSubmissionPage() {
           <div className="mt-2 flex flex-wrap gap-2">{pendingTransfers.map((pending, index) => <Button key={pending.requestId} variant="secondary" size="sm" disabled={transferring} onClick={() => reopenPendingTransfer(pending)}>确认待处理转交 {index + 1}</Button>)}</div>
         </section>}
 
+        {teamAccessEnabled && <div role="tablist" aria-label="成交记录" className="flex gap-6 border-b border-slate-200">
+          {['我的提交','团队汇总'].map((label,index) => {
+            const active = teamSelected===(index===1);
+            return <button key={label} type="button" role="tab" id={'lease-tab-'+index}
+              aria-selected={active} tabIndex={active ? 0 : -1} aria-controls={'lease-panel-'+index}
+              onClick={() => setTeamSelected(index===1)}
+              onKeyDown={event => {
+                if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+                event.preventDefault();
+                const next = event.key==='Home' ? 0 : event.key==='End' ? 1 : 1-index;
+                setTeamSelected(next===1);
+                document.getElementById('lease-tab-'+next)?.focus();
+              }}
+              className={'min-h-11 border-b-2 px-1 text-sm font-semibold '+(active
+                ? 'border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]'
+                : 'border-transparent text-slate-600 hover:text-slate-900')}>{label}</button>;
+          })}
+        </div>}
+        <div id="lease-panel-0" role={teamAccessEnabled ? 'tabpanel' : undefined} aria-labelledby={teamAccessEnabled ? 'lease-tab-0' : undefined} hidden={teamAccessEnabled && teamSelected}>
         <MySubmissionTable items={submissions} pending={submissionsPending} userName={userName} canWrite={canWrite} onEdit={openEdit} onTransfer={openTransfer} />
 
-        {teamAccessEnabled && <section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section>}
+        </div>
+        {teamAccessEnabled && <div id="lease-panel-1" role="tabpanel" aria-labelledby="lease-tab-1" hidden={!teamSelected}><section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onRecordsChanged={(id)=>{ if (id) setTeamSubmissions(rows=>rows.filter(r=>r.id!==id)); void refreshData(); }} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section></div>}
       </main>
 
       {buildingSelection && <BuildingDealsDrawer record={buildingSelection.record} trigger={buildingSelection.trigger} onClose={() => setBuildingSelection(null)} />}

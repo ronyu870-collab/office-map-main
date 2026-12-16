@@ -18,9 +18,10 @@ export async function readAuthorizedPitchPhotos(
     .from(BUILDING_PHOTO_TABLE)
     .select('id,building_id,caption,storage_path,sha256,source_name')
     .in('building_id', allowedIds)
-    .eq('status', 'ready')
+    .eq('status', 'ready').eq('photo_kind', 'exterior')
     .not('storage_path', 'is', null)
-    .order('created_at', { ascending: false })
+    .order('is_cover', { ascending: false })
+    .order('created_at', { ascending: false }).order('id')
     .limit(allowedIds.length * perBuildingLimit)
     .abortSignal(signal);
 
@@ -31,7 +32,7 @@ export async function readAuthorizedPitchPhotos(
   if (!supabaseUrl || !secret) return [];
   const perBuilding = new Map<string, number>();
   const picked = rows.filter(row => {
-    if (!row.storage_path || !isBuildingPhotoPath(row.storage_path, row.building_id, row.id)) return false;
+    if (!nameById.has(row.building_id) || !row.storage_path || !isBuildingPhotoPath(row.storage_path, row.building_id, row.id)) return false;
     const count = perBuilding.get(row.building_id) ?? 0;
     if (count >= perBuildingLimit) return false;
     perBuilding.set(row.building_id, count + 1);
@@ -54,7 +55,7 @@ export async function readAuthorizedPitchPhotos(
       }
     }
     if (!dataUrl) return null;
-    const buildingName = nameById.get(row.building_id) ?? '候选楼宇';
+    const buildingName = nameById.get(row.building_id)!;
     return {
       id: row.id,
       buildingId: row.building_id,

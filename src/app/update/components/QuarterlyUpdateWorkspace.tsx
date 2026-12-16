@@ -1,7 +1,11 @@
 'use client';
 
+import { baselineComparator } from '@/src/lib/buildings/baselineSort';
+import { evaluatePermission } from '@/src/lib/permissions';
+import { AdminQuarterlyEditor, AdminScope, categoryForGrade, draftFields, formalDraft } from './AdminQuarterlyEditor';
+import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/client';
 import { QuarterlyBatchEditor } from './QuarterlyBatchEditor';
-import { BATCH_COLUMNS, cellNoteKey, planQuarterlyBatch, restoreQuarterlyNotes } from '../quarterlyBatch';
+import { BATCH_COLUMNS, cellNoteKey, planQuarterlyBatch } from '../quarterlyBatch';
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -29,6 +33,7 @@ import {
 
 import { quarterlyPresentation } from '../quarterlyPresentation';
 
+import { editReturnPath, readEditPeriod } from '../quarterlyEditLinks';
 import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, type DraftPayload, type DraftStorage } from '../quarterlyDraftStore';
 import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
@@ -36,17 +41,36 @@ import { readQuarterlyPages } from '../quarterlyReadPages';
 import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt } from '../quarterlySubmissionAttempt';
 import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
-const SUBMARKET_ORDER: Record<string, string[]> = {
-  GradeA: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '丽泽', '其他', '通州'],
-  GradeB: ['CBD', '东城商务区', '金融街', '燕莎', '中关村', '望京-酒仙桥', '亚奥', '其他'],
-  BP: ['望京-酒仙桥', '丰台科技园', '上地', '亦庄', '北清路', '通惠河传媒走廊', '其他'],
-};
 
-const TAB_LABELS: Record<string, string> = {
+const TAB_LABELS = {
   GradeA: '甲级',
   GradeB: '乙级',
   BP: '产业园',
 };
+type DraftTab = keyof typeof TAB_LABELS;
+const DRAFT_TABS: readonly DraftTab[] = ['GradeA', 'GradeB', 'BP'];
+
+function projectKey(building: { id: string; _isFutureSupply?: boolean; _assignmentId?: string }) {
+  return building._isFutureSupply ? `future:${building._assignmentId ?? building.id}` : `building:${building.id}`;
+}
+
+function observeDraftStores(stores: Record<DraftTab, QuarterlyDraftStore>) {
+  const read = () => ({
+    GradeA: stores.GradeA.getSnapshot(), GradeB: stores.GradeB.getSnapshot(), BP: stores.BP.getSnapshot(),
+  });
+  let latest = read();
+  return {
+    subscribe(listener: () => void) {
+      const removers = DRAFT_TABS.map(tab => stores[tab].subscribe(listener));
+      return () => removers.forEach(remove => remove());
+    },
+    getSnapshot() {
+      const next = read();
+      if (DRAFT_TABS.some(tab => latest[tab] !== next[tab])) latest = next;
+      return latest;
+    },
+  };
+}
 
 const historyColumns = [
   ['asking_rent', '报价'], ['management_fee', '物业费'], ['face_rent', '表面租金'],
@@ -124,13 +148,6 @@ function safeNum(value: unknown) {
   return parseFloat(String(value)) || 0;
 }
 
-function categoryForGrade(grade: unknown) {
-  const value = String(grade ?? '').trim().toUpperCase();
-  if (value === 'BP' || value.includes('BP') || value === 'BUSINESS PARK') return 'BP';
-  if (value === 'B' || value === 'B+' || (value.startsWith('B') && !value.startsWith('BP'))) return 'GradeB';
-  return 'GradeA';
-}
-
 interface CompletionNotice {
   total: number;
   regular: number;
@@ -201,6 +218,7 @@ function RowField({ value, onChange, field, readOnly, issue, type = 'text', step
 }
 
 export function QuarterlyUpdateWorkspace() {
+  const orders = useSystemConfig().submarket_order;
   const router = useRouter();
   const searchParams = useSearchParams();
   const { isImpersonating, targetUserId } = useImpersonation();
@@ -210,13 +228,15 @@ export function QuarterlyUpdateWorkspace() {
   const [ready, setReady] = React.useState(false);
   const [currentUser, setCurrentUser] = React.useState<any>(null);
   const operatorUserId = React.useRef<string | null>(null);
+  const isDraftOperator = React.useCallback((id: string) => operatorUserId.current === id, []);
   const [userRole, setUserRole] = React.useState('viewer');
+  const permissions = usePermissionContext(userRole);
   const [matchName, setMatchName] = React.useState('');
   const [draftUserName, setDraftUserName] = React.useState('');
   const [draftUserId, setDraftUserId] = React.useState('');
-  const [isPreview, setIsPreview] = React.useState(false);
+  const isPreview = isImpersonating || previewAsUserId !== null;
   const [previewUserName, setPreviewUserName] = React.useState('');
-  const [currentTab, setCurrentTab] = React.useState('GradeA');
+  const [tabSelection, setTabSelection] = React.useState<{ tab: DraftTab; targetKey: string }>();
   const [mobileSelection, setMobileSelection] = React.useState<Record<string, string>>({});
   const mobileScrollRef = React.useRef<HTMLDivElement>(null);
   const [futureSupplyAssignments, setFutureSupplyAssignments] = React.useState<any[]>([]);
@@ -224,6 +244,10 @@ export function QuarterlyUpdateWorkspace() {
   const [assignedBuildingIds, setAssignedBuildingIds] = React.useState<string[] | null>(null);
   const [metricsMap, setMetricsMap] = React.useState<Record<string, any[]>>({});
   const [referenceStatus, setReferenceStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const admin = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null
+    && evaluatePermission(permissions,'manage') && evaluatePermission(permissions,'business_write');
+  const noTasks = assignedBuildingIds?.length === 0 && futureSupplyAssignments.length === 0;
+  const allMode = admin && (searchParams.get('mode') === 'all' || (noTasks && searchParams.get('mode') !== 'mine'));
   const referencePending = referenceStatus === 'loading';
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
@@ -238,6 +262,7 @@ export function QuarterlyUpdateWorkspace() {
   const [formalRows, setFormalRows] = React.useState<Array<Record<string, any>>>([]);
   const [formalError, setFormalError] = React.useState<string | null>(null);
   const [formalLoading, setFormalLoading] = React.useState(true);
+  const [verifiedFormalScope, setVerifiedFormalScope] = React.useState<string | null>(null);
   const [formalProvenance, setFormalProvenance] = React.useState<Record<string, string>>({});
   const [provenanceError, setProvenanceError] = React.useState<string | null>(null);
   const [formalRefresh, setFormalRefresh] = React.useState(0);
@@ -252,11 +277,20 @@ export function QuarterlyUpdateWorkspace() {
   const [batchStatus, setBatchStatus] = React.useState<{ scope: string; text: string }>();
   const submissionLock = React.useRef(false);
   const tabSwitchLock = React.useRef(false);
-  const stores = React.useRef(new Map<string, QuarterlyDraftStore>());
+  const [stores] = React.useState(() => new Map<string, QuarterlyDraftStore>());
+  const queuedDraftSaves = React.useRef(new Map<QuarterlyDraftStore, 'verify' | 'save'>());
+  const activeDraftRetries = React.useRef(new Set<QuarterlyDraftStore>());
+  const overrideActions = React.useRef<HTMLDivElement>(null);
 
   const now = React.useMemo(() => new Date(), []);
   const [submitYear, setSubmitYear] = React.useState(now.getFullYear());
   const [submitQuarter, setSubmitQuarter] = React.useState(Math.ceil((now.getMonth() + 1) / 3));
+  const formalReadScope = JSON.stringify([draftUserId, submitYear, submitQuarter, requestedScope, userRole, formalRefresh]);
+  const formalWriteBlocked = formalLoading || Boolean(formalError) || verifiedFormalScope !== formalReadScope;
+  const sourcePeriod = readEditPeriod(searchParams);
+  const directRequest = searchParams.get('mode') === 'all' && (searchParams.get('buildingId') !== null
+    || searchParams.get('year') !== null || searchParams.get('quarter') !== null);
+  const periodMismatch = directRequest && (sourcePeriod?.year !== submitYear || sourcePeriod?.quarter !== submitQuarter);
   const lastQuarter = submitQuarter === 1 ? 4 : submitQuarter - 1;
   const lastYear = submitQuarter === 1 ? submitYear - 1 : submitYear;
 
@@ -315,21 +349,8 @@ export function QuarterlyUpdateWorkspace() {
           copy['总面积'] = area ?? 0;
         }
         copy._category = categoryForGrade(building.grade);
-        copy._sort_order = building.sort_order ?? 0;
         return copy;
       });
-
-    result.sort((left: any, right: any) => {
-      if (left._category !== right._category) return 0;
-      const order = SUBMARKET_ORDER[left._category] ?? [];
-      const leftIndex = order.indexOf(left.submarket);
-      const rightIndex = order.indexOf(right.submarket);
-      const normalizedLeft = leftIndex >= 0 ? leftIndex : order.length;
-      const normalizedRight = rightIndex >= 0 ? rightIndex : order.length;
-      return normalizedLeft !== normalizedRight
-        ? normalizedLeft - normalizedRight
-        : (left._sort_order ?? 0) - (right._sort_order ?? 0);
-    });
 
     for (const assignment of futureSupplyAssignments) {
       const supply = futureSupplyData[assignment.future_supply_id];
@@ -343,8 +364,22 @@ export function QuarterlyUpdateWorkspace() {
         total_area: supply.total_area || 0,
       });
     }
-    return result;
-  }, [protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
+    return result.sort(baselineComparator(orders));
+  }, [orders, protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
+
+  const targetId = searchParams.get('buildingId');
+  const targetKind = searchParams.get('kind');
+  const target = !allMode && scopeReady && targetId ? myBuildings.find(building =>
+    (targetKind === 'future' ? building._isFutureSupply : !building._isFutureSupply)
+    && (building.id === targetId || (targetKind === 'future' && building._assignmentId === targetId))) : undefined;
+  const targetKey = target ? `${draftUserId}:${submitYear}:Q${submitQuarter}:${projectKey(target)}` : '';
+  const currentTab: DraftTab = tabSelection?.targetKey === targetKey ? tabSelection.tab
+    : target?._category ?? tabSelection?.tab ?? 'GradeA';
+  const targetRow = target?._category === currentTab ? projectKey(target) : undefined;
+  const targetRowRef = React.useRef<HTMLTableRowElement>(null);
+  React.useEffect(() => {
+    if (targetRow) targetRowRef.current?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+  }, [targetRow]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -353,7 +388,6 @@ export function QuarterlyUpdateWorkspace() {
     setResolvedScope(null);
     setDraftUserId('');
     setDraftUserName('');
-    setIsPreview(false);
     setPreviewUserName('');
     setAssignedBuildingIds(null);
     setMetricsMap({});
@@ -361,6 +395,7 @@ export function QuarterlyUpdateWorkspace() {
     setFutureSupplyAssignments([]);
     setFutureSupplyData({});
     setFormalRows([]);
+    setVerifiedFormalScope(null);
     setFormalProvenance({});
     setCompletionNotice(null);
     setShowPeriodLag(false);
@@ -401,10 +436,10 @@ export function QuarterlyUpdateWorkspace() {
 
         let assignmentUserId = user.id;
         if (isImpersonating) {
-          setIsPreview(true);
           setPreviewUserName(session.displayName || name);
+        } else if (previewAsUserId !== null && (!previewAsUserId || role !== 'admin')) {
+          setPreviewUserName(name);
         } else if (previewAsUserId && role === 'admin') {
-          setIsPreview(true);
           assignmentUserId = previewAsUserId;
           setDraftUserId(previewAsUserId);
           const { data: previewUser, error: previewError } = await supabase
@@ -536,7 +571,7 @@ export function QuarterlyUpdateWorkspace() {
         setDraftUserId('');
         setAssignedBuildingIds(null);
         setFormalRows([]);
-        setIsPreview(false);
+        setVerifiedFormalScope(null);
         setAssignmentsRetryKey((value) => value + 1);
       }
     });
@@ -553,35 +588,41 @@ export function QuarterlyUpdateWorkspace() {
   }, [clientAckKey, storage]);
   const editingAcknowledged = Boolean(clientAckKey && (storedAcknowledgement || acknowledgedEditorKey === clientAckKey));
 
-  const draftStore = React.useMemo(() => {
-    const identity = { userId: draftUserId, year: submitYear, quarter: submitQuarter, tab: currentTab };
-    const key = JSON.stringify([identity, isPreview, isImpersonating, userRole, draftUserName]);
-    const existing = stores.current.get(key);
-    if (existing) return existing;
-    const store = new QuarterlyDraftStore(identity, {
-      read: async () => {
-        const { data, error } = await supabase.from('update_drafts')
-          .select('draft_data,updated_at,revision,record_year,record_quarter')
-          .eq('user_id', identity.userId).eq('tab', identity.tab).maybeSingle();
-        if (error) throw error;
-        return data ? { payload: unpackDraft(data.draft_data), revision: Number(data.revision), updatedAt: data.updated_at, year: data.record_year, quarter: data.record_quarter, periodConfirmed: hasConfirmedDraftPeriod(data.draft_data, Number(data.revision), data.record_year, data.record_quarter) } : null;
-      },
-      save: async (payload, expectedRevision) => {
-        if (!identity.userId || !canWriteBusinessData(userRole) || isPreview || isImpersonating) throw new Error('business_write_forbidden');
-        const { data, error } = await supabase.rpc('save_quarterly_draft_v2', {
-          p_user_id: identity.userId, p_user_name: draftUserName,
-          p_year: identity.year, p_quarter: identity.quarter, p_tab: identity.tab,
-          p_draft_data: packDraft(payload), p_expected_revision: expectedRevision,
-        });
-        if (error) throw error;
-        const ack = Array.isArray(data) ? data[0] : data;
-        return { revision: Number(ack?.revision), updatedAt: ack?.updated_at };
-      },
-    }, isPreview || isImpersonating || !draftUserId ? null : storage);
-    stores.current.set(key, store);
-    return store;
-  }, [currentTab, draftUserId, draftUserName, isImpersonating, isPreview, storage, submitQuarter, submitYear, userRole]);
-  const draftSnapshot = React.useSyncExternalStore(draftStore.subscribe, draftStore.getSnapshot, draftStore.getSnapshot);
+  const draftStores = React.useMemo(() => {
+    function get(tab: DraftTab) {
+      const identity = { userId: draftUserId, year: submitYear, quarter: submitQuarter, tab };
+      const key = JSON.stringify([identity, isPreview, isImpersonating, userRole, draftUserName]);
+      const existing = stores.get(key);
+      if (existing) return existing;
+      const store = new QuarterlyDraftStore(identity, {
+        read: async () => {
+          const { data, error } = await supabase.from('update_drafts')
+            .select('draft_data,updated_at,revision,record_year,record_quarter')
+            .eq('user_id', identity.userId).eq('tab', identity.tab).maybeSingle();
+          if (error) throw error;
+          return data ? { payload: unpackDraft(data.draft_data), revision: Number(data.revision), updatedAt: data.updated_at, year: data.record_year, quarter: data.record_quarter, periodConfirmed: hasConfirmedDraftPeriod(data.draft_data, Number(data.revision), data.record_year, data.record_quarter) } : null;
+        },
+        save: async (payload, expectedRevision) => {
+          if (!identity.userId || !canWriteBusinessData(userRole) || isPreview || isImpersonating) throw new Error('business_write_forbidden');
+          const { data, error } = await supabase.rpc('save_quarterly_draft_v2', {
+            p_user_id: identity.userId, p_user_name: draftUserName,
+            p_year: identity.year, p_quarter: identity.quarter, p_tab: identity.tab,
+            p_draft_data: packDraft(payload), p_expected_revision: expectedRevision,
+          });
+          if (error) throw error;
+          const ack = Array.isArray(data) ? data[0] : data;
+          return { revision: Number(ack?.revision), updatedAt: ack?.updated_at };
+        },
+      }, isPreview || isImpersonating || !draftUserId ? null : storage);
+      stores.set(key, store);
+      return store;
+    }
+    return { GradeA: get('GradeA'), GradeB: get('GradeB'), BP: get('BP') };
+  }, [draftUserId, draftUserName, isImpersonating, isPreview, storage, stores, submitQuarter, submitYear, userRole]);
+  const draftStore = draftStores[currentTab];
+  const observedDrafts = React.useMemo(() => observeDraftStores(draftStores), [draftStores]);
+  const draftSnapshots = React.useSyncExternalStore(observedDrafts.subscribe, observedDrafts.getSnapshot, observedDrafts.getSnapshot);
+  const draftSnapshot = draftSnapshots[currentTab];
   const legacyReference = draftSnapshot.quarantined ? null : draftSnapshot.historical;
   const referencePreferenceKey = legacyReference ? legacyReferencePreferenceKey(draftStore.identity, legacyReference) : null;
   // Ignoring a reference is a display choice, independent of the old-tab editing acknowledgement.
@@ -610,38 +651,114 @@ export function QuarterlyUpdateWorkspace() {
   const saveState = submitting ? 'submitting' : draftSnapshot.error ? 'error' : draftSnapshot.saving ? 'saving' : draftSnapshot.dirty ? (draftSnapshot.locallyPersisted ? 'staged' : 'unsaved') : draftSnapshot.loaded && draftSnapshot.updatedAt ? 'saved' : 'idle';
 
   React.useEffect(() => {
-    if (!draftUserId || !periodReady || !scopeReady) return;
+    if (periodMismatch || allMode || !draftUserId || !periodReady || !scopeReady) return;
     void draftStore.load();
     return () => draftStore.cancelLoad();
-  }, [draftStore, draftUserId, periodReady, scopeReady]);
+  }, [periodMismatch, allMode, draftStore, draftUserId, periodReady, scopeReady]);
 
+  const overrideCandidates = React.useMemo(() => {
+    if (allMode || isPreview || isImpersonating || !periodReady || !scopeReady || !canWriteBusinessData(userRole)) return [];
+    const projects = new Map(myBuildings.map(project => [`${project._isFutureSupply ? 'future' : 'regular'}:${project.id}`, project]));
+    return formalRows.flatMap(row => {
+      if (row.submission_source !== 'admin_override' || typeof row.id !== 'string') return [];
+      const kind = row.building_id ? 'regular' as const : 'future' as const;
+      const id = row.building_id ?? row.future_supply_id;
+      const project = projects.get(`${kind}:${id}`);
+      if (!project) return [];
+      return [{ id, kind, row, tab: project._category as DraftTab, legacyId: project._assignmentId, name: project.name ?? project['写字楼名称'] }];
+    });
+  }, [allMode, formalRows, isImpersonating, isPreview, myBuildings, periodReady, scopeReady, userRole]);
+  const overrideTabs = React.useMemo(() => Array.from(new Set(overrideCandidates.map(change => change.tab))), [overrideCandidates]);
+  React.useEffect(() => {
+    if (periodMismatch || !draftUserId) return;
+    const background = overrideTabs.filter(tab => tab !== currentTab && !draftStores[tab].getSnapshot().loaded);
+    for (const tab of background) void draftStores[tab].load();
+    return () => { for (const tab of background) draftStores[tab].cancelLoad(); };
+  }, [currentTab, draftStores, draftUserId, overrideTabs, periodMismatch]);
+  const staleOverrides = overrideCandidates.flatMap(change => {
+    const { loaded, quarantined, conflict, remoteMissing, payload } = draftSnapshots[change.tab];
+    if (!loaded || quarantined || conflict || remoteMissing) return [];
+    const { kind, id, row, legacyId } = change;
+    const before = payload[kind][id] ?? (legacyId ? payload[kind][legacyId] : undefined);
+    if (!before || payload.acknowledgedOverrideIds?.[id] === row.id) return [];
+    const after = formalDraft(row);
+    const diffs = draftFields.filter(column => String(before[column.field] ?? '') !== String(after[column.field] ?? ''));
+    return [{ ...change, before, after, diffs }];
+  });
+  const conflictPending = staleOverrides.length > 0;
+  const waitingOverrideTabs = overrideTabs.filter(tab => !draftSnapshots[tab].loaded);
+  const overrideScanPending = waitingOverrideTabs.length > 0;
+  const failedOverrideTabs = waitingOverrideTabs.filter(tab => draftSnapshots[tab].error);
+  const overrideScanLoading = waitingOverrideTabs.length > failedOverrideTabs.length;
+  const showOverrideDialog = conflictPending && !overrideScanLoading;
+  const otherPendingDrafts = DRAFT_TABS.filter(tab => tab !== currentTab && draftSnapshots[tab].dirty);
+  const otherDraftSaveErrors = otherPendingDrafts.filter(tab => draftSnapshots[tab].error);
+  const resolveOverride = (change: typeof staleOverrides[number], sync: boolean) => {
+    const store = draftStores[change.tab];
+    if (!store.acknowledgeOverride(change.kind, change.id, change.row.id, sync ? change.after : undefined, change.legacyId)) {
+      setSubmitError('本机无法保存原草稿，请先导出备份。');
+      return;
+    }
+    if (!queuedDraftSaves.current.has(store)) queuedDraftSaves.current.set(store, 'save');
+    setSubmitError(null);
+    window.requestAnimationFrame(() => overrideActions.current?.querySelector('button')?.focus());
+  };
   const manualSave = React.useCallback(async () => {
-    if (!scopeReady || referencePending) return false;
-    if (!periodReady || !editingAcknowledged || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return false;
+    if (periodMismatch || allMode || conflictPending || overrideScanPending || formalWriteBlocked || !scopeReady || referencePending) return false;
+    if (!periodReady || !isDraftOperator(draftUserId) || !editingAcknowledged || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return false;
     return draftStore.flush();
-  }, [draftStore, editingAcknowledged, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
+  }, [periodMismatch, allMode, conflictPending, overrideScanPending, formalWriteBlocked, draftStore, draftUserId, editingAcknowledged, isDraftOperator, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
 
   React.useEffect(() => {
-    if (!scopeReady || !periodReady || referencePending || !editingAcknowledged || !draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return;
-    let nextAttemptAt = Date.now() + 2_000;
+    if (!scopeReady || !periodReady || periodMismatch || allMode || referencePending || formalWriteBlocked || conflictPending
+      || overrideScanPending || !editingAcknowledged || !draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return;
+    const scopeStores = Object.values(draftStores);
+    const nextAttempt = new Map<QuarterlyDraftStore, number>();
+    let ticks = 0;
     let stopped = false;
+    const canRetry = () => !stopped && isDraftOperator(draftUserId) && !submissionLock.current && navigator.onLine !== false;
     const retry = async (online = false) => {
-      const snapshot = draftStore.getSnapshot();
-      if (stopped || navigator.onLine === false || snapshot.quarantined || snapshot.saving || snapshot.conflict || snapshot.remoteMissing || (!snapshot.dirty && !snapshot.error)) return;
-      if (!online && Date.now() < nextAttemptAt) return;
-      await manualSave();
-      const failures = draftStore.getSnapshot().retryCount;
-      nextAttemptAt = Date.now() + (failures ? Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5)) : 2_000);
+      if (!canRetry()) return;
+      await Promise.all(scopeStores.map(async store => {
+        const snapshot = store.getSnapshot();
+        const queued = queuedDraftSaves.current.get(store);
+        if (store !== draftStore && !queued) return;
+        if (!snapshot.dirty && !snapshot.error) queuedDraftSaves.current.delete(store);
+        if (activeDraftRetries.current.has(store)) return;
+        if (snapshot.quarantined || snapshot.saving || snapshot.conflict || snapshot.remoteMissing || (!snapshot.dirty && !snapshot.error)) return;
+        if (!online && Date.now() < (nextAttempt.get(store) ?? 0)) return;
+        activeDraftRetries.current.add(store);
+        try {
+          if (queued === 'verify') {
+            // A draft can change remotely while its category is waiting.
+            await store.load();
+            if (!canRetry()) return;
+            const verified = store.getSnapshot();
+            if (!verified.loaded || verified.error || verified.quarantined || verified.conflict || verified.remoteMissing) return;
+            if (verified.dirty) queuedDraftSaves.current.set(store, 'save');
+            nextAttempt.delete(store);
+            // Let the override scan observe the verified snapshot before writing.
+            return;
+          }
+          if (canRetry()) await store.flush();
+        } finally {
+          const current = store.getSnapshot();
+          if (!current.dirty && !current.error) queuedDraftSaves.current.delete(store);
+          const delay = current.retryCount ? Math.min(60_000, 2_000 * 2 ** Math.min(current.retryCount - 1, 5)) : 2_000;
+          if (queued !== 'verify' || current.error) nextAttempt.set(store, Date.now() + delay);
+          activeDraftRetries.current.delete(store);
+        }
+      }));
     };
     // Stable cadence: typing must not keep postponing autosave indefinitely.
-    const timer = window.setInterval(() => { void retry(); }, 1_000);
+    const timer = window.setInterval(() => { if (++ticks >= 2) void retry(); }, 1_000);
     const online = () => { void retry(true); };
     window.addEventListener('online', online);
     return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', online); };
-  }, [draftStore, draftUserId, editingAcknowledged, isImpersonating, isPreview, manualSave, periodReady, referencePending, scopeReady, userRole]);
+  }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
 
   React.useEffect(() => {
-    const hasUnsaved = () => Array.from(stores.current.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving);
+    const hasUnsaved = () => Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving);
     const beforeUnload = (event: BeforeUnloadEvent) => { if (hasUnsaved() || submissionLock.current) { event.preventDefault(); event.returnValue = ''; } };
     const guardLink = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
@@ -651,18 +768,22 @@ export function QuarterlyUpdateWorkspace() {
     window.addEventListener('beforeunload', beforeUnload);
     document.addEventListener('click', guardLink, true);
     return () => { window.removeEventListener('beforeunload', beforeUnload); document.removeEventListener('click', guardLink, true); };
-  }, []);
+  }, [stores]);
 
-  const switchTab = async (nextTab: string) => {
+  const switchTab = async (nextTab: DraftTab) => {
     if (nextTab === currentTab || tabSwitchLock.current || submissionLock.current) return;
     tabSwitchLock.current = true;
     try {
       // Read-only navigation must not require a write the user cannot perform.
       // Each category keeps its scoped controller and durable recovery copy.
-      const canSave = periodReady && !referencePending && editingAcknowledged && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && !draftSnapshot.quarantined;
-      if (canSave && (draftStore.getSnapshot().dirty || draftStore.getSnapshot().saving) && !await manualSave()) return;
+      const canSave = periodReady && scopeReady && isDraftOperator(draftUserId) && editingAcknowledged
+        && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && !draftSnapshot.quarantined;
+      const safeToSaveOnSwitch = canSave && !referencePending && !conflictPending && !overrideScanPending && !formalWriteBlocked;
+      const outgoingDraft = draftStore.getSnapshot();
+      if (safeToSaveOnSwitch && (outgoingDraft.dirty || outgoingDraft.saving) && !await manualSave()) return;
+      if (canSave && formalWriteBlocked && outgoingDraft.dirty) queuedDraftSaves.current.set(draftStore, 'verify');
       setValidationScope('');
-      setCurrentTab(nextTab);
+      setTabSelection({ tab: nextTab, targetKey });
       setCompletionNotice(null);
       setSubmitError(null);
     } finally { tabSwitchLock.current = false; }
@@ -700,7 +821,10 @@ export function QuarterlyUpdateWorkspace() {
           if (seen.has(key)) return false;
           seen.add(key); return true;
         });
-        if (!cancelled) setFormalRows(latest);
+        if (!cancelled) {
+          setFormalRows(latest);
+          setVerifiedFormalScope(formalReadScope);
+        }
       } catch { if (!cancelled) setFormalError('提交记录加载失败，请重试。'); }
       finally { if (!cancelled) setFormalLoading(false); }
     })();
@@ -712,7 +836,7 @@ export function QuarterlyUpdateWorkspace() {
       .then((rows) => { if (!cancelled) setFormalProvenance(Object.fromEntries(rows.map((row) => [`${row.entity_kind}:${row.submission_id}`, row.source]))); })
       .catch(() => { if (!cancelled) setProvenanceError('提交来源暂不可用。'); });
     return () => { cancelled = true; controller.abort(); };
-  }, [draftUserId, formalRefresh, isPreview, periodReady, scopeReady, submitQuarter, submitYear]);
+  }, [draftUserId, formalReadScope, isPreview, periodReady, scopeReady, submitQuarter, submitYear]);
 
   const canExportRecovery = scopeReady && periodReady && Boolean(draftUserId) && !isImpersonating;
   const exportRecovery = () => {
@@ -727,7 +851,7 @@ export function QuarterlyUpdateWorkspace() {
         }
       } catch { /* Export the in-memory version even if storage is blocked. */ }
     }
-    const content = { account: draftUserId, year: submitYear, quarter: submitQuarter, category: currentTab, local: draftStore.getSnapshot(), formal: categoryFormalRows, localVersions };
+    const content = { account: draftUserId, year: submitYear, quarter: submitQuarter, category: currentTab, local: draftStore.getSnapshot(), categoryDrafts: draftSnapshots, formal: categoryFormalRows, localVersions };
     const url = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
     const link = document.createElement('a'); link.href = url; link.download = `quarterly-recovery-${submitYear}-Q${submitQuarter}-${currentTab}.json`; link.click(); URL.revokeObjectURL(url);
   };
@@ -746,7 +870,6 @@ export function QuarterlyUpdateWorkspace() {
 
   const filteredBuildings = myBuildings.filter((building: any) => building._category === currentTab);
   const mobileScope = `${draftUserId}:${submitYear}:${submitQuarter}:${currentTab}`;
-  const projectKey = (building: any) => building._isFutureSupply ? `future:${building._assignmentId ?? building.id}` : `building:${building.id}`;
   const categoryProjects = new Map(filteredBuildings.map(building => [
     `${building._isFutureSupply ? 'future' : 'regular'}:${building.id}`, building,
   ]));
@@ -761,14 +884,15 @@ export function QuarterlyUpdateWorkspace() {
     historicalPayload[kind][building.id] = row;
     return [{ building, row }];
   }) : [];
-  const selectedIndex = filteredBuildings.findIndex((building) => projectKey(building) === mobileSelection[mobileScope]);
+  const mobileSelectionScope = JSON.stringify([mobileScope, targetKey]);
+  const selectedIndex = filteredBuildings.findIndex((building) => projectKey(building) === (mobileSelection[mobileSelectionScope] ?? targetRow));
   const mobileIndex = Math.max(0, selectedIndex);
   const mobileBuilding = filteredBuildings[mobileIndex];
   const mobileKey = mobileBuilding ? projectKey(mobileBuilding) : '';
   const notedBuilding = note?.scope === mobileScope ? filteredBuildings.find(building => projectKey(building) === note.project) : undefined;
   const selectMobileProject = (index: number) => {
     const building = filteredBuildings[index];
-    if (building) setMobileSelection((selection) => ({ ...selection, [mobileScope]: projectKey(building) }));
+    if (building) setMobileSelection((selection) => ({ ...selection, [mobileSelectionScope]: projectKey(building) }));
   };
   React.useEffect(() => {
     if (mobileScrollRef.current) mobileScrollRef.current.scrollTop = 0;
@@ -789,7 +913,7 @@ export function QuarterlyUpdateWorkspace() {
   const submittedCount = categoryFormalRows.length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
   const incompleteBuildings = filteredBuildings.filter((building: any) => !isQuarterlyRowComplete(rowState(building)));
-  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
+  const readOnly = !canWriteBusinessData(userRole) || isPreview || isImpersonating || periodMismatch || conflictPending || overrideScanPending || !periodReady || referencePending || !editingAcknowledged || submitting || !scopeReady || Boolean(draftSnapshot.quarantined);
   const periodLag = React.useMemo(() => assessSubmissionPeriodLag(submitYear, submitQuarter, now), [now, submitQuarter, submitYear]);
   const hasUnsentDraft = !formalLoading && !formalError && filledDraftCount > 0 && submittedCount === 0;
   const showFormalRestoreBanner = draftSnapshot.loaded && !formalLoading && !formalError && submittedCount > 0 && filledDraftCount === 0 && !draftSnapshot.conflict && !draftSnapshot.remoteMissing && !draftSnapshot.quarantined;
@@ -861,7 +985,7 @@ export function QuarterlyUpdateWorkspace() {
   }, [draftStore, isImpersonating, isPreview, storage]);
 
   const hasPendingSubmission = Boolean(attemptState.attempt?.hasPending());
-  const canRetrySubmission = scopeReady && periodReady && currentUser?.id === draftUserId
+  const canRetrySubmission = !periodMismatch && !formalWriteBlocked && !conflictPending && !overrideScanPending && scopeReady && periodReady && currentUser?.id === draftUserId
     && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
     rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
@@ -894,6 +1018,12 @@ export function QuarterlyUpdateWorkspace() {
       if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
       const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
       const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
+      const override = categoryFormalRows.find(r => r.submission_source === 'admin_override' && (building._isFutureSupply ? r.future_supply_id : r.building_id) === building.id);
+      if (override) {
+        const acknowledged = snapshot.acknowledgedOverrideIds?.[building.id];
+        if (!acknowledged || acknowledged !== override.id) throw new Error('请先核对管理员修改后再提交。');
+        Object.assign(payload,{seen_override_id:acknowledged});
+      }
       if (building._isFutureSupply) futureRows.push({ ...payload, future_supply_id: building.id });
       else regularRows.push({ ...payload, building_id: building.id });
     }
@@ -903,7 +1033,7 @@ export function QuarterlyUpdateWorkspace() {
 
   const executeSubmit = async () => {
     const retryPending = hasPendingSubmission && canRetrySubmission;
-    if (submissionLock.current || (readOnly && !retryPending) || revealErrors()) return;
+    if (submissionLock.current || formalWriteBlocked || (readOnly && !retryPending) || revealErrors()) return;
     submissionLock.current = true;
     setShowIncompleteDialog(false);
     setSubmitting(true);
@@ -941,13 +1071,18 @@ export function QuarterlyUpdateWorkspace() {
       });
       if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
+      if ((error as {message?:string})?.message === 'quarterly_override_conflict') {
+        setFormalRefresh(value=>value+1);
+        setSubmitError('管理员已更新本楼数据，请核对新版后重新提交。');
+        return;
+      }
       const message = error instanceof Error ? error.message : String((error as { message?: string })?.message ?? '未知错误');
       setSubmitError(attemptState.attempt?.hasPending() ? `提交未确认：${message}。草稿已保留；重试会核验原请求，避免重复写入。` : `提交未完成：${message}。草稿已保留，请修正后重新提交。`);
     } finally { submissionLock.current = false; setSubmitting(false); }
   };
 
   const submitData = async () => {
-    if (readOnly || submissionLock.current) return;
+    if (readOnly || formalWriteBlocked || submissionLock.current) return;
     if (revealErrors()) return;
     setValidationScope('');
     if (incompleteBuildings.length > 0 && !hasPendingSubmission) { setShowIncompleteDialog(true); return; }
@@ -968,9 +1103,7 @@ export function QuarterlyUpdateWorkspace() {
     for (const building of filteredBuildings) {
       const row = categoryFormalRows.find((item) => building._isFutureSupply ? item.future_supply_id === building.id : item.building_id === building.id);
       if (!row) continue;
-      const draft: QuarterlyDraftRow = {};
-      Object.assign(draft, restoreQuarterlyNotes(String(row.notes ?? '')));
-      for (const [field, column] of Object.entries({ qQuote: 'asking_rent', qProp: 'management_fee', qFace: 'face_rent', qFree: 'rent_free_period', qVacArea: 'vacant_area', qOwner: 'owner', qPropMan: 'property_management' })) draft[field] = row[column] == null ? '' : String(row[column]);
+      const draft = formalDraft(row);
       payload[building._isFutureSupply ? 'future' : 'regular'][building.id] = draft;
     }
     if (!draftStore.replaceFromFormal(payload)) setSubmitError('本机恢复版本无法保存。请先导出草稿，再尝试载入正式记录。');
@@ -1015,7 +1148,19 @@ export function QuarterlyUpdateWorkspace() {
     return <QuarterlyStateShell><LoadingState rows={0} label="正在加载季度填报任务" /></QuarterlyStateShell>;
   }
 
-  if (assignedBuildingIds.length === 0 && futureSupplyAssignments.length === 0) {
+  if (userRole==='admin' && !isPreview && !isImpersonating && !permissions.active && (noTasks || searchParams.get('mode')==='all'))
+    return <QuarterlyStateShell><LoadingState rows={0} label="正在核对管理员权限"/></QuarterlyStateShell>;
+  if (periodMismatch) return <QuarterlyStateShell>
+    <div role="alert" className="mx-auto max-w-xl space-y-3 border-l-4 border-amber-600 bg-amber-50 p-5 text-amber-950">
+      <h2 className="text-lg font-semibold">季度不一致，已停止直改</h2>
+      <p>{sourcePeriod ? `来源季度为 ${sourcePeriod.year} Q${sourcePeriod.quarter}` : '链接缺少有效来源季度'}，当前开放季度为 {submitYear} Q{submitQuarter}。</p>
+      <a className="inline-block py-2 font-medium text-[#003e7e] underline" href={editReturnPath(searchParams)}>返回填报管理</a>
+    </div>
+  </QuarterlyStateShell>;
+  if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
+    actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
+  if (admin && noTasks) return <div><AppHeader title="季度数据填报" homeHref="/"/><AdminScope/><p className="p-5 text-sm">当前没有指派给您的楼宇。</p></div>;
+  if (noTasks) {
     return (
       <QuarterlyStateShell>
         <EmptyState title="暂无填报任务" description={isPreview ? `${previewUserName} 当前没有分配到本季度的填报任务。` : '目前没有分配给您的填报任务，请联系管理员。'} />
@@ -1036,17 +1181,36 @@ export function QuarterlyUpdateWorkspace() {
               </button>
             ) : <Badge tone="brand">{submitYear} Q{submitQuarter}</Badge>}
           </span>}
-          status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `管理员预览 · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
+          status={<span className="text-[13px] text-[var(--cd-color-text-secondary)]">{isPreview ? `${userRole === 'admin' || isImpersonating ? '管理员预览' : '只读预览'} · ${previewUserName}` : `${matchName} · ${TAB_LABELS[currentTab]}`}</span>}
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">管理员预览模式：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
+        {admin && <AdminScope/>}
+        {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
       <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"
-        footer={<Button onClick={() => setShowPeriodLag(false)}>知道了</Button>}>
+        footer={<>{admin && <Link href="/admin?section=submissions">进入填报管理 →</Link>}<Button onClick={() => setShowPeriodLag(false)}>知道了</Button></>}>
         <p className="text-sm leading-relaxed text-zinc-700">当前已进入 {periodLag.calendarYear} Q{periodLag.calendarQuarter} 填报窗口，系统仍在 {submitYear} Q{submitQuarter}。请联系管理员切换后再填报。</p>
       </Dialog>
 
+      <Dialog open={showOverrideDialog} onOpenChange={() => {}} dismissible={false} size="lg"
+        title={staleOverrides.length > 1 ? `管理员已更新 ${staleOverrides.length} 栋楼的数据` : '管理员已更新本楼数据，是否同步新版'}
+        footer={canExportRecovery ? <Button variant="ghost" onClick={exportRecovery}>导出草稿备份</Button> : undefined}>
+        <div ref={overrideActions}>
+        {staleOverrides.map(change => <section key={`${change.kind}:${change.id}`} aria-label={change.name}
+          className="space-y-2 border-b border-slate-200 py-4 text-sm first:pt-0 last:border-b-0">
+          <h3 className="break-words text-base font-semibold text-slate-900">{change.name} · {TAB_LABELS[change.tab]}</h3>
+          <p className="break-words text-slate-700">{[change.row.actual_operator_name, formatShanghaiDateTime(change.row.created_at)].filter(Boolean).join(' · ')}</p>
+          <p className="font-medium text-slate-700">{change.diffs.length ? '原草稿 → 管理员新版' : '填报字段一致，请确认已核对本次修改。'}</p>
+          {change.diffs.map(({ field, label }) => <p key={field} className="break-words">{label}　{String(change.before[field] ?? '') || '—'} → {String(change.after[field] ?? '') || '—'}</p>)}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button variant="secondary" onClick={() => resolveOverride(change, false)}>保留草稿核对</Button>
+            <Button onClick={() => resolveOverride(change, true)}>同步管理员新版</Button>
+          </div>
+        </section>)}
+        </div>
+        {submitError && <p role="alert">{submitError}</p>}
+      </Dialog>
       {!readOnly && batch?.scope === mobileScope && <QuarterlyBatchEditor
         initial={batch} rows={filteredBuildings.map(building => ({ name: projectLabel(building), values: BATCH_COLUMNS.map(({ field }) => String(rowState(building)[field] ?? '')) }))}
         onClose={() => setBatch(null)} onApply={applyBatch} />}
@@ -1071,7 +1235,7 @@ export function QuarterlyUpdateWorkspace() {
 
       <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-zinc-200 bg-white px-3 py-1.5 sm:px-5">
         <div className="flex items-center gap-1">
-          {(['GradeA', 'GradeB', 'BP'] as const).map((tab) => (
+          {DRAFT_TABS.map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1108,6 +1272,20 @@ export function QuarterlyUpdateWorkspace() {
       {referenceStatus !== 'ready' && <p role="status" className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px] text-zinc-600 sm:px-5">
         {referencePending ? '正在读取历史参考，暂时只读。' : '历史参考暂不可用，按已有楼宇资料显示。'}
       </p>}
+      {overrideScanPending && !showOverrideDialog && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm text-slate-700 sm:px-5">
+        {failedOverrideTabs.length ? <>
+          <p role="alert">{failedOverrideTabs.map(tab => TAB_LABELS[tab]).join('、')}草稿暂未读取，请重试后核对管理员修改。</p>
+          <Button variant="secondary" onClick={() => { for (const tab of failedOverrideTabs) void draftStores[tab].load(); }}>重试读取草稿</Button>
+        </> : <p role="status">正在核对管理员修改…</p>}
+      </div>}
+      {formalError && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm text-amber-900 sm:px-5">
+        <p role="alert">本季度提交记录暂不可用，核对管理员修改后可保存或提交。</p>
+        <Button variant="secondary" onClick={() => setFormalRefresh(value => value + 1)}>重试读取提交记录</Button>
+      </div>}
+      {otherPendingDrafts.length > 0 && !isPreview && !isImpersonating && canWriteBusinessData(userRole) && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200 bg-white px-3 py-2 text-sm text-amber-900 sm:px-5">
+        <p role="status">{otherPendingDrafts.map(tab => TAB_LABELS[tab]).join('、')}草稿待同步。</p>
+        {otherDraftSaveErrors.map(tab => <Button variant="secondary" key={tab} onClick={() => { void switchTab(tab); }}>查看{TAB_LABELS[tab]}草稿</Button>)}
+      </div>}
 
       {(draftSnapshot.error || (draftSnapshot.localError && !isPreview && !isImpersonating) || attemptState.error || hasPendingSubmission) && <section className="shrink-0 border-b border-zinc-200 bg-white px-3 py-2 text-[13px]" aria-label="填报提示">
         {draftSnapshot.error && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.error}</div>}
@@ -1157,7 +1335,7 @@ export function QuarterlyUpdateWorkspace() {
             if (window.confirm('清除此分类已保存的本机备份？')) draftStore.clearAcknowledgedLocalCopy();
           }}>清除此分类的本机备份</button>}
           {!readOnly && <button type="button" className="ml-3 mt-2 underline" onClick={() => {
-            if (Array.from(stores.current.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving)) { setSubmitError('仍有未同步修改，请先保存或导出，不能清除恢复副本。'); return; }
+            if (Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving)) { setSubmitError('仍有未同步修改，请先保存或导出，不能清除恢复副本。'); return; }
             try {
               const inspection = inspectAccountRecovery(window.localStorage, draftUserId);
               if (inspection.status === 'invalid') { setSubmitError('无法确认本机恢复副本状态，未执行清除。请先导出并检查异常副本。'); return; }
@@ -1196,7 +1374,7 @@ export function QuarterlyUpdateWorkspace() {
             <div className="shrink-0 border-b border-zinc-200 px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <ValidationMessage severity="error">{submitError}</ValidationMessage>
-                {!hasPendingSubmission && !readOnly && <button onClick={() => { void submitData(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>}
+                {!hasPendingSubmission && !readOnly && !formalWriteBlocked && <button onClick={() => { void submitData(); }} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[13px] font-semibold text-rose-700">重试提交</button>}
               </div>
             </div>
           )}
@@ -1233,7 +1411,10 @@ export function QuarterlyUpdateWorkspace() {
                   const defaultPm = isFuture ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || '');
 
                   return (
-                    <tr data-batch-row={index} key={`${isFuture ? 'future' : 'building'}-${building.id}`} className={`border-b border-zinc-100 hover:bg-zinc-50/70 ${isFuture ? 'bg-amber-50/40' : ''}`}>
+                    <tr data-batch-row={index} key={`${isFuture ? 'future' : 'building'}-${building.id}`}
+                      ref={projectKey(building) === targetRow ? targetRowRef : undefined}
+                      aria-current={projectKey(building) === targetRow || undefined}
+                      className={`border-b border-zinc-100 hover:bg-zinc-50/70 ${isFuture ? 'bg-amber-50/40' : ''} aria-current:outline-2 aria-current:-outline-offset-2 aria-current:outline-sky-700`}>
                       <td className="px-2 py-1.5 text-center text-zinc-400">{index + 1}</td>
                       <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{referenceNote && <span className="block font-normal text-zinc-600">{referenceNote}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[13px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
                       <td className="px-2 py-1.5 text-zinc-600">{String(submarket)}</td>
@@ -1359,8 +1540,8 @@ export function QuarterlyUpdateWorkspace() {
                 </span>
               )}
             >
-              {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={saveState === 'saving' || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:px-3"><Save size={13} aria-hidden="true" className="hidden sm:block" /> 保存草稿</button>}
-              {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#003e7e] px-2.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50 sm:px-3.5">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
+              {!readOnly && <button type="button" onClick={() => { void manualSave(); }} disabled={formalWriteBlocked || saveState === 'saving' || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-white px-2.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 sm:px-3"><Save size={13} aria-hidden="true" className="hidden sm:block" /> 保存草稿</button>}
+              {!readOnly && !hasPendingSubmission && <button type="button" onClick={() => { void submitData(); }} disabled={formalWriteBlocked || submitting} className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-md bg-[#003e7e] px-2.5 text-[13px] font-semibold text-white hover:bg-[#003566] disabled:opacity-50 sm:px-3.5">{submitting ? <RotateCcw size={13} className="animate-spin" /> : null}{submitting ? '提交中…' : '提交当前分类'}</button>}
               {needsEditingConfirmation && !referencePending && <Button onClick={confirmEditing}>开始填写</Button>}
               {readOnly && (!needsEditingConfirmation || referencePending) && <span className="text-[13px] font-medium text-zinc-600">{userRole === 'viewer' ? '只读模式' : isImpersonating ? '模拟模式' : isPreview ? '预览模式' : referencePending ? '等待历史参考' : '暂时无法编辑'}</span>}
             </DataEntryToolbar>
@@ -1369,7 +1550,7 @@ export function QuarterlyUpdateWorkspace() {
       </main>
 
       <Dialog
-        open={Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)}
+        open={!conflictPending && !overrideScanPending && Boolean(draftSnapshot.conflict || draftSnapshot.remoteMissing)}
         onOpenChange={() => {}}
         title="草稿版本冲突"
         description="其他页面更新了草稿。请核对两份修改后选择要继续使用的版本。"
@@ -1394,7 +1575,7 @@ export function QuarterlyUpdateWorkspace() {
         footer={(
           <>
             <Button variant="secondary" onClick={() => setShowIncompleteDialog(false)}>去补充</Button>
-            <Button onClick={() => { void executeSubmit(); }}>提交已填数据</Button>
+            <Button disabled={formalWriteBlocked} onClick={() => { void executeSubmit(); }}>提交已填数据</Button>
           </>
         )}
       >

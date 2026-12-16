@@ -1,7 +1,7 @@
 import type { QuarterlyDraftRow } from './quarterlyDataEntry';
 
 export interface DraftIdentity { userId: string; year: number; quarter: number; tab: string }
-export interface DraftPayload { regular: Record<string, QuarterlyDraftRow>; future: Record<string, QuarterlyDraftRow> }
+export interface DraftPayload { acknowledgedOverrideIds?: Record<string,string>; regular: Record<string, QuarterlyDraftRow>; future: Record<string, QuarterlyDraftRow> }
 export interface RemoteDraft { payload: DraftPayload; revision: number; updatedAt: string; year: number; quarter: number; periodConfirmed?: boolean }
 export interface DraftTransport {
   read: () => Promise<RemoteDraft | null>;
@@ -66,17 +66,22 @@ function validRows(value: unknown): boolean {
     && Object.values(row).every((field) => field == null || typeof field === 'string'
       || (typeof field === 'number' && Number.isFinite(field))));
 }
+function validAcknowledgements(value: unknown): value is Record<string,string> | undefined {
+  return value === undefined || (isRecord(value) && Object.values(value).every(id => typeof id === 'string' && !!id));
+}
 export function unpackDraft(value: unknown): DraftPayload {
   if (value == null) return EMPTY();
   if (!isRecord(value)) throw new InvalidDraftPayloadError(value);
-  const { __futureSupply__ } = value;
-  const regular = Object.fromEntries(Object.entries(value).filter(([key]) => key !== '__futureSupply__' && key !== '__quarterly_meta__'));
+  const { __futureSupply__, __acknowledgedOverrideIds__: acknowledgedOverrideIds } = value;
+  if (!validAcknowledgements(acknowledgedOverrideIds)) throw new InvalidDraftPayloadError(value);
+  const regular = Object.fromEntries(Object.entries(value).filter(([key]) => key !== '__futureSupply__' && key !== '__acknowledgedOverrideIds__' && key !== '__quarterly_meta__'));
   // Legacy null future maps represent no future entries; row values never do.
   const future = __futureSupply__ == null ? {} : __futureSupply__;
   if (!validRows(regular) || !validRows(future)) throw new InvalidDraftPayloadError(value);
-  return { regular: regular as DraftPayload['regular'], future: future as DraftPayload['future'] };
+  return { ...(acknowledgedOverrideIds && { acknowledgedOverrideIds }), regular: regular as DraftPayload['regular'], future: future as DraftPayload['future'] };
 }
-export const packDraft = (payload: DraftPayload) => ({ ...payload.regular, __futureSupply__: payload.future });
+export const packDraft = (payload: DraftPayload) => ({ ...payload.regular, __futureSupply__: payload.future,
+  ...(payload.acknowledgedOverrideIds && { __acknowledgedOverrideIds__: payload.acknowledgedOverrideIds }) });
 
 /** One controller per account/quarter/category. No auth tokens are persisted. */
 export class QuarterlyDraftStore {
@@ -99,7 +104,7 @@ export class QuarterlyDraftStore {
       this.lastPersisted = raw ?? null;
       if (raw) {
         const cached = JSON.parse(raw) as CachedDraft;
-        if (cached.version !== 1 || draftCacheKey(cached.identity) !== this.key || !validRows(cached.payload?.regular) || !validRows(cached.payload?.future) || !Number.isSafeInteger(cached.revision)) throw new Error('invalid_cache');
+        if (cached.version !== 1 || draftCacheKey(cached.identity) !== this.key || !validAcknowledgements(cached.payload?.acknowledgedOverrideIds) || !validRows(cached.payload?.regular) || !validRows(cached.payload?.future) || !Number.isSafeInteger(cached.revision)) throw new Error('invalid_cache');
         // Only acknowledged copies expire. Unsynced work never expires silently.
         if (!cached.dirty && Date.now() - cached.cachedAt > 30 * 86400_000) storage?.removeItem(this.key);
         else this.snapshot = { ...this.snapshot, payload: cached.payload, revision: cached.revision, dirty: cached.dirty, locallyPersisted: true, updatedAt: cached.updatedAt };
@@ -156,7 +161,7 @@ export class QuarterlyDraftStore {
   }
   editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: QuarterlyDraftRow[string]; legacyId?: string }>) {
     if (this.snapshot.quarantined || !cells.length) return;
-    const next = { regular: { ...this.snapshot.payload.regular }, future: { ...this.snapshot.payload.future } };
+    const next = { ...this.snapshot.payload, regular: { ...this.snapshot.payload.regular }, future: { ...this.snapshot.payload.future } };
     for (const { kind, id, field, value, legacyId } of cells) {
       const rows = next[kind];
       rows[id] = { ...(legacyId ? rows[legacyId] : {}), ...rows[id], [field]: value };
@@ -168,6 +173,20 @@ export class QuarterlyDraftStore {
     this.publish({ payload: next, dirty: true, locallyPersisted: false });
     // Persist the entire paste as one edit so reload cannot see a partial range.
     this.persist();
+  }
+  acknowledgeOverride(kind: 'regular' | 'future', id: string, overrideId: string, replacement?: QuarterlyDraftRow, legacyId?: string) {
+    if (this.snapshot.quarantined || this.snapshot.conflict || this.snapshot.remoteMissing || !overrideId) return false;
+    const payload = copy(this.snapshot.payload);
+    payload.acknowledgedOverrideIds = { ...payload.acknowledgedOverrideIds, [id]: overrideId };
+    if (replacement) {
+      payload[kind][id] = replacement;
+      if (legacyId && legacyId !== id) delete payload[kind][legacyId];
+      return this.replaceFromFormal(payload);
+    }
+    this.editVersion++;
+    this.publish({ payload, dirty:true, locallyPersisted:false });
+    this.persist();
+    return true;
   }
   replaceFromFormal(payload: DraftPayload) {
     if (this.snapshot.quarantined) return false;
@@ -281,7 +300,7 @@ export class QuarterlyDraftStore {
     }
     if (!this.preserveVersion('conflict-local', this.snapshot.payload) || !this.preserveVersion('conflict-server', remote)) return false;
     this.editVersion++;
-    this.publish({ payload: choice === 'remote' ? (remote && isCurrentDraft(remote, this.identity) ? remote.payload : EMPTY()) : this.snapshot.payload, revision: remote?.revision ?? 0, dirty: choice === 'local', locallyPersisted: false, conflict: null, remoteMissing: false, error: null, loaded: true });
+    this.publish({ updatedAt: choice === 'remote' ? remote?.updatedAt ?? null : this.snapshot.updatedAt, payload: choice === 'remote' ? (remote && isCurrentDraft(remote, this.identity) ? remote.payload : EMPTY()) : this.snapshot.payload, revision: remote?.revision ?? 0, dirty: choice === 'local', locallyPersisted: false, conflict: null, remoteMissing: false, error: null, loaded: true });
     this.persist();
     return true;
   }

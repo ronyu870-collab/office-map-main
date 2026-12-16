@@ -17,6 +17,7 @@ import { planPitchOutline } from '../planner';
 import type { PitchDataPort } from '../server-data';
 import { reusablePitchSlide } from '../team-slides';
 import { layoutPitchPage, pitchCanvas } from '../themes';
+import { auditPitchDeck } from '../visual-audit';
 import type { PitchDeck, PitchSlide } from '../types';
 
 const cover = (id: string, variant: 'full-bleed-hero' | 'editorial-split' = 'full-bleed-hero'): Extract<PitchSlide, { kind: 'cover' }> => ({
@@ -32,6 +33,19 @@ afterEach(() => {
 });
 
 describe('Phase 4 pitch media', () => {
+  it('keeps unverified stock images out of generated property pages, including imported layouts', () => {
+    const slides = (['property-gallery', 'dual-showcase', 'monograph-spread', 'project-highlights'] as const)
+      .map(kind => createSlide(kind, kind, []));
+    const deck = assignDeckMedia({ title: '楼宇比较', themeId: 'warm-atelier', language: 'zh', slides }, { assets: mediaSnapshot });
+    expect(auditPitchDeck(deck).filter(issue => issue.kind === 'missing-photo')).toEqual([]);
+    deck.slides.forEach((slide, index) => {
+      expect(pitchSlideImages(slide).filter(Boolean)).toHaveLength(0);
+      const marks = layoutPitchPage(deck, slide, index).marks;
+      expect(marks.some(mark => mark.kind === 'image' && !mark.logo)).toBe(false);
+      expect(marks.filter(mark => mark.kind === 'text').length).toBeGreaterThan(3);
+    });
+  });
+
   it('embeds all three template backups in PPTX and PDF even when the deck already uses every local photo', async () => {
     const existing = pitchMediaCatalog.map((image, i) => ({ ...cover(`existing-${i}`), image }));
     const gallery = createSlide('property-gallery', 'inserted', []);
@@ -77,7 +91,7 @@ describe('Phase 4 pitch media', () => {
     expect(recommendPitchBlockMedia(deck, slide, 'image', mediaSnapshot, [real])).toEqual({ ...slide, image: real });
     expect(recommendPitchBlockMedia(deck, { ...slide, image: real }, 'image', mediaSnapshot, [])).toBeUndefined();
     const reference = recommendPitchBlockMedia(deck, slide, 'image', mediaSnapshot, []);
-    expect(reference).toMatchObject({ ...slide, image: { src: expect.stringMatching(/^https:/), illustrative: true } });
+    expect(reference).toMatchObject({ ...slide, variant: 'data-only', image: undefined });
     expect(recommendPitchBlockMedia(deck, slide, 'facts.0.value', mediaSnapshot, [real])).toBeUndefined();
   });
 
@@ -145,7 +159,7 @@ describe('Phase 4 pitch media', () => {
     expect(assignDeckMedia(deck, { assets: mediaSnapshot, authorizedUrls: [pitchPhotos.cbd.src] })).toEqual(illustrated);
   });
 
-  it('assigns unique cloud artwork through the normal outline generation and single-page retry entry points', async () => {
+  it('keeps non-office covers geometric through outline generation and single-page retry', async () => {
     vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://phase4generator.supabase.co');
     const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetch);
@@ -158,12 +172,12 @@ describe('Phase 4 pitch media', () => {
     const deck = await generateDeckFromOutline(plan, ports);
     const images = deck.slides.flatMap(pitchSlideImages).flatMap(image => image?.src ?? []);
     expect(images.length).toBeGreaterThanOrEqual(3);
-    expect(images.every(src => src.startsWith(snapshotMediaPrefix))).toBe(true);
+    expect(images.every(src => src.startsWith(snapshotMediaPrefix) || /\/(brand-3d-blue|brand-rings|closing-waves)\.jpg$/.test(src))).toBe(true);
     expect(new Set(images).size).toBe(images.length);
     const first = deck.slides[0];
     const retry = await generateDeckFromOutline(plan, ports, { onlySlideId: first.id, excludeMediaUrls: images });
-    expect(pitchSlideImages(retry.slides[0])[0]?.src).toMatch(/^https:/);
-    expect(images).not.toContain(pitchSlideImages(retry.slides[0])[0]?.src);
+    expect(pitchSlideImages(retry.slides[0])[0]).toEqual(pitchSlideImages(first)[0]);
+    expect(pitchSlideImages(first)[0]?.src).toBe('/brand/colliers/brand-3d-blue.jpg');
   });
 
   it('embeds the same cropped and shaded WebP photo in real PPTX and PDF', async () => {
@@ -279,11 +293,10 @@ it.each([true, false])('keeps authorized property photos in a generated deck wit
     { id: 'spot', kind: 'spotlight', variant: 'photo-left', title: '楼宇精讲', purpose: '核对实景', buildingId: rows[0].id },
   ];
   const deck = await generateDeckFromOutline(plan, ports);
-  expect(readBuildingPhotos).toHaveBeenCalledWith([rows[0].id]);
+  expect(readBuildingPhotos).toHaveBeenCalledWith(rows.map(row => row.id));
   expect(deck.slides.find(slide => slide.id === 'spot')).toMatchObject({ image: { src: unique[0] } });
-  expect(deck.slides.find(slide => slide.id === 'gallery')).toMatchObject({
-    properties: [{ image: { src: unique[alternatives ? 1 : 0] } }, { image: { src: rows[1].photoSrc } }],
-  });
+  expect(deck.slides.find(slide => slide.id === 'gallery')).toMatchObject({ kind: 'comparison' });
+  expect(JSON.stringify(deck)).not.toContain('/fixture-other.webp');
 });
 
 it.each(['pptx', 'pdf'] as const)('applies one 14-second cloud-read budget per %s export and still embeds local backups', async format => {

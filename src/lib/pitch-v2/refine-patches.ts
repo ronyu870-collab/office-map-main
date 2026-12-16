@@ -70,7 +70,7 @@ function existingData(slide: PitchSlide) {
 export function refinePatchEvidence(deck: PitchDeck, scenario: PitchScenario, evidence: readonly string[]) {
   const office = !isNonOfficePitchScenario(scenario);
   const safe = (source: string) => publicPitchModelText(source, office);
-  const sources = [...evidence, ...deck.slides.filter(page => canRestructureRefineSlide(page, deck)).map(existingData)].filter(Boolean).map(safe).filter(Boolean);
+  const sources = [...evidence, ...deck.slides.filter(page => !isRefineSourcePage(page)).map(existingData)].filter(Boolean).map(safe).filter(Boolean);
   const tables = pitchGroundingTables(sources, office);
   const ledger = { ...buildVerifiedFactLedger({ sourceText: sources.join('\n') }), office };
   return { sources, tables, ledger };

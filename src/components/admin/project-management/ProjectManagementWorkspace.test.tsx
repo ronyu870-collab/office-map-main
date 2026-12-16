@@ -88,22 +88,19 @@ afterEach(() => {
 });
 
 describe('项目管理', () => {
-  it('在产品与运营组首位提供项目管理入口，选中后标记当前栏目', async () => {
+  it('在高级维护展开后提供项目管理入口，选中后标记当前栏目', async () => {
     const user = userEvent.setup();
     const { rerender } = render(<AdminSidebar active="operations" />);
-    const system = screen.getByRole('heading', { name: '产品与运营' }).closest('section')!;
+    const toggle = screen.getByRole('button', { name: '高级维护（技术排查）' });
+    const system = toggle.closest('section')!;
+    expect(within(system).queryByRole('button', { name: '项目管理' })).toBeNull();
+    await user.click(toggle);
     const entry = within(system).getByRole('button', { name: '项目管理' });
-    const headingClasses = screen.getAllByRole('heading', { level: 2 }).map(heading => heading.className);
-    expect(new Set(headingClasses).size).toBe(1);
-    expect(headingClasses[0]).toContain('text-xs');
-    expect(headingClasses[0]).toContain('text-[var(--cd-color-text-secondary)]');
-
-    expect(within(system).getAllByRole('button')[0]).toBe(entry);
     await user.click(entry);
     expect(push).toHaveBeenCalledWith('/admin?section=pm');
     rerender(<AdminSidebar active="pm" />);
     expect(entry).toHaveAttribute('aria-current', 'page');
-    expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.className)).toEqual(headingClasses);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('用真实会话令牌加载路线图，失败后可以重试', async () => {

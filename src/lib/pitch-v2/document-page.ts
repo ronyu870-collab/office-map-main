@@ -23,7 +23,7 @@ function metricDetail(text: string) {
 }
 
 function documentItems(blocks: MarkdownBlock[]) {
-  const items: { name: string; body: string; order?: string; pipe?: boolean }[] = [];
+  const items: { name: string; body: string; order?: string; pipe?: boolean; bullet?: boolean }[] = [];
   let active: (typeof items)[number] | undefined;
   for (const block of blocks) {
     if (block.kind === 'table' || block.kind === 'quote') continue;
@@ -34,7 +34,7 @@ function documentItems(blocks: MarkdownBlock[]) {
     } else if (active) {
       active.body = [active.body, block.text].filter(Boolean).join('\n');
     } else {
-      items.push({ name: pair?.[1].trim() ?? '', body: pair?.[3] ?? block.text, order: block.order, pipe: /[|｜]/.test(pair?.[2] ?? '') });
+      items.push({ name: pair?.[1].trim() ?? '', body: pair?.[3] ?? block.text, order: block.order, bullet: block.kind === 'bullet', pipe: /[|｜]/.test(pair?.[2] ?? '') });
     }
   }
   return items;
@@ -42,6 +42,26 @@ function documentItems(blocks: MarkdownBlock[]) {
 
 function documentNote(item: ReturnType<typeof documentItems>[number]) {
   return item.name ? { heading: item.name, body: item.body || '—' } : pitchNoteCopy(item.body);
+}
+
+const sentences = new Intl.Segmenter(['zh-CN', 'en'], { granularity: 'sentence' });
+function keySentences(paragraphs: string[]) {
+  const groups = paragraphs.map(text => [...sentences.segment(text)].map(item => item.segment.trim()).filter(Boolean));
+  // Keep qualifications next to the claim they constrain, even when they
+  // contain no digits themselves. Keep the complete source in speaker notes.
+  const selected = groups.flatMap(group => {
+    const points: string[] = [];
+    for (const sentence of group) {
+      if (points.length && /只计算|仅计算|另列|不计入|不包括|不纳入|统计范围|分母限定|\b(?:excludes?|excluding|denominator)\b/i.test(sentence)) {
+        points[points.length - 1] += ' ' + sentence;
+      } else if (!points.length || /\d|不得|严禁|仅当|除非|未达|不增加|\b(?:unless|must|only if)\b/i.test(sentence)) {
+        points.push(sentence);
+      }
+    }
+    return points;
+  });
+  if (selected.length === 1 && groups.length === 1) return groups[0].slice(0, 3);
+  return selected.length <= 3 ? selected : undefined;
 }
 
 function documentTable(page: MarkdownPage, table: Extract<MarkdownBlock, { kind: 'table' }>, base: DocumentSlideBase, language?: PitchLanguage): PitchSlide {
@@ -53,7 +73,8 @@ function documentTable(page: MarkdownPage, table: Extract<MarkdownBlock, { kind:
   const monetary = columns.some(({ label }) => /费用|金额|租金|物业费|合计|成本|一次性投入|月固定费|\b(?:cost|fees?|rent|amount)\b/i.test(label));
   const sourceNote = monetary && page.amountUnit
     ? pitchCopy(language, `金额单位：${page.amountUnit}`, `Currency unit: ${page.amountUnit}`) : undefined;
-  const description = page.blocks.filter(block => block.kind !== 'table').map(markdownBlockText).filter(visiblePitchCopy).join(' · ');
+  const paragraphs = page.blocks.filter(block => block.kind !== 'table').map(markdownBlockText).filter(visiblePitchCopy);
+  const description = (keySentences(paragraphs) ?? paragraphs).join(' ');
   return {
     ...base, kind: 'comparison', variant: 'matrix-table', rowHeading: header(table.headers[0]),
     columns: columns.length ? columns : [{ key: 'column-0', label: pitchCopy(language, '内容', 'Details') }],
@@ -76,7 +97,7 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
   const firstHeading = page.grouped ? blocks.findIndex(block => block.kind === 'heading') : -1;
   const introduction = firstHeading > 0 ? blocks.slice(0, firstHeading).map(markdownBlockText).filter(visiblePitchCopy).join(' · ') : '';
   const items = page.prose
-    ? blocks.flatMap(block => block.kind === 'text' ? [{ name: '', body: block.text, order: undefined, pipe: false }] : [])
+    ? blocks.flatMap(block => block.kind === 'text' ? [{ name: '', body: block.text, order: undefined, pipe: false, bullet: false }] : [])
     : documentItems(firstHeading > 0 ? blocks.slice(firstHeading) : blocks);
   const notes = items.map(item => documentNote(item));
   const named = items.filter(item => item.name && item.body);
@@ -124,13 +145,20 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
   const recognized = milestones.filter(item => item !== undefined);
   if ((is(pitchTimelineHeading) && (recognized.length || blocks.some(block => block.kind === 'bullet')))
     || (recognized.length >= 2 && recognized.every(item => /\D/.test(item.period)))) {
-    const allMilestones = milestones.map((milestone, index) => {
-      if (milestone) return milestone;
-      const stage = (page.itemOffset ?? 0) + index + 1;
-      return { period: pitchCopy(language, `阶段 ${stage}`, `Stage ${stage}`), ...documentNote(items[index]) };
+    const context: string[] = [];
+    let stage = page.itemOffset ?? 0;
+    const allMilestones = milestones.flatMap((milestone, index) => {
+      if (milestone) { stage++; return [milestone]; }
+      if (!items[index].bullet) {
+        const { name, body } = items[index];
+        context.push(name ? name + '：' + body : body);
+        return [];
+      }
+      stage++;
+      return [{ period: pitchCopy(language, `阶段 ${stage}`, `Stage ${stage}`), ...documentNote(items[index]) }];
     });
-    return { ...base, kind: 'timeline', variant: 'milestone-track',
-      milestones: allMilestones };
+    if (allMilestones.length) return { ...base, kind: 'timeline', variant: 'milestone-track',
+      subtitle: (keySentences(context) ?? context).join(' ') || undefined, milestones: allMilestones };
   }
   const roster = () => ({
     ...base, kind: 'team-roster' as const, variant: 'advisory-grid' as const,
@@ -185,12 +213,12 @@ export function createDocumentPage(page: MarkdownPage, language?: PitchLanguage)
     highlights: named.map(item => documentNote(item)),
     sourceNote: pitchCopy(language, '核心要点', 'Key points'),
   };
-  if (blocks.length === 1 && items.length === 1) {
-    const content = items[0].body.replace(/^([^　]{2,14})　/, (prefix, label: string) => label === title ? '' : prefix);
-    const clauses = (content.match(/[^。！？]+(?:[。！？]+|$)/g) ?? []).map(clause => clause.trim()).filter(Boolean);
-    if (clauses.length >= 3 && clauses.length <= 4 && clauses.every(clause => clause.length >= 12 && clause.length <= 80)) {
-      return { ...base, kind: 'key-points', variant: clauses.length === 4 ? 'structured-grid' : 'numbered-cards',
-        points: clauses.map(clause => ({ heading: '—', body: clause })) };
+  if (blocks.length && blocks.every(block => block.kind === 'text')) {
+    const paragraphs = blocks.map(markdownBlockText);
+    const points = keySentences(paragraphs);
+    if (points && points.length >= 2 && paragraphs.join('').length >= 90) {
+      return { ...base, kind: 'key-points', variant: 'numbered-cards',
+        points: points.map(body => ({ heading: '—', body })) };
     }
   }
   if (notes.length <= 2) return {

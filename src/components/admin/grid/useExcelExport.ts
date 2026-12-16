@@ -12,7 +12,7 @@ function getLookupValue(col: ColDef, row: Record<string, any>): any {
 }
 
 /**
- * Excel 导出 hook — 使用 xlsx 库生成 .xlsx 文件
+ * Excel 导出 hook
  */
 export function useExcelExport(
   config: TableConfig,
@@ -23,8 +23,8 @@ export function useExcelExport(
 ) {
   const exportToExcel = useCallback(async () => {
     if (filtered.length === 0) { showToast('没有数据可导出', false); return }
-    const XLSX = await import('xlsx').catch(() => null)
-    if (!XLSX) { showToast('Excel 工具加载失败，请重试', false); return }
+    const excel = await import('@/src/lib/excel').catch(() => null)
+    if (!excel) { showToast('Excel 工具加载失败，请重试', false); return }
 
     const activeView = config.viewMode?.views.find(v => v.key === viewMode)
     let filenamePrefix = config.label
@@ -46,19 +46,18 @@ export function useExcelExport(
             year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
           })
         }
-        exportRow[col.label] = value ?? ''
+        exportRow[col.label] = value ?? null
       })
       return exportRow
     })
 
-    const ws = XLSX.utils.json_to_sheet(exportData)
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, config.label)
+    const wb = excel.createWorkbook()
+    excel.addRecords(wb, config.label, exportData)
     const now = new Date()
     const ts = now.toISOString().slice(0, 10).replace(/-/g, '')
     const filename = `${filenamePrefix}_${ts}.xlsx`
     try { await authorizeCriticalExport('EXPORT_DATA', config.table, filtered.length); } catch { showToast('导出授权未完成，请重试', false); return }
-    XLSX.writeFile(wb, filename)
+    await excel.downloadWorkbook(wb, filename)
     showToast(`已导出 ${filtered.length} 条数据`)
 
     getSession().then(session => {

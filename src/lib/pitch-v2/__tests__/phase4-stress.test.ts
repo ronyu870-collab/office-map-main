@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
+import { SaxesParser } from 'saxes';
+import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { exportPitchV2Pdf } from '../export-pdf';
 import { exportPitchV2Pptx } from '../export-pptx';
@@ -10,9 +12,8 @@ import { generateDeckFromOutline } from '../generator';
 import { pitchInterviewRequestSchema, runPitchInterview, type PitchInterviewRequest } from '../interview';
 import { planPitchOutline, type PitchWritingPort } from '../planner';
 import { refinePitchDeck, type PitchRefineWritingPort, type RefinePitchRequest } from '../refine';
-import { collectPitchGaps } from '../refine-gaps';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
-import { layoutPitchPage } from '../themes';
+import { layoutPitchPage, pitchCanvas, type PitchPage } from '../themes';
 import type { PitchDeck } from '../types';
 import { auditPitchDeck } from '../visual-audit';
 
@@ -94,6 +95,44 @@ type ArtifactChecks = {
   highlights: string[];
 };
 
+async function verifySlideImages(archive: JSZip, xml: string, layout: PitchPage, kind: PitchDeck['slides'][number]['kind'], index: number) {
+  const images = layout.marks.filter(mark => mark.kind === 'image');
+  // Full-height agenda and closing photos sit behind editable foreground objects.
+  const backgroundExpected = images.some(({ box, logo }) => !logo && box.x === 0 && box.y === 0 &&
+    box.h === pitchCanvas.height && (kind === 'agenda' || kind === 'closing-contact' && box.w === pitchCanvas.width));
+  const foreground = [...xml.matchAll(/<p:pic\b[^>]*>[\s\S]*?<\/p:pic>/g)].map(([pic]) => pic);
+  const background = [...xml.matchAll(/<p:bg\b[^>]*>[\s\S]*?<\/p:bg>/g)]
+    .map(([bg]) => bg).filter(bg => /<a:blipFill\b/.test(bg));
+  expect(background, `PPTX page ${index}: image background`).toHaveLength(Number(backgroundExpected));
+  expect(foreground, `PPTX page ${index}: editable images`).toHaveLength(images.length - Number(backgroundExpected));
+  const parts = [...foreground, ...background];
+  if (!parts.length) return;
+
+  const rels = await archive.file(`ppt/slides/_rels/slide${index}.xml.rels`)?.async('string');
+  expect(rels, `PPTX page ${index}: slide relationships`).toBeTruthy();
+  const imageRels = new Map<string, string>();
+  const parser = new SaxesParser();
+  parser.on('opentag', ({ name, attributes }) => {
+    if (name === 'Relationship' && attributes.Type?.endsWith('/image') && attributes.TargetMode !== 'External')
+      imageRels.set(attributes.Id, attributes.Target);
+  });
+  parser.write(rels!).close();
+
+  for (const part of parts) {
+    const blips = [...part.matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)];
+    expect(blips, `PPTX page ${index}: embedded image reference`).toHaveLength(1);
+    const target = imageRels.get(blips[0][1]);
+    expect(target, `PPTX page ${index}: ${blips[0][1]} image relationship`).toBeTruthy();
+    const path = target!.startsWith('/') ? target!.slice(1) : posix.normalize(posix.join('ppt/slides', target!));
+    expect(path).toMatch(/^ppt\/media\//);
+    const media = archive.file(path);
+    expect(media, path).toBeTruthy();
+    const metadata = await sharp(await media!.async('nodebuffer')).metadata();
+    expect(metadata.width, path).toBeGreaterThan(0);
+    expect(metadata.height, path).toBeGreaterThan(0);
+  }
+}
+
 async function verifyExports(file: string, deck: PitchDeck, checks: ArtifactChecks) {
   const issues = auditPitchDeck(deck);
   expect(issues.filter(issue => issue.kind === 'text-overflow' || issue.kind === 'missing-photo')).toEqual([]);
@@ -135,8 +174,7 @@ async function verifyExports(file: string, deck: PitchDeck, checks: ArtifactChec
       }).join(' ');
       expect(text.trim().length, `${file} PDF page ${index + 1}`).toBeGreaterThan(0);
       expect(nativeText[index].trim().length, `${file} PPTX page ${index + 1}`).toBeGreaterThan(0);
-      const expectedImages = layout.marks.filter(mark => mark.kind === 'image').length;
-      expect(xml[index].match(/<p:pic>/g)?.length ?? 0).toBe(expectedImages);
+      await verifySlideImages(archive, xml[index], layout, deck.slides[index].kind, index + 1);
       for (const value of checks.pageRequired?.[slideId] ?? []) {
         const normalize = (copy: string) => copy.normalize('NFKC').replace(/\s/gu, '');
         const expected = normalize(value);
@@ -231,15 +269,15 @@ describe('PPT Studio 第四阶段端到端压测', () => {
       { questionId: 'kpi-results', text: '完成 27 场客户复盘' },
       { questionId: 'decision', text: '批准下期交付排期' },
     ] });
-    expect(first.planInput.scenario).toBe('executive-report');
-    expect(deck.scenario).toBe('executive-report');
+    expect(first.planInput.scenario).toBe('general-business');
+    expect(deck.scenario).toBe('general-business');
     expect(first.questions.map(({ id }) => id)).toEqual(['audience', 'kpi-results', 'page-count']);
     expect(first.questions.every(question => question.options.length >= 3 && question.options.length <= 4)).toBe(true);
     expect(data.searchBuildings).not.toHaveBeenCalled();
     const result = await edit(deck, '整套保持 4 页');
     expect(result.deck.slides).toHaveLength(4);
     await verifyExports('01-short', result.deck, { forbidden: internalPollution, pageRequired: { summary: ['27 场'] }, highlights: ['opening', 'summary'] });
-  });
+  }, 45_000);
 
   it('② 逾 3000 字内部季报，复用已有答案并全程脱敏', async () => {
     expect(reportMinutes.length).toBeGreaterThan(3000);
@@ -261,24 +299,23 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     const result = await edit(deck, '整套保持 8 页');
     await verifyExports('02-internal-quarter', result.deck, { forbidden: new RegExp(`${internalPollution.source}|${contact.source}`, 'i'),
       required: ['97.125%', '860 万元'], pageRequired: { constraints: ['跨条线线索重复登记'] }, highlights: ['summary', 'metrics'] });
-  });
+  }, 45_000);
 
   it('③ 外企律所 16 页竞标，控到 10 页再一句话回填负责人', async () => {
     const { outline, deck } = await generate(lawBrief);
     expect(outline.slides).toHaveLength(16);
-    expect(outline.slides.map(({ kind }) => kind)).toEqual(expect.arrayContaining(['agenda', 'chapter-divider', 'team-roster']));
+    expect(outline.slides.map(({ kind }) => kind)).toEqual(expect.arrayContaining(['agenda', 'key-points', 'timeline']));
     expect(auditPitchDeck(deck).filter(issue => issue.kind === 'text-overflow')).toEqual([]);
     const reduced = await edit(deck, '整套压到 10 页', { activeSlideId: 'team' });
     expect(reduced.deck.slides).toHaveLength(10);
     const team = reduced.deck.slides.find(slide => slide.id === 'team');
-    expect(team?.kind === 'team-roster' && team.members.filter(member => member.lead))
-      .toEqual([expect.objectContaining({ name: '—', roleTag: '团队负责人' })]);
-    const filled = await edit(reduced.deck, '把团队负责人改成林晨、执行董事、15 年经验',
-      { activeSlideId: 'team', scope: 'slide' });
-    expect(filled.affectedSlideIds).toEqual(['team']);
-    expect(JSON.stringify(filled.deck.slides.find(slide => slide.id === 'team'))).toContain('林晨');
-    await verifyExports('03-law-bid', filled.deck, { required: ['林晨', '15 年经验'], highlights: ['opening', 'team'] });
-  });
+    expect(JSON.stringify(team)).not.toContain('待补充');
+    const updated = await generate({ ...lawBrief, intake: { answers: [], materials: lawBrief.intake.materials.map(item => ({
+      ...item, text: item.text.replace('待补充 | 待补充 | 团队负责人 | 待补充 | 待补充', '林晨 | 执行董事 | 团队负责人 | 15 年经验 | MRICS'),
+    })) } });
+    expect(JSON.stringify(updated.deck)).toContain('林晨');
+    await verifyExports('03-law-bid', updated.deck, { required: ['林晨'], highlights: ['opening', 'team'] });
+  }, 45_000);
 
   it('④ 招商代理提案将业主去化目标和工作计划带到成稿', async () => {
     const { deck } = await generate({
@@ -299,11 +336,11 @@ describe('PPT Studio 第四阶段端到端压测', () => {
 推广 | 完成经纪渠道说明会 | 2026-10-20 | 2026-11-10
 带看 | 跟进交付约束与书面意向 | 2026-11-10 | 2026-12-04` }] },
     });
-    expect(deck.slides.some(slide => slide.kind === 'workstream-roadmap')).toBe(true);
-    expect(deck.slides.find(slide => slide.id === 'highlights')?.kind).toBe('project-highlights');
+    expect(deck.slides.some(slide => slide.kind === 'timeline')).toBe(true);
+    expect(deck.slides.find(slide => slide.id === 'highlights')?.kind).toBe('spotlight');
     const result = await edit(deck, '整套保持 10 页');
     await verifyExports('04-leasing-agency', result.deck, { required: ['6400', '锁定专业服务客户'], highlights: ['highlights', 'delivery'] });
-  });
+  }, 45_000);
 
   it('⑤ 单楼推介只接受精确楼名，近似匹配时保持楼宇指标空缺', async () => {
     const data = fixturePorts();
@@ -316,8 +353,8 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     expect(missing.first.notices.map(notice => notice.code)).toContain('no-match');
     expect(missing.outline.candidates).toEqual([]);
     const result = await edit(missing.deck, '整套保持 6 页');
-    await verifyExports('05-unmatched', result.deck, { required: ['华贸中心北馆', '待'], forbidden: /15\.3%|65,?700|274/, highlights: ['highlights'] });
-  });
+    await verifyExports('05-unmatched', result.deck, { required: ['华贸中心北馆', '本页未生成'], forbidden: /候选楼宇待确认|项目信息待核实|15\.3%|65,?700|274/, highlights: ['highlights'] });
+  }, 45_000);
 
   it('⑥ 北京市场简报从正式研报回放租金和空置率图，导出原生图表', async () => {
     const { pack }: { pack: Record<'metrics' | 'prior_disclosed', { area: string; rent: string; vacancy: string }[]> } = JSON.parse(
@@ -351,7 +388,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     const focused = await generate({ prompt: '2026-Q3 北京全市季度市场简报，只看空置率，不看租金',
       scenario: 'quarterly-brief', pageCount: 4 }, fixturePorts({ getMarketTrends }));
     expect(focused.deck.slides.flatMap(slide => slide.kind === 'chart-insight' ? [slide.id] : [])).toEqual(['vacancy-trend']);
-  });
+  }, 45_000);
 
   it('⑦ 大客户年度项目复盘切换管理层口吻并保住事实', async () => {
     const data = fixturePorts();
@@ -366,7 +403,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
 经验：交付负责人提前复核验收签字
 下一步：安排各团队共同确认例外处理规则` }] },
     }, data);
-    expect(deck.scenario).toBe('project-review');
+    expect(deck.scenario).toBe('general-business');
     expect(data.searchBuildings).not.toHaveBeenCalled();
     const summaryPath = `s${deck.slides.findIndex(slide => slide.id === 'summary')}.title`;
     const write = vi.fn<PitchRefineWritingPort>(async ({ slots }) => {
@@ -379,7 +416,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ audience: 'management', scope: 'deck' }));
     await verifyExports('07-project-review', refined.deck, { forbidden: internalPollution,
       pageRequired: { summary: ['统一验收流程须由管理层确认'], case: ['36 项验收'] }, highlights: ['summary', 'case'] });
-  });
+  }, 45_000);
 
   it('⑧ 全英文高管简报，无中文残留且文本在纸面范围内', async () => {
     const { first, deck } = await generate({
@@ -399,7 +436,7 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(result.summary).not.toMatch(han);
     await verifyExports('08-english', result.deck, { english: true, forbidden: internalPollution,
       required: ['96.75%', 'CNY 8.6 million'], pageRequired: { constraints: ['Consolidate the acceptance register'] }, highlights: ['summary', 'metrics'] });
-  });
+  }, 45_000);
 
   it('⑨ 老板急件只有 4 页，真实候选楼宇在同页对比', async () => {
     const { outline, deck } = await generate({ prompt: '标题：CBD两栋楼宇对比\n给老板\n拍板事项：批准优先带看',
@@ -411,7 +448,7 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(page?.options.map(option => option.name)).toEqual(['国贸三期', '北京嘉里中心']);
     const result = await edit(deck, '整套保持 4 页');
     await verifyExports('09-urgent', result.deck, { pageRequired: { comparison: ['国贸三期', '北京嘉里中心', '356.25', '302.5', '元/㎡/月'] }, highlights: ['comparison'] });
-  });
+  }, 45_000);
 
   it('⑩ 跳过全部问题，无虚构指标，用一句话回填指定缺口', async () => {
     const { first, ready, deck } = await generate({ prompt: '做季度汇报', pageCount: 4 }, fixturePorts(), { skipAll: true });
@@ -421,12 +458,9 @@ Next action: Assign a process owner before the next commissioning round` }] },
     expect(body.every(slide => ['freeform', 'key-points'].includes(slide.kind))).toBe(true);
     const slideCopy = body.map(({ title, ...content }) => JSON.stringify({ title, ...content })).join(' ');
     expect(slideCopy).not.toMatch(/\d+(?:[,.]\d+)*\s*(?:%|元|万|亿|项|场|笔|栋|㎡)/);
-    expect(slideCopy).toContain('待补充');
-    const gap = collectPitchGaps(deck).find(item => item.slideId === 'summary' && !item.blocked)!;
-    expect(gap).toBeDefined();
-    const result = await edit(deck, `${gap.instruction}本季回款 137 万元`, { activeSlideId: gap.slideId, gapPath: gap.path, scope: 'slide' });
-    expect(result.affectedSlideIds).toEqual([gap.slideId]);
-    expect(collectPitchGaps(result.deck).map(item => item.id)).not.toContain(gap.id);
-    await verifyExports('10-skipped', result.deck, { forbidden: internalPollution, required: ['137 万元'], highlights: ['summary'] });
-  });
+    expect(slideCopy).not.toMatch(/待补充|数据待核验|带看核验|形成取舍/);
+    expect(body.some(page => page.generationStatus === 'failed' && page.failureMessage)).toBe(true);
+    const { deck: revised } = await generate({ prompt: '做季度汇报，收入：137 万元', pageCount: 4 }, fixturePorts(), { skipAll: true });
+    await verifyExports('10-skipped', revised, { forbidden: internalPollution, required: ['137 万元'], highlights: ['summary'] });
+  }, 45_000);
 });

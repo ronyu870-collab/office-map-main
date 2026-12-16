@@ -225,3 +225,9 @@ it('reserves restored trend geometry and applies tab reading after the new conte
   expect(host.style.minHeight).toBe('');
   expect(host).not.toHaveAttribute('aria-busy');
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

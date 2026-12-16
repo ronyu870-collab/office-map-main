@@ -103,8 +103,8 @@ describe('same-snapshot cross tab and heatmap', () => {
     const x = await buildResultArtifact(r, { ...common, format: 'xlsx' }); if (x.type !== 'download') throw new Error();
     const book = XLSX.read(x.bytes, { type: 'array' }), rows = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets['数据'], { header: 1 });
     expect(book.Sheets['交叉指标'].B1.v).toBe(r.resultId);
-    const matrix = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets['交叉指标'], { header: 1 });
-    expect(matrix.find(row => row[0] === '金融街')).toEqual(['金融街', 200, '未知（无有效样本）', '未知（无有效样本）']);
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets['交叉指标'], { header: 1, defval: null });
+    expect(matrix.find(row => row[0] === '金融街')).toEqual(['金融街', 200, null, null]);
     expect(book.Sheets['交叉样本']).toBeDefined(); expect(book.Sheets['交叉分母']).toBeDefined();
     expect(rows).toHaveLength(10); expect(rows.slice(1).map(row => row[3])).toContain(200); expect(book.Sheets['口径与快照'].B2.v).toBe(r.resultId);
     for (const format of ['csv_zip', 'svg_zip', 'png_zip'] as const) {

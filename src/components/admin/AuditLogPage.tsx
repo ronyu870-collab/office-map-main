@@ -7,7 +7,7 @@ import { supabase } from '@/src/services/supabaseClient';
 import { AUDIT_EVENT_REGISTRY } from '@/src/utils/auditRegistry';
 import { getLogBadgeStyle } from '@/src/utils/auditTranslator';
 import {
-  applyAuditFilters, auditFiltersSchema, AUTH_ACTIONS, DATABASE_ACTIONS, FILE_ACTIONS, PEOPLE_ACTIONS, TRAIL_ACTIONS,
+  applyAuditFilters, auditFiltersSchema, OVERRIDE_ACTIONS, REVISION_ACTIONS, AUTH_ACTIONS, DATABASE_ACTIONS, FILE_ACTIONS, PEOPLE_ACTIONS, TRAIL_ACTIONS,
   type AuditFilters,
 } from '@/src/lib/audit/query';
 import { AuditLogRecord, AUDIT_MODULE_NAMES, isReadableAuditText, type AuditLog } from './AuditLogRecord';
@@ -25,6 +25,7 @@ const AiAuditWorkspace = dynamic(
 
 const views = [
   { id: 'business', label: '重要业务操作' },
+  { id: 'overrides', label: '管理员代改记录' },
   { id: 'people', label: '用户与权限' },
   { id: 'files', label: '文件与导出' },
   { id: 'ai', label: 'AI 使用审计' },
@@ -50,6 +51,7 @@ const PAGE_SIZE = 50;
 const SEARCH_SETTLE_MS = 280;
 const emptyText = { object: '', ip: '', device: '', session: '', targetTable: '', targetId: '', operationId: '', from: '', to: '' };
 const summaryKeys = [
+  'owner_user_name','original_submitter_name','is_admin_override','stockCount','futureCount','reason','change_count',
   'photo_count', 'material_count', 'parameter_and_note_count', 'operation', 'table', 'table_label', 'outcome',
   'business_outcome', 'count', 'field_name', 'format', 'page_count', 'grant_enabled', 'display_name', 'file_name', 'filename',
 ] as const;
@@ -74,6 +76,7 @@ const quietActions = new Set([...AUTH_ACTIONS, ...TRAIL_ACTIONS]);
 const otherBusinessActions = new Set([...quietActions, ...DATABASE_ACTIONS, 'ADMIN_DATA_OPERATION']);
 
 function actionsFor(view: AuditFilters['view']) {
+  if (view === 'overrides') return [...OVERRIDE_ACTIONS,...REVISION_ACTIONS];
   if (view === 'files') return FILE_ACTIONS;
   if (view === 'people') return PEOPLE_ACTIONS;
   if (view === 'admin') return ['ADMIN_DATA_OPERATION'];
@@ -189,7 +192,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const isHealth = view === 'activity' && activityMode === 'health';
   const showLogs = !isAuth && !isHealth && view !== 'ai';
   const logScope: AuditFilters['view'] = drill || includeHistory && view === 'business' ? 'all'
-    : view === 'business' ? businessMode : view === 'activity' ? 'trail' : view === 'files' ? 'files' : 'people';
+    : view === 'overrides' ? 'overrides' : view === 'business' ? businessMode : view === 'activity' ? 'trail' : view === 'files' ? 'files' : 'people';
 
   const { health, healthError, refreshHealth } = useAuditHealth(isDemo === false);
 
@@ -235,7 +238,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const selectedUser = userOptions.find(option => option.id === filterUser || option.auditIds.includes(filterUser));
   const selectedAuditIds = useMemo(() => filterUser === 'ALL' ? null : selectedUser?.auditIds ?? [filterUser], [filterUser, selectedUser]);
   const excludedAuditIds = useMemo(() => filterUser === 'ALL' && excludeAdmins ? [...new Set(userOptions
-    .filter(option => ['admin', 'super_admin'].includes(option.role?.toLowerCase() ?? ''))
+    .filter(option => option.role === 'admin')
     .flatMap(option => option.auditIds))] : null, [filterUser, excludeAdmins, userOptions]);
   const codexExcluded = filterUser === 'ALL' && excludeCodex;
   const actionOptions = actionsFor(logScope);
@@ -314,6 +317,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
 
   function switchView(next: View) {
     setView(next);
+    if(next==='overrides') setExcludeAdmins(false);
     setFilterAction('');
     setExportStatus('');
     setDrill(null);
@@ -483,7 +487,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
               <label>操作人<select value={selectedValue} onChange={event => setFilterUser(event.target.value)}>
                 <option value="ALL">全部人员</option>
                 {filterUser !== 'ALL' && !selectedUser && <option value={filterUser}>已指定人员</option>}
-                {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' || option.role === 'super_admin' ? '（管理员）' : ''}</option>)}
+                {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' ? '（管理员）' : ''}</option>)}
               </select></label>
               <label>所属模块<select value={filterModule} onChange={event => setFilterModule(event.target.value)}>
                 <option value="">全部模块</option>
@@ -541,7 +545,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
             {!loading && loadError && <p role="alert" className={styles.empty}>{loadError}</p>}
             {!loading && !loadError && logs.length === 0 && <p className={styles.empty}>没有符合条件的日志</p>}
             {!loading && isDemo !== null && logs.map(log => <AuditLogRecord key={log.id}
-              record={{ ...log, user_name: userNames.get(log.user_id) }} isDemo={isDemo} onPerson={showPerson} onObject={showObject} />)}
+              record={{ ...log, target_name:log.target_name || (log.action_type==='USER_OFFBOARDED_AND_RELEASED' ? userNames.get(log.target_id??'') : undefined), user_name: userNames.get(log.user_id) }} isDemo={isDemo} onPerson={showPerson} onObject={showObject} />)}
             {(page > 0 || hasNext) && <footer className={styles.pagination}><span>第 {page + 1} 页</span>
               <button type="button" className={styles.control} disabled={page === 0 || loading || textPending} onClick={() => void fetchLogs(page - 1)}>上一页</button>
               <button type="button" className={styles.control} disabled={!hasNext || loading || textPending} onClick={() => void fetchLogs(page + 1)}>下一页</button>

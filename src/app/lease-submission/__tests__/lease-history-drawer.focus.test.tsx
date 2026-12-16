@@ -5,7 +5,7 @@ const fixture = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
   from(table: string) {
     if (table === 'user_roles') return { select: async () => ({ data: [], error: null }) };
-    const query = { select: () => query, eq: () => query, order: () => query, limit: () => fixture.load() };
+    const query = { select: () => query, eq: () => query, in: () => query, order: () => query, limit: () => fixture.load() };
     return query;
   },
 } }));

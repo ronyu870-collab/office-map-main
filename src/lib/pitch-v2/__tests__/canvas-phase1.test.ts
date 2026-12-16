@@ -7,7 +7,8 @@ import { contiguousFloors, layoutCommercialGraphic } from '../commercial-graphic
 import { syncDeckWithCandidates } from '../deck-sync';
 import { isPitchClientLogo } from '../client-logo';
 import { editPlainPitchText, emphasizePitchSelection, pitchTextRuns, plainPitchText, simplifyPitchSelection } from '../emphasis';
-import { exportPitchV2Pdf } from '../export-pdf';
+// These assertions inspect the PDF-lib painter's raw graphics operators.
+import { drawPitchPdf } from '../export-pdf';
 import { exportPitchV2Pptx, preparePitchExportImage } from '../export-pptx';
 import { copyPitchPages, movePitchPage, removePitchPages } from '../page-order';
 import { dragPitchPhoto, pitchCoverWindow, pitchPhotoFocus } from '../photo-framing';
@@ -283,7 +284,7 @@ describe('强调和联名的导出边界', () => {
 
     const [pptx, pdf] = await Promise.all([
       exportPitchV2Pptx(deck).then(bytes => JSZip.loadAsync(bytes)),
-      exportPitchV2Pdf(deck).then(bytes => PDFDocument.load(bytes)),
+      drawPitchPdf(deck).then(bytes => PDFDocument.load(bytes)),
     ]);
     const coverXml = await pptx.file('ppt/slides/slide1.xml')!.async('string');
     expect(coverXml).toContain('FAF8F4');
@@ -325,7 +326,7 @@ describe('强调和联名的导出边界', () => {
 
     const [pptx, pdf] = await Promise.all([
       exportPitchV2Pptx(deck).then(bytes => JSZip.loadAsync(bytes)),
-      exportPitchV2Pdf(deck).then(bytes => PDFDocument.load(bytes)),
+      drawPitchPdf(deck).then(bytes => PDFDocument.load(bytes)),
     ]);
     const xml = await pptx.file('ppt/slides/slide2.xml')!.async('string');
     const emphasis = xml.match(/<a:r>(?:(?!<\/a:r>)[\s\S])*?<a:t>优先推进<\/a:t><\/a:r>/)?.[0];

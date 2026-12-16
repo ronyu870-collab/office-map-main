@@ -298,12 +298,8 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
   border-radius: var(--cd-radius-lg);
   background: var(--cd-color-surface-alt);
 }
-.map-workspace-layout:not([data-compact]):has(> .map-workspace-right[data-exiting]) .map-camera-controls:not([data-basket]) {
+.map-workspace-layout:not([data-compact]):has(> .map-workspace-right[data-exiting]) .map-camera-controls {
   right: calc(max(var(--workspace-map-right), var(--workspace-exit-right)) + 8px);
-}
-.map-camera-controls[data-basket] { left: calc(var(--workspace-map-left) + 8px); right: auto; }
-.map-workspace-layout:not([data-compact]):has(> .map-workspace-left[data-exiting]) .map-camera-controls[data-basket] {
-  left: calc(max(var(--workspace-map-left), var(--workspace-exit-left)) + 8px);
 }
 .map-camera-controls button {
   display: grid;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { parseQueryPlan } from '@/src/lib/intelligence/query/plan';
-import { readQuerySnapshots } from '@/src/lib/intelligence/query/snapshotReader';
-import { loadDataAuthority, type DataAuthority } from '@/src/lib/intelligence/query/serverAuthority';
+import { parseQueryPlan } from '@/src/lib/business-core/queries/plan';
+import { readQuerySnapshots } from '@/src/lib/business-core/queries/snapshotReader';
+import { loadDataAuthority, type DataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
 import { submarketDatabaseNames } from '@/src/app/map/model/marketIdentity';
 import { marketVisualSelectionSchema, visualBuildingIds } from '../../pitch-shared/contracts/visual-reference';
 import type { PitchContext } from '../../pitch-shared/data/store';

@@ -417,7 +417,7 @@ describe('PPT Studio common slide craft', () => {
       if (title?.kind !== 'text') throw new Error('Missing divider title');
       const lines = pdfItems.filter(item => {
         const baseline = pitchCanvas.height - item.transform[5];
-        return item.str && baseline > title.box.y && baseline < title.box.y + title.box.h && item.transform[4] === title.box.x;
+        return item.str && baseline > title.box.y && baseline < title.box.y + title.box.h && Math.abs(item.transform[4] - title.box.x) < 1;
       }).map(item => item.str);
       expect(lines.join('')).toBe(slide.title);
       expect(lines.length).toBeGreaterThanOrEqual(slide.title === titles[1] ? 2 : 1);

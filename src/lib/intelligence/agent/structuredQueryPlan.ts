@@ -1,5 +1,5 @@
-import { reportPeriodRange } from '../query/reportProtocol';
-import { parseQueryPlan } from '../query/plan';
+import { reportPeriodRange } from '../../shared-intelligence/delivery/query-results/reportProtocol';
+import { parseQueryPlan } from '../../business-core/queries/plan';
 import { STRUCTURED_DATA_SCHEMAS, type StructuredDataToolName } from './toolRegistry';
 
 /** Single canonical translation for execution and request-local semantic deduplication. */

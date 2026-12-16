@@ -1,6 +1,9 @@
 // @vitest-environment node
+import { clientCopyPlaceholder, colloquialRentFloorClauses, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
+import { adminPermissions } from '@/src/lib/permissions/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { POST } from '@/src/app/api/intelligence/pitch/workspace/route';
+import { POST } from '@/src/app/api/intelligence/pitch/v2/projects/route';
+import { CLIENT_SHARE_COPY_POLICY } from '@/src/lib/pitch-shared/workspace/share-access';
 import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 import { layoutFixture } from '@/src/lib/pitch/fixtures/layouts';
 import { DEFAULT_THEME } from '@/src/lib/pitch/design/theme';
@@ -8,13 +11,12 @@ import { DAYS_PER_RENT_MONTH, YUAN_PER_WAN } from '../cost-model';
 import { createSampleSiteSelectionDeck } from '../sample-deck';
 
 const mock = vi.hoisted(() => ({
-  rpc: vi.fn(), verifyIdentity: vi.fn(), authority: vi.fn(), verifyAuthority: vi.fn(), classic: vi.fn(), audit: vi.fn(),
+  rpc: vi.fn(), verifyIdentity: vi.fn(), authority: vi.fn(), verifyAuthority: vi.fn(), audit: vi.fn(),
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ rpc: mock.rpc, from: () => ({ insert: mock.audit }) }) }));
 vi.mock('@/src/lib/business-core', () => ({ verifyQueryIdentity: mock.verifyIdentity, loadDataAuthority: mock.authority }));
 vi.mock('../server-data', () => ({ checkPitchAuthority: mock.verifyAuthority }));
-vi.mock('@/src/lib/pitch/workspace/http', () => ({ handleWorkspaceRequest: mock.classic }));
 
 const uuid = '11111111-1111-4111-8111-111111111111';
 const session = '22222222-2222-4222-8222-222222222222';
@@ -43,8 +45,11 @@ const frozen = { format: 'pitch-v2-presentation/1', title: '客户稿', slides: 
   marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 }, media: { src: webp, alt: '客户页' } }],
 }] };
 
+const reviewedSnapshot = (deck: object = frozen) =>
+  ok({ status: 'ready', expiresAt, deck: { ...deck, clientCopyPolicy: CLIENT_SHARE_COPY_POLICY } });
+
 function request(body: Record<string, unknown> = {}, { auth = true, origin }: { auth?: boolean; origin?: string } = {}) {
-  return new Request('https://studio.example/api/intelligence/pitch/workspace?action=share_v2_create', {
+  return new Request('https://studio.example/api/intelligence/pitch/v2/projects?action=share_v2_create', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: 'Bearer fixture' }), ...(origin && { Origin: origin }) },
     body: JSON.stringify({ sourceProject, requestId, expiresInDays: 7, clientApproved: true, ...body }),
   });
@@ -56,7 +61,7 @@ beforeEach(() => {
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.example');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-only');
   mock.verifyIdentity.mockResolvedValue({ actorId: uuid, effectiveUserId: uuid, sessionId: session, expiresAt: Date.now() + 60_000 });
-  mock.authority.mockResolvedValue({ grants: ['query:catalog', 'export:internal'] });
+  mock.authority.mockResolvedValue({ permissions: adminPermissions, grants: ['query:catalog', 'export:internal'] });
   mock.verifyAuthority.mockResolvedValue(undefined);
   mock.audit.mockResolvedValue({ error: null });
 });
@@ -104,7 +109,7 @@ describe('V2 对客分享', () => {
     const receipts = new Map<string, { id: string; expiresAt: string }>();
     mock.rpc.mockImplementation((name, args) => {
       if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
-      if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
+      if (name === 'pitch_workspace_v2_share_read') return reviewedSnapshot();
       expect(args).toMatchObject({ p_request: requestId, p_project: uuid, p_revision: 4, p_days: 7 });
       const saved = receipts.get(args.p_request) ?? receipt;
       receipts.set(args.p_request, saved);
@@ -118,6 +123,7 @@ describe('V2 对客分享', () => {
     expect(receipts.size).toBe(1);
     expect(mock.audit).not.toHaveBeenCalled();
     const write = mock.rpc.mock.calls.find(([name]) => name === 'pitch_workspace_v2_share_create')![1];
+    expect(write.p_snapshot.clientCopyPolicy).toBe(CLIENT_SHARE_COPY_POLICY);
     expect(write.p_snapshot.slides[0].marks[0].media.src).toMatch(/^data:image\/webp;base64,/);
     expect(JSON.stringify(write.p_snapshot)).not.toContain('speakerNotes');
   });
@@ -127,18 +133,16 @@ describe('V2 对客分享', () => {
     expect((await POST(request())).status).toBe(403);
     mock.rpc.mockReturnValueOnce(fail('PGRST202'));
     expect((await POST(request())).status).toBe(503);
-    mock.rpc.mockReturnValueOnce(ok({ status: 'unavailable' })).mockReturnValueOnce(ok({ status: 'ready', expiresAt, deck: frozen }));
+    mock.rpc.mockReturnValueOnce(ok({ status: 'unavailable' })).mockReturnValueOnce(reviewedSnapshot());
     await expect(readV2ClientShare(uuid)).resolves.toEqual({ status: 'unavailable' });
     await expect(readV2ClientShare(uuid)).resolves.toEqual({ status: 'ready', expiresAt, allowTourBooking: false, deck: frozen });
   });
 
-  it('保留 Classic 收件人分享接口', async () => {
-    mock.classic.mockResolvedValue(Response.json({ id: uuid, recipientId: 'existing' }));
-    const classic = new Request('https://studio.example/api/intelligence/pitch/workspace', {
-      method: 'POST', body: JSON.stringify({ action: 'share_create' }),
+  it('拒绝旧收件人分享动作', async () => {
+    const invalid = new Request('https://studio.example/api/intelligence/pitch/v2/projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'share_create' }),
     });
-    expect(await (await POST(classic)).json()).toEqual({ id: uuid, recipientId: 'existing' });
-    expect(mock.classic).toHaveBeenCalledWith(classic, expect.anything(), expect.anything());
+    expect((await POST(invalid)).status).toBe(400);
     expect(mock.rpc).not.toHaveBeenCalled();
   });
 });
@@ -168,10 +172,11 @@ it('签发从审核稿的可见条款与联系封底生成试算和预约能力�
     if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility'
       ? { ...report, pages: slides.map(({ id }) => ({ id, reasons: [] })) }
       : { ...stored, slides });
-    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
+    if (name === 'pitch_workspace_v2_share_read') return reviewedSnapshot();
     expect(name).toBe('pitch_workspace_v2_share_create');
     expect(args.p_allow_tour_booking).toBe(true);
     expect(args.p_snapshot.tourBuildings).toEqual(['正大中心']);
+    expect(args.p_snapshot.slides[0].reading).toContainEqual({ columns, rows: rows.map(row => row.map(String)) });
     expect(args.p_snapshot.slides[0].interaction).toMatchObject({ kind: 'cost-model', areaSqm: 1200 });
     expect(args.p_snapshot.slides[1].interaction).toEqual({ kind: 'closing-contact' });
     expect(JSON.stringify(args.p_snapshot)).not.toContain('speakerNotes');
@@ -208,7 +213,7 @@ it('密码不进入页面，客户 PDF 只取授权快照，关下载、过期�
   const reader = new Request('https://studio.example/', { headers: { cookie: cookie.split(';')[0] } });
   const ready = await readV2ClientShare(uuid, reader);
   expect(ready?.status).toBe('ready');
-  expect(JSON.stringify(ready)).not.toMatch(/speakerNotes|access|password|digest|salt/);
+  expect(JSON.stringify(ready)).not.toMatch(/speakerNotes|access|password|digest|salt|clientCopyPolicy/);
   expect((await readV2ClientShare(second, reader))?.status).toBe('locked');
   const file = await pdf(reader, context);
   expect(file.status).toBe(200);
@@ -219,7 +224,61 @@ it('密码不进入页面，客户 PDF 只取授权快照，关下载、过期�
   expect(await readV2ClientShare(uuid, reader)).toEqual({ status: 'unavailable' });
 });
 
-it.each(['保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}', '内部口播 356 万'])('拒绝出现在可见图层的 %s', async text => {
+it('rejects an unreviewed legacy WebP even when the reading copy has no confidential line', async () => {
+  const { approvedReading } = await import('@/src/lib/pitch-shared/workspace/client-share-source');
+  const { slideSceneSchema } = await import('@/src/lib/pitch/contracts/scene');
+  const { renderScenePng } = await import('@/src/lib/pitch/render/svg');
+  const { default: sharp } = await import('sharp');
+  const { GET: pdf } = await import('@/src/app/api/intelligence/pitch/shared/[shareId]/pdf/route');
+  const footer = naturalRentFloorClauses[2];
+  const legacy = slideSceneSchema.parse({ ...scene, elements: [...scene.elements, {
+    ...scene.elements[0], text: footer, role: 'body', purpose: 'footer', y: 6, h: 1,
+  }] });
+  const reading = approvedReading(legacy, approved.title, false);
+  expect(reading).toEqual([]);
+  const image = await sharp(await renderScenePng(legacy, DEFAULT_THEME, [])).webp().toBuffer();
+  const deck = { ...frozen, access: { allowPdf: true }, slides: [{ ...frozen.slides[0], reading, marks: [{
+    ...frozen.slides[0].marks[0], media: { src: 'data:image/webp;base64,' + image.toString('base64'), alt: '已核对的客户页' },
+  }] }] };
+  mock.rpc.mockReturnValue(ok({ status: 'ready', expiresAt, deck: { ...deck, clientCopyPolicy: 'client-copy/2' } }));
+  expect(await readV2ClientShare(uuid)).toEqual({ status: 'unavailable' });
+  const response = await pdf(request(), { params: Promise.resolve({ shareId: uuid }) });
+  expect(response.status).toBe(403);
+  expect((await response.arrayBuffer()).byteLength).toBe(0);
+
+  // The current issuer checks the rendered footer before minting a reviewed snapshot.
+  mock.rpc.mockClear().mockReturnValueOnce(ok(report)).mockReturnValueOnce(ok({
+    ...stored, slides: [{ ...stored.slides[0], scene: legacy }],
+  }));
+  expect((await POST(request())).status).toBe(403);
+  expect(mock.rpc).toHaveBeenCalledTimes(2);
+});
+
+it.each([...naturalRentFloorClauses, ...colloquialRentFloorClauses])('rejects a previously stored customer image with a natural rent floor (%s)', async text => {
+  const withReading = (rows: string[][]) => ({ ...frozen, slides: [{
+    ...frozen.slides[0], hasVisual: true, reading: [{ columns: ['楼宇', '报价'], rows }],
+  }] });
+  const clean = withReading([['北座', '挂牌报价 258 元'], ['市场', '市场均价 178 元']]);
+  mock.rpc.mockReturnValueOnce(reviewedSnapshot(clean));
+  const visible = await readV2ClientShare(uuid);
+  expect(visible).toMatchObject({ status: 'ready', deck: clean });
+  expect(JSON.stringify(visible)).not.toMatch(clientCopyPlaceholder);
+
+  const tainted = withReading([...clean.slides[0].reading[0].rows, ['谈判参考', text]]);
+  const check = async (deck: object) => {
+    mock.rpc.mockReturnValueOnce(reviewedSnapshot(deck));
+    const result = await readV2ClientShare(uuid);
+    expect(result).toEqual({ status: 'unavailable' });
+    expect(JSON.stringify(result)).not.toContain(text);
+    expect(JSON.stringify(result)).not.toContain(webp);
+  };
+  await check(tainted);
+  await check({ ...clean, title: text });
+  await check({ ...clean, slides: [{ ...clean.slides[0], reading: [{ text }] }] });
+});
+
+it.each([...naturalRentFloorClauses, ...colloquialRentFloorClauses, '保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}',
+  '内部口播 356 万', '高力国际正式季度数据 · 2026Q2', 'Colliers Official Quarterly Data · 2026-Q2'])('拒绝出现在可见图层的 %s', async text => {
   const contaminated = { ...scene, elements: [{ ...scene.elements[0], text }] };
   mock.rpc.mockReturnValueOnce(ok(report)).mockReturnValueOnce(ok({ ...stored, slides: [{ ...stored.slides[0], scene: contaminated }] }));
   expect((await POST(request())).status).toBe(403);
@@ -230,9 +289,26 @@ it.each(['保密底价 328 万', '电话 138 1234 5678', '{{REDACTED_PRIVATE_2}}
 it('重复请求返回旧快照时拒绝降级访问密码或 PDF 权限', async () => {
   mock.rpc.mockImplementation((name, args) => {
     if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
-    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
+    if (name === 'pitch_workspace_v2_share_read') return reviewedSnapshot();
     return ok({ id: uuid, expiresAt });
   });
   expect((await POST(request({ password: 'testing-7208' }))).status).toBe(409);
   expect((await POST(request({ allowPdf: true }))).status).toBe(409);
+  mock.rpc.mockImplementation((name, args) => {
+    if (name === 'pitch_studio_access') return ok(args.p_input.action === 'export_eligibility' ? report : stored);
+    if (name === 'pitch_workspace_v2_share_read') return ok({ status: 'ready', expiresAt, deck: frozen });
+    return ok({ id: uuid, expiresAt });
+  });
+  expect((await POST(request())).status).toBe(409);
+});
+
+it.each(['revoked', 'expired'] as const)('never returns slide bytes for a %s link', async status => {
+  mock.rpc.mockReturnValueOnce(ok({ status, deck: frozen }));
+  expect(await readV2ClientShare(uuid)).toEqual({ status });
+});
+
+it.each(['租户名单', 'Restricted tenant details', '受限租户明细', '内部口径', '***', '[已脱敏]'])('blocks a restricted mobile block before release (%s)', async text => {
+  const deck = { ...frozen, slides: [{ ...frozen.slides[0], reading: [{ text }] }] };
+  mock.rpc.mockReturnValueOnce(reviewedSnapshot(deck));
+  expect(await readV2ClientShare(uuid)).toEqual({ status: 'unavailable' });
 });

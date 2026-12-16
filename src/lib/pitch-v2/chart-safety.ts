@@ -1,3 +1,4 @@
+import type { DatasetComponentOption } from 'echarts';
 import type { PitchChart } from './types';
 
 function scaleSeries(series: PitchChart['series'], unit: string, extras: number[] = []) {
@@ -26,4 +27,18 @@ export function normalizePitchChart(chart: PitchChart): PitchChart {
     ...chart, unit: scale.unit, series: scale.series,
     budget: chart.budget === undefined ? undefined : chart.budget / scale.divisor,
   };
+}
+
+// Numeric columns preserve coordinate order, duplicate display labels and units across ECharts and Office.
+export function pitchChartDataset(chart: PitchChart) {
+  const measures = [...chart.series, ...[chart.xAxis, chart.size, chart.changes].filter(item => item !== undefined)];
+  const source = chart.categories.map((category, index) => [category, ...measures.map(series => series.values[index])]);
+  return { sourceHeader: false, dimensions: ['category', ...measures.map((_, index) => 'value' + index)], source } satisfies DatasetComponentOption;
+}
+
+export function pitchOfficeSeries(chart: PitchChart) {
+  const { source } = pitchChartDataset(chart);
+  return chart.series.map(({ name }, index) => ({
+    name, labels: source.map(row => String(row[0])), values: source.map(row => Number(row[index + 1])),
+  }));
 }

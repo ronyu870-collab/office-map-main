@@ -90,7 +90,7 @@ describe('Phase 2 independent review regressions', () => {
     }
     expect(buildStructuredPage({ points: [{ heading: '交付凭证', body: '经资料负责人确认后，可以外发验收原件' }] }, page, office)).toBeDefined();
     expect(buildStructuredPage({ points: [{ heading: '交付凭证', body: '交付凭证待归档' }],
-      speakerNotes: '核对归档情况。可直接外发验收原件。' }, page, office)).toBeUndefined();
+      speakerNotes: '核对归档情况。可直接外发验收原件。' }, page, office)?.page.speakerNotes).toBe('核对归档情况。');
   });
 
   it('uses authoritative roadmap start and end columns even if the wrong period appears in the row and prose', () => {
@@ -120,7 +120,7 @@ describe('Phase 2 independent review regressions', () => {
     const topicOnly = { ...chartBase, id: 'by-section', title: '交付进度' };
     plan.slides.push(bound, topicOnly);
     const writing = await preparePitchPageWriting({ plan, buildings: [], highlights: [], write: async () => ({ pages: [] }) });
-    expect(writePitchPage(unrelated, writing)).toMatchObject({ kind: 'key-points', points: [{ heading: '数据待核验' }] });
+    expect(writePitchPage(unrelated, writing)).toMatchObject({ kind: 'key-points', generationStatus: 'failed', failureMessage: expect.stringContaining('资料') });
     for (const page of [relevant, bound, topicOnly]) expect(writePitchPage(page, writing)).toMatchObject({
       kind: 'chart-insight', chart: { type: 'line', unit: '件', categories: ['第一季', '第二季'], series: [{ name: '交付量', values: [28, 37] }] },
     });
@@ -162,7 +162,7 @@ describe('Phase 2 independent review regressions', () => {
     const deck = await generateDeckFromOutline(plan, data, { write: async ({ stage }) => stage === 'pages'
       ? { pages: [{ pageId: page.id, chart, insights: points }] } : { insights: {} } });
     expect(deck.slides.find(slide => slide.id === page.id)).toMatchObject({ kind: 'chart-insight', chart });
-    expect(deck.generation?.pageSources?.[page.id]).toBe('ai');
+    expect(deck.generation?.pageSources?.[page.id]).toBe('structured');
   });
 
   it('retains narration, authored basis, and the full wording from real text fitting', () => {
@@ -170,13 +170,28 @@ describe('Phase 2 independent review regressions', () => {
       id: 'source', title: '验收记录', kind: 'key-points', variant: 'anchor-split', points, speakerNotes: '原稿记载交付凭证和签收记录。',
     };
     const talk = '先请听众核对验收记录，再介绍本页变化。';
-    const full = '核对交付记录和签收凭证，沿用验收台账提到的部门与口径。'.repeat(10);
+    const full = [
+      '核对交付记录和签收凭证。',
+      '请项目组查看业务台账中的交接表，逐项复查文件的版本和记录日期。',
+      '汇总尚待补充的签收凭证，将对应原始文件和审核意见放在同一目录。',
+      '请验收团队复查电子档案与纸质凭证，发现差异后通知经办人核对原件。',
+      '整理台账中正在处理的问题，把需要其他团队协助复核的交接内容汇总给项目经理。',
+      '等各方核对结果汇总以后，再把相应的修改情况更新到交接表并安排回访。',
+    ].join('');
     const slide: PitchSlide = {
       id: 'chart', kind: 'chart-insight', variant: 'kpi-band-chart', title: '核对交付量', chart: deliveryChart,
       insights: [{ heading: '交付依据', body: full }, ...points, ...points], sourcePageIds: [original.id],
       speakerNotes: [talk, `${original.title}\n${original.speakerNotes}`].join('\n\n'),
     };
     const fitted = fitGeneratedPitchDeck(deckOf(slide));
+    const [page] = fitted.slides;
+    if (page.kind !== 'chart-insight') throw new Error('Expected chart insight');
+    const [excerpt, ...otherInsights] = page.insights;
+    expect(excerpt.heading).toBe('交付依据');
+    expect(excerpt.body).toMatch(/^核对交付记录和签收凭证。[\s\S]*。$/u);
+    expect(excerpt.body.length).toBeLessThan(full.length);
+    expect(full.startsWith(excerpt.body)).toBe(true);
+    expect(otherInsights).toEqual([...points, ...points]);
     expect(fitted.slides[0].speakerNotes).toContain(`完整表述\n\n${full}`);
     const [result] = withDocumentSpeakerNotes(fitted.slides, [original], new Map(), 'zh');
     expect(result.speakerNotes).toBe([

@@ -24,6 +24,7 @@ const tourFields = {
   buildings: z.array(tourBuildingSchema).min(1).max(2).refine(values => new Set(values).size === values.length),
   slot: z.enum(tourSlots),
   name: contactText(1, 60),
+  company: contactText(1, 100).optional(),
   contact: contactText(3, 120),
 };
 export const tourRequestSchema = z.strictObject({ requestId: z.uuid(), ...tourFields });

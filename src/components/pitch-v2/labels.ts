@@ -2,15 +2,12 @@ import { pitchCoverStyles } from '@/src/lib/pitch-v2/theme-covers';
 import type { PitchScenario } from '@/src/lib/pitch-v2/outline-types';
 import type { PitchThemeId, SlideKind } from '@/src/lib/pitch-v2/types';
 
-export const scenarioNames: Record<PitchScenario, string> = {
-  'general-document': '自由主题 / 文档转 PPT',
-  'executive-report': '内部商务汇报',
-  'project-review': '项目复盘与商业方案',
-  'site-selection': '租户选址方案',
-  'single-building': '单楼推介',
-  'leasing-agency': '招商代理提案',
-  'quarterly-brief': '季度市场简报',
-};
+export const scenarioNames = {
+  'site-selection': '商办选址',
+  'landlord-leasing': '业主招商与单楼推介',
+  'quarterly-brief': '市场季度简报',
+  'general-business': '通用商业 PPT',
+} as Record<PitchScenario, string>;
 
 export const themeNames = Object.fromEntries(Object.entries(pitchCoverStyles).map(([id, style]) => [id, style.name])) as Record<PitchThemeId, string>;
 

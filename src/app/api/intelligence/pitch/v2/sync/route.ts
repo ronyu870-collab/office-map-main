@@ -3,7 +3,7 @@ import { syncDeckWithCandidates } from '@/src/lib/pitch-v2/deck-sync';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { MAX_PITCH_CANDIDATES } from '@/src/lib/pitch-v2/outline-types';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
-import { extendPitchSourceReceipt, readPitchSourceReceipt } from '@/src/lib/pitch-v2/server-source-receipt';
+import { extendPitchSourceReceipt, readPitchSourceReceipt, retainVerifiedOfficialPitchPages } from '@/src/lib/pitch-v2/server-source-receipt';
 import { hasPitchMarketEvidence } from '@/src/lib/pitch-v2/source-replay';
 import { pitchMarketSource, type PitchMarketUse } from '@/src/lib/pitch-v2/market-request';
 
@@ -28,7 +28,8 @@ export const POST = withPitchRequest(async context => {
   const submarkets = [...new Set(rows.map(row => row.submarket).filter(s => s !== '待核实'))].slice(0, 8);
   const market = await ports.getMarketTrends(submarkets);
   const marketUses: PitchMarketUse[] = [];
-  const synced = await syncDeckWithCandidates(parsed.data.deck, rows, market, use => { marketUses.push(use); });
+  const synced = await syncDeckWithCandidates(retainVerifiedOfficialPitchPages(parsed.data.deck, previous),
+    rows, market, use => { marketUses.push(use); });
   return pitchJson({
     deck: extendPitchSourceReceipt(synced.deck, previous, context.actor.actorId, rows.map(row => row.id),
       market && pitchMarketSource(submarkets, marketUses, market.quarterLabel)),

@@ -25,6 +25,8 @@ export interface ColDef {
   decimals?: number
   /** 数字列显示时追加的后缀（如 '%' 表示百分比），值会先乘100再拼接 */
   suffix?: string
+  /** 上传模板使用百分数，正式季度指标以小数入库。 */
+  uploadUnit?: 'vacancy-percent'
   /** 不加千分位分隔符（适用于年份等小整数） */
   noThousandSeparator?: boolean
   /** 冻结列：left 表示左侧冻结（常用于项目名称等标识列），right 表示右侧冻结 */

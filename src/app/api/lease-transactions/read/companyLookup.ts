@@ -23,7 +23,7 @@ export async function readLeaseCompany(
   db: SupabaseClient,
   source: LeaseReadSource | null,
   params: URLSearchParams,
-  guard?: AdminSessionGuard,
+  assessment?: { guard: AdminSessionGuard; policy: () => Promise<string> },
 ) {
   const company = params.get('company')?.trim() ?? '';
   const mode = params.get('company_lookup');
@@ -91,14 +91,15 @@ export async function readLeaseCompany(
       ? { ...option, nameSimilarity: true }
       : option)
     .sort((a, b) => rank(a) - rank(b) || a.company.localeCompare(b.company, 'zh-CN'));
-  let config = guard ? getCompanyAssessmentConfig() : null;
+  let config = assessment ? getCompanyAssessmentConfig() : null;
   if (config && !shouldAssessCompany(company, ordinary)) config = null;
   let hints: Awaited<ReturnType<typeof getLeaseCompanyHints>> = [];
-  if (guard && config) {
+  if (assessment && config) {
     try {
-      await guard();
-      hints = await getLeaseCompanyHints(db, source, company, config);
-      await guard();
+      await assessment.guard();
+      const policy = await assessment.policy();
+      if (config.mode === 'hints') hints = await getLeaseCompanyHints(db, source, company, policy);
+      await assessment.guard();
     } catch { config = null; hints = []; }
   }
   const annotations = new Map(hints.map(hint => [hint.company.toLowerCase(), hint.relation]));

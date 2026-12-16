@@ -1,10 +1,12 @@
 "use client";
 
+import { evaluatePermission } from '@/src/lib/permissions';
+import { usePermissionContext } from '@/src/lib/system-config/client';
 import { createContext, useContext, type ReactNode } from "react";
 import { FilePlus2 } from "lucide-react";
 import Link from "next/link";
 import { z } from "zod";
-import { quarterKey, quarterSchema } from "@/src/lib/intelligence/query/contracts";
+import { quarterKey, quarterSchema } from "@/src/lib/business-core/queries/contracts";
 
 
 import { pitchHandoffNavigationSchema, pitchHandoffPrefix, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
@@ -12,10 +14,12 @@ export { MAX_PITCH_BUILDINGS, pitchLeaseSearchSourceSchema, pitchStackingSourceS
 export type { PitchHandoffNavigation, PitchLeaseSearchSource } from '@/src/lib/pitch-shared/handoff-navigation';
 
 const PitchHandoffVisibility = createContext({ enabled: false, analysisReplay: false });
-export function PitchHandoffProvider({ enabled, analysisReplay = false, children }: {
-  enabled: boolean; analysisReplay?: boolean; children: ReactNode;
+export function PitchHandoffProvider({ enabled = true, analysisReplay = false, children }: {
+  enabled?: boolean; analysisReplay?: boolean; children: ReactNode;
 }) {
-  return <PitchHandoffVisibility.Provider value={{ enabled, analysisReplay }}>{children}</PitchHandoffVisibility.Provider>;
+  const context = usePermissionContext();
+  const allowed = enabled && evaluatePermission(context, 'ppt_studio');
+  return <PitchHandoffVisibility.Provider value={{ enabled: allowed, analysisReplay: allowed && analysisReplay }}>{children}</PitchHandoffVisibility.Provider>;
 }
 export function usePitchHandoffEnabled() {
   return useContext(PitchHandoffVisibility).enabled;

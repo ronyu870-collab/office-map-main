@@ -15,30 +15,35 @@ test('V2 AI browser scope covers the page, modules, API and browser script', () 
     'src/lib/shared-intelligence/knowledge/service.ts', 'src/app/api/v2/ai/knowledge/document/route.ts',
     'supabase/migrations/20261202200000_ai_knowledge_citations.sql', 'src/lib/business-core/authority/index.ts', 'src/lib/shared-intelligence/models/index.ts'];
   for (const path of v2Paths) assert.deepEqual(browserScopes([{ path }]), {
-    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: false, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+    aiBrowser: true, aiV2Browser: true, homeAiBrowser: false, mapBrowser: false, aiV2Scenarios: v2Scenarios,
   });
-  assert.deepEqual(browserScopes([{ path: v2Paths[0] }, { path: 'src/app/intelligence/page.tsx' }]), {
-    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+  assert.deepEqual(browserScopes([{ path: v2Paths[0] }, { path: 'src/app/intelligence/audit/page.tsx' }]), {
+    aiBrowser: true, aiV2Browser: true, homeAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
   });
   assert.equal(browserScopes([{ path: '.github/workflows/verify.yml' }]).aiBrowser, false);
 });
 
-test('V2 AI browser scope includes shared charts and data presentation alongside legacy AI', () => {
-  for (const file of ['charts.ts', 'presentation.ts']) assert.deepEqual(browserScopes([{ path: 'src/lib/intelligence/query/' + file }]), {
-    aiBrowser: true, aiV2Browser: true, legacyAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
+test('V2 AI browser scope includes shared charts and data presentation alongside the home AI entry', () => {
+  for (const path of ['src/lib/intelligence/query', 'src/lib/shared-intelligence/delivery/query-results']
+    .flatMap(dir => ['charts.ts', 'presentation.ts'].map(file => dir + '/' + file))) assert.deepEqual(browserScopes([{ path }]), {
+    aiBrowser: true, aiV2Browser: true, homeAiBrowser: true, mapBrowser: false, aiV2Scenarios: v2Scenarios,
   });
   assert.equal(browserScopes([{ path: 'src/lib/intelligence/query/chartSpec.ts' }]).aiV2Browser, false);
+});
+
+test('V2 AI browser and map scope include their shared building selection module', () => {
+  assert.deepEqual(browserScopes([{ path: 'src/lib/business-core/entities/buildingNavigation.ts' }]), {
+    aiBrowser: true, aiV2Browser: true, homeAiBrowser: true, mapBrowser: true, aiV2Scenarios: v2Scenarios,
+  });
 });
 
 test('V2 scenarios cover isolated home, pitch and operations changes', () => {
   for (const [path, expected] of [
     ['src/app/page.tsx', ['home']],
-    ['src/app/api/intelligence/query/capabilities/route.ts', ['home']],
-    ['src/lib/intelligence/query/capabilities.ts', ['home']],
-    ['src/services/trustedQueryClient.ts', ['home']],
+    ['src/lib/intelligence/query/buildingNavigation.ts', ['home']],
     ['scripts/verification/colliers-ai-home-scenarios.mjs', ['home']],
     ['src/app/intelligence/pitch/page.tsx', ['pitch']],
-    ['src/lib/pitch/workspace/handoff.ts', ['pitch']],
+    ['src/app/api/intelligence/pitch/v2/projects/route.ts', ['pitch']],
     ['scripts/verification/colliers-ai-pitch-scenarios.mjs', ['home', 'pitch']],
     ['scripts/operations/enqueue-daily.mjs', ['operations']],
     ['trigger/ai-operations.ts', ['operations']],

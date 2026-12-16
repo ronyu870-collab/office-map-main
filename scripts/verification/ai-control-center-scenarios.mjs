@@ -13,7 +13,11 @@ export async function verifyAiControlCenter({db,app,check,person}){
    assert.equal((await call(operator,{action:'read'},{'x-colliers-impersonate-user':reader.id})).status,401);
    const read=await call(reader,{action:'read'});assert.equal(read.status,200);
    assert.equal((await call(reader,{action:'emergency',expectedRevision:read.body.data.state.revision,paused:true,disabledProviders:[],disabledModels:[],reason:'must reject read-only operator'})).status,403);
-   assert.equal((await call(reader,{action:'grants',search:''})).status,403);
+   // The per-account grants action has been removed from the HTTP contract.
+   // Even a fully privileged operator cannot use this legacy entry point.
+   for (const who of [reader,operator]) {
+     assert.deepEqual(await call(who,{action:'grants',search:''}),{status:400,body:{status:'rejected'}});
+   }
   });
   await check('AI Control / 全区间运营查询与安全详情不读取审计正文',async()=>{
    const input={from:new Date(Date.now()-3600000).toISOString(),to:new Date().toISOString()};

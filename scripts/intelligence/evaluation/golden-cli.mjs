@@ -44,9 +44,11 @@ export async function loadAdapter() {
   const local = path.join(output, 'bundles');
   await mkdir(local, { recursive: true });
   const file = path.join(local, randomUUID() + '.mjs');
-  // Only Zod and Node built-ins stay external. The repository aliases must resolve into the bundle.
+  // This bundle runs only in Node. Resolve Next's server-only marker to its server entry.
   const bundle = await rolldown({ input: path.join(root, 'src/lib/intelligence/agent/deepseekAdapter.ts'),
-    platform: 'node', external: ['zod'], resolve: { alias: { '@': root } } });
+    platform: 'node', external: ['zod'], resolve: { alias: {
+      '@': root, 'server-only': path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js'),
+    } } });
   try {
     await bundle.write({ file, format: 'esm', codeSplitting: false });
     return (await import(pathToFileURL(file).href)).createDeepSeekAdapter();

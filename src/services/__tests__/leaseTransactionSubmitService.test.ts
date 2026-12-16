@@ -15,10 +15,11 @@ import {
 } from '../leaseTransactionSubmitService';
 import type {
   LeaseTransaction,
-  DuplicateCheckResult,
   WeeklyProgress,
-  SubmissionResult,
 } from '../../types/lease-transaction';
+
+const adminRequest = vi.hoisted(() => vi.fn());
+vi.mock('../adminSubmission', () => ({ adminSubmission: adminRequest }));
 
 // Mock Supabase 客户端
 vi.mock('../supabaseClient', () => ({
@@ -79,45 +80,25 @@ describe('leaseTransactionSubmitService', () => {
       expect(mockedSupabase.from).not.toHaveBeenCalled();
     });
 
-    it('returns matching fuzzy duplicates from the current fluent query path', async () => {
-      const row = {
-        id: 'uuid-1',
-        company: '测试公司',
-        new_building: '测试楼宇',
-        area_sqm: 500,
-        transaction_quarter: '2024Q1',
-        transaction_date: null,
-        submitter_name: '测试用户',
-        submitter_id: 'user-123',
-        created_at: '2024-03-15T10:00:00Z',
-      };
-      const query: any = { data: [row], error: null };
-      for (const method of ['select', 'eq', 'gte', 'lte', 'not', 'order', 'limit', 'neq']) {
-        query[method] = vi.fn(() => query);
-      }
-      mockedSupabase.from = vi.fn(() => query) as any;
-
-      const result = await checkFuzzyDuplicate('测试公司', '测试楼宇', 500, '2024Q1');
-
-      expect(result.hasDuplicate).toBe(true);
-      expect(result.duplicates).toHaveLength(1);
-      expect(result.duplicates[0].company).toBe('测试公司');
-      expect(mockedSupabase.from).toHaveBeenCalledWith('lease_transactions');
+    it('passes year and quarter separately, excludes the entire family and preserves match reasons', async () => {
+      const row = {company:'甲',transaction_year:2023,transaction_quarter:'Q4',reasons:['相邻季度']};
+      vi.mocked(supabase.auth.getSession).mockResolvedValueOnce({data:{session:{access_token:'synthetic'}},error:null} as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const request = vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(Response.json({duplicates:[row]}));
+      const result = await checkFuzzyDuplicate('甲','乙',500,'2024Q1','family');
+      expect(result).toEqual({hasDuplicate:true,duplicates:[row]});
+      expect(request.mock.calls[0][0]).toBe('/api/lease-submission/duplicate-check');
+      expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+        p_company:'甲',p_building:'乙',p_area:500,p_year:2024,p_quarter:'Q1',p_exclude_family_id:'family',
+      });
     });
 
-    it('fails open when the fuzzy duplicate query reports an error', async () => {
-      const query: any = {
-        data: null,
-        error: { code: 'PGRST301', message: 'Connection timeout' },
-      };
-      for (const method of ['select', 'eq', 'gte', 'lte', 'not', 'order', 'limit', 'neq']) {
-        query[method] = vi.fn(() => query);
-      }
-      mockedSupabase.from = vi.fn(() => query) as any;
-
-      const result = await checkFuzzyDuplicate('测试公司', '测试楼宇', 500, '2024Q1');
-
-      expect(result).toEqual({ hasDuplicate: false, duplicates: [] });
+    it.each([false, true])('exposes search unavailability without a duplicate decision (network failure: %s)', async networkFailure => {
+      vi.mocked(supabase.auth.getSession).mockResolvedValueOnce({data:{session:{access_token:'synthetic'}},error:null} as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+      const fetcher = vi.spyOn(globalThis,'fetch');
+      if (networkFailure) fetcher.mockRejectedValueOnce(new TypeError('Network unavailable'));
+      else fetcher.mockResolvedValueOnce(new Response(null,{status:503}));
+      expect(await checkFuzzyDuplicate('测试公司','测试楼宇',500,'Q1',undefined,2024))
+        .toEqual({hasDuplicate:false,duplicates:[],unavailable:true});
     });
   });
 
@@ -571,6 +552,25 @@ describe('leaseTransactionSubmitService', () => {
     });
   });
 
+  it('管理员代改他人的实时成交时使用修订接口，保留原录入人和理由', async () => {
+    const stored = { id:'v1', submitter_id:'reporter', updated_at:'2026-12-15T01:00:00Z' };
+    vi.mocked(supabase.auth.getSession).mockResolvedValue({
+      data:{session:{user:{id:'manager'}}}, error:null,
+    } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+    const query = (data:unknown) => ({select:()=>({eq:()=>({single:async()=>({data,error:null})})})});
+    mockedSupabase.from=vi.fn().mockReturnValueOnce(query({role:'admin'})).mockReturnValueOnce(query(stored));
+    adminRequest.mockResolvedValueOnce({...stored,id:'v2',version_no:2,modified_by:'manager'});
+    const result=await updateTransaction(stored.id,{
+      transaction_date:'2026-10-15',area_sqm:456,is_manual_building:true,modification_reason:'面积复核',
+      submitter_id:'manager',
+    },'manager',stored.updated_at);
+    expect(adminRequest).toHaveBeenCalledWith('lease-submission/revise',{
+      p_source_id:'v1',p_expected_updated_at:stored.updated_at,p_reason:'面积复核',
+      p_patch:{area_sqm:456,transaction_date:'2026-10-15'},p_request_id:expect.any(String),
+    },'manager');
+    expect(result).toMatchObject({success:true,data:{id:'v2',version_no:2,submitter_id:'reporter',modified_by:'manager'}});
+  });
+
   describe('updateTransaction date preservation', () => {
     it.each([undefined, null, '2024-03-17'])('handles an edit date of %s without losing the stored date', async (date) => {
       const stored = {
@@ -584,23 +584,18 @@ describe('leaseTransactionSubmitService', () => {
       const selectRow = (data: unknown) => ({ eq: vi.fn().mockReturnValue({
         single: vi.fn().mockResolvedValue({ data, error: null }),
       }) });
-      const write = {
-        eq: vi.fn().mockReturnThis(),
-        select: vi.fn(),
-      };
-      const update = vi.fn((patch: Partial<LeaseTransaction>) => {
-        write.select.mockResolvedValue({ data: [{ ...stored, ...patch }], error: null });
-        return write;
-      });
+      const patch = date ? { remarks: 'Updated note', transaction_date: date } : { remarks: 'Updated note' };
+      mockedSupabase.rpc = vi.fn().mockResolvedValue({ data: { ...stored, ...patch, id: 'lease-2' }, error: null });
       mockedSupabase.from = vi.fn()
         .mockReturnValueOnce({ select: vi.fn(() => selectRow({ role: 'editor' })) })
-        .mockReturnValueOnce({ select: vi.fn(() => selectRow(stored)) })
-        .mockReturnValueOnce({ update });
+        .mockReturnValueOnce({ select: vi.fn(() => selectRow(stored)) });
 
       const result = await updateTransaction(stored.id, { remarks: 'Updated note', transaction_date: date }, stored.submitter_id, stored.updated_at);
 
-      expect(update).toHaveBeenCalledWith(date ? { remarks: 'Updated note', transaction_date: date } : { remarks: 'Updated note' });
-      expect(write.eq).toHaveBeenCalledWith('updated_at', stored.updated_at);
+      expect(mockedSupabase.rpc).toHaveBeenCalledWith('revise_lease_transaction_v1', {
+        p_source_id: stored.id, p_expected_updated_at: stored.updated_at, p_patch: patch, p_request_id: expect.any(String),
+      });
+      expect(result.data?.id).toBe('lease-2');
       expect(result).toMatchObject({ success: true, data: { transaction_date: date ?? stored.transaction_date, remarks: 'Updated note' } });
     });
   });
@@ -646,7 +641,7 @@ describe('leaseTransactionSubmitService', () => {
 
       expect(query.order).toHaveBeenCalledWith('created_at', { ascending: false });
       expect(query.limit).toHaveBeenCalledWith(200);
-      expect(mockedSupabase.from).toHaveBeenCalledWith('lease_transactions');
+      expect(mockedSupabase.from).toHaveBeenCalledWith('lease_transactions_active_v1');
     });
 
     it('surfaces database query errors', async () => {

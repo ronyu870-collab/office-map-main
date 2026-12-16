@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useController, type Control } from 'react-hook-form';
 import { ChevronDown, History } from 'lucide-react';
 
-import { readRecentCompanyDeals, scheduleLeaseCompanyAssessment, searchLeaseCompanies } from '@/src/services/leaseCompanyLookupClient';
+import { readRecentCompanyDeals, searchLeaseCompanies } from '@/src/services/leaseCompanyLookupClient';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
 import {
   LEASE_COMPANY_NAME_MAX_LENGTH,
@@ -108,7 +108,6 @@ export function LeaseCompanyField({ control, enabled, applySuggestion, canApplyS
   const options = result?.suggestions ?? [];
   const expanded = Boolean(result?.hasRecentDeals && expandedCompany === query);
   const menuVisible = open && searchable && !expanded;
-  const scheduleAssessment = menuVisible && result?.canAssessSimilar === true;
   const activeIndex = menuVisible && highlighted < options.length ? highlighted : -1;
 
   React.useEffect(() => {
@@ -122,17 +121,6 @@ export function LeaseCompanyField({ control, enabled, applySuggestion, canApplyS
     }, 280);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [query, searchable]);
-
-  React.useEffect(() => {
-    if (!scheduleAssessment) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      // A fresh lookup may surface validated hints later. Do not poll or
-      // reorder the menu while a person is using it.
-      void scheduleLeaseCompanyAssessment(query, controller.signal).catch(() => {});
-    }, 900);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [query, scheduleAssessment]);
 
   React.useEffect(() => {
     if (activeIndex >= 0) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({ block: 'nearest' });

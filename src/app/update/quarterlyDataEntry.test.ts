@@ -10,6 +10,13 @@ describe('quarterly data entry model', () => {
     expect(isQuarterlyRowComplete({ qQuote: '100', qProp: '30', qFace: '90', qFree: 0, qVacArea: '500' })).toBe(true);
   });
 
+  it('preserves matching fractional areas through validation and submission', () => {
+    const row = { qVacArea: '100.6' };
+    expect(getQuarterlyRowIssues(row, 100.6).some(issue => issue.severity === 'error')).toBe(false);
+    expect(buildQuarterlySubmissionPayload(row, { userId: 'u', userName: '填报', year: 2026, quarter: 3, totalArea: 100.6 }))
+      .toMatchObject({ total_area: 100.6, vacant_area: 100.6, vacancy_rate: 100 });
+  });
+
   it('preserves zero and null independently without inventing total area', () => {
     const context = { userId: 'user-1', userName: 'Broker', year: 2026, quarter: 3, totalArea: 0 };
     const zero = buildQuarterlySubmissionPayload({ qQuote: 0, qProp: 0, qFace: 0, qFree: 0, qVacArea: 0 }, context);

@@ -10,6 +10,7 @@ import { GridPanel } from "./grid/GridPanel";
 import { CORE_TABLE_CONFIGS, ALL_CORE_TABLE_NAMES } from "./tableConfigs";
 import { discoverAutoTables } from "./schemaDiscovery";
 import { BackupModal } from "./BackupModal";
+import { BUSINESS_TABLE_SNAPSHOT_LABEL } from "@/src/lib/adminBackup";
 import type { TableConfig, DictBundle } from "./types";
 
 // ─── 字典缓存 ─────────────────────────────────────────────────────────────────
@@ -59,7 +60,7 @@ function TableSkeleton() {
           {/* 表头 */}
           <div className="h-11 bg-zinc-50 border-b border-zinc-200 flex items-center px-4 gap-4">
             {[1, 2, 3, 4, 5, 6].map(i => (
-              <div key={i} className="h-4 bg-zinc-200 rounded" style={{ width: `${80 + Math.random() * 60}px` }} />
+              <div key={i} className="h-4 bg-zinc-200 rounded" style={{ width: `${80 + (i * 17) % 60}px` }} />
             ))}
           </div>
           {/* 行 */}
@@ -79,7 +80,10 @@ function TableSkeleton() {
 // ─── 主组件 ──────────────────────────────────────────────────────────────────
 
 export function DatabaseManager() {
-  const [activeTab, setActiveTab] = React.useState(0);
+  const [activeTab, setActiveTab] = React.useState(() => {
+    const table = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('repair');
+    return Math.max(0, CORE_TABLE_CONFIGS.findIndex(item => item.table === table));
+  });
   const [dicts, setDicts] = React.useState<DictBundle>({});
   const [autoTables, setAutoTables] = React.useState<TableConfig[]>([]);
   const [autoTableOpen, setAutoTableOpen] = React.useState(false);
@@ -102,7 +106,7 @@ export function DatabaseManager() {
   const [visitedAutoTables, setVisitedAutoTables] = React.useState<Set<string>>(new Set());
   const [draftTabs, setDraftTabs] = React.useState<Record<string, boolean>>({});
   const setDraft = React.useCallback((key: string, dirty: boolean) => setDraftTabs(previous => previous[key] === dirty ? previous : { ...previous, [key]: dirty }), []);
-  const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([0]));
+  const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([activeTab]));
 
   React.useEffect(() => {
     let active = true;
@@ -185,7 +189,7 @@ export function DatabaseManager() {
             {autoTables.map(config => <option key={config.table} value={`auto:${config.table}`}>{config.label}{draftTabs[`auto:${config.table}`] ? ' · 未保存' : ''}</option>)}
           </select>
         </label>
-        <IconButton label="数据备份" variant="ghost" onClick={() => setBackupOpen(true)} className="min-h-11 min-w-11"><Download size={16} /></IconButton>
+        <IconButton label={BUSINESS_TABLE_SNAPSHOT_LABEL} variant="ghost" onClick={() => setBackupOpen(true)} className="min-h-11 min-w-11"><Download size={16} /></IconButton>
       </div>
       {/* Tab 栏 — 左右分栏：左=建筑类，右=数据类，竖线分隔 */}
       <div className="hidden shrink-0 border-b border-zinc-200 bg-white px-4 py-2 sm:flex sm:items-center sm:gap-2">
@@ -347,12 +351,11 @@ export function DatabaseManager() {
             )}
           </IconButton>
 
-          {/* 数据备份 */}
           <IconButton
             onClick={() => setBackupOpen(true)}
             variant="ghost"
             size="sm"
-            label="数据备份"
+            label={BUSINESS_TABLE_SNAPSHOT_LABEL}
           >
             <Download size={14} />
           </IconButton>

@@ -1,4 +1,3 @@
-import { pitchStudioEnabled } from '@/src/config/runtimeModuleFlags';
 import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { QuarterlyResearchCompare } from './QuarterlyResearchCompare';
@@ -10,7 +9,6 @@ export const metadata: Metadata = {
 };
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ reader?: string | string[] }> }) {
-  const enabled = pitchStudioEnabled();
   const { reader } = await searchParams;
-  return <PitchHandoffProvider enabled={enabled}>{reader === 'classic' ? <QuarterlyResearch /> : <QuarterlyResearchCompare />}</PitchHandoffProvider>;
+  return <PitchHandoffProvider>{reader === 'classic' ? <QuarterlyResearch /> : <QuarterlyResearchCompare />}</PitchHandoffProvider>;
 }

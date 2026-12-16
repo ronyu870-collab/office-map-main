@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import { redactSubmittedCredentials } from '../query/auditCrypto';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { VerifiedQueryIdentity } from '../query/serverAuthority';
-import type { QueryResult, ResultCell } from '../query/result';
-import type { SourceRef } from '../query/contracts';
-import { resultViewSchema } from '../query/presentation';
+import type { VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
+import type { SourceRef } from '../../business-core/queries/contracts';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
 import { SALES_MATERIAL_BUCKET } from '@/src/lib/sales-materials/model';
-import { bytesDigest, parseDocument, documentTokens } from './parser';
+import { bytesDigest, documentTokens } from './parser';
 import { KNOWLEDGE_DOMAIN, KNOWLEDGE_TOOL_SCHEMAS, documentSchema, knowledgeBindingSchema, type KnowledgeDocument, type KnowledgeToolName } from './protocol';
 import { publicBuildingSearch, publicSearchConfigured } from './publicSearch';
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -28,7 +27,7 @@ export async function documentMetadata(client: SupabaseClient, identity: Verifie
     if (documents.length !== ids.length)
         throw new Error('QUERY_DENIED');
     return { revision: z.string().regex(/^[a-f0-9]{64}$/).parse(data.revision), documents,
-        paths: prepare ? z.array(documentSchema.extend({ storagePath: z.string().nullable() })).parse(data.documents) : [] };
+        paths: prepare ? z.array(documentSchema.extend({ storagePath: z.string().nullable(), markdownStoragePath: z.string().nullish(), markdownBody: z.string().nullish() })).parse(data.documents) : [] };
 }
 export async function readDocumentBytes(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal, doc: KnowledgeDocument) {
     const current = await documentMetadata(client, identity, signal, [doc.id], true);
@@ -57,18 +56,32 @@ export async function readDocumentBytes(client: SupabaseClient, identity: Verifi
         throw new Error('QUERY_DENIED');
     return bytes;
 }
-async function ensureIndexed(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal, doc: KnowledgeDocument) {
-    if (doc.indexed)
-        return;
-    const bytes = await readDocumentBytes(client, identity, signal, doc);
-    const chunks = await parseDocument(bytes, doc.mime);
+export async function readIndexSource(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal, doc: KnowledgeDocument, mode: 'markdown' | 'offline' = 'markdown') {
+    const current = await documentMetadata(client, identity, signal, [doc.id], true);
+    const stored = current.paths[0];
+    if (stored.version !== doc.version || stored.sha256 !== doc.sha256 || stored.buildingId !== doc.buildingId)
+        throw new Error('QUERY_DENIED');
+    const path = stored.markdownStoragePath;
+    let bytes: Uint8Array;
+    if (stored.markdownBody != null) {
+        if (!stored.markdownBody.trim()) throw new Error('KNOWLEDGE_NO_EXTRACTABLE_TEXT');
+        bytes = Buffer.from(stored.markdownBody, 'utf8');
+    } else if (path != null) {
+        const prefix = doc.buildingId + '/' + doc.id + '/';
+        if (!path.startsWith(prefix) || !/^[\w.-]+\.md$/i.test(path.slice(prefix.length)) || path.includes('..'))
+            throw new Error('QUERY_DENIED');
+        const { data, error } = await client.storage.from(SALES_MATERIAL_BUCKET).download(path, {}, { signal });
+        if (error || !data) throw new Error('KNOWLEDGE_ORIGINAL_UNAVAILABLE');
+        if (data.size > 24 * 1024 * 1024) throw new Error('KNOWLEDGE_DOCUMENT_LIMIT');
+        bytes = new Uint8Array(await data.arrayBuffer());
+    } else {
+        if (mode !== 'offline') throw new Error('KNOWLEDGE_OFFLINE_INDEX_REQUIRED');
+        return { bytes: await readDocumentBytes(client, identity, signal, doc), mime: doc.mime, digest: doc.sha256 };
+    }
     signal.throwIfAborted();
-    // Credentials have no research purpose; do not index or echo even an authorized source's accidental secrets.
-    if (chunks.some(c => redactSubmittedCredentials(c.text).redactionTypes.length > 0 || /(?:-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk-|sb_secret_|eyJ)[A-Za-z0-9_-]{12,}|(?:api[_ -]?key|password|access[_ -]?token|service[_ -]?role[_ -]?key)\s*[:=]\s*\S+)/i.test(c.text)))
-        throw new Error('KNOWLEDGE_SENSITIVE_CONTENT');
-    if (!chunks.length)
-        throw new Error('KNOWLEDGE_NO_EXTRACTABLE_TEXT');
-    await knowledgeAccess(client, identity, signal, { action: 'store', documentIds: [doc.id], version: doc.version, chunks: chunks.map(c => ({ ...c, tokens: documentTokens(c.text) })) });
+    const after = await documentMetadata(client, identity, signal, [doc.id]);
+    if (after.revision !== current.revision || after.documents[0].version !== doc.version) throw new Error('QUERY_DENIED');
+    return { bytes, mime: 'text/markdown', digest: bytesDigest(bytes) };
 }
 export function knowledgeModelObservation(result: QueryResult) {
     // Untrusted private/public source text, titles, source bodies and URLs NEVER enter DeepSeek.
@@ -119,8 +132,7 @@ export async function queryKnowledge(client: SupabaseClient, identity: VerifiedQ
         return { result, content: JSON.stringify(knowledgeModelObservation(result)) };
     }
     const p = KNOWLEDGE_TOOL_SCHEMAS.search_internal_documents.parse(args);
-    for (const d of docs)
-        await ensureIndexed(client, identity, signal, d);
+    // Retrieval is read-only. Only the ledger worker may prepare or publish a source.
     const searched = await knowledgeAccess(client, identity, signal, { action: 'search', documentIds: p.documentIds, terms: p.terms, tokens: documentTokens(p.terms.join(' ')), limit: p.limit });
     if (searched.revision !== revision)
         throw new Error('QUERY_DENIED');

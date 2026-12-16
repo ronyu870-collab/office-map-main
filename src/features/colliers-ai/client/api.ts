@@ -1,78 +1,25 @@
-import type { BuildingSelection } from '@/src/lib/intelligence/query/buildingNavigation';
+import type { BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
 import { Chat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
-import { parseArtifactFilename } from '@/src/lib/intelligence/query/artifactFilename';
-import { runAbortable, withRequestTimeout } from '@/src/lib/requestTimeout';
-import { getSessionFast } from '@/src/services/Auth';
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { parseArtifactFilename } from '@/src/lib/shared-intelligence/delivery/query-results/artifactFilename';
+import { runAbortable } from '@/src/lib/requestTimeout';
+import { API, authenticatedFetch, ColliersAiClientError, request, requireSuccess, timeoutError } from './http';
+export { ColliersAiClientError, fetchAiStatus } from './http';
 import type { FeedbackRating } from '../feedback';
 import type { BriefImageResult } from '../server/briefImage';
-import type { ColliersAiStatus, ConversationSummary, EvidenceReference, RestoredConversation } from './types';
+import type { ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
-const API = '/api/v2/ai';
-const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 45_000;
 const BRIEF_IMAGE_TIMEOUT_MS = 45_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
 const STREAM_IDLE_TIMEOUT_MS = 30_000;
 const STREAM_TOTAL_TIMEOUT_MS = 140_000;
 
-const timeoutError = () => new ColliersAiClientError('查询超时，请稍后重试。', 504, 'TIMEOUT');
 const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
-
-export class ColliersAiClientError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string, readonly retryMessageId?: string) {
-    super(message);
-    this.name = 'ColliersAiClientError';
-  }
-}
-
-async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit) {
-  const session = await getSessionFast();
-  init?.signal?.throwIfAborted();
-  if (!session?.session?.access_token) {
-    throw new ColliersAiClientError('请先登录。', 401, 'UNAUTHENTICATED');
-  }
-  const headers = withImpersonationHeaders(init?.headers);
-  headers.set('Authorization', `Bearer ${session.session.access_token}`);
-  const response = await fetch(input, { ...init, headers, cache: 'no-store' });
-  if (init?.signal?.aborted) {
-    void response.body?.cancel().catch(() => undefined);
-    init.signal.throwIfAborted();
-  }
-  return response;
-}
-
-async function requireSuccess(response: Response) {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null) as { error?: { message: string; code: string; retryNewAttempt?: boolean; retryMessageId?: string } } | null;
-    const info = payload?.error;
-    const retryMessageId = info?.retryNewAttempt === true && typeof info.retryMessageId === 'string' && /^[a-f0-9]{64}$/.test(info.retryMessageId)
-      ? info.retryMessageId : undefined;
-    throw new ColliersAiClientError(info?.message ?? '查询服务暂不可用。', response.status, info?.code, retryMessageId);
-  }
-  return response;
-}
-
-async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS) {
-  try {
-    return await withRequestTimeout(timeoutMs, init.signal, async signal => {
-      const response = await requireSuccess(await authenticatedFetch(API + path, { ...init, signal }));
-      return await read(response);
-    });
-  } catch (error) {
-    if (!init.signal?.aborted && error instanceof Error && error.name === 'TimeoutError') throw timeoutError();
-    throw error;
-  }
-}
 
 export async function fetchMapSelection(selection: BuildingSelection, signal: AbortSignal): Promise<{ id: string; name: string }[]> {
   return request('/map-selection', { method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection) }, async response => (await response.json()).buildings);
-}
-
-export async function fetchAiStatus(signal: AbortSignal): Promise<ColliersAiStatus> {
-  return request('/status', { signal }, response => response.json());
 }
 
 export async function parseBriefImage(file: File, clientRequestId: string, signal: AbortSignal): Promise<BriefImageResult> {
@@ -123,10 +70,15 @@ export async function downloadEvidenceExcel(
 ) {
   await download(
     fromResearchReport ? '/export/research' : '/export',
-    { conversationId, evidence: { evidenceId, digest }, ...(variant === 'client' && { variant }) },
+    { conversationId, evidence: { evidenceId, digest }, ...(variant && { variant }) },
     variant === 'client' ? 'colliers-ai-client.xlsx' : 'colliers-ai-result.xlsx',
     signal,
   );
+}
+
+export async function downloadBriefPdf(conversationId: string, evidence: EvidenceReference, messageId: string, signal: AbortSignal,
+  variant: 'internal' | 'client' = 'client', research = false) {
+  await download(research ? '/export/research' : '/export', { conversationId, evidence, messageId, format: 'pdf', variant }, 'colliers-brief-' + variant + '.pdf', signal);
 }
 
 export async function downloadEvidenceChartPng(
@@ -138,7 +90,7 @@ export async function downloadEvidenceChartPng(
 ) {
   await download(
     fromResearchReport ? '/export/research' : '/export',
-    { conversationId, evidence: { evidenceId, digest }, format: 'png', chartIndex },
+    { conversationId, evidence: { evidenceId, digest }, format: 'png', variant: 'internal', chartIndex },
     'colliers-ai-chart.png',
     signal,
   );
@@ -247,9 +199,7 @@ const transport = new DefaultChatTransport<UIMessage>({
   prepareSendMessagesRequest: ({ id, messages, body }) => {
     const last = messages.at(-1);
     if (last?.role !== 'user') throw new Error('Missing user message');
-    const mode = body?.reasoningMode === 'fast' || body?.reasoningMode === 'deep' ? body.reasoningMode : undefined;
     return { body: { conversationId: id, dataClassification: body?.dataClassification, buildingSelection: body?.buildingSelection,
-      ...(mode && { reasoningMode: mode }),
       message: { id: last.id, role: 'user', parts: last.parts.filter(isTextUIPart).map(({ text }) => ({ type: 'text', text })) } } };
   },
   fetch: streamFetch,
@@ -280,14 +230,13 @@ export function createConversationChat(id: string, messages?: UIMessage[], confi
       chat.messages = messages;
       chat.clearError();
     },
-    async send(message: UIMessage, buildingSelection?: BuildingSelection, reasoningMode?: 'auto' | 'fast' | 'deep') {
+    async send(message: UIMessage, buildingSelection?: BuildingSelection) {
       const previous = chat.messages;
       const turn: NonNullable<typeof pending> = { id: message.id };
       pending = turn;
       lastUnconfirmedAssistant = undefined;
       try {
-        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection,
-          ...(reasoningMode === 'fast' || reasoningMode === 'deep' ? { reasoningMode } : {}) } });
+        await chat.sendMessage(message, { body: { dataClassification: 'internal', buildingSelection } });
         if (turn.confirmation) confirmed.add(message.id);
         return turn.confirmation;
       } finally {
@@ -333,7 +282,7 @@ const errorMessages: Record<string, string> = {
   DOCUMENT_UNAVAILABLE: '权限已变更或原件已下线',
   NOT_FOUND: '会话已删除或已失效。',
   CONFLICT: '会话或来源数据已变化，请重新打开会话。',
-  TURN_CONFIRMATION_PENDING: '回答已保存，正在等待提交确认。可重试核实。',
+  TURN_CONFIRMATION_PENDING: '回答已保存，请重试查看。',
   POLICY_DENIED: '当前账号无法处理此类资料。',
   BUDGET_EXCEEDED: '暂时无法继续查询，请稍后重试或缩小范围。',
   RATE_LIMITED: 'AI 助手繁忙，请稍后重试。',
@@ -347,5 +296,5 @@ const errorMessages: Record<string, string> = {
 export const documentUnavailableMessage = errorMessages.DOCUMENT_UNAVAILABLE;
 
 export function friendlyError(error: unknown) {
-  return errorMessages[errorCode(error) ?? ''] ?? '请求暂时未能完成，请重试。';
+  return errorMessages[errorCode(error) ?? ''] ?? '这次没能完成，请重试。';
 }

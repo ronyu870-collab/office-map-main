@@ -221,7 +221,9 @@ describe('authorized Agent table exports read real final XLSX/CSV bytes', () => 
     const sheet = workbook.Sheets[workbook.SheetNames[1]];
     const values = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 });
     const column = values[0].findIndex(label => String(label).startsWith('季度空置面积'));
-    expect(values.slice(1).map(row => row[column])).toEqual(['未记录', '无效', '冲突', '未核验', 0]);
+    expect(values.slice(1).map(row => row[column])).toEqual([undefined, undefined, undefined, undefined, 0]);
+    expect([1, 2, 3, 4].map(r => sheet[XLSX.utils.encode_cell({ r, c: column })].c?.[0].t))
+      .toEqual(['未记录', '无效', '冲突', '未核验']);
     expect(sheet[XLSX.utils.encode_cell({ r: 5, c: column })]).toMatchObject({ t: 'n', v: 0 });
     const methods = XLSX.utils.sheet_to_json(workbook.Sheets['口径与快照'], { header: 1 });
     expect(methods).toContainEqual(['全部', '缺值状态', expect.stringContaining('冲突：候选值不一致')]);
@@ -258,7 +260,7 @@ describe('authorized Agent table exports read real final XLSX/CSV bytes', () => 
     const details = XLSX.read(bytes, { type: 'array' });
     const detailRows = XLSX.utils.sheet_to_json<(string | number)[]>(details.Sheets['成交明细'], { header: 1 });
     const areaColumn = detailRows[0].findIndex(label => String(label).startsWith('成交面积'));
-    expect(detailRows.slice(1).map(row => row[areaColumn])).toEqual([2300, 0, '未记录']);
+    expect(detailRows.slice(1).map(row => row[areaColumn])).toEqual([2300, 0, undefined]);
     expect(JSON.stringify(XLSX.utils.sheet_to_json(details.Sheets['来源'], { header: 1 }))).toContain(lease.resultId);
     await expect(exportAuthorizedTable(workset, owner, args, ['query:catalog'])).rejects.toThrow('AGENT_EXPORT_DENIED');
     expect(() => prepareExportResult(snapshots, { ...args, filters: [{ field: 'area', operator: 'gte', value: 500 }] }))

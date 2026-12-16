@@ -121,6 +121,15 @@ it('同楼成交走可导出的聚合数据，禁止进入写作模型', async (
   await expect(ports.readEvidence!(args)).resolves.toEqual({ status: 'denied', facts: [] });
 });
 
+it.each(['admin', 'editor'] as const)('同楼成交默认只统计当前记录 (%s)', async role => {
+  const { ports } = serverFixture(({ settings }) => { settings.role = role; settings.includeHistoricalDeals = true; });
+  const result = await ports.readEvidence!({
+    tool: 'same_building_transactions', buildingIds: [buildingId], from: '2026-01-01', to: '2026-12-01',
+  });
+  expect(result.status).toBe('ok');
+  expect(result.facts[0]?.value).toMatch(/成交记录数 13(?:\D|$)/);
+});
+
 it('楼书只引用许可的条款，原件撤权和分类变更阻断重放', async () => {
   const { ports, db, toolEvents } = serverFixture();
   const excerpt = '吊顶下净高 2.80 米。';
@@ -144,6 +153,11 @@ it('楼层销控复用模块自身权限和导出资格', async () => {
   db.settings.stackingPolicy = () => ({ export: false });
   await expect(ports.replayEvidence!(result.reference!)).rejects.toThrow('PITCH_SOURCE_CHANGED');
   await expect(ports.readEvidence!(request)).resolves.toEqual({ status: 'denied', facts: [] });
+  db.settings.stackingPolicy = undefined;
+  db.settings.role = 'editor';
+  db.calls.length = 0;
+  await expect(ports.readEvidence!(request)).resolves.toEqual({ status: 'denied', facts: [] });
+  expect(db.calls.some(({ args }) => (args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')).toBe(false);
 });
 
 it('有审计的独立候选查询最多放宽两次，经典与引导流程保留硬预算和商圈', async () => {
@@ -206,7 +220,7 @@ it('真实研报观点入账，生成可复核来源页且不披露受限观点�
   const signed = issuePitchSourceReceipt(deck, plan, captured, actor.actorId);
   expect(readPitchSourceReceipt(signed, actor.actorId)?.retrievedEvidence).toContainEqual(reference);
   expect(auditPitchDeck(deck).filter(issue => issue.slideId === sourcePage.id)).toEqual([]);
-  downloadContext.mockReturnValue({ client: db.client, actor, ports: () => ports });
+  downloadContext.mockReturnValue({ client: db.client, actor, authority: dataAuthority, ports: () => ports });
   const request = (patch?: { title?: string; id?: string }) => new Request('https://example.test/download', { method: 'POST', body: JSON.stringify({
     plan, format: 'pptx', deck: { ...signed, slides: signed.slides.filter(page => page.id === sourcePage.id)
       .map(page => ({ ...page, ...patch })) },
@@ -254,7 +268,7 @@ const supplementCases: { request: PitchEvidenceRequest; topic?: 'transactions' |
 
 it.each(supplementCases)('通过签名原查询下载 $request.tool，旧专题仍按旧来源复核', async ({ request, topic }) => {
   const { ports, db, actor } = serverFixture();
-  downloadContext.mockReturnValue({ client: db.client, actor, ports: () => ports });
+  downloadContext.mockReturnValue({ client: db.client, actor, authority: dataAuthority, ports: () => ports });
   const { reference, facts, market } = await ports.readEvidence!(request);
   expect(reference).toBeDefined();
   const page = pitchRetrievedEvidencePage(reference!, facts, sourceDeck.language, true)!;
@@ -337,7 +351,7 @@ it.each(['error', 'denied'] as const)('指定楼宇查询 %s 保留状态并停�
 
   readEvidence.mockClear();
   const agency = await planPitchOutline({ prompt: '招商代理提案。楼宇名称：合成旗舰大厦。商圈：CBD。', pinnedBuildingIds: [linked.id] }, ports);
-  expect(agency.scenario).toBe('leasing-agency');
+  expect(agency.scenario).toBe('landlord-leasing');
   expect(agency.authoring).toBeUndefined();
   expect(agency.candidates.map(({ id }) => id)).toEqual([linked.id]);
   expect(agency.dataNotes.join(' ')).toMatch(note);
@@ -392,5 +406,6 @@ it('局部授权只返回指定商圈样本，全市混查也不推出全市结�
   expect(pitchRetrievedEvidencePage(result.reference!, result.facts, 'en', true)?.sourceNote).toContain('Partial sample in Financial Street');
   expect(ensureEnglishPitchContent({ sourceNote: result.market!.sourceNote }).sourceNote).toContain('Partial sample in Financial Street');
   const full = await serverFixture().ports.readEvidence!({ tool: 'quarterly_market', submarkets: ['北京'], period: '2026-Q2' });
-  expect(full.facts[0]).toMatchObject({ label: '北京净有效租金', source: '高力国际北京写字楼正式季度统计' });
+  expect(full.facts[0]).toMatchObject({ label: '北京净有效租金', provenance: 'official_locked',
+    source: expect.stringContaining('高力国际正式季度数据') });
 });

@@ -1,4 +1,4 @@
-// Actual history adapters → Supabase JS → PostgREST → disposable PostgreSQL 17.
+// Historical index RPC and current audit adapters through Supabase JS, PostgREST and disposable PostgreSQL 17.
 // SQL session fixtures verify current ownership; not a real GoTrue sign-in claim.
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
@@ -12,9 +12,11 @@ import { createRequire } from 'node:module';
 import { rolldown } from 'rolldown';
 import { createClient } from '@supabase/supabase-js';
 import { OWNER, ADMIN } from '../lease-change-history/database.mjs';
-import { createAiQueryTestDatabase, grantQuery, SESSION } from '../ai-query-authority/database.mjs';
+import { createAiQueryTestDatabase, SESSION } from '../ai-query-authority/database.mjs';
 import { loadAuditPrerequisites, applyAdminOnly } from '../ai-admin-only/database.mjs';
 import { addSnapshotFixture, BUILDINGS } from '../ai-query-authority/snapshot-fixture.mjs';
+import { installAi5QuarterlyFixture } from '../ai-query-authority/ai5-fixture.mjs';
+import { installUnifiedQueryAuthority } from '../ai-query-authority/unified-fixture.mjs';
 
 const db = await createAiQueryTestDatabase(), results = [], root = process.cwd();
 const temporary = await mkdtemp(path.join(tmpdir(), 'colliers-history-rpc-'));
@@ -22,16 +24,22 @@ const role = `history_gateway_${randomBytes(8).toString('hex')}`, password = ran
 let server;
 const check = async (scenario, fn) => { await fn(); results.push({ scenario, status: 'passed' }); console.log('PASS ' + scenario); };
 const migration = file => readFile(new URL('../../migrations/' + file, import.meta.url), 'utf8');
+const adminSession = randomUUID();
 try {
   await loadAuditPrerequisites(db); await applyAdminOnly(db); await addSnapshotFixture(db);
   for (const file of ['20261113042352_ai_query_result_recovery.sql', '20261113145743_ai_query_group_dimensions.sql', '20261115103701_ai_query_available_periods.sql', '20261115173338_ai_query_own_history.sql']) await db.setup.query(await migration(file));
+  await installAi5QuarterlyFixture(db.setup, migration);
+  await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2)', [adminSession, ADMIN]);
+  await installUnifiedQueryAuthority(db.setup);
   await db.setup.query("update public.user_roles set role='admin' where user_id=$1", [OWNER]);
-  await db.setup.query('update private.ai_query_control set enabled=true'); await grantQuery(db, OWNER);
+  await db.setup.query('update private.ai_query_control set enabled=true');
   const exports = { auditStore: ['createRpcAuditPort'], serverAuthority: ['loadDataAuthority'], admission: ['runAuditedSubmission'],
     conversationStore: ['readConversation'], semanticExecution: ['prepareSemanticExecution', 'attachSemanticExecution'],
     snapshotReader: ['readQuerySnapshots'], executePlan: ['executeQueryPlan'], recovery: ['readOwnResult','recoverOwnResult'],
-    historyStore: ['recordHistorySubmission','listOwnHistory','openOwnHistory','changeOwnHistory','prepareHistoryReplay'] };
-  const bundle = await rolldown({ input: '\0history-adapters', platform: 'node', resolve: { alias: { '@': root } }, plugins: [{
+    historyToken: ['sealHistoryToken','unsealHistoryToken'], auditCrypto: ['encryptAuditContent','decryptAuditContent'] };
+  const bundle = await rolldown({ input: '\0history-adapters', platform: 'node', resolve: { alias: {
+    '@': root, 'server-only': path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js'),
+  } }, plugins: [{
     name: 'actual-history-adapters', resolveId(id) { if (id === '\0history-adapters') return id; },
     load(id) { if (id === '\0history-adapters') return Object.entries(exports).map(([file, names]) =>
       `export {${names.join(',')}} from ${JSON.stringify(root + '/src/lib/intelligence/query/' + file + '.ts')};`).join('\n'); },
@@ -67,188 +75,271 @@ try {
   const identity = { actorId: OWNER, effectiveUserId: OWNER, sessionId: SESSION, expiresAt: Date.now() + 300000 };
   const keys = { keyId: 'history-isolated-v1', encryptionKey: randomBytes(32), digestKey: randomBytes(32) };
   const audit = api.createRpcAuditPort(service, identity, keys), conversationId = randomUUID();
-  const context = async (who = identity) => ({ client: service, keys, identity: who, authority: await api.loadDataAuthority(service, who, signal()), signal: signal() });
+  const authorityFor = (who = identity) => api.loadDataAuthority(service, who, signal());
   const raw = async (input, who = identity, revision) => service.rpc('ai_query_history', { p_actor: who.actorId, p_effective: who.effectiveUserId,
-    p_session: who.sessionId, p_revision: revision ?? (await context(who)).authority.permissionRevision, p_input: input });
+    p_session: who.sessionId, p_revision: revision ?? (await authorityFor(who)).permissionRevision, p_input: input });
+  async function history(input, who = identity) {
+    const revision = (await authorityFor(who)).permissionRevision;
+    const { data, error } = await raw(input, who, revision);
+    if (error) throw new Error('QUERY_HISTORY_UNAVAILABLE', { cause: error });
+    if (data?.allowed !== true || data.permissionRevision !== revision) throw new Error('QUERY_DENIED');
+    return data;
+  }
+  const record = (requestId, id = requestId) => history({ action: 'record', requestId, conversationId: id });
+  const list = (archived = false, who = identity, before = {}) => history({ action: 'list', archived, ...before }, who);
+  const archive = (id, archived) => history({ action: 'archive', conversationId: id, archived });
+  const currentResult = (requestId, who = identity) => api.readOwnResult(service, who, requestId, 'archive', signal());
+  async function restore(requestId, who = identity) {
+    return api.recoverOwnResult(service, who, keys, requestId, await currentResult(requestId, who), signal(), { reauthorizedHistory: true });
+  }
+  const decrypt = (cipher, requestId, eventId) => JSON.parse(api.decryptAuditContent(cipher,
+    { requestId, eventId, actorId: OWNER, effectiveUserId: OWNER }, new Map([[keys.keyId, keys.encryptionKey]])));
+  async function setModuleFlag(module, state) {
+    await db.setup.query("update public.site_system_config set value=jsonb_set(value,array[$1],to_jsonb($2::text)) where key='module_flags'", [module, state]);
+  }
   let executionCount = 0;
   async function submit(question, parentRequestId, id = conversationId) {
     const requestId = randomUUID(), turn = { id, ...(parentRequestId ? { parentRequestId } : {}) }; let prepared;
     const outcome = await api.runAuditedSubmission({ requestId, submittedText: question, plan: { resolution: 'server_semantic/1' },
-      authority: (await context()).authority, signal: signal(), metadata: { protocol: 'research-conversation/1', conversation: turn } }, audit, {
-      freshAuthority: async () => (await context()).authority,
+      authority: await authorityFor(), signal: signal(), metadata: { protocol: 'research-conversation/1', conversation: turn } }, audit, {
+      freshAuthority: authorityFor,
       prepare: async authority => {
         prepared = await api.prepareSemanticExecution({ client: service, keys, identity, authority, audit, requestId,
-          conversation: turn, question, receivedAt: new Date('2026-11-15T00:00:00Z'), signal: signal() });
+          conversation: turn, question, receivedAt: new Date('2026-11-15T00:00:00Z'), signal: signal(), allowStandaloneModel: false });
         return { plan: prepared.resolution.kind === 'plan' ? prepared.resolution.plan : null,
           ...(prepared.resolution.kind === 'clarification' ? { clarification: prepared.resolution.clarification } : {}), metadata: prepared.metadata };
       },
       execute: async (plan, authority) => { executionCount++; return api.attachSemanticExecution(api.executeQueryPlan(plan,
         await api.readQuerySnapshots(service, identity, authority, plan, signal())), prepared); },
     });
-    assert.equal(outcome.status, 'ready'); return { requestId, outcome, turn };
+    assert.equal(outcome.status, 'ready', JSON.stringify(outcome)); return { requestId, outcome, turn };
   }
   const first = await submit('CBD最新季度的净有效租金是多少');
   const second = await submit('看看最近两个季度的变化', first.requestId);
-  await check('T10: 历史索引回填原正式对话，不重查数据且不重复保存回答', async () => {
-    const page = await api.listOwnHistory(await context(), { action: 'list', search: '', archived: false });
-    assert.equal(page.entries.length, 1); assert.equal(page.entries[0].requestId, second.requestId);
-    assert.equal(page.entries[0].conversationId, conversationId); assert.equal(executionCount, 2);
+  await check('T10: 从真实加密审计回填索引，归档恢复不重复保存或执行', async () => {
+    const candidates = await history({ action: 'candidates' });
+    assert.deepEqual(candidates.records.map(row => row.requestId), [second.requestId, first.requestId]);
+    const records = candidates.records.map(({ requestId, event }) => {
+      assert.equal(event.request_id, requestId);
+      assert.equal(event.kind, 'received');
+      const receipt = decrypt(event.cipher, requestId, event.event_id).content;
+      assert.equal(receipt.metadata.protocol, 'research-conversation/1');
+      assert.equal(receipt.metadata.conversation.id, conversationId);
+      return { requestId, conversationId: receipt.metadata.conversation.id };
+    });
+    await history({ action: 'index', records });
+    const page = await list();
+    assert.equal(page.records.length, 1);
+    assert.equal(page.records[0].last_request_id, second.requestId);
+    assert.equal(page.records[0].conversation_id, conversationId);
+    assert.deepEqual((await history({ action: 'turns', conversationId })).records.map(row => row.request_id), [second.requestId, first.requestId]);
     const columns = (await db.setup.query("select column_name from information_schema.columns where table_schema='private' and table_name in ('ai_query_history_threads','ai_query_history_index')")).rows.map(row => row.column_name);
     assert.ok(!columns.some(name => /answer|result|question|body/.test(name)));
-    const opened = await api.openOwnHistory(await context(), { action: 'open', conversationId });
-    assert.equal(opened.opened.turns.length, 2); assert.deepEqual(opened.opened.selected.reply.result, second.outcome.result); await opened.recheck();
+    const restored = await restore(second.requestId);
+    assert.deepEqual(restored.result, second.outcome.result);
+    assert.equal(executionCount, 2);
+    await restored.recheck();
   });
-  await check('T10/T17: 修改当前数值后仍恢复原季度/原来源/原数据版本，不执行模型或业务查询', async () => {
+  await check('T10/T17: 修改当前数值后仍恢复原季度、来源和数据版本', async () => {
     await db.setup.query('update public.building_metrics set net_effective_rent=999 where building_id=$1 and record_year=2026 and record_quarter=3', [BUILDINGS[0]]);
-    const opened = await api.openOwnHistory(await context(), { action: 'open', requestId: first.requestId });
-    assert.deepEqual(opened.opened.selected.reply.result, first.outcome.result); assert.equal(executionCount, 2); await opened.recheck();
+    assert.equal((await history({ action: 'locate', requestId: first.requestId })).conversationId, conversationId);
+    const restored = await restore(first.requestId);
+    assert.deepEqual(restored.result, first.outcome.result);
+    assert.equal(executionCount, 2);
+    await restored.recheck();
   });
-  await check('重新执行只沿用原始绝对计划，原来相对时间和楼宇范围不再次解析', async () => {
-    const replay = await api.prepareHistoryReplay(await context(), first.requestId);
-    assert.deepEqual(replay.resolution.plan, first.outcome.result.parameters.executedPlan);
-    assert.equal(replay.metadata.replayOf, first.requestId); assert.equal(replay.metadata.modelStatus, 'not_needed');
-    const plan = replay.resolution.plan, authority = (await context()).authority;
+  await check('重查沿用原审计中的绝对计划、季度和楼宇范围', async () => {
+    const authority = await authorityFor();
+    const stored = await api.readConversation(service, identity, keys, authority, first.turn, first.requestId, signal());
+    const restored = await restore(first.requestId);
+    const plan = restored.result.parameters.executedPlan;
+    assert.deepEqual(plan, first.outcome.result.parameters.executedPlan);
+    assert.deepEqual(stored.plan, plan);
     const fresh = api.executeQueryPlan(plan, await api.readQuerySnapshots(service, identity, authority, plan, signal()));
-    assert.notDeepEqual(fresh.table, first.outcome.result.table); assert.deepEqual(plan.period, { year: 2026, quarter: 3 });
+    assert.notDeepEqual(fresh.table, first.outcome.result.table);
+    assert.deepEqual(plan.period, { year: 2026, quarter: 3 });
   });
-  await check('原澄清回复和选项可恢复，查询未执行不能冒充已生成数字', async () => {
-    const id = randomUUID(), cid = randomUUID(), a = (await context()).authority;
+  await check('原澄清消息和选项可恢复，未执行的查询没有结果事件', async () => {
+    const id = randomUUID(), cid = randomUUID(), authority = await authorityFor();
     const clarification = { code: 'conditions_required', reason: 'metric_required', message: '请选择需要分析的指标。',
       options: [{ id: 'rent', label: '净有效租金', question: 'CBD净有效租金是多少' }] };
-    await audit.receive({ requestId: id, submittedText: '分析一下', plan: { resolution: 'server_semantic/1' }, authority: a,
+    await audit.receive({ requestId: id, submittedText: '分析一下', plan: { resolution: 'server_semantic/1' }, authority,
       metadata: { protocol: 'research-conversation/1', conversation: { id: cid } } });
-    await audit.append(id, 'running', { permissionRevision: a.permissionRevision });
+    await audit.append(id, 'running', { permissionRevision: authority.permissionRevision });
     await audit.append(id, 'denied', { reason: 'clarification_required', response: clarification,
       resolution: { protocol: 'research-conversation/1', turn: 1, semanticContext: { version: 'colliers-semantic-context/1',
         comparisonSubmarkets: [], pending: { question: '分析一下', clarification } } } });
-    await api.recordHistorySubmission(service, keys, identity, cid, id);
-    const opened = await api.openOwnHistory(await context(), { action: 'open', requestId: id }); await opened.recheck();
-    assert.equal(opened.opened.selected.reply.status, 'clarification'); assert.equal(opened.opened.selected.reply.message, clarification.message);
-    assert.deepEqual(opened.opened.selected.reply.options, clarification.options); assert.equal(opened.opened.selected.reply.result, undefined);
-    await api.changeOwnHistory(await context(), { action: 'archive', conversationId: cid, archived: true });
+    await record(id, cid);
+    assert.equal((await history({ action: 'locate', requestId: id })).conversationId, cid);
+    const selected = await api.readConversation(service, identity, keys, authority, { id: cid }, id, signal());
+    assert.equal(selected.state, 'denied');
+    assert.deepEqual(selected.clarification, clarification);
+    assert.equal(selected.plan, undefined);
+    const result = await currentResult(id);
+    assert.equal(result.state, 'denied');
+    assert.deepEqual(result.events, []);
+    await archive(cid, true);
   });
-  await check('T11: 重命名加密、搜索仅本人、归档保留审计且可以恢复', async () => {
+  await check('T11: 标题加密、索引只返回本人数据、归档和恢复保留原审计', async () => {
     const beforeEvents = (await db.setup.query('select count(*)::int n from private.ai_query_audit_events')).rows[0].n;
-    await api.changeOwnHistory(await context(), { action: 'rename', conversationId, title: 'CBD季度工作记录' });
+    const title = 'CBD季度工作记录', titleEventId = randomUUID();
+    const titleCipher = api.encryptAuditContent(JSON.stringify({ kind: 'history-title/1', title }),
+      { requestId: conversationId, eventId: titleEventId, actorId: OWNER, effectiveUserId: OWNER }, keys.keyId, keys.encryptionKey);
+    await history({ action: 'rename', conversationId, titleEventId, titleCipher });
     const stored = (await db.setup.query('select * from private.ai_query_history_threads where conversation_id=$1', [conversationId])).rows[0];
-    assert.ok(!JSON.stringify(stored).includes('CBD季度工作记录'));
-    const page = await api.listOwnHistory(await context(), { action: 'list', search: 'ＣＢＤ季度', archived: false });
-    assert.equal(page.entries.length, 1); assert.equal(page.entries[0].title, 'CBD季度工作记录');
-    await api.changeOwnHistory(await context(), { action: 'archive', conversationId, archived: true });
-    assert.equal((await api.listOwnHistory(await context(), { action: 'list', search: '', archived: false })).entries.length, 0);
-    assert.ok((await api.listOwnHistory(await context(), { action: 'list', search: '', archived: true })).entries.some(entry => entry.conversationId === conversationId));
-    await api.changeOwnHistory(await context(), { action: 'archive', conversationId, archived: false });
+    assert.ok(!JSON.stringify(stored).includes(title));
+    const page = await list();
+    assert.equal(page.records.length, 1);
+    const [thread] = page.records;
+    assert.equal(thread.actor_id, OWNER);
+    assert.deepEqual(decrypt(thread.title_cipher, conversationId, thread.title_event_id), { kind: 'history-title/1', title });
+    await archive(conversationId, true);
+    assert.equal((await list()).records.length, 0);
+    assert.ok((await list(true)).records.some(entry => entry.conversation_id === conversationId));
+    await archive(conversationId, false);
+    assert.ok((await list()).records.some(entry => entry.conversation_id === conversationId));
     assert.equal((await db.setup.query('select count(*)::int n from private.ai_query_audit_events')).rows[0].n, beforeEvents);
     assert.ok((await db.setup.query("select count(*)::int n from private.ai_query_history_access where action in ('rename','archive') and outcome='allowed'")).rows[0].n >= 3);
   });
-  const newSession = randomUUID(); await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2)', [newSession, OWNER]);
+  const newSession = randomUUID();
+  await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2)', [newSession, OWNER]);
   const currentIdentity = { ...identity, sessionId: newSession };
-  await check('T12: 新会话必须显式打开获权历史，签名继续上下文仍复核原来源', async () => {
-    const current = await context(currentIdentity);
-    await assert.rejects(api.readConversation(service, currentIdentity, keys, current.authority, { id: conversationId }, first.requestId, signal()), /QUERY_DENIED/);
-    const opened = await api.openOwnHistory(current, { action: 'open', requestId: first.requestId }); await opened.recheck();
-    assert.ok(opened.opened.conversation.resumeToken); assert.equal(opened.opened.conversation.parentRequestId, first.requestId);
-    const inherited = await api.readConversation(service, currentIdentity, keys, current.authority, opened.opened.conversation, first.requestId, signal());
+  await check('T12: 新会话必须打开本人归档，签名继续上下文仍复核原来源', async () => {
+    const authority = await authorityFor(currentIdentity);
+    await assert.rejects(api.readConversation(service, currentIdentity, keys, authority, { id: conversationId }, first.requestId, signal()), /QUERY_DENIED/);
+    assert.equal((await history({ action: 'locate', requestId: first.requestId }, currentIdentity)).conversationId, conversationId);
+    const restored = await restore(first.requestId, currentIdentity);
+    await restored.recheck();
+    const resumeToken = api.sealHistoryToken(currentIdentity, authority.permissionRevision, 'history-resume',
+      { conversationId, requestId: first.requestId }, keys);
+    const conversation = { id: conversationId, parentRequestId: first.requestId, resumeToken };
+    const inherited = await api.readConversation(service, currentIdentity, keys, authority, conversation, first.requestId, signal());
     assert.equal(inherited.plan.metric, 'rent');
-    const tampered = { ...opened.opened.conversation, resumeToken: opened.opened.conversation.resumeToken.slice(0, -2) + 'xx' };
-    await assert.rejects(api.readConversation(service, currentIdentity, keys, current.authority, tampered, first.requestId, signal()), /QUERY_DENIED/);
+    const tampered = { ...conversation, resumeToken: (resumeToken[0] === 'x' ? 'y' : 'x') + resumeToken.slice(1) };
+    await assert.rejects(api.readConversation(service, currentIdentity, keys, authority, tampered, first.requestId, signal()), /QUERY_DENIED/);
   });
-  const adminSession = randomUUID(); await db.setup.query('insert into auth.sessions(id,user_id) values($1,$2)', [adminSession, ADMIN]); await grantQuery(db, ADMIN);
   const another = { ...identity, actorId: ADMIN, effectiveUserId: ADMIN, sessionId: adminSession };
   await check('T11/T12: 其他有资格管理员不能列表、定位、打开或修改本人的记录', async () => {
-    assert.equal((await api.listOwnHistory(await context(another), { action: 'list', search: 'CBD', archived: false })).entries.length, 0);
+    assert.equal((await list(false, another)).records.length, 0);
     for (const input of [{ action: 'locate', requestId: first.requestId }, { action: 'turns', conversationId },
-      { action: 'archive', conversationId, archived: true }]) assert.equal((await raw(input, another)).data.allowed, false);
-    await assert.rejects(api.openOwnHistory(await context(another), { action: 'open', requestId: first.requestId }), /QUERY_DENIED/);
+      { action: 'archive', conversationId, archived: true }, { action: 'rename', conversationId }]) {
+      await assert.rejects(history(input, another), /QUERY_DENIED/);
+    }
+    await assert.rejects(restore(first.requestId, another), /QUERY_DENIED/);
     const missing = await raw({ action: 'locate', requestId: randomUUID() }, another);
     assert.deepEqual(missing.data, (await raw({ action: 'locate', requestId: first.requestId }, another)).data);
   });
-  await check('T12/T18: 撤销来源、字段、会话或角色后不交付历史结果', async () => {
+  await check('T12/T18: 撤销来源、模块、会话或角色后不交付历史结果', async () => {
     await db.setup.query('update public.buildings set merged_into_id=$2 where id=$1', [BUILDINGS[0], BUILDINGS[1]]);
-    await assert.rejects(api.openOwnHistory(await context(), { action: 'open', requestId: first.requestId }), /QUERY_DENIED/);
+    await assert.rejects(restore(first.requestId), /QUERY_DENIED/);
     await db.setup.query('update public.buildings set merged_into_id=null where id=$1', [BUILDINGS[0]]);
-    const opened = await api.openOwnHistory(await context(), { action: 'open', requestId: first.requestId });
-    // A later failed continuation must not erase the previous question's scope
-    // from title/search authorization after a field is withdrawn.
+    const restored = await restore(first.requestId);
+    const revision = (await authorityFor()).permissionRevision;
     const failed = randomUUID();
     await audit.receive({ requestId: failed, submittedText: '再看一次', plan: { resolution: 'server_semantic/1' },
-      authority: (await context()).authority, metadata: { protocol: 'research-conversation/1',
+      authority: await authorityFor(), metadata: { protocol: 'research-conversation/1',
         conversation: { id: conversationId, parentRequestId: first.requestId } } });
     await audit.append(failed, 'failed', { reason: 'synthetic_context_expiry' });
-    await api.recordHistorySubmission(service, keys, identity, conversationId, failed);
-    await grantQuery(db, OWNER, { fields: ['height'] }); await assert.rejects(opened.recheck(), /QUERY_DENIED/);
-    assert.equal((await api.listOwnHistory(await context(), { action: 'list', search: '', archived: false })).entries.length, 0);
-    await assert.rejects(api.changeOwnHistory(await context(), { action: 'rename', conversationId, title: '不可越权修改' }), /QUERY_DENIED/);
-    await grantQuery(db, OWNER);
-    const revision = (await context()).authority.permissionRevision;
+    await record(failed, conversationId);
+    await setModuleFlag('ai_entry', 'off');
+    await assert.rejects(restored.recheck(), /QUERY_DENIED/);
+    await assert.rejects(list(), /QUERY_DENIED/);
+    assert.deepEqual((await raw({ action: 'rename', conversationId }, identity, revision)).data, { allowed: false });
+    await setModuleFlag('ai_entry', 'admin_only');
     await db.setup.query("update auth.sessions set not_after=now()-interval '1 second' where id=$1", [SESSION]);
-    assert.equal((await raw({ action: 'list' }, identity, revision)).data.allowed, false);
+    assert.deepEqual((await raw({ action: 'list' }, identity, revision)).data, { allowed: false });
+    await assert.rejects(restore(first.requestId), /QUERY_DENIED/);
     await db.setup.query('update auth.sessions set not_after=null where id=$1', [SESSION]);
     await db.setup.query("update public.user_roles set role='viewer' where user_id=$1", [OWNER]);
-    assert.equal((await raw({ action: 'list' }, identity, revision)).data.allowed, false);
-    await db.setup.query("update public.user_roles set role='admin' where user_id=$1", [OWNER]); await grantQuery(db, OWNER);
-    assert.equal((await raw({ action: 'list' }, { ...identity, effectiveUserId: ADMIN }, (await context()).authority.permissionRevision)).data.allowed, false);
+    assert.deepEqual((await raw({ action: 'list' }, identity, revision)).data, { allowed: false });
+    await assert.rejects(restore(first.requestId), /QUERY_DENIED/);
+    await db.setup.query("update public.user_roles set role='admin' where user_id=$1", [OWNER]);
+    assert.deepEqual((await raw({ action: 'list' }, { ...identity, effectiveUserId: ADMIN }, revision)).data, { allowed: false });
   });
-  await check('T15: 分页为15个对话、10轮摘要，游标绑定搜索/会话/权限且无重复记录', async () => {
-    for (let i = 0; i < 17; i++) {
-      const id = randomUUID();
-      await audit.receive({ requestId: id, submittedText: `分页合成问题${i}`, plan: { operation: 'list', fields: [], period: null, scope: { inventory: 'tracked' } },
-        authority: (await context()).authority, metadata: { relation: 'initial_structured_submission' } });
-      await audit.append(id, 'failed', { reason: 'synthetic_terminal' });
-      assert.equal(await api.recordHistorySubmission(service, keys, identity, id, id), true);
-    }
-    const page = await api.listOwnHistory(await context(), { action: 'list', search: '', archived: false });
-    assert.equal(page.entries.length, 15); assert.equal(page.hasMore, true); assert.ok(page.nextCursor);
-    const secondPage = await api.listOwnHistory(await context(), { action: 'list', search: '', archived: false, cursor: page.nextCursor });
-    assert.equal(new Set([...page.entries, ...secondPage.entries].map(row => row.conversationId)).size, 18);
-    await assert.rejects(api.listOwnHistory(await context(), { action: 'list', search: 'changed', archived: false, cursor: page.nextCursor }), /QUERY_DENIED/);
-    await assert.rejects(api.listOwnHistory(await context(currentIdentity), { action: 'list', search: '', archived: false, cursor: page.nextCursor }), /QUERY_DENIED/);
-    await grantQuery(db, OWNER);
-    await assert.rejects(api.listOwnHistory(await context(), { action: 'list', search: '', archived: false, cursor: page.nextCursor }), /QUERY_DENIED/);
+  async function submitFailed(requestId, text, conversationId) {
+    await audit.receive({ requestId, submittedText: text, plan: { operation: 'list', fields: [], period: null, scope: { inventory: 'tracked' } },
+      authority: await authorityFor(), metadata: conversationId
+        ? { protocol: 'research-conversation/1', conversation: { id: conversationId } }
+        : { relation: 'initial_structured_submission' } });
+    await audit.append(requestId, 'failed', { reason: 'synthetic_terminal' });
+    await record(requestId, conversationId);
+  }
+  await check('T15: 15个对话的分页无重复，游标绑定会话、权限与页面条件', async () => {
+    for (let i = 0; i < 17; i++) await submitFailed(randomUUID(), `分页合成问题${i}`);
+    const page = await list();
+    assert.equal(page.records.length, 15);
+    assert.equal(page.hasMore, true);
+    const last = page.records.at(-1);
+    const before = { beforeTime: last.updated_at, beforeId: last.conversation_id };
+    const secondPage = await list(false, identity, before);
+    assert.equal(new Set([...page.records, ...secondPage.records].map(row => row.conversation_id)).size, 18);
+    assert.equal(secondPage.hasMore, false);
+    const revision = (await authorityFor()).permissionRevision;
+    const binding = { action: 'list', search: 'cbd', archived: false };
+    const cursor = api.sealHistoryToken(identity, revision, 'history-page', { binding, before }, keys);
+    assert.deepEqual(api.unsealHistoryToken(cursor, identity, revision, 'history-page', keys), { binding, before });
+    assert.throws(() => api.unsealHistoryToken(cursor, currentIdentity, revision, 'history-page', keys), /QUERY_DENIED/);
+    await setModuleFlag('company_lookup', 'off');
+    const newRevision = (await authorityFor()).permissionRevision;
+    assert.notEqual(newRevision, revision);
+    assert.throws(() => api.unsealHistoryToken(cursor, identity, newRevision, 'history-page', keys), /QUERY_DENIED/);
+    assert.deepEqual((await raw({ action: 'list', ...before }, identity, revision)).data, { allowed: false });
+    await setModuleFlag('company_lookup', 'admin_only');
   });
-  await check('长对话每次只恢复一轮，10轮摘要分页不会截断或重复', async () => {
+  await check('长对话每页只返回十轮摘要，指定轮次只恢复本轮', async () => {
     const cid = randomUUID(), ids = [];
     for (let i = 0; i < 12; i++) {
       const id = randomUUID(); ids.push(id);
-      await audit.receive({ requestId: id, submittedText: `长对话合成问题${i}`, plan: { operation: 'list', fields: [], period: null, scope: { inventory: 'tracked' } },
-        authority: (await context()).authority, metadata: { protocol: 'research-conversation/1', conversation: { id: cid } } });
-      await audit.append(id, 'failed', { reason: 'synthetic_terminal' }); await api.recordHistorySubmission(service, keys, identity, cid, id);
+      await submitFailed(id, `长对话合成问题${i}`, cid);
     }
-    const page = await api.openOwnHistory(await context(), { action: 'open', conversationId: cid });
-    assert.equal(page.opened.turns.length, 10); assert.equal(page.opened.hasMore, true);
-    assert.equal(page.opened.selected.requestId, ids.at(-1)); assert.equal(page.opened.selected.reply.result, undefined);
-    const previous = await api.openOwnHistory(await context(), { action: 'open', conversationId: cid, cursor: page.opened.nextCursor });
-    assert.equal(previous.opened.turns.length, 2); assert.equal(previous.opened.hasMore, false);
-    assert.equal(new Set([...page.opened.turns, ...previous.opened.turns].map(turn => turn.requestId)).size, 12);
-    const exact = await api.openOwnHistory(await context(), { action: 'open', conversationId: cid, requestId: ids[0] });
-    assert.equal(exact.opened.selected.question, '长对话合成问题0');
-    assert.ok(new Date(exact.opened.selected.submittedAt).getFullYear() > 2020);
+    const page = await history({ action: 'turns', conversationId: cid });
+    assert.equal(page.records.length, 10);
+    assert.equal(page.hasMore, true);
+    assert.equal(page.selected.request_id, ids.at(-1));
+    const last = page.records.at(-1);
+    const previous = await history({ action: 'turns', conversationId: cid, beforeTime: last.submitted_at, beforeId: last.request_id });
+    assert.equal(previous.records.length, 2);
+    assert.equal(previous.hasMore, false);
+    assert.equal(new Set([...page.records, ...previous.records].map(turn => turn.request_id)).size, 12);
+    const exact = await history({ action: 'turns', conversationId: cid, requestId: ids[0] });
+    assert.equal(exact.selected.request_id, ids[0]);
+    assert.ok(new Date(exact.selected.submitted_at).getFullYear() > 2020);
+    const selected = await service.rpc('ai_query_context_read', { p_actor: OWNER, p_effective: OWNER,
+      p_session: SESSION, p_request_id: exact.selected.request_id });
+    assert.equal(selected.error, null);
+    assert.equal(selected.data.allowed, true);
+    const event = selected.data.events[0];
+    assert.equal(event.request_id, ids[0]);
+    assert.equal(decrypt(event.cipher, ids[0], event.event_id).content.submittedText, '长对话合成问题0');
+    const result = await currentResult(ids[0]);
+    assert.equal(result.state, 'failed');
+    assert.deepEqual(result.events, []);
   });
-  await check('T18: 新RPC仅服务端可执行，所有历史表RLS开启且服务角色不能直读', async () => {
+  await check('T18: 历史RPC仅服务端可执行，所有历史表RLS开启且服务角色不能直读', async () => {
     for (const name of ['ai_query_history_threads','ai_query_history_index','ai_query_history_access']) {
       assert.equal((await db.setup.query('select relrowsecurity from pg_class where oid=$1::regclass', [`private.${name}`])).rows[0].relrowsecurity, true);
       for (const actor of ['anon','authenticated','service_role']) assert.equal((await db.setup.query('select has_table_privilege($1,$2,$3) allowed', [actor, `private.${name}`, 'select'])).rows[0].allowed, false);
     }
     for (const actor of ['anon','authenticated']) {
       const response = await client(actor).rpc('ai_query_history', { p_actor: OWNER, p_effective: OWNER, p_session: SESSION,
-        p_revision: (await context()).authority.permissionRevision, p_input: { action: 'list' } });
+        p_revision: (await authorityFor()).permissionRevision, p_input: { action: 'list' } });
       assert.equal(response.error.code, '42501');
     }
   });
   await check('索引批次失败回滚，不将部分保存宣称完整成功', async () => {
     const id = randomUUID();
-    await audit.receive({ requestId: id, submittedText: '回滚合成', plan: null, authority: (await context()).authority });
+    await audit.receive({ requestId: id, submittedText: '回滚合成', plan: null, authority: await authorityFor() });
     const result = await raw({ action: 'index', records: [{ requestId: id, conversationId: id }, { requestId: randomUUID(), conversationId: randomUUID() }] });
     assert.equal(result.error.code, '42501');
     assert.equal((await db.setup.query('select count(*)::int n from private.ai_query_history_index where request_id=$1', [id])).rows[0].n, 0);
   });
-  await check('历史结构不可用时不虚报保存，也不阻断原快照恢复或按原计划重查', async () => {
+  await check('历史索引不可用时阻断保存及列表，仍可恢复原归档和原计划', async () => {
     await db.setup.query('revoke execute on function public.ai_query_history(uuid,uuid,uuid,text,jsonb) from service_role');
-    assert.equal(await api.recordHistorySubmission(service, keys, identity, conversationId, first.requestId), false);
-    await assert.rejects(api.listOwnHistory(await context(), { action: 'list', search: '', archived: false }), /QUERY_HISTORY_UNAVAILABLE/);
-    const replay = await api.prepareHistoryReplay(await context(), first.requestId);
-    assert.deepEqual(replay.resolution.plan, first.outcome.result.parameters.executedPlan);
-    await db.setup.query('grant execute on function public.ai_query_history(uuid,uuid,uuid,text,jsonb) to service_role');
+    await assert.rejects(record(first.requestId, conversationId), /QUERY_HISTORY_UNAVAILABLE/);
+    await assert.rejects(list(), /QUERY_HISTORY_UNAVAILABLE/);
+    const restored = await restore(first.requestId);
+    assert.deepEqual(restored.result.parameters.executedPlan, first.outcome.result.parameters.executedPlan);
+    await restored.recheck();
   });
   await mkdir('verification/ai-query-history', { recursive: true });
   await writeFile('verification/ai-query-history/gateway.json', JSON.stringify({ database: db.version, scenarios: results, production: false, realAuth: false }, null, 2) + '\n');

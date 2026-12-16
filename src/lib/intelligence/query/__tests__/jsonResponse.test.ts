@@ -6,7 +6,7 @@ import { prepareQueryJsonResponse } from '../jsonResponse';
 const body = { result: { sources: Array.from({ length: 500 }, (_, i) => ({ id: `synthetic/${i}`, field: 'net_effective_rent', rawValue: '123.45', period: '2026Q3' })) } };
 const serialized = JSON.stringify(body);
 const digest = createHash('sha256').update(serialized).digest('hex');
-const request = (encoding?: string) => new Request('https://synthetic.invalid/api/intelligence/query', {
+const request = (encoding?: string) => new Request('https://synthetic.invalid/api/v2/ai/chat', {
   headers: encoding === undefined ? {} : { 'Accept-Encoding': encoding },
 });
 

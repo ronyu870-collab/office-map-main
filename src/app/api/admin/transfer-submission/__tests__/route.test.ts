@@ -93,9 +93,9 @@ describe('lease transfer trusted HTTP boundary', () => {
     expect((await POST(request())).status).toBe(403);
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
-  it('denies impersonated mutations', async () => {
+  it.each(['', OWNER, OTHER])('denies impersonated mutations for target %s', async target => {
     mocks.role = 'admin';
-    expect((await POST(request(body(), { authorization: 'Bearer synthetic', 'x-colliers-impersonate-user': OTHER }))).status).toBe(403);
+    expect((await POST(request(body(), { authorization: 'Bearer synthetic', 'x-colliers-impersonate-user': target }))).status).toBe(403);
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
   it.each([

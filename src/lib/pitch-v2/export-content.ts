@@ -1,10 +1,16 @@
-import { publicPitchComparison, publicPitchDeckText, pitchSlideHasRestrictedData } from './published-copy';
+import { sanitizeForClientEdition } from '../shared-intelligence/delivery';
+import { unsafeClientCopy, hasRestrictedPublishedPitchCopy, publicPitchComparison, publicPitchDeckText, pitchSlideHasRestrictedData, publicClientPitchSlide, publicClientPitchText } from './published-copy';
 import { normalizePitchChart } from './chart-safety';
 import { distinctDocumentTimelines } from './business-slides';
 import { pitchDeckSchema, type PitchChart, type PitchDeck, type PitchSlide } from './types';
 import { pitchCopy } from './locale';
-import { isPlausiblePitchImage } from './image-source';
-import { paginatePitchTimelines } from './visual-audit';
+import { clientSlidePhotos, isPlausiblePitchImage, pitchSlideImages, type PitchClientImages } from './image-source';
+import { mediaSnapshot } from '@/src/lib/media-library/catalog';
+import { requiresPitchSourceReplay } from './source-replay';
+import { layoutPitchPage } from './themes';
+import { COLLIERS_LOGO_PATH, colliersIconIds, colliersIconPath } from '@/src/lib/presentation/colliers-brand';
+import { fitPitchExport, paginatePitchTimelines } from './visual-audit';
+import { normalizePitchSlideSource, normalizePitchSourceCopy } from './provenance';
 
 export function cleanPitchXmlText(text: string) {
   // Strip invalid XML 1.0 code points, including lone surrogates, without changing astral characters.
@@ -36,12 +42,51 @@ function prepareChart(chart: PitchChart) {
   return chart.type === 'waterfall' ? normalizePitchChart(chart) : chart;
 }
 
-export function preparePitchExportDeck(deck: PitchDeck) {
+export type PitchExportOptions = { edition?: 'internal' | 'client'; clientImages?: PitchClientImages };
+
+const officialMarks = new Set([COLLIERS_LOGO_PATH,
+  ...colliersIconIds.flatMap(id => [colliersIconPath(id, 'cobalt'), colliersIconPath(id, 'ink')])]);
+const defaultClientImages: PitchClientImages = {
+  library: new Map(mediaSnapshot.map(asset => [asset.publicUrl, asset])),
+  buildingPhotos: [],
+};
+
+export function clientExportDeck(deck: PitchDeck, images = defaultClientImages) {
+  if (requiresPitchSourceReplay(deck) || deck.privateBrief || deck.modelWithheld) return;
+  const slides = deck.slides.flatMap(page => {
+    const stripped = publicClientPitchSlide(clientSlidePhotos(page, deck.language, images));
+    if (!stripped) return [];
+    // Client file input has no verified server receipt for a locked release.
+    const provenance = stripped.provenance === 'official_locked' ? 'unverified' : stripped.provenance;
+    return [normalizePitchSlideSource({ ...stripped, provenance }, deck.language)];
+  });
+  if (!slides.length) return;
+  const title = publicClientPitchText(normalizePitchSourceCopy(deck.title, undefined, deck.language)) ?? slides[0].title;
+  const result = pitchDeckSchema.safeParse({
+    title, themeId: deck.themeId, language: deck.language, scenario: deck.scenario, tone: deck.tone, slides,
+  });
+  return result.success ? result.data : undefined;
+}
+
+// Recheck actual layout marks, including assets inserted by variants. Only the
+// fixed Colliers brand or images already present on the projected slide can render.
+export function layoutPitchExportPage(deck: PitchDeck, slide: PitchSlide, index: number, options: PitchExportOptions = {}) {
+  const page = layoutPitchPage(deck, slide, index);
+  if (options.edition !== 'client') return page;
+  const sources = new Set(pitchSlideImages(slide).flatMap(media => media ? [media.src] : []));
+  return { ...page, marks: page.marks.filter(mark => mark.kind !== 'image'
+    || officialMarks.has(mark.media.src)
+    || sources.has(mark.media.src)) };
+}
+
+export function preparePitchExportDeck(input: PitchDeck, options: PitchExportOptions = {}) {
+  const deck = options.edition === 'client' ? clientExportDeck(input, options.clientImages) : input;
+  if (!deck) throw Error('PITCH_CLIENT_RESTRICTED');
   // Source replay is complete. A UUID may contain phone-shaped digits, so keep
   // server-only bindings out of both text redaction and the rendered file.
   const renderable = { ...deck, sourceRecordId: undefined, sourceReceipt: undefined,
     slides: deck.slides.map(slide => ({ ...slide, sourceRecordId: undefined })) };
-  const safe = cleanTextFields(publicPitchDeckText(renderable)) as PitchDeck;
+  const safe = cleanTextFields(options.edition === 'client' ? renderable : publicPitchDeckText(renderable)) as PitchDeck;
   const defaultTitle = pitchCopy(safe.language, '演示页面', 'Slide');
   const title = (value: string) => {
     const cleaned = cleanPitchXmlText(value).trim();
@@ -50,6 +95,7 @@ export function preparePitchExportDeck(deck: PitchDeck) {
   const slides = safe.slides.map((page, index) => {
     const slide = { ...page, title: title(page.title) };
     const original = deck.slides[index];
+    if (options.edition === 'client' && slide.kind === 'comparison') return slide;
     if (slide.kind === 'comparison' && original.kind === 'comparison' && !pitchSlideHasRestrictedData(original)) {
       const publicTable = publicPitchComparison(original);
       if (publicTable) {
@@ -81,6 +127,10 @@ export function preparePitchExportDeck(deck: PitchDeck) {
     }
     return slide;
   });
-  const pages = safe.scenario === 'general-document' ? distinctDocumentTimelines(slides) : slides;
-  return pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(safe.title), slides: pages }));
+  const pages = (safe.scenario === 'general-business' || safe.scenario === 'general-document') ? distinctDocumentTimelines(slides) : slides;
+  const output = fitPitchExport(pitchDeckSchema.parse(paginatePitchTimelines({ ...safe, title: title(safe.title), slides: pages })));
+  if (options.edition === 'client' && (unsafeClientCopy(output) || hasRestrictedPublishedPitchCopy(output)
+    || JSON.stringify(sanitizeForClientEdition(output)) !== JSON.stringify(output)
+    || /Sensitive data removed|图表数据待核对|Chart data unavailable/.test(JSON.stringify(output)))) throw Error('PITCH_CLIENT_RESTRICTED');
+  return output;
 }

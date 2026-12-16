@@ -83,22 +83,22 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
       prompt: '为「国贸写字楼1座」做一份招商代理提案，对标 CBD 核心竞品，梳理楼层销控与招租去化策略。',
     }, ports);
 
-    expect(plan.scenario).toBe('leasing-agency');
-    expect(plan.themeId).toBe('executive-navy');
+    expect(plan.scenario).toBe('landlord-leasing');
+    expect(plan.themeId).toBe('swiss-slate');
     expect(plan.candidates[0].name).toBe('国贸写字楼1座');
     expect(plan.candidates[1].grade).toMatch(/^[AP]$/);
     expect(plan.candidates.length).toBeGreaterThanOrEqual(2);
     expect(plan.slides.map(s => s.kind)).toEqual(expect.arrayContaining([
-      'cover', 'kpi-showcase', 'chart-insight', 'comparison', 'spotlight', 'freeform', 'key-points', 'timeline',
+      'cover', 'executive-summary', 'chart-insight', 'comparison', 'spotlight', 'freeform', 'key-points', 'timeline',
     ]));
 
     const deck = await generateDeckFromOutline(plan, ports);
     expect(pitchDeckSchema.parse(deck)).toEqual(deck);
     expect(deck.slides.some(s => s.kind === 'key-points' && s.points.some(p => p.heading.includes('目标租户')))).toBe(true);
-    const agencyKpi = deck.slides.find(s => s.kind === 'kpi-showcase');
-    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.metrics[0].value).toBe('280.5');
-    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.metrics[0].detail).toBe('元/㎡/月');
-    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.conclusion).not.toContain('1,000 ㎡');
+    const agencyKpi = deck.slides.find(s => s.kind === 'executive-summary');
+    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.metrics[0].value).toBe('280.5');
+    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.metrics[0].detail).toBe('元/㎡/月');
+    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.verdict).not.toContain('1,000 ㎡');
     const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);
     expect(pptx.byteLength).toBeGreaterThan(20_000);
     expect(Buffer.from(pdf.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
@@ -110,8 +110,8 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
       prompt: '为「国贸大厦A座(三期)」做一份单楼办公推介，约 1,200 ㎡，突出地铁通勤与租赁成本测算。',
     }, ports);
 
-    expect(singlePlan.scenario).toBe('single-building');
-    expect(singlePlan.themeId).toBe('architectural-stone');
+    expect(singlePlan.scenario).toBe('landlord-leasing');
+    expect(singlePlan.themeId).toBe('swiss-slate');
     expect(singlePlan.candidates).toHaveLength(1);
     expect(singlePlan.candidates[0].name).toBe('国贸大厦A座(三期)');
 
@@ -128,7 +128,7 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
     }, ports);
 
     expect(plan.scenario).toBe('quarterly-brief');
-    expect(plan.themeId).toBe('colliers-ink');
+    expect(plan.themeId).toBe('pine-editorial');
     expect(ports.getMarketTrends).toHaveBeenCalledWith(['CBD', '金融街', '中关村', '望京-酒仙桥']);
 
     const deck = await generateDeckFromOutline(plan, ports);
@@ -137,10 +137,10 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
     expect(charts).toHaveLength(2);
     expect(charts[0].kind === 'chart-insight' && charts[0].chart.unit).toContain('净有效租金');
     expect(charts[1].kind === 'chart-insight' && charts[1].chart.unit).toContain('空置率');
-    const kpi = deck.slides.find(s => s.kind === 'kpi-showcase');
-    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].label).toBe('CBD净有效租金');
-    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].value).toBe('205.32');
-    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].detail).toContain('元/㎡/月');
+    const kpi = deck.slides.find(s => s.kind === 'executive-summary');
+    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].label).toBe('CBD净有效租金');
+    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].value).toBe('205.32');
+    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].detail).toContain('元/㎡/月');
     expect(plan.candidates.find(c => c.submarket === 'CBD')?.grade).toMatch(/^[AP]$/);
 
     const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);
@@ -157,13 +157,13 @@ describe('四类提案的定制策略落到成稿正文', () => {
       'decision.inspect': '请行政实走落客至前台，请物业确认会议区私密性及审批时点。',
       'decision.terms': '用同商圈可比成交争取压价，以提前确认交付换装修补贴。',
     }, 'decision', '请行政实走落客至前台'],
-    ['single-building', '为「国贸写字楼1座」做单楼推介并回应租金溢价', {
+    ['landlord-leasing', '为「国贸写字楼1座」做单楼推介并回应租金溢价', {
       'opening.summary': '先看早高峰到岗时效和交付改造支出能否接受，再判断租金溢价。',
       'next.0': '由客户行政按早高峰实走员工通勤和访客落客路线。',
       'next.1': '按计费时段核加时空调账单，争取包时或封顶并写明超额规则。',
       'next.2': '请工程与物业同场复尺，书面约定机电改造和恢复责任。',
     }, 'next', '争取包时或封顶'],
-    ['leasing-agency', '为「国贸写字楼1座」做招商代理提案，对标同商圈竞品', {
+    ['landlord-leasing', '为「国贸写字楼1座」做招商代理提案，对标同商圈竞品', {
       'opening.summary': '先邀约有整合面积需求的同片区专业服务企业。',
       'agency-strategy.0': '优先邀约租约临期的律所，先核独立接待动线和保密条件。',
       'agency-strategy.1': '对照同等级同交付竞品，保留面价并为扩租客群谈交付和免租弹性。',
@@ -191,7 +191,8 @@ describe('四类提案的定制策略落到成稿正文', () => {
     if (scenario === 'quarterly-brief') {
       const rent = deck.slides.find(slide => slide.id === 'rent-trend');
       expect(rent?.kind === 'chart-insight' && rent.insights.map(note => note.heading)).toEqual(['同口径走势', '成因待核']);
-      expect(rent?.sourceNote).toBe(market.sourceNote);
+      expect(rent).toMatchObject({ provenance: 'unverified', sourcePeriods: market.series[0].categories,
+        sourceNote: '参考口径（非正式季度库） · 2025-Q4–2026-Q2 · 按当期有效样本面积加权。' });
       expect(rent?.kind === 'chart-insight' && rent.chart.series[0].values).toEqual(market.series[0].values);
       const timeline = deck.slides.find(slide => slide.id === 'market-horizon');
       expect(timeline?.kind === 'timeline' && timeline.milestones.slice(1).map(item => item.heading)).toEqual(['按期入市', '延期入市']);

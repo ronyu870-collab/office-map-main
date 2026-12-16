@@ -1,16 +1,16 @@
 import { readRankingIntent, type RankingIntent } from './rankingIntent';
-import { expandPendingQuestion, inferSemanticPeriodFieldGroups, resolveSemanticQuestion, type SemanticContext } from '../query/semanticPlanner';
-import { buildingLocationTarget, buildingProfileTarget, buildingRentAndHeightTarget } from '../query/buildingIntent';
+import { expandPendingQuestion, inferSemanticPeriodFieldGroups, resolveSemanticQuestion, type SemanticContext } from '../../business-core/queries/semanticPlanner';
+import { buildingLocationTarget, buildingProfileTarget, buildingRentAndHeightTarget } from '../../business-core/queries/buildingIntent';
 import { requiresDataFactEvidence } from './queryObligation';
-import { parseQueryPlan, type QueryPlan } from '../query/plan';
-import { resultBuildingRows } from '../query/buildingCards';
-import { projectResultTable } from '../query/tableView';
-import { resultViewSchema } from '../query/presentation';
-import { agentExportDescriptorSchema } from '../query/exportProtocol';
-import { restoredResultTableView, type ResultTableView, type ResultTableReference } from '../query/tableView';
+import { parseQueryPlan, type QueryPlan } from '../../business-core/queries/plan';
+import { resultBuildingRows } from '../../business-core/queries/buildingCards';
+import { projectResultTable } from '../../shared-intelligence/delivery/query-results/tableView';
+import { resultViewSchema } from '../../shared-intelligence/delivery/query-results/presentation';
+import { agentExportDescriptorSchema } from '../../shared-intelligence/delivery/query-results/exportProtocol';
+import { restoredResultTableView, type ResultTableView, type ResultTableReference } from '../../shared-intelligence/delivery/query-results/tableView';
 import { externalModelForbidden } from './modelContext';
 import { readMetroScreeningRequest, readSiteSelectionRequest, siteSelectionUnitOption, walkingOnlyThreshold, type SiteSelectionRequest } from './siteSelection';
-import type { MetroScreeningRequest } from '../query/metroScreening';
+import type { MetroScreeningRequest } from '../../business-core/queries/metroScreening';
 import { requestedArtifactFormats } from './artifactFulfillment';
 
 export type ExecutionRoute = 'direct_response' | 'deterministic_query' | 'single_interpretation' | 'bounded_agent' | 'deep_research';

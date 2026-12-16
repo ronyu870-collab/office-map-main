@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { quarterKey, quarterSchema } from '@/src/lib/intelligence/query/contracts';
+import { quarterKey, quarterSchema } from '@/src/lib/business-core/queries/contracts';
 import { resultContent, runPitchDataAdapter } from '../../pitch/business/adapter';
 import { analysisEndPeriod, readAnalysisPlan } from '../../pitch/business/analysis-source';
 import { dynamicParametersSchema } from '../../pitch/business/protocol';
@@ -52,7 +52,7 @@ export async function reviewDataHandoff(ctx: PitchContext,
     fields: comparison ? comparisonQuarterFields(comparison) : lease || analysis ? [] : ['totalArea', 'vacantArea', 'netEffectiveRent'],
     chart: lease && lease.view !== 'transactions' ? 'bar' : 'table', direction: lease?.direction ?? 'asc',
     from: lease?.from ?? period.year + '-01-01', to: lease?.to ?? period.year + '-12-31',
-    leaseSource: lease?.dataset ?? 'combined', measure: lease?.view === 'industry-area' ? 'area' : 'count',
+    leaseSource: lease?.dataset ?? 'live', measure: lease?.view === 'industry-area' ? 'area' : 'count',
     ...(analysis ? { analysisResult: analysis } : {}),
   });
   const snapshot = await runPitchDataAdapter(ctx, parameters, language, false, analysis?.plan);

@@ -1,4 +1,5 @@
 'use client';
+import { officialVacancyPercent } from '@/src/lib/quarterly';
 import { createSubmarketBubble } from './mapSubmarketPresentation';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 
@@ -131,9 +132,9 @@ function visualFor(building: any, mode: RenderMode, groups?: any[]) {
     fontSize = text.length > 4 ? 10.5 : 12;
     background = !hasValue ? PALETTE.neutral : rent >= 300 ? PALETTE.extreme : rent >= 200 ? PALETTE.high : rent >= 100 ? PALETTE.medium : PALETTE.low;
   } else if (mode === 'vacancy') {
-    const vacancy = mapOptionalNumber(metric?.vacancy_rate);
-    const hasValue = Number.isFinite(vacancy);
-    const percent = hasValue ? (vacancy <= 1 ? vacancy * 100 : vacancy) : 0;
+    const vacancy = officialVacancyPercent(mapOptionalNumber(metric?.vacancy_rate));
+    const hasValue = vacancy !== null;
+    const percent = vacancy ?? 0;
     text = hasValue ? `${Math.round(percent)}%` : '–';
     fontSize = text.length > 3 ? 10.5 : 12;
     background = !hasValue ? PALETTE.neutral : percent >= 30 ? PALETTE.extreme : percent >= 20 ? PALETTE.high : percent >= 10 ? PALETTE.medium : PALETTE.low;

@@ -1,3 +1,5 @@
+import { configuredSubmissionPeriod } from '@/src/app/update/quarterlyPeriodStatus';
+
 export interface PageResult<T> { data: T[] | null; error: { message?: string } | null; }
 
 /** Continue to an empty page: server row caps can be smaller than our page size. */
@@ -16,13 +18,12 @@ export async function fetchAllSubmissionPages<T>(fetchPage: (from: number, to: n
 }
 
 export function parseSubmissionPeriod(rows: { key: string; value: unknown }[]) {
-  const year = Number(rows.find(r => r.key === 'current_submission_year')?.value);
-  const quarter = Number(rows.find(r => r.key === 'current_submission_quarter')?.value);
-  if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(quarter) || quarter < 1 || quarter > 4) throw new Error('当前填报季度配置无效');
-  return { year, quarter };
+  const configured = configuredSubmissionPeriod(rows);
+  if (!configured) throw new Error('当前填报季度配置无效');
+  return configured;
 }
 
-const FIELD_LABELS: Record<string, string> = { qQuote: '报价', qProp: '物业费', qFace: '面租', qFree: '免租期', qVacArea: '空置面积', qOwner: '业主', qPropMan: '物业', qRemark: '备注' };
+export const FIELD_LABELS: Record<string, string> = { qQuote: '报价', qProp: '物业费', qFace: '面租', qFree: '免租期', qVacArea: '空置面积', qOwner: '业主', qPropMan: '物业', qRemark: '备注' };
 export interface AdminDraftEntry { id: string; kind: 'regular' | 'future'; values: Record<string, string | number | boolean>; }
 export function draftEntries(value: unknown): AdminDraftEntry[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
@@ -30,7 +31,7 @@ export function draftEntries(value: unknown): AdminDraftEntry[] {
   function collect(source: unknown, kind: AdminDraftEntry['kind']) {
     if (!source || typeof source !== 'object' || Array.isArray(source)) return;
     for (const [id, row] of Object.entries(source)) {
-      if (id === '__futureSupply__' || id === '__quarterly_meta__' || !row || typeof row !== 'object' || Array.isArray(row)) continue;
+      if (id === '__futureSupply__' || id === '__quarterly_meta__' || id === '__acknowledgedOverrideIds__' || !row || typeof row !== 'object' || Array.isArray(row)) continue;
       const values = Object.fromEntries(Object.entries(row).filter(([key, v]) => key in FIELD_LABELS && ((typeof v === 'string' && v.trim() !== '') || typeof v === 'number' || typeof v === 'boolean')));
       if (Object.keys(values).length) result.push({ id, kind, values: values as AdminDraftEntry['values'] });
     }

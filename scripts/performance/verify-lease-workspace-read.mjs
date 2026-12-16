@@ -64,7 +64,8 @@ try {
           assert.equal(url.searchParams.get('user_id'), `eq.${user.id}`);
           return route.fulfill({ headers, json: savedDraft ? [savedDraft] : [] });
         }
-        if (url.pathname !== '/rest/v1/lease_transactions') return route.fulfill({ headers, json: [] });
+        if (url.pathname === '/rest/v1/lease_transactions' && req.method() !== 'POST') violations.push('inactive rows accessible');
+        if (url.pathname !== '/rest/v1/lease_transactions_active_v1' && url.pathname !== '/rest/v1/lease_transactions') return route.fulfill({ headers, json: [] });
         if (req.method() === 'POST') {
           violations.push('invalid form submitted a record');
           return route.fulfill({ status: 400, headers, json: { message: 'Unexpected record submission' } });
@@ -82,7 +83,7 @@ try {
         localStorage.setItem('sb-example-auth-token', JSON.stringify(session));
       }, { origin: base.origin, session });
       const page = await context.newPage();
-      const independentResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/lease_transactions'
+      const independentResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/rest/v1/lease_transactions_active_v1'
         && response.request().method() === (delayed === 'progress' ? 'GET' : 'HEAD'));
       const teamResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/lease-submission/team-submissions');
       await page.goto(new URL('/lease-submission', base).href, { waitUntil: 'domcontentloaded' });

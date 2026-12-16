@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { advisoryCopy, groundedDocumentCopy, verifiedAdvisoryCopy } from '../copy-guard';
+import { advisoryCopy, groundedDocumentCopy, refineTitleCopy, verifiedAdvisoryCopy } from '../copy-guard';
 import { buildVerifiedFactLedger } from '../fact-ledger';
 
 const market = {
@@ -16,6 +16,20 @@ const market = {
 const factLedger = buildVerifiedFactLedger({ market });
 
 describe('quantified wording and market evidence', () => {
+  it('distinguishes checks from assertions and verifies a known tenant against the same building', () => {
+    const title = '国贸三期的租金与空置率';
+    const source = '国贸三期净有效租金 265 元/㎡/月。国贸三期空置率 8%。';
+    const ledger = { ...buildVerifiedFactLedger({ sourceText: source }), propertyNames: ['国贸三期', '北京银泰中心'], office: true };
+    const check = '国贸三期：看房先核对同层面积与交付';
+    expect(refineTitleCopy(check, title, 85, source, ledger)).toBe(check);
+    for (const unsupported of ['国贸三期：腾讯入驻', '国贸三期：业主破产', '国贸三期：已租罄']) {
+      expect(refineTitleCopy(unsupported, title, 85, source, ledger)).toBeUndefined();
+    }
+    const verified = source + '\n北京银泰中心：腾讯入驻。';
+    expect(refineTitleCopy('国贸三期：腾讯入驻', title, 85, verified, ledger)).toBeUndefined();
+    expect(refineTitleCopy('北京银泰中心｜腾讯入驻', title, 85, verified, ledger)).toBe('北京银泰中心｜腾讯入驻');
+  });
+
   it('rejects changing a completion rate into customer satisfaction, including an unseen measure name', () => {
     const source = '完成率：92%\n交付日期：2026年6月30日';
     const factLedger = buildVerifiedFactLedger({ sourceText: source });

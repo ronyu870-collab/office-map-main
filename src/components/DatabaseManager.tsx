@@ -774,7 +774,7 @@ function TablePanel({
       }
     } else {
       // 原有逻辑：查询原始表
-      const q = supabase.from(config.table).select("*").limit(2000);
+      const q = supabase.from(config.table === "lease_transactions" ? "lease_transactions_active_v1" : config.table).select("*").limit(2000);
       if (config.filterField && config.filterValue) {
         q.eq(config.filterField, config.filterValue);
       }
@@ -1177,14 +1177,12 @@ function TablePanel({
   const writableCols = config.cols.filter((c) => !c.readOnly);
 
   const downloadTemplate = async () => {
-    const XLSX = await import('xlsx').catch(() => null);
-    if (!XLSX) { showToast('Excel 工具加载失败，请重试', false); return; }
+    const excel = await import('@/src/lib/excel').catch(() => null);
+    if (!excel) { showToast('Excel 工具加载失败，请重试', false); return; }
     const header = writableCols.map((c) => c.label)
-    const ws = XLSX.utils.aoa_to_sheet([header])
-    ws['!cols'] = writableCols.map(() => ({ wch: 22 }))
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, '上传数据')
-    XLSX.writeFile(wb, `${config.label}_导入模板.xlsx`)
+    const wb = excel.createWorkbook()
+    excel.addSheet(wb, '上传数据', [header])
+    await excel.downloadWorkbook(wb, `${config.label}_导入模板.xlsx`)
   };
 
   const triggerUpload = () => {
@@ -1511,17 +1509,15 @@ function TablePanel({
             });
           }
 
-          exportRow[col.label] = value ?? "";
+          exportRow[col.label] = value ?? null;
         });
       return exportRow;
     });
 
-    // XLSX is only needed after the user requests an export.
-    const XLSX = await import('xlsx').catch(() => null);
-    if (!XLSX) { showToast('Excel 工具加载失败，请重试', false); return; }
-    const worksheet = XLSX.utils.json_to_sheet(exportData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, config.label);
+    const excel = await import('@/src/lib/excel').catch(() => null);
+    if (!excel) { showToast('Excel 工具加载失败，请重试', false); return; }
+    const workbook = excel.createWorkbook()
+    excel.addRecords(workbook, config.label, exportData);
 
     // 生成文件名
     const now = new Date();
@@ -1532,7 +1528,7 @@ function TablePanel({
 
     // 触发下载
     try { await authorizeCriticalExport('EXPORT_DATA', config.table, exportRows.length); } catch { showToast('导出授权未完成，请重试', false); return; }
-    XLSX.writeFile(workbook, filename);
+    await excel.downloadWorkbook(workbook, filename);
     showToast(`已导出 ${exportRows.length} 条数据`);
 
     // 记录审计日志

@@ -73,7 +73,7 @@ const comparisons: Record<PitchThemeId, { title: string; headings: [string, stri
 };
 
 it.each(pitchThemeIds)('renders %s using its own palette and photographic cover', async id => {
-  const base = boardBrief('bilingual');
+  const base = { ...boardBrief('bilingual'), scenario: 'site-selection' as const };
   const before = structuredClone(base);
   const deck = applyPitchTheme(base, id);
   expect(base).toEqual(before);
@@ -86,10 +86,15 @@ it.each(pitchThemeIds)('renders %s using its own palette and photographic cover'
   expect(layoutPitchPage(deck, deck.slides[1], 1).palette.canvas).toBe(palette.canvas);
   const cover = layoutPitchPage(deck, deck.slides[0], 0);
   expect(cover.marks.some(m => m.kind === 'image' && m.media.src === themeCoverPhoto(id).src)).toBe(true);
-  expect(new Set(Object.values(pitchCoverStyles).map(style => style.photo)).size).toBe(10);
+  const business = applyPitchTheme(boardBrief('bilingual'), id);
+  const businessCover = layoutPitchPage(business, business.slides[0], 0);
+  expect(businessCover.marks.flatMap(mark => mark.kind === 'image' && !mark.logo ? [mark.media] : [])).toEqual([
+    expect.objectContaining({ src: '/brand/colliers/brand-3d-blue.jpg', alt: expect.stringContaining('几何') }),
+  ]);
+  expect(new Set(pitchThemeIds.map(theme => pitchCoverStyles[theme].photo)).size).toBe(4);
   const output = process.env.PITCH_THEME_OUTPUT;
   if (!output) return;
-  const zh = applyPitchTheme(boardBrief('zh'), id);
+  const zh = applyPitchTheme({ ...boardBrief('zh'), scenario: base.scenario }, id);
   const [title, recommendation] = scenarios[id];
   const comparison = comparisons[id];
   const sampleCover = zh.slides[0];
@@ -110,7 +115,9 @@ it.each(pitchThemeIds)('renders %s using its own palette and photographic cover'
     await Promise.all([writeFile(join(directory, name + '.pptx'), pptx), writeFile(join(directory, name + '.pdf'), pdf)]);
   }
   await exportPair(deck, id, output);
-  if (id === 'modern-slate') await exportPair(applyPitchTheme(boardBrief('en'), id), 'english-board', output);
+  if (id === 'swiss-slate') {
+    await exportPair(applyPitchTheme({ ...boardBrief('en'), scenario: base.scenario }, id), 'english-board', output);
+  }
 }, 90_000);
 
 it('keeps technical phrases, signed rates and quantities intact even at a narrow measure', () => {
@@ -121,22 +128,30 @@ it('keeps technical phrases, signed rates and quantities intact even at a narrow
   expect(wrapPitchTitle('季度经营业绩回顾', 6, text => text.length).at(-1)!.length).toBeGreaterThan(2);
 });
 
-it('keeps a selected photo and locked cover, and switches automatically assigned photography', () => {
-  const base = boardBrief('en');
-  const cover = base.slides[0];
-  if (cover.kind !== 'cover') throw new Error('Expected cover');
-  const photos = (['client-upload', 'library-selection', 'auto-library'] as const).map(origin => ({
-    src: '/pitch-studio/interior-grand-lobby.webp', alt: 'Selected photograph', origin, focalX: 12, focalY: 81,
-  }));
-  for (const photo of photos) {
-    const slide = { ...cover, title: 'Edited title', image: photo };
-    const unlocked = applyPitchTheme({ ...base, slides: [slide] }, 'warm-editorial').slides[0];
-    expect(unlocked).toMatchObject({ title: slide.title, image: photo.origin === 'auto-library'
-      ? themeCoverPhoto('warm-editorial', 'en') : photo });
-    const locked = { ...slide, locked: true };
-    expect(applyPitchTheme({ ...base, slides: [locked] }, 'warm-editorial').slides[0]).toBe(locked);
-  }
-});
+it.each(['general-document', 'site-selection'] as const)(
+  'keeps selected and locked photos on theme switch in %s', scenario => {
+    const base = { ...boardBrief('en'), scenario };
+    const cover = base.slides[0];
+    if (cover.kind !== 'cover') throw new Error('Expected cover');
+    const photos = (['client-upload', 'library-selection', 'auto-library'] as const).map(origin => ({
+      src: '/pitch-studio/interior-grand-lobby.webp', alt: 'Selected photograph', origin, focalX: 12, focalY: 81,
+    }));
+    for (const photo of photos) {
+      const slide = { ...cover, title: 'Edited title', image: photo };
+      const changed = applyPitchTheme({ ...base, slides: [slide] }, 'warm-editorial');
+      const unlocked = changed.slides[0];
+      const automatic = scenario === 'general-document'
+        ? { src: '/brand/colliers/brand-3d-blue.jpg', alt: 'Colliers · 3D Cobalt Geometry', origin: 'auto-library' }
+        : themeCoverPhoto('warm-editorial', 'en');
+      const image = photo.origin === 'auto-library' ? automatic : photo;
+      expect(unlocked).toMatchObject({ title: slide.title, image });
+      expect(layoutPitchPage(changed, unlocked, 0).marks).toContainEqual(expect.objectContaining({
+        kind: 'image', media: expect.objectContaining(image),
+      }));
+      const locked = { ...slide, locked: true };
+      expect(applyPitchTheme({ ...base, slides: [locked] }, 'warm-editorial').slides[0]).toBe(locked);
+    }
+  });
 
 it('exports a themed Office master with resolvable chart axes and unique table and text object IDs', async () => {
   const deck = applyPitchTheme(boardBrief('en'), 'pine-editorial');
@@ -157,7 +172,7 @@ it('exports a themed Office master with resolvable chart axes and unique table a
 });
 
 it('deduplicates cloud and bundled copies on theme switch without changing locked or selected photos', () => {
-  const deck = boardBrief('zh');
+  const deck = { ...boardBrief('zh'), scenario: 'site-selection' as const };
   const cover = themeCoverPhoto('warm-editorial');
   const src = mediaSnapshot.find(asset => asset.id === 'functional-general-004')!.publicUrl;
   expect(pitchMediaIdentity(src)).toBe(pitchMediaIdentity(cover.src));

@@ -1,3 +1,4 @@
+import { deriveVacancyPercentFromArea } from '@/src/lib/quarterly';
 import { composeQuarterlyNotes } from './quarterlyBatch';
 
 export type QuarterlyDraftRow = Record<string, string | number | null | undefined>;
@@ -90,7 +91,7 @@ export function buildQuarterlySubmissionPayload(
   const vacantArea = numberOrNull(row.qVacArea);
   const safeTotalArea = Number.isFinite(context.totalArea) && context.totalArea > 0 ? context.totalArea : null;
   const netEffectiveRent = faceRent !== null && freeMonth !== null ? faceRent * (36 - freeMonth) / 36 : null;
-  const vacancyRate = vacantArea !== null && safeTotalArea !== null ? vacantArea / safeTotalArea : null;
+  const vacancyRate = vacantArea !== null && safeTotalArea !== null ? deriveVacancyPercentFromArea(vacantArea, safeTotalArea) : null;
 
   return {
     user_id: context.userId,
@@ -102,8 +103,8 @@ export function buildQuarterlySubmissionPayload(
     face_rent: faceRent,
     rent_free_period: freeMonth,
     net_effective_rent: netEffectiveRent !== null ? Number(netEffectiveRent.toFixed(2)) : null,
-    vacant_area: rounded(row.qVacArea),
-    vacancy_rate: vacancyRate !== null ? Number((vacancyRate * 100).toFixed(2)) : null,
+    vacant_area: vacantArea,
+    vacancy_rate: vacancyRate !== null ? Number(vacancyRate.toFixed(2)) : null,
     total_area: safeTotalArea,
     owner: row.qOwner || null,
     property_management: row.qPropMan || null,

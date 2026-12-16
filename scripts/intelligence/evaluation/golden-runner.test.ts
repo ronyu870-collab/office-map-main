@@ -45,7 +45,7 @@ describe('黄金评测候选协议', () => {
         const calls = [{ action: 'tool', ...spec.tool },
           { function: { name: secondTool.name, arguments: JSON.stringify(secondTool.filters) } }];
         const value = shape === 'array' ? calls : { [shape]: calls };
-        return parseModelJson('查证计划\n```json\n' + JSON.stringify(value) + '\n```');
+        return parseModelJson('```json\n' + JSON.stringify(value) + '\n```');
       }
       expect(JSON.parse(last)).toMatchObject({
         type: 'tool_results', results: [{ name: 'catalog', rows: [{ id: 'L1' }, { id: 'L2' }] }, { name: 'quarter', rows: [{ id: 'Q2' }] }],

@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { resolveBuildingCandidates } from '@/src/lib/intelligence/query/buildingIntent';
+import { resolveBuildingCandidates } from '@/src/lib/business-core/queries/buildingIntent';
 import { normalizeMapSubmarket, officeGrade } from '@/src/app/map/model/marketIdentity';
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
-import type { BuildingFacts } from '@/src/lib/intelligence/query/contracts';
-import type { ResultCell } from '@/src/lib/intelligence/query/result';
+import type { BuildingFacts } from '@/src/lib/business-core/queries/contracts';
+import type { ResultCell } from '@/src/lib/business-core/queries/result';
 import type { PitchContext } from '../../pitch-shared/data/store';
 import type { PitchCandidate, UnifiedPitchRequest } from './unified-context-protocol';
 

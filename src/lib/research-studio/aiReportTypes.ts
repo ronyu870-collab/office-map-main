@@ -1,5 +1,5 @@
 import type { BrochureMatrix, EvidenceReference, ToolTablePayload } from '@/src/features/colliers-ai/client/types';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 
 export type AiReportRichVisual = {
   id: string;
@@ -125,6 +125,9 @@ export type AiReportListItem = {
 };
 
 export type QuarterlyEditionSummary = {
+  publicationSource?: 'dynamic';
+  title?: string;
+  coverImageUrl?: string | null;
   edition: string;
   periodLabel: string;
   headline: string;
@@ -153,6 +156,8 @@ export type ResearchPublicationItem = {
     headline: string;
     summary: string;
     href: string;
+    title?: string;
+    coverImageUrl?: string | null;
     compareHref?: string;
     metrics: Array<{ label: string; value: string }>;
   }>;

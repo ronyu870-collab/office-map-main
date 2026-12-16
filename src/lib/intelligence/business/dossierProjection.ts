@@ -1,8 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ZodError } from 'zod';
-import type { SourceRef } from '../query/contracts';
-import type { QueryResult, ResultCell } from '../query/result';
-import type { VerifiedQueryIdentity } from '../query/serverAuthority';
+import type { SourceRef } from '../../business-core/queries/contracts';
+import type { QueryResult, ResultCell } from '../../business-core/queries/result';
+import type { VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
 import { businessBindingSchema, isBusinessResult } from './protocol';
 import { businessCapabilities, queryBusinessResearch } from './research';
 

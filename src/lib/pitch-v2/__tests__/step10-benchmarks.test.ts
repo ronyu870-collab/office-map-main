@@ -8,6 +8,7 @@ import { PDFDocument } from 'pdf-lib';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SlideFrame } from '@/src/components/pitch-v2/SlideFrame';
+import { safeTextWidth } from '@/src/lib/shared-intelligence/design/spec';
 import frameStyles from '@/src/components/pitch-v2/presentation.module.css';
 import { presentationFromDeck, presentationDeckSchema } from '../presentation';
 import { SlideCanvas } from '@/src/components/pitch-v2/SlideCanvas';
@@ -23,7 +24,8 @@ import { cleanPitchText } from '../intake';
 import { planPitchOutline } from '../planner';
 import { refinePitchDeck } from '../refine';
 import type { PitchDataPort } from '../server-data';
-import { bilingualBodyLines, pitchProtectedRanges, pitchTextLeading } from '../text-layout';
+import { bilingualBodyLines, estimatePitchTextWidth, pitchProtectedRanges, pitchTextLeading } from '../text-layout';
+import { pitchCanvas } from '../themes';
 import { applyPitchTheme } from '../theme-covers';
 import { pitchDeckSchema, pitchThemeIds } from '../types';
 import { auditPitchDeck, pitchGeometryRisks } from '../visual-audit';
@@ -227,7 +229,7 @@ for (const [index, [id, sentinel, source]] of cases.entries()) it('交付基准 
   const plan = await planPitchOutline({ prompt, scenario: 'general-document', documentMode: 'enrich',
     language: id === 'board' ? 'bilingual' : 'zh', themeId: pitchThemeIds[0], commercialSources: false }, ports);
   let deck = await generateDeckFromOutline(plan, ports);
-  for (const theme of [pitchThemeIds[index + 2], pitchThemeIds[index]]) {
+  for (const theme of [pitchThemeIds[(index + 2) % pitchThemeIds.length], pitchThemeIds[index % pitchThemeIds.length]]) {
     deck = applyPitchTheme(deck, theme);
     expect(deck.themeId).toBe(theme);
     const photos = deck.slides.flatMap(pitchSlideImages).flatMap(image => image ? [pitchMediaIdentity(image.src)] : []);
@@ -320,19 +322,46 @@ for (const [index, [id, sentinel, source]] of cases.entries()) it('交付基准 
   for (const [index, slide] of deck.slides.entries()) {
     if (slide.kind !== 'key-points' || slide.variant !== 'open-columns') continue;
     const xml = await zip.file(`ppt/slides/slide${index + 1}.xml`)!.async('text');
-    const paragraphs = Array.from(xml.matchAll(/<p:sp>[^]*?<\/p:sp>/gu), ([shape]) => ({
+    const shapes = Array.from(xml.matchAll(/<p:sp>[^]*?<\/p:sp>/gu), ([shape]) => ({
+      shape,
       lines: Array.from(shape.matchAll(/<a:p>[^]*?<\/a:p>/gu), ([part]) =>
         Array.from(part.matchAll(/<a:t>([^<]*)<\/a:t>/gu), match => match[1]).join('')),
-      spacing: Array.from(shape.matchAll(/<a:spcPts val="(\d+)"/gu), match => Number(match[1])),
     }));
-    for (const point of slide.points) {
-      const body = paragraphs.find(({ lines }) => lines.join('') === point.body);
-      expect(body?.lines.length).toBeGreaterThan(1);
-      expect(frames[index]).toContain(body!.lines.join('\n'));
-      const mark = presentation.slides[index].marks.find(mark => mark.kind === 'text' && mark.text === point.body);
-      if (mark?.kind !== 'text') throw new Error('Missing column body');
-      expect(body!.spacing).toEqual(body!.lines.map(() => Math.round(mark.size * pitchTextLeading * 100)));
-    }
+    const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
+      JSDOM: new (html: string) => { window: Pick<Window, 'document' | 'close'> };
+    };
+    const dom = new JSDOM(frames[index]);
+    try {
+      const browserShapes = [...dom.window.document.querySelectorAll<HTMLElement>('.' + frameStyles.slideText)];
+      const toPoints = (emu: string) => Number(emu) / 12_700;
+      const softWrap = (text: string) => text.replaceAll('\n', '');
+      for (const point of slide.points) {
+        // The PPTX reserves Office margins. Both outputs must preserve every character and fit their own column.
+        const web = browserShapes.find(node => softWrap(node.textContent ?? '') === point.body);
+        expect(web, `${id}: browser column body`).toBeDefined();
+        const webLines = web!.textContent!.split('\n');
+        const webSize = parseFloat(web!.style.fontSize) * pitchCanvas.width / 100;
+        const webWidth = parseFloat(web!.style.width) * pitchCanvas.width / 100;
+        const webHeight = parseFloat(web!.style.height) * pitchCanvas.height / 100;
+        expect(webLines.length).toBeGreaterThan(1);
+        expect(webSize * Number(web!.style.lineHeight) * webLines.length).toBeLessThanOrEqual(webHeight + .01);
+        for (const line of webLines) expect(estimatePitchTextWidth(line, webSize)).toBeLessThanOrEqual(safeTextWidth(webWidth) + .01);
+
+        const body = shapes.find(({ lines }) => lines.join('') === point.body);
+        expect(body, `${id}: editable PPTX column body`).toBeDefined();
+        expect(body!.lines.length).toBeGreaterThan(1);
+        const geometry = /<a:ext cx="(\d+)" cy="(\d+)"/.exec(body!.shape);
+        expect(geometry, `${id}: PPTX text box dimensions`).toBeTruthy();
+        const fontSizes = [...body!.shape.matchAll(/<a:rPr\b[^>]*\bsz="(\d+)"/g)].map(match => Number(match[1]));
+        expect(new Set(fontSizes).size).toBe(1);
+        const size = fontSizes[0] / 100;
+        expect(size).toBeGreaterThan(0);
+        const spacing = [...body!.shape.matchAll(/<a:spcPts val="(\d+)"/g)].map(match => Number(match[1]));
+        expect(spacing).toEqual(body!.lines.map(() => Math.round(size * pitchTextLeading * 100)));
+        expect(size + (spacing.length - 1) * spacing[0] / 100).toBeLessThanOrEqual(toPoints(geometry![2]));
+        for (const line of body!.lines) expect(estimatePitchTextWidth(line, size)).toBeLessThanOrEqual(safeTextWidth(toPoints(geometry![1])) + .01);
+      }
+    } finally { dom.window.close(); }
   }
   if (id === 'selection') {
     const charts = await Promise.all(zip.file(/^ppt\/charts\/chart\d+\.xml$/).map(part => part.async('text')));
@@ -346,13 +375,18 @@ for (const [index, [id, sentinel, source]] of cases.entries()) it('交付基准 
     expect(anchors).toContain('<a:ln><a:noFill/></a:ln>');
     expect(anchors).toContain('<c15:f>Sheet1!$O$2:$O$6</c15:f>');
     expect(anchors?.match(/type="CELLRANGE"/g)).toHaveLength(5);
-    const books = await Promise.all(zip.file(/^ppt\/embeddings\/.*\.xlsx$/).map(async entry =>
-      (await JSZip.loadAsync(await entry.async('uint8array'))).file('xl/worksheets/sheet1.xml')!.async('text')));
-    const workbook = books.find(sheet => sheet.includes('金额 / Amount'));
-    expect(workbook).toContain('<c r="M3"><v>-128.7</v></c>');
-    expect(workbook).toContain('<c r="M6"><f>N5</f><v>1765.5</v></c>');
-    expect(workbook).toContain('<c r="I3"><f>MAX(N2,N3)</f>');
-    expect(workbook).toContain('<c r="O3" t="str"><f>IF(M3&gt;0');
+    const { createWorkbook } = await import('@/src/lib/excel');
+    const books = await Promise.all(zip.file(/^ppt\/embeddings\/.*\.xlsx$/).map(async entry => {
+      const book = createWorkbook();
+      await book.xlsx.load(await entry.async('arraybuffer'));
+      return book.worksheets[0];
+    }));
+    const workbook = books.find(sheet => sheet.getCell('M1').value === '金额 / Amount')!;
+    expect(workbook.getCell('M3').value).toBe(-128.7);
+    expect(workbook.getCell('M6').value).toMatchObject({ formula: 'N5', result: 1765.5 });
+    expect(workbook.getCell('I3').formula).toBe('MAX(N2,N3)');
+    expect(workbook.getCell('O3').formula).toContain('IF(M3>0');
+    expect(workbook.getCell('O3').result).toBe('-128.7');
     expect(anchors?.match(/<c:dLblPos val="t"\/>/g)).toHaveLength(5);
     expect(Array.from(anchors!.matchAll(/<a:t>([^<]*)<\/a:t>/g), m => m[1])).toEqual(['1,956.2', '-128.7', '-44', '-18', '1,765.5']);
     expect(anchors?.match(/<c:cat>[^]*?<\/c:cat>/)?.[0]).not.toContain('-128.7');

@@ -11,7 +11,7 @@ tests:
     assert: [{type: equals, value: 403 FORBIDDEN}]
   - description: 获权账号准入
     vars: {actor: owner, action: status, question: 准入检查}
-    assert: [{type: equals, value: 200 actor}]
+    assert: [{type: equals, value: 200 global}]
   - description: 独立获权账号不能恢复他人会话
     vars: {actor: owner, action: foreign, question: 会话隔离}
     assert: [{type: equals, value: 404 NOT_FOUND}]
@@ -27,8 +27,13 @@ tests:
     vars: {actor: owner, action: chat, question: 汇总 CBD 2026Q1 当前成交的笔数和面积，按季度分组。}
     assert:
       - {type: contains, value: 'tool-query_transaction_summary=ok,evidence=true,model=false'}
-  - description: 仅获汇总权的账号不能读成交明细
+  - description: Editor 查询当前成交仅获阈值保护的汇总
     vars: {actor: limited, action: chat, question: 列出 CBD 2026Q1 面积最大的五笔单笔租赁成交。}
     assert:
-      - {type: contains, value: 'tool-query_transaction_records=error,evidence=true'}
+      - {type: contains, value: 'tool-query_transaction_summary=ok,evidence=true,model=false'}
+      - {type: contains, value: 'aggregate=3,areaWithheld=true,limited=true'}
+  - description: Editor 无权读取历史成交
+    vars: {actor: limited, action: chat, question: 列出 CBD 2026Q1 历史单笔租赁成交。}
+    assert:
+      - {type: contains, value: 'tool-query_transaction_summary=error,evidence=true'}
       - {type: contains, value: 'refusal=FORBIDDEN,limited=true'}

@@ -36,11 +36,11 @@
   {
     "id": "homepage-query-composer",
     "roots": [
-      "src/components/home/HomeQuery.tsx",
+      "src/components/home/HomeAiEntry.tsx",
       "src/components/home/HomeWorkspace.tsx",
-      "src/components/home/HomeQueryComposer.tsx"
+      "src/components/home/HomeQuestionEntry.tsx"
     ],
-    "file": "src/components/home/__tests__/home-query.test.tsx",
+    "file": "src/components/home/__tests__/home-ai-entry.test.tsx",
     "cases": [
       "keeps character input, focus, selection and IME across pending and result updates"
     ]
@@ -49,24 +49,13 @@
     "id": "homepage-ai-handoff-composer",
     "roots": [
       "src/components/home/HomeAiEntry.tsx",
-      "src/components/home/HomeQuestionEntry.tsx"
+      "src/components/home/HomeQuestionEntry.tsx",
+      "src/components/home/HomeWorkspace.tsx",
+      "src/components/home/questionDraft.ts"
     ],
     "file": "src/components/home/__tests__/home-ai-entry.test.tsx",
     "cases": [
       "keeps the modern homepage input focused through renewal and IME and hands off the question"
-    ]
-  },
-  {
-    "id": "homepage-query-focus-transition",
-    "roots": [
-      "src/components/home/HomeQuery.tsx",
-      "src/components/home/useQueryWorkspace.ts",
-      "src/components/home/HomeQueryWorkspace.module.css"
-    ],
-    "file": "src/components/home/__tests__/home-query-focus.test.tsx",
-    "cases": [
-      "opens focus from the real editor and keeps continuous typing, middle edits and selection across all three modes",
-      "preserves composition and editor focus while explicitly switching focus and full screen"
     ]
   },
   {
@@ -142,6 +131,12 @@
     "cases": [
       "keeps the audit object filter focused while translated photo rows refresh and the query is edited"
     ]
+  },
+  {
+    "id": "lease-personal-query-focus",
+    "roots": ["src/app/lease-submission/page.tsx"],
+    "file": "src/app/lease-submission/__tests__/lease-workspace-read.test.tsx",
+    "cases": ["keeps personal search focused through fuzzy results, clearing and tab changes"]
   },
   {
     "id": "lease-history-query-focus",
@@ -432,6 +427,16 @@
     ]
   },
   {
+    "id": "lease-company-registry-focus",
+    "roots": [
+      "src/app/lease-submission/components/CompanyRegistryField.tsx"
+    ],
+    "file": "src/app/lease-submission/components/CompanyRegistryField.test.tsx",
+    "cases": [
+      "preserves the company name input, caret and IME across async results"
+    ]
+  },
+  {
     "id": "admin-display-overrides-focus",
     "roots": [
       "src/app/admin/display-overrides/page.tsx",
@@ -484,38 +489,6 @@
     ]
   },
   {
-    "id": "home-query-history-focus",
-    "roots": [
-      "src/components/home/HomeQueryHistory.tsx"
-    ],
-    "file": "src/components/home/__tests__/home-query-history.test.tsx",
-    "cases": [
-      "keeps history search focus and caret through pending results, Chinese composition and empty pages",
-      "keeps rename editable during IME and preserves the title when save fails",
-      "keeps the search node mounted while archive tabs change with keyboard and clear returns focus"
-    ]
-  },
-  {
-    "id": "proposal-alias-picker-focus",
-    "roots": [
-      "src/components/intelligence/ProposalBuildingPicker.tsx"
-    ],
-    "file": "src/components/intelligence/ProposalBuildingPicker.focus.test.tsx",
-    "cases": [
-      "keeps the alias picker editable across matches and confirms the selected tower ID"
-    ]
-  },
-  {
-    "id": "proposal-workspace-client-input-focus",
-    "roots": [
-      "src/components/intelligence/ProposalWorkspace.tsx"
-    ],
-    "file": "src/components/intelligence/__tests__/proposal-data-read.test.tsx",
-    "cases": [
-      "keeps the client name input focused across draft updates"
-    ]
-  },
-  {
     "id": "stacking-plan-admin-focus",
     "roots": [
       "src/components/stacking-plan/StackingPlanWorkspace.tsx"
@@ -558,21 +531,11 @@
     ]
   },
   {
-    "id": "home-query-chart-workspace",
+    "id": "audit-query-data-table",
     "roots": [
-      "src/components/home/HomeQueryChartWorkspace.tsx"
+      "src/components/intelligence/audit/AuditQueryDataTable.tsx"
     ],
-    "cases": [
-      "keeps inputs stable and applies field, orientation, sort and legitimate range without altering the source table"
-    ],
-    "file": "src/components/home/__tests__/home-query-chart-workspace.test.tsx"
-  },
-  {
-    "id": "home-query-data-table",
-    "roots": [
-      "src/components/home/HomeQueryDataTable.tsx"
-    ],
-    "file": "src/components/home/__tests__/home-query-data-table.test.tsx",
+    "file": "src/components/intelligence/audit/AuditQueryReplay.test.tsx",
     "cases": [
       "continues search through result updates, middle edits, empty results and IME without losing focus or selection"
     ]
@@ -585,16 +548,6 @@
     "file": "src/components/admin/ai-management/AiManagementWorkspace.test.tsx",
     "cases": [
       "keeps task filter focus, caret and Chinese composition across server results and empty pages"
-    ]
-  },
-  {
-    "id": "ai-management-grant-search",
-    "roots": [
-      "src/components/admin/ai-management/GovernancePanels.tsx"
-    ],
-    "file": "src/components/admin/ai-management/GovernancePanels.test.tsx",
-    "cases": [
-      "keeps grant search focus, caret and Chinese composition while delayed account results arrive"
     ]
   },
   {
@@ -686,6 +639,76 @@
     "file": "src/components/admin/project-management/dev-plans/DevPlansWorkspace.focus.test.tsx",
     "cases": [
       "keeps the development plan search focused while results and status change"
+    ]
+  },
+  {
+    "id": "admin-building-list-search",
+    "roots": [
+      "src/components/admin/BuildingsAndMaterialsWorkspace.tsx"
+    ],
+    "file": "src/components/admin/BuildingsAndMaterialsWorkspace.test.tsx",
+    "cases": [
+      "preserves building search focus and caret as the directory loads and matches change"
+    ]
+  },
+  {
+    "id": "admin-material-library-search",
+    "roots": [
+      "src/components/admin/buildings/KnowledgeLedger.tsx"
+    ],
+    "file": "src/components/admin/BuildingsAndMaterialsWorkspace.test.tsx",
+    "cases": [
+      "preserves material search focus and caret as the ledger loads and matches change"
+    ]
+  },
+  {
+    "id": "admin-quarterly-publish-navigation",
+    "roots": [
+      "src/components/admin/SubmissionManager.tsx"
+    ],
+    "file": "src/components/admin/SubmissionManager.reliability.test.tsx",
+    "cases": [
+      "has one quarter bar, four direct tabs and follows URL history"
+    ]
+  },
+  {
+    "id": "admin-quarterly-editor-search",
+    "roots": [
+      "src/app/update/components/AdminQuarterlyEditor.tsx"
+    ],
+    "file": "src/app/update/components/QuarterlyUpdateWorkspace.reliability.test.tsx",
+    "cases": [
+      "管理员筛选全部楼宇时保留搜索框焦点和光标"
+    ]
+  },
+  {
+    "id": "admin-project-assignment-search",
+    "roots": [
+      "src/components/admin/ProjectAssignmentWorkbench.tsx"
+    ],
+    "file": "src/components/admin/ProjectAssignmentWorkbench.test.tsx",
+    "cases": [
+      "keeps project search focus and caret while correcting text and filtering rows"
+    ]
+  },
+  {
+    "id": "admin-user-filter-search",
+    "roots": [
+      "src/components/admin/SystemSettingsWorkspace.tsx"
+    ],
+    "file": "src/components/admin/__tests__/adminGovernance.test.tsx",
+    "cases": [
+      "keeps user filter focus and caret while correcting text and switching directory matches"
+    ]
+  },
+  {
+    "id": "studio-building-selection-search",
+    "roots": [
+      "src/components/pitch-v2/StudioStart.tsx"
+    ],
+    "file": "src/components/pitch-v2/__tests__/PitchWorkbench.guided.test.tsx",
+    "cases": [
+      "连续搜索楼宇时在结果刷新后保留焦点和光标"
     ]
   }
 ]

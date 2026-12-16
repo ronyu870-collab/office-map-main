@@ -1,3 +1,4 @@
+import { reviewLabels, type ReviewStatus } from '@/src/lib/intelligence/aiTraceView';
 import { AUDIT_EVENT_REGISTRY } from './auditRegistry';
 /**
  * auditTranslator.ts
@@ -15,6 +16,7 @@ export interface BadgeStyle {
 }
 
 export const AUDIT_MODULE_LABELS: Record<string, string> = {
+  'system-config': '系统设置与业务字典',
   home: '首页',
   map: '楼宇地图',
   compare: '楼宇对比',
@@ -74,8 +76,13 @@ function coreDescription(action: string, payload: Record<string, unknown>): stri
   const format = typeof payload.format === 'string' ? fileFormats[payload.format] : '';
   const pages = typeof payload.page_count === 'number' && payload.page_count > 0 ? '（' + payload.page_count + ' 页）' : '';
   switch (action) {
+    case 'PPT_STUDIO_PDF_JOB':
+      return payload.operation === 'export-status' ? '查询了 PDF 生成进度' : '提交了 PDF 生成任务' + title + pages;
     case 'PPT_STUDIO_EXPORT':
     case 'PITCH_EXPORT': {
+      // Older records used the file action for both polling and queue receipts.
+      if (payload.operation === 'export-status') return '查询了 PDF 生成进度';
+      if (payload.http_status === 202 && payload.format === 'pdf') return '提交了 PDF 生成任务' + title + pages;
       const verb = payload.operation === 'download' || payload.operation === 'original' ? '下载了' : '导出了';
       return verb + ' ' + (format || (payload.operation === 'original' ? '提案素材原件' : '提案')) + title + pages;
     }
@@ -88,6 +95,11 @@ function coreDescription(action: string, payload: Record<string, unknown>): stri
     case 'PITCH_WORKSPACE_DELETE': return (['asset_save', 'library_document_save'].includes(String(payload.operation)) ? '归档了提案素材' : '删除了提案草稿或素材') + title;
     case 'RESEARCH_REPORT_EXPORT': return '导出了研报或底稿' + title + (format ? '（' + format + '）' : '');
     case 'RESEARCH_AI_GENERATE': return (payload.operation === 'prepare_view' ? '生成了 AI 研究报告视图' : '生成了 AI 研究报告') + title;
+    case 'AI_FEEDBACK_REVIEW_UPDATE': {
+      const status = typeof payload.to === 'string' && Object.hasOwn(reviewLabels, payload.to)
+        ? reviewLabels[payload.to as ReviewStatus] : '';
+      return '更新了 AI 回答差评复盘' + (status ? '，状态为“' + status + '”' : '');
+    }
     case 'AI_CONFIG_UPDATE':
       return payload.operation === 'rollback' ? '恢复了以前的 AI 设置'
         : payload.operation === 'emergency' || payload.operation === 'global' ? '修改了 AI 的服务开关'
@@ -287,7 +299,7 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
       return `导出了租赁成交数据${count !== undefined ? `（${count} 条）` : ''}${p.file_name ? ` · ${p.file_name}` : ''}`;
     }
     case "EXPORT_BACKUP":
-      return `下载了系统数据备份${p.table_count ? `（${p.table_count} 张表）` : ''}${p.file_name ? ` · ${p.file_name}` : ''}`;
+      return `下载了业务表快照${p.table_count ? `（${p.table_count} 张表）` : ''}${p.file_name ? ` · ${p.file_name}` : ''}`;
     case "PAGE_VIEW":
       return `浏览了「${pageLabel(p.page)}」页面`;
     case "CHANGE_PASSWORD":
@@ -353,6 +365,8 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
     // 系统
     case "CHANGE_SETTINGS":
       return `修改了系统设置${p.key ? `：${p.key}` : ""}`;
+    case "SYSTEM_CONFIG_UPDATE":
+      return p.operation === 'save_industry_dictionary' ? '更新了成交行业与子行业' : '更新了全站设置与角色规则';
     case "CONFIG_CHANGE":
       return p.config_area === 'quarterly_submission_period'
         ? `修改了季度填报周期：${periodLabel(p.year, p.quarter) || '未指定'}`
@@ -360,6 +374,10 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
 
     // 数据操作（管理后台）
     case "ADMIN_DATA_OPERATION": {
+      if (p.operation === 'clear_inactive_assignments_and_drafts') return '清理了停用楼宇的分配和草稿';
+      if (p.operation === 'restore_inactive_assignments_and_drafts') return '恢复了停用楼宇的分配和草稿';
+      if (p.operation === 'undo_project_assignment_batch') return '撤回了批量指派';
+      if (p.operation === 'offboard') return '处理员工离职';
       if (p.operation === 'roadmap_update') return "更新了项目总览状态";
       if (p.operation === 'ai_public_source_backfill') return '补充子市场公开资料';
       if (p.operation === 'ai_source_asof_correction') return '修正子市场资料来源日期';
@@ -405,7 +423,20 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
     case "DB_UPDATE":
       return `数据库更新：${p.table ?? ''} 记录${p.changed_fields && typeof p.changed_fields === 'object' ? `（${Object.keys(p.changed_fields).length} 项字段）` : ''}`;
 
+    case "USER_OFFBOARDED_AND_RELEASED": return p.stockCount == null ? '员工离职并释放项目'
+      : `员工离职，释放存量楼宇 ${p.stockCount} 栋、未来供应 ${p.futureCount} 项`;
+    case "BUILDING_SORT_REORDER": return '调整楼宇顺序';
+    case "BUILDING_SORT_IMPORT": return '导入楼宇基准顺序';
+    case "PROJECTS_ASSIGNED": return p.count == null ? '指派项目' : `指派了 ${p.count} 个项目`;
+    case "QUARTERLY_PUBLISH": return "发布季度指标";
+    case "QUARTERLY_PATCH": return "勘误单栋指标";
+    case "QUARTERLY_ROLLBACK": return "回滚季度指标";
+    case "ADMIN_QUARTERLY_OVERRIDE": return '代改季度填报 · '+(p.owner_user_name || '未分配');
+    case "LEASE_TRANSACTION_VOID": return '作废租赁成交'+(p.reason?' · '+p.reason:'');
+    case "LEASE_TRANSACTION_RESTORE": return "恢复租赁成交";
+    case "LEASE_TRANSACTION_REVISE":
     case "LEASE_TRANSACTION_UPDATE":
+      if (p.is_admin_override) return '管理员代改成交'+(p.original_submitter_name?' · 原录入人 '+p.original_submitter_name:'');
       return `更新了租赁成交记录${p.change_count ? `（${p.change_count} 项字段）` : ''}`;
 
     case "DB_DELETE":
@@ -471,6 +502,7 @@ const BADGE_MAP: Record<string, BadgeStyle> = {
   DELETE_PROJECT: { variant: "red",    label: "删除",   className: "bg-red-50 text-red-700 ring-red-100" },
   IMPORT_DATA:    { variant: "orange", label: "导入",   className: "bg-orange-50 text-orange-700 ring-orange-100" },
   CHANGE_SETTINGS:{ variant: "orange", label: "设置",   className: "bg-orange-50 text-orange-700 ring-orange-100" },
+  SYSTEM_CONFIG_UPDATE: { variant: "orange", label: "系统设置", className: "bg-orange-50 text-orange-800 ring-orange-100" },
   CONFIG_CHANGE:{ variant: "orange", label: "配置变更", className: "bg-orange-50 text-orange-700 ring-orange-100" },
   CHANGELOG_CREATE:{ variant: "green", label: "新增日志", className: "bg-green-50 text-green-700 ring-green-100" },
   CHANGELOG_UPDATE:{ variant: "orange", label: "更新日志", className: "bg-orange-50 text-orange-700 ring-orange-100" },
@@ -481,7 +513,7 @@ const BADGE_MAP: Record<string, BadgeStyle> = {
   EXPORT_TABLE:  { variant: "purple", label: "导出表格", className: "bg-purple-50 text-purple-700 ring-purple-100" },
   EXPORT_REPORT: { variant: "purple", label: "导出报告", className: "bg-purple-50 text-purple-700 ring-purple-100" },
   EXPORT_LEASE_TRANSACTIONS: { variant: "purple", label: "导出成交", className: "bg-purple-50 text-purple-700 ring-purple-100" },
-  EXPORT_BACKUP: { variant: "red", label: "数据备份", className: "bg-red-50 text-red-700 ring-red-100" },
+  EXPORT_BACKUP: { variant: "red", label: "业务表快照导出（ZIP）", className: "bg-red-50 text-red-700 ring-red-100" },
 
   // 文件 → 锌灰
   UPLOAD_FILE: { variant: "zinc", label: "上传", className: "bg-zinc-100 text-zinc-700 ring-zinc-200" },
@@ -529,6 +561,17 @@ const BADGE_MAP: Record<string, BadgeStyle> = {
   // 数据库触发器 → 蓝色
   DB_INSERT: { variant: "green", label: "DB新增", className: "bg-emerald-50 text-emerald-700 ring-emerald-100" },
   DB_UPDATE: { variant: "blue", label: "DB更新", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  USER_OFFBOARDED_AND_RELEASED: { variant: "orange", label: "员工离职", className: "bg-orange-50 text-orange-700 ring-orange-100" },
+  BUILDING_SORT_REORDER: { variant: "blue", label: "调整楼宇顺序", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  BUILDING_SORT_IMPORT: { variant: "blue", label: "导入楼宇基准顺序", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  PROJECTS_ASSIGNED: { variant: "blue", label: "指派项目", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  QUARTERLY_PUBLISH: { variant: "blue", label: "发布季度指标", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  QUARTERLY_PATCH: { variant: "blue", label: "勘误单栋指标", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  QUARTERLY_ROLLBACK: { variant: "blue", label: "回滚季度指标", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  ADMIN_QUARTERLY_OVERRIDE: { variant: "blue", label: "季度代改", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  LEASE_TRANSACTION_REVISE: { variant: "blue", label: "成交修订", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  LEASE_TRANSACTION_VOID: { variant: "blue", label: "作废租赁成交", className: "bg-blue-50 text-blue-700 ring-blue-100" },
+  LEASE_TRANSACTION_RESTORE: { variant: "blue", label: "恢复租赁成交", className: "bg-blue-50 text-blue-700 ring-blue-100" },
   LEASE_TRANSACTION_UPDATE: { variant: "blue", label: "成交变更", className: "bg-blue-50 text-blue-700 ring-blue-100" },
   DB_DELETE: { variant: "red", label: "DB删除", className: "bg-red-50 text-red-700 ring-red-100" },
 

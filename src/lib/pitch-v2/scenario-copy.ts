@@ -17,8 +17,7 @@ const businessInsightGuidance = {
   'summary.subtitle': '根据现有依据写清一个取舍条件或下一步动作。',
 };
 export const scenarioInsightGuidance: Partial<Record<PitchScenario, Record<string, string>>> = {
-  'executive-report': businessInsightGuidance,
-  'project-review': businessInsightGuidance,
+  'general-business': businessInsightGuidance,
   'site-selection': {
     'opening.summary': '一句话给出适合该行业的首推路径及转向备选的前提。',
     'compare.subtitle': '说明首推、备选或排除的差异条件；仅有短名单时写明排序与取舍，避免断言尚未确认的可租或交付条件。',
@@ -30,15 +29,13 @@ export const scenarioInsightGuidance: Partial<Record<PitchScenario, Record<strin
     'cost.subtitle': '说明怎样统一租金口径并把免租、装修补贴或空调包时纳入议价。',
     'next.2': '按客户的进驻硬期限倒排审批、工程验收和搬迁；若有关键审批未锁定，写明保留备选的触发条件。',
   },
-  'single-building': {
-    'opening.summary': '先交代最可能否决该楼的具体异议与判断门槛。',
+  'landlord-leasing': {
     'spotlight.action': '按现场能做的动作写通勤复走、工位或机房复尺、向物业核对交付边界。',
     'cost.subtitle': '分开核租金溢价、经常支出与一次性改造，约定加时空调包时或封顶及超额规则。',
     'next.0': '安排按员工驻地和访客路径分开实走，说明需要复测的交通或落客问题。',
     'next.1': '向业主按统一面积、服务时段和改造范围书面询价；写明可谈的运营费用封顶或包时条件。',
     'next.2': '约物业和工程同场复测，核验交付、改造与恢复责任，用书面结果作为签约前提。',
-  },
-  'leasing-agency': {
+
     'opening.summary': '给业主一个基于该项目竞争条件的招商优先动作，禁止承诺去化结果。',
     'peer-compare.subtitle': '用同商圈、相近等级及交付条件说明哪些可以作竞品，哪些差异会限制租金比较。',
     'submarket-trend.action': '把项目与同商圈同季度的市场参照关联起来，说明如何校准报价和让利。',
@@ -88,7 +85,7 @@ export async function writeScenarioInsights(
       /^(?:focus:)?budget$/.test(id) ? `租赁预算：${value}` : value),
     ...(plan.intake?.materials ?? []).map(({ text }) => text)].map(redact).filter(Boolean).join('\n');
   const output = await Promise.resolve().then(() => write({ stage: 'insights', scenario, language: plan.language, tone: plan.tone, brief: JSON.stringify({
-    scenario, guidance: nonOffice ? undefined : commercialAdvisory[scenario], clientRequest,
+    scenario, guidance: nonOffice ? undefined : commercialAdvisory[scenario === 'landlord-leasing' ? 'leasing-agency' : scenario], clientRequest,
     candidates, factLedger: compactFactLedger(factLedger), slots: Object.fromEntries(slots), topics: topics.map(redact).filter(Boolean),
   }) })).catch(() => undefined);
   const record = output && typeof output === 'object' ? output as Record<string, unknown> : {};

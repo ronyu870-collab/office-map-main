@@ -1,7 +1,7 @@
 import 'server-only';
 import { generateText } from 'ai';
 import { z } from 'zod';
-import { redactSubmittedCredentials } from '@/src/lib/intelligence/query/auditCrypto';
+import { redactSubmittedCredentials } from '@/src/lib/shared-intelligence/operations/query-audit/auditCrypto';
 import { extractBriefMaterial, hasBriefMaterial, splitPitchBrief, type BriefMaterial } from '@/src/lib/pitch-v2/brief-material';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import type { ModelUsage } from '@/src/lib/shared-intelligence/models';

@@ -1,3 +1,4 @@
+import { isNonOfficePitchScenario } from './scenarios';
 import { mediaAssetAlt, type MediaAsset } from '@/src/lib/media-library/catalog';
 import { colliersBrandAssets } from '@/src/lib/presentation/colliers-brand';
 import type { PitchScenario } from './outline-types';
@@ -71,6 +72,8 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   authorized?: PitchMedia;
 }): PitchMedia {
   if (authorized) return authorized;
+  if (isNonOfficePitchScenario(scenario)) return use === 'closing' ? pitchPhotos.colliersWaves
+    : use === 'cover' ? pitchPhotos.colliers3dBlue : pitchPhotos.colliersRings;
   if (use === 'closing') return pitchPhotos.closing;
   if (use === 'divider') return pitchPhotos.divider;
   const market = /望京|酒仙桥|Wangjing/i.test(submarket) ? pitchPhotos.wangjing
@@ -79,7 +82,7 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   if (use === 'market') return market ?? pitchPhotos.headquarters;
   if (use === 'cover') {
     if (scenario === 'quarterly-brief') return pitchPhotos.twilight;
-    if (scenario === 'single-building' || scenario === 'leasing-agency') return market ?? pitchPhotos.headquarters;
+    if (scenario === 'single-building' || scenario === 'landlord-leasing') return market ?? pitchPhotos.headquarters;
     return market && market !== pitchPhotos.cbd ? market : pitchPhotos.dawn;
   }
   if (/ESG|露台|绿色/i.test(topic)) return pitchPhotos.terrace;
@@ -88,7 +91,7 @@ export function matchPitchPhoto({ scenario, submarket = '', topic = '', use = 's
   if (/金融|投行|交易|finance/i.test(topic)) return pitchPhotos.finance;
   if (/医药|制药|生命科学|pharma/i.test(topic)) return pitchPhotos.lifeScience;
   if (/科技|互联网|研发|technology/i.test(topic)) return pitchPhotos.tech;
-  return market ?? (scenario === 'leasing-agency' ? pitchPhotos.lobby : pitchPhotos.boardroom);
+  return market ?? (scenario === 'landlord-leasing' ? pitchPhotos.lobby : pitchPhotos.boardroom);
 }
 
 export function pitchMediaFromAsset(asset: MediaAsset, language?: string, fallback?: PitchMedia): PitchMedia {

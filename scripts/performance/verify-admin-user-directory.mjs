@@ -38,20 +38,12 @@ try {
     let releaseCounts;
     const heldCounts = new Promise(resolve => { releaseCounts = resolve; });
     try {
-      const calls = { directory: 0, assignments: 0, combined: 0, dryRuns: 0, writes: 0, simulations: [], grants: [], audit: [] };
+      const calls = { directory: 0, assignments: 0, combined: 0, writes: 0, simulations: [], grants: [], audit: [] };
       await context.routeWebSocket(/.*/, ws => ws.close());
       await context.route('**/*', async route => {
         const request = route.request();
         const url = new URL(request.url());
         if (url.origin === base.origin && url.pathname === '/api/admin/users') {
-          if (request.method() === 'PATCH' && request.postDataJSON()?.dryRun === true) {
-            assert.deepEqual(request.postDataJSON(), {
-              action: 'transfer_assignments', userId: alpha, targetUserId: beta,
-              includeStock: true, includeFuture: true, dryRun: true,
-            });
-            calls.dryRuns++;
-            return route.fulfill({ json: { stockCount: 3, futureCount: 4, totalCount: 7 } });
-          }
           if (request.method() !== 'GET') { calls.writes++; return route.fulfill({ status: 500 }); }
           const view = url.searchParams.get('view');
           if (view === 'directory') { calls.directory++; return route.fulfill({ json: { users } }); }
@@ -132,10 +124,7 @@ try {
         } else await row.getByText('统计加载中…', { exact: true }).waitFor();
         await row.getByRole('button', { name: '管理', exact: true }).click();
         const profile = page.getByRole('article', { name: 'Alpha 用户' });
-        await profile.getByText('转移当前及未来任务', { exact: true }).click();
-        await profile.getByLabel('接收人').selectOption(beta);
-        await profile.getByRole('button', { name: '核对任务', exact: true }).click();
-        await profile.getByText('存量 3 · 未来供应 4').waitFor();
+        await profile.getByRole('button', { name: '标记已离职' }).waitFor();
         assert.equal(await profile.getByRole('button', { name: '模拟该用户' }).count(), 0);
         await profile.getByRole('button', { name: '返回用户列表' }).click();
         await profile.waitFor({ state: 'hidden' });
@@ -162,7 +151,6 @@ try {
       if (baseline) await page.getByRole('dialog').waitFor();
       else await page.getByRole('article', { name: 'Alpha 用户' }).waitFor();
       assert.equal(calls.writes, 0);
-      assert.equal(calls.dryRuns, baseline ? 0 : 1);
       assert.equal(calls.combined, baseline ? 1 : 0);
       assert.equal(calls.directory, baseline ? 0 : 1);
       assert.equal(calls.assignments, baseline ? 0 : 1);

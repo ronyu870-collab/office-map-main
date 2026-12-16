@@ -9,8 +9,11 @@ import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
+import { flushAiTraces } from '@/src/lib/intelligence/aiTrace';
 import { decryptAuditContent } from '@/src/lib/intelligence/query/auditCrypto';
-import * as chartPng from '@/src/lib/intelligence/query/chartPng';
+import * as chartPng from '@/src/features/colliers-ai/server/chartExport';
+import * as historyDelivery from '@/src/features/colliers-ai/server/history';
+import { clientCopyPlaceholder, naturalRentFloorClauses } from '@/src/lib/shared-intelligence/delivery/client-copy.fixture';
 import { buildingIntentQuestions } from '@/src/lib/intelligence/query/buildingNavigation';
 import { createEvidence } from '@/src/lib/business-core';
 import { aiPitchSnapshot, runPitchDataAdapter } from '@/src/lib/pitch/business/adapter';
@@ -18,6 +21,11 @@ import { sourceCaption } from '@/src/lib/pitch/layout/source-caption';
 import { buildingId, fixture, requestFor, viewerId } from '@/src/features/colliers-ai/server/testFixture';
 import { privateConversationStore, type Turn } from '@/src/features/colliers-ai/server/conversations';
 import { readAiPitchEvidence } from '@/src/features/colliers-ai/server/pitchEvidence';
+import { restoreKnowledgeCitations } from '@/src/features/colliers-ai/server/tools/knowledge';
+import type { PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
+import { resolvePitchHandoff } from '@/src/lib/pitch-v2/server-handoff';
+import { assertHandoffReplay } from '@/src/lib/pitch-v2/source-replay';
+import { pitchSlideSchema } from '@/src/lib/pitch-v2/types';
 import { identity } from '@/src/features/colliers-ai/server/testFixture';
 import { GET as status } from './status/route';
 import { POST as chat } from './chat/route';
@@ -49,7 +57,7 @@ const usage = { inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0
   outputTokens: { total: 2, text: 2, reasoning: 0 } };
 const rank = { field: 'height', submarkets: ['Financial Street'] };
 const cbdBuildingId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000009';
-const firstStep = (toolName = 'rank_buildings', input: Record<string, unknown> = rank, toolCallId = 'rank-1') => ({ stream: simulateReadableStream({ chunks: [
+const firstStep = (toolName = 'building_profile_and_compare', input: Record<string, unknown> = rank, toolCallId = 'rank-1') => ({ stream: simulateReadableStream({ chunks: [
   { type: 'stream-start' as const, warnings: [] },
   { type: 'tool-call' as const, toolCallId, toolName, input: JSON.stringify(input) },
   { type: 'finish' as const, usage, finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' } },
@@ -76,13 +84,12 @@ let db: ReturnType<typeof fixture>;
 beforeEach(() => {
   db = fixture();
   mocks.after.mockClear();
+  mocks.controlledSdkModel.mockReset();
   mocks.createClient.mockReturnValue(db.client);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://example.test');
   vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-key');
-  vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
-  vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', '');
-  vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', '');
-  vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', '');
+  vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'false');
+  vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'open');
   vi.stubEnv('KNOWLEDGE_EMBEDDING_API_URL', '');
   vi.stubEnv('DEEPSEEK_API_KEY', 'fixture-provider-key');
   vi.stubEnv('AI_QUERY_AUDIT_KEY_ID', 'fixture');
@@ -112,8 +119,8 @@ describe('整轮 ZIP 导出', () => {
   const manifestPath = '00-打包清单与口径说明.md';
   const question = '核对本轮行情与楼宇结果。内部备注：甲方保密租户，销控 P401，谈判底价 183 元。';
   const answer = '已核对本轮统计口径。';
-  const multiBuildingRank = () => firstStep('rank_buildings', { ...rank, submarkets: ['Financial Street', 'CBD'] });
-  const market = () => firstStep('query_market_metrics', {
+  const multiBuildingRank = () => firstStep('building_profile_and_compare', { ...rank, submarkets: ['Financial Street', 'CBD'] });
+  const market = () => firstStep('market_trends_and_supply', { focus: 'metrics',
     period: { year: 2026, quarter: 2 }, metrics: ['vacancy', 'rent'], submarkets: ['CBD', 'Financial Street'],
   }, 'market');
 
@@ -153,7 +160,7 @@ describe('整轮 ZIP 导出', () => {
       response = await exportBundle(turn, variant);
       expect(render).toHaveBeenCalledTimes(3);
       for (const [, options] of render.mock.calls) {
-        expect(options).toEqual({ footer: `${variant ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。` });
+        expect(options).toEqual({ english: false, footer: `${variant ? '客户参考' : '内部使用'}。数据来源与统计口径见同包 ${manifestPath}。` });
       }
     } finally { render.mockRestore(); }
     expect(response.status).toBe(200);
@@ -172,22 +179,88 @@ describe('整轮 ZIP 导出', () => {
     else expect(workbook.SheetNames.length).toBeGreaterThan(2);
     for (const path of chartFiles) expect(Array.from((await zip.file(path)!.async('uint8array')).slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
     const manifest = await zip.file(manifestPath)!.async('string');
-    for (const text of [answer, table, '导出时间', variant ? '客户版' : '内部版', '正式']) expect(manifest).toContain(text);
-    if (variant) expect(manifest).not.toMatch(/## 提问|甲方保密租户|销控 P401|谈判底价 183/);
-    else expect(manifest).toContain(question);
+    for (const text of [table, '导出时间', variant ? '客户版' : '内部版', '正式']) expect(manifest).toContain(text);
+    if (variant) {
+      expect(manifest).not.toContain(answer);
+      expect(manifest).not.toMatch(/## (提问|回答|跳过项)|甲方保密租户|销控 P401|谈判底价 183/);
+      const single = await download(requestFor(endpoint + '/export', { conversationId: turn.conversationId,
+        evidence: { evidenceId: turn.receipts[1].evidence[0].evidenceId, digest: turn.receipts[1].evidence[0].digest }, variant }));
+      expect(single.status).toBe(200);
+      const sameBook = XLSX.read(await single.arrayBuffer(), { type: 'array' });
+      for (const name of workbook.SheetNames) {
+        expect(XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1 })).toEqual(
+          XLSX.utils.sheet_to_json(sameBook.Sheets[name], { header: 1 }));
+      }
+    } else {
+      expect(manifest).toContain(question);
+      expect(manifest).toContain(answer);
+    }
     expectAudit('succeeded', turn, { variant: variant ?? 'internal', artifactCount: 5,
       evidenceIds: [...new Set(turn.receipts.flatMap(receipt => receipt.evidence.map(item => item.evidenceId)))],
     }, response.headers.get('x-colliers-request-id')!);
   });
 
+  it.each(naturalRentFloorClauses)('keeps public quotes beside %s in the client ZIP workbook', async clause => {
+    const mixed = '挂牌报价 258 元。' + clause.replace(/。$/, '') + '。市场均价 178 元。';
+    db.catalogBuildings.push({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000079', name: mixed, submarket: '金融街' });
+    db.catalogBuildings.push(...naturalRentFloorClauses.map((name, i) => ({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-00000000008' + i, name, submarket: '金融街',
+    })));
+    const turn = await saveTurn([multiBuildingRank()], naturalRentFloorClauses.join('\n'));
+    expect(turn.wire).toContain(mixed);
+    for (const floor of naturalRentFloorClauses) expect(turn.wire).toContain(floor);
+    const render = vi.spyOn(chartPng, 'renderChartPng');
+    try {
+      const response = await exportBundle(turn, 'client');
+      expect(response.status).toBe(200);
+      const zip = await JSZip.loadAsync(await response.arrayBuffer(), { checkCRC32: true });
+      const table = await JSZip.loadAsync(await zip.file('tables/01-rank_buildings.xlsx')!.async('uint8array'));
+      const xml = (await Promise.all(table.file(/\.xml$/).map(file => file.async('string')))).join('');
+      const manifest = await zip.file(manifestPath)!.async('string');
+      expect(xml).toContain('合成金融大厦');
+      expect(xml).toContain('合成 CBD 楼宇');
+      expect(xml).toContain('挂牌报价 258 元。市场均价 178 元。');
+      expect(render).toHaveBeenCalledOnce();
+      for (const copy of [xml, manifest, JSON.stringify(render.mock.calls)]) {
+        expect(copy).not.toContain('123 元');
+        expect(copy).not.toMatch(clientCopyPlaceholder);
+      }
+    } finally {
+      render.mockRestore();
+    }
+  });
+
+  it.each(['confidential', 'restricted'] as const)('rechecks client file access on refreshed %s evidence', async classification => {
+    const turn = await saveTurn([multiBuildingRank()]);
+    const original = historyDelivery.refreshReceipt;
+    const refresh = vi.spyOn(historyDelivery, 'refreshReceipt').mockImplementation(async (...args) => {
+      const current = await original(...args);
+      return { ...current, evidence: current.evidence.map(item => ({ ...item, accessPolicy: {
+        ...item.accessPolicy, classification, externalModel: 'prohibited',
+      } })) };
+    });
+    try {
+      const { evidenceId, digest } = turn.receipts[0].evidence[0];
+      for (const format of ['xlsx', 'pdf', 'png']) {
+        const result = await download(requestFor(endpoint + '/export', {
+          conversationId: turn.conversationId, evidence: { evidenceId, digest }, variant: 'client', format,
+          ...(format === 'pdf' && { messageId: turn.messageId }),
+        }));
+        expect(result.status).toBe(403);
+        expect(result.headers.get('content-disposition')).toBeNull();
+      }
+      expect(refresh).toHaveBeenCalledTimes(3);
+    } finally { refresh.mockRestore(); }
+  });
+
   function controlledSteps() {
     vi.stubEnv('LEASE_EXPIRY_REVIEW_ENABLED', 'true');
     db.stackingUnits.push({ buildingId, unit: 'CONTROLLED-ZIP-UNIT', area: '321.75' });
-    db.settings.expiryItems = [{ sourceKind: 'history', sourceId: viewerId, fingerprint: 'b'.repeat(64), tenant: '仅系统可见租户', building: '合成金融大厦',
+    db.settings.expiryItems = [{ sourceKind: 'live', sourceId: viewerId, fingerprint: 'b'.repeat(64), tenant: '仅系统可见租户', building: '合成金融大厦',
       buildingId, submarket: '金融街', industry: '金融', area: '8765', expiryStart: '2026-12-30', expiryEnd: '2027-01-20',
       sourceDate: '2025-11-01', sourceFile: '历史台账', sourceSheet: '记录', sourceRow: 8 }];
-    return [firstStep('search_vacant_units', { buildingIds: [buildingId] }, 'vacants'),
-      firstStep('query_lease_expiry_leads', { submarkets: ['Financial Street'], months: 3 }, 'expiries')];
+    return [firstStep('find_buildings_and_vacancies', { focus: 'units', buildingIds: [buildingId] }, 'vacants'),
+      firstStep('lease_deals_and_expiry', { submarkets: ['Financial Street'], months: 3 }, 'expiries')];
   }
 
   it('omits controlled tools and synthesis from the customer bundle without rereading sensitive records', async () => {
@@ -203,9 +276,7 @@ describe('整轮 ZIP 导出', () => {
       'tables/03-rank_buildings.xlsx', 'charts/03-rank_buildings-chart-1.png', manifestPath,
     ]);
     const manifest = await zip.file(manifestPath)!.async('string');
-    expect(manifest).toContain('内部受限明细不纳入客户纯净版');
-    expect(manifest).toContain('受控资料仅限系统内查阅，不随文件包导出');
-    expect(manifest).toContain('因含内部受限内容，客户版仅提供已脱敏的图表与表格');
+    expect(manifest).not.toMatch(/## (提问|回答|跳过项)|内部受限|受控资料|已脱敏/);
     expect(manifest).not.toMatch(/仅系统可见租户|本轮内部分析|CONTROLLED-ZIP-UNIT|8765|search_vacant_units|query_lease_expiry_leads/);
     expect(db.calls.some(({ name, args }) => name === 'ai_lease_expiry_leads'
       || (args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')).toBe(false);
@@ -219,6 +290,18 @@ describe('整轮 ZIP 导出', () => {
     const internalManifest = await internalZip.file(manifestPath)!.async('string');
     expect(internalManifest).toContain('因引用系统内只读资料，回答正文未随包导出。');
     expect(internalManifest).not.toContain(secret);
+  });
+
+  it('does not replay saved stacking-plan details for an AI-enabled editor', async () => {
+    const turn = await saveTurn([controlledSteps()[0]]);
+    const { evidenceId, digest } = turn.receipts[0].evidence[0];
+    db.settings.role = 'editor';
+    db.calls.length = 0;
+    const result = await download(requestFor(endpoint + '/export', {
+      conversationId: turn.conversationId, evidence: { evidenceId, digest }, format: 'xlsx', variant: 'internal',
+    }));
+    expect(result.status).toBe(403);
+    expect(db.calls.some(({ args }) => (args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')).toBe(false);
   });
 
   it('rejects a customer bundle with only restricted artifacts and audits denied export grants', async () => {
@@ -254,7 +337,7 @@ describe('整轮 ZIP 导出', () => {
     expect(result.status).toBe(200);
     const zip = await JSZip.loadAsync(await result.arrayBuffer());
     const manifest = await zip.file(manifestPath)!.async('string');
-    expect(manifest).toContain('因含内部受限内容，客户版仅提供已脱敏的图表与表格');
+    expect(manifest).not.toMatch(/## (提问|回答|跳过项)|已脱敏/);
     expect(manifest).not.toContain(secret);
     expect(zip.file('tables/01-rank_buildings.xlsx')).not.toBeNull();
   });
@@ -262,7 +345,7 @@ describe('整轮 ZIP 导出', () => {
   it.each(['search_knowledge_base', 'read_knowledge_passage'] as const)('withholds an internal follow-up that inherits %s', async tool => {
     const { documentId, chunkId, excerpt } = db.knowledge.passages[0];
     const input = tool === 'search_knowledge_base' ? { query: '楼书' } : { documentId, chunkId };
-    const prior = await saveTurn([firstStep(tool, input)], excerpt);
+    const prior = await saveTurn([firstStep('brochure_and_research_kb', input)], excerpt);
     expect(prior.receipts[0].name).toBe(tool);
     const current = await saveTurn([firstStep()], excerpt, prior.conversationId);
     const result = await exportBundle(current);
@@ -273,7 +356,7 @@ describe('整轮 ZIP 导出', () => {
     expect(manifest).not.toContain(excerpt);
   });
 
-  const brochure = () => firstStep('compare_brochure_clauses', { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height'] });
+  const brochure = () => firstStep('brochure_and_research_kb', { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height'] });
   function setupBrochure() {
     const excerpt = '工作日加班空调按区计费 450 元/区/小时，吊顶净高 2.85 米。';
     Object.assign(db.knowledge.passages[0], { classification: 'internal', excerpt,
@@ -339,12 +422,47 @@ describe('回答反馈', () => {
     return { conversationId: id, messageId, rating: 'helpful' };
   }
 
+  it.runIf(process.env.AI_TRACE_PG_BIN || process.env.PGLITE_MODULE)('点踩经真实 PostgreSQL 入列并由管理员复盘，审计失败同步回滚', async () => {
+    const { verifyTraceReview } = await import('../../admin/ai-trace-review/postgres.fixture');
+    db.settings.role = 'editor';
+    await verifyTraceReview(db, mocks.createClient, async () => {
+      const payload = await savedReply();
+      const voted = await feedback(requestFor(path, { ...payload, rating: 'needs_fix', reasonTag: 'inaccurate_data' }));
+      const { POST: slide } = await import('../../intelligence/pitch/v2/generate-slide/route');
+      const model = new MockLanguageModelV3({ doGenerate: {
+        content: [{ type: 'text', text: '{"points":[]}' }], finishReason: { unified: 'stop', raw: 'stop' }, usage, warnings: [],
+      } });
+      installMockModel(model);
+      const result = await slide(requestFor('/api/intelligence/pitch/v2/generate-slide',
+        { index: 2, pageId: 'page3', title: '租金', source: '报价需要核实' }));
+      expect(await result.json()).toMatchObject({ pageId: 'page3', generationStatus: 'failed' });
+      expect(model.doGenerateCalls).toHaveLength(2);
+      return voted;
+    });
+  }, 45000);
+
+  it('追踪写入不可用时仍能收齐问答并点踩', async () => {
+    const rpc = db.client.rpc.bind(db.client);
+    mocks.createClient.mockReturnValue({ ...db.client, rpc: (name: string, args: Record<string, unknown>) => {
+      if (name === 'record_ai_trace_v1') throw new Error('trace unavailable');
+      return rpc(name, args);
+    } });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const reply = await savedReply();
+      const result = await feedback(requestFor(path, { ...reply, rating: 'needs_fix', reasonTag: 'wrong_scope' }));
+      expect(result.status).toBe(200);
+      await flushAiTraces();
+      expect(warning).toHaveBeenCalledWith('AI_TRACE_WRITE_UNAVAILABLE');
+    } finally { warning.mockRestore(); }
+  });
+
   it('反馈沿用登录、灰度和业务权限，拒绝其他账号和伪造的消息', async () => {
     const payload = await savedReply();
     expect((await feedback(requestFor(path, payload, { signed: false }))).status).toBe(401);
-    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'true');
     expect((await feedback(requestFor(path, payload))).status).toBe(403);
-    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'true');
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'false');
     db.settings.catalog = false;
     expect((await feedback(requestFor(path, payload))).status).toBe(403);
     db.settings.catalog = true;
@@ -368,6 +486,10 @@ describe('回答反馈', () => {
     const [saved] = db.feedback.values();
     expect(saved).toMatchObject({ p_actor: buildingId, p_conversation: payload.conversationId,
       p_message: payload.messageId, p_rating: 'needs_fix', p_reason: 'inaccurate_data' });
+    const trace = db.calls.find(call => call.name === 'record_ai_trace_v1')?.args.p_run;
+    expect(trace).toMatchObject({ actor_id: buildingId, selected_model: 'fixture', request_kind: 'qa', status: 'partial' });
+    expect(saved).toMatchObject({ p_trace_id: (trace as { id: string }).id, p_question: '金融街最高的楼多高？',
+      p_answer_summary: '合成金融大厦高 210 米。' });
     expect(saved.p_note).toContain('[已脱敏:explicit_credential]');
     expect(saved.p_note).not.toContain('example-credential');
     expect(saved.p_note).not.toContain('example-token');
@@ -453,14 +575,14 @@ describe('V2 authenticated routes', () => {
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({ conversation: { id, title } });
   });
 
-  it('checks login, current query grants, actor rollout and returns a masked status', async () => {
+  it('checks login, current query grants, role gates and returns a masked status', async () => {
     expect((await status(requestFor(endpoint + '/status', undefined, { signed: false }))).status).toBe(401);
-    vi.stubEnv('COLLIERS_AI_V2_ENABLED', '');
-    expect(await (await status(requestFor(endpoint + '/status'))).json()).toMatchObject({ enabled: false, rollout: 'off' });
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'true');
+    expect((await status(requestFor(endpoint + '/status'))).status).toBe(403);
     expect((await chat(requestFor(endpoint + '/chat', {}))).status).toBe(403);
-    vi.stubEnv('COLLIERS_AI_V2_ACTOR_IDS', buildingId);
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'false');
     const response = await status(requestFor(endpoint + '/status'));
-    expect(await response.json()).toEqual({ enabled: true, rollout: 'actor', briefImageAvailable: false, briefImageStatus: 'not-configured',
+    expect(await response.json()).toEqual({ enabled: true, rollout: 'global', briefImageAvailable: false, briefImageStatus: 'not-configured',
       model: { role: 'chat.agent', available: true, provider: 'deepseek' } });
     db.settings.revoke = true;
     expect((await list(requestFor(endpoint + '/conversations'))).status).toBe(403);
@@ -525,31 +647,26 @@ describe('V2 authenticated routes', () => {
     expect(await response.text()).not.toContain(db.knowledge.storagePath);
   });
 
-  it.each(['grant', 'classification', 'approval', 'open-mode'])('applies the disclosure ledger for %s before the third provider request', async boundary => {
-    const openMode = boundary === 'open-mode';
+  it.each(['grant', 'classification', 'document', 'open-mode', 'open-classification'])('applies the disclosure ledger for %s before the third provider request', async boundary => {
+    const openMode = boundary.startsWith('open-');
     vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', openMode ? 'open' : 'strict');
     const real = await vi.importActual<typeof import('@/src/features/colliers-ai/server/modelControl')>('@/src/features/colliers-ai/server/modelControl');
     mocks.controlledSdkModel.mockImplementationOnce(real.controlledSdkModel);
     vi.stubEnv('AI_AGENT_MAX_TOKENS', '60000');
     const p = db.knowledge.passages[0];
-    p.classification = boundary === 'approval' ? 'internal' : 'public';
+    p.classification = boundary === 'document' ? 'internal' : 'public';
     vi.stubEnv('DEEPSEEK_CHAT_MODEL_PROFESSIONAL', 'deepseek-flash');
-    const expires = Date.now() + 10000;
-    if (boundary === 'approval') vi.stubEnv('KNOWLEDGE_MODEL_APPROVALS', JSON.stringify([{
-      actorId: buildingId, documentId: p.documentId, sourceVersion: p.sourceVersion, permissionRevision: db.knowledge.revision,
-      provider: 'deepseek', modelId: 'deepseek-flash', role: 'chat.agent', expiresAt: new Date(expires).toISOString(),
-    }]));
     const requests: string[] = [];
     const fetchProvider = vi.fn(async (_url: unknown, init: RequestInit) => {
       requests.push(String(init.body));
       const step = requests.length;
       if (step === 2) {
-        if (boundary === 'grant' || openMode) db.knowledge.allowed = false;
-        if (boundary === 'classification') p.classification = 'confidential';
-        if (boundary === 'approval') vi.spyOn(Date, 'now').mockReturnValue(expires);
+        if (boundary === 'grant' || boundary === 'open-mode') db.knowledge.allowed = false;
+        if (boundary.endsWith('classification')) p.classification = 'confidential';
+        if (boundary === 'document') db.knowledge.allowed = false;
       }
-      const call = step === 1 ? { name: 'search_knowledge_base', arguments: JSON.stringify({ query: '楼书' }) }
-        : { name: 'rank_buildings', arguments: JSON.stringify(rank) };
+      const call = step === 1 ? { name: 'brochure_and_research_kb', arguments: JSON.stringify({ query: '楼书' }) }
+        : { name: 'building_profile_and_compare', arguments: JSON.stringify(rank) };
       const frames = step === 3 ? [
         { choices: [{ index: 0, delta: { role: 'assistant', content: '查询已完成' }, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 20, completion_tokens: 2, total_tokens: 22 } },
@@ -565,11 +682,6 @@ describe('V2 authenticated routes', () => {
       const response = await chat(requestFor(endpoint, { message: userMessage('guarded', '查询资料') }));
       const wire = await response.text();
       expect(requests[1]).toContain(p.excerpt);
-      if (openMode) {
-        expect(requests).toHaveLength(3);
-        expect(wire).toContain('data-turn-persisted');
-        return;
-      }
       expect(requests).toHaveLength(2);
       expect(db.calls.filter(c => c.args.p_action === 'settle').at(-1)?.args.p_input).toMatchObject({ attempt: 3, usageStatus: 'not_sent', estimateUsd: 0 });
       expect(wire).toMatch(/FORBIDDEN|POLICY_DENIED/);
@@ -577,16 +689,32 @@ describe('V2 authenticated routes', () => {
     } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
   });
 
-  it('registers one post-response indexing job without querying pending documents on the chat request', async () => {
+  it.each([
+    ['open', 'restricted'], ['open', 'confidential'], ['strict', 'restricted'], ['strict', 'confidential'],
+  ] as const)('sends zero citations for %s / %s to the model while the authorized UI can see the passage', async (mode, classification) => {
+    vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', mode);
+    const passage = db.knowledge.passages[0];
+    passage.classification = classification;
+    const model = new MockLanguageModelV3({ doStream: [
+      firstStep('brochure_and_research_kb', { query: '技术条款' }), secondStep('请查阅已获权的资料。'),
+    ] });
+    installMockModel(model);
+    const response = await chat(requestFor(endpoint, { message: userMessage('knowledge-disclosure', '楼书有哪些技术条款？') }));
+    const wire = await response.text();
+    expect(wire).toContain(passage.excerpt);
+    const prompt = JSON.stringify(model.doStreamCalls[1].prompt);
+    expect(prompt).toContain('"citations":[]');
+    for (const value of [passage.excerpt, passage.title, passage.documentId, passage.locator]) expect(prompt).not.toContain(value);
+  });
+
+  it('never schedules document indexing on the chat request or after responding', async () => {
     db.knowledge.unindexedAuthorizedCount = 1;
-    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', { query: '楼书' }), secondStep()] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('pending', '查看资料') }));
     expect(await response.text()).toContain('"unindexedAuthorizedCount":1');
-    expect(mocks.after).toHaveBeenCalledOnce();
-    const count = () => db.calls.filter(call => call.name === 'ai_knowledge_pending_sync_documents').length;
-    expect(count()).toBe(0);
-    await mocks.after.mock.calls[0][0]();
-    expect(count()).toBe(1);
+    for (const [job] of mocks.after.mock.calls) await job();
+    expect(db.calls.map(call => call.name)).not.toContain('ai_knowledge_pending_sync_documents');
+    expect(db.calls.map(call => call.name)).not.toContain('ai_knowledge_upsert_chunk_embeddings');
   });
 
   it.each(['search_knowledge_base', 'read_knowledge_passage', 'compare_brochure_clauses'])('rechecks each saved %s passage before restoring UI or continuing chat', async name => {
@@ -598,7 +726,7 @@ describe('V2 authenticated routes', () => {
     }
     const args = name === 'search_knowledge_base' ? { query: '楼书' } : comparison
       ? { buildingIds: [buildingId, cbdBuildingId], topics: ['height'] } : { documentId: p.documentId, chunkId: p.chunkId };
-    const model = new MockLanguageModelV3({ doStream: [firstStep(name, args), secondStep('原文摘录：' + p.excerpt)] });
+    const model = new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', args), secondStep('原文摘录：' + p.excerpt)] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint, { message: userMessage('source', '查看资料') }));
     expect(await response.text()).toContain(p.excerpt);
@@ -651,7 +779,7 @@ describe('V2 authenticated routes', () => {
         }
         return result;
       });
-      installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+      installMockModel(new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', { query: '楼书' }), secondStep()] }));
       const response = await chat(requestFor(endpoint, { message: userMessage('live-source', '查看资料') }));
       const wire = await response.text();
       expect(wire).toContain('FORBIDDEN');
@@ -663,7 +791,7 @@ describe('V2 authenticated routes', () => {
 
   it('keeps prior tool arguments out of the next model prompt and restores an empty search', async () => {
     const query = '合成上轮限定资料中的检索词';
-    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query, documentTypes: ['text/plain'] }), secondStep()] }));
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', { query, documentTypes: ['text/plain'] }), secondStep()] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('initial', '查阅资料') }));
     expect(await response.text()).toContain('no_data');
     const id = response.headers.get('x-colliers-conversation-id')!;
@@ -1122,14 +1250,14 @@ describe('V2 authenticated routes', () => {
   it('continues a map vacancy query across turns while keeping the selected IDs bound on the server', async () => {
     const chatWithSelection = { buildingSelection: { ids: [buildingId], intent: 'profile' } };
     const first = new MockLanguageModelV3({ doStream: [
-      firstStep('query_market_metrics', { metric: 'vacancy', period: { year: 2026, quarter: 2 }, buildingIds: [cbdBuildingId] }), secondStep(),
+      firstStep('market_trends_and_supply', { focus: 'metrics', metric: 'vacancy', period: { year: 2026, quarter: 2 }, buildingIds: [cbdBuildingId] }), secondStep(),
     ] });
     installMockModel(first);
     const started = await chat(requestFor(endpoint, { ...chatWithSelection, message: userMessage('map-vacancy', '查所选楼宇空置率') }));
     expect(await started.text()).toContain('data-turn-persisted');
     const id = started.headers.get('x-colliers-conversation-id')!;
     const second = new MockLanguageModelV3({ doStream: [
-      firstStep('query_market_metrics', { inherit: true, period: { year: 2026, quarter: 3 } }), secondStep(),
+      firstStep('market_trends_and_supply', { focus: 'metrics', inherit: true, period: { year: 2026, quarter: 3 } }), secondStep(),
     ] });
     installMockModel(second);
     const next = await chat(requestFor(endpoint, { ...chatWithSelection, conversationId: id,
@@ -1145,7 +1273,7 @@ describe('V2 authenticated routes', () => {
   it('routes a second turn with server-owned memory and ignores client-supplied assistant history', async () => {
     const { id } = await runRank();
     const model = new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', { inherit: true, submarkets: ['CBD'] }), secondStep(),
+      firstStep('building_profile_and_compare', { inherit: true, submarkets: ['CBD'] }), secondStep(),
     ] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint + '/chat', { id, messages: [
@@ -1157,7 +1285,7 @@ describe('V2 authenticated routes', () => {
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('金融街最高的楼多高');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('近期工作状态');
     expect(JSON.stringify(model.doStreamCalls[0].prompt)).toContain('合成金融大厦');
-    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'slow' } });
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'deep' } });
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
       conversation: { id, title: '金融街最高的楼多高' },
       businessState: { tool: 'rank_buildings', input: { field: 'height', submarkets: ['CBD'] } },
@@ -1168,7 +1296,7 @@ describe('V2 authenticated routes', () => {
     const period = { year: 2026, quarter: 1 };
     const filters = { submarkets: ['CBD'], field: 'netEffectiveRent', direction: 'desc', limit: 3 };
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', { ...filters, period: { year: 2026, quarter: 2 } }), secondStep('请查看 CBD 楼宇排名。'),
+      firstStep('building_profile_and_compare', { ...filters, period: { year: 2026, quarter: 2 } }), secondStep('请查看 CBD 楼宇排名。'),
     ] }));
     const started = await chat(requestFor(endpoint, { message: userMessage('cbd-rank', '按净有效租金列出 CBD 前三栋楼宇') }));
     expect(await started.text()).toContain('data-turn-persisted');
@@ -1180,7 +1308,7 @@ describe('V2 authenticated routes', () => {
     expect((await restored.json()).businessState.input.submarkets).toEqual(['CBD']);
 
     const model = new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看一季度的排名。'),
+      firstStep('building_profile_and_compare', { inherit: true, period }), secondStep('请查看一季度的排名。'),
     ] });
     installMockModel(model);
     const followup = await chat(requestFor(endpoint, { conversationId: id,
@@ -1197,7 +1325,7 @@ describe('V2 authenticated routes', () => {
     db.settings.deniedFields = ['netEffectiveRent'];
     db.settings.revision = 'd'.repeat(64);
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', { inherit: true, period }), secondStep('请查看权限提示。'),
+      firstStep('building_profile_and_compare', { inherit: true, period }), secondStep('请查看权限提示。'),
     ] }));
     const denied = await chat(requestFor(endpoint, { conversationId: id,
       message: userMessage('cbd-denied', '再按相同条件查一次。') }));
@@ -1209,7 +1337,7 @@ describe('V2 authenticated routes', () => {
   it.each(['open', 'legacy', 'strict'])('applies %s memory policy to knowledge follow-ups', async mode => {
     const { id } = await runRank();
     const answer = '楼书上一轮答复：四管制空调。';
-    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '空调' }), secondStep(answer)] }));
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', { query: '空调' }), secondStep(answer)] }));
     const research = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('brochure', '楼书空调是什么规格？') }));
     expect(await research.text()).toContain('data-turn-persisted');
     const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
@@ -1219,7 +1347,7 @@ describe('V2 authenticated routes', () => {
       await store.append(id, 1, { ...turn, businessState: { tool: 'search_knowledge_base', input: { query: '空调' } } });
     }
     if (mode === 'strict') vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', 'strict');
-    const model = new MockLanguageModelV3({ doStream: [firstStep('rank_buildings', { inherit: true, limit: 2 }), secondStep()] });
+    const model = new MockLanguageModelV3({ doStream: [firstStep('building_profile_and_compare', { inherit: true, limit: 2 }), secondStep()] });
     installMockModel(model);
     const followup = await chat(requestFor(endpoint, { conversationId: id, message: userMessage('compare', '总结楼书，再按原范围列前两栋') }));
     expect(await followup.text()).toContain('data-turn-persisted');
@@ -1231,7 +1359,7 @@ describe('V2 authenticated routes', () => {
       expect(read.input).toEqual({ limit: 2 });
       return;
     }
-    expect(firstPrompt).toContain(answer);
+    expect(firstPrompt).not.toContain(answer);
     expect(await (await open(requestFor(endpoint), routes(id))).json()).toMatchObject({
       businessState: { tool: 'rank_buildings', input: { ...rank, limit: 2 } },
     });
@@ -1242,7 +1370,7 @@ describe('V2 authenticated routes', () => {
     const excerpt = '另一栋楼获权的技术摘录';
     const available = { ...withdrawn, documentId: viewerId, chunkId: randomUUID(), excerpt, chunkSha256: createHash('sha256').update(excerpt).digest('hex') };
     db.knowledge.passages.push(available);
-    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('search_knowledge_base', { query: '楼书' }), secondStep()] }));
+    installMockModel(new MockLanguageModelV3({ doStream: [firstStep('brochure_and_research_kb', { query: '楼书' }), secondStep()] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('research', '对比两份资料') }));
     expect(await response.text()).toContain('data-turn-persisted');
     const id = response.headers.get('x-colliers-conversation-id')!;
@@ -1259,9 +1387,9 @@ describe('V2 authenticated routes', () => {
   it.each(['open', 'strict'] as const)('delivers map-bound vacant units only to the interface in %s mode and blocks revoked receipts', async mode => {
     vi.stubEnv('COLLIERS_AI_DISCLOSURE_MODE', mode);
     db.stackingUnits.push({ buildingId: cbdBuildingId, unit: 'CONTROLLED-CBD-UNIT', area: '321.75', sourceDate: '2026-08-17' });
-    const tool = 'search_vacant_units';
+    const tool = 'find_buildings_and_vacancies';
     const model = new MockLanguageModelV3({ doStream: [
-      firstStep(tool, { buildingIds: [cbdBuildingId], maxRent: 250 }, 'vacant-units'), secondStep('请查看获权空置结果。'),
+      firstStep(tool, { focus: 'units', buildingIds: [cbdBuildingId], maxRent: 250 }, 'vacant-units'), secondStep('请查看获权空置结果。'),
     ] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint + '/chat', {
@@ -1272,7 +1400,7 @@ describe('V2 authenticated routes', () => {
     expect(streamed).toContain('data-turn-persisted');
     expect(streamed).toContain('CONTROLLED-CBD-UNIT');
     const modelPrompt = JSON.stringify(model.doStreamCalls[1].prompt);
-    expect(modelPrompt).toContain('界面直接交付');
+    expect(modelPrompt).toContain('displayedUnits');
     expect(modelPrompt).not.toMatch(/CONTROLLED-CBD-UNIT|321\.75|floorVacantArea|2026-08-17/);
     expect(db.calls.find(call => (call.args.p_plan as { tool?: string } | undefined)?.tool === 'query_stacking_plan')?.args.p_plan)
       .toEqual({ tool: 'query_stacking_plan', buildingIds: [buildingId, cbdBuildingId] });
@@ -1290,13 +1418,13 @@ describe('V2 authenticated routes', () => {
     const { evidenceId, digest } = output.evidence[0];
     const reference = { evidenceId, digest };
     const exportResult = (options: Record<string, string> = {}) =>
-      download(requestFor(endpoint + '/export', { conversationId, evidence: reference, ...options }));
+      download(requestFor(endpoint + '/export', { conversationId, evidence: reference, variant: 'internal', ...options }));
     expect((await exportResult({ variant: 'client' })).status).toBe(403);
     await expect(readAiPitchEvidence({ client: db.client, identity: identity(), signal: new AbortController().signal },
       { kind: 'ai-evidence', conversationId, ...reference })).rejects.toThrow('QUERY_DENIED');
     expect((await exportResult()).status).toBe(200);
     expect((await exportResult({ format: 'png' })).headers.get('content-type')).toBe('image/png');
-    const researchRequest = () => requestFor(endpoint + '/export/research', { conversationId, evidence: reference });
+    const researchRequest = () => requestFor(endpoint + '/export/research', { conversationId, evidence: reference, variant: 'internal' });
     expect((await downloadResearch(researchRequest())).status).toBe(200);
     expect(db.coreAudit.at(-1)).toMatchObject({ action_type: 'RESEARCH_REPORT_EXPORT', user_id: buildingId,
       module: 'research', target_name: '研究报告底稿', details: { outcome: 'success', format: 'xlsx' } });
@@ -1322,14 +1450,14 @@ describe('V2 authenticated routes', () => {
       { buildingId, unit: 'RETAIL-SPACE', area: '300', use: 'retail' },
       { buildingId, unit: 'UNVERIFIED-SPACE', area: '200', verification: 'source_unverified' },
     );
-    const tool = 'search_vacant_units';
+    const tool = 'find_buildings_and_vacancies';
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep(tool, { buildingIds: [buildingId], officeOnly: false, includeUnverified: true }), secondStep('已查询空置资料。'),
+      firstStep(tool, { focus: 'units', buildingIds: [buildingId], officeOnly: false, includeUnverified: true }), secondStep('已查询空置资料。'),
     ] }));
     const initial = await chat(requestFor(endpoint, { message: userMessage('initial-units', '查这栋楼，含非办公和未核验空置') }));
     expect(await initial.text()).toContain('UNVERIFIED-SPACE');
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep(tool, { inherit: true, reset: ['includeUnverified'] }), secondStep('已按更新条件查询。'),
+      firstStep(tool, { focus: 'units', inherit: true, reset: ['includeUnverified'] }), secondStep('已按更新条件查询。'),
     ] }));
     const followup = await chat(requestFor(endpoint, { conversationId: initial.headers.get('x-colliers-conversation-id'),
       message: userMessage('verified-units', '只看已核验的，其他条件保留') }));
@@ -1339,26 +1467,27 @@ describe('V2 authenticated routes', () => {
     expect(streamed).not.toContain('UNVERIFIED-SPACE');
   });
 
-  it('passes authorized tenant fields to the model and preserves the saved research after grants drift', async () => {
+  it('provides anonymized totals to the model and rechecks saved tenant access on grant changes', async () => {
     const model = new MockLanguageModelV3({ doStream: [
-      firstStep('query_transaction_records', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 10 }),
+      firstStep('lease_deals_and_expiry', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 10 }),
       secondStep(),
     ] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('lease', '上半年面积最大的写字楼租赁成交') }));
     expect(await response.text()).toContain('合成租户2');
-    expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('合成租户2');
+    expect(JSON.stringify(model.doStreamCalls[1].prompt)).not.toContain('合成租户2');
+    expect(JSON.stringify(model.doStreamCalls[1].prompt)).toContain('areaBands');
     const id = response.headers.get('x-colliers-conversation-id')!;
     expect((await open(requestFor(endpoint), routes(id))).status).toBe(200);
     db.settings.detail = false;
     db.settings.revision = 'c'.repeat(64);
     const saved = await open(requestFor(endpoint), routes(id));
     expect(saved.status).toBe(200);
-    expect(await saved.text()).toContain('合成租户2');
+    expect(await saved.text()).not.toContain('合成租户2');
   });
 
   it('stops after ten SDK steps even when the tenth calls another tool', async () => {
-    const steps = Array.from({ length: 10 }, (_, index) => firstStep('rank_buildings', rank, 'rank-' + index));
+    const steps = Array.from({ length: 10 }, (_, index) => firstStep('building_profile_and_compare', rank, 'rank-' + index));
     const model = new MockLanguageModelV3({ doStream: [...steps, secondStep()] });
     installMockModel(model);
     const response = await chat(requestFor(endpoint, { message: userMessage('deep', '做多步对比分析') }));
@@ -1433,7 +1562,7 @@ describe('V2 authenticated routes', () => {
     const limits = [1, 2, 3, 4, 5];
     const model = new MockLanguageModelV3({ doStream: [{ stream: simulateReadableStream({ chunks: [
       { type: 'stream-start' as const, warnings: [] },
-      ...limits.map(limit => ({ type: 'tool-call' as const, toolCallId: 'rank-' + limit, toolName: 'rank_buildings',
+      ...limits.map(limit => ({ type: 'tool-call' as const, toolCallId: 'rank-' + limit, toolName: 'building_profile_and_compare',
         input: JSON.stringify({ ...rank, limit }) })),
       { type: 'finish' as const, usage, finishReason: { unified: 'tool-calls' as const, raw: 'tool_calls' } },
     ] }) }, secondStep()] });
@@ -1524,8 +1653,8 @@ describe('V2 authenticated routes', () => {
 
   it('persists a completed turn even after a recoverable invalid tool call in an earlier step', async () => {
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', { field: 'not_a_valid_field' }),
-      firstStep('rank_buildings', rank),
+      firstStep('building_profile_and_compare', { field: 'not_a_valid_field' }),
+      firstStep('building_profile_and_compare', rank),
       secondStep(),
     ] }));
     const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('recoverable-tool', '查询楼宇排名') }));
@@ -1555,6 +1684,13 @@ describe('V2 authenticated routes', () => {
     expect(_id).toBe(evidence.evidenceId);
     expect(_digest).toBe(evidence.digest);
     expect((await call(createEvidence({ ...unsigned, value: { forged: 999 } }))).status).toBe(400);
+    const response = await call(evidence);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-disposition')).toContain('colliers-ai-rank_buildings-');
+    expect(response.headers.get('content-disposition')).toContain('.xlsx');
+    const workbook = XLSX.read(await response.arrayBuffer(), { type: 'array' });
+    expect(XLSX.utils.sheet_to_json(workbook.Sheets['数据'], { header: 1 }).flat()).toContain(210);
+
     db.settings.height = '250';
     db.settings.statusRevision = db.settings.revision;
     db.settings.revision = 'c'.repeat(64);
@@ -1565,13 +1701,9 @@ describe('V2 authenticated routes', () => {
     });
     expect(db.calls.some(call => call.name === 'ai_query_snapshot_read')).toBe(false);
     expect(await (await list(requestFor(endpoint))).json()).toMatchObject({ conversations: [{ id }] });
-    const response = await call(evidence);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-disposition')).toContain('colliers-ai-rank_buildings-');
-    expect(response.headers.get('content-disposition')).toContain('.xlsx');
-    const workbook = XLSX.read(await response.arrayBuffer(), { type: 'array' });
-    expect(XLSX.utils.sheet_to_json(workbook.Sheets['数据合计'] ?? workbook.Sheets['数据'], { header: 1 }).flat()).toContain(210);
-    expect(db.calls.some(call => call.name === 'ai_query_snapshot_read')).toBe(false);
+    expect((await call(evidence)).status).toBe(403);
+    db.settings.revision = db.settings.statusRevision;
+    expect((await call(evidence)).status).toBe(409);
     db.settings.export = false;
     expect((await call(evidence)).status).toBe(403);
   });
@@ -1581,7 +1713,7 @@ describe('V2 authenticated routes', () => {
     [{ year: 2026, quarter: 2 }, '2026-06-30', '2026-Q2'],
   ])('keeps Pitch business dates distinct from read times for evidence period %j', async (period, date, key) => {
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('rank_buildings', period ? { ...rank, field: 'netEffectiveRent', period } : rank), secondStep(),
+      firstStep('building_profile_and_compare', period ? { ...rank, field: 'netEffectiveRent', period } : rank), secondStep(),
     ] }));
     const response = await chat(requestFor(endpoint, { message: userMessage('pitch-source', '楼宇排名') }));
     expect(await response.text()).toContain('data-turn-persisted');
@@ -1626,19 +1758,24 @@ describe('V2 authenticated routes', () => {
     const exposed = (model.doStreamCalls[0]?.tools ?? []).map(tool => tool.name);
     expect(exposed).not.toContain('rank_buildings');
     expect(exposed).not.toContain('compare_brochure_clauses');
-    expect(exposed).toContain('search_buildings');
+    expect(exposed).toContain('find_buildings_and_vacancies');
   });
 
-  it('exports a live brochure clause matrix to xlsx, hands it off to Pitch with conversation brief, and blocks after revocation', async () => {
-    const excerpt = '工作日加班空调按区计费 450 元/区/小时，吊顶净高 2.85 米。';
-    Object.assign(db.knowledge.passages[0], {
+  it.each([true, false])('exports and replays a historical brochure matrix with current asking quote = %s', async withQuote => {
+    const hvac = '工作日加班空调按区计费 450 元/区/小时，最低 3 小时起计' + '，租户应提前向值班室申请'.repeat(15);
+    const longHvacFragment = '周末加班空调按区计费 480 元/区/小时' + '租户应提前向值班室申请'.repeat(18);
+    const height = '吊顶净高 2.85 米';
+    const excerpt = [hvac, longHvacFragment, height, ...(withQuote ? ['挂牌报价 350 元'] : []), '业主最低能做到每平每月 211 元'].join('。') + '。';
+    const passage = db.knowledge.passages[0];
+    Object.assign(passage, {
       classification: 'internal',
+      locator: passage.title + ' · ' + passage.locator,
       excerpt,
       chunkSha256: createHash('sha256').update(excerpt).digest('hex'),
     });
-    const compareInput = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height'] };
+    const compareInput = { buildingIds: [buildingId, cbdBuildingId], topics: ['hvac', 'height', 'delivery', 'elevator'] };
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('compare_brochure_clauses', compareInput),
+      firstStep('brochure_and_research_kb', compareInput),
       secondStep('合成金融大厦空调加时费 450 元/区/小时，净高 2.85 米。'),
     ] }));
     const response = await chat(requestFor(endpoint + '/chat', { message: userMessage('brochure-export', '对比两栋楼空调加班费和净高') }));
@@ -1647,10 +1784,11 @@ describe('V2 authenticated routes', () => {
     const conversationId = response.headers.get('x-colliers-conversation-id')!;
     const actor = identity();
     const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
-    const primary = (await store.read(conversationId)).turns[0].evidence[0].evidence[0];
+    const turn = (await store.read(conversationId)).turns[0];
+    const primary = turn.evidence[0].evidence[0];
     const ref = { evidenceId: primary.evidenceId, digest: primary.digest };
 
-    const exported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }));
+    const exported = await download(requestFor(endpoint + '/export', { conversationId, evidence: ref, variant: 'internal' }));
     expect(exported.status).toBe(200);
     expect(exported.headers.get('content-disposition')).toContain('colliers-ai-compare_brochure_clauses-');
     const workbook = XLSX.read(await exported.arrayBuffer(), { type: 'array' });
@@ -1666,25 +1804,113 @@ describe('V2 authenticated routes', () => {
     expect(clientBook.SheetNames).not.toContain('口径与快照');
     const clientHeader = (XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 })[0] as string[]) ?? [];
     expect(clientHeader).not.toContain('entity_id');
-    expect(JSON.stringify(XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 }))).toContain('450');
+    const clientTable = JSON.stringify(XLSX.utils.sheet_to_json(clientBook.Sheets['数据'], { header: 1 }));
+    if (withQuote) expect(clientTable).toContain('350 元');
+    else expect(clientTable).not.toContain('350 元');
+    expect(clientTable).not.toMatch(/450|480|211|2\.85/);
+    expect(clientTable).not.toMatch(clientCopyPlaceholder);
 
     const ctx = { client: db.client, identity: actor, signal: new AbortController().signal };
     const { snapshot } = await aiPitchSnapshot(ctx, { kind: 'ai-evidence', conversationId, ...ref }, 'zh');
     expect(snapshot.content[0].title).toContain('楼书条款对比');
     expect(snapshot.content[0].sources[0].label).toBe('楼书条款核对资料');
-    const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref });
+    const handoffRead = await readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref }, true);
     expect(handoffRead.conversationBrief).toContain('对比两栋楼空调加班费和净高');
     expect(handoffRead.conversationBrief).not.toContain('450');
+
+    const handoff = { source: { kind: 'ai-evidence' as const, conversationId, turnId: turn.assistant.id, ...ref } };
+    const claims = [{ id: 'hvac', label: '空调与加时费' }, { id: 'height', label: '净高与层高' },
+      { id: 'delivery', label: '交付标准' }, { id: 'elevator', label: '电梯配置' }];
+    const fields = claims.map(({ id, label }) => ({ key: id, label }));
+    const { documentId, title, chunkId, locator, pageNumber, sectionLabel, lineStart, lineEnd } = passage;
+    // The previous matrix split at commas, joined only matching fragments,
+    // capped the excerpt at 180 characters, and kept the original locator.
+    const oldHvac = ('工作日加班空调按区计费 450 元/区/小时；最低 3 小时起计；' + longHvacFragment).slice(0, 180);
+    const oldPosition = { documentId, title, chunkId, locator, pageNumber, sectionLabel, lineStart, lineEnd };
+    const oldMatrix = {
+      topics: claims,
+      buildings: [
+        { buildingId, buildingName: '合成金融大厦', clauses: [
+          { topic: 'hvac', status: 'disclosed', summary: oldHvac, sources: [{ ...oldPosition, excerpt: oldHvac }] },
+          { topic: 'height', status: 'disclosed', summary: height, sources: [{ ...oldPosition, excerpt: height }] },
+          { topic: 'delivery', status: 'disclosed', summary: height, sources: [{ ...oldPosition, excerpt: height }] },
+          { topic: 'elevator', status: 'undisclosed', summary: null, sources: [] },
+        ] },
+        { buildingId: cbdBuildingId, buildingName: '合成 CBD 楼宇', clauses: claims.map(({ id: topic }) =>
+          ({ topic, status: 'undisclosed', summary: null, sources: [] })) },
+      ],
+    };
+    const receipt = turn.evidence[0];
+    const { liveEvidence } = await restoreKnowledgeCitations(
+      { client: db.client, actor, request: new Request('https://example.test/') }, receipt.evidence, receipt.knowledgeRevision,
+      { mode: 'open', historical: true },
+    );
+    const sha = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const dataVersion = sha([oldMatrix, liveEvidence.map(item => item.digest)]);
+    expect(handoffRead.legacyBrochure?.table.rows).toMatchObject([
+      { cells: { hvac: { value: oldHvac + `（${title} · ${locator}）` }, height: { value: height + `（${title} · ${locator}）` } } },
+      { cells: { name: { value: '合成 CBD 楼宇' } } },
+    ]);
+    expect(handoffRead.legacyBrochure?.dataVersion).toBe(dataVersion);
+    const oldLocator = `（${title} · ${locator}）`;
+    const oldPage = pitchSlideSchema.parse({
+      id: 'handoff-reference-1', title: '问答中的指标对比', kind: 'comparison', variant: 'matrix-table', columns: fields,
+      options: [
+        { name: '合成金融大厦', values: { hvac: oldHvac + oldLocator, height: height + oldLocator, delivery: height + oldLocator, elevator: '—' } },
+        { name: '合成 CBD 楼宇', values: { hvac: '—', height: '—', delivery: '—', elevator: '—' } },
+      ], rowHeading: '楼宇', sourceNote: 'Colliers AI',
+    });
+    const oldFingerprint = sha([[dataVersion], [], [oldPage]]);
+    const plan: PitchOutlinePlan = {
+      title: '楼书条款', prompt: '对比楼书条款', clientSummary: '核对服务条款', themeId: 'colliers-official',
+      assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 }, candidates: [], dataNotes: [], engineMode: 'structured',
+      slides: [{ id: oldPage.id, kind: 'comparison', variant: 'matrix-table', title: oldPage.title, purpose: '呈现楼书条款', handoffEvidence: true }],
+      handoff, handoffFingerprint: oldFingerprint,
+    };
+    const currentHandoff = await resolvePitchHandoff(ctx, { handoff });
+    if (withQuote) {
+      expect(currentHandoff.pages).toHaveLength(2);
+      expect(currentHandoff.pages[0]).toMatchObject({ columns: expect.arrayContaining([expect.objectContaining({ key: 'ask' })]) });
+      expect(currentHandoff.pages[1]).toMatchObject({ columns: [{ key: 'elevator' }] });
+    } else {
+      expect(currentHandoff.pages).toMatchObject([{ columns: fields }]);
+    }
+    const legacyHandoff = await resolvePitchHandoff(ctx, plan);
+    expect(legacyHandoff.fingerprint).toBe(oldFingerprint);
+    expect(legacyHandoff.pages).toMatchObject([{ id: oldPage.id, columns: fields, options: [
+      { values: { hvac: expect.stringContaining(longHvacFragment) } }, { values: { hvac: '—' } },
+    ] }]);
+    expect(() => assertHandoffReplay(plan, legacyHandoff)).not.toThrow();
+    if (withQuote) {
+      const intermediate = pitchSlideSchema.parse({
+        ...legacyHandoff.pages[0], sourceNote: 'Colliers AI', provenance: undefined, sourcePeriods: undefined,
+      });
+      const intermediatePlan = { ...plan, handoffFingerprint: sha([[handoffRead.result.dataVersion], [], [intermediate]]) };
+      const intermediateHandoff = await resolvePitchHandoff(ctx, intermediatePlan);
+      expect(intermediateHandoff.fingerprint).toBe(intermediatePlan.handoffFingerprint);
+      expect(() => assertHandoffReplay(intermediatePlan, intermediateHandoff)).not.toThrow();
+    }
+    const forgedPlan = { ...plan, handoffFingerprint: 'f'.repeat(64) };
+    const unmatchedHandoff = await resolvePitchHandoff(ctx, forgedPlan);
+    expect(unmatchedHandoff.fingerprint).toBe(currentHandoff.fingerprint);
+    expect(() => assertHandoffReplay(forgedPlan, unmatchedHandoff)).toThrow('PITCH_HANDOFF_CHANGED');
 
     // Reclassifying the brochure from internal -> restricted must immediately block export and Pitch handoff.
     db.knowledge.passages[0].classification = 'restricted';
     expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(403);
     await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('QUERY_DENIED');
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('QUERY_DENIED');
 
     db.knowledge.passages[0].classification = 'internal';
+    // Change content beyond the old 180-character cutoff while preserving its display text.
+    const editedExcerpt = excerpt.replace(longHvacFragment, longHvacFragment.slice(0, -1) + '报');
+    Object.assign(db.knowledge.passages[0], { excerpt: editedExcerpt, chunkSha256: createHash('sha256').update(editedExcerpt).digest('hex') });
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
+
     db.knowledge.passages.splice(0);
     expect((await download(requestFor(endpoint + '/export', { conversationId, evidence: ref }))).status).toBe(409);
     await expect(readAiPitchEvidence(ctx, { kind: 'ai-evidence', conversationId, ...ref })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
+    await expect(resolvePitchHandoff(ctx, { handoff, handoffFingerprint: oldFingerprint })).rejects.toThrow('PITCH_HANDOFF_CHANGED');
   });
 
   it('enforces client export eligibility, embeds period/scope in client xlsx, and authorizes server-rendered chart PNG exports', async () => {
@@ -1693,7 +1919,7 @@ describe('V2 authenticated routes', () => {
 
     // 1. Restricted lease transaction records must NOT be exported as client-ready Excel.
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('query_transaction_records', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 5 }),
+      firstStep('lease_deals_and_expiry', { from: '2026-01-01', to: '2026-06-30', category: 'office', limit: 5 }),
       secondStep('已查到内部租赁成交明细。'),
     ] }));
     const detailChat = await chat(requestFor(endpoint + '/chat', { message: userMessage('lease-detail', '查上半年成交明细') }));
@@ -1701,12 +1927,13 @@ describe('V2 authenticated routes', () => {
     const detailConvId = detailChat.headers.get('x-colliers-conversation-id')!;
     const detailPrimary = (await store.read(detailConvId)).turns[0].evidence[0].evidence[0];
     const detailRef = { evidenceId: detailPrimary.evidenceId, digest: detailPrimary.digest };
-    expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef }))).status).toBe(200);
+    expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef }))).status).toBe(403);
+    expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef, variant: 'internal' }))).status).toBe(200);
     expect((await download(requestFor(endpoint + '/export', { conversationId: detailConvId, evidence: detailRef, variant: 'client' }))).status).toBe(403);
 
     // 2. Market metrics multi-submarket query supports client Excel with readable period & scope, and authorized chart PNG export.
     installMockModel(new MockLanguageModelV3({ doStream: [
-      firstStep('query_market_metrics', { period: { year: 2026, quarter: 2 }, metrics: ['vacancy', 'rent'], submarkets: ['CBD', 'Financial Street'] }),
+      firstStep('market_trends_and_supply', { focus: 'metrics', period: { year: 2026, quarter: 2 }, metrics: ['vacancy', 'rent'], submarkets: ['CBD', 'Financial Street'] }),
       secondStep('CBD 与金融街 2026Q2 对比已完成。'),
     ] }));
     const marketChat = await chat(requestFor(endpoint + '/chat', { message: userMessage('market-png', '比较CBD与金融街2026Q2空置率和租金') }));
@@ -1735,20 +1962,20 @@ describe('V2 authenticated routes', () => {
     expect((await download(requestFor(endpoint + '/export', { conversationId: marketConvId, evidence: marketRef, format: 'png', chartIndex: 0 }))).status).toBe(403);
   });
 
-  it('respects explicit reasoningMode overrides, unlocks map context tools, and exports lease economics xlsx & PNG', async () => {
+  it('ignores legacy reasoningMode overrides, unlocks map context tools, and exports lease economics xlsx & PNG', async () => {
     const actor = identity();
     const store = privateConversationStore(db.client, actor, Buffer.from(encryptionKey, 'hex'));
 
-    // 1. reasoningMode: 'deep' forces deep mode on a simple query
+    // A legacy deep preference cannot upgrade a single metric.
     installMockModel(new MockLanguageModelV3({ doStream: [secondStep('深度分析已完成。')] }));
     const deepRes = await chat(requestFor(endpoint + '/chat', {
       reasoningMode: 'deep',
       message: userMessage('mode-deep', '金融街租金多少'),
     }));
     expect(await deepRes.text()).toContain('data-turn-persisted');
-    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'deep', reasoningEffort: 'high' } });
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'fast' } });
 
-    // 2. reasoningMode: 'fast' forces fast mode even on a proposal drafting query, and map selection exposes context tools
+    // A legacy fast preference cannot downgrade a proposal.
     const mapModel = new MockLanguageModelV3({ doStream: [secondStep('极速回答已完成。')] });
     installMockModel(mapModel);
     const fastMapRes = await chat(requestFor(endpoint + '/chat', {
@@ -1757,11 +1984,12 @@ describe('V2 authenticated routes', () => {
       message: userMessage('mode-fast-map', '请帮我起草完整的选址提案并结合商圈画像'),
     }));
     expect(await fastMapRes.text()).toContain('data-turn-persisted');
-    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'fast' } });
+    expect(mocks.controlledSdkModel.mock.lastCall?.[0]).toMatchObject({ complexity: { mode: 'deep', reasoningEffort: 'high' } });
     const exposedTools = (mapModel.doStreamCalls[0]?.tools ?? []).map(t => t.name);
-    expect(exposedTools).toEqual(expect.arrayContaining([
-      'query_submarket_profile', 'query_future_supply', 'search_research_reports', 'search_knowledge_base', 'calculate_lease_economics',
-    ]));
+    expect(exposedTools).toEqual([
+      'find_buildings_and_vacancies', 'building_profile_and_compare', 'calculate_lease_economics',
+      'market_trends_and_supply', 'lease_deals_and_expiry', 'brochure_and_research_kb',
+    ]);
 
     // 3. calculate_lease_economics exports both client Excel and chart PNG
     installMockModel(new MockLanguageModelV3({ doStream: [
@@ -1772,7 +2000,7 @@ describe('V2 authenticated routes', () => {
           { label: '楼宇B', monthlyRentPerSqm: 280, managementFeePerSqmMonth: 35, rentFreeMonths: 2 },
         ],
       }),
-      secondStep('两套方案 36 个月净总成本试算完成。'),
+      secondStep('两套方案 36 个月净总成本试算完成。星井实业 510009817'),
     ] }));
     const econRes = await chat(requestFor(endpoint + '/chat', { message: userMessage('econ-export', '试算两套方案36个月TCO') }));
     expect(await econRes.text()).toContain('data-turn-persisted');
@@ -1785,6 +2013,21 @@ describe('V2 authenticated routes', () => {
     const econPng = await download(requestFor(endpoint + '/export', { conversationId: econConvId, evidence: econRef, format: 'png', chartIndex: 0 }));
     expect(econPng.status).toBe(200);
     expect(econPng.headers.get('content-type')).toBe('image/png');
+    const briefInput = { conversationId: econConvId, evidence: econRef, format: 'pdf', variant: 'client',
+      messageId: (await store.read(econConvId)).turns[0].assistant.id };
+    expect((await download(requestFor(endpoint + '/export', { ...briefInput, messageId: 'other' }))).status).not.toBe(200);
+    const printer = await import('@/src/lib/pdf/wysiwygPdf');
+    const render = vi.spyOn(printer, 'wysiwygPdf').mockResolvedValue(Buffer.from('%PDF-'));
+    try {
+      const pdf = await download(requestFor(endpoint + '/export', briefInput));
+      expect(pdf.headers.get('content-type')).toBe('application/pdf');
+      expect(render.mock.calls[0][0]).toContain('data:image/png;base64,');
+      expect(render.mock.calls[0][0]).toContain('36 个月');
+      expect(render.mock.calls[0][0]).not.toMatch(/星井实业|510009817/);
+      const internal = await downloadResearch(requestFor(endpoint + '/export/research', { ...briefInput, variant: 'internal' }));
+      expect(internal.headers.get('content-type')).toBe('application/pdf');
+      expect(internal.headers.get('content-disposition')).toContain('brief-internal');
+    } finally { render.mockRestore(); }
 
     const ctx = { client: db.client, identity: identity(), signal: new AbortController().signal };
     const source = { kind: 'ai-evidence' as const, conversationId: econConvId, ...econRef };
@@ -1801,12 +2044,24 @@ describe('V2 authenticated routes', () => {
       kind: 'paragraph', text: snapshot.results[0].limitations.join(' '),
     })]);
     expect(methodology?.blocks[0]).toMatchObject({
-      text: expect.stringMatching(/面积 1,000 ㎡.*租期 36 个月.*365\/12.*免租期内物业费.*装补.*正式季度市场统计/),
+      text: expect.stringMatching(/面积 1,000 ㎡.*租期 36 个月.*365\/12.*免租期内物业费.*装补.*全期物业费/),
     });
     expect(JSON.stringify(methodology?.blocks)).not.toContain('统计范围为本次选定的楼宇样本');
     const english = await aiPitchSnapshot(ctx, source, 'en');
     expect(english.snapshot.content[0].sources[0].label).toBe('Lease economics estimate (non-official quote model)');
 
+    const { resolvePitchHandoff } = await import('@/src/lib/pitch-v2/server-handoff');
+    const handoff = { source: { ...source, turnId: briefInput.messageId } };
+    const proposal = await resolvePitchHandoff(ctx, { handoff });
+    expect(proposal).toMatchObject({ scenario: 'site-selection', brief: '试算两套方案36个月TCO',
+      leaseInputs: { areaSqm: 1000, termMonths: 36 }, summary: expect.stringContaining('36 个月') });
+    const cost = proposal.pages.find(page => page.kind === 'comparison' && page.columns.some(c => c.key === 'totalTermCost'));
+    expect(cost).toMatchObject({ options: [
+      { name: '楼宇A', values: { totalTermCost: 10980000 } },
+      { name: '楼宇B', values: { totalTermCost: 10780000 } },
+    ] });
+    expect(proposal.pages.some(page => page.kind === 'chart-insight')).toBe(true);
+    await expect(resolvePitchHandoff(ctx, { handoff: { source: { ...source, turnId: 'another-turn' } } })).rejects.toThrow('QUERY_DENIED');
     const read = await readAiPitchEvidence(ctx, source);
     const originalChart = read.chart!;
     const points = originalChart.points.map((point, index) => ({ ...point, x: 1000 + index * 100 }));
@@ -1827,6 +2082,7 @@ describe('V2 authenticated routes', () => {
     }
     db.settings.export = false;
     await expect(aiPitchSnapshot(ctx, source, 'zh')).rejects.toThrow('QUERY_DENIED');
+    await expect(resolvePitchHandoff(ctx, { handoff })).rejects.toThrow('QUERY_DENIED');
   });
 });
 
@@ -1994,10 +2250,10 @@ describe('截图识别导入需求', () => {
     db.settings.catalog = false;
     expect((await briefImage(screenshot(new Uint8Array(png)))).status).toBe(403);
     db.settings.catalog = true;
-    vi.stubEnv('COLLIERS_AI_V2_ENABLED', 'false');
+    vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'true');
     const disabled = await briefImage(screenshot(new Uint8Array(png)));
     expect(disabled.status).toBe(403);
-    expect(await disabled.json()).toMatchObject({ error: { code: 'FEATURE_DISABLED' } });
+    expect(await disabled.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
     expect(db.auditStates.size).toBe(0);
   });
 
@@ -2110,4 +2366,84 @@ describe('截图识别导入需求', () => {
     const result = await response.json();
     expect(result).toMatchObject({ status: expected, prompt: '', material: { markets: [], quotes: [] }, message: expect.stringContaining(hint) });
   });
+});
+
+it('carries the English request through answer streaming, saved history and client PDF and Excel exports', async () => {
+  const print = vi.spyOn(await import('@/src/lib/pdf/wysiwygPdf'), 'wysiwygPdf')
+    .mockResolvedValue(Buffer.from('%PDF-1.7'));
+  try {
+    const economics = {
+      areaSqm: 1200, termMonths: 36,
+      options: [
+        { label: '国贸三期', monthlyRentPerSqm: 288, managementFeePerSqmMonth: 35, rentFreeMonths: 3, fitoutMonths: 1,
+          annualEscalationPct: 3, fitoutCostTotal: 480000, fitoutAllowanceTotal: 180000 },
+        { label: '北京银泰中心', dailyRentPerSqm: 8.6, managementFeePerSqmMonth: 39, rentFreeMonths: 2.5,
+          annualEscalationPct: 4, fitoutCostTotal: 580000, fitoutAllowanceTotal: 90000 },
+      ],
+    };
+    const lead = 'Sources 〔Lease Cost Estimate〕\n\nSubject: Beijing CBD shortlist\n\nDear Alex,\n';
+    const email = 'I recommend Beijing Yintai Centre, with CNY 99,687.60 in savings over 36 months.';
+    const provider = new MockLanguageModelV3({ doStream: [
+      firstStep('calculate_lease_economics', economics, 'english-economics'),
+      { stream: simulateReadableStream({ chunks: [
+        { type: 'stream-start', warnings: [] },
+        { type: 'text-start', id: 'answer' },
+        ...[lead + '<!', '-- 〔租期成本试算〕 --', '>' + email].map(delta => ({ type: 'text-delta' as const, id: 'answer', delta })),
+        { type: 'text-end', id: 'answer' },
+        { type: 'finish', usage, finishReason: { unified: 'stop', raw: 'stop' } },
+      ] }) },
+    ] });
+    installMockModel(provider);
+    const response = await chat(requestFor(endpoint + '/chat', {
+      message: userMessage('english-delivery', 'In English only, compare the lease costs and draft a ready-to-send email.'),
+    }));
+    expect(response.status).toBe(200);
+    const wire = await response.text();
+    expect(wire).toContain('data-turn-persisted');
+    const chunks = wire.split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+    expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.delta).join('')).toBe(lead + email);
+    expect(chunks).toContainEqual(expect.objectContaining({
+      type: 'tool-output-available', output: expect.objectContaining({
+        chartLanguage: 'en', chart: expect.objectContaining({ points: expect.arrayContaining([
+          expect.objectContaining({ label: 'China World Tower A', y: 13248180.48 }),
+          expect.objectContaining({ label: 'Beijing Yintai Centre', y: 13148492.88 }),
+        ]) }),
+      }),
+    }));
+    expect(JSON.stringify(provider.doStreamCalls[1].prompt)).toContain('Lease Cost Estimate');
+
+    const conversationId = response.headers.get('x-colliers-conversation-id')!;
+    const store = privateConversationStore(db.client, identity(), Buffer.from(encryptionKey, 'hex'));
+    const [turn] = (await store.read(conversationId)).turns;
+    expect(turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('')).toBe(lead + email);
+    const [{ evidenceId, digest }] = turn.evidence[0].evidence;
+    const exportRequest = { conversationId, evidence: { evidenceId, digest }, variant: 'client' };
+    const pdf = await download(requestFor(endpoint + '/export', { ...exportRequest, format: 'pdf', messageId: turn.assistant.id }));
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(print).toHaveBeenCalledOnce();
+    const [html] = print.mock.calls[0];
+    expect(html).not.toMatch(/\p{Script=Han}|Dear Alex|Subject:/u);
+    for (const token of ['China World Tower A', 'Beijing Yintai Centre', '13,248,180.48', '13,148,492.88', '99,687.60', 'Net Effective Rent', 'CNY/m²/mo']) {
+      expect(html).toContain(token);
+    }
+
+    const excel = await download(requestFor(endpoint + '/export', { ...exportRequest, format: 'xlsx' }));
+    expect(excel.status).toBe(200);
+    const workbook = await excel.arrayBuffer();
+    const book = XLSX.read(workbook, { type: 'array' });
+    expect(book.SheetNames).toEqual(['Data', 'Basis and Summary']);
+    const files = await JSZip.loadAsync(workbook);
+    // Office's standard theme contains font family names for many scripts.
+    const workbookText = (await Promise.all(Object.values(files.files)
+      .filter(file => !file.dir && !file.name.startsWith('xl/theme/') && file.name.endsWith('.xml'))
+      .map(file => file.async('string')))).join('\n');
+    expect(workbookText).not.toMatch(/\p{Script=Han}/u);
+    for (const token of ['365/12', 'Rent-free period 2.5 mo', 'Difference vs. Option 1 (Negative = Savings)', '13248180.48', '13148492.88', '-99687.6']) {
+      expect(workbookText).toContain(token);
+    }
+    expect(workbookText).not.toMatch(/#REF!|#DIV\/0!|#VALUE!|#N\/A|#NAME\?/u);
+  } finally {
+    print.mockRestore();
+  }
 });

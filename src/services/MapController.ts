@@ -25,6 +25,7 @@ import { fetchBuildingTrendPayload, fetchFutureSupplyPayload, fetchMapBuildingPa
 import { recordMapStartup } from "@/src/utils/mapStartupProbe";
 import { futureSupplyDisplayLabel, isCommercialFutureSupply } from "@/src/app/map/model/mapDomain";
 import { readMapVisibleArea, visibleMapRect, visibleProjectCenter } from "@/src/app/map/runtime/mapFocusViewport";
+import { officialVacancyPercent } from "@/src/lib/quarterly";
 import { mapOptionalNumber } from "@/src/app/map/model/vacancyMetrics";
 import { futureSupplyDate, isPendingFutureSupply } from "@/src/lib/future-supply-status";
 import { MAP_BUILDING_TIER_MIN_ZOOM } from "@/src/app/map/runtime/mapMarkerZoom";
@@ -194,9 +195,8 @@ function formatZhNumber(input: number): string {
     : input.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
 }
 function formatVacancyRate(vacancyRate: number): string {
-  return !Number.isFinite(vacancyRate)
-    ? "-"
-    : `${(vacancyRate <= 1 ? vacancyRate * 100 : vacancyRate).toFixed(1)}%`;
+  const pct = officialVacancyPercent(vacancyRate);
+  return pct === null ? "-" : `${pct.toFixed(1)}%`;
 }
 /** 前端显示用：等级 P→A（超甲级归入甲级），BP 保持不变，数据库不改 */
 function displayGrade(grade: string | undefined | null): string {
@@ -261,13 +261,12 @@ function getMarkerStyle(
       else bgColor = "#10b981"; // 较低租金 - 绿色
     }
   } else if (mode === "vacancy") {
-    const vac = mapOptionalNumber(latestMetric?.vacancy_rate);
+    const vacPct = officialVacancyPercent(mapOptionalNumber(latestMetric?.vacancy_rate));
     fontSize = "10px";
-    if (!Number.isFinite(vac) || isFuture) {
+    if (vacPct === null || isFuture) {
       bgColor = "#94a3b8";
       text = "-";
     } else {
-      const vacPct = vac <= 1 ? vac * 100 : vac;
       text = Math.round(vacPct) + "%";
       fontSize = "9px";
       if (vacPct >= 30)
@@ -988,7 +987,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
           const raw = (latest as unknown as Record<string, unknown>)[cond.field];
           if (raw === null || raw === undefined || raw === "") return false;
           // building_metrics.vacancy_rate is a 0-1 fraction; the filter UI uses percent.
-          const val = Number(raw) * (cond.field === "vacancy_rate" ? 100 : 1);
+          const val = cond.field === "vacancy_rate" ? officialVacancyPercent(Number(raw)) ?? NaN : Number(raw);
           if (!Number.isFinite(val)) return false;
           switch (cond.op) {
             case ">=":
@@ -1514,7 +1513,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
       rent != null && Number.isFinite(rent) ? `¥${Math.round(rent)}` : "-";
     const vacText =
       vacancy != null && Number.isFinite(vacancy)
-        ? `${(vacancy * 100).toFixed(1)}%`
+        ? formatVacancyRate(vacancy)
         : "-";
 
     tooltip.innerHTML = `
@@ -2349,7 +2348,6 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
             <button type="button" class="building-popup__action" data-map-action="building-sales-control"
               data-building-id="${id}" data-building-name="${escapeHtml(building.name)}" data-category="brochure">楼书与资料</button>
           </div>
-          <div class="building-popup__proposal" data-map-proposal-slot hidden></div>
           <div id="info-chart-panel" class="building-popup__trend" style="display:none">
             <div class="building-popup__trend-head">
               <h3>近五年趋势追踪</h3>

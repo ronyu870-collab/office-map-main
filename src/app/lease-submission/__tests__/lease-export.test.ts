@@ -48,7 +48,7 @@ const EXPECTED_DB_FIELDS = [
 ];
 
 describe('管理员租赁成交全量导出', () => {
-  it('覆盖 lease_transactions 全部 37 个字段且导出表头全部中文化', () => {
+  it('保留 lease_transactions 的 37 个业务导出字段且导出表头全部中文化', () => {
     const exportKeys = LEASE_EXPORT_COLUMNS.map((column) => column.key);
     expect(exportKeys).toHaveLength(37);
     expect(new Set(exportKeys).size).toBe(37);
@@ -111,11 +111,8 @@ describe('管理员租赁成交全量导出', () => {
     const route = readFileSync('src/app/api/lease-submission/export/route.ts', 'utf8');
     expect(route).toContain('resolveEffectiveRequestIdentity(req, supabaseAdmin)');
     expect(route).toContain("identity.effectiveRole !== 'admin'");
-    expect(route).toContain(".from('lease_transactions')");
-    expect(route).toContain(".select('*')");
-    expect(route).toContain('.range(from, from + PAGE_SIZE - 1)');
-    expect(route).not.toContain(".gte('created_at', '2026-04-23");
-    expect(route).not.toContain('.limit(500)');
+    expect(route).toContain('readActiveFamilies(supabaseAdmin, { pageSize: PAGE_SIZE, maxRows: MAX_ROWS + 1 })');
+    expect(route).not.toContain('since:');
   });
 
   it('导出按钮只挂在管理员管理区域旁边', () => {

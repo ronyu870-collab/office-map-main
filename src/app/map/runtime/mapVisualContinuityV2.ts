@@ -1,4 +1,5 @@
 'use client';
+import { officialVacancyPercent } from '@/src/lib/quarterly';
 import { leedFallbackBadge } from '@/src/lib/leed-display';
 import { buildSubmarketBubbleEntries, mapLeedLevel } from './mapSubmarketOverview';
 import { createSubmarketBubble } from './mapSubmarketPresentation';
@@ -101,9 +102,9 @@ function visualFor(building: any, mode: RenderMode, groups?: any[]) {
     text = has ? String(Math.round(rent)) : '–'; fontSize = text.length > 4 ? 10.5 : 12;
     background = !has ? PALETTE.neutral : rent >= 300 ? PALETTE.extreme : rent >= 200 ? PALETTE.high : rent >= 100 ? PALETTE.medium : PALETTE.low;
   } else if (mode === 'vacancy') {
-    const vacancy = mapOptionalNumber(metric?.vacancy_rate);
-    const has = Number.isFinite(vacancy) && vacancy >= 0 && vacancy <= 100;
-    const pct = has ? (vacancy <= 1 ? vacancy * 100 : vacancy) : 0;
+    const vacancy = officialVacancyPercent(mapOptionalNumber(metric?.vacancy_rate));
+    const has = vacancy !== null;
+    const pct = vacancy ?? 0;
     text = has ? `${Math.round(pct)}%` : '–'; fontSize = text.length > 3 ? 10.5 : 12;
     background = !has ? PALETTE.neutral : pct >= 30 ? PALETTE.extreme : pct >= 20 ? PALETTE.high : pct >= 10 ? PALETTE.medium : PALETTE.low;
   } else {

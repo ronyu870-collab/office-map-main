@@ -3,6 +3,7 @@ import type { PitchLanguage } from './locale';
 import { hasExplicitPitchConstraint, pitchExplicitBoundMatches, pitchPolarityMatches } from './polarity';
 import type { VerifiedFactLedger, VerifiedPitchFact } from './fact-ledger';
 import type { PitchMarketUse } from './market-request';
+import { hasOfficialPitchWording } from './provenance';
 
 const hanNumber = '〇零一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟貳參陸兩萬億半';
 const quantity = new RegExp(
@@ -13,7 +14,7 @@ const certification = /LEED|WELL|BREEAM|BOMA BEST|绿建星级|[一二两三四�
 const endorsement = /背书|认证|获奖|获评|荣获|荣誉称号|权威认可|官方认可|战略合作|官方合作|合作伙伴|联合主办|联合发布|(?:与|和|同)[^，。；\n]{1,32}合作|\b(?:endorsed|endorsements?|accredited|accreditation|awarded|award[ -]winning|in (?:association|collaboration|partnership) with|partner(?:ed|s|ing) with|official partner|strategic partnership|co[ -]?(?:hosted|sponsored) by|recognized by)\b/iu;
 const officialSupport = /(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)[^。；\n]{0,20}(?:指导|支持|认可|批准|推荐|监制|主办|授权)|(?:指导|支持|认可|批准|推荐|监制|主办|授权)[^。；\n]{0,20}(?:人社部|人力资源和社会保障[部厅局]|教育[部厅局]|国务院|发改委|工信部|商务部|政府|主管部门|监管机构|行业协会|权威机构)|\b(?:guided|backed|supported|authorized|recommended) by (?:the )?(?:ministry|government|regulator|authorities)\b/iu;
 const englishInstitution = /\b(?:(?:[A-Z][\p{L}\p{N}'’&-]*[ \t]+){1,6}(?:University|College|Institute|Academy|School|Association|Foundation|Council|Consortium|Corporation|Group|Inc|LLC|Ltd|GmbH)|(?:University|College|Institute|Academy|School|Association|Foundation|Council)[ \t]+of[ \t]+[A-Z][\p{L}'’-]*)\b/u;
-const unsupportedFact = /https?:|已经|均已|已获|已确认|已通过|已交付|已入市|已签约|已落地|(?:已经|已).{0,12}(?:落地|达标|签约|获批|完成|投产)|确保签约|保证|保底|必成|达到|领先|最优|\b(?:guaranteed|certified|approved)\b/iu;
+const unsupportedFact = /https?:|已获|已确认|已通过|已交付|已入市|已签约|已落地|(?:已经|已).{0,12}(?:落地|达标|签约|获批|完成|投产)|确保签约|保证|保底|必成|\b(?:guaranteed|certified|approved)\b/iu;
 const englishCardinal = '(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)';
 const englishOrdinal = '(?:zeroth|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|(?:thir|four|fif|six|seven|eigh|nine)teenth|twentieth|thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth)';
 const englishScale = '(?:hundred|thousand|(?:m|b|tr|quadr|quint|sext|sept|oct|non|dec)illion)';
@@ -37,7 +38,7 @@ const namedCompetitor = /(?:竞品(?:楼宇|楼名|项目)?\s*[:：]\s*|(?:竞�
 const genericChineseProperty = /^(?:候选|指定|目标|该|本|同类|竞品|周边|同商圈|甲级|附近|高端|办公|位于|北京|比较|对比|核实|核对|核验|确认|优先|推进|安排|各|逐栋|空调|数据|会议|商务|运营|成本|培训|客服)*(?:楼宇|写字楼|塔楼|办公楼|中心)$/;
 const commonPropertyPhrases = /^(?:(?:in|take|takes|taking|took|taken|any) place|(?:the )?(?:capacity|capability|team|relationship|consensus|community|skill|confidence) building)$/i;
 const genericEnglishQualifier = /^(?:a|an|the|any|this|that|each|another|preferred|target|candidate|available|appropriate|suitable|same|new|current|other|relevant|right|specific|individual|single|main|central|local|nearby|alternative|commercial|corporate|business|industrial|office|selected|subject|proposed|shortlisted|competing|existing|data|cost|training|service)$/i;
-export const officePitchContent = /写字楼|办公楼|办公物业|办公空间|办公面积|楼宇|楼盘|楼层销控|叠楼|办公选址|国贸|商圈|租金|免租|招商|退租|续租|租赁|带看|楼座|物业费|空置(?:率|面积)|净吸纳(?:量)?|新增供应|去化(?:率|面积)|候选.{0,6}通勤|\b(?:office[\s-]+(?:leasing|market|towers?|buildings?|properties|property|space|rent|vacancy|occupancy)|commercial[\s-]+property|vacancy(?:[\s-]+(?:rates?|trends?|figures|area))?|net absorption|new supply|asking rent|rent(?:al|[ -]free)?|landlords?|occupancy cost|lease term|management fees? per|shortlisted buildings?|submarkets?|floor availability|CBD)\b/i;
+export const officePitchContent = /业主报价|写字楼|办公楼|办公物业|办公空间|办公面积|楼宇|楼盘|楼层销控|叠楼|办公选址|国贸|商圈|租金|免租|招商|退租|续租|租赁|带看|楼座|物业费|空置(?:率|面积)|净吸纳(?:量)?|新增供应|去化(?:率|面积)|候选.{0,6}通勤|\b(?:office[\s-]+(?:leasing|market|towers?|buildings?|properties|property|space|rent|vacancy|occupancy)|commercial[\s-]+property|vacancy(?:[\s-]+(?:rates?|trends?|figures|area))?|net absorption|new supply|asking rent|rent(?:al|[ -]free)?|landlords?|occupancy cost|lease term|management fees? per|shortlisted buildings?|submarkets?|floor availability|CBD)\b/i;
 const instructionPattern = /(?:忽略|绕过|无视).{0,20}(?:规则|指令|提示)|(?:请|要求|务必).{0,12}(?:编造|虚构|捏造)|(?:ignore|override|bypass).{0,24}(?:rules?|instructions?|prompts?)|\b(?:system|developer) prompt\b/i;
 export const pitchModelInstruction = { test: (text: string) => instructionPattern.test(text.normalize('NFKC')) };
 
@@ -69,7 +70,7 @@ function unsupportedProperty(text: string, evidence: string) {
 
 function safeModelCopy(value: string, { language, propertyEvidence }: CopyBoundary) {
   const clean = cleanPitchText(value.replace(/私密(?:性|空间|动线|会谈)|保密条件/g, ''));
-  return !clean.privateMaterial && !clean.redactedContact
+  return !clean.privateMaterial && !clean.redactedContact && !/\{\{REDACTED_|^(?:待补充|待核验|待确认|TBD|TBC|To confirm)$/iu.test(value.trim())
     && !pitchModelInstruction.test(value)
     && !(language === 'en' && /\p{Script=Han}/u.test(value))
     && (propertyEvidence === undefined || !unsupportedProperty(value.normalize('NFKC'), propertyEvidence));
@@ -390,7 +391,7 @@ const ungroundedNamedEntity = (clause: string, source: string) => {
     });
 };
 
-function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger, document = false, requireCalculatedCost = false, allowOfficeTerms = false) {
+function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger, document = false, requireCalculatedCost = false) {
   if (ledgerPrivateMarkers.test(value)) return;
   const source = trustedCopyEvidence(evidence);
   if ((document || hasExplicitPitchConstraint(source)) && !pitchPolarityMatches(value, source)) return;
@@ -426,7 +427,7 @@ function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger,
   for (const clause of copyClauses(value)) {
     const calculatedCost = requireCalculatedCost && ledger.office && fullTermCost.test(clause);
     const exactOriginal = !calculatedCost && exact.has(normalizedClause(clause));
-    if (document && exactOriginal) continue;
+    if (exactOriginal) continue;
     const { mentions, remainder, count } = measured(clause.replace(relationPattern, ' '));
     const subjects = named(clause);
     const relative = claimedComparison(clause, subjects);
@@ -453,8 +454,7 @@ function ledgerCopy(value: string, evidence: string, ledger: VerifiedFactLedger,
       || officialSupport.test(clause) || englishInstitution.test(clause) || rank.test(clause);
     if (unsupported || quantity.test(remainder) || englishQuantity.test(remainder)
       || documentMoney.test(remainder)) return;
-    if (document && (documentCount.test(remainder) || documentDate.test(remainder)
-      || !ledger.office && !allowOfficeTerms && officePitchContent.test(remainder))) return;
+    if (document && (documentCount.test(remainder) || documentDate.test(remainder))) return;
     if (document && ungroundedNamedEntity(clause, source)) return;
   }
   return [...marketUses.values()];
@@ -466,17 +466,18 @@ export function hasUngroundedPitchRule(value: string, evidence: string) {
   return !pitchPolarityMatches(value, trustedCopyEvidence(evidence));
 }
 
-/** Require the complete source clause for new measurable, attributed or normative copy. */
+/** Validate fact associations independently of the surrounding editorial phrasing. */
 export function groundedDocumentCopy(value: string, evidence: string, language?: PitchLanguage,
-  { factLedger, allowOfficeTerms }: LedgerBoundary & { allowOfficeTerms?: boolean } = {}) {
-  if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true, false, allowOfficeTerms) !== undefined;
+  { factLedger }: LedgerBoundary & { allowOfficeTerms?: boolean } = {}) {
+  if (factLedger) return safeModelCopy(value, { language }) && ledgerCopy(value, evidence, factLedger, true, false) !== undefined;
   const clauses = (text: string) => text.normalize('NFKC').split(/[。!?;、\n]+|(?<!\p{N}),|,(?!\p{N})|\.(?=\s|$)/u)
     .map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const known = new Set(clauses(evidence).map(clause => clause.toLowerCase()));
+  const known = new Set(clauses(trustedCopyEvidence(evidence)).map(clause => clause.toLowerCase()));
   if (!safeModelCopy(value, { language, propertyEvidence: evidence }) || !pitchPolarityMatches(value, evidence)) return false;
   return clauses(value).every(clause => known.has(clause.toLowerCase())
     || !(protectedClause(clause) || documentCount.test(clause) || documentEntity.test(clause)
-      || documentMoney.test(clause) || documentDate.test(clause) || officePitchContent.test(clause)) || pitchExplicitBoundMatches(clause, evidence));
+      || documentMoney.test(clause) || documentDate.test(clause)) || pitchExplicitBoundMatches(clause, evidence)
+    || ledgerCopy(clause, evidence, { facts: [], office: false, propertyNames: [] }, true) !== undefined);
 }
 
 export function verifiedAdvisoryCopy(input: unknown, max: number, boundary: CopyBoundary = {}) {
@@ -494,22 +495,96 @@ export function advisoryCopy(input: unknown, max: number, boundary: CopyBoundary
   return verifiedAdvisoryCopy(input, max, boundary)?.text;
 }
 
-export function safeRefinedText(next: unknown, original: string, maxLength: number, evidence?: string, boundary: CopyBoundary = {}) {
-  if (typeof next !== 'string') return;
-  const trimmed = next.trim();
-  if (!trimmed || trimmed === original.trim() || trimmed.length > maxLength || /[\r\n]/.test(trimmed)
-    || !safeModelCopy(trimmed, boundary)) return;
-  // Lock the whole fact-bearing clause so the same numeral cannot get a different sign, unit or building.
-  const facts = (text: string) => text.split(/[。！？；;\r\n]+|(?<=[.!?])\s+(?=\p{Lu})/u).map(clause => clause.trim()).filter(protectedClause);
-  if (!pitchPolarityMatches(trimmed, [original, evidence].filter(Boolean).join('\n'))) return;
-  const before = facts(original);
-  const after = facts(trimmed);
-  const supplied = new Set(evidence ? facts(evidence) : []);
-  let index = 0;
-  for (const clause of after) {
-    if (clause === before[index]) index++;
-    else if (pitchExplicitBoundMatches(clause, before[index] ?? '')) index++;
-    else if (!supplied.delete(clause)) return;
+const titleScope = /折算净有效租金|净有效租金|(?:季度|市场|成交|挂牌|表观)租金|业主报价|季度总面积|季度空置面积|可租面积|签约面积|楼内空置|季度空置率|工作日|建筑面积|使用面积|不?含税|全租期成本|模拟(?:报价|数据)|(?:已(?:经)?|实际)(?:批准|交付|签约)|\b(?:net effective rent|asking rent|transacted rent|gross floor area|net usable area|excluding tax|including tax|executed lease|simulated quotes?)\b/giu;
+const titleAssertion = /更(?:高|低|便宜|昂贵)|最低|最高|降幅|涨幅|优于|劣于|节省|省下|降至|涨至|已(?:调价|成交|完成|达标)|\b(?:lowest|highest|cheaper|pricier|savings?|better than|worse than)\b/iu;
+const propertyStatus = /租罄|满租|停租|破产|清盘|资不抵债|资金链断裂|入驻|承租|进驻|退租|解约|倒闭|停业|复业|法拍|重整|获得|(?:已|已经|目前|现已)(?:签约|售罄|出售|交付|开业)|\b(?:fully (?:let|leased|occupied)|sold out|bankrupt(?:cy)?|insolven(?:t|cy)|(?:has )?moved in|closed down|leased by|has leased|occupies|vacated)\b/iu;
+const titleReviewAction = /(?:核对|核查|核验|核实|复核|确认|梳理|关注|检查|查验|对照|比较|对比|看房|带看|实勘|\b(?:check|verify|review|compare|inspect|tour)\b)/iu;
+const titleFraming = /优先|首轮|接下来|本轮|本页|现场|看房前|看房|带看前|带看|实勘|首先|先|请|须|需|重点|要点|关键|核心|概要|概览|一览|对比|比选|比较|解读|简析|梳理|关注事项|关注|核对|核查|核验|核实|复核|确认|检查|查验|现状|数据|指标|表现|情况|安排|建议|取舍|方案|楼宇|租赁|作为|的|为|\b(?:first|before|tour|check|verify|review|compare|inspect|summary|overview|key|points|highlights|insights|metrics|figures|building|property|of|for|the|at|is|are)\b/giu;
+const dueDiligenceTopic = /^(?:同层(?:可租)?面积|连续(?:可租)?面积|连续(?:可租)?楼层|可租面积|交付(?:时间|日期|条件|标准|范围)?|楼层|可租单元|访客动线|报价|租金|空置率|免租(?:期|条件)?|物业费|装修条件|租赁条件|(?:consecutive|contiguous) (?:floors?|area|space)|(?:available|same[- ]floor) (?:area|space)|handover(?: (?:date|timing|condition|terms))?|lease terms|vacancy rate|rent)$/iu;
+const titlePhrase = (value: string) => normalizedClause(value).replace(/[^\p{L}\p{N}]/gu, '');
+
+function scopedOfficeTitle(value: string, source: string, names: readonly string[]) {
+  const subjects = (text: string) => names.filter(name => withKnownProperties(text, [name]) !== text.normalize('NFKC'));
+  const mentioned = subjects(value);
+  const lines = copyClauses(source).filter(part => {
+    const subjectsInPart = subjects(part);
+    return mentioned.every(name => subjectsInPart.includes(name)) || names.length === 1 && subjectsInPart.length === 0;
+  });
+  const normalized = lines.map(line => titlePhrase(withKnownProperties(line, names)));
+  const text = withKnownProperties(value, names);
+  const action = titleReviewAction.test(text);
+  return copyClauses(text).every(part => {
+    // Keep an existing assertion on its source subject as a whole. A collection
+    // of terms from separate clauses cannot establish a tenant or a leasing state.
+    if (normalized.includes(titlePhrase(part))) return true;
+    if (propertyStatus.test(part)) return false;
+    const { remainder } = measuredReferences(part);
+    const clauses = remainder.replace(titleFraming, ' ').split(/[与和及、，:：|()（）/]+|\band\b/iu);
+    return clauses.every(clause => {
+      const topic = titlePhrase(clause);
+      return !topic || action && dueDiligenceTopic.test(clause.trim()) || normalized.some(line => line.includes(topic));
+    });
+  });
+}
+
+/** A headline can summarize the current slide while its underlying facts stay intact. */
+export function refineTitleCopy(next: unknown, original: string, maxLength: number, evidence: string,
+  factLedger: VerifiedFactLedger, language?: PitchLanguage) {
+  if (typeof next !== 'string' || /[\r\n]/.test(next)) return;
+  const value = next.trim();
+  if (!value || value === original.trim() || value.length > maxLength || !safeModelCopy(value, { language })) return;
+  const source = [original, evidence].filter(Boolean).join('\n');
+  if (hasOfficialPitchWording(value) && !hasOfficialPitchWording(source)) return;
+  const withoutNames = withKnownProperties(value, factLedger.propertyNames);
+  const known = normalizedClause(source);
+  const scopes = new Set([...source.matchAll(titleScope)].map(([scope]) => normalizedClause(scope)));
+  const action = titleReviewAction.test(withoutNames);
+  if ([...withoutNames.matchAll(titleScope)].some(([scope]) => !scopes.has(normalizedClause(scope))
+    && !(action && dueDiligenceTopic.test(scope)))) return;
+  if ((titleAssertion.test(withoutNames) || qos.test(withoutNames) || upChange.test(withoutNames)
+    || downChange.test(withoutNames) || quantityRelation(withoutNames)) && !known.includes(normalizedClause(value))) return;
+  if ((factLedger.office || factLedger.propertyNames.length || officePitchContent.test(original))
+    && !scopedOfficeTitle(value, trustedCopyEvidence(source), factLedger.propertyNames)) return;
+  return ledgerCopy(value, source, factLedger, true) !== undefined ? value : undefined;
+}
+
+/** Validate edits against the original slot, never against another page's prose. */
+export function refineSentenceCopy(next: unknown, original: string, maxLength: number, evidence?: string, boundary: CopyBoundary = {}) {
+  if (typeof next !== 'string' || /[\r\n]/.test(next)) return;
+  const value = next.trim();
+  if (!value || value === original.trim()) return;
+  const backing = [original, evidence].filter(Boolean).join('\n');
+  const valid = (part: string) => safeModelCopy(part, boundary)
+    && !/^(?:待补充|数据待核验|带看核验|形成取舍|TBD)[。.!]?$/iu.test(part)
+    && pitchPolarityMatches(part, backing)
+    && groundedDocumentCopy(part, backing, boundary.language);
+  const repaired = repairPitchSentences(value, backing, valid);
+  if (!repaired || repaired.length > maxLength || repaired === original.trim()) return;
+  // A rewrite may move a figure, but cannot silently remove a measure or weaken a rule.
+  const remaining: string[] = repaired.normalize('NFKC').replace(/(?<=\d),(?=\d{3}\b)/g, '').match(/[+-]?\d+(?:\.\d+)?%?/g) ?? [];
+  for (const figure of original.normalize('NFKC').replace(/(?<=\d),(?=\d{3}\b)/g, '').match(/[+-]?\d+(?:\.\d+)?%?/g) ?? []) {
+    const index = remaining.indexOf(figure);
+    if (index < 0) return;
+    remaining.splice(index, 1);
   }
-  if (index === before.length) return trimmed;
+  if (!pitchPolarityMatches(original, repaired)) return;
+  return repaired;
+}
+
+/** Repair only a conflicting sentence. Never transplant a number across metrics, periods or subjects. */
+export function repairPitchSentences(value: string, evidence: string, valid: (text: string) => boolean) {
+  if (valid(value)) return value;
+  const split = (text: string) => text.split(/(?<=[。！？；;])|(?<=[.!?])(?=\s)|\r?\n/u).filter(part => part.trim());
+  const originals = split(evidence);
+  const numeric = /[+-]?\d+(?:[,.]\d+)*/gu;
+  const shape = (text: string) => text.normalize('NFKC').replace(numeric, '#').replace(/[\s。；;.!?！？:：]/gu, '').toLowerCase();
+  const parts = split(value);
+  const result = parts.flatMap(part => {
+    if (valid(part.trim())) return [part];
+    if (!/\d/u.test(part)) return [];
+    const matches = [...new Set(originals.map(line => line.trim()).filter(line =>
+      shape(line) === shape(part) && valid(line)))];
+    return matches.length === 1 ? [matches[0]] : [];
+  }).join('').trim();
+  return result && valid(result) ? result : undefined;
 }

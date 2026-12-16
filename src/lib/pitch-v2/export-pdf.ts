@@ -1,3 +1,4 @@
+import { safeTextWidth } from '@/src/lib/shared-intelligence/design/spec';
 import { pitchTextRuns, plainPitchText, slicePitchRuns } from './emphasis';
 import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -9,13 +10,16 @@ import {
   type PDFFont, type PDFPage,
 } from 'pdf-lib';
 import { createPitchRemoteImageBudget, preparePitchImageMark } from './export-pptx';
-import { preparePitchExportDeck } from './export-content';
+import { layoutPitchExportPage, preparePitchExportDeck, type PitchExportOptions } from './export-content';
 import { isAdvancedChart, layoutChartGraphic, pitchBarSeriesColor, pitchChartPointColor } from './commercial-graphics';
-import { layoutPitchPage, pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
-import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph, wrapPitchTitle } from './text-layout';
+import { pitchCanvas, pitchChartScale, pitchTypography, type PitchBox, type PitchMark, type PitchPage } from './themes';
+import { estimatePitchTextWidth, fitCompletePitchText, pitchTextLeading, wrapPitchParagraph } from './text-layout';
 import type { PitchDeck } from './types';
 import { pitchCopy } from './locale';
 import { paginatePitchTimelines } from './visual-audit';
+import { isMediaImageUrl } from '@/src/lib/media-library/urls';
+import { configuredPdfAdapter, findChrome } from '@/src/lib/pdf/wysiwygPdf';
+import { pitchSlideImages } from './image-source';
 
 const { width, height } = pitchCanvas;
 const color = (hex: string) => rgb(
@@ -75,38 +79,30 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
 
   function text(mark: TextMark) {
     const { box, bold, align } = mark;
-    const available = box.w - (bold ? .5 : .1);
+    const available = mark.fixedLines || mark.balanced ? safeTextWidth(box.w) : box.w - (bold ? .5 : .1);
     // Match the presentation line breaks unless the embedded font needs more room.
     const shared = mark.fixedLines || mark.balanced
       ? fitCompletePitchText(mark.text, available, box.h, mark.size, estimatePitchTextWidth, mark.balanced, mark.minSize ?? Math.min(12, mark.size))
       : undefined;
     const fit = shared?.fits && shared.lines.every(line => measure(line, shared.size) <= available)
       ? shared : fitCompletePitchText(mark.text, available, box.h, mark.size, measure, mark.balanced, mark.minSize ?? Math.min(12, mark.size));
-    const complete = fit.fits ? fit : undefined;
-    const size = complete ? complete.size : mark.size;
+    // A reserved width is a preference. Try the full box before refusing
+    // export, never discard the final lines or append an ellipsis.
+    const measured = fit.fits ? fit : fitCompletePitchText(mark.text, box.w - (bold ? .5 : .1), box.h,
+      mark.size, measure, mark.balanced, mark.minSize ?? Math.min(12, mark.size));
+    if (!measured.fits) throw Error('PITCH_TEXT_OVERFLOW');
+    const { size, lines } = measured;
     const leading = size * pitchTextLeading;
     const baseline = size * 1.02;
-    const maxLines = 1 + Math.floor((box.h - baseline - size * .19 + 1e-6) / leading);
-    if (maxLines < 1) return;
     const lineWidth = (line: string) => measure(line, size);
     const runs = pitchTextRuns(mark.text.replace(/\r\n?/g, '\n'));
     const plain = runs.map(run => run.text).join('');
-    const wrap = mark.balanced ? wrapPitchTitle : wrapPitchParagraph;
-    const lines = complete ? complete.lines : plain.split('\n').flatMap(line => wrap(line, available, lineWidth));
-    const clipped = !complete && lines.length > maxLines;
-    if (clipped) {
-      lines.length = maxLines;
-      const last = Array.from(lines[maxLines - 1]);
-      while (last.length && lineWidth(last.join('') + '…') > available) last.pop();
-      lines[maxLines - 1] = last.join('').trimEnd();
-    }
     page.pushOperators(pushGraphicsState(), rectangle(box.x, height - box.y - box.h, box.w, box.h), clip(), endPath());
     let start = 0;
     lines.forEach((line, i) => {
       const offset = plain.indexOf(line, start);
       const segments = slicePitchRuns(runs, offset, offset + line.length);
       start = offset + line.length;
-      if (clipped && i === lines.length - 1) segments.push({ text: '…' });
       const lineW = segments.reduce((total, run) => total + lineWidth(run.text), 0);
       let x = box.x + (align === 'center' ? (box.w - lineW) / 2 : align === 'right' ? box.w - lineW : 0);
       for (const run of segments) {
@@ -179,7 +175,9 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
     const { chart, box } = mark;
     const { palette, chartColors } = layout;
     const { min, max, unit } = pitchChartScale(chart);
-    const plot = { x: box.x + 48, y: box.y + 9, w: box.w - 57, h: box.h - 73 };
+    const axisWidth = Math.max(40, ...[min, max].map(value =>
+      Math.ceil(measure(value.toLocaleString('en-US'), pitchTypography.caption)) + 8));
+    const plot = { x: box.x + axisWidth + 8, y: box.y + 9, w: box.w - axisWidth - 17, h: box.h - 73 };
     const bottom = plot.y + plot.h;
     const step = plot.w / chart.categories.length;
     const position = (i: number) => plot.x + step * (i + .5);
@@ -193,7 +191,7 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
       const value = min + tick * unit;
       const top = y(value);
       line(plot.x, top, plot.x + plot.w, top, palette.line);
-      write(axisLabel(value), { x: box.x, y: top - 9, w: 40, h: 20 }, palette.secondary, labelSize, 'right');
+      write(axisLabel(value), { x: box.x, y: top - 9, w: axisWidth, h: 20 }, palette.secondary, labelSize, 'right');
     }
 
     chart.categories.forEach((category, i) => {
@@ -243,8 +241,22 @@ function pdfPainter(page: PDFPage, font: PDFFont, accent: string) {
   return { text, line, fill, surface, table, chart };
 }
 
-export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
-  const model = preparePitchExportDeck(deck);
+export async function exportPitchV2Pdf(deck: PitchDeck, options: PitchExportOptions = {}): Promise<Uint8Array> {
+  const model = preparePitchExportDeck(deck, options);
+  try {
+    // Avoid a second remote image budget when Chromium is absent.
+    if (model.slides.some(slide => pitchSlideImages(slide).some(media => media && isMediaImageUrl(media.src)))
+      && configuredPdfAdapter() === 'local_chrome') await findChrome();
+    const { printPitchDeck } = await import('./print-slides');
+    return await printPitchDeck(model, options);
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'CHROME_NOT_INSTALLED')) throw error;
+    return drawPitchPdf(deck, options);
+  }
+}
+
+export async function drawPitchPdf(deck: PitchDeck, options: PitchExportOptions = {}): Promise<Uint8Array> {
+  const model = preparePitchExportDeck(deck, options);
   const document = await PDFDocument.create();
   document.registerFontkit(pitchFontkit);
   document.setTitle(plainPitchText(model.title));
@@ -258,7 +270,7 @@ export async function exportPitchV2Pdf(deck: PitchDeck): Promise<Uint8Array> {
   let serif: { font: PDFFont; supported: Set<number> } | undefined;
   const remoteDeadline = createPitchRemoteImageBudget();
   for (const [index, slide] of paged.slides.entries()) {
-    const layout = layoutPitchPage(model, slide, index);
+    const layout = layoutPitchExportPage(model, slide, index, options);
     const page = document.addPage([width, height]);
     const draw = pdfPainter(page, font, layout.palette.accent);
     draw.fill({ x: 0, y: 0, w: width, h: height }, layout.palette.canvas);

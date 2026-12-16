@@ -4,6 +4,7 @@
  * Only loopback endpoints are accepted. Credentials/tokens never enter result artifacts.
  */
 import assert from 'node:assert/strict';
+import { installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
 import { leaseServiceBrowserBundle } from './lease-service-browser.mjs';
 import { verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -29,8 +30,8 @@ const superClient=createClient(settings.API_URL,settings.SERVICE_ROLE_KEY,{auth:
 const people=[],sources=[],liveSources=[];let server,browser;const app='http://127.0.0.1:3287';
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
 async function until(fn,label,timeout=90000){const start=Date.now();for(;;){if(await fn())return;if(Date.now()-start>timeout)throw new Error('Timed out: '+label);await pause(250);}}
-async function call(person,method='GET',body,headers={}){
- const response=await fetch(app+'/api/intelligence/lease-expiry',{method,headers:{...(person?{Authorization:'Bearer '+person.token}:{}),'Content-Type':'application/json',...headers},...(body?{body:JSON.stringify(body)}:{})});
+async function call(person,method='GET',body,headers={},sourceKind='history'){
+ const response=await fetch(app+'/api/intelligence/lease-expiry?source='+sourceKind,{method,headers:{...(person?{Authorization:'Bearer '+person.token}:{}),'Content-Type':'application/json',...headers},...(body?{body:JSON.stringify(body)}:{})});
  return {status:response.status,body:await response.json()};
 }
 async function freshPerson(role,label){
@@ -40,13 +41,57 @@ async function freshPerson(role,label){
  await db.query('update public.user_roles set role=$1,phone=$2,chinese_name=$3 where user_id=$4',[role,person.phone,'合成联调 '+label,person.id]);
  const client=createClient(settings.API_URL,settings.ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false}});const login=await client.auth.signInWithPassword({email,password});assert.equal(login.error,null);assert.ok(login.data.session?.access_token);
  person.client=client;person.token=login.data.session.access_token;person.sessionId=JSON.parse(Buffer.from(person.token.split('.')[1],'base64url')).session_id;
+ await db.query('update public.user_roles set session_id=$1 where user_id=$2',[person.sessionId,person.id]);
  assert.ok((await db.query('select id from auth.sessions where id=$1 and user_id=$2',[person.sessionId,person.id])).rowCount);return person;
 }
 async function source(label){const id=randomUUID();sources.push(id);await db.query(`insert into public.lease_transactions_history(id,source_uid,company,new_building,transaction_year,transaction_quarter,lease_term_months,period_source,source_file,source_sheet,source_row,source_lease_term_raw)
  values($1,$2,$3,'合成联调楼宇',extract(year from current_date)::int-5,'Q'||extract(quarter from current_date)::int,60,'info_date_inferred_same_year','synthetic.xlsx','联调',2,'60')`,[id,'f6-auth-'+id,'合成联调 '+label]);return id;}
 async function input(person,id,revision=0){const res=await call(person);assert.equal(res.status,200);const item=res.body.items.find(item=>item.source.id===id);assert.ok(item);return {source_kind:item.source_kind,source_id:id,expected_revision:revision,source_fingerprint:item.source_fingerprint,request_id:randomUUID(),status:'missing_info',notes:'合成核实：缺起租日和原件单位',evidence_reference:'合成原件第 2 行'};}
 async function persisted(id){return (await db.query(`select (select revision from public.lease_expiry_reviews where source_id=$1) revision,(select count(*)::int from public.lease_expiry_review_events where source_id=$1) events,(select count(*)::int from public.audit_logs where target_id=$1::text and action_type='LEASE_EXPIRY_REVIEW_SAVE') audits`,[id])).rows[0];}
-async function waitRpcLock(){await until(async()=>Boolean((await db.query("select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query like '%lease_expiry_review_save%' and pid<>pg_backend_pid() limit 1")).rowCount),'RPC row lock',10000);}
+async function waitRpcLock(){
+ // A non-superuser need not see PostgREST's query text to identify our blocker.
+ await until(async()=>Boolean((await db.query(`select 1 from pg_stat_activity
+   where datname=current_database() and $1=any(pg_blocking_pids(pid)) limit 1`,[blocker.processID])).rowCount),'RPC row lock',10000);
+}
+async function installLeaseFamily(){
+ // PG17 checks SET on custom placeholders at CREATE FUNCTION time (lines 203,
+ // 464, 470 and 476). Keep the original definer, function scope and audit guards.
+ const sql=(await migration('20261215063000')).trim();
+ assert.ok(sql.startsWith('begin;') && sql.endsWith('commit;'));
+ const parameters='app.quarterly_publish_rollback, app.lease_rpc_audit_handled';
+ const check=`select current_user as owner,
+   has_parameter_privilege(current_user,'app.quarterly_publish_rollback','SET') as rollback,
+   has_parameter_privilege(current_user,'app.lease_rpc_audit_handled','SET') as audit`;
+ const before=(await db.query(check)).rows[0];
+ if(before.rollback && before.audit) return db.query(sql);
+ assert.deepEqual(before,{owner:'postgres',rollback:false,audit:false});
+ // Only the dedicated local CLI stack. No parameter grant is ever committed
+ // or visible to another connection, including the three test connections.
+ const installer=new pg.Client({host:'127.0.0.1',port:55792,database:'postgres',
+   user:'supabase_admin',password:decodeURIComponent(dbUrl.password),connectionTimeoutMillis:5000});
+ await installer.connect();
+ try{
+  await installer.query('begin');
+  await installer.query("set local statement_timeout='15s'");
+  await installer.query(`grant set on parameter ${parameters} to postgres`);
+  await installer.query('set local role postgres');
+  await installer.query(sql.slice('begin;'.length,-'commit;'.length));
+  const guards=await installer.query(`select p.proname from pg_proc p
+    where p.pronamespace='public'::regnamespace and p.prosecdef and p.proowner=current_user::regrole
+      and p.proname in ('rollback_quarterly_publish_v1','revise_lease_transaction_v1',
+        'void_lease_transaction_v1','restore_lease_transaction_v1')
+      and (case when p.proname='rollback_quarterly_publish_v1' then 'app.quarterly_publish_rollback=off'
+             else 'app.lease_rpc_audit_handled=off' end)=any(p.proconfig)`);
+  assert.equal(new Set(guards.rows.map(row=>row.proname)).size,4,'Expected four postgres-owned, function-local guards');
+  await installer.query('reset role');
+  await installer.query(`revoke set on parameter ${parameters} from postgres`);
+  await installer.query('commit');
+ }catch(error){
+  await installer.query('rollback');
+  throw error;
+ }finally{await installer.end();}
+ assert.deepEqual((await db.query(check)).rows[0],before);
+}
 try{
  const version=(await db.query('select version() v')).rows[0].v;assert.match(version,/PostgreSQL 17\./);
  if(!(await db.query("select to_regclass('public.lease_expiry_reviews') r")).rows[0].r){
@@ -67,6 +112,21 @@ try{
  }
  if(!(await db.query("select 1 from information_schema.columns where table_schema='public' and table_name='lease_expiry_reviews' and column_name='source_kind'")).rowCount) await db.query(await load('supabase/migrations/20261111055947_lease_expiry_live_sources.sql'));
  if(!(await db.query("select to_regprocedure('public.lease_expiry_context_list(uuid,date,integer)') r")).rows[0].r) await db.query(await load('supabase/migrations/20261113054057_lease_expiry_context.sql'));
+ if(!(await db.query("select to_regclass('public.lease_transactions_active_v1') r")).rows[0].r){
+  await installLeasePrerequisites(db);
+  await installLeaseFamily();
+ }
+ const authPrivileges=(await db.query(`select
+   has_table_privilege('authenticated','auth.sessions','select') as sessions,
+   has_table_privilege('authenticated','auth.users','select') as users`)).rows[0];
+ assert.deepEqual(authPrivileges,{sessions:false,users:false},'Browser roles must not read GoTrue tables directly');
+ // Install lease search and the inbox table required by the production
+ // assignment RPCs. Other modules' notification producers are out of scope.
+ const searchSql=await migration('20261215143000');
+ const boundary=searchSql.indexOf('-- Trusted producers only.');
+ assert.ok(boundary>0);
+ await db.query(searchSql.slice(0,boundary)+'commit;');
+ await db.query(await migration('20261215213000'));
  await db.query("notify pgrst,'reload schema'");await pause(1500);
  const admin=await freshPerson('admin','admin-a'),other=await freshPerson('admin','admin-b'),editor=await freshPerson('editor','editor'),viewer=await freshPerson('viewer','viewer');
  pass('真实 Auth 登录与会话落库',{roles:['admin A','admin B','editor','viewer'],database:version});
@@ -81,11 +141,11 @@ try{
  assert.equal((await call(admin,'GET',null,{'X-Colliers-Impersonate-User':editor.id})).status,403);
  assert.equal((await call(admin,'POST',draft,{'X-Colliers-Impersonate-User':other.id})).status,403);
  pass('真实角色、匿名及用户模拟的读取／保存边界');
- await db.query("update lease_transactions_history set area_sqm=1250.5,industry='合成行业',sub_industry='合成子行业',sub_market='合成子市场' where id=$1",[id]);
+ await db.query("update lease_transactions_history set area_sqm=1250.5,face_rent=260,industry='合成行业',sub_industry='合成子行业',sub_market='合成子市场' where id=$1",[id]);
  for(const person of [null,editor,viewer,admin]){
-  const response=await fetch(app+'/api/lease-transactions/expiry',{headers:person?{Authorization:'Bearer '+person.token}:{}});
+  const response=await fetch(app+'/api/lease-transactions/expiry?source=history',{headers:person?{Authorization:'Bearer '+person.token}:{}});
   assert.equal(response.status,person===admin?200:person?403:401);
-  if(person===admin){const body=await response.json();assert.deepEqual(body.items.find(item=>item.source.id===id).details,{area_sqm:1250.5,industry:'合成行业',sub_industry:'合成子行业',sub_market:'合成子市场'});}
+  if(person===admin){const body=await response.json();assert.deepEqual(body.items.find(item=>item.source.id===id).details,{area_sqm:1250.5,face_rent:260,industry:'合成行业',sub_industry:'合成子行业',sub_market:'合成子市场'});}
  }
  pass('真实 Auth 和 PostgREST 详情读取、行业面积子市场字段及拒绝边界');
  await viewer.client.auth.updateUser({data:{role:'admin'}});assert.equal((await call(viewer)).status,403);
@@ -139,30 +199,41 @@ try{
   },browserUser.id);
   assert.equal(submitted.success,true,submitted.error);const liveId=submitted.data.id;liveSources.push(liveId);
   assert.equal(submitted.data.transaction_date,null);assert.equal(submitted.data.lease_term_months,3);
-  let live=(await call(browserUser)).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.ok(live);assert.equal(live.review,null);
+  const readLive=()=>call(browserUser,'GET',undefined,{},'live');
+  let live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.ok(live);assert.equal(live.review,null);
   assert.equal((await call(viewer)).status,403);
-  await page.goto(app+'/intelligence/lease-expiry');await page.waitForURL(app+'/lease-submission/expiry');
+  await page.goto(app+'/lease-submission/expiry');await page.waitForURL(app+'/lease-submission/expiry');
   await page.getByText('合成日常填报接入',{exact:true}).waitFor();
   assert.equal(await page.locator('form').count(),0);
   // Compatibility API still preserves prior notes; there is no write form in the new timeline.
   assert.equal((await call(browserUser,'POST',{source_kind:'live',source_id:liveId,expected_revision:0,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'合成日常成交的补充记录',evidence_reference:''})).status,200);
-  live=(await call(browserUser)).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
+  live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
   await page.addScriptTag({content:serviceBundle});
   const modified=await page.evaluate(async p=>window.F6ActualSubmission.updateTransaction(p.id,{lease_term_months:4},p.user,p.updatedAt),{id:liveId,user:browserUser.id,updatedAt:submitted.data.updated_at});assert.equal(modified.success,true,modified.error);
-  const changed=(await call(browserUser)).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.notEqual(changed.proxy_start,live.proxy_start);assert.equal(changed.source.lease_term_months,4);
-  assert.equal((await call(browserUser,'POST',{source_kind:'live',source_id:liveId,expected_revision:1,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'旧依据',evidence_reference:''})).status,409);
-  const removed=await page.evaluate(async id=>{const {error}=await window.F6ActualSubmission.getSupabaseClient().from('lease_transactions').delete().eq('id',id);return error?.message??null;},liveId);assert.equal(removed,null);
-  assert.ok(!(await call(browserUser)).body.items.some(item=>item.source.id===liveId&&item.source_kind==='live'));
-  await page.reload();await page.getByRole('table').waitFor();
+  const revisedId=modified.data.id;liveSources.push(revisedId);
+  assert.notEqual(revisedId,liveId);assert.equal(modified.data.supersedes_id,liveId);
+  const afterRevision=(await readLive()).body.items.filter(item=>item.source_kind==='live'&&[liveId,revisedId].includes(item.source.id));
+  assert.equal(afterRevision.length,1);
+  const [changed]=afterRevision;
+  assert.equal(changed.source.id,revisedId);assert.notEqual(changed.proxy_start,live.proxy_start);assert.equal(changed.source.lease_term_months,4);
+  assert.equal(changed.review.notes,'合成日常成交的补充记录');
+  assert.equal((await call(browserUser,'POST',{source_kind:'live',source_id:revisedId,expected_revision:1,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'旧依据',evidence_reference:''})).status,409);
+  const removed=await page.evaluate(async id=>{const {error}=await window.F6ActualSubmission.getSupabaseClient().rpc('void_lease_transaction_v1',{p_id:id,p_reason:'合成验收作废'});return error?.message??null;},revisedId);assert.equal(removed,null);
+  assert.ok(!(await readLive()).body.items.some(item=>[liveId,revisedId].includes(item.source.id)&&item.source_kind==='live'));
+  await page.reload();await page.getByText('未来六个月暂无可估算的到期记录。',{exact:true}).waitFor();
   assert.equal(await page.getByText('合成日常填报接入',{exact:true}).count(),0);
-  assert.equal((await db.query("select notes from public.lease_expiry_reviews where source_kind='live' and source_id=$1",[liveId])).rows[0].notes,'合成日常成交的补充记录');
-  assert.equal((await db.query("select count(*)::int n from public.lease_expiry_review_events where source_kind='live' and source_id=$1",[liveId])).rows[0].n,1);
-  pass('实际日常填报→只读时间图→兼容备注API→修改重算→删除退出且旧备注保留');
+  assert.equal((await db.query("select notes from public.lease_expiry_reviews where source_kind='live' and source_id=$1",[revisedId])).rows[0].notes,'合成日常成交的补充记录');
+  assert.equal((await db.query("select count(*)::int n from public.lease_expiry_review_events where source_kind='live' and source_id=$1",[revisedId])).rows[0].n,1);
+  pass('实际日常填报→只读时间图→兼容备注API→修订继承→作废退出且旧备注保留');
   const formResult=await verifyLeaseFormWorkflow({page,db,app,actorId:browserUser.id,dataClient:browserUser.client});pass('完整成交表单、重复确认、空白选填、编辑重算与断网重试',formResult);
-  for(const width of [1280,390]){await page.setViewportSize({width,height:900});await verifyLeaseExpiryNavigation({page,app,company:'合成联调 主要样本'});}
+  const timelineId=randomUUID();liveSources.push(timelineId);
+  const {rows:[history]}=await db.query('select transaction_year,transaction_quarter from public.lease_transactions_history where id=$1',[id]);
+  await db.query(`insert into public.lease_transactions(id,company,new_building,transaction_year,transaction_quarter,lease_term_months,submitter_id)
+    values($1,'合成联调 实时到期样本','合成联调楼宇',$2,$3,60,$4)`,[timelineId,history.transaction_year,history.transaction_quarter,browserUser.id]);
+  for(const width of [1280,390]){await page.setViewportSize({width,height:900});await verifyLeaseExpiryNavigation({page,app,company:'合成联调 实时到期样本'});}
   pass('租赁成交入口→时间图→返回成交，无编辑步骤');
   for(const width of [1280,390,320]){
-   await page.setViewportSize({width,height:900});await page.goto(app+'/lease-submission/expiry');
+   await page.setViewportSize({width,height:900});await page.goto(app+'/lease-submission/expiry?source=history');
    await page.getByText('合成联调 主要样本',{exact:true}).waitFor();
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    await page.screenshot({path:path.join(output,`f6-timeline-${width}.png`),fullPage:true});

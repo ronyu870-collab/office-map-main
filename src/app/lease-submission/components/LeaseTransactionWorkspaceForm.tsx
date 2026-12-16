@@ -1,10 +1,13 @@
 'use client';
 
 import * as React from 'react';
-import { useForm, type Resolver } from 'react-hook-form';
+import { useForm, useWatch, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertTriangle, Building2, CheckCircle2, ChevronRight, CircleHelp, Loader2, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, CircleHelp, Loader2, X } from 'lucide-react';
 
+import { demandNames } from '@/src/lib/system-config/schema';
+import { useSystemConfig } from '@/src/lib/system-config/client';
+import { leaseIndustryDictionary, type IndustryRow } from '../industryDictionary';
 import { leaseTransactionSchema, type LeaseTransactionFormData } from '../schemas/leaseTransactionSchema';
 import { monthlyRent, dbGradeToFormGrade, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from '../leaseEntryModel';
 import { buildLeaseTransactionChanges, type LeaseFieldChange } from '../leaseTransactionChangeHistory';
@@ -12,6 +15,7 @@ import { readLeasePaste, writeLeasePaste, setLeaseResume } from '../leaseResume'
 import { LeasePasteEntry } from './LeasePasteEntry';
 import { FormField } from './FormField';
 import { LeaseCompanyField } from './LeaseCompanyField';
+import { CompanyRegistryField } from './CompanyRegistryField';
 import { SearchableSelect } from '@/src/components/ui/SearchableSelect';
 import { SaveStatus, type SaveState } from '@/src/components/data-entry/SaveStatus';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
@@ -58,12 +62,13 @@ function Section({ title, children }: SectionProps) {
 }
 
 interface DuplicateDialogProps {
+  current: LeaseTransactionFormData;
   duplicates: LeaseTransaction[];
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-function DuplicateDialog({ duplicates, onCancel, onConfirm }: DuplicateDialogProps) {
+function DuplicateDialog({ current, duplicates, onCancel, onConfirm }: DuplicateDialogProps) {
   return (
     <Dialog
       open
@@ -71,14 +76,33 @@ function DuplicateDialog({ duplicates, onCancel, onConfirm }: DuplicateDialogPro
       title={<span className="flex items-center gap-2"><AlertTriangle size={16} className="text-amber-600" />发现疑似重复记录</span>}
       description="已有相似成交记录，请核对是否为同一笔交易。"
       size="lg"
-      footer={<><Button variant="secondary" onClick={onCancel}>返回检查</Button><Button onClick={onConfirm}>确认不是同一笔并提交</Button></>}
+      footer={<><Button variant="secondary" onClick={onCancel}>返回检查</Button><Button onClick={onConfirm}>仍要继续提交</Button></>}
     >
-        <div className="max-h-[45vh] overflow-auto">
-          <table className="w-full min-w-[700px] text-sm">
-            <thead className="sticky top-0 bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-text-secondary)]"><tr>{['提交人','企业','楼宇','面积','成交年份','成交季度','提交时间'].map((label) => <th key={label} className="border-b border-[var(--cd-color-border)] px-3 py-2 text-left font-semibold">{label}</th>)}</tr></thead>
-            <tbody>{duplicates.map((item, index) => <tr key={item.id ?? index} className="border-b border-[var(--cd-color-border)]"><td className="px-3 py-2 font-medium text-[var(--cd-color-brand)]">{item.submitter_name || '-'}</td><td className="px-3 py-2">{item.company || '-'}</td><td className="px-3 py-2">{item.new_building || '-'}</td><td className="px-3 py-2 tabular-nums">{item.area_sqm?.toLocaleString('zh-CN') || '-'}</td><td className="px-3 py-2 tabular-nums">{item.transaction_year || '-'}</td><td className="px-3 py-2">{item.transaction_quarter || '-'}</td><td className="px-3 py-2 text-[var(--cd-color-text-muted)]">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '-'}</td></tr>)}</tbody>
-          </table>
-        </div>
+      <div className="max-h-[50vh] divide-y divide-slate-200 overflow-auto text-sm">
+        {duplicates.map((item,index) => (
+          <section key={item.id ?? index} className="py-3 first:pt-0">
+            <p className="mb-2 font-medium text-amber-900">{item.reasons?.join(' · ')}</p>
+            <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+              <thead><tr className="border-b border-slate-200 text-[var(--cd-color-brand)]">
+                <th className="w-16 py-2"><span className="sr-only">字段</span></th>
+                <th className="pr-2 font-semibold">本次填写</th><th className="font-semibold">已有相似成交</th>
+              </tr></thead>
+              <tbody>{[
+                ['企业',current.company,item.company],
+                ['楼宇',current.new_building,item.new_building],
+                ['面积',current.area_sqm+' ㎡',item.area_sqm == null ? '—' : item.area_sqm+' ㎡'],
+                ['年份',current.transaction_year,item.transaction_year],
+                ['季度',current.transaction_quarter,item.transaction_quarter],
+              ].map(([label,left,right]) => <tr key={label} className="align-top">
+                <th className="pt-2 font-normal text-slate-600">{label}</th>
+                <td className="pr-2 pt-2 tabular-nums">{left || '—'}</td><td className="pt-2 tabular-nums">{right || '—'}</td>
+              </tr>)}</tbody>
+            </table>
+            <p className="mt-2 text-right text-xs text-slate-600">{[item.submitter_name,
+              item.created_at && new Date(item.created_at).toLocaleDateString('zh-CN')].filter(Boolean).join(' · ')}</p>
+          </section>
+        ))}
+      </div>
     </Dialog>
   );
 }
@@ -86,32 +110,38 @@ function DuplicateDialog({ duplicates, onCancel, onConfirm }: DuplicateDialogPro
 interface EditConfirmationDialogProps {
   recordLabel: string;
   changes: LeaseFieldChange[];
+  duplicateCheckUnavailable: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (reason:string) => void;
 }
 
-function EditConfirmationDialog({ recordLabel, changes, onCancel, onConfirm }: EditConfirmationDialogProps) {
+const duplicateCheckNotice = '查重服务暂不可用，可直接核对后提交';
+
+function EditConfirmationDialog({ recordLabel, changes, duplicateCheckUnavailable, onCancel, onConfirm }: EditConfirmationDialogProps) {
+  const [reason,setReason]=React.useState('');
   return (
     <Dialog
       open
       onOpenChange={(open) => { if (!open) onCancel(); }}
       title="确认保存修改？"
       size="lg"
-      footer={<><Button variant="secondary" onClick={onCancel}>返回修改</Button><Button onClick={onConfirm}>保存修改</Button></>}
+      footer={<><Button variant="secondary" onClick={onCancel}>返回修改</Button><Button onClick={()=>onConfirm(reason.trim())}>保存修改</Button></>}
     >
       <p className="mb-3 text-sm text-zinc-500">{recordLabel}</p>
+      {duplicateCheckUnavailable && <p role="status" className="mb-3 text-sm text-slate-700">{duplicateCheckNotice}</p>}
       <div className="max-h-[48vh] overflow-auto rounded-md border border-zinc-200 bg-white">
-        <div className="grid grid-cols-[minmax(100px,.8fr)_1fr_1fr] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-sm font-semibold text-zinc-400">
+        <div className="grid grid-cols-[minmax(78px,.8fr)_minmax(0,1fr)_minmax(0,1fr)] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-sm font-semibold text-zinc-400">
           <span>字段</span><span>修改前</span><span>修改后</span>
         </div>
         {changes.map((change) => (
-          <div key={change.key} className="grid grid-cols-[minmax(100px,.8fr)_1fr_1fr] border-b border-zinc-100 px-3 py-2.5 text-sm last:border-b-0">
+          <div key={change.key} className="grid grid-cols-[minmax(78px,.8fr)_minmax(0,1fr)_minmax(0,1fr)] border-b border-zinc-100 px-3 py-2.5 text-sm last:border-b-0">
             <span className="font-medium text-zinc-600">{change.label}</span>
             <span className="break-words pr-3 text-zinc-500">{change.beforeText}</span>
             <span className="break-words font-semibold text-zinc-900">{change.afterText}</span>
           </div>
         ))}
       </div>
+      <label className="mt-3 block text-sm">修改原因（选填）<textarea className="mt-1 block w-full rounded-md border p-2" maxLength={2000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
     </Dialog>
   );
 }
@@ -138,7 +168,11 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const [showNewLeaseDefinition, setShowNewLeaseDefinition] = React.useState(false);
   const newLeaseDefinitionId = React.useId();
   const { buildings, isLoading: buildingsLoading } = useBuildings({ revalidateOnMount: true, scope: userId });
-  const [industryMap, setIndustryMap] = React.useState<Record<string, string[]>>({});
+  const [industryRows, setIndustryRows] = React.useState<IndustryRow[]>([]);
+  const { industry_dictionary: industryConfig } = useSystemConfig();
+  const dictionary = React.useMemo(() => leaseIndustryDictionary(industryRows, industryConfig), [industryRows, industryConfig]);
+  const customAllowed = industryConfig.custom_sub_industry_allowed;
+  const demandOptions = industryConfig.demand_types?.filter(row => row.enabled).map(row => row.name) ?? [...demandNames];
   const [isCustomSubIndustry, setIsCustomSubIndustry] = React.useState(false);
   const [customSubIndustryText, setCustomSubIndustryText] = React.useState('');
   const [brokers, setBrokers] = React.useState<Array<{ user_id: string; name: string }>>([]);
@@ -164,12 +198,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   const [recentBuildings, setRecentBuildings] = React.useState<string[]>([]);
   const [duplicates, setDuplicates] = React.useState<LeaseTransaction[]>([]);
   const [showDuplicate, setShowDuplicate] = React.useState(false);
+  const [duplicateCheckUnavailable, setDuplicateCheckUnavailable] = React.useState(false);
   const [pendingEdit, setPendingEdit] = React.useState<{
     data: LeaseTransactionFormData;
     payload: LeaseTransaction;
     changes: LeaseFieldChange[];
   } | null>(null);
-  const [forceSubmit, setForceSubmit] = React.useState(false);
+  const [, setForceSubmit] = React.useState(false);
   const forceSubmitRef = React.useRef(false);
   const [submitState, setSubmitState] = React.useState<SaveState>('idle');
   const [submitMessage, setSubmitMessage] = React.useState('带 * 的字段为必填项');
@@ -193,7 +228,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     handleSubmit,
     formState: { errors, isSubmitting, dirtyFields },
     reset,
-    watch,
+    subscribe,
     setValue,
     getValues,
     setError,
@@ -204,19 +239,20 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     defaultValues: DEFAULTS,
   });
 
-  const demandType = watch('demand_type');
-  const selectedYear = watch('transaction_year');
-  const selectedIndustry = watch('industry');
-  const selectedSubMarket = watch('sub_market');
-  const selectedBuilding = watch('new_building');
-  const selectedOldBuilding = watch('old_address');
-  const { years: availableYears, quarters: availableQuarters } = React.useMemo(() => getAvailableLeasePeriods(new Date(), selectedYear), [selectedYear]);
+  const [demandType, selectedYear, selectedIndustry, selectedSubMarket, selectedBuilding, selectedOldBuilding,
+    selectedSubIndustry, selectedBuildingGrade, selectedOldSubMarket, selectedOldBuildingGrade, selectedQuarter] = useWatch({
+    control,
+    name: ['demand_type', 'transaction_year', 'industry', 'sub_market', 'new_building', 'old_address',
+      'sub_industry', 'building_grade', 'old_sub_market', 'old_building_grade', 'transaction_quarter'],
+  });
+  const { years: availableYears, quarters: availableQuarters } = React.useMemo(() => getAvailableLeasePeriods(new Date(), selectedYear, mode === 'edit' ? initialData : undefined), [selectedYear, mode, initialData]);
   const buildingOptions = React.useMemo(() => buildingChoices(buildings ?? []), [buildings]);
   const submarkets = React.useMemo(() => Array.from(new Set((buildings ?? []).map((building) => building.submarket).filter((value): value is string => Boolean(value)))).sort(), [buildings]);
-  const industryOptions = React.useMemo(() => Object.keys(industryMap).sort(), [industryMap]);
-  const subIndustryOptions = selectedIndustry ? industryMap[selectedIndustry] ?? [] : [];
+  const industryOptions = dictionary.names;
+  const subIndustryOptions = dictionary.options(selectedIndustry || '');
+  if (customAllowed && subIndustryOptions.length && !subIndustryOptions.includes('其他')) subIndustryOptions.push('其他');
   const canApplySuggestion = (field: 'industry' | 'sub_market', value: string) => field === 'industry'
-    ? !selectedIndustry && industryOptions.includes(value)
+    ? !selectedIndustry && !!dictionary.industryName(value)
     : !buildingLocked && !selectedSubMarket && submarkets.includes(value);
   const errorCount = Object.keys(errors).length;
   const dirtyCount = Object.keys(dirtyFields).length;
@@ -302,6 +338,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     if (!isOpen || !recentBuildingsKey) return;
     try {
       const stored: unknown = JSON.parse(window.localStorage.getItem(recentBuildingsKey) ?? '[]');
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Synchronize browser storage when the account changes.
       setRecentBuildings(Array.isArray(stored)
         ? stored.filter((value): value is string => typeof value === 'string').slice(0, 5) : []);
     } catch { setRecentBuildings([]); }
@@ -309,18 +346,32 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
   React.useEffect(() => {
     if (!isOpen) return;
-    void supabase.from('industry_classification').select('industry_level1,sub_industry').then(({ data }) => {
-      if (!data) return;
-      const map: Record<string, Set<string>> = {};
-      for (const row of data) {
-        if (!row.industry_level1 || !row.sub_industry) continue;
-        (map[row.industry_level1] ||= new Set()).add(row.sub_industry);
+    let cancelled = false;
+    const load = async () => {
+      const rows: IndustryRow[] = [];
+      for (;;) {
+        const { data, error, count } = await supabase.from('industry_classification')
+          .select('industry_level1,sub_industry,aliases,sort_order,is_active', { count: 'exact' })
+          .eq('is_active', true).order('sort_order').order('industry_level1').order('sub_industry').order('id')
+          .range(rows.length, rows.length + 499);
+        if (cancelled) return;
+        if (error || !data || count == null || (!data.length && rows.length < count)) throw new Error();
+        rows.push(...data);
+        if (rows.length === count) break;
+        if (rows.length > count) throw new Error();
       }
-      const normalized: Record<string, string[]> = {};
-      for (const [key, values] of Object.entries(map)) normalized[key] = Array.from(values).sort();
-      setIndustryMap(normalized);
+      setIndustryRows(rows);
+    };
+    void load().catch(() => {
+      if (cancelled) return;
+      setIndustryRows([]);
+      setSubmitErrorMessage('行业字典读取失败，请重新打开表单。');
     });
+    return () => { cancelled = true; };
+  }, [isOpen, industryConfig]);
 
+  React.useEffect(() => {
+    if (!isOpen) return;
     if (mode === 'create' && brokers.length === 0) {
       void getAllBrokers().then((list) => setBrokers(list.filter((broker) => broker.user_id !== userId))).catch((error) => console.error('获取业务员列表失败', error));
     }
@@ -340,6 +391,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     forceSubmitRef.current = false;
     setShowDuplicate(false);
     setDuplicates([]);
+    setDuplicateCheckUnavailable(false);
     setPendingEdit(null);
     setDraftSavedAt(null);
     setDraftHydrated(!readDraft);
@@ -388,6 +440,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       createInitializedRef.current = false;
       editInitializedRef.current = null;
       savedDraftSignatureRef.current = null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear the closed workspace before another deal opens.
       setShowLeaveConfirmation(false);
       setDraftHydrated(mode !== 'create');
       return;
@@ -407,11 +460,12 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setForceSubmit(false);
       forceSubmitRef.current = false;
       setShowDuplicate(false);
+      setDuplicateCheckUnavailable(false);
       setPendingEdit(null);
       setDraftHydrated(true);
       reset(mapLeaseRecordToFormDefaults(initialData));
-      const standardSubIndustries = initialData.industry ? industryMap[initialData.industry] ?? [] : [];
-      const customSubIndustry = Boolean(initialData.sub_industry && standardSubIndustries.length > 0 && !standardSubIndustries.includes(initialData.sub_industry));
+      const standardSubIndustries = dictionary.options(initialData.industry || '');
+      const customSubIndustry = Boolean(customAllowed && initialData.sub_industry && standardSubIndustries.length > 0 && !dictionary.resolve(initialData.industry || '', initialData.sub_industry));
       setIsCustomSubIndustry(customSubIndustry);
       setCustomSubIndustryText(customSubIndustry ? initialData.sub_industry || '' : '');
       // Saved rent values use the monthly basis, including low monthly rents.
@@ -463,7 +517,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       createInitializedRef.current = true;
       initializeCreate(true);
     }
-  }, [isOpen, mode, initialData, reset, buildings, industryMap, userId, initializeCreate, restoreUi]);
+  }, [isOpen, mode, initialData, reset, buildings, dictionary, customAllowed, userId, initializeCreate, restoreUi]);
 
   React.useEffect(() => {
     if (!isOpen || mode !== 'create' || !userId || draftHydrated) return;
@@ -528,14 +582,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
   React.useEffect(() => {
     if (!isOpen || !draftHydrated || submittedRecord) return;
-    const subscription = watch((_values, info) => {
-      if (!info.name) return;
+    return subscribe({ formState: { values: true }, callback: ({ name }) => {
+      if (!name) return;
       persistRecovery(draftSavedAt);
       setSubmitState((state) => state === 'saving' || state === 'submitting' || state === 'submitted' ? state : 'unsaved');
       setSubmitMessage('有未保存的草稿修改');
-    });
-    return () => subscription.unsubscribe();
-  }, [isOpen, mode, draftHydrated, watch, draftSavedAt, persistRecovery, submittedRecord]);
+    } });
+  }, [isOpen, mode, draftHydrated, subscribe, draftSavedAt, persistRecovery, submittedRecord]);
 
   const previousUi = React.useRef(currentDraftUiSignature);
   React.useEffect(() => {
@@ -546,6 +599,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     else if (draftSavedAt) persistRecovery(draftSavedAt, true);
     else { writeLeaseRecovery(userId, null, mode === 'edit' ? initialData?.id : undefined); setLeaseResume(userId, null); }
     if (currentDraftUiSignature === draftUiBaseline) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Match the save status to the recovered browser draft.
     setSubmitState((state) => state === 'saving' || state === 'submitting' || state === 'submitted' ? state : 'unsaved');
     setSubmitMessage('有未保存的草稿修改');
   }, [isOpen, mode, draftHydrated, draftUiBaseline, currentDraftUiSignature, hasUnsavedChanges, persistRecovery, draftSavedAt, userId, submittedRecord, initialData?.id]);
@@ -557,10 +611,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setValue('transaction_quarter', availableQuarters[availableQuarters.length - 1], { shouldDirty: true });
     }
   }, [selectedYear, availableQuarters, getValues, setValue]);
-
-  React.useEffect(() => {
-    if (dirtyCount > 0 && submitState === 'idle') setSubmitMessage(`已修改 ${dirtyCount} 个字段`);
-  }, [dirtyCount, submitState]);
 
   const saveDraft = React.useCallback(async () => {
     if (mode !== 'create' || !draftHydrated || !userId || operationRef.current) return false;
@@ -679,6 +729,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
   const findDuplicates = async (data: LeaseTransactionFormData) => {
     try {
+      setDuplicateCheckUnavailable(false);
       setSubmitState('saving');
       setSubmitMessage('正在检查疑似重复记录');
       const result: DuplicateCheckResult = await checkFuzzyDuplicate(
@@ -686,9 +737,10 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         data.new_building.trim(),
         data.area_sqm,
         data.transaction_quarter,
-        mode === 'edit' ? initialData?.id : undefined,
+        mode === 'edit' ? initialData?.family_id ?? initialData?.id : undefined,
         data.transaction_year,
       );
+      setDuplicateCheckUnavailable(result.unavailable === true);
       if (result.hasDuplicate && result.duplicates.length > 0) {
         setDuplicates(result.duplicates);
         setShowDuplicate(true);
@@ -697,9 +749,8 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         return true;
       }
       return false;
-    } catch (error) {
-      // Preserve existing business behavior: duplicate-check failure never blocks submission.
-      console.error('Duplicate check failed; continuing submission', error);
+    } catch {
+      setDuplicateCheckUnavailable(true);
       return false;
     }
   };
@@ -739,7 +790,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       rent_free_months: data.rent_free_months ?? null,
       effective_rent: monthlyRent(data.effective_rent, effectiveRentUnit),
       is_effective_rent_estimated: data.is_effective_rent_estimated === true,
-      transaction_date: mode === 'edit' ? initialData?.transaction_date ?? null : null,
+      transaction_date: mode === 'edit' ? data.transaction_date || null : null,
       transaction_year: data.transaction_year,
       transaction_quarter: data.transaction_quarter,
       remarks: data.remarks?.trim() || null,
@@ -755,15 +806,16 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     operationRef.current = 'submitting';
     setSubmitErrorMessage(null);
     setSubmitState('submitting');
-    setSubmitMessage(mode === 'edit' ? '正在更新成交记录' : '正在写入成交记录');
+    setSubmitMessage(mode === 'edit' ? '正在更新成交记录' : '正在保存成交记录');
 
     try {
       const result = mode === 'edit' && initialData?.id
-        ? await updateTransaction(initialData.id, payload, userId, initialData.updated_at)
+        ? await updateTransaction(initialData.id, initialData.transaction_date && !payload.transaction_date
+          ? {...payload, transaction_date:''} : payload, userId, initialData.updated_at)
         : await submitTransaction(payload);
       if (!result.success || !result.data) {
         setSubmitState('error');
-        setSubmitMessage(result.error || '数据库写入失败');
+        setSubmitMessage(result.error || '成交记录未保存，请重试。');
         setSubmitErrorMessage(result.error || '提交失败，请重试。');
         return;
       }
@@ -782,7 +834,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         }
       }
 
-      logAction(userId, 'SUBMIT_LEASE_TRANSACTION', {
+      if (mode === 'create') logAction(userId, 'SUBMIT_LEASE_TRANSACTION', {
         mode,
         recordId: result.data.id,
         company: data.company,
@@ -814,14 +866,26 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
   };
 
   const submitValidated = async (data: LeaseTransactionFormData) => {
+    if (!demandOptions.includes(data.demand_type)) {
+      setError('demand_type', { type: 'validate', message: '该需求类型已停用，请重新选择。' });
+      return;
+    }
     if (!validateRentRelationship(data)) return;
     if (mode === 'create' && isOnBehalf && !behalfUserId) {
       setSubmitErrorMessage('选择“代他人填报”后，必须选择被代报人。');
       return;
     }
-    if (!forceSubmitRef.current && await findDuplicates(data)) return;
-
     const payload = buildPayload(data);
+    const unchanged = mode === 'edit' && initialData?.industry === payload.industry && initialData?.sub_industry === payload.sub_industry;
+    if (!unchanged) {
+      const classification = dictionary.resolve(payload.industry ?? '', payload.sub_industry ?? '', isCustomSubIndustry);
+      if (!classification) {
+        setSubmitErrorMessage('请选择当前可用的行业和所属子行业。');
+        return;
+      }
+      Object.assign(payload, classification);
+    }
+    if (!forceSubmitRef.current && await findDuplicates(data)) return;
 
     if (mode === 'edit' && initialData) {
       const changes = buildLeaseTransactionChanges(initialData, payload);
@@ -834,6 +898,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         return;
       }
 
+      // Ownership is never editable. Preserve older unreported dates unless explicitly cleared.
+      payload.submitter_id=initialData.submitter_id;
+      payload.submitter_name=initialData.submitter_name;
       setPendingEdit({ data, payload, changes });
       setSubmitState('idle');
       setSubmitMessage(`待确认 ${changes.length} 项修改`);
@@ -876,6 +943,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 <div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-3 py-2"><dt className="text-slate-600">成交面积</dt><dd className="tabular-nums text-slate-900">{submittedRecord.area_sqm == null ? '—' : `${submittedRecord.area_sqm.toLocaleString('zh-CN')} ㎡`}</dd></div>
                 <div className="grid grid-cols-[5rem_minmax(0,1fr)] gap-3 py-2"><dt className="text-slate-600">成交时间</dt><dd className="tabular-nums text-slate-900">{[submittedRecord.transaction_year, submittedRecord.transaction_quarter].filter(Boolean).join(' ') || '—'}</dd></div>
               </dl>
+              {duplicateCheckUnavailable && <p role="status" className="mt-3 text-sm text-slate-700">本次查重服务暂不可用，可在记录列表核对。</p>}
               <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
                 {mode === 'create' && <Button variant="secondary" size="sm" onClick={continueAdding}>继续新增 <ChevronRight size={13} /></Button>}
                 <Button size="sm" onClick={onClose}>返回记录列表</Button>
@@ -894,7 +962,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         <div className="shrink-0 border-b border-slate-200 bg-[#f8fafc] px-4 py-3 sm:px-5">
           <div className="flex items-center justify-between gap-3">
             <h2 id="lease-entry-title" className="truncate text-sm font-semibold text-slate-900">{mode === 'edit' ? '编辑成交记录' : '新增成交记录'}</h2>
-            <div className="flex items-center gap-2">{draftHydrated && (!draftReadFailed || submitState !== 'idle') && <SaveStatus state={submitState} message={submitMessage} savedAt={draftSavedAt} className="hidden" />}<button type="button" onClick={requestClose} disabled={busy} className="rounded-[var(--cd-radius-md)] p-2 text-[var(--cd-color-text-muted)] transition hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50" aria-label="关闭填报"><X size={17} /></button></div>
+            <div className="flex items-center gap-2">{draftHydrated && (!draftReadFailed || submitState !== 'idle') && <SaveStatus state={submitState} message={dirtyCount > 0 && submitState === 'idle' ? '已修改 ' + dirtyCount + ' 个字段' : submitMessage} savedAt={draftSavedAt} className="hidden" />}<button type="button" onClick={requestClose} disabled={busy} className="rounded-[var(--cd-radius-md)] p-2 text-[var(--cd-color-text-muted)] transition hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50" aria-label="关闭填报"><X size={17} /></button></div>
           </div>
         </div>
 
@@ -949,16 +1017,24 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                     <LeaseCompanyField key={userId} control={control} enabled={draftHydrated}
                       canApplySuggestion={canApplySuggestion}
                       applySuggestion={(field, value) => {
-                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, value, { shouldDirty: true, shouldValidate: true });
+                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, field === 'industry' ? dictionary.industryName(value) : value, { shouldDirty: true, shouldValidate: true });
                       }} />
                   ) : (
                     <FormField name="company" label="企业名称" type="text" placeholder="请输入企业名称" register={register} error={errors.company} required />
                   )}
                 </div>
-                <FormField name="suspected_company_fullname" label="疑似企业全称" type="text" placeholder="可选" register={register} error={errors.suspected_company_fullname} />
+                <CompanyRegistryField key={userId} control={control} enabled={draftHydrated} />
                 <FormField name="enterprise_type" label="企业类型" type="select" options={['央国企','外企','民企','其他']} register={register} control={control} error={errors.enterprise_type} required />
-                <FormField name="industry" label="所属行业" type="select" options={industryOptions} register={register} control={control} error={errors.industry} required />
-                <div><label className="mb-1 block text-sm font-medium text-zinc-600">所属子行业 *</label><SearchableSelect value={isCustomSubIndustry ? '其他' : (watch('sub_industry') || '')} onChange={(value) => { setValue('sub_industry', value, { shouldDirty: true, shouldValidate: true }); setIsCustomSubIndustry(value === '其他'); if (value !== '其他') setCustomSubIndustryText(''); }} options={subIndustryOptions} placeholder={selectedIndustry ? '请选择' : '先选择行业'} disabled={!selectedIndustry} />{isCustomSubIndustry && <input type="text" value={customSubIndustryText} onChange={(event) => setCustomSubIndustryText(event.target.value)} placeholder="填写具体子行业（可留空）" className="mt-1.5 min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" />}{errors.sub_industry && <p className="mt-1 text-sm text-rose-600">{errors.sub_industry.message}</p>}</div>
+                <FormField name="industry" label="所属行业" type="select" options={industryOptions} matches={(option, query) => dictionary.matchesIndustry(option.value, query)} register={register} control={control} error={errors.industry} required />
+                <div>
+                  <label htmlFor="sub_industry" className="mb-1 block text-sm font-medium text-zinc-600">所属子行业 *</label>
+                  <SearchableSelect id="sub_industry" value={customAllowed && isCustomSubIndustry ? '其他' : (selectedSubIndustry || '')} onChange={(value) => {
+                      setValue('sub_industry', value, { shouldDirty: true, shouldValidate: true });
+                      setIsCustomSubIndustry(customAllowed && value === '其他');
+                      if (value !== '其他') setCustomSubIndustryText('');
+                    }}
+                    options={subIndustryOptions}
+                    matches={(option, query) => dictionary.matches(selectedIndustry, option.value, query)} placeholder={selectedIndustry ? '请选择' : '先选择行业'} disabled={!selectedIndustry} />{customAllowed && isCustomSubIndustry && <input type="text" value={customSubIndustryText} onChange={(event) => setCustomSubIndustryText(event.target.value)} placeholder="填写具体子行业（可留空）" className="mt-1.5 min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" />}{errors.sub_industry && <p className="mt-1 text-sm text-rose-600">{errors.sub_industry.message}</p>}</div>
                 <FormField name="demand_type" label="需求类型" labelAction={
                   <button type="button" aria-label="新租定义" aria-expanded={showNewLeaseDefinition} aria-controls={newLeaseDefinitionId} onClick={() => setShowNewLeaseDefinition(open => !open)} className="flex size-6 items-center justify-center rounded text-slate-600 hover:bg-slate-200 focus-visible:outline-2 focus-visible:outline-[#003e7e] pointer-coarse:size-11">
                     <CircleHelp size={15} aria-hidden="true" />
@@ -967,7 +1043,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                   <p id={newLeaseDefinitionId} hidden={!showNewLeaseDefinition} className="mb-2 text-sm text-slate-700">
                     新租指企业此前的办公项目未出现在高力监测的甲乙级写字楼和产业园项目中。
                   </p>
-                } type="select" options={['新租','搬迁','扩租','续租','未知']} register={register} control={control} error={errors.demand_type} required />
+                } type="select" options={demandOptions} register={register} control={control} error={errors.demand_type} required />
                 {demandType === '搬迁' && <FormField name="relocation_area_change" label="搬迁面积变化" type="select" options={['缩减面积','扩大面积','面积不变','未知']} register={register} control={control} error={errors.relocation_area_change} required />}
               </div>
             </Section>
@@ -976,9 +1052,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <div className="sm:col-span-2 lg:col-span-1"><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="new_building">交易楼宇 *</label>{buildingsLoading ? <div className="min-h-9 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-sm text-zinc-400">正在加载楼宇列表…</div> : manualBuilding ? <input {...register('new_building')} id="new_building" className="min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" placeholder="手动输入楼宇名称" /> : <SearchableSelect id="new_building" listPlacement="inline" value={uniqueNamedBuilding(buildings ?? [], selectedBuilding || '')?.id || ''} onChange={(value) => selectBuilding(value)} options={buildingOptions} matches={matchesBuildingChoice} locked={buildingLocked} onClear={() => clearBuilding()} placeholder="搜索楼宇名称…" />}{!manualBuilding ? <button type="button" onClick={() => enableManual()} className="mt-1 text-sm font-medium text-[#003e7e]">未匹配到？手动录入</button> : <button type="button" onClick={() => clearBuilding()} className="mt-1 text-sm font-medium text-[#003e7e]">返回实体选择</button>}{errors.new_building && <p className="mt-1 text-sm text-rose-600">{errors.new_building.message}</p>}</div>
                 {recentBuildings.length > 0 && !manualBuilding && !buildingLocked && <div className="sm:col-span-2 lg:col-span-2"><span className="mb-1 block text-sm font-medium text-zinc-400">最近使用</span><div className="flex flex-wrap gap-1">{recentBuildings.filter(name => uniqueNamedBuilding(buildings ?? [], name)).map((name) => <button key={name} type="button" onClick={() => { const match = uniqueNamedBuilding(buildings ?? [], name); if (match) selectBuilding(match.id); }} className="max-w-52 truncate rounded-[4px] border border-zinc-200 bg-zinc-50 px-2 py-1 text-sm text-zinc-600 hover:border-[#003e7e]/30 hover:text-[#003e7e]">{name}</button>)}</div></div>}
-                <div><label className="mb-1 block text-sm font-medium text-zinc-600">子市场 *</label>{buildingLocked ? <input {...register('sub_market')} id="sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={watch('sub_market') || ''} onChange={(value) => setValue('sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}{errors.sub_market && <p className="mt-1 text-sm text-rose-600">{errors.sub_market.message}</p>}</div>
+                <div><label className="mb-1 block text-sm font-medium text-zinc-600">子市场 *</label>{buildingLocked ? <input {...register('sub_market')} id="sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={selectedSubMarket || ''} onChange={(value) => setValue('sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}{errors.sub_market && <p className="mt-1 text-sm text-rose-600">{errors.sub_market.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">区域 *</label><input {...register('district')} id="district" readOnly={buildingLocked} className={`min-h-9 w-full rounded-md border px-2.5 text-sm outline-none focus:border-[#003e7e] ${buildingLocked ? 'border-zinc-200 bg-zinc-50 text-zinc-600' : 'border-zinc-300 bg-white'}`} placeholder="如：朝阳区" />{errors.district && <p className="mt-1 text-sm text-rose-600">{errors.district.message}</p>}</div>
-                <div><label className="mb-1 block text-sm font-medium text-zinc-600">楼宇等级 *</label>{buildingLocked ? <input {...register('building_grade')} id="building_grade" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={watch('building_grade') || ''} onChange={(value) => setValue('building_grade', value as LeaseTransactionFormData['building_grade'], { shouldDirty: true, shouldValidate: true })} options={['甲级','乙级','产业园','其他']} placeholder="请选择" />}{errors.building_grade && <p className="mt-1 text-sm text-rose-600">{errors.building_grade.message}</p>}</div>
+                <div><label className="mb-1 block text-sm font-medium text-zinc-600">楼宇等级 *</label>{buildingLocked ? <input {...register('building_grade')} id="building_grade" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm text-zinc-600" /> : <SearchableSelect value={selectedBuildingGrade || ''} onChange={(value) => setValue('building_grade', value as LeaseTransactionFormData['building_grade'], { shouldDirty: true, shouldValidate: true })} options={['甲级','乙级','产业园','其他']} placeholder="请选择" />}{errors.building_grade && <p className="mt-1 text-sm text-rose-600">{errors.building_grade.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">楼座 *</label><div className="flex gap-1.5"><input {...register('floor_info')} id="floor_info" disabled={floorInfoUnknown} className="min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2.5 text-sm disabled:bg-zinc-100" placeholder={floorInfoUnknown ? '未知' : '如：A座'} /><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={floorInfoUnknown} onChange={(event) => { setFloorInfoUnknown(event.target.checked); setValue('floor_info', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label></div>{errors.floor_info && <p className="mt-1 text-sm text-rose-600">{errors.floor_info.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600">楼层 *</label><div className="flex gap-1.5"><input {...register('floor')} id="floor" disabled={floorUnknown} className="min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2.5 text-sm disabled:bg-zinc-100" placeholder={floorUnknown ? '未知' : '如：15'} /><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={floorUnknown} onChange={(event) => { setFloorUnknown(event.target.checked); setValue('floor', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label></div>{errors.floor && <p className="mt-1 text-sm text-rose-600">{errors.floor.message}</p>}</div>
               </div>
@@ -986,9 +1062,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
             {demandType === '搬迁' && <Section title="原址信息"><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="old_address">原址楼宇 *</label>{oldAddressUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : manualOldBuilding ? <input {...register('old_address')} id="old_address" className="min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm" placeholder="手动输入原址楼宇" /> : <SearchableSelect id="old_address" listPlacement="inline" value={uniqueNamedBuilding(buildings ?? [], selectedOldBuilding || '')?.id || ''} onChange={(value) => selectBuilding(value, true)} options={buildingOptions} matches={matchesBuildingChoice} locked={oldBuildingLocked} onClear={() => clearBuilding(true)} placeholder="搜索原址楼宇…" />}<div className="mt-1 flex items-center justify-between gap-2"><button type="button" disabled={oldAddressUnknown} onClick={() => manualOldBuilding ? clearBuilding(true) : enableManual(true)} className="text-sm font-medium text-[#003e7e] disabled:text-zinc-300">{manualOldBuilding ? '返回实体选择' : '手动录入'}</button><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldAddressUnknown} onChange={(event) => { const checked = event.target.checked; setOldAddressUnknown(checked); setValue('old_address', checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); if (checked && !getValues('old_district')) { setOldDistrictUnknown(true); setValue('old_district', '未知', { shouldDirty: true }); } }} />未知</label></div>{errors.old_address && <p className="mt-1 text-sm text-rose-600">{errors.old_address.message}</p>}</div>
-              <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址子市场 *</label>{oldSubmarketUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : oldBuildingLocked ? <input {...register('old_sub_market')} id="old_sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : <SearchableSelect value={watch('old_sub_market') || ''} onChange={(value) => setValue('old_sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}<label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldSubmarketUnknown} onChange={(event) => { setOldSubmarketUnknown(event.target.checked); setValue('old_sub_market', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label>{errors.old_sub_market && <p className="mt-1 text-sm text-rose-600">{errors.old_sub_market.message}</p>}</div>
+              <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址子市场 *</label>{oldSubmarketUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : oldBuildingLocked ? <input {...register('old_sub_market')} id="old_sub_market" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : <SearchableSelect value={selectedOldSubMarket || ''} onChange={(value) => setValue('old_sub_market', value, { shouldDirty: true, shouldValidate: true })} options={submarkets} placeholder="请选择" />}<label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldSubmarketUnknown} onChange={(event) => { setOldSubmarketUnknown(event.target.checked); setValue('old_sub_market', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label>{errors.old_sub_market && <p className="mt-1 text-sm text-rose-600">{errors.old_sub_market.message}</p>}</div>
               <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址区域 *</label><div className="flex gap-1.5"><input {...register('old_district')} id="old_district" disabled={oldDistrictUnknown} readOnly={oldBuildingLocked} className="min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2.5 text-sm disabled:bg-zinc-100" placeholder="如：朝阳区" /><label className="flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldDistrictUnknown} onChange={(event) => { setOldDistrictUnknown(event.target.checked); setValue('old_district', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label></div>{errors.old_district && <p className="mt-1 text-sm text-rose-600">{errors.old_district.message}</p>}</div>
-              <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址等级 *</label>{oldGradeUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : oldBuildingLocked ? <input {...register('old_building_grade')} id="old_building_grade" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : <SearchableSelect value={watch('old_building_grade') || ''} onChange={(value) => setValue('old_building_grade', value as LeaseTransactionFormData['old_building_grade'], { shouldDirty: true, shouldValidate: true })} options={['甲级','乙级','产业园','其他']} placeholder="请选择" />}<label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldGradeUnknown} onChange={(event) => { setOldGradeUnknown(event.target.checked); setValue('old_building_grade', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label>{errors.old_building_grade && <p className="mt-1 text-sm text-rose-600">{errors.old_building_grade.message}</p>}</div>
+              <div><label className="mb-1 block text-sm font-medium text-zinc-600">原址等级 *</label>{oldGradeUnknown ? <input value="未知" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : oldBuildingLocked ? <input {...register('old_building_grade')} id="old_building_grade" readOnly className="min-h-9 w-full rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-sm" /> : <SearchableSelect value={selectedOldBuildingGrade || ''} onChange={(value) => setValue('old_building_grade', value as LeaseTransactionFormData['old_building_grade'], { shouldDirty: true, shouldValidate: true })} options={['甲级','乙级','产业园','其他']} placeholder="请选择" />}<label className="mt-1 flex items-center gap-1 text-sm text-zinc-500"><input type="checkbox" checked={oldGradeUnknown} onChange={(event) => { setOldGradeUnknown(event.target.checked); setValue('old_building_grade', event.target.checked ? '未知' : '', { shouldDirty: true, shouldValidate: true }); }} />未知</label>{errors.old_building_grade && <p className="mt-1 text-sm text-rose-600">{errors.old_building_grade.message}</p>}</div>
             </div></Section>}
 
             <Section title="成交核心数据">
@@ -1004,18 +1080,23 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
 
             <Section title="时间与备注">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {mode==='edit'&&<label className="block text-sm font-medium text-zinc-700">成交日期
+                  <input type="date" className="mt-1 block min-h-10 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2" aria-invalid={!!errors.transaction_date} {...register('transaction_date')}/>
+                  {errors.transaction_date && <span role="alert" className="text-sm text-rose-700">{errors.transaction_date.message}</span>}
+                </label>}
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_year">成交年份 *</label><SearchableSelect id="transaction_year" aria-invalid={Boolean(errors.transaction_year)} aria-describedby={errors.transaction_year ? 'transaction_year-error' : undefined} value={String(selectedYear || '')} onChange={(value) => setValue('transaction_year', Number(value), { shouldDirty: true, shouldValidate: true })} options={availableYears.map((year) => ({ value: String(year), label: String(year) }))} placeholder="年份" />{errors.transaction_year && <p id="transaction_year-error" className="mt-1 text-sm text-rose-600">{errors.transaction_year.message}</p>}</div>
-                <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_quarter">成交季度 *</label><SearchableSelect id="transaction_quarter" aria-invalid={Boolean(errors.transaction_quarter)} aria-describedby={errors.transaction_quarter ? 'transaction_quarter-error' : undefined} value={watch('transaction_quarter') || ''} onChange={(value) => setValue('transaction_quarter', value, { shouldDirty: true, shouldValidate: true })} options={availableQuarters} placeholder="季度" disabled={!selectedYear} />{errors.transaction_quarter && <p id="transaction_quarter-error" className="mt-1 text-sm text-rose-600">{errors.transaction_quarter.message}</p>}</div>
+                <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_quarter">成交季度 *</label><SearchableSelect id="transaction_quarter" aria-invalid={Boolean(errors.transaction_quarter)} aria-describedby={errors.transaction_quarter ? 'transaction_quarter-error' : undefined} value={selectedQuarter || ''} onChange={(value) => setValue('transaction_quarter', value, { shouldDirty: true, shouldValidate: true })} options={availableQuarters} placeholder="季度" disabled={!selectedYear} />{errors.transaction_quarter && <p id="transaction_quarter-error" className="mt-1 text-sm text-rose-600">{errors.transaction_quarter.message}</p>}</div>
                 <div className="sm:col-span-2 lg:col-span-2"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
               </div>
             </Section>
 
             </fieldset>
           </div>
+          {duplicateCheckUnavailable && !pendingEdit && <p role="status" className="shrink-0 bg-white px-4 py-2 text-sm text-slate-700 sm:px-5">{duplicateCheckNotice}</p>}
           <DataEntryToolbar className="shrink-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11" leading={errorCount ? <div className="text-sm font-semibold text-rose-700">{errorCount} 个字段需要检查</div> : undefined}>
             <Button type="button" variant="secondary" size="sm" onClick={requestClose} disabled={busy}>取消</Button>
             {mode === 'create' && <Button type="button" variant="secondary" size="sm" onClick={() => { void saveDraft(); }} disabled={!draftHydrated || isSubmitting || submitState === 'saving' || submitState === 'submitting'}>{submitState === 'saving' && <Loader2 size={13} className="animate-spin" />}保存草稿</Button>}
-            <Button type="submit" size="sm" disabled={isSubmitting || submitState === 'saving' || submitState === 'submitting' || !draftHydrated}>{(isSubmitting || submitState === 'submitting') && <Loader2 size={13} className="animate-spin" />}{submitState === 'submitting' ? '提交中…' : mode === 'edit' ? '更新记录' : '提交记录'}</Button>
+            <Button type="submit" size="sm" disabled={isSubmitting || submitState === 'saving' || submitState === 'submitting' || !draftHydrated}>{(isSubmitting || submitState === 'submitting') && <Loader2 size={13} className="animate-spin" />}{submitState === 'submitting' ? '提交中…' : submitError && submitState === 'error' && !errorCount ? '重试' : mode === 'edit' ? '更新记录' : '提交记录'}</Button>
           </DataEntryToolbar>
         </form>
       </aside>
@@ -1039,12 +1120,13 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         <p className="text-sm text-[var(--cd-color-text-secondary)]">{mode === 'create' ? '关闭会丢失尚未保存的修改，已保存的云端草稿仍会保留。' : '关闭会丢失本次修改，正式成交记录保持原样。'}</p>
         {submitError && <ValidationMessage severity="error">{submitError}</ValidationMessage>}
       </Dialog>
-      {showDuplicate && <DuplicateDialog duplicates={duplicates} onCancel={() => { setShowDuplicate(false); setForceSubmit(false); forceSubmitRef.current = false; setSubmitState(mode === 'create' ? 'unsaved' : 'idle'); }} onConfirm={() => { setShowDuplicate(false); setForceSubmit(true); forceSubmitRef.current = true; void handleSubmit(submitValidated, (formErrors) => { setForceSubmit(false); forceSubmitRef.current = false; invalidSubmit(formErrors); })(); }} />}
+      {showDuplicate && <DuplicateDialog current={getValues()} duplicates={duplicates} onCancel={() => { setShowDuplicate(false); setForceSubmit(false); forceSubmitRef.current = false; setSubmitState(mode === 'create' ? 'unsaved' : 'idle'); }} onConfirm={() => { setShowDuplicate(false); setForceSubmit(true); forceSubmitRef.current = true; void handleSubmit(submitValidated, (formErrors) => { setForceSubmit(false); forceSubmitRef.current = false; invalidSubmit(formErrors); })(); }} />}
 
       {pendingEdit && (
         <EditConfirmationDialog
           recordLabel={`${initialData?.company || '成交记录'} · ${initialData?.new_building || '未标记楼宇'}`}
           changes={pendingEdit.changes}
+          duplicateCheckUnavailable={duplicateCheckUnavailable}
           onCancel={() => {
             setPendingEdit(null);
             setForceSubmit(false);
@@ -1052,8 +1134,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             setSubmitState('idle');
             setSubmitMessage('已返回编辑，可继续调整');
           }}
-          onConfirm={() => {
+          onConfirm={(reason) => {
             const pending = pendingEdit;
+            if (reason) pending.payload.modification_reason=reason;
             setPendingEdit(null);
             setForceSubmit(false);
             forceSubmitRef.current = false;

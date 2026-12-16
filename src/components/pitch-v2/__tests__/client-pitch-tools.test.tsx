@@ -72,7 +72,7 @@ it('匿名心跳记录可见停留和翻页，失败不影响翻页', () => {
   expect(events).toEqual([{ visitId: expect.any(String), requestId: expect.any(String), page: 1, seconds: 0 },
     { visitId: events[0].visitId, requestId: expect.any(String), page: 1, seconds: 15 },
     { visitId: events[0].visitId, requestId: expect.any(String), page: 2, seconds: 0 }]);
-  expect(requests.mock.calls.every(([url, options]) => String(url).endsWith('/telemetry') && options?.credentials === 'omit')).toBe(true);
+  expect(requests.mock.calls.every(([url, options]) => String(url).endsWith('/telemetry') && options?.credentials === 'same-origin')).toBe(true);
   expect(screen.getByRole('article', { name: '可租楼层' })).toBeVisible();
 });
 
@@ -81,26 +81,26 @@ it('仅开启预约的封底显示表单，最多两栋，重试复用请求 ID�
     ? new Response(null, { status: 204 }) : new Response(null, { status: 503 }));
   vi.stubGlobal('fetch', requests);
   const view = render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} />);
-  expect(screen.queryByText('预约带看')).toBeNull();
+  expect(screen.queryByText('预约看房')).toBeNull();
   view.rerender(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} allowTourBooking />);
-  fireEvent.click(screen.getByText('预约带看'));
+  fireEvent.click(screen.getByText('预约看房'));
   fireEvent.click(screen.getByLabelText('正大中心'));
   fireEvent.click(screen.getByLabelText('财富金融中心'));
   expect(screen.getByLabelText('望京浦项中心')).toBeDisabled();
   fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-morning' } });
-  fireEvent.change(screen.getByLabelText('称呼'), { target: { value: '陈先生' } });
-  fireEvent.change(screen.getByLabelText('联系方式'), { target: { value: '13812345678' } });
+  fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '陈先生' } });
+  fireEvent.change(screen.getByLabelText('手机号或微信'), { target: { value: '13812345678' } });
   fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法提交');
   requests.mockResolvedValue(new Response(null, { status: 204 }));
   fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
-  expect(await screen.findByText('已收到，顾问将尽快联系')).toBeVisible();
+  expect(await screen.findByText('已收到您的看房预约，顾问将与您确认时间。')).toBeVisible();
   const bodies = requests.mock.calls.filter(([url]) => String(url).endsWith('/tour-request')).map(([, options]) => options?.body);
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toBe(bodies[1]);
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
-  await waitFor(() => expect(screen.getByText('已收到，顾问将尽快联系')).toBeVisible());
+  await waitFor(() => expect(screen.getByText('已收到您的看房预约，顾问将与您确认时间。')).toBeVisible());
 });
 
 it('异构免租以各楼原方案为基准显示增减和带符号的月数', () => {
@@ -130,7 +130,7 @@ it('翻页和全屏来回保留四个预约字段和处理中状态，空格交�
     ? Promise.resolve(new Response(null, { status: 204 })) : request);
   vi.stubGlobal('fetch', fetcher);
   render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} allowTourBooking />);
-  const summary = screen.getByText('预约带看');
+  const summary = screen.getByText('预约看房');
   summary.focus();
   const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
   fireEvent(summary, space);
@@ -138,8 +138,8 @@ it('翻页和全屏来回保留四个预约字段和处理中状态，空格交�
   fireEvent.click(summary);
   fireEvent.click(screen.getByLabelText('正大中心'));
   fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-afternoon' } });
-  fireEvent.change(screen.getByLabelText('称呼'), { target: { value: '林女士' } });
-  fireEvent.change(screen.getByLabelText('联系方式'), { target: { value: 'lin@example.test' } });
+  fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '林女士' } });
+  fireEvent.change(screen.getByLabelText('手机号或微信'), { target: { value: 'lin@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
   expect(summary).not.toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
@@ -148,12 +148,80 @@ it('翻页和全屏来回保留四个预约字段和处理中状态，空格交�
   fireEvent.click(screen.getByRole('button', { name: '退出演示' }));
   expect(screen.getByLabelText('正大中心')).toBeChecked();
   expect(screen.getByLabelText('意向时段')).toHaveValue('weekday-afternoon');
-  expect(screen.getByLabelText('称呼')).toHaveValue('林女士');
-  expect(screen.getByLabelText('联系方式')).toHaveValue('lin@example.test');
+  expect(screen.getByLabelText('姓名')).toHaveValue('林女士');
+  expect(screen.getByLabelText('手机号或微信')).toHaveValue('lin@example.test');
   fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
   fireEvent.click(screen.getByRole('button', { name: '上一页' }));
   fireEvent.click(screen.getByRole('button', { name: '下一页' }));
   expect(screen.getByRole('button', { name: '提交中…' })).toBeDisabled();
   await act(async () => { resolve(new Response(null, { status: 204 })); });
-  expect(screen.getByText('已收到，顾问将尽快联系')).toBeVisible();
+  expect(screen.getByText('已收到您的看房预约，顾问将与您确认时间。')).toBeVisible();
+});
+
+it.each([['telemetry', 403], ['tour-request', 404], ['pdf', 410]] as const)(
+  '在 %s 收到分享撤销响应后清除画面和交互', async (endpoint, status) => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => new Response(null, {
+      status: String(url).endsWith('/' + endpoint) ? status : 204,
+    })));
+    render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2}
+      expiresAt={expiry()} allowTourBooking allowPdf />);
+    if (endpoint === 'tour-request') {
+      fireEvent.click(screen.getByText('预约看房'));
+      fireEvent.click(screen.getByLabelText('正大中心'));
+      fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-morning' } });
+      fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '李女士' } });
+      fireEvent.change(screen.getByLabelText('手机号或微信'), { target: { value: 'client@example.test' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交预约' }));
+    }
+    if (endpoint === 'pdf') fireEvent.click(screen.getByRole('link', { name: '下载 PDF' }));
+    expect(await screen.findByRole('heading', { name: '此分享已撤销' })).toBeVisible();
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(screen.queryByRole('article')).toBeNull();
+    expect(screen.queryByText('客户提案')).toBeNull();
+    expect(screen.queryByText('正大中心')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+  },
+);
+
+it('阅读时只排版获准的表格和说明，放映时仍显示原始单图，退出后可继续阅读', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'comparison', title: '交付比较', palette,
+    marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 },
+      media: { src: '/slide.webp', alt: '审核稿' } }],
+    reading: [{ text: '甲座可提前交付。' }, { columns: ['项目', '面积'], rows: [['甲座', '1,720'], ['乙座', '—']] }],
+  };
+  const { container } = render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  expect(screen.getByRole('table', { name: page.title })).toHaveTextContent('甲座1,720乙座—');
+  expect(screen.getByRole('columnheader', { name: '面积' })).toHaveAttribute('scope', 'col');
+  expect(screen.getByRole('rowheader', { name: '甲座' })).toHaveAttribute('scope', 'row');
+  expect(screen.getByText('甲座可提前交付。')).toBeInTheDocument();
+  expect(container.querySelectorAll('dl')).toHaveLength(2);
+  expect(screen.queryByRole('img')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '全屏播放' }));
+  expect(screen.getByRole('img', { name: '审核稿' })).toBeInTheDocument();
+  expect(screen.queryByRole('table')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '退出演示' }));
+  expect(screen.getByRole('cell', { name: '1,720' })).toBeInTheDocument();
+});
+
+it('空表保留原稿，未获准的表格内容不会从其他字段补齐', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'empty', title: '空表', palette, marks: [], reading: [{ columns: ['项目'], rows: [] }],
+  };
+  render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  expect(screen.getByRole('article', { name: page.title })).toBeInTheDocument();
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('图表和照片混排的分享页可展开审核原图，同时保留可复制数据', () => {
+  const page: PresentationDeck['slides'][number] = {
+    id: 'mixed', title: '项目走势', palette, hasVisual: true,
+    marks: [{ kind: 'image', box: { x: 0, y: 0, w: 960, h: 540 },
+      media: { src: '/trend.webp', alt: '项目走势图' } }],
+    reading: [{ columns: ['季度', '可租面积'], rows: [['四季度', '2,000']] }],
+  };
+  render(<PitchPresentation mode="client" deck={{ ...deck, slides: [page] }} expiresAt={expiry()} />);
+  fireEvent.click(screen.getByText('查看原页图文'));
+  expect(screen.getByRole('img', { name: '项目走势图' })).toBeVisible();
+  expect(screen.getByRole('cell', { name: '2,000' })).toBeInTheDocument();
 });

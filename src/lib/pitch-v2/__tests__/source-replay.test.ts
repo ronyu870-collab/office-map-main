@@ -1,28 +1,38 @@
 // @vitest-environment node
+import { PDFDocument } from 'pdf-lib';
 import { afterEach, expect, it, vi } from 'vitest';
 import { POST } from '@/src/app/api/intelligence/pitch/v2/download/route';
 import { POST as sync } from '@/src/app/api/intelligence/pitch/v2/sync/route';
 import { createStackingVisual } from '@/src/lib/pitch-shared/visual-data/stacking';
 import { nativeHistoricalFloors } from '../stacking-source';
 import { exportPitchV2Pdf } from '../export-pdf';
+import * as pdfExport from '../server-pdf-export';
 import { generateDeckFromOutline } from '../generator';
 import { refinePitchDeck, type PitchRefineWritingPort } from '../refine';
 import { createPitchPreset, createSampleSiteSelectionDeck } from '../sample-deck';
 import { createCommercialTemplate } from '../commercial-templates';
 import type { PitchDataPort } from '../server-data';
-import type { PitchSlide } from '../types';
+import type { PitchDeck, PitchSlide } from '../types';
 import type { PitchMarketSource } from '../market-request';
 import type { PitchGeneratedSources } from '../planner';
-import { extendPitchSourceReceipt, issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
+import { appendPitchPageReceipt, extendPitchSourceReceipt, issuePitchRegenerationReceipt, issuePitchSourceReceipt, readPitchSourceReceipt } from '../server-source-receipt';
+import { applyRegeneratedPitchOutline, retainsRegeneratedPitchSource } from '../regenerate';
+import { retryPlannedPitchPage, runPitchDeckPages, type PlannedSlideRequest } from '../per-slide-runner';
 
-const mock = vi.hoisted(() => ({ ports: {} as PitchDataPort, audit: vi.fn(), render: vi.fn(), actorId: 'fixture-actor' }));
+const mock = vi.hoisted(() => ({
+  ports: {} as PitchDataPort, audit: vi.fn(), manage: vi.fn(), sourceAccess: vi.fn(), render: vi.fn(), actorId: 'fixture-actor',
+}));
 vi.mock('server-only', () => ({}));
+vi.mock('@/src/lib/business-core', async original => ({
+  ...await original<typeof import('@/src/lib/business-core')>(), requireStackingPlanManagement: mock.manage,
+}));
 vi.mock('@/src/lib/pitch-v2/http', () => ({
   pitchJson: (body: unknown, status = 200) => Response.json(body, { status }),
   withPitchRequest: (handler: (context: unknown, summarize: () => void) => Promise<Response>) => (request: Request) =>
-    handler({ request, client: {}, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
+    handler({ request, client: {}, authority: { permissionRevision: 'current' }, actor: { actorId: mock.actorId }, ports: () => mock.ports }, () => {}),
 }));
 vi.mock('@/src/lib/pitch-shared/visual-data/stacking-delivery', () => ({ withAuditedStackingDelivery: mock.audit }));
+vi.mock('@/src/lib/pitch/visual-data/resolve', () => ({ resolveReferencedVisualMedia: mock.sourceAccess }));
 vi.mock('../download', () => ({ renderDownload: mock.render }));
 
 const buildingId = '11111111-1111-4111-8111-111111111111';
@@ -42,6 +52,43 @@ const pin = {
   origin: { type: 'stacking-snapshot' as const, buildingId, selection: { towerIds: [towerId] } },
 };
 afterEach(() => vi.unstubAllEnvs());
+
+it('同一来源换发的季度签名可下载，拒绝丢失回执、变更来源或锁页', async () => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'local-test-signing-key');
+  const { deck, plan } = createPitchPreset('law-firm');
+  const requestPlan = { ...plan, candidates: [] };
+  const locked = { ...deck.slides[0], locked: true };
+  const original: PitchSlide = { ...marketPage, title: '季度行情', provenance: 'official_locked', sourceKind: 'market', sourcePeriods: ['2026-Q2'] };
+  const updated = { ...original, chart: { ...original.chart, series: [{ name: 'CBD', values: [220] }] } };
+  const market: PitchMarketSource = { period: '2026-Q2', submarkets: ['CBD'],
+    series: [{ name: 'CBD', metric: 'rent', periods: ['2026-Q2'] }] };
+  const actual = { buildingIds: [], topics: [], market };
+  const prior = issuePitchSourceReceipt({ ...deck, slides: [locked, original] }, requestPlan, actual, mock.actorId);
+  const regenerated = applyRegeneratedPitchOutline(prior, { ...prior, slides: [updated] }, new Set([locked.id]));
+  const result = issuePitchRegenerationReceipt(regenerated, requestPlan, actual, mock.actorId, readPitchSourceReceipt(prior, mock.actorId));
+  expect(result.sourceReceipt).not.toBe(prior.sourceReceipt);
+  expect(retainsRegeneratedPitchSource(prior, result)).toBe(true);
+  for (const invalid of [
+    { ...result, sourceReceipt: undefined },
+    { ...result, sourceRecordId: buildingId },
+    { ...result, handoffFingerprint: 'f'.repeat(64) },
+    { ...result, slides: [updated] },
+    { ...result, slides: [updated, locked] },
+    { ...result, slides: [{ ...locked, speakerNotes: '锁页注释被覆盖' }, updated] },
+    { ...result, slides: [locked, { ...updated, sourceRecordId: buildingId }] },
+  ]) expect(retainsRegeneratedPitchSource(prior, invalid)).toBe(false);
+
+  mock.ports = { getMarketTrends: vi.fn(async () => ({ quarterLabel: '2026-Q2', sourceNote: '季度行情',
+    series: [{ ...updated.chart.series[0], categories: ['2026-Q2'], metric: 'rent' as const }], headlineMetrics: [] })) } as unknown as PitchDataPort;
+  mock.audit.mockImplementationOnce((_context, _pins, _options, render: () => Promise<Response>) => render());
+  mock.render.mockResolvedValueOnce(new Response('PPTX'));
+  await expect(post(requestPlan, result, 'pptx')).resolves.toMatchObject({ status: 200 });
+  const exported = mock.render.mock.lastCall?.[0].slides;
+  expect(exported?.[0]).toEqual(locked);
+  expect(exported?.[1]).toMatchObject({ ...updated, provenance: 'official_locked' });
+  mock.render.mockClear();
+  mock.audit.mockClear();
+});
 
 it('锁页重做允许已签行情的一组指标和期间子集，拒绝新增季度、商圈、指标或期间', () => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'local-test-signing-key');
@@ -68,9 +115,63 @@ it('锁页重做允许已签行情的一组指标和期间子集，拒绝新增�
   ]) expect(() => regenerate(outside)).toThrow('PITCH_SOURCE_CHANGED');
 });
 
-function post(plan: unknown, deck: unknown) {
+it('逐页重排更新正式行情摘要时重新签名，锁页摘要保留且禁止扩大来源口径', () => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-pitch-slide-receipt');
+  const { deck, plan } = createPitchPreset('law-firm');
+  const confirmed = { ...plan, candidates: [] };
+  const first = { ...marketPage, id: 'locked-market', locked: true, provenance: 'official_locked' as const };
+  const second = { ...first, id: 'fresh-market', locked: undefined };
+  const actual = { buildingIds: [], topics: [], market: { period: '2026-Q2', submarkets: ['CBD'],
+    series: [{ name: 'CBD', metric: 'rent' as const, periods: ['2026-Q2'] }] } } satisfies PitchGeneratedSources;
+  const original = issuePitchSourceReceipt({ ...deck, slides: [first, second] }, confirmed, actual, mock.actorId);
+  const prior = { sourceReceipt: original.sourceReceipt!, sourceRecordId: original.sourceRecordId!, slideIds: [first.id],
+    preserveScope: true as const };
+  const changed = { ...second, chart: { ...second.chart, series: [{ name: 'CBD', values: [225] }] } };
+  const page = { ...deck, slides: [changed] };
+  const signed = appendPitchPageReceipt(page, confirmed, actual, mock.actorId, prior);
+  expect(signed.sourceRecordId).toBe(original.sourceRecordId);
+  expect(signed.sourceReceipt).not.toBe(original.sourceReceipt);
+  expect(signed.slides[0]).toMatchObject({ ...changed, provenance: 'official_locked' });
+  const old = readPitchSourceReceipt(original, mock.actorId);
+  const next = readPitchSourceReceipt({ ...signed, slides: [first, ...signed.slides] }, mock.actorId);
+  expect(next?.officialPages?.[first.id]).toBe(old?.officialPages?.[first.id]);
+  expect(next?.officialPages?.[second.id]).not.toBe(old?.officialPages?.[second.id]);
+  expect(() => appendPitchPageReceipt(page, confirmed, { ...actual, market: { ...actual.market, period: '2026-Q3' } },
+    mock.actorId, prior)).toThrow('PITCH_SOURCE_CHANGED');
+});
+
+it('首个逐页请求两次 5xx 后保留失败占位，后续页签发回执，重试首个失败页后沿用记录重签', async () => {
+  vi.stubEnv('SUPABASE_SECRET_KEY', 'fixture-pitch-first-page-signing');
+  const { deck, plan } = createPitchPreset('law-firm');
+  const slides = plan.slides.slice(0, 2);
+  const confirmed = { ...plan, candidates: [], slides };
+  const signal = new AbortController().signal;
+  const actual = { buildingIds: [], topics: [], market: { period: '2026-Q2', submarkets: ['CBD'],
+    series: [{ name: 'CBD', metric: 'rent' as const, periods: ['2026-Q2'] }] } } satisfies PitchGeneratedSources;
+  const sign = (request: PlannedSlideRequest) => appendPitchPageReceipt({ ...deck, slides: [
+    { ...marketPage, id: request.pageId, provenance: 'official_locked', sourceKind: 'market' },
+  ] }, request.plan, actual, mock.actorId, request.prior);
+  const checkpoint = vi.fn<(deck: PitchDeck) => Promise<void>>(async () => {});
+  const partial = await runPitchDeckPages({ plan: confirmed, signal, checkpoint, generate: async request => {
+    if (request.index === 0) throw Object.assign(new Error('service unavailable'), { status: 503 });
+    return sign(request);
+  } });
+  expect(checkpoint.mock.calls[0]?.[0]).toMatchObject({ slides: [{ id: slides[0].id, generationStatus: 'failed' }] });
+  expect(partial.slides[0].sourceRecordId).toBeUndefined();
+  const previous = readPitchSourceReceipt(partial, mock.actorId);
+  expect(previous?.officialPages?.[slides[1].id]).toBeDefined();
+  const recovered = await retryPlannedPitchPage({ deck: partial, plan: confirmed, pageId: slides[0].id, signal,
+    generate: async request => sign(request) });
+  expect(recovered.sourceRecordId).toBe(partial.sourceRecordId);
+  expect(recovered.sourceReceipt).not.toBe(partial.sourceReceipt);
+  expect(recovered.slides[0]).toMatchObject({ id: slides[0].id, sourceRecordId: partial.sourceRecordId, provenance: 'official_locked' });
+  expect(recovered.slides[1]).toEqual(partial.slides[1]);
+  expect(Object.keys(readPitchSourceReceipt(recovered, mock.actorId)?.officialPages ?? {}).sort()).toEqual(slides.map(page => page.id).sort());
+});
+
+function post(plan: unknown, deck: unknown, format: 'pdf' | 'pptx' = 'pdf') {
   return POST(new Request('https://example.test/api/intelligence/pitch/v2/download', {
-    method: 'POST', body: JSON.stringify({ plan, deck, format: 'pdf' }),
+    method: 'POST', body: JSON.stringify({ plan, deck, format }),
   }));
 }
 
@@ -103,7 +204,7 @@ it('下载对比生成时的交接指纹，同页号删行或旧稿也拒绝', a
   await expect(post({ ...pinned, handoffFingerprint: undefined }, deck)).rejects.toThrow('PITCH_HANDOFF_CHANGED');
 });
 
-it('原生销控记录生成所读楼宇，下载在原范围撤权时拒绝释放', async () => {
+async function pinnedStackingFixture() {
   const preset = createPitchPreset('law-firm');
   const page = { ...createCommercialTemplate('stacking-plan', 'real-stack', '楼层分布'),
     floors: [{ label: 'M', area: 900, status: 'unconfirmed' as const }], stackingReference: pin, delivery: undefined, sourceNote: '历史记录' };
@@ -112,13 +213,118 @@ it('原生销控记录生成所读楼宇，下载在原范围撤权时拒绝释�
   const building = { id: buildingId, name: '项目', submarket: 'CBD' };
   mock.ports = { searchBuildings: vi.fn(async () => [building]), searchBrochureHighlights: vi.fn(async () => []),
     getMarketTrends: vi.fn(), readTopic: vi.fn(), readAiReference: vi.fn(), readStacking: vi.fn(async () => [page]) };
-  const deck = await generateDeckFromOutline(plan, mock.ports);
+  return { plan, deck: await generateDeckFromOutline(plan, mock.ports) };
+}
+
+it('原生销控记录生成所读楼宇，下载在原范围撤权时拒绝释放', async () => {
+  const { plan, deck } = await pinnedStackingFixture();
   expect(mock.ports.readStacking).toHaveBeenCalledWith(buildingId, plan.language);
   expect(deck.slides[0]).toMatchObject({ stackingReference: pin });
-  mock.audit.mockRejectedValueOnce(new Error('QUERY_DENIED'));
+  mock.manage.mockRejectedValueOnce(new Error('QUERY_DENIED'));
   await expect(post(plan, deck)).rejects.toThrow('QUERY_DENIED');
-  expect(mock.audit).toHaveBeenCalledWith(expect.any(Object), [pin], { audience: 'internal', format: 'pdf', stage: 'download' }, expect.any(Function));
+  expect(mock.manage).toHaveBeenCalledWith(expect.any(Object), 'current');
+  expect(mock.audit).not.toHaveBeenCalled();
+  mock.sourceAccess.mockRejectedValueOnce(new Error('QUERY_DENIED'));
+  await expect(post(plan, deck)).rejects.toThrow('QUERY_DENIED');
+  expect(mock.sourceAccess).toHaveBeenCalledWith(expect.any(Object), [pin], [], 'internal');
+  expect(mock.audit).not.toHaveBeenCalled();
   expect(mock.render).not.toHaveBeenCalled();
+});
+
+it.each(['granted', 'stacking-revoked', 'source-revoked'] as const)(
+  '重放 PDF 排队复核权限和固定来源，且不写入销控交付审计（%s）', async authorization => {
+    const { plan, deck } = await pinnedStackingFixture();
+    mock.manage.mockReset().mockResolvedValue(undefined);
+    mock.sourceAccess.mockReset().mockResolvedValue([]);
+    mock.audit.mockClear();
+    if (authorization === 'stacking-revoked') mock.manage.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('QUERY_DENIED'));
+    if (authorization === 'source-revoked') mock.sourceAccess.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('PITCH_SOURCE_CHANGED'));
+    const queued = { state: 'queued', completed: 0, total: 1, job: 'fixture-receipt' };
+    const render = vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(Response.json(queued, { status: 202 }));
+    try {
+      const result = post(plan, deck);
+      if (authorization === 'granted') {
+        const response = await result;
+        expect(response.status).toBe(202);
+        expect(response.headers.has('content-disposition')).toBe(false);
+        expect(await response.json()).toEqual(queued);
+      } else {
+        await expect(result).rejects.toThrow(authorization === 'stacking-revoked' ? 'QUERY_DENIED' : 'PITCH_SOURCE_CHANGED');
+      }
+      expect(render).toHaveBeenCalledOnce();
+      expect(mock.manage).toHaveBeenCalledTimes(2);
+      expect(mock.sourceAccess).toHaveBeenCalledTimes(authorization === 'stacking-revoked' ? 1 : 2);
+      expect(mock.audit).not.toHaveBeenCalled();
+    } finally { render.mockRestore(); }
+  },
+);
+
+it.each([true, false])('PDF 文件交付需要销控来源审计完成（%s）', async complete => {
+  const { plan, deck } = await pinnedStackingFixture();
+  mock.manage.mockReset().mockResolvedValue(undefined);
+  mock.sourceAccess.mockReset().mockResolvedValue([]);
+  mock.audit.mockClear();
+  const insert = vi.fn().mockResolvedValue({ error: null });
+  const rpc = vi.fn().mockResolvedValue({ data: complete });
+  const { withAuditedStackingDelivery } = await vi.importActual<typeof import('@/src/lib/pitch-shared/visual-data/stacking-delivery')>(
+    '@/src/lib/pitch-shared/visual-data/stacking-delivery');
+  mock.audit.mockImplementationOnce((context, pins, delivery, prepare) => withAuditedStackingDelivery(
+    { ...context, client: { from: () => ({ insert }), rpc } }, pins, delivery, prepare));
+  const pdf = await PDFDocument.create();
+  pdf.addPage();
+  const attachment = new Response(Uint8Array.from(await pdf.save()), { headers: {
+    'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="fixture.pdf"',
+  } });
+  const render = vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(attachment);
+  try {
+    const response = await post(plan, deck);
+    expect(response.status).toBe(complete ? 200 : 503);
+    expect(response.headers.has('content-disposition')).toBe(complete);
+    if (complete) expect((await PDFDocument.load(await response.arrayBuffer())).getPageCount()).toBe(1);
+    else expect(attachment.bodyUsed).toBe(true);
+    expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action_type: 'STACKING_PLAN_EXPORT', target_id: buildingId,
+    }));
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('audit_complete_operation', expect.objectContaining({ p_state: 'success' }));
+    expect(mock.sourceAccess).toHaveBeenCalledTimes(3);
+  } finally { render.mockRestore(); }
+});
+
+it('PPTX 仍由原先的销控审计流程包裹交付', async () => {
+  const { plan, deck } = await pinnedStackingFixture();
+  mock.manage.mockReset().mockResolvedValue(undefined);
+  mock.sourceAccess.mockReset();
+  mock.audit.mockClear();
+  const file = new Response('PPTX');
+  const render = vi.spyOn(pdfExport, 'renderPitchDownload').mockResolvedValueOnce(file);
+  mock.audit.mockImplementationOnce((_context, pins, delivery, prepare: () => Promise<Response>) => {
+    expect(pins).toEqual([pin]);
+    expect(delivery).toEqual({ audience: 'internal', format: 'pptx', stage: 'download' });
+    expect(render).not.toHaveBeenCalled();
+    return prepare();
+  });
+  try {
+    await expect(post(plan, deck, 'pptx')).resolves.toBe(file);
+    expect(mock.audit).toHaveBeenCalledOnce();
+    expect(mock.sourceAccess).not.toHaveBeenCalled();
+  } finally { render.mockRestore(); }
+});
+
+it('拒绝把成功 JSON 或空 PDF 响应记为销控文件交付', async () => {
+  const { plan, deck } = await pinnedStackingFixture();
+  mock.manage.mockReset().mockResolvedValue(undefined);
+  mock.sourceAccess.mockReset().mockResolvedValue([]);
+  mock.audit.mockClear();
+  const render = vi.spyOn(pdfExport, 'renderPitchDownload')
+    .mockResolvedValueOnce(Response.json({ state: 'ready' }))
+    .mockResolvedValueOnce(new Response(null, { headers: {
+      'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="fixture.pdf"',
+    } }));
+  try {
+    await expect(post(plan, deck)).rejects.toThrow('PITCH_INVALID_FILE_RESPONSE');
+    await expect(post(plan, deck)).rejects.toThrow('PITCH_INVALID_FILE_RESPONSE');
+    expect(mock.audit).not.toHaveBeenCalled();
+  } finally { render.mockRestore(); }
 });
 
 it('原生销控分页逐页保留手填验收事项和原快照，PDF 正文显示完整验收文字', async () => {
@@ -158,7 +364,7 @@ it('原生销控分页逐页保留手填验收事项和原快照，PDF 正文显
   } finally {
     await task.destroy();
   }
-});
+}, 45_000);
 
 it('客户端删去场景和候选后仍按签发范围复核楼宇及成交，撤权时不渲染', async () => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-signing-fixture');

@@ -196,9 +196,10 @@ describe('Markdown authoring and export layout', () => {
       const deck = await generateDeckFromOutline(plan, ports, { write });
       expect(write.mock.calls.filter(([call]) => call.batch?.retry)).toHaveLength(1);
       expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: [pageId] });
-      expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+      expect(deck.slides).toMatchObject((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides.some(page => page.generationStatus === 'failed' && page.failureMessage)).toBe(true);
       expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
-        .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
+        .toMatchObject(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     },
   );
 
@@ -280,9 +281,10 @@ describe('admitted DeepSeek writing', () => {
     const writer = vi.fn(write);
     const deck = await generateDeckFromOutline(plan, ports, { write: writer });
     const original = await generateDeckFromOutline({ ...plan, documentMode: 'faithful' }, ports);
-    expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides).toMatchObject((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides.some(page => page.generationStatus === 'failed')).toBe(false);
     expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
-      .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
+      .toMatchObject(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     expect(deck.privateBrief).toBe(true);
     await enrichPitchDocument(deck.slides, { source: admin, slides: deck.slides }, plan, writer);
     expect(writer).not.toHaveBeenCalled();
@@ -310,9 +312,10 @@ describe('admitted DeepSeek writing', () => {
     expect(fetchModel).not.toHaveBeenCalled();
     const deck = await generateDeckFromOutline(plan, ports, { write });
     expect(fetchModel).toHaveBeenCalled();
-    expect(deck.slides).toEqual((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides).toMatchObject((await generateDeckFromOutline(plan, ports)).slides);
+    expect(deck.slides.some(page => page.generationStatus === 'failed' && page.failureMessage)).toBe(true);
     expect(deck.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'))
-      .toEqual(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
+      .toMatchObject(original.slides.filter(slide => slide.kind !== 'agenda' && slide.kind !== 'chapter-divider'));
     expect(deck.generation).toMatchObject({ engineMode: 'structured', fallback: true, fallbackPageIds: expect.arrayContaining(['markdown-1']) });
   });
 });

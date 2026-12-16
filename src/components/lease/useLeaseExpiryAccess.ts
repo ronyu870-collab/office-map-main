@@ -1,5 +1,7 @@
 'use client';
 
+import { usePermissionContext } from '@/src/lib/system-config/client';
+import { evaluatePermission } from '@/src/lib/permissions';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 
@@ -7,6 +9,8 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 export function useLeaseExpiryAccess() {
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
-  const permitted = status === 'authenticated' && session?.role === 'admin' && !isImpersonating;
+  const permissions = usePermissionContext(session?.role);
+  const permitted = status === 'authenticated' && !isImpersonating && permissions.role === session?.role
+    && evaluatePermission(permissions, 'lease_expiry') && evaluatePermission(permissions, 'business_read');
   return { permitted, session, status };
 }

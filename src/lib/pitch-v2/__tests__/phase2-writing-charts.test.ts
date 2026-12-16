@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { layoutLimits } from '../../shared-intelligence/design/spec';
 import { writeFile } from 'node:fs/promises';
 import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
@@ -104,7 +105,7 @@ describe('Phase 2 writing and grounded export', () => {
     const write: PitchWritingPort = async ({ stage, brief }) => {
       if (stage !== 'pages') return { insights: {} };
       const request = JSON.parse(brief);
-      expect(request.pages[0]).toMatchObject({ coreClaim: '对照验收记录核对交付进度', capacity: { charsPerSlot: 48 } });
+      expect(request.pages[0]).toMatchObject({ coreClaim: '对照验收记录核对交付进度', capacity: { charsPerSlot: layoutLimits['key-points'].pointChars } });
       expect(request.factLedger).toEqual(expect.arrayContaining([expect.objectContaining({ subject: '启明中心', value: '260 元/㎡/月' })]));
       return { pages: [
         { pageId: 'recommendation', title: '先复核交付条件', points, speakerNotes: '介绍交付记录，再核对现场条件' },
@@ -151,7 +152,7 @@ describe('Phase 2 writing and grounded export', () => {
     expect(deck.generation).toMatchObject({ fallback: true, pageSources: { matrix: 'ai', 'bad-chart': 'structured', invalid: 'structured',
       'supplement-5': 'structured', 'supplement-0': 'ai' } });
     expect(deck.slides.find(slide => slide.id === 'summary')).toMatchObject({ kind: 'executive-summary',
-      metrics: [{ value: '49 件' }], sourceNote: '待核验：后续动作' });
+      metrics: expect.arrayContaining([expect.objectContaining({ label: '第一季 · 交付量', value: '28 件' })]) });
     expect(deck.slides.find(slide => slide.id === 'bad-chart')?.kind).toBe('key-points');
     const zip = await verifyExports(deck, 8, 'quarterly');
     const xml = await Promise.all(zip.file(/^ppt\/charts\/chart\d+\.xml$/).map(file => file.async('string')));

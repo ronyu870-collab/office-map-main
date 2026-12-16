@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import path from 'node:path';
 import type { waterfallScale } from './commercial-graphics';
 
@@ -13,45 +13,48 @@ export async function linkWaterfallWorkbook(zip: JSZip, part: string, steps: Ste
   const name = target && path.posix.join(directory, target);
   const bytes = name && await zip.file(name)?.async('uint8array');
   if (!name || !bytes) throw new Error('PITCH_WATERFALL_WORKBOOK_MISSING');
-  const book = await JSZip.loadAsync(bytes);
-  const worksheet = 'xl/worksheets/sheet1.xml';
-  const sheet = await book.file(worksheet)?.async('string');
+  const { createWorkbook, formats, styleCell, workbookBytes, writeFormulaCell, writeNumericCell } = await import('@/src/lib/excel');
+  const book = createWorkbook();
+  await book.xlsx.load(new Uint8Array(bytes).buffer);
+  const sheet = book.worksheets[0];
   if (!sheet) throw new Error('PITCH_WATERFALL_SHEET_MISSING');
-  let rows = 0;
-  const linked = sheet.replace(/<dimension ref="[^"]+"\/>/, `<dimension ref="A1:O${steps.length + 1}"/>`)
-    .replace('<sheetData>', '<cols><col min="13" max="15" width="23" customWidth="1"/></cols><sheetData>')
-    .replace(/<row r="(\d+)"[^>]*>[\s\S]*?<\/row>/g, (xml, index: string) => {
-      const row = Number(index);
-      const line = xml.replace(/spans="[^"]+"/, 'spans="1:15"');
-      if (row === 1) return line.replace('</row>',
-        '<c r="M1" t="inlineStr"><is><t>金额 / Amount</t></is></c><c r="N1" t="inlineStr"><is><t>累计 / Total</t></is></c>' +
-        '<c r="O1" t="inlineStr"><is><t>标签 / Label</t></is></c></row>');
-      const i = row - 2;
-      const step = steps[i];
-      const value = 'M' + row;
-      const start = step.boundary ? '0' : 'N' + (row - 1);
-      const end = 'N' + row;
-      const low = `MIN(${start},${end})`;
-      const high = `MAX(${start},${end})`;
-      const formulas: Record<string, string> = { B: `MAX(0,${low})+MIN(0,${high})`, I: high, J: '$J$2' };
-      for (const [j, col] of ['C', 'D', 'E', 'F', 'G', 'H'].entries()) {
-        const size = j % 2 ? `MIN(0,${low})-MIN(0,${high})` : `MAX(0,${high})-MAX(0,${low})`;
-        formulas[col] = step.boundary ? (j < 2 ? size : '0') : j < 2 ? '0'
-          : `IF(${value}${j < 4 ? '&gt;=' : '&lt;'}0,${size},0)`;
-      }
-      const cells = line.replace(/<c r="([B-J])\d+"><v>([^<]*)<\/v><\/c>/g, (original: string, col: string, cached: string) =>
-        col === 'J' && row === 2 ? original : `<c r="${col}${row}"><f>${formulas[col]}</f><v>${cached || '0'}</v></c>`);
-      const closing = i === steps.length - 1 && Math.abs(steps[i - 1].end - step.amount) < 1e-8;
-      const format = `IF(MOD(ABS(${value}),1)=0,"#,##0","#,##0.####")`;
-      const sign = step.boundary ? '' : `IF(${value}&gt;0,"+","")&amp;`;
-      rows++;
-      return cells.replace('</row>', `<c r="${value}">${closing ? `<f>N${row - 1}</f>` : ''}<v>${step.amount}</v></c>` +
-        `<c r="${end}"><f>${start}+${value}</f><v>${step.end}</v></c>` +
-        `<c r="O${row}" t="str"><f>${sign}TEXT(${value},${format})</f><v>${labels[i]}</v></c></row>`);
-    });
-  if (rows !== steps.length) throw new Error('PITCH_WATERFALL_ROWS_INVALID');
-  book.file(worksheet, linked);
-  zip.file(name, await book.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }));
+  if (sheet.rowCount !== steps.length + 1 || labels.length !== steps.length) throw new Error('PITCH_WATERFALL_ROWS_INVALID');
+  sheet.views = [{ state: 'frozen', ySplit: 1, showGridLines: false }];
+  for (const [index, label] of ['金额 / Amount', '累计 / Total', '标签 / Label'].entries()) {
+    sheet.getCell(1, index + 13).value = label;
+    sheet.getColumn(index + 13).width = 23;
+  }
+  sheet.getRow(1).height = 30;
+  sheet.getRow(1).eachCell(cell => styleCell(cell, 'header'));
+  steps.forEach((step, i) => {
+    const row = i + 2;
+    const value = 'M' + row;
+    const start = step.boundary ? '0' : 'N' + (row - 1);
+    const end = 'N' + row;
+    const low = `MIN(${start},${end})`;
+    const high = `MAX(${start},${end})`;
+    const formulas: Record<string, string> = { B: `MAX(0,${low})+MIN(0,${high})`, I: high, J: '$J$2' };
+    for (const [j, col] of ['C', 'D', 'E', 'F', 'G', 'H'].entries()) {
+      const size = j % 2 ? `MIN(0,${low})-MIN(0,${high})` : `MAX(0,${high})-MAX(0,${low})`;
+      formulas[col] = step.boundary ? (j < 2 ? size : '0') : j < 2 ? '0'
+        : `IF(${value}${j < 4 ? '>=' : '<'}0,${size},0)`;
+    }
+    for (const [col, formula] of Object.entries(formulas)) {
+      const cell = sheet.getCell(col + row);
+      if ((col === 'J' && row === 2) || typeof cell.value !== 'number') continue;
+      writeFormulaCell(cell, formula, cell.value, formats.currency);
+    }
+    const closing = i > 0 && i === steps.length - 1 && Math.abs(steps[i - 1].end - step.amount) < 1e-8;
+    if (closing) writeFormulaCell(sheet.getCell(value), 'N' + (row - 1), step.amount, formats.currency);
+    else writeNumericCell(sheet.getCell(value), step.amount, formats.currency);
+    writeFormulaCell(sheet.getCell(end), start + '+' + value, step.end, formats.currency);
+    const format = `IF(MOD(ABS(${value}),1)=0,"#,##0","#,##0.####")`;
+    const sign = step.boundary ? '' : `IF(${value}>0,"+","")&`;
+    writeFormulaCell(sheet.getCell('O' + row), `${sign}TEXT(${value},${format})`, labels[i]);
+    sheet.getRow(row).height = 23;
+    sheet.getRow(row).eachCell(cell => styleCell(cell, 'body', typeof cell.value === 'number' || typeof cell.result === 'number'));
+  });
+  zip.file(name, await workbookBytes(book));
 }
 
 export function waterfallRangeExtension(labels: string[]) {

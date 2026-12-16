@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { quarterSchema } from '../query/contracts';
-import { reportPeriodRange } from '../query/reportProtocol';
-import { shiftQuarter } from '../query/relativeQuarter';
+import { quarterSchema } from '../../business-core/queries/contracts';
+import { reportPeriodRange } from '../../shared-intelligence/delivery/query-results/reportProtocol';
+import { shiftQuarter } from '../../business-core/queries/relativeQuarter';
 import { KNOWLEDGE_TOOL_SCHEMAS } from '../knowledge/protocol';
 
 export const RESEARCH_DOMAIN = 'deep-research/1';
@@ -61,8 +61,8 @@ export function researchPlan(raw: unknown, id: string, now = new Date()): Resear
   const from = `${range.start.year}-${String((range.start.quarter - 1) * 3 + 1).padStart(2, '0')}-01`;
   const next = shiftQuarter(range.end, 1);
   const to = new Date(Date.UTC(next.year, (next.quarter - 1) * 3, 0)).toISOString().slice(0, 10);
-  if (spec.leases !== 'none') for (const [i, market] of spec.submarkets.entries()) add('leases_' + i, market + '历史与当前成交' + (spec.leases === 'industry' ? '行业结构' : '季度趋势'),
-    'query_lease_transactions', { source: 'combined', from, to, mode: 'aggregate', groupBy: spec.leases,
+  if (spec.leases !== 'none') for (const [i, market] of spec.submarkets.entries()) add('leases_' + i, market + '当前生效成交' + (spec.leases === 'industry' ? '行业结构' : '季度趋势'),
+    'query_lease_transactions', { source: 'live', from, to, mode: 'aggregate', groupBy: spec.leases,
       submarkets: [market], ...(spec.buildingIds ? { buildingIds: spec.buildingIds } : {}), sort: spec.leases === 'quarter' ? 'period' : 'area', direction: spec.leases === 'quarter' ? 'asc' : 'desc' });
   if (spec.supply) add('supply', '未来供应目录及其时效边界', 'query_future_supply', { submarkets: spec.submarkets, source: 'catalog' });
   if (spec.profiles) add('profiles', '已发布子市场资料', 'query_submarket_profile', { submarkets: spec.submarkets });

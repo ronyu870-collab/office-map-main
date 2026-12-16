@@ -1,14 +1,17 @@
+import { themeIds } from '../shared-intelligence/design/spec';
 import { isPitchClientLogo } from './client-logo';
 import { pinnedVisualInput, visualSha256 } from '@/src/lib/pitch-shared/contracts/visual-reference';
 import { pitchLanguageSchema, pitchToneSchema } from './locale';
 import { z } from 'zod';
-import { pitchScenarioSchema } from './scenarios';
+import { storedPitchScenarioSchema } from './scenarios';
 
 export const MAX_PITCH_AGENDA_ITEMS = 12;
 export const MAX_PITCH_COMPARISON_COLUMNS = 10;
 export const PITCH_COMPARISON_HORIZONTAL_LIMIT = 6;
 
-export const pitchThemeIds = [
+export const pitchThemeIds = themeIds;
+// Read older stored decks without offering retired themes for new work.
+const storedThemeIds = [
   'colliers-official',
   'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
   'warm-editorial', 'modern-slate', 'executive-navy', 'architectural-stone', 'colliers-ink',
@@ -62,7 +65,7 @@ export const pitchVariants = {
   ...consultingDiagramVariants,
 } as const;
 
-export const pitchThemeIdSchema = z.enum(pitchThemeIds);
+export const pitchThemeIdSchema = z.enum(storedThemeIds);
 export const slideKindSchema = z.enum(Object.keys(pitchVariants) as (keyof typeof pitchVariants)[]);
 const text = z.string().trim().min(1);
 const amount = z.number().nonnegative();
@@ -89,6 +92,7 @@ const renewalPlan = z.object({
 const chartTypes = ['bar', 'line', 'area', 'stacked-bar', 'horizontal-bar', 'donut', 'combo', 'waterfall', 'radar', 'bubble', 'scatter'] as const;
 export const floorStatuses = ['available', 'negotiation', 'target', 'leased', 'unconfirmed'] as const;
 export const pitchMediaSchema = z.object({
+  buildingId: z.string().min(1).max(128).optional(),
   src: text,
   fallbackSrc: text.optional(),
   illustrative: z.literal(true).optional(),
@@ -190,7 +194,12 @@ export const pitchChartSchema = z.object({
   if (chart.focusIndex !== undefined && chart.focusIndex >= chart.categories.length) issue('focusIndex', '高亮项须对应图表分类');
 });
 
+export const pitchDataProvenanceSchema = z.enum(['official_locked', 'user_quote', 'simulated', 'unverified']);
+export type PitchDataProvenance = z.infer<typeof pitchDataProvenanceSchema>;
+
 const baseSlide = z.object({
+  generationStatus: z.enum(['failed', 'ready']).optional(),
+  failureMessage: z.string().trim().min(1).max(300).optional(),
   id: text,
   locked: z.boolean().optional(),
   sourceRecordId: z.uuid().optional(),
@@ -198,6 +207,9 @@ const baseSlide = z.object({
   title: text,
   subtitle: text.optional(),
   sourceNote: text.optional(),
+  provenance: pitchDataProvenanceSchema.optional(),
+  sourcePeriods: z.array(text.max(40)).max(20).optional(),
+  sourceKind: z.enum(['building', 'market']).optional(),
   speakerNotes: z.string().optional(),
 });
 
@@ -613,10 +625,10 @@ export const pitchClientLogoSchema = z.object({
 export const pitchDeckSchema = z.object({
   clientLogo: pitchClientLogoSchema.optional(),
   title: text,
-  themeId: pitchThemeIdSchema.default('warm-editorial'),
+  themeId: pitchThemeIdSchema.default(pitchThemeIds[0]),
   slides: z.array(pitchSlideSchema).min(1),
   language: pitchLanguageSchema.optional(),
-  scenario: pitchScenarioSchema.optional(),
+  scenario: storedPitchScenarioSchema.optional(),
   tone: pitchToneSchema.optional(),
   restrictedSource: z.literal(true).optional(),
   sourceReceipt: z.string().max(65_536).optional(),

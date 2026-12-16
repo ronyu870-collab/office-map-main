@@ -1,13 +1,16 @@
+import { englishForTurn } from './deliveryLanguage';
+import { cleanEnglishAnswer } from './deliveryConsistency';
 import { getToolName, isToolUIPart, type UIMessage } from 'ai';
-import type { ResultChart } from '@/src/lib/intelligence/query/charts';
+import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 import { quarterSchema, verifyEvidence, type BusinessQueryContext, type DataAuthority, type Evidence, type EvidenceValue } from '@/src/lib/business-core';
 import type { ConversationHistory } from './conversations';
 import { ColliersError } from './errors';
-import { conversationDisclosureMode } from './disclosurePolicy';
+import { clientEvidenceAllowed } from './deliveryPolicy';
 import { summarizeEvidence, type ToolReceipt } from './tools';
 import { restoreKnowledgeCitations } from './tools/knowledge';
 import { isKnowledgeTool } from './tools/schemas';
 import { buildBrochureMatrix, canExportBrochureMatrix, resolveBrochureBuildingNames } from './tools/brochureClauses';
+import { normalizeHistoricalLeaseEconomicsLabel } from './tools/economics';
 import { readBusinessTool } from './tools/read';
 
 export function needsCurrentResult(name: ToolReceipt['name']) {
@@ -53,8 +56,10 @@ export async function refreshReceipt(context: BusinessQueryContext, receipt: Too
       || !sameTable(receipt.result?.parameters.rentCoverage, current.result?.parameters.rentCoverage))) throw new ColliersError('CONFLICT');
   // Historic data is restored only when the currently authorized row/source
   // projection still contains the original evidence. Read timestamps are volatile.
-  if (receipt.result && 'result' in current && (!sameTable(receipt.result.table, current.result.table)
-    || JSON.stringify(receipt.result.sources.map(source => source.id).sort()) !==
+  const comparable = receipt.result && receipt.name === 'calculate_lease_economics'
+    ? normalizeHistoricalLeaseEconomicsLabel(receipt.result) : receipt.result;
+  if (comparable && 'result' in current && (!sameTable(comparable.table, current.result.table)
+    || JSON.stringify(comparable.sources.map(source => source.id).sort()) !==
        JSON.stringify(current.result.sources.map(source => source.id).sort()))) throw new ColliersError('CONFLICT');
   return {
     evidence,
@@ -88,11 +93,11 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   const unique = [...new Map(receipts.filter(receipt => isKnowledgeTool(receipt.name)).map(receipt => [receiptKey(receipt), receipt])).entries()];
   const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>> & { buildingNames?: ReadonlyMap<string, string> }>();
   const unavailable = new Set<ToolReceipt>();
-  const controlled = receipts.filter(receipt => receipt.name === 'query_lease_expiry_leads' || receipt.name === 'search_vacant_units');
-  const mode = conversationDisclosureMode();
+  const controlled = receipts.filter(receipt => ['query_lease_expiry_leads', 'search_vacant_units', 'query_transaction_records',
+    'query_transaction_summary', 'get_building_assets', 'query_floor_info', 'query_inventory'].includes(receipt.name));
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
-      const read = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { mode, historical: true });
+      const read = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { historical: true });
       const buildingNames = receipt.name === 'compare_brochure_clauses' && !read.unavailable
         ? await resolveBrochureBuildingNames(context, receipt.input, read.citations) : undefined;
       refreshed.set(key, { ...read, buildingNames });
@@ -109,20 +114,23 @@ export async function restoreConversation(context: BusinessQueryContext, authori
     }));
   }
   let unavailableInHistory = false;
-  const messages: UIMessage[] = history.turns.flatMap(turn => {
+  const messages: UIMessage[] = history.turns.flatMap((turn, index) => {
+    const english = englishForTurn(history.turns, index);
     const turnUnavailable = turn.evidence.some(receipt =>
       isKnowledgeTool(receipt.name) && (refreshed.get(receiptKey(receipt))?.unavailable ?? 0) > 0
-      || receipt.name === 'search_vacant_units' && unavailable.has(receipt));
+      || unavailable.has(receipt));
     // A follow-up without new tool evidence may reuse prior revoked synthesis; an independent grounded turn keeps its answer.
     const stripText = turnUnavailable || (unavailableInHistory && turn.evidence.length === 0);
     unavailableInHistory ||= turnUnavailable;
     const parts = turn.assistant.parts.map(part => {
+      if (english && part.type === 'text') return { ...part, text: cleanEnglishAnswer(part.text) };
       if (!isToolUIPart(part) || part.state !== 'output-available') return part;
       const name = getToolName(part);
       const withdrawn = turn.evidence.find(receipt => receipt.name === name && receipt.toolCallId === part.toolCallId && unavailable.has(receipt));
       if (withdrawn) {
         const message = withdrawn.name === 'search_vacant_units' ? '原空置单元资料已变化或不可访问，请重新查询。'
-          : '原到期线索已变化或不可访问，请重新查询。';
+          : withdrawn.name === 'query_lease_expiry_leads' ? '原到期线索已变化或不可访问，请重新查询。'
+          : '原资料已变化或不可访问，请重新查询。';
         return { ...part, output: { status: 'error', code: 'FORBIDDEN', message, evidence: [] } };
       }
       if (!isKnowledgeTool(name)) return part;
@@ -140,9 +148,9 @@ export async function restoreConversation(context: BusinessQueryContext, authori
         unindexedAuthorizedCount: receipt.name === 'compare_brochure_clauses' && (read.unavailable || !citations.length)
           ? undefined : receipt.unindexedAuthorizedCount,
         ...(matrix && { matrix, buildings }),
-        ...(exportableRows && { exportableRows, clientExportable: true }),
+        ...(exportableRows && { exportableRows, clientExportable: clientEvidenceAllowed(name, [...accessibleEvidence, ...liveEvidence]) }),
         unavailableCitationCount: read.unavailable || undefined, evidence: accessibleEvidence.map(summarizeEvidence),
-        modelAllowed: citations.length > 0 && mode === 'open' } };
+        modelAllowed: false } };
     });
     // A saved synthesis can quote a withdrawn passage. Keep the available result cards.
     return [turn.user, { ...turn.assistant, parts: stripText ? parts.filter(part => part.type !== 'text') : parts }];

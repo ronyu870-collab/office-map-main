@@ -280,7 +280,7 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
     });
     if (chart.changes) p.text(chart.changes.name, to + 69, y - 9, 69, 'right', false, palette.secondary);
     p.text(chartNumber(min), from - 14, y + h - 25, 53);
-    if (max !== min) p.text(chartNumber(max), to - 18, y + h - 25, 46, 'right');
+    if (max !== min) p.text(chartNumber(max), to - 42, y + h - 25, 70, 'right');
     if (chart.series.length > 1) legend(chart.series.map(series => series.name));
     return p.marks;
   }
@@ -697,8 +697,9 @@ export function layoutCommercialGraphic(slide: CommercialGraphicSlide, box: Pitc
     p.box(x, top, 5, row - 2, statusColor[floor.status]);
     const textY = top + (row - 18) / 2;
     p.text(floor.label, x + 7, textY, w * .30, 'left', floor.status === 'target');
-    p.text(floor.area === undefined ? '—' : chartNumber(floor.area) + areaUnit, x + w * .36, textY, w * .31, 'right');
-    p.text(label(floor.status), x + w * .70, textY, w * .28, 'right', floor.status === 'target');
+    const statusStart = historical && colors.language === 'bilingual' ? .60 : .68;
+    p.text(floor.area === undefined ? '—' : chartNumber(floor.area) + areaUnit, x + w * .33, textY, w * (statusStart - .34), 'right');
+    p.text(label(floor.status), x + w * statusStart, textY, w * (.98 - statusStart), 'right', floor.status === 'target');
   });
   if (continuous) {
     const at = y + 37 + floors.length * row;

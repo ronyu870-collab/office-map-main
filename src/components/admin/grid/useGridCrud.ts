@@ -157,6 +157,15 @@ export function useGridCrud(
         if (error) throw error
         if (!data?.length) throw new Error('未保存：未找到楼宇或当前无更名权限，请核对后重试')
         resultRow = data[0]; targetId = gridRowKey(config, resultRow); committed = true
+      } else if (!insert && config.table === 'lease_transactions') {
+        const { data, error } = await supabase.rpc('revise_lease_transaction_v1', {
+          p_source_id: original.id, p_expected_updated_at: original.updated_at,
+          p_patch: payload, p_request_id: crypto.randomUUID(),
+        })
+        if (error || !data?.id) throw new Error('成交修改未保存，请刷新后核对最新记录')
+        resultRow = data
+        targetId = gridRowKey(config, data)
+        committed = true
       } else if (kind === 'add' && config.customSaveAdd) {
         const result = await config.customSaveAdd(payload, dicts)
         if (!result.success) throw new Error(result.message)
@@ -226,6 +235,18 @@ export function useGridCrud(
     const resolvedId = id ?? rowData?.id ?? rowData?.building_id
     const virtualRow = rows.find(r => r.id === resolvedId && r._virtual)
     if (virtualRow) { showToast('未分配的楼宇无需删除', false); return }
+    if (config.table === 'lease_transactions') {
+      const reason = window.prompt(`作废「${name || resolvedId}」的原因`)?.trim()
+      if (!reason) return
+      const { error } = await supabase.rpc('void_lease_transaction_v1', {
+        p_id: resolvedId, p_reason: reason, p_request_id: crypto.randomUUID(),
+      })
+      if (error) { showToast('作废失败，请刷新后核对最新记录', false); return }
+      showToast('成交已作废')
+      invalidateLedgerCache(config.table)
+      await refreshAfterWrite()
+      return
+    }
     if (!confirm(`确认删除「${name || resolvedId}」？此操作不可撤销。`)) return
     const originalRow = rows.find(r => r.id === resolvedId) ?? rowData
 
@@ -284,7 +305,7 @@ export function useGridCrud(
       })
       await fetchRows()
     }
-  }, [rows, config, dicts, fetchRows, showToast, onRefreshDicts])
+  }, [rows, config, dicts, fetchRows, showToast, onRefreshDicts, refreshAfterWrite])
 
   // ─── 特殊操作 ───
 

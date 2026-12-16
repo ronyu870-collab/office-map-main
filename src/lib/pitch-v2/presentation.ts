@@ -1,3 +1,4 @@
+import { safeTextWidth } from '@/src/lib/shared-intelligence/design/spec';
 import { COLLIERS_LOGO_PATH, colliersIconIds, colliersIconPath } from '@/src/lib/presentation/colliers-brand';
 import { clientInteractionSchema } from './client-interactions';
 import { tourBuildingSchema } from './client-share';
@@ -38,6 +39,11 @@ export const presenterDeckSchema = z.object({
   language: pitchLanguageSchema.optional(),
   tourBuildings: z.array(tourBuildingSchema).min(1).max(30).optional(),
   slides: z.array(z.object({ id: z.string(), title: z.string(), palette: z.object({ canvas: color, ink: color, accent: color, line: color, soft: color }),
+    hasVisual: z.boolean().optional(),
+    reading: z.array(z.union([
+      z.object({ text: z.string().max(6000) }),
+      z.object({ columns: z.array(z.string()).max(13), rows: z.array(z.array(z.string()).max(13)).max(30) }),
+    ])).max(150).optional(),
     interaction: clientInteractionSchema.optional(), marks: z.array(mark).max(650) })).min(1),
 });
 export const presentationDeckSchema = presenterDeckSchema.extend({ slides: presenterDeckSchema.shape.slides.max(50) });
@@ -103,15 +109,17 @@ function legacyChartMarks({ chart, box }: Extract<PitchMark, { kind: 'chart' }>,
   return marks;
 }
 
-export function presentationPageFromSlide(deck: PitchDeck, index: number, slide = deck.slides[index]) {
-  const page = layoutPitchPage(deck, slide, index);
+export function presentationPageFromSlide(deck: PitchDeck, index: number, slide = deck.slides[index],
+  customChart?: (mark: Extract<PitchMark, { kind: 'chart' }>) => boolean,
+  page = layoutPitchPage(deck, slide, index)) {
   return { id: slide.id, title: plainPitchText(slide.title), palette: page.palette, marks: page.marks.flatMap<Mark>(item => {
     if (item.kind === 'text' && item.complete) {
-      const { size } = fitCompletePitchText(item.text, item.box.w - (item.bold ? .5 : .1), item.box.h,
+      const { size } = fitCompletePitchText(item.text, safeTextWidth(item.box.w), item.box.h,
         item.size, estimatePitchTextWidth, item.balanced, item.minSize ?? Math.min(12, item.size));
       return [{ ...item, size }];
     }
     if (item.kind !== 'chart') return [item];
+    if (customChart?.(item)) return [];
     return isAdvancedChart(item.chart) ? layoutChartGraphic(item.chart, item.box, page, item.showLegend) : legacyChartMarks(item, page);
   }) };
 }

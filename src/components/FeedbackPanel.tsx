@@ -31,6 +31,7 @@ import { logAction } from '@/src/utils/audit';
 type FeedbackTab = 'submit' | 'mine';
 
 interface FeedbackPanelProps {
+  triggerClassName?: string;
   userId: string;
   userEmail: string;
   userName: string;
@@ -249,7 +250,7 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
   );
 }
 
-export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
+export function FeedbackPanel({ userId, userEmail, triggerClassName }: FeedbackPanelProps) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const closeRef = React.useRef<HTMLButtonElement>(null);
@@ -469,19 +470,19 @@ export function FeedbackPanel({ userId, userEmail }: FeedbackPanelProps) {
           setOpen(true);
           if (!issuesLoaded) void loadIssues();
         }}
-        className="group mt-3 flex min-h-[52px] w-full items-center gap-3 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/20"
+        className={triggerClassName ?? "group mt-3 flex min-h-[52px] w-full items-center gap-3 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/20"}
         aria-haspopup="dialog"
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-brand)]">
+        {triggerClassName ? <MessageSquareMore size={22} strokeWidth={1.6} aria-hidden="true" /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-surface-alt)] text-[var(--cd-color-brand)]">
           <MessageSquareMore size={15} strokeWidth={1.5} />
-        </span>
-        <span className="min-w-0 flex-1 text-[13px] font-medium text-[var(--cd-color-text-primary)]">问题与建议</span>
+        </span>}
+        <span className={triggerClassName ? undefined : "min-w-0 flex-1 text-[13px] font-medium text-[var(--cd-color-text-primary)]"}>问题与建议</span>
         {unreadCount > 0 ? (
           <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1.5 text-xs font-semibold text-white" aria-label={`${unreadCount} 条新动态`}>
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         ) : null}
-        <ArrowRight size={14} strokeWidth={1.75} className="shrink-0 text-[var(--cd-color-text-muted)] transition-colors group-hover:text-[var(--cd-color-brand)]" />
+        {!triggerClassName && <ArrowRight size={14} strokeWidth={1.75} className="shrink-0 text-[var(--cd-color-text-muted)] transition-colors group-hover:text-[var(--cd-color-brand)]" />}
       </button>
 
       {open ? (

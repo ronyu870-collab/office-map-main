@@ -10,13 +10,14 @@ import { planRequestSchema, type PlanPitchRequest } from './outline-types';
 import { pitchIntent, type PitchWritingPort } from './planner';
 import { documentIntakeSummary, documentLanguage, markdownSource, parseDocumentBlocks } from './markdown-deck';
 import { markdownListMarker, readMarkdown } from './markdown-structure';
-import { isNonOfficePitchScenario } from './scenarios';
+import { isNonOfficePitchScenario, storedPitchScenarioSchema, coreScenario } from './scenarios';
 import { publicPitchModelText, redactPitchForModel, withoutPitchPlaceholders, type PitchPlaceholderMap } from './model-input';
 import type { PitchDataPort } from './server-data';
 import type { ResolvedPitchHandoff } from './server-handoff';
 
 const interviewId = z.string().trim().min(1).max(64);
 export const pitchInterviewRequestSchema = planRequestSchema.extend({
+  scenario: storedPitchScenarioSchema.optional(),
   prompt: z.string().trim().max(MAX_PITCH_BRIEF_LENGTH).optional(),
   round: z.union([z.literal(1), z.literal(2)]).default(1),
   skip: z.boolean().default(false),
@@ -200,11 +201,16 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const initialLanguage = requestedLanguage ?? 'zh';
   const initialIntake = sanitize(initialLanguage);
   const recognized = markdownSource(safePrompt, initialIntake.intake?.materials);
-  const scenario = base.scenario ?? (recognized && base.commercialSources === false && !hasOfficeSource ? 'general-document'
+  const scenario = base.scenario ? coreScenario(base.scenario) : (recognized && base.commercialSources === false && !hasOfficeSource ? 'general-business'
     : pitchIntent([safePrompt, safeSummary, pitchIntakeText(initialIntake.intake)].filter(Boolean).join('\n'),
       undefined, undefined, !hasOfficeSource).scenario);
   const office = !isNonOfficePitchScenario(scenario);
-  const document = scenario === 'general-document' ? recognized : undefined;
+  // Old saved interviews retain their original answer keys. New work starts directly at /plan.
+  const questionnaire = base.scenario ?? (scenario === 'general-business' && !/^\s*#{1,6}\s/m.test(safePrompt)
+    ? /季度汇报|经营汇报|部门汇报|管理层汇报|月报|executive report/i.test(safePrompt) ? 'executive-report'
+      : /复盘|review|商业方案/i.test(safePrompt) ? 'project-review' : scenario
+    : scenario === 'landlord-leasing' && /单楼|单栋|推介/i.test(safePrompt) ? 'single-building' : scenario);
+  const document = questionnaire === 'general-business' || questionnaire === 'general-document' ? recognized : undefined;
   const project = Boolean(base.projectId || handoff?.caseProject);
   const ports = base.commercialSources === false ? undefined : options.ports;
   const dataDeadline = Date.now() + dataLimit;
@@ -219,7 +225,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
       referralUnavailable = true;
     }
   }
-  const resolvedLanguage = (scenario === 'general-document' ? base.language ?? documentLanguage(safePrompt, document) : requestedLanguage)
+  const resolvedLanguage = (scenario === 'general-business' ? base.language ?? documentLanguage(safePrompt, document) : requestedLanguage)
     ?? referral?.language;
   const language = resolvedLanguage ?? 'zh';
   const notice = (code: NoticeCode, copy: Copy) => notices.push({ code, message: pitchCopy(language, ...copy) });
@@ -274,7 +280,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const selectedPageCount = selectedOptions('page-count', pageAnswer?.optionIds, language)[0]?.id;
   const customPageCount = manualPages >= 1 && manualPages <= 30 ? manualPages : pitchIntent(pageAnswer?.text ?? '').pageCount;
   const pageCount = base.pageCount ?? pitchIntent(document?.instructions ?? safePrompt).pageCount ?? customPageCount
-    ?? (selectedPageCount ? Number(selectedPageCount) : scenario === 'general-document' ? undefined : intent.pageCount);
+    ?? (selectedPageCount ? Number(selectedPageCount) : document ? undefined : intent.pageCount);
   const planInput: PlanPitchRequest = {
     ...base, scenario, language: resolvedLanguage ?? (office && project ? undefined : language), authoring: 'guided', pageCount, intake, handoff, pinnedBuildingIds,
     prompt: safePrompt || pitchCopy(language, '根据已提供资料制作演示稿。', 'Prepare a presentation from the supplied brief.'),
@@ -331,7 +337,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   ];
   const selection = [...new Set([
     ...critical,
-    ...scenarioInterviewQuestions(scenario),
+    ...scenarioInterviewQuestions(questionnaire),
   ])];
   const answered = new Set(intake?.answers.filter(({ id, value }) => usableInterviewAnswer(id, value)).map(answer => answer.id));
   const eligible = selection.filter(id => !evidenceFor(id, facts, intent, planInput, officeMaterial, evidence));
@@ -393,7 +399,7 @@ export async function runPitchInterview(input: PitchInterviewRequest, options: {
   const queue = [...missing.filter(id => unresolvedAnswers.has(id)),
     ...missing.filter(id => !unresolvedAnswers.has(id) && !previouslyAsked.has(id) && !answered.has(`focus:${id}`))];
   const ids = skip ? firstRound(queue.filter(id => alwaysAsk.has(id) && !askedQuestionIds.includes(id)))
-    : scenario === 'general-document' && round === 2 ? [] : firstRound(queue);
+    : (questionnaire === 'general-business' || questionnaire === 'general-document') && round === 2 ? [] : firstRound(queue);
   return {
     status: ids.length ? 'questions' : 'ready', round,
     questions: ids.map(id => followups.get(id) ?? interviewQuestion(id, language)), missing, notices, planInput, engineMode,

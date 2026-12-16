@@ -138,7 +138,7 @@ describe('general Markdown decks', () => {
       projectId: '33333333-3333-4333-8333-333333333333',
       intake: { materials: [{ name: '校招方案.md', text: recruiting }] },
     }), { ports: portFactory, write: writer });
-    expect(interview).toMatchObject({ status: 'ready', prepared: true, questions: [], planInput: { scenario: 'general-document', pageCount: 8 } });
+    expect(interview).toMatchObject({ status: 'ready', prepared: true, questions: [], planInput: { scenario: 'general-business', pageCount: 8 } });
     expect(interview.planInput.projectId).toBeUndefined();
     expect(interview.notices.map(notice => notice.code)).toContain('document-structure');
     expect(JSON.stringify(interview.planInput)).not.toMatch(noOffice);
@@ -181,7 +181,7 @@ describe('general Markdown decks', () => {
     expect(hasStructuredMarkdown('说明\n```md\n# sample\n---\n```')).toBe(false);
     expect(parseMarkdownDeck('## 标题甲\n甲内容\n## 标题乙\n乙内容', 'zh').pages.map(page => page.title)).toEqual(['标题甲 · 标题乙']);
     expect(parseMarkdownDeck('# 培训\n### 开始\n甲\n### 结束\n乙', 'zh').pages.map(page => page.title)).toEqual(['开始', '结束']);
-    expect(resolvePitchScenario(input, 'executive-report')).toBe('executive-report');
+    expect(resolvePitchScenario(input, 'executive-report')).toBe('general-business');
     expect(resolvePitchScenario('# 写字楼选址\n## 候选楼宇')).toBe('site-selection');
   });
 
@@ -278,21 +278,21 @@ describe('general Markdown decks', () => {
   });
 
   it('prioritizes recruiting over management reporting and treats an office building as an onboarding location', async () => {
-    expect(resolvePitchScenario('部门招聘汇报')).toBe('general-document');
+    expect(resolvePitchScenario('部门招聘汇报')).toBe('general-business');
     const source = '# 校招执行方案\n## 入职安排\n北京办公楼入职报到，带齐材料\n## 培训安排\n部门介绍';
-    expect(resolvePitchScenario(source)).toBe('general-document');
+    expect(resolvePitchScenario(source)).toBe('general-business');
     expect(resolvePitchScenario('# 办公选址\n## 招聘扩员后需要租赁面积\n对比候选楼宇的报价与空置率')).toBe('site-selection');
     const recipe = pitchInterviewRequestSchema.parse({ prompt: '按高力模板生成 PPT', intake: { materials: [{ name: '报到.md', text: source }] } });
     const ports = vi.fn(makePorts);
     const interview = await runPitchInterview(recipe, { ports });
-    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-document' } });
+    expect(interview).toMatchObject({ status: 'ready', questions: [], planInput: { scenario: 'general-business' } });
     expect(ports).not.toHaveBeenCalled();
   });
 
   it('asks the three general questions once for an unstructured training topic', async () => {
     const portFactory = vi.fn(makePorts);
     const first = await runPitchInterview(pitchInterviewRequestSchema.parse({ prompt: '做一份新员工入职培训 PPT' }), { ports: portFactory });
-    expect(first.planInput.scenario).toBe('general-document');
+    expect(first.planInput.scenario).toBe('general-business');
     expect(first.questions.map(question => question.id)).toEqual(['general-audience', 'general-focus', 'page-count']);
     const second = await runPitchInterview(pitchInterviewRequestSchema.parse({ prompt: first.planInput.prompt, round: 2 }), { ports: portFactory });
     expect(second).toMatchObject({ status: 'ready', questions: [] });

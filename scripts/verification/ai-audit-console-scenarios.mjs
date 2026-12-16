@@ -54,8 +54,13 @@ export async function verifyAuditConsole({db,service,app,check,person,queryAdmin
     const submitted={...input(),question:'CBD有哪些楼 password=syntheticSecretValue'};
     const fresh=await call(queryAdmin,submitted);assert.equal(fresh.status,200);
     const detail=await request(other,{action:'stream',id:fresh.body.requestId});assert.equal(detail.status,200);assert.ok(!JSON.stringify(detail.body).includes('syntheticSecretValue'));
-    const conflict=await call(queryAdmin,{...submitted,question:'旧流检索例子'});assert.equal(conflict.status,409);
-    const page=await request(other,{...window(),actorId:queryAdmin.id,entry:'legacy_stream',keyword:'旧流检索例子'});assert.equal(page.status,200);assert.ok(page.body.items.some(item=>item.requestId===conflict.body.requestId));
+    const conflict=await call(queryAdmin,{...submitted,question:'冲突重试检索例子'});assert.equal(conflict.status,409);
+    const retry=await request(other,{...window(),actorId:queryAdmin.id,entry:'query_submission',keyword:'冲突重试检索例子'});
+    assert.equal(retry.status,200);assert.ok(retry.body.items.some(item=>item.requestId===conflict.body.requestId));
+    const legacy=await call(queryAdmin,{...input(),question:'旧流检索例子'},{legacyStream:true});
+    assert.equal(legacy.status,200);
+    const page=await request(other,{...window(),actorId:queryAdmin.id,entry:'legacy_stream',keyword:'旧流检索例子'});
+    assert.equal(page.status,200);assert.deepEqual(page.body.items.map(item=>item.requestId),[legacy.body.requestId]);
     assert.equal((await request(other,window(),{'x-colliers-impersonate-user':other.id})).status,403);
     assert.equal((await request(other,window(),{Origin:'https://untrusted.invalid'})).status,403);
     assert.equal((await request(other,{...window(),from:new Date(Date.now()-32*86400000).toISOString()})).status,403);

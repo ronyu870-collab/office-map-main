@@ -89,7 +89,7 @@ export interface ConversationStore {
 /** Existing service-only private storage, isolated by namespace and authenticated
  * encryption. Immutable per-turn objects give cross-worker compare-and-insert. */
 export function privateConversationStore(client: SupabaseClient, actor: VerifiedQueryIdentity, encryptionKey?: Uint8Array): ConversationStore {
-  const root = `colliers-ai-v2/${actor.actorId}/${actor.effectiveUserId}`;
+  const root = `colliers-ai-v2/current/${actor.actorId}/${actor.effectiveUserId}`;
   const indexPath = `${root}/index.json`;
   const storage = client.storage.from('pitch-studio-private');
   const key = encryptionKey === undefined ? undefined : createHash('sha256').update('colliers-ai-v2/conversations/1\0').update(encryptionKey).digest();

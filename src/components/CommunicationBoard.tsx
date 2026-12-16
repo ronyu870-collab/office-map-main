@@ -20,6 +20,7 @@ type Message = {
 };
 
 interface CommunicationBoardProps {
+  messageId?: number;
   userEmail: string;
   userName: string;
 }
@@ -62,8 +63,10 @@ function formatMessageTime(value: string) {
       });
 }
 
-export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
+export function CommunicationBoard({ userEmail, messageId }: CommunicationBoardProps) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [linkedMessage, setLinkedMessage] = useState<Message | null>(null);
+  const [targetId, setTargetId] = useState<number | null>(null);
   const [replyToId, setReplyToId] = useState<number | null>(null);
   const [unreadMentions, setUnreadMentions] = useState<number>(0);
   const [loading, setLoading] = useState(true);
@@ -96,11 +99,12 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
 
   useEffect(() => {
     mountedRef.current = true;
+    const frames = animationFramesRef.current;
     return () => {
       mountedRef.current = false;
       loadRequestIdRef.current += 1;
-      animationFramesRef.current.forEach((frameId) => cancelAnimationFrame(frameId));
-      animationFramesRef.current.clear();
+      frames.forEach((frameId) => cancelAnimationFrame(frameId));
+      frames.clear();
     };
   }, []);
 
@@ -150,6 +154,8 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
   useEffect(() => {
     void loadMessages();
     void refreshMentions();
+    const refresh = () => { void refreshMentions(); };
+    window.addEventListener('colliers:inbox-read', refresh);
 
     const channel = supabase
       .channel('public:messages')
@@ -164,6 +170,7 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
         });
 
         void refreshMentions();
+        window.dispatchEvent(new Event('colliers:mentions-changed'));
         scheduleFrame(() => {
           if (!fullscreenRef.current || isNearBottomRef.current) {
             scrollToBottom(fullscreenRef.current ? 'smooth' : 'auto');
@@ -175,6 +182,7 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
       .subscribe();
 
     return () => {
+      window.removeEventListener('colliers:inbox-read', refresh);
       void supabase.removeChannel(channel);
     };
   }, [loadMessages, refreshMentions, scheduleFrame, scrollToBottom]);
@@ -206,6 +214,8 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
   const closeFullscreen = useCallback(() => {
     fullscreenRef.current = false;
     setFullscreen(false);
+    setTargetId(null);
+    setLinkedMessage(null);
     setHasNewMessages(false);
 
     if (historyEntryRef.current) {
@@ -325,21 +335,51 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
       .from('message_notifications')
       .update({ read_at: new Date().toISOString() })
       .in('message_id', ids);
-    if (!error) void refreshMentions();
+    if (!error) {
+      void refreshMentions();
+      window.dispatchEvent(new Event('colliers:mentions-changed'));
+    }
   }, [messages, refreshMentions]);
 
   useEffect(() => {
-    if (fullscreen && unreadMentions > 0) void markVisibleMentionsRead();
-  }, [fullscreen, markVisibleMentionsRead, unreadMentions]);
+    if (fullscreen && !targetId && unreadMentions > 0) void markVisibleMentionsRead();
+  }, [fullscreen, markVisibleMentionsRead, targetId, unreadMentions]);
+
+  // Consume the target only once. Closing and re-opening the same reminder must work.
+  useEffect(() => {
+    if (!messageId || loading || loadError || !new URLSearchParams(window.location.search).has('message')) return;
+    let cancelled = false;
+    async function reveal(id: number) {
+      const recent = messages.some(item => item.id === id);
+      const older = recent ? null : await supabase.from('messages').select('*').eq('id', id).maybeSingle();
+      if (cancelled) return;
+      const url = new URL(window.location.href);
+      url.searchParams.delete('message');
+      window.history.replaceState(null, '', url);
+      setTargetId(id);
+      setLinkedMessage(older?.data ?? null);
+      openFullscreen();
+    }
+    void reveal(messageId);
+    return () => { cancelled = true; };
+  }, [loadError, loading, messageId, messages, openFullscreen]);
+
+  useEffect(() => {
+    if (!fullscreen || !targetId) return;
+    scheduleFrame(() => {
+      messagesViewportRef.current?.querySelector('[data-target="true"]')?.scrollIntoView({ block: 'center' });
+    });
+  }, [fullscreen, scheduleFrame, targetId]);
 
   const visibleMessages = fullscreen ? messages : messages.slice(-4);
+  const rows = fullscreen && linkedMessage ? [linkedMessage, ...visibleMessages] : visibleMessages;
 
   const boardContent = (
     <>
       <div className="flex min-h-10 flex-none shrink-0 items-center justify-between border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2">
         <div className="min-w-0">
           <h2 id={fullscreen ? 'communication-dialog-title' : undefined} className="truncate text-[13px] font-medium text-[var(--cd-color-text-primary)]">市场交流</h2>
-          {fullscreen ? <div className="mt-0.5 text-[11px] text-[var(--cd-color-text-muted)]">最近 {MAX_MESSAGES} 条</div> : null}
+          {fullscreen ? <div className="mt-0.5 text-xs text-[var(--cd-color-text-muted)]">最近 {MAX_MESSAGES} 条</div> : null}
         </div>
         <div className="flex items-center gap-2">
           {unreadMentions > 0 ? (
@@ -367,6 +407,8 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
           onScroll={handleViewportScroll}
           className="h-full overflow-y-auto overscroll-contain bg-[var(--cd-color-surface)]"
         >
+          {fullscreen && targetId && !rows.some(item => item.id === targetId) &&
+            <p role="status" className="p-3 text-sm">这条消息已无法查看。</p>}
           {loading ? (
             <div className="px-4 py-8 text-center text-xs text-[var(--cd-color-text-muted)]">正在加载市场交流…</div>
           ) : loadError ? (
@@ -380,14 +422,14 @@ export function CommunicationBoard({ userEmail }: CommunicationBoardProps) {
                 重试
               </button>
             </div>
-          ) : visibleMessages.length === 0 ? (
+          ) : rows.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs leading-5 text-[var(--cd-color-text-muted)]">暂无市场交流</div>
-          ) : visibleMessages.map((msg) => {
+          ) : rows.map((msg) => {
             const isMe = msg.user_email === userEmail;
             const segments = normalizeMarketSegments(msg.rich_segments);
             const parent = msg.reply_to_id ? messages.find(item => item.id === msg.reply_to_id) : null;
             return (
-              <div key={msg.id} className={`border-b border-[var(--cd-color-border)] px-3.5 py-3 last:border-b-0 ${fullscreen && isMe ? 'bg-[var(--cd-color-brand-soft)]/35' : 'bg-[var(--cd-color-surface)]'}`}>
+              <div key={msg.id} data-target={fullscreen && targetId === msg.id} className={`data-[target=true]:bg-[var(--cd-color-brand-soft)] border-b border-[var(--cd-color-border)] px-3.5 py-3 last:border-b-0 ${fullscreen && isMe ? 'bg-[var(--cd-color-brand-soft)]/35' : 'bg-[var(--cd-color-surface)]'}`}>
                 <div className="flex min-w-0 items-baseline justify-between gap-3">
                   <span className="min-w-0 truncate text-xs font-medium text-[var(--cd-color-text-secondary)]"><MaskedText>{msg.user_name}</MaskedText></span>
                   <span className="shrink-0 text-xs tabular-nums text-[var(--cd-color-text-muted)]">{formatMessageTime(msg.created_at)}</span>

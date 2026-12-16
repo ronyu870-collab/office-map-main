@@ -4,6 +4,7 @@ import { GET } from '../route';
 
 const calls = vi.hoisted(() => ({ identity: vi.fn(), from: vi.fn(), queries: [] as { table: string; fields?: string; filters: string[] }[] }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: calls.identity }));
+vi.mock('@/src/lib/permissions/businessRead', () => ({ canReadBusiness: async () => true }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ from: calls.from }) }));
 
 const id = '11111111-1111-4111-8111-111111111111';

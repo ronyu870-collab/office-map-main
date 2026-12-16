@@ -111,7 +111,8 @@ describe('continuous quarterly trends and immutable line artifacts', () => {
     if (excel.type !== 'download') throw new Error();
     const book = XLSX.read(excel.bytes, { type: 'array' });
     expect(book.Sheets['数据'].C2).toMatchObject({ t: 'n', v: 170 });
-    expect(book.Sheets['数据'].C4.t).toBe('s');
+    expect(book.Sheets['数据'].C4.v).toBeUndefined();
+    expect(book.Sheets['数据'].C4.c?.[0].t).toBeTruthy();
     expect(book.Sheets['口径与快照'].B2.v).toBe(result.resultId);
     for (const format of ['csv_zip', 'svg_zip'] as const) {
       const artifact = await buildResultArtifact(result, { ...common, format, ...(format === 'svg_zip' ? { chart: { kind: 'time_series' as const } } : {}) });

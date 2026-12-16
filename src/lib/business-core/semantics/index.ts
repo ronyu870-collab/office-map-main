@@ -1,7 +1,7 @@
 import { FORMAL_QUARTER_SAMPLE_POLICY } from '../../marketSamplePolicy';
-import { quarterKey, type Quarter } from '../../intelligence/query/contracts';
-import type { QuarterlyCoverage } from '../../intelligence/query/quarterlySources';
-import { FORMULAS, numericFields } from '../../intelligence/query/registry';
+import { quarterKey, type Quarter } from '../queries/contracts';
+import type { QuarterlyCoverage } from '../queries/quarterlySources';
+import { FORMULAS, numericFields } from '../queries/registry';
 
 export { officeGrade } from '@/src/app/map/model/marketIdentity';
 

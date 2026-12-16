@@ -14,7 +14,7 @@ export async function GET(request: Request) {
 
   try {
     const client = createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
-    const result = await resolveEffectiveRequestIdentity(request, client);
+    const result = await resolveEffectiveRequestIdentity(request, client, 'business-read');
     if ('response' in result) {
       for (const [key, value] of Object.entries(headers)) result.response.headers.set(key, value);
       return result.response;

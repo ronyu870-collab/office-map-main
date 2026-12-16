@@ -28,7 +28,7 @@ export function leaseModelObservation(result: QueryResult) {
 }
 export async function queryLeaseResearch(client: SupabaseClient, identity: VerifiedQueryIdentity, signal: AbortSignal, raw: unknown) {
   const plan = leasePlanSchema.parse(raw);
-  const snapshot = await loadLeaseSnapshot(client, identity, signal);
+  const snapshot = await loadLeaseSnapshot(client, identity, signal, plan.source);
   authorizeLeasePlan(plan, snapshot);
   if (plan.industry?.toUpperCase() === 'TMT') return {
     content: JSON.stringify({ status: 'requires_clarification', reason: '既有行业治理将TMT视为可能歧义的概念。请确认仅按原始TMT标签筛选（industries=["TMT"]），或明确需要组合的industries分类；可先按industry分组查看获权分类。当前仅说明分类口径待确认，不表示数据库有无成交，不能自动将科技/媒体/通信混为同类。' }),

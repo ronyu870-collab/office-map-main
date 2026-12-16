@@ -1,4 +1,4 @@
-export { verifyQueryIdentity, loadDataAuthority, type DataAuthority, type VerifiedQueryIdentity } from '../../intelligence/query/serverAuthority';
-export { authorizePlan, restrictRankProjection, type QueryAuthority, type QueryGrant } from '../../intelligence/query/admission';
-export { readQuerySnapshots } from '../../intelligence/query/snapshotReader';
+export { verifyQueryIdentity, loadDataAuthority, type DataAuthority, type VerifiedQueryIdentity } from './serverAuthority';
+export { authorizePlan, restrictRankProjection, type QueryAuthority, type QueryGrant } from './admission';
+export { readQuerySnapshots } from '../queries/snapshotReader';
 export { authorizeScopedPlan } from './scope';

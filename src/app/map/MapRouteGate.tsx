@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { useAppSession } from '@/src/components/SessionProvider';
-import type { QueryMapContext } from '@/src/lib/intelligence/query/buildingNavigation';
 import type { IntelligenceMapRouteState } from './model/intelligenceMapHandoff';
 import { MapLoadingShell } from './components/MapLoadingShell';
 import type { MapBuildingSection } from './workspace/continuity';
@@ -21,11 +20,9 @@ export function MapRouteGate({
   initialIntelligenceHandoff = null,
   buildingFocus,
   resume,
-  queryContext = null,
 }: {
   buildingFocus?: BuildingFocus | null;
   resume?: string | null;
-  queryContext?: QueryMapContext | null;
   initialIntelligenceHandoff?: IntelligenceMapRouteState | null;
 }) {
   const router = useRouter();
@@ -40,5 +37,5 @@ export function MapRouteGate({
   // never mounted until the shared root session has resolved as authenticated.
   if (status !== 'authenticated') return <MapLoadingShell />;
 
-  return <MapClient key={JSON.stringify([session?.user.id, session?.role, session?.sessionId, targetUserId, queryContext, initialIntelligenceHandoff])} resume={resume} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} queryContext={queryContext} />;
+  return <MapClient key={JSON.stringify([session?.user.id, session?.role, session?.sessionId, targetUserId, initialIntelligenceHandoff])} resume={resume} initialIntelligenceHandoff={initialIntelligenceHandoff} buildingFocus={buildingFocus} />;
 }

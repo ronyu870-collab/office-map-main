@@ -1,9 +1,9 @@
 import { numericFields, type Quarter, type QueryResult } from '@/src/lib/business-core';
-import { quarterKey } from '@/src/lib/intelligence/query/contracts';
-import { quarterRange } from '@/src/lib/intelligence/query/plan';
-import { buildResultChart, type ChartPoint, type ResultChart } from '@/src/lib/intelligence/query/charts';
-import { resultMetricColumns, type ResultMetric } from '@/src/lib/intelligence/query/multiMetricView';
-import { cellText, resultViewSchema } from '@/src/lib/intelligence/query/presentation';
+import { quarterKey } from '@/src/lib/business-core/queries/contracts';
+import { quarterRange } from '@/src/lib/business-core/queries/plan';
+import { buildResultChart, type ChartPoint, type ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
+import { resultMetricColumns, type ResultMetric } from '@/src/lib/shared-intelligence/delivery/query-results/multiMetricView';
+import { cellText, resultViewSchema } from '@/src/lib/shared-intelligence/delivery/query-results/presentation';
 
 export function resultBarChart(
   result: QueryResult,

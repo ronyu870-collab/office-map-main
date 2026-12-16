@@ -34,7 +34,7 @@ export function ClientProposal({ projectId, disabled, onGenerating, onGenerated 
   const cursor = cursors.at(-1);
   React.useEffect(() => {
     const controller = new AbortController();
-    approvedProjectRequest<ClientPlan>({ action: "client_plan", projectId, ...(cursor ? { before: cursor } : {}) }, false, "business", controller.signal)
+    approvedProjectRequest<ClientPlan>({ action: "client_plan", projectId, ...(cursor ? { before: cursor } : {}) }, false, controller.signal)
       .then(result => {
         if (controller.signal.aborted) return;
         if (projectVersion.current !== undefined && result.projectVersion !== projectVersion.current) {
@@ -72,7 +72,7 @@ export function ClientProposal({ projectId, disabled, onGenerating, onGenerated 
       const result = await approvedProjectRequest<{ projectId: string }>({
         action: "client_generate", projectId, expectedVersion: plan.projectVersion, childId: child.current,
         materials: selected.map(({ id, version, sha256 }) => ({ id, version, sha256 })),
-      }, true, "business");
+      }, true);
       await onGenerated(result.projectId);
     } catch (cause) {
       if (cause instanceof PitchRequestError && [403, 409].includes(cause.status)) {

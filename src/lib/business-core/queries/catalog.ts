@@ -15,14 +15,35 @@ const profileFieldSchema = z.enum(profileFieldNames);
 
 const text = (value: string) => ({ kind: 'text' as const, value, sourceIds: [] });
 
+// Only a single, authenticated SDK step may share a catalog snapshot. Each read
+// still checks current grants before reuse and again before releasing evidence.
+type CatalogBatch = {
+  snapshots: Map<string, ReturnType<typeof readQuerySnapshots>>;
+  aliases: Map<string, Map<string, string[]>>;
+};
+const catalogBatches = new WeakMap<object, CatalogBatch>();
+function catalogBatch(context: BusinessQueryContext): CatalogBatch | undefined {
+  if (!context.catalogBatch) return;
+  let batch = catalogBatches.get(context.catalogBatch);
+  if (!batch) {
+    batch = { snapshots: new Map(), aliases: new Map() };
+    catalogBatches.set(context.catalogBatch, batch);
+  }
+  return batch;
+}
+
 async function loadCatalog(context: BusinessQueryContext, scope: QueryPlan['scope']) {
   const { client, request: { signal } } = context;
   const actor = await businessIdentity(context);
   const authority = await loadDataAuthority(client, actor, signal);
   const plan = { operation: 'list', fields: [], period: null, scope } as const satisfies QueryPlan;
   authorizeScopedPlan(plan, authority);
-  const [snapshot] = await readQuerySnapshots(client, actor, authority, plan, signal);
-  return { actor, authority, rows: snapshot.rows, version: snapshot.dataVersion };
+  const batch = catalogBatch(context);
+  const key = hash([actor.actorId, actor.effectiveUserId, actor.sessionId, authority.permissionRevision, authority.policyVersion, scope]);
+  const pending = batch?.snapshots.get(key) ?? readQuerySnapshots(client, actor, authority, plan, signal);
+  batch?.snapshots.set(key, pending);
+  const [snapshot] = await pending;
+  return { actor, authority, rows: snapshot.rows, version: snapshot.dataVersion, key };
 }
 
 const submarketAliases: Readonly<Record<string, string>> = {
@@ -50,7 +71,7 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
 }) {
   const { client, request: { signal } } = context;
   const queryScope = { inventory: 'tracked', ...(input.submarket && { submarkets: [canonicalBusinessSubmarket(input.submarket)] }) } as const;
-  const { actor, authority, rows, version } = await loadCatalog(context, { ...queryScope });
+  const { actor, authority, rows, version, key } = await loadCatalog(context, { ...queryScope });
   const name = input.name.normalize('NFKC').trim();
   const buildings = rows.map(row => ({ id: row.id, name: row.name, submarket: row.dimensions?.submarket?.value ?? null }));
   let candidates: { id: string; name: string; submarket: string | null }[] = [];
@@ -71,8 +92,10 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
         .in('verification_status', ['AUTO_VERIFIED_PROJECT', 'MANUAL_VERIFIED_PROJECT']).limit(100).abortSignal(signal),
     ]);
     if (aliasPairs.some(pair => pair.error || (pair.data?.length ?? 0) >= 100)) throw new Error('QUERY_READ_UNAVAILABLE');
-    const aliases = new Map<string, string[]>();
-    for (let offset = 0; offset < buildings.length; offset += 300) {
+    const batch = catalogBatch(context);
+    const cached = batch?.aliases.get(key);
+    const aliases = cached ?? new Map<string, string[]>();
+    if (!cached) for (let offset = 0; offset < buildings.length; offset += 300) {
       const ids = buildings.slice(offset, offset + 300).map(row => row.id);
       const [catalog, brochures] = await Promise.all([
         client.from('buildings').select('id,former_names').in('id', ids).abortSignal(signal),
@@ -87,6 +110,7 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
         aliases.set(row.building_id, [...(aliases.get(row.building_id) ?? []), ...names]);
       }
     }
+    batch?.aliases.set(key, aliases);
     const resolved = resolveBuildingEntity({ name, allowShortName: true }, buildings.map(row => ({ ...row, aliases: aliases.get(row.id) })),
       aliasPairs[0].data ?? [], aliasPairs[1].data ?? []);
     candidates = resolved.candidates.slice(0, 30).map(row => ({ id: row.id, name: row.name, submarket: row.submarket }));
@@ -108,9 +132,9 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
 }
 
 export async function narrowCatalogScope(context: BusinessQueryContext, scope: QueryPlan['scope'], options: {
-  grade?: 'a' | 'b' | 'park'; districts?: string[];
+  grade?: 'a' | 'b' | 'park'; districts?: string[]; metro?: string; certification?: string;
 }): Promise<QueryPlan['scope'] | null> {
-  if (!options.grade && !options.districts?.length) return scope;
+  if (!options.grade && !options.districts?.length && !options.metro && !options.certification) return scope;
   const { rows, authority, actor } = await loadCatalog(context, scope);
   let ids = rows.filter(row => !options.grade || officeGrade(row.dimensions?.grade?.value) === options.grade).map(row => row.id);
   if (options.districts?.length) {
@@ -120,6 +144,26 @@ export async function narrowCatalogScope(context: BusinessQueryContext, scope: Q
         .abortSignal(context.request.signal);
       if (error) throw new Error('QUERY_READ_UNAVAILABLE');
       eligible.push(...(data ?? []).filter(row => options.districts?.includes(row.district)).map(row => row.id));
+    }
+    ids = eligible;
+  }
+  if (options.metro || options.certification) {
+    const eligible: string[] = [];
+    const normalize = (text: string) => text.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    for (let start = 0; start < ids.length; start += 20) {
+      const { result } = await queryProject(context, { tool: 'query_building_dossier', buildingIds: ids.slice(start, start + 20),
+        fields: ['metro', 'leed', 'well', 'greenStandard'] });
+      for (const { entityId, cells } of result.table.rows) {
+        const value = (field: string) => cells[field]?.kind === 'text' ? normalize(cells[field].value) : '';
+        if (options.metro && !value('metro').includes(normalize(options.metro))) continue;
+        const cert = options.certification && normalize(options.certification);
+        if (cert && !['leed', 'well', 'greenStandard'].some(key => {
+          const certificate = value(key);
+          return certificate && !/^(无|否|未|no$|none$|n\/a$)/.test(certificate)
+            && (certificate.includes(cert) || (key + certificate).includes(cert));
+        })) continue;
+        eligible.push(entityId);
+      }
     }
     ids = eligible;
   }
@@ -149,7 +193,7 @@ export async function queryBuildingAssets(context: BusinessQueryContext, buildin
   const [catalog, photos] = await Promise.all([
     knowledgeAccess(client, actor, signal, { action: 'catalog', buildingIds: [buildingId] }),
     client.from(BUILDING_PHOTO_TABLE).select('id,caption,created_at').eq('building_id', buildingId).eq('status', 'ready')
-      .order('sort_order').order('id').limit(101).abortSignal(signal),
+      .eq('photo_kind', 'exterior').order('is_cover', { ascending: false }).order('sort_order').order('id').limit(101).abortSignal(signal),
   ]);
   if (photos.error) throw new Error('QUERY_READ_UNAVAILABLE');
   if ((photos.data?.length ?? 0) > 100) throw new Error('BUSINESS_SCOPE_TOO_LARGE');

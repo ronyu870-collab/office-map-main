@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { prepareClientFile, renderDownload } from '@/src/lib/pitch-v2/download';
+import { clientFileImagesStillApproved, prepareClientFile, readClientFileImages } from '@/src/lib/pitch-v2/download';
 import { pitchJson, withPitchRequest } from '@/src/lib/pitch-v2/http';
+import { pitchExportOrganization, pitchPdfStatus, renderPitchDownload } from '@/src/lib/pitch-v2/server-pdf-export';
 import { requiresPitchSourceReplay } from '@/src/lib/pitch-v2/source-replay';
 import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 
@@ -10,9 +11,16 @@ export const maxDuration = 60;
 const requestSchema = z.strictObject({
   deck: pitchDeckSchema,
   audience: z.literal('client').optional(),
+  edition: z.enum(['internal', 'client']).optional(),
   format: z.enum(['pptx', 'pdf']),
 });
-export const POST = withPitchRequest(async ({ request, actor, client }, summarize) => {
+export const GET = withPitchRequest((context, summarize) => {
+  summarize({ format: 'pdf' });
+  return pitchPdfStatus(context);
+}, { action: 'PPT_STUDIO_PDF_JOB', module: 'ppt-studio', target: 'PDF 生成进度', operation: 'export-status' });
+
+export const POST = withPitchRequest(async (context, summarize) => {
+  const { request, ports } = context;
   const input = requestSchema.safeParse(await request.json().catch(() => null));
   if (!input.success) {
     return pitchJson({ error: '请填写完整的方案内容，并选择 PPT 或 PDF 格式。' }, 400);
@@ -22,25 +30,23 @@ export const POST = withPitchRequest(async ({ request, actor, client }, summariz
   if (requiresPitchSourceReplay(input.data.deck)) {
     return pitchJson({ error: '请从原方案工作台下载，以复核引用资料。' }, 409);
   }
-  if (input.data.audience !== 'client') return renderDownload(input.data.deck, input.data.format);
+  const admission = { source: 'direct' as const, input: input.data };
+  if (input.data.audience !== 'client' && input.data.edition !== 'client') {
+    return renderPitchDownload(context, input.data.deck, input.data.format, {}, admission);
+  }
 
-  const authorized = async () => {
-    const identity = { p_actor: actor.actorId, p_session: actor.sessionId };
-    const [scope, catalog] = await Promise.all([
-      client.rpc('pitch_v2_draft_scope', identity).abortSignal(request.signal),
-      client.rpc('pitch_studio_access', { ...identity, p_input: { action: 'catalog' } }).abortSignal(request.signal),
-    ]);
-    const grants = z.object({ scopes: z.array(z.object({ organizationId: z.string(),
-      canGenerate: z.boolean(), canClientExport: z.boolean() })) }).safeParse(catalog.data);
-    return !scope.error && !catalog.error && grants.success && grants.data.scopes.some(grant =>
-      grant.organizationId === scope.data && grant.canGenerate && grant.canClientExport);
-  };
+  const authorized = () => pitchExportOrganization(context, 'client');
   const denied = () => pitchJson({ error: '当前账号没有对客导出权限。' }, 403);
-  if (!await authorized()) return denied();
-  const safe = prepareClientFile(input.data.deck);
+  const organization = await authorized();
+  if (!organization) return denied();
+  const readPhotos = (ids: readonly string[]) => ports().readBuildingPhotos?.(ids) ?? Promise.resolve([]);
+  const images = await readClientFileImages(input.data.deck, readPhotos);
+  const safe = prepareClientFile(input.data.deck, images);
   if (!safe) return pitchJson({ error: '对客内容仍有受限资料或隐私信息，请先完成发前检查。' }, 422);
-  const response = await renderDownload(safe, input.data.format);
-  if (response.ok && !await authorized()) {
+  const response = await renderPitchDownload(context, safe, input.data.format, { edition: 'client', clientImages: images },
+    { ...admission, organization });
+  if (response.ok && (await authorized() !== organization
+    || !clientFileImagesStillApproved(safe, await readClientFileImages(safe, readPhotos)))) {
     await response.body?.cancel();
     return denied();
   }

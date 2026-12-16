@@ -1,5 +1,5 @@
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
-import type { CandidatePage, Review, SaveReview } from '@/src/lib/leaseExpiry/contracts';
+import type { AssignExpiry, CandidatePage, Review, SaveReview } from '@/src/lib/leaseExpiry/contracts';
 export class LeaseReviewError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
@@ -16,4 +16,8 @@ export function listLeaseReviews(token: string, page: number, query: string, sco
 }
 export function saveLeaseReview(token: string, input: SaveReview) {
   return request<Review>(token, '', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function assignLeaseExpiries(token: string, input: AssignExpiry) {
+  return request<Review[]>(token, '', { method: 'POST', body: JSON.stringify(input) });
 }

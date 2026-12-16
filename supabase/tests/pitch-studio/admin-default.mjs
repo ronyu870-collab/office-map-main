@@ -12,7 +12,6 @@ const db = await createPitchDatabase();
 const require = createRequire(import.meta.url);
 const { composeProject } = require('../../../src/lib/pitch/data/renderWorkflow.ts');
 const { digest } = require('../../../src/lib/pitch-shared/data/store.ts');
-const { getWorkspace } = require('../../../src/lib/pitch/workspace/workflow.ts');
 const load = name => readFile(new URL('../../migrations/' + name, import.meta.url), 'utf8');
 const session = sessionFor(ADMIN);
 const scope = { organizationId: 'colliers-china', region: '华北', city: '北京', businessLine: '研究' };
@@ -167,7 +166,7 @@ try {
       allowExternalAi: false, validFrom: null, validUntil: null } });
   await composeProject(context, { action: 'project_compose', projectId, title: content.title,
     themeId: 'colliers-default-v1', themeVersion: 2, parts: [{ assetId, layoutId: 'two-columns', variant: 'standard' }] });
-  const project = await getWorkspace(context, projectId);
+  const project = await db.rpc(ADMIN, { action: 'workspace_get', projectId });
   const projectRevision = project.project.version;
   await db.setup.query("update public.user_roles set role='admin' where user_id=$1", [OTHER]);
   const classicShareId = randomUUID();

@@ -1,5 +1,5 @@
 import { handleAuditExport } from '@/src/lib/intelligence/query/auditExport';
-import { queryHttpDependencies } from '@/src/lib/intelligence/query/http';
+import { queryHttpDependencies } from '@/src/lib/intelligence/query/dependencies';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export async function POST(request:Request){

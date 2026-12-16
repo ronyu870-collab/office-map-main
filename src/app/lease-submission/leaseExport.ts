@@ -7,7 +7,7 @@ type LeaseExportColumn = {
 };
 
 // 业务字段按租赁成交填报顺序排列；系统字段放在末尾。
-// 该列表覆盖 public.lease_transactions 当前全部 37 个数据库字段。
+// 保留原有 37 个业务导出字段，家族版本及作废审计信息仅供后台查询。
 export const LEASE_EXPORT_COLUMNS: readonly LeaseExportColumn[] = [
   { key: 'company', label: '公司名称', width: 24 },
   { key: 'suspected_company_fullname', label: '疑似企业全称', width: 24 },

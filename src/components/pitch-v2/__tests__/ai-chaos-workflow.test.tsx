@@ -2,9 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPitchDraftStore, type PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
-import { generateDeckFromOutline } from '@/src/lib/pitch-v2/generator';
+import { generatePitchSlide } from '@/src/lib/pitch-v2/generator';
 import { interviewQuestion } from '@/src/lib/pitch-v2/interview-questions';
-import { generateRequestSchema } from '@/src/lib/pitch-v2/outline-types';
+import { plannedSlideRequest } from '@/src/lib/pitch-v2/per-slide-runner';
+import { coreScenario } from '@/src/lib/pitch-v2/scenarios';
+import { scenarioNames } from '../labels';
+import { createPitchPreset } from '@/src/lib/pitch-v2/sample-deck';
 import { planPitchOutline } from '@/src/lib/pitch-v2/planner';
 import { refinePitchDeck, type PitchRefineWritingPort, type RefinePitchRequest, type RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import { MAX_REFINE_CONTEXT_TURNS, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
@@ -16,6 +19,9 @@ import { pitchRequest } from '../client';
 
 vi.mock('../client', async original => ({ ...await original<typeof import('../client')>(), pitchRequest: vi.fn() }));
 
+vi.mock('@/src/lib/pitch-v2/draft-cloud',async original=>({
+  ...await original<typeof import('@/src/lib/pitch-v2/draft-cloud')>(),createPitchDraftCloud:()=>undefined,
+}));
 const api = vi.mocked(pitchRequest);
 const account = 'chaos-fixture';
 const draftKey = 'colliers-pitch-drafts:' + account;
@@ -57,28 +63,27 @@ it.each([
       answers: [{ questionId: 'audience', text: '旧楼带看组' }], prepared: { prompt, scenario: from, pinnedBuildingIds: [id] } },
   };
   await store.saveDraft(input);
-  api.mockImplementation(async () => ({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
-    planInput: { prompt, scenario: to } }));
+  api.mockResolvedValue({...createPitchPreset('law-firm').plan,scenario: coreScenario(to)});
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: input.title }));
-  fireEvent.click(await screen.findByRole('button', { name: '需求' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 '+input.title }));
+  await screen.findByDisplayValue(prompt);
   expect(screen.getByText('已带入 Colliers AI 查询结果')).toBeVisible();
-  fireEvent.click(screen.getByText('场景与示例'));
-  fireEvent.change(screen.getByRole('combobox', { name: '场景' }), { target: { value: to } });
+  click(scenarioNames[coreScenario(to)]);
   expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue(prompt);
   expect(screen.getByRole('button', { name: '移除资料 ' + attachment.name })).toBeVisible();
   expect(screen.queryByText(/已带入/)).toBeNull();
   await waitFor(async () => {
     const saved = await store.loadDraft(input.id);
-    expect(saved).toMatchObject({ selectedScenario: to, attachments: [attachment] });
+    expect(saved).toMatchObject({ selectedScenario: coreScenario(to), attachments: [attachment] });
     expect(saved?.interview).toBeUndefined();
     expect(saved?.projectId).toBeUndefined();
   });
-  click('查看蓝图');
-  await screen.findByText('第 1 轮 · 最多 2 轮');
+  click('生成大纲');
+  await screen.findByRole('button',{name:'生成 PPT'});
+  expect(screen.queryByText(oldQuestion.prompt)).toBeNull();
   expect(api).toHaveBeenCalledOnce();
   expect(api.mock.calls[0][1]).toMatchObject({
-    scenario: to, prompt, round: 1, askedQuestionIds: [], answers: [],
+    scenario: coreScenario(to), prompt,
     pinnedBuildingIds: undefined, handoff: undefined, projectId: undefined, aiEvidence: undefined,
     intake: { materials: [{ name: attachment.name, text: details }] },
   });
@@ -89,13 +94,14 @@ it('drops a legacy internal draft’s inherited office sources before resuming i
     id: 'legacy', title: '内部会', mode: 'guided', step: 'brief', prompt: '部门汇报', scenario: 'executive-report',
     selectedScenario: 'executive-report', pinnedBuildingIds: [id], projectId: id, attachments: [attachment],
   });
-  api.mockResolvedValueOnce({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
-    planInput: { prompt: '部门汇报', scenario: 'executive-report' } });
+  api.mockResolvedValueOnce({...createPitchPreset('law-firm').plan,scenario:'general-business'});
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '内部会' }));
-  fireEvent.click(await screen.findByRole('button', { name: '查看蓝图' }));
-  await screen.findByText('第 1 轮 · 最多 2 轮');
-  expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'executive-report', projectId: undefined, pinnedBuildingIds: undefined });
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 内部会' }));
+  await screen.findByDisplayValue('部门汇报');
+  click('生成大纲');
+  await screen.findByRole('button',{name:'生成 PPT'});
+  expect(screen.queryByText(oldQuestion.prompt)).toBeNull();
+  expect(api.mock.calls[0][1]).toMatchObject({ scenario: 'general-business', projectId: undefined, pinnedBuildingIds: undefined });
 });
 
 it.each(['executive-report', 'project-review'] as const)('never reads handoff when a restored %s outline alone carries a project ID', async scenario => {
@@ -108,26 +114,26 @@ it.each(['executive-report', 'project-review'] as const)('never reads handoff wh
   const plan = await planPitchOutline({ prompt, scenario, pageCount: 4 }, ports);
   await store.saveDraft({ id: 'outline-only', title: '经营情况', scenario, prompt, step: 'outline',
     plan: { ...plan, scenario: undefined, projectId: id } });
-  api.mockImplementationOnce(async (endpoint, payload) => {
-    expect(endpoint).toBe('generate');
-    const request = generateRequestSchema.parse(JSON.parse(JSON.stringify(payload)));
+  api.mockImplementation(async (endpoint, payload) => {
+    expect(endpoint).toBe('generate-slide');
+    const request = plannedSlideRequest.parse(JSON.parse(JSON.stringify(payload)));
     if (!('plan' in request)) throw new Error('Expected the restored outline');
-    return generateDeckFromOutline(request.plan, ports);
+    return generatePitchSlide(request.plan,request.pageId,ports);
   });
 
   render(<PitchWorkbench userId={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: '经营情况' }));
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 经营情况' }));
   fireEvent.click(await screen.findByRole('button', { name: '生成 PPT' }));
   await waitFor(async () => {
     const saved = await store.loadDraft('outline-only');
     expect(saved?.step).toBe('deck');
   });
-  expect(api).toHaveBeenCalledOnce();
+  expect(api).toHaveBeenCalledTimes(plan.slides.length);
   expect(ports.readHandoff).not.toHaveBeenCalled();
-  expect(api.mock.calls[0][1]).toMatchObject({ plan: { scenario } });
+  expect(api.mock.calls[0][1]).toMatchObject({ plan: { scenario:'general-business' } });
   expect(api.mock.calls[0][1]).not.toHaveProperty('plan.projectId');
   const saved = await store.loadDraft('outline-only');
-  expect(saved?.deck?.scenario).toBe(scenario);
+  expect(saved?.deck?.scenario).toBe('general-business');
   expect(saved?.plan?.projectId).toBeUndefined();
   expect(saved?.generatedFrom?.projectId).toBeUndefined();
 });
@@ -145,7 +151,7 @@ it.each(['broken JSON', 'malformed record'] as const)('recovers %s, keeps valid 
   if (kind === 'malformed record') {
     expect(await reopened.listDrafts()).toEqual([expect.objectContaining({ id: valid.id })]);
     expect(JSON.parse(localStorage.getItem(draftKey)!).drafts).toHaveLength(1);
-    click('有效草稿');
+    click('继续编辑 有效草稿');
     expect(await screen.findByDisplayValue(valid.prompt)).toBeVisible();
   } else {
     expect(localStorage.getItem(draftKey)).toBeNull();
@@ -154,7 +160,7 @@ it.each(['broken JSON', 'malformed record'] as const)('recovers %s, keeps valid 
   expect(screen.queryByText('已重置无法读取的本地草稿记录')).toBeNull();
   workbench.unmount();
   render(<PitchWorkbench userId={account} />);
-  await screen.findByRole('heading', { name: kind === 'malformed record' ? '这次要做什么演示？' : '我的演示' });
+  await screen.findByRole('heading', { name: '这次要做什么演示？' });
   expect(screen.queryByText('已重置无法读取的本地草稿记录')).toBeNull();
 });
 
@@ -166,8 +172,8 @@ it('reports discarded refinement history while retaining the active draft', asyn
 
   render(<PitchWorkbench userId={account} />);
   expect(await screen.findByText('已重置无法读取的本地草稿记录')).toBeVisible();
-  fireEvent.click(await screen.findByRole('button', { name: valid.title }));
-  expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue(valid.prompt);
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑 '+valid.title }));
+  expect(await screen.findByDisplayValue(valid.prompt)).toBeVisible();
   expect(screen.getByRole('button', { name: `移除资料 ${attachment.name}` })).toBeVisible();
   const restored = await createPitchDraftStore(account).restoreDrafts();
   expect(restored).toMatchObject({ activeId: valid.id, recovered: false });
@@ -199,10 +205,10 @@ it('rejects garbled attachments, retries only failed reads, and keeps exactly on
   fireEvent.change(pick, { target: { files: [legal, temporarilyUnavailable] } });
   expect(await screen.findByRole('alert')).toHaveTextContent('已合并重复资料');
   expect(screen.getAllByRole('button', { name: /^移除资料/ })).toHaveLength(2);
-  api.mockResolvedValueOnce({ status: 'questions', round: 1, questions: [oldQuestion], notices: [],
-    planInput: { prompt: '根据资料', scenario: 'project-review' } });
-  click('查看蓝图');
-  await screen.findByText('第 1 轮 · 最多 2 轮');
+  api.mockResolvedValueOnce({...createPitchPreset('law-firm').plan,scenario:'general-business'});
+  click('生成大纲');
+  await screen.findByRole('button',{name:'生成 PPT'});
+  expect(screen.queryByText(oldQuestion.prompt)).toBeNull();
   expect(api.mock.calls[0][1]).toMatchObject({ intake: { materials: [
     { name: legal.name, text: details }, { name: temporarilyUnavailable.name, text: '交付条件须经业主确认' },
   ] } });

@@ -2,6 +2,7 @@ import { loadMapInventory, loadTrackedBuildings } from '@/src/lib/server/mapInve
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { createIsolatedRequestTiming } from '@/src/lib/server/isolatedRequestTiming';
 import { parseUserRole, type UserRole } from '@/src/types/auth';
@@ -111,15 +112,22 @@ function noStoreJson(body: unknown, init?: ResponseInit) {
 
 export async function GET(request: NextRequest) {
   const timing = createIsolatedRequestTiming(request);
-  const success = (body: unknown) => timing.response(() => noStoreJson(body));
   try {
     const admin = createAdminClient();
     if (!admin) return noStoreJson({ error: 'Server misconfiguration' }, { status: 500 });
 
-    const identityResult = await timing.measure('auth', () => resolveEffectiveRequestIdentity(request, admin));
+    const identityResult = await timing.measure('auth', () => resolveEffectiveRequestIdentity(request, admin, 'business-read'));
     if ('response' in identityResult) return identityResult.response;
 
-    const role = parseUserRole(identityResult.identity.effectiveRole);
+    const { identity } = identityResult;
+    const success = async (body: unknown) => {
+      if (!await canReadBusiness(request, identity, admin)) {
+        return noStoreJson({ error: '当前账号无权读取地图数据' }, { status: 403 });
+      }
+      return timing.response(() => noStoreJson(body));
+    };
+
+    const role = parseUserRole(identity.effectiveRole);
     if (!role) return noStoreJson({ error: '当前账号角色无效' }, { status: 403 });
 
     const params = request.nextUrl.searchParams;
@@ -130,7 +138,7 @@ export async function GET(request: NextRequest) {
       if (!input) return noStoreJson({ error: '无效的市场或季度' }, { status: 400 });
       const canReadLive = resolveLeaseReadAccess(role, 'live').authorized;
       const payload = await timing.measure('database', () => readMarketAssetResearch(admin, input, request.signal, canReadLive));
-      return success(payload);
+      return await success(payload);
     }
 
     if (mode === 'map') {
@@ -158,7 +166,7 @@ export async function GET(request: NextRequest) {
       const displayOverrides = (overridesResult.data ?? [])
         .filter(row => allowedIds.has(String(row.building_id)));
 
-      return success({ buildings, display_overrides: displayOverrides, marketContract: { version: MARKET_CONTRACT_VERSION, scope: 'authorized_market', method: 'latest_formal_per_building', membershipTime: 'current_catalog', source: 'building_metrics', publication: 'locked_non_draft' } });
+      return await success({ buildings, display_overrides: displayOverrides, marketContract: { version: MARKET_CONTRACT_VERSION, scope: 'authorized_market', method: 'latest_formal_per_building', membershipTime: 'current_catalog', source: 'building_metrics', publication: 'locked_non_draft' } });
     }
 
     if (mode === 'future') {
@@ -180,7 +188,7 @@ export async function GET(request: NextRequest) {
         .map(row => row.building_id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0))];
       const photos = await timing.measure('photos', () => readBuildingPhotoCatalog(admin, photoIds));
-      return success({ future_supplies: visibleSupplies
+      return await success({ future_supplies: visibleSupplies
         .map(row => ({ ...row, photos: photos.get(String(row.building_id)) ?? [] })) });
     }
 
@@ -197,7 +205,7 @@ export async function GET(request: NextRequest) {
           if ((page.data?.length ?? 0) < COMPARE_PAGE_SIZE) break;
         }
         timing.finish('database', databaseStarted);
-        return success({ buildings, brochures: [] });
+        return await success({ buildings, brochures: [] });
       }
       if (scope === 'selected') {
         const selection = params.getAll('id');
@@ -209,14 +217,14 @@ export async function GET(request: NextRequest) {
         if (buildingsResult.error) return noStoreJson({ error: '所选楼宇读取失败' }, { status: 500 });
         const buildings = filterRowsForRole(buildingsResult.data as Row[] | null, role);
         const allowedIds = buildings.map(row => String(row.id));
-        if (!allowedIds.length) return success({ buildings, brochures: [] });
+        if (!allowedIds.length) return await success({ buildings, brochures: [] });
         const [brochureResult, photos] = await Promise.all([
           timing.measure('brochures', () => admin.from('building_brochure_data').select('*')
             .in('building_id', allowedIds).order('created_at', { ascending: false }).limit(3000)),
           Promise.resolve(timing.measure('photos', () => readBuildingPhotoCatalog(admin, allowedIds))).catch(() => undefined),
         ]);
         if (brochureResult.error) return noStoreJson({ error: '所选楼宇的楼书参数读取失败' }, { status: 500 });
-        return success({
+        return await success({
           buildings: photos ? buildings.map(row => ({ ...row, photos: photos.get(String(row.id)) ?? [] })) : buildings,
           brochures: brochureResult.data ?? [],
         });
@@ -245,7 +253,7 @@ export async function GET(request: NextRequest) {
       const brochures = (brochureResult.data ?? [])
         .filter(row => allowedIds.has(String(row.building_id)));
 
-      return success({ buildings, brochures });
+      return await success({ buildings, brochures });
     }
 
     if (mode === 'trend') {
@@ -292,7 +300,7 @@ export async function GET(request: NextRequest) {
         const selected = latestFormalMetric([...(byPeriod.has(key) ? [byPeriod.get(key)!] : []), metric]);
         if (selected) byPeriod.set(key, selected);
       }
-      return success({ building_id: buildingId, metrics: [...byPeriod.values()] });
+      return await success({ building_id: buildingId, metrics: [...byPeriod.values()] });
     }
 
     return noStoreJson({ error: 'Unsupported map data mode' }, { status: 400 });

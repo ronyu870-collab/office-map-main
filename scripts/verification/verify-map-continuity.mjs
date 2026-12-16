@@ -1,3 +1,4 @@
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import { waitForVisibleProject } from './workspace-visible-map.mjs';
 import { clickWorkspaceAction, expectFullscreenResearch, openMapDrawingTools } from './workspace-actions.mjs';
 import assert from 'node:assert/strict';
@@ -63,11 +64,12 @@ try {
       const material={id:'chain-material',title:'任务链项目资料',source:'隔离业主',notes:'',original_name:'owner.png',mime_type:'image/png',file_size:1,document_date:null,created_at:'2026-11-21T00:00:00Z',content_types:['brochure']};
       return route.fulfill({json:url.searchParams.has('material_id')?{details:[],project_facts:[],preview_url:'https://synthetic.invalid/task-chain.svg',download_url:'',provenance:{document_date_evidence:'',received:null,version_recorded_at:material.created_at,source_sha256:'a'.repeat(64)}}:{records:[material],count:1}});
     }
+    if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
     if(url.pathname.startsWith('/api/'))return route.fulfill({status:204});
     return route.continue();
    }
    if(url.origin==='https://synthetic.invalid')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700"><rect width="1200" height="700" fill="#c5d4dd"/></svg>'});
-   if(url.origin==='https://example.supabase.co')return route.fulfill({headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET, OPTIONS'},json:url.pathname==='/rest/v1/user_roles'?[{role:'admin',session_id:user.id}]:[]});
+   if(url.origin==='https://example.supabase.co')return route.fulfill({headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET, OPTIONS'},json:url.pathname==='/rest/v1/user_roles'?[{role:'admin',session_id:user.id,is_offboarded:false}]:[]});
    if(url.origin==='https://webapi.amap.com'&&url.pathname==='/maps')return route.fulfill({contentType:'application/javascript',body:`(${installSyntheticMap.toString()})();(${instrumentMap.toString()})();`});
    return route.abort();
   });
@@ -144,7 +146,6 @@ try {
   failRefresh=false;
   console.log('edit drawer',width);
   await page.getByRole('button',{name:/A 座 60层 连续性租户599/}).click();
-  const drawer=page.getByLabel('租赁单元详情',{exact:true});
   await page.getByRole('button',{name:'编辑信息',exact:true}).click();
   await page.getByLabel('租户 / 用途').fill('未保存回归修改');
   page.once('dialog',dialog=>dialog.dismiss());

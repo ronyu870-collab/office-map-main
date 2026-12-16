@@ -362,3 +362,9 @@ it('shows the authorized building photo attribution, source and licence with saf
   expect(reference?.getAttribute('src')).toMatch(/colliers-media-library\/beijing-submarkets\/.*cbd/);
   expect(column.queryByRole('link', { name: '许可' })).not.toBeInTheDocument();
 });
+
+vi.mock('@/src/lib/system-config/client', async original => ({
+  ...await original<typeof import('@/src/lib/system-config/client')>(),
+  usePermissionContext: () => adminPermissions,
+}));
+import { adminPermissions } from '@/src/lib/permissions/testing';

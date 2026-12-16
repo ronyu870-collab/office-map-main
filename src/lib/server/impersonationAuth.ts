@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { canReadBusiness } from '../permissions/businessRead';
 
 export const IMPERSONATION_REQUEST_HEADER = 'x-colliers-impersonate-user';
 
@@ -24,6 +25,7 @@ function normalizedRole(value: unknown): string {
 export async function resolveEffectiveRequestIdentity(
   request: Request,
   client: SupabaseClient,
+  purpose: 'identity' | 'business-read' | 'complete-password-change' = 'identity',
 ): Promise<IdentityResult> {
   const accessToken = (request.headers.get('authorization') ?? '')
     .replace(/^Bearer\s+/i, '')
@@ -43,30 +45,53 @@ export async function resolveEffectiveRequestIdentity(
     return { response: NextResponse.json({ error: '登录状态已失效，请重新登录' }, { status: 401 }) };
   }
 
+  const isPasswordChange = purpose === 'complete-password-change';
+  if (isPasswordChange && request.headers.has(IMPERSONATION_REQUEST_HEADER)) {
+    return {
+      response: NextResponse.json(
+        { error: '用户模拟状态无效，请退出模拟后重试' },
+        { status: 403 },
+      ),
+    };
+  }
+  if (caller.app_metadata?.must_change_password && !isPasswordChange) {
+    return { response: NextResponse.json({ error: '请先修改登录密码' }, { status: 403 }) };
+  }
+
   const { data: callerProfile, error: callerRoleError } = await client
     .from('user_roles')
-    .select('role')
+    .select('role,session_id,is_offboarded')
     .eq('user_id', caller.id)
     .maybeSingle();
   if (callerRoleError) {
     return { response: NextResponse.json({ error: '权限校验失败' }, { status: 500 }) };
   }
 
+  if (!callerProfile || callerProfile.is_offboarded === true || callerProfile.session_id === null
+    || (caller.banned_until && Date.parse(caller.banned_until) > Date.now())) {
+    return { response: NextResponse.json({ error: '账号已停用或登录状态失效' }, { status: 403 }) };
+  }
+  const authorized = async (identity: EffectiveRequestIdentity): Promise<IdentityResult> => {
+    if (purpose === 'business-read' && !await canReadBusiness(request, identity, client)) {
+      return { response: NextResponse.json({ error: '当前账号无权读取业务数据' }, {
+        status: 403, headers: { 'Cache-Control': 'private, no-store' },
+      }) };
+    }
+    return { identity };
+  };
   const callerRole = normalizedRole(callerProfile?.role);
   const targetUserId = request.headers.get(IMPERSONATION_REQUEST_HEADER)?.trim() || null;
 
   if (!targetUserId) {
-    return {
-      identity: {
-        caller,
-        callerRole,
-        effectiveUserId: caller.id,
-        effectiveRole: callerRole,
-        isImpersonating: false,
-        targetEmail: null,
-        targetDisplayName: null,
-      },
-    };
+    return authorized({
+      caller,
+      callerRole,
+      effectiveUserId: caller.id,
+      effectiveRole: callerRole,
+      isImpersonating: false,
+      targetEmail: null,
+      targetDisplayName: null,
+    });
   }
 
   // Only a real admin session may project another user's authorization context.
@@ -82,14 +107,14 @@ export async function resolveEffectiveRequestIdentity(
 
   const { data: targetProfile, error: targetError } = await client
     .from('user_roles')
-    .select('user_id,role,email,chinese_name,full_name')
+    .select('user_id,role,email,chinese_name,full_name,is_offboarded')
     .eq('user_id', targetUserId)
     .maybeSingle();
 
   if (targetError) {
     return { response: NextResponse.json({ error: '模拟用户权限校验失败' }, { status: 500 }) };
   }
-  if (!targetProfile?.user_id) {
+  if (!targetProfile?.user_id || targetProfile.is_offboarded) {
     return {
       response: NextResponse.json(
         { error: '被模拟用户不存在或已被删除，请结束模拟' },
@@ -105,17 +130,15 @@ export async function resolveEffectiveRequestIdentity(
     || (typeof targetProfile.email === 'string' && targetProfile.email.trim())
     || targetProfile.user_id;
 
-  return {
-    identity: {
-      caller,
-      callerRole,
-      effectiveUserId: targetProfile.user_id,
-      effectiveRole,
-      isImpersonating: true,
-      targetEmail: typeof targetProfile.email === 'string' ? targetProfile.email : null,
-      targetDisplayName: displayName,
-    },
-  };
+  return authorized({
+    caller,
+    callerRole,
+    effectiveUserId: targetProfile.user_id,
+    effectiveRole,
+    isImpersonating: true,
+    targetEmail: typeof targetProfile.email === 'string' ? targetProfile.email : null,
+    targetDisplayName: displayName,
+  });
 }
 
 export function denyImpersonatedMutation(identity: EffectiveRequestIdentity): NextResponse | null {

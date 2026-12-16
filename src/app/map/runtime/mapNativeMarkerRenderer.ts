@@ -1,4 +1,5 @@
 'use client';
+import { officialVacancyPercent } from '@/src/lib/quarterly';
 import { MAP_BUILDING_TIER_MIN_ZOOM, MAP_PROJECT_ZOOM } from './mapMarkerZoom';
 import { createSubmarketBubble } from './mapSubmarketPresentation';
 import { leedFallbackBadge } from '@/src/lib/leed-display';
@@ -245,9 +246,9 @@ function buildingVisual(
     background = scaleColor(rent, hasRent);
     fontSize = text.length > 4 ? 10.5 : 12;
   } else if (mode === 'vacancy') {
-    const vacancy = mapOptionalNumber(metric?.vacancy_rate);
-    const hasVacancy = Number.isFinite(vacancy);
-    const pct = hasVacancy ? (vacancy <= 1 ? vacancy * 100 : vacancy) : 0;
+    const vacancy = officialVacancyPercent(mapOptionalNumber(metric?.vacancy_rate));
+    const hasVacancy = vacancy !== null;
+    const pct = vacancy ?? 0;
     text = hasVacancy ? `${Math.round(pct)}%` : '–';
     background = vacancyColor(pct, hasVacancy);
     fontSize = text.length > 3 ? 10.5 : 12;

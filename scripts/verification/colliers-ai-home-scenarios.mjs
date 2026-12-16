@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { verifyMapPitchHandoff } from './colliers-ai-pitch-scenarios.mjs';
+import { pitchEvidenceLink, verifyEvidenceHandoff } from './colliers-ai-pitch-scenarios.mjs';
 
 const sizes = [[2560,1440],[1920,1080],[1440,900],[390,844]];
 const question = '介绍选中的楼宇';
-const oldInput = page => page.getByRole('textbox', {name:'向 Colliers AI 提问'});
-const start = page => page.getByRole('link',{name:'进入工作台'});
 const v2Input = page => page.getByRole('textbox',{name:'输入问题'});
 
 async function capture(page,state) {
@@ -25,76 +23,32 @@ async function capture(page,state) {
   await page.setViewportSize({width:1440,height:900});
 }
 
-async function legacySubmit(page) {
-  const posted = page.waitForResponse(r=>new URL(r.url()).pathname === '/api/intelligence/query' && r.request().method()==='POST');
-  await page.getByRole('button',{name:'发送问题',exact:true}).click();
-  const response = await posted;
-  const data = await response.json();
-  assert.equal(response.status(),200,JSON.stringify([data.status,data.reason,data.failureCode,data.error]));
-  assert.equal(data.status,'ready',JSON.stringify([data.reason,data.failureCode,data.message,data.error]));
-  assert.equal(data.historySaved,true,'旧查询应写入历史');
-  return data;
-}
-
-export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask,until,basic,mapProfile,mapRank,assertModelTable,sql}) {
+export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask,basic,mapProfile,mapRank,assertModelRedacted,sql}) {
   const mapParams = new URLSearchParams({aiIntent:'profile',aiBuilding:building});
   const known = (await sql.query('select name from public.buildings where id=$1',[building])).rows[0]?.name;
-  let server = await boot('',{});
+  let server = await boot();
   const {app} = server;
-  const home=app+'/', oldMap=home+'?'+mapParams+'#colliers-ai';
+  const home=app+'/';
   const page = await pageFor(app,owner);
   page.setDefaultTimeout(16000);
-  let current = '旧查询';
+  let current = '首页发起新会话';
   try {
-    await page.goto(oldMap);
-    await page.waitForFunction(()=>document.querySelector('#home-query')?.value==='介绍选中的楼宇');
-    const original = await legacySubmit(page);
-    const firstRow = original.result.table.rows.find(row=>row.entityId===building);
-    assert.ok(firstRow && known);
-    await page.waitForLoadState('networkidle');
-    await page.goto('about:blank');
-    console.log('PASS 旧查询已保存');
-    await server.close();
-    server = await boot(owner.id,{});
-    current = '灰度与旧历史';
     await page.goto(home);
-    await page.getByRole('textbox',{name:'输入研究问题'}).waitFor();
-    assert.equal(await start(page).count(),0);
-    assert.equal(await page.getByRole('button',{name:'历史记录',exact:true}).count(),0);
-    assert.equal(await page.getByRole('button',{name:'使用旧版查询',exact:true}).count(),0);
+    const field = page.getByRole('textbox',{name:'输入研究问题'});
+    await field.waitFor();
     await capture(page,'home');
-    await page.goto(app+'/ai');
-    await v2Input(page).waitFor();
+    await field.fill(basic[0]);
+    const submitted = page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v2/ai/chat');
+    await page.getByRole('button',{name:'发送问题',exact:true}).click();
+    const reply = await submitted;
+    assert.equal(reply.status(),200);
+    assert.ok(reply.headers()['x-colliers-conversation-id']);
     assert.equal(new URL(page.url()).pathname,'/ai');
-    await page.setViewportSize({width:390,height:844});
-    await page.getByRole('button',{name:'会话历史',exact:true}).click();
-    await page.getByRole('link',{name:'查看旧版历史',exact:true}).click();
-    await oldInput(page).waitFor();
-    const entry = page.getByRole('button',{name:/打开对话/}).first();
-    const openedReply = page.waitForResponse(r => new URL(r.url()).pathname === '/api/intelligence/query/history'
-      && r.request().postDataJSON()?.action === 'open');
-    await entry.click();
-    const opened = (await (await openedReply).json()).opened;
-    assert.equal(opened.selected.requestId, original.requestId);
-    assert.equal(opened.selected.reply.result.resultId, original.result.resultId);
-    assert.ok(opened.selected.reply.result.table.rows.some(row => row.entityId === building));
-    await oldInput(page).waitFor();
-    assert.equal(new URL(page.url()).pathname,'/');
-    await page.locator('[data-result-id="'+original.result.resultId+'"]').waitFor();
-    assert.equal(await page.getByRole('dialog',{name:'历史记录侧栏'}).count(),0,'手机打开旧记录后应收起抽屉');
-    await capture(page,'old-restored');
-    await page.getByRole('button',{name:'新对话',exact:true}).first().click();
-    await v2Input(page).waitFor();
-    assert.equal(new URL(page.url()).pathname,'/ai');
-    assert.equal(await page.getByRole('article',{name:'Colliers AI 回答'}).count(),0);
+    await page.getByRole('article',{name:'Colliers AI 回答'}).getByText(basic[2],{exact:true}).waitFor();
+    await Promise.race([reply.finished().catch(() => null), new Promise(resolve => setTimeout(resolve, 3000).unref())]);
     await capture(page,'new-session');
-    const turn = await ask(page,basic);
-    assert.ok(turn.submitted.conversationId);
-    console.log('PASS 原历史恢复并从新对话进入 /ai');
     current = '地图选区';
-    await page.goto(app+'/map?'+new URLSearchParams({aiRequest:original.requestId,aiResult:original.result.resultId,aiBuilding:building}));
-    await page.getByText('继续分析此项目',{exact:true}).click();
-    await page.getByRole('link',{name:'分析该项目',exact:true}).click();
+    await page.goto(app+'/ai?new=1&'+mapParams);
     await page.getByRole('heading',{name:'分析地图所选楼宇'}).waitFor();
     assert.equal(await v2Input(page).inputValue(),question);
     await page.getByRole('status').filter({hasText:known}).waitFor();
@@ -107,22 +61,25 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     assert.equal(response.status(),200);
     const table = page.getByRole('cell',{name:known,exact:true}).first();
     await table.waitFor();
-    const pitchLink = page.getByRole('link',{name:'地图所选楼宇 · 加入提案'});
+    const mapAnswer = page.getByRole('article',{name:'Colliers AI 回答'}).first();
+    const pitchLink = pitchEvidenceLink(mapAnswer);
     await pitchLink.waitFor();
     await pitchLink.scrollIntoViewIfNeeded();
     await capture(page,'map-answer');
     const id = response.headers()['x-colliers-conversation-id'];
     const history = await page.request.get(app+'/api/v2/ai/conversations/'+id,{headers:{authorization:'Bearer '+owner.token}});
-    const saved = await history.json();
-    const part = saved.messages.at(-1).parts.find(p=>p.type==='tool-query_map_selection');
+    assert.equal(history.status(),200);
+    const saved = (await history.json()).messages.at(-1);
+    const part = saved.parts.find(p=>p.type==='tool-query_map_selection');
     assert.deepEqual(part.output.table.rows.map(row=>row.entityId),[building]);
-    assertModelTable(mapProfile,'query_map_selection',part.output,[known]);
+    assertModelRedacted(mapProfile,'query_map_selection',part.output);
     await page.getByText('地图选区 · '+known,{exact:true}).waitFor();
     const custom = await ask(page,mapRank);
     const persisted = await page.request.get(app+'/api/v2/ai/conversations/'+custom.submitted.conversationId,{headers:{authorization:'Bearer '+owner.token}});
+    assert.equal(persisted.status(),200);
     const scoped = (await persisted.json()).messages.at(-1).parts.find(p=>p.type==='tool-rank_buildings');
     assert.deepEqual(scoped.output.table.rows.map(row=>row.entityId),[building],'自定义提问保留选区，覆盖模型建议的其他楼宇');
-    assertModelTable(mapRank,'rank_buildings',scoped.output,[known]);
+    assertModelRedacted(mapRank,'rank_buildings',scoped.output);
     assert.equal(custom.submitted.conversationId,id,'追问应保留原选区会话');
     const rejected = await page.request.post(app+'/api/v2/ai/map-selection',{headers:{authorization:'Bearer '+owner.token},
       data:{ids:[building,'eeeeeeee-0000-4000-8000-000000000009'],intent:'compare'}});
@@ -130,36 +87,31 @@ export async function verifyHomeMigration({boot,pageFor,owner,other,building,ask
     assert.ok(!(await rejected.text()).includes(known));
     console.log('PASS 地图实际选区、自定义提问与授权回读');
     current = '地图结果转交提案';
-    await verifyMapPitchHandoff({ app, owner, sql, until, page, link: pitchLink, receipt: part.output.evidence[0],
-      known, capture: view => capture(view,'map-pitch-review') });
-    current = '未命中账号';
+    await verifyEvidenceHandoff({ page, link: pitchLink, receipt: part.output.evidence[0], conversationId: id,
+      turnId: saved.id, prompt: question, expectedBuildings: [building], capture: view => capture(view,'map-pitch-review') });
+    current = 'Editor 默认受限';
     const outside = await pageFor(app,other);
-    await outside.goto(oldMap);
-    await outside.waitForFunction(()=>document.querySelector('#home-query')?.value==='介绍选中的楼宇');
-    assert.equal(await start(outside).count(),0);
-    await legacySubmit(outside);
-    await outside.close();
-    await page.waitForLoadState('networkidle');
-    current = '灰度关闭';
+    async function assertClosed(view, account, paused) {
+      const config = view.waitForResponse(r=>new URL(r.url()).pathname==='/api/system-config' && r.status()===200);
+      await view.goto(home);
+      const permissions = await (await config).json();
+      assert.equal(permissions.config.module_flags.ai_entry,'admin_only');
+      assert.equal(permissions.aiPaused,paused);
+      await view.getByRole('link',{name:'季度数据填报'}).waitFor();
+      await view.waitForLoadState('networkidle');
+      assert.equal(await view.locator('#home-query').count(),0);
+      assert.equal(await view.getByRole('textbox',{name:'输入研究问题'}).count(),0);
+      const status = await view.request.get(app+'/api/v2/ai/status',{headers:{authorization:'Bearer '+account.token}});
+      assert.equal(status.status(),403);
+      assert.equal((await status.json()).error?.code,'FORBIDDEN');
+    }
+    try { await assertClosed(outside,other,false); }
+    finally { await outside.close(); }
+    current = '暂停服务';
     await server.close();
-    server = await boot(owner.id,{COLLIERS_AI_V2_PAUSED:'true'});
-    await v2Input(page).fill(basic[0]);
-    await page.getByRole('button',{name:'发送',exact:true}).click();
-    await page.getByRole('link',{name:'使用旧版查询',exact:true}).click();
-    await oldInput(page).waitFor();
-    await oldInput(page).fill('CBD有哪些楼');
-    const posted = page.waitForResponse(r=>/^\/api\/intelligence\/query(?:\/agent(?:\/stream)?)?$/.test(new URL(r.url()).pathname) && r.request().method()==='POST');
-    await page.getByRole('button',{name:'发送问题',exact:true}).click();
-    const legacy = await posted;
-    assert.equal(legacy.status(),200);
-    await page.waitForFunction(() => !!document.querySelector('[data-result-id]'), undefined, {timeout:18000});
-    await capture(page,'rollback');
-    await page.goto(oldMap);
-    await page.waitForFunction(()=>document.querySelector('#home-query')?.value==='介绍选中的楼宇');
-    const after = await legacySubmit(page);
-    assert.ok(after.result.table.rows.some(row=>row.entityId===building));
-    assert.notEqual(after.requestId,original.requestId);
-    console.log('PASS 未命中账号和暂停后的原账号均可继续查数');
+    server = await boot({COLLIERS_AI_V2_PAUSED:'true'});
+    await assertClosed(page,owner,true);
+    await capture(page,'paused');
   } catch (error) {
     throw new Error(current+' · '+error.message);
   } finally { await page.close(); await server.close(); }

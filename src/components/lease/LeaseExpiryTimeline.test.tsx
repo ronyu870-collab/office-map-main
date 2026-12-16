@@ -2,11 +2,16 @@ import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Candidate, CandidatePage } from '@/src/lib/leaseExpiry/contracts';
-const state = vi.hoisted(() => ({ role: 'admin', status: 'authenticated', user: 'synthetic-admin', token: 'synthetic-token', impersonating: false, list: vi.fn(), replace: vi.fn() }));
-vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: state.status, session: { role: state.role, user: { id: state.user }, session: { access_token: state.token } } }) }));
+const state = vi.hoisted(() => ({ role: 'admin', status: 'authenticated', user: 'synthetic-admin', token: 'synthetic-token', impersonating: false, list: vi.fn(), assign: vi.fn(), download: vi.fn(), replace: vi.fn() }));
+vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: state.status, session: { role: state.role, user: { id: state.user }, session: { access_token: state.token, user: { id: state.user } } } }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: state.replace }) }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating }) }));
-vi.mock('@/src/services/leaseExpiryTimelineApi', () => ({ listLeaseExpiries: state.list }));
+vi.mock('@/src/services/leaseExpiryTimelineApi', () => ({ listLeaseExpiries: state.list, downloadLeaseExpiries: state.download }));
+vi.mock('@/src/services/leaseExpiryApi', async importOriginal => ({
+  ...await importOriginal<typeof import('@/src/services/leaseExpiryApi')>(),
+  assignLeaseExpiries: state.assign,
+}));
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import { LeaseExpiryTimeline } from './LeaseExpiryTimeline';
 import { LeaseExpiryLink } from './LeaseExpiryLink';
 import { LeaseReviewError } from '@/src/services/leaseExpiryApi';
@@ -18,6 +23,61 @@ const item: Candidate = {
 const data: CandidatePage = { items: [item], total: 1, page: 1, page_size: 25, as_of: '2026-11-13', window_end: '2027-05-13' };
 beforeEach(() => { state.role = 'admin'; state.status = 'authenticated'; state.replace.mockReset(); state.user = 'synthetic-admin'; state.token = 'synthetic-token'; state.impersonating = false; state.list.mockReset().mockResolvedValue(structuredClone(data)); });
 afterEach(cleanup);
+
+const consultant = '12345678-1111-4111-8111-111111111111';
+
+describe('assign and export expiry leads', () => {
+  beforeEach(() => {
+    state.assign.mockReset().mockResolvedValue([]);
+    state.download.mockReset().mockResolvedValue(undefined);
+    state.list.mockResolvedValue({
+      ...data, can_assign: true, assignees: [{ id: consultant, name: '周佳', canReadHistory: true }],
+      items: [item, { ...item, source: { ...item.source, id: '33333333-1111-4111-8111-111111111111', company: '星河技术' } }],
+    });
+  });
+
+  it.each(['live', 'history'] as const)('uses the notification filter on arrival and exports that same %s scope', async source => {
+    render(<LeaseExpiryTimeline initialAssignee={consultant} source={source === 'live' ? undefined : source} />);
+    await screen.findByText('星河技术');
+    expect(screen.getByLabelText('跟进顾问')).toHaveValue(consultant);
+    expect(state.list).toHaveBeenCalledWith('synthetic-token', 1, expect.any(AbortSignal), consultant, source);
+    fireEvent.click(screen.getByRole('button', { name: '导出到期线索清单 Excel' }));
+    expect(state.download).toHaveBeenCalledWith('synthetic-token', consultant, data.as_of, source);
+  });
+
+  it('retries a single lead with the same request key and verified revision', async () => {
+    state.assign.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<LeaseExpiryTimeline />);
+    fireEvent.click(await screen.findByRole('button', { name: '分派星河技术' }));
+    fireEvent.change(screen.getByLabelText('星河技术的跟进顾问'), { target: { value: consultant } });
+    fireEvent.click(screen.getByRole('button', { name: '确认分派' }));
+    await screen.findByText('分派未确认，请重试');
+    fireEvent.click(screen.getByRole('button', { name: '确认分派' }));
+    await screen.findByText('已分派 1 条线索');
+    expect(state.assign.mock.calls[1]).toEqual(state.assign.mock.calls[0]);
+    expect(state.assign).toHaveBeenCalledWith('synthetic-token', {
+      action: 'assign', assigned_to: consultant, items: [expect.objectContaining({
+        source_id: '33333333-1111-4111-8111-111111111111', source_kind: 'history',
+        expected_revision: 0, source_fingerprint: item.source_fingerprint, request_id: expect.any(String),
+      })],
+    });
+  });
+
+  it('submits selected leads in a single request and retains the request keys on network retry', async () => {
+    state.assign.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(<LeaseExpiryTimeline />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择合成验证企业' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择星河技术' }));
+    fireEvent.change(screen.getByLabelText('批量跟进顾问'), { target: { value: consultant } });
+    fireEvent.click(screen.getByRole('button', { name: '确认分派' }));
+    await screen.findByText('分派未确认，请重试');
+    fireEvent.click(screen.getByRole('button', { name: '确认分派' }));
+    await screen.findByText('已分派 2 条线索');
+    const [first, second] = state.assign.mock.calls;
+    expect(first[1].items).toHaveLength(2);
+    expect(second).toEqual(first);
+  });
+});
 
 describe('read-only expiry under leasing', () => {
   it('opens the leasing route and displays estimates directly without a review or AI flow', async () => {
@@ -35,7 +95,7 @@ describe('read-only expiry under leasing', () => {
     render(<><LeaseExpiryLink /><LeaseExpiryLink variant="compact" /><LeaseExpiryTimeline /></>);
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
     expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
-    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(screen.getByRole('alert')).toHaveTextContent('当前账号无法查看租约到期记录');
     expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
@@ -44,7 +104,7 @@ describe('read-only expiry under leasing', () => {
     render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
     expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
-    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(screen.getByRole('alert')).toHaveTextContent('当前账号无法查看租约到期记录');
     expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
@@ -86,7 +146,7 @@ describe('read-only expiry under leasing', () => {
     fireEvent.click(screen.getByRole('button', { name: '下一页' })); await screen.findByText('第二页企业');
     expect(screen.queryByText('合成验证企业')).toBeNull();
     expect(screen.getByText('共 26 条成交记录')).toBeVisible();
-    expect(state.list).toHaveBeenLastCalledWith('synthetic-token', 2, expect.any(AbortSignal));
+    expect(state.list).toHaveBeenLastCalledWith('synthetic-token', 2, expect.any(AbortSignal), '', 'live');
   });
   it('keeps page two and its DOM mounted during token renewal, then uses the fresh credential', async () => {
     state.token = 'token-1';
@@ -108,13 +168,13 @@ describe('read-only expiry under leasing', () => {
     expect(state.list).toHaveBeenCalledTimes(2);
     fireEvent.click(next);
     expect(await screen.findByText('3 / 4')).toBeVisible();
-    expect(state.list).toHaveBeenLastCalledWith('token-2', 3, expect.any(AbortSignal));
+    expect(state.list).toHaveBeenLastCalledWith('token-2', 3, expect.any(AbortSignal), '', 'live');
   });
   it('removes displayed data immediately when the active role changes', async () => {
     const view = render(<LeaseExpiryTimeline />); await screen.findByText('合成验证企业');
     state.role = 'broker'; view.rerender(<LeaseExpiryTimeline />);
     expect(screen.queryByText('合成验证企业')).toBeNull();
-    expect(screen.getByRole('alert')).toHaveTextContent('仅向真实管理员账号开放');
+    expect(screen.getByRole('alert')).toHaveTextContent('当前账号无法查看租约到期记录');
     expect(state.replace).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
   });
@@ -130,4 +190,20 @@ it('groups original period, term, area, industry and deal-building submarket', a
 it('keeps missing details unknown and marks an inferred deal period', async () => {
   state.list.mockResolvedValue({...data,items:[{...item,source:{...item.source,period_source:'info_date_inferred_same_year'},details:{area_sqm:null,industry:null,sub_industry:null,sub_market:null}}]});
   render(<LeaseExpiryTimeline />);await screen.findByText('合成验证企业');expect(screen.getByText('成交期间（推定）')).toBeVisible();expect(screen.getAllByText('—')).toHaveLength(3);
+});
+
+it('shows expiry to an enabled editor and removes the entry and loaded content on revocation', async () => {
+  state.role = 'editor';
+  const flags = DEFAULT_SYSTEM_CONFIG.module_flags;
+  const previous = flags.lease_expiry;
+  try {
+    flags.lease_expiry = 'role_based';
+    const view = render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
+    expect(screen.getByRole('link', { name: '租约到期' })).toBeVisible();
+    await screen.findByText('合成验证企业');
+    flags.lease_expiry = 'off';
+    view.rerender(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
+    expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
+    expect(screen.queryByText('合成验证企业')).toBeNull();
+  } finally { flags.lease_expiry = previous; }
 });

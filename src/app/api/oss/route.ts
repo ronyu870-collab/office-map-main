@@ -5,7 +5,8 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { scheduleAuditBestEffort, withCriticalAudit } from '@/src/lib/serverAudit';
-import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
+import { resolveEffectiveRequestIdentity, type EffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { createIsolatedRequestTiming } from '@/src/lib/server/isolatedRequestTiming';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,7 @@ type VerifiedUser = {
   admin: SupabaseClient;
   isImpersonating: boolean;
   effectiveUserId?: string;
+  identity: EffectiveRequestIdentity;
 };
 
 type DeleteStats = { total: number; success: number; failed: number };
@@ -47,73 +49,69 @@ function getOSSClient() {
 
 type OSSClient = ReturnType<typeof getOSSClient>;
 
-async function verifyUser(request: Request, loadRole = true): Promise<VerifiedUser | null> {
+type OssAuthorization =
+  | { verified: VerifiedUser; response: null }
+  | { verified: null; response: NextResponse };
+
+function authError(message: string, status: number): OssAuthorization {
+  return { verified: null, response: NextResponse.json({ status: 'error', message }, {
+    status, headers: { 'Cache-Control': 'private, no-store' },
+  }) };
+}
+
+const readDenied = () => NextResponse.json({ status: 'error', message: '当前账号无权读取业务资料' }, {
+  status: 403, headers: { 'Cache-Control': 'private, no-store' },
+});
+
+async function verifyUser(request: Request, purpose: 'identity' | 'business-read'): Promise<OssAuthorization> {
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
-    if (!supabaseUrl || !serviceRoleKey) return null;
-
-    const authorization = request.headers.get('authorization') ?? '';
-    const accessToken = authorization.replace(/^Bearer\s+/i, '').trim();
-    if (!accessToken) return null;
+    if (!supabaseUrl || !serviceRoleKey) return authError('资料服务配置不完整', 503);
 
     const admin = createClient(supabaseUrl, serviceRoleKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-
-    // Read-only library listing is identical for every authenticated role, so it
-    // only needs real JWT validation. Role-sensitive management uses the shared
-    // effective-identity resolver below.
-    if (!loadRole) {
-      const { data: { user }, error: authError } = await admin.auth.getUser(accessToken);
-      if (authError || !user) return null;
-      return {
-        user: { id: user.id, email: user.email },
-        role: 'viewer',
-        admin,
-        isImpersonating: false,
-      };
+    const identityResult = await resolveEffectiveRequestIdentity(request, admin, purpose);
+    if ('response' in identityResult) {
+      const { error } = await identityResult.response.json();
+      return authError(error, identityResult.response.status);
     }
-
-    const identityResult = await resolveEffectiveRequestIdentity(request, admin);
-    if ('response' in identityResult) return null;
     const { identity } = identityResult;
-
     return {
-      user: { id: identity.caller.id, email: identity.caller.email },
-      role: identity.effectiveRole || 'viewer',
-      admin,
-      isImpersonating: identity.isImpersonating,effectiveUserId:identity.effectiveUserId,
+      response: null,
+      verified: {
+        user: { id: identity.caller.id, email: identity.caller.email },
+        role: identity.effectiveRole,
+        admin,
+        isImpersonating: identity.isImpersonating,
+        effectiveUserId: identity.effectiveUserId,
+        identity,
+      },
     };
   } catch {
-    return null;
+    return authError('暂时无法验证资料访问权限', 503);
   }
 }
 
 function canManage(role: string): boolean {
-  return role === 'admin' || role === 'super_admin';
+  return role === 'admin';
 }
 
-async function requireUser(request: Request) {
-  const verified = await verifyUser(request, false);
-  if (!verified) {
-    return { verified: null, response: NextResponse.json({ status: 'error', message: '未授权：请先登录' }, { status: 401 }) };
-  }
-  return { verified, response: null };
+function requireUser(request: Request) {
+  return verifyUser(request, 'business-read');
 }
 
 async function requireManager(request: Request) {
-  const verified = await verifyUser(request, true);
-  if (!verified) {
-    return { verified: null, response: NextResponse.json({ status: 'error', message: '未授权：请先登录' }, { status: 401 }) };
+  const auth = await verifyUser(request, 'identity');
+  if (auth.response) return auth;
+  if (auth.verified.isImpersonating) {
+    return authError('用户模拟为只读模式，不能管理云盘', 403);
   }
-  if (verified.isImpersonating) {
-    return { verified: null, response: NextResponse.json({ status: 'error', message: '用户模拟为只读模式，不能管理云盘' }, { status: 403 }) };
+  if (!canManage(auth.verified.role)) {
+    return authError('权限不足：只有管理员可以执行此操作', 403);
   }
-  if (!canManage(verified.role)) {
-    return { verified: null, response: NextResponse.json({ status: 'error', message: '权限不足：只有管理员可以执行此操作' }, { status: 403 }) };
-  }
-  return { verified, response: null };
+  return auth;
 }
 
 async function writeOssAudit(
@@ -298,6 +296,7 @@ export async function GET(request: Request) {
           type: 'file' as const,
         }));
 
+      if (!await canReadBusiness(request, auth.verified.identity, auth.verified.admin)) return readDenied();
       return timing.response(() => NextResponse.json({
         status: 'success',
         currentPath: prefix,
@@ -323,7 +322,7 @@ export async function POST(request: Request) {
     const auth = await timing.measure('auth', () => requireUser(request));
     if (auth.response) return auth.response;
     const verified = auth.verified;
-    if (!verified) return NextResponse.json({ status: 'error', message: '未授权：请先登录' }, { status: 401 });
+    const canStillRead = () => canReadBusiness(request, verified.identity, verified.admin);
 
     try {
       const body = await request.json().catch(() => ({})) as Record<string, unknown>;
@@ -352,9 +351,15 @@ export async function POST(request: Request) {
       const reading={entry:readingEntry(request.headers.get('x-reading-entry') || 'library'),correlation_id:/^[0-9a-f-]{36}$/i.test(request.headers.get('x-reading-id') || '')?request.headers.get('x-reading-id'):undefined,is_impersonating:verified.isImpersonating,effective_user_id:verified.effectiveUserId};
       const details = {...reading,phase:'download_requested',file_name:fileKey,display_name:displayName,folder,access_method:accessMethod,source,outcome:'success'};
       if (accessMethod === 'download') {
-        return await withCriticalAudit(verified.admin,{user_id:verified.user.id,action_type:'OSS_FILE_DOWNLOAD',module:'oss',target_table:'oss_objects',target_id:fileKey,details},'oss/download',async record=>{record({phase:'download_link_issued',target_name:displayName});
-          return timing.response(()=>NextResponse.json({status:'success',url}));},true);
+        const response = await withCriticalAudit(verified.admin, { user_id: verified.user.id, action_type: 'OSS_FILE_DOWNLOAD',
+          module: 'oss', target_table: 'oss_objects', target_id: fileKey, details }, 'oss/download', async record => {
+          if (!await canStillRead()) return readDenied();
+          record({ phase: 'download_link_issued', target_name: displayName });
+          return timing.response(() => NextResponse.json({ status: 'success', url }));
+        }, true);
+        return response.ok && !await canStillRead() ? readDenied() : response;
       }
+      if (!await canStillRead()) return readDenied();
       const auditStarted = timing.start();
       await writeOssAudit(verified, 'OSS_FILE_ACCESS', {...reading,phase:'resource_access_issued',
         file_name: fileKey,

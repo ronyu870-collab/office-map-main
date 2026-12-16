@@ -854,14 +854,12 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
       return parts.join('；')
     })
 
-    const XLSX = await import('xlsx').catch(() => null)
-    if (!XLSX) { showToast('Excel 工具加载失败，请重试', false); return }
-    const ws = XLSX.utils.aoa_to_sheet([header, instructions])
-    ws['!cols'] = visibleWritable.map(() => ({ wch: 22 }))
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, '上传数据')
+    const excel = await import('@/src/lib/excel').catch(() => null)
+    if (!excel) { showToast('Excel 工具加载失败，请重试', false); return }
+    const wb = excel.createWorkbook()
+    excel.addSheet(wb, '上传数据', [header, instructions])
     const filename = `${config.label}_上传模板.xlsx`
-    XLSX.writeFile(wb, filename)
+    await excel.downloadWorkbook(wb, filename)
     logAction(undefined, 'EXPORT_TEMPLATE', {
       export_type: 'upload_template',
       table: config.table,
@@ -1105,21 +1103,20 @@ export function GenericTablePanel({ config, dicts = {} }: GenericTablePanelProps
             year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
           })
         }
-        exportRow[col.label] = value ?? ''
+        exportRow[col.label] = value ?? null
       })
       return exportRow
     })
 
-    const XLSX = await import('xlsx').catch(() => null)
-    if (!XLSX) { showToast('Excel 工具加载失败，请重试', false); return }
-    const ws = XLSX.utils.json_to_sheet(exportData)
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, ws, config.label)
+    const excel = await import('@/src/lib/excel').catch(() => null)
+    if (!excel) { showToast('Excel 工具加载失败，请重试', false); return }
+    const wb = excel.createWorkbook()
+    excel.addRecords(wb, config.label, exportData)
     const now = new Date()
     const ts = now.toISOString().slice(0, 10).replace(/-/g, '')
     const filename = `${filenamePrefix}_${ts}.xlsx`
     try { await authorizeCriticalExport('EXPORT_DATA', config.table, filtered.length); } catch { showToast('导出授权未完成，请重试', false); return }
-    XLSX.writeFile(wb, filename)
+    await excel.downloadWorkbook(wb, filename)
     showToast(`已导出 ${filtered.length} 条数据`)
 
     getSession().then(session => {

@@ -18,11 +18,11 @@ export const modelSchema = z.strictObject({
   priceSource: z.string().trim().min(1).max(300), priceDate: z.iso.date().nullable(),
 });
 export type RegisteredModel = z.infer<typeof modelSchema>;
-export const SLOW_CHAT_OUTPUT_TOKENS = 8192;
-export const SLOW_CHAT_TIMEOUT_MS = 35_000;
-export const DEEP_CHAT_TIMEOUT_MS = 80_000;
+export const SLOW_CHAT_OUTPUT_TOKENS = 16_384;
+export const SLOW_CHAT_TIMEOUT_MS = 90_000;
+export const DEEP_CHAT_TIMEOUT_MS = 110_000;
 export const requestLimitsSchema = z.strictObject({
-  tokens: z.number().int().min(1000).max(60000), usd: z.number().min(.000001).max(5),
+  tokens: z.number().int().min(1000).max(128_000), usd: z.number().min(.000001).max(5),
   outputTokens: z.number().int().min(256).max(SLOW_CHAT_OUTPUT_TOKENS), timeoutMs: z.number().int().min(1000).max(DEEP_CHAT_TIMEOUT_MS),
   attempts: z.number().int().min(1).max(10), tools: z.number().int().min(1).max(12),
 });
@@ -50,8 +50,8 @@ export function deploymentLimits(env: NodeJS.ProcessEnv = process.env): Omit<Req
     if (!Number.isFinite(value) || !env[name]?.trim() && env[name] !== undefined || value < min || value > max) throw new Error('CONTROL_INVALID_DEPLOYMENT');
     return value;
   };
-  return { tokens: Math.floor(read('AI_AGENT_MAX_TOKENS', 60000, 1000, 60000)),
-    usd: read('AI_AGENT_MAX_ESTIMATED_USD', .25, .000001, 5),
+  return { tokens: Math.floor(read('AI_AGENT_MAX_TOKENS', 128_000, 1000, 128_000)),
+    usd: read('AI_AGENT_MAX_ESTIMATED_USD', 1.50, .000001, 5),
     outputTokens: Math.floor(read('AI_AGENT_MAX_OUTPUT_TOKENS', SLOW_CHAT_OUTPUT_TOKENS, 256, SLOW_CHAT_OUTPUT_TOKENS)),
     timeoutMs: Math.floor(read('AI_AGENT_PROVIDER_TIMEOUT_MS', SLOW_CHAT_TIMEOUT_MS, 1000, DEEP_CHAT_TIMEOUT_MS)) };
 }

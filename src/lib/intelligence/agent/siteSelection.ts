@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { quarterSchema, type Quarter } from '../query/contracts';
-import { parseQueryPlan, type QueryPlan, type RankProjection } from '../query/plan';
-import { inferSemanticScope } from '../query/semanticPlanner';
-import type { MetroScreeningRequest } from '../query/metroScreening';
-import { QUESTION_SUBMARKETS } from '../query/question';
+import { quarterSchema, type Quarter } from '../../business-core/queries/contracts';
+import { parseQueryPlan, type QueryPlan, type RankProjection } from '../../business-core/queries/plan';
+import { inferSemanticScope } from '../../business-core/queries/semanticPlanner';
+import type { MetroScreeningRequest } from '../../business-core/queries/metroScreening';
+import { QUESTION_SUBMARKETS } from '../../business-core/queries/question';
 
 export const siteSelectionSchema = z.strictObject({
   area: z.number().positive().max(1000000),

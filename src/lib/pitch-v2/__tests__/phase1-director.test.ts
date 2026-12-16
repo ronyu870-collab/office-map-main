@@ -9,7 +9,7 @@ import { redactPitchForModel, restorePitchPlaceholders } from '../model-input';
 import { outlineCopySchema, type PitchMarketSnapshot } from '../outline-types';
 import { planPitchOutline, type PitchGeneratedSources, type PitchWritingPort } from '../planner';
 import type { PitchBuilding, PitchDataPort } from '../server-data';
-import { consultingDiagramVariants, pitchDeckSchema, pitchVariants } from '../types';
+import { pitchDeckSchema } from '../types';
 
 const buildings: PitchBuilding[] = [
   { id: 'east', name: '华宁大厦', submarket: 'CBD', effectiveRent: 200, rentPerSqmDay: 6, managementFee: 30, quarterLabel: '2026-Q2' },
@@ -38,7 +38,7 @@ const proposal = {
   summary: '先核对交付范围，再统一验收',
   slides: [
     { kind: 'cover', variant: 'minimal-center', title: '请批准交接方案' },
-    { kind: 'kpi-showcase', variant: 'featured-metric', title: '按完成率核对验收范围', coreClaim: '以 92% 的完成率安排交接', visualIntent: 'metrics' },
+    { kind: 'executive-summary', variant: 'board-brief', title: '按完成率核对验收范围', coreClaim: '以 92% 的完成率安排交接', visualIntent: 'metrics' },
     { kind: 'key-points', variant: 'anchor-split', title: '先对齐验收口径' },
     { kind: 'timeline', variant: 'milestone-track', title: '按交接顺序推进验收' },
     { kind: 'closing-contact', variant: 'contact', title: '确定交接责任' },
@@ -46,10 +46,10 @@ const proposal = {
 };
 
 describe('PPT Studio Phase 1', () => {
-  it('covers every slide kind, separates office layouts, and detects a third consecutive layout', () => {
-    expect(Object.keys(pitchLayoutCatalog).sort()).toEqual(Object.keys(pitchVariants).sort());
+  it('offers twelve classic layouts, separates office layouts, and detects a third consecutive layout', () => {
+    expect(Object.keys(pitchLayoutCatalog)).toHaveLength(12);
     expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind))
-      .toEqual(expect.arrayContaining(Object.keys(consultingDiagramVariants)));
+      .toEqual(expect.arrayContaining(['cover', 'key-points', 'chart-insight']));
     expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind)).not.toContain('cost-waterfall');
     expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).toContain('cost-waterfall');
     expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).not.toContain('renewal-relocation');
@@ -208,12 +208,12 @@ describe('PPT Studio Phase 1', () => {
     ] }, ports);
     expect(deck.slides).toMatchObject([
       { kind: 'spotlight', buildingName: '华宁大厦' }, { kind: 'spotlight', buildingName: '启明大厦' },
-      { kind: 'freeform', sections: [{ body: '请确认本页对应的候选楼宇' }] }, { kind: 'freeform' },
+      { generationStatus: 'failed', failureMessage: expect.stringContaining('楼宇') }, { generationStatus: 'failed' },
     ]);
     expect(readStacking).not.toHaveBeenCalled();
   });
 
-  it('renders the selected monograph variant with only the bound property photo', async () => {
+  it('ignores search thumbnails and renders only the bound property data', async () => {
     const base = makePorts();
     const ports = { ...base, searchBuildings: async (query: Parameters<PitchDataPort['searchBuildings']>[0]) =>
       (await base.searchBuildings(query)).map(row => ({ ...row, photoSrc: `/${row.id}-verified.jpg` })) };
@@ -222,9 +222,8 @@ describe('PPT Studio Phase 1', () => {
       { id: 'monograph', kind: 'monograph-spread', variant: 'detail-pair-tall', title: '启明大厦实景', purpose: '核对楼宇条件',
         buildingId: 'west', copySource: 'ai' },
     ] }, ports);
-    expect(deck.slides[0]).toMatchObject({ kind: 'monograph-spread', variant: 'detail-pair-tall',
-      image: { src: '/west-verified.jpg', alt: '启明大厦' }, facts: expect.arrayContaining([{ label: '楼宇名称', value: '启明大厦' }]),
-    });
+    expect(deck.slides[0]).toMatchObject({ kind: 'spotlight', variant: 'data-only', buildingName: '启明大厦' });
+    expect(JSON.stringify(deck.slides[0])).not.toContain('west-verified');
     expect(JSON.stringify(deck.slides[0])).not.toMatch(/east-verified|图库|室内示例|detailLeft|detailRight/);
   });
 
@@ -236,7 +235,7 @@ describe('PPT Studio Phase 1', () => {
       { id: 'single', kind: 'spotlight', variant: 'data-only', title: 'CBD 净有效租金环比下降 20%',
         purpose: '核对交付', copySource: 'ai' },
     ] }, ports, { captureSources: actual => { sources = actual; } });
-    expect(deck.slides[0]).toMatchObject({ kind: 'freeform', title: 'CBD 净有效租金环比下降 20%' });
+    expect(deck.slides[0]).toMatchObject({ generationStatus: 'failed', title: 'CBD 净有效租金环比下降 20%' });
     expect(deck.generation?.pageSources).toEqual({ single: 'ai' });
     expect(sources?.market?.series).toEqual([{ name: 'CBD', metric: 'rent', periods: ['2026-Q1', '2026-Q2'] }]);
   });
@@ -252,7 +251,7 @@ describe('PPT Studio Phase 1', () => {
     const deck = await generateDeckFromOutline(edited, ports);
     expect(deck.slides[0]).toMatchObject({ kind: 'chart-insight', chart: { series: [{ name: 'CBD', values: [250, 225, 180] }] } });
     const missing = await generateDeckFromOutline(edited, makePorts({ ...market, series: [vacancy] }));
-    expect(missing.slides[0].kind).toBe('freeform');
+    expect(missing.slides[0].generationStatus).toBe('failed');
   });
 
   it('preserves manually edited deck and page titles while checking untouched model titles', async () => {

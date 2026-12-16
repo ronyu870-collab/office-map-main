@@ -81,3 +81,17 @@ it('focuses the first invalid credential and keeps a valid share through forced 
   rerender(<LoginPage />);
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/settings?required=1&pitchShare=' + share));
 });
+
+const resetPasswordForEmail = vi.hoisted(() => vi.fn());
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { resetPasswordForEmail } } }));
+it('opens company email recovery with an administrator fallback and sends the reset to settings', async () => {
+  const user = userEvent.setup();
+  resetPasswordForEmail.mockResolvedValue({ error: null });
+  render(<LoginPage />);
+  await user.click(screen.getByRole('button', { name: '忘记密码？' }));
+  expect(screen.getByText(/团队管理员.*临时密码/)).toBeVisible();
+  await user.type(screen.getByLabelText('公司邮箱'), 'worker@example.test');
+  await user.click(screen.getByRole('button', { name: '发送重置邮件' }));
+  expect(await screen.findByText(/查收重置邮件/)).toBeVisible();
+  expect(resetPasswordForEmail).toHaveBeenCalledWith('worker@example.test', { redirectTo: window.location.origin + '/settings' });
+});

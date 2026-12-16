@@ -1,15 +1,20 @@
+import { canReadBusiness } from '@/src/lib/permissions/businessRead';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { resolveLeaseReadAccess, type LeaseReadAccess } from './access';
 import { readLeaseCompany } from './companyLookup';
-import { asCompanyForAssessment, assessLeaseCompany, escapeLeaseCompanyRegex, getCompanyAssessmentConfig } from './companyAi';
+import { asCompanyForAssessment, assessLeaseCompany, escapeLeaseCompanyRegex, getCompanyAssessmentConfig, resolveCompanyRuntime } from './companyAi';
 import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity, type EffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
-import { createAdminSessionGuard } from '@/src/lib/intelligence/adminSession';
+import { verifyQueryIdentity } from '@/src/lib/intelligence/query/serverAuthority';
+import { configClient } from '@/src/lib/system-config/service';
+import { resolvePermissionContext } from '@/src/lib/permissions/server';
+import { evaluatePermission } from '@/src/lib/permissions';
 import { createIsolatedRequestTiming } from '@/src/lib/server/isolatedRequestTiming';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+const readDenied = () => NextResponse.json({ error: '成交读取权限已变更' }, { status: 403 });
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 30;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,10 +60,28 @@ async function getReadContext(req: NextRequest, timing?: ReturnType<typeof creat
       : '当前角色无权读取租赁成交数据库';
     return { response: NextResponse.json({ error }, { status: 403 }) };
   }
+  if (!await canReadBusiness(req, identity, supabaseAdmin)) return { response: readDenied() };
   const allowAssessment = !req.headers.has(IMPERSONATION_REQUEST_HEADER) && !identity.isImpersonating
-    && identity.callerRole === 'admin' && identity.effectiveRole === 'admin'
+    && identity.callerRole === identity.effectiveRole && identity.effectiveRole !== 'viewer'
     && identity.caller.id === identity.effectiveUserId;
   return { supabaseAdmin, params, access, identity, allowAssessment };
+}
+
+// Ordinary name and history queries do not invoke a model. Revalidate both
+// permissions before reading AI hints and again at every deferred boundary.
+async function createAssessmentGuard(req: NextRequest, role: EffectiveRequestIdentity['callerRole']) {
+  const token = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) throw new Error('QUERY_UNAUTHENTICATED');
+  const client = configClient(token);
+  const guard = async () => {
+    const { data, error } = await client.rpc('unified_permission_context').abortSignal(AbortSignal.timeout(2500));
+    if (error) throw new Error('AI_AUTHORITY_UNAVAILABLE');
+    if (!data?.active || data.role !== role) throw new Error('AI_DENIED');
+    const permissions = resolvePermissionContext(data, req.headers.has(IMPERSONATION_REQUEST_HEADER));
+    if (!evaluatePermission(permissions, 'business_read') || !evaluatePermission(permissions, 'company_lookup') || !evaluatePermission(permissions, 'ai_model')) throw new Error('AI_DENIED');
+  };
+  await guard();
+  return guard;
 }
 
 /** Explicit opt-in from the settled company-name field. Only the derived
@@ -74,22 +97,26 @@ export async function POST(req: NextRequest) {
     if (!context.allowAssessment) return NextResponse.json({ error: '当前角色无权发起企业匹配' }, { status: 403, headers });
     const config = getCompanyAssessmentConfig();
     if (!config) return new NextResponse(null, { status: 204, headers });
-    const guard = await createAdminSessionGuard(req, context.supabaseAdmin);
+    const guard = await createAssessmentGuard(req, context.identity.callerRole);
     const payload: unknown = await req.json().catch(() => null);
     const company = payload && typeof payload === 'object' && 'company' in payload && typeof payload.company === 'string'
       && payload.company.length <= 200 ? asCompanyForAssessment(payload.company) : null;
     if (!company) return NextResponse.json({ error: '无效的企业查询' }, { status: 400, headers });
 
     after(async () => {
-      try { await assessLeaseCompany(context.supabaseAdmin, context.access.enforcedSource, company, config, guard); }
+      try {
+        const actor = await verifyQueryIdentity(req, context.supabaseAdmin);
+        if (actor.actorId !== context.identity.caller.id || actor.actorId !== actor.effectiveUserId) return;
+        await assessLeaseCompany(context.supabaseAdmin, context.access.enforcedSource, company, guard, actor);
+      }
       catch { console.warn('[lease-company-ai] deferred assessment did not complete'); }
     });
     return new NextResponse(null, { status: 202, headers });
   } catch (error) {
-    if (error instanceof Error && ['AI_ADMIN_DENIED', 'QUERY_UNAUTHENTICATED'].includes(error.message)) {
-      return NextResponse.json({ error: '管理员身份或登录状态已失效' }, { status: 403, headers });
+    if (error instanceof Error && ['AI_DENIED', 'QUERY_UNAUTHENTICATED'].includes(error.message)) {
+      return NextResponse.json({ error: '企业匹配权限或登录状态已失效' }, { status: 403, headers });
     }
-    if (error instanceof Error && error.message === 'AI_ADMIN_AUTHORITY_UNAVAILABLE') {
+    if (error instanceof Error && error.message === 'AI_AUTHORITY_UNAVAILABLE') {
       return NextResponse.json({ error: '暂时无法校验企业匹配权限' }, { status: 503, headers });
     }
     return NextResponse.json({ error: '暂时无法安排企业匹配' }, { status: 500, headers });
@@ -105,11 +132,19 @@ export async function GET(req: NextRequest) {
 
     if (params.has('company_lookup')) {
       // Failure of the optional AI authority must not block ordinary name/history lookup.
-      let guard;
+      let assessment;
       if (allowAssessment && params.get('company_lookup') === 'suggestions' && getCompanyAssessmentConfig()) {
-        try { guard = await createAdminSessionGuard(req, supabaseAdmin); } catch { /* ordinary lookup only */ }
+        try {
+          const guard = await createAssessmentGuard(req, identity.callerRole);
+          assessment = { guard, policy: async () => {
+            const actor = await verifyQueryIdentity(req, supabaseAdmin);
+            if (actor.actorId !== identity.caller.id || actor.actorId !== actor.effectiveUserId) throw new Error('AI_DENIED');
+            return (await resolveCompanyRuntime(supabaseAdmin, actor, guard, AbortSignal.timeout(2500))).policy;
+          } };
+        } catch { /* ordinary lookup only */ }
       }
-      return await readLeaseCompany(supabaseAdmin, access.enforcedSource, params, guard);
+      const response = await readLeaseCompany(supabaseAdmin, access.enforcedSource, params, assessment);
+      return response.ok && !await canReadBusiness(req, identity, supabaseAdmin) ? readDenied() : response;
     }
 
     const buildingId = params.get('building_id')?.trim();
@@ -195,6 +230,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: '查询租赁成交失败' }, { status: 500 });
     }
 
+    if (!await canReadBusiness(req, identity, supabaseAdmin)) return readDenied();
     return timing.response(() => NextResponse.json(
       {
         records: data ?? [],

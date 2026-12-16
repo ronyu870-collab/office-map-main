@@ -35,5 +35,5 @@ export function isPitchFallbackBody(page: Pick<PitchSlide, 'kind' | 'locked'>) {
 
 export function pitchFallbackPageIds(deck: PitchDeck): readonly string[] {
   const failed = new Set(deck.generation?.fallbackPageIds);
-  return deck.slides.filter(page => failed.has(page.id) && isPitchFallbackBody(page)).map(({ id }) => id);
+  return deck.slides.filter(page => page.generationStatus === 'failed' || failed.has(page.id) && isPitchFallbackBody(page)).map(({ id }) => id);
 }

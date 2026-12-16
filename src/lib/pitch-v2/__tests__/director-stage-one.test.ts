@@ -46,8 +46,8 @@ describe('PPT Studio 多源 AI 导演', () => {
     });
     const valid = await plan({ prompt: '做一份校招方案', pageCount: 4 }, writer);
     expect(writer).toHaveBeenCalledTimes(1);
-    expect(valid).toMatchObject({ scenario: 'general-document', engineMode: 'ai', directorProfile: { framework: 'STAR' } });
-    expect(valid.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'freeform', 'process-flow']);
+    expect(valid).toMatchObject({ scenario: 'general-business', engineMode: 'ai', directorProfile: { framework: 'STAR' } });
+    expect(valid.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'freeform', 'timeline']);
     const invalid = await plan({ prompt: '做一份校招方案', pageCount: 3 },
       director(() => outline(title, [cover(title), points('校招目标是录用120人'), freeform('确定招聘渠道')])));
     expect(invalid.generationFallback).toBe(true);
@@ -210,7 +210,9 @@ describe('PPT Studio 多源 AI 导演', () => {
       [cover(title), { ...freeform('查看空间现状'), visualIntent: 'photo' }, points('对齐验收需求')])));
     const deck = await generateDeckFromOutline(result, ports);
     const photo = 'data:image/jpeg;base64,YWJj';
-    const illustrated = withPitchUploadedPhotos(deck, result, [{ name: '现场实拍.jpg', photo }]);
+    const illustrated = withPitchUploadedPhotos({ ...deck, slides: deck.slides.map((page, index) => index !== 1 ? page : {
+      id: page.id, title: page.title, kind: 'freeform', variant: 'two-column-story', sections: [{ heading: '场地', body: '查看客户工作场地' }],
+    }) }, result, [{ name: '现场实拍.jpg', photo }]);
     expect(illustrated.slides[1]).toMatchObject({ kind: 'freeform', variant: 'photo-notes', images: [{ src: photo, origin: 'client-upload' }] });
     expect(JSON.stringify(illustrated.slides[0])).not.toContain(photo);
   });

@@ -23,12 +23,12 @@ function post(instruction: string, changes: object = {}) {
 
 describe('one-line outline editing', () => {
   it('can resize, move a chapter, change a layout and add a page without sending source copy to the model', async () => {
-    write.mockResolvedValueOnce({ pages: [{ page: 2 }, { page: 1 }, { page: 3, kind: 'process-flow', variant: 'stage-sequence' },
-      { kind: 'chapter-divider', variant: 'colliers-light', title: '后续安排', purpose: '汇总后续待办' }, { page: 4 }] });
+    write.mockResolvedValueOnce({ pages: [{ page: 2 }, { page: 1 }, { page: 3, kind: 'timeline', variant: 'horizontal-milestones' },
+      { kind: 'freeform', variant: 'two-column-story', title: '后续安排', purpose: '汇总后续待办' }, { page: 4 }] });
     const response = await post('控到五页，第一章提前，补一章后续安排，交付改流程图');
     expect(response.status).toBe(200);
     const { slides } = await response.json();
-    expect(slides.map((page: { kind: string }) => page.kind)).toEqual(['chapter-divider', 'cover', 'process-flow', 'chapter-divider', 'freeform']);
+    expect(slides.map((page: { kind: string }) => page.kind)).toEqual(['chapter-divider', 'cover', 'timeline', 'freeform', 'freeform']);
     expect(slides.at(-1)).toEqual(source);
     const brief = JSON.parse(write.mock.lastCall?.[1]);
     expect(brief.pages.at(-1)).toEqual({ page: 4, locked: true });
@@ -64,7 +64,7 @@ describe('one-line outline editing', () => {
       { page: 1 },
       { page: 3 },
       { page: 2, kind: 'freeform', variant: 'photo-notes', visualIntent: 'photo', title: '模型重写标题', from: [4] },
-      { kind: 'process-flow', variant: 'stage-sequence', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
+      { kind: 'timeline', variant: 'horizontal-milestones', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
     ] });
     const response = await post('拆出流程页并合并补充说明，把第 2 页改成实景页，压到 4 页', {
       scenario: 'general-document', slides: [intro, manual, locked, chapter], lockedIds: [locked.id],
@@ -75,7 +75,7 @@ describe('one-line outline editing', () => {
       { page: 1 },
       { page: 2, kind: 'freeform', variant: 'photo-notes', visualIntent: 'photo', title: '模型重写标题', from: [4] },
       { page: 3 },
-      { kind: 'process-flow', variant: 'stage-sequence', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
+      { kind: 'timeline', variant: 'horizontal-milestones', title: '串起交付与反馈', purpose: '核对先后顺序', from: [2] },
     ] });
     const good = await post('拆出流程页并合并补充说明，把第 2 页改成实景页，压到 4 页', {
       scenario: 'general-document', slides: [intro, manual, locked, chapter], lockedIds: [locked.id],
@@ -84,7 +84,7 @@ describe('one-line outline editing', () => {
     const { slides } = await good.json();
     expect(slides[1]).toMatchObject({ id: manual.id, title: manual.title, manualTitle: true, visualIntent: 'photo' });
     expect(slides[2]).toEqual(locked);
-    expect(slides[3]).toMatchObject({ kind: 'process-flow', sectionIds: ['source-1-2'] });
+    expect(slides[3]).toMatchObject({ kind: 'timeline', sectionIds: ['source-1-2'] });
   });
 
 });

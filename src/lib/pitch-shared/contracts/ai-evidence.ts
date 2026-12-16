@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const aiEvidenceSourceSchema = z.strictObject({
   kind: z.literal('ai-evidence'),
   conversationId: z.uuid(),
+  turnId: z.string().trim().min(1).max(128).optional(),
   evidenceId: z.string().regex(/^ev1-[a-f0-9]{64}$/),
   digest: z.string().regex(/^[a-f0-9]{64}$/),
 });

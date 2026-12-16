@@ -16,7 +16,7 @@ interface Attempt { requestId: string; batch: QuarterlyBatch; receipt?: Submissi
 export function isDefiniteSubmissionRejection(error: unknown): error is { code: string; message: string } {
   const value = error as { code?: string; message?: string };
   if (value?.code === '42501' && /^(regular|future)_submission_assignment_or_category_mismatch$/.test(value.message ?? '')) return true;
-  return value?.code === '22023' && /^(invalid_submission_(numeric|numeric_range|payload|row|row_id|tab|period)|duplicate_submission_row|vacant_area_exceeds_total|regular_submission_assignment_or_category_mismatch|future_submission_assignment_or_category_mismatch|submission_period_changed)(:|$)/.test(value.message ?? '');
+  return value?.code === '22023' && /^(invalid_submission_(numeric|numeric_range|payload|row|row_id|tab|period)|quarterly_override_conflict|duplicate_submission_row|vacant_area_exceeds_total|regular_submission_assignment_or_category_mismatch|future_submission_assignment_or_category_mismatch|submission_period_changed)(:|$)/.test(value.message ?? '');
 }
 
 /** Retains the exact request across retries/restarts, including ambiguous timeouts. */

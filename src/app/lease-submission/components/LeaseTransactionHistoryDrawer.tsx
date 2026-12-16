@@ -5,11 +5,13 @@ import { ChevronDown, History, Loader2, Search, X } from 'lucide-react';
 
 import { supabase } from '@/src/services/supabaseClient';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
+import { LeaseVersions } from './LeaseAdminActions';
 import { buildLeaseTransactionChanges } from '../leaseTransactionChangeHistory';
 
 interface LeaseHistoryRow {
   id: number;
   user_id: string;
+  action_type?:string;
   occurred_at?: string | null;
   created_at?: string | null;
   target_id?: string | null;
@@ -93,13 +95,16 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
       try {
         let historyQuery = supabase
           .from('audit_logs')
-          .select('id,user_id,occurred_at,created_at,target_id,target_name,old_values,new_values,details')
-          .eq('action_type', 'LEASE_TRANSACTION_UPDATE')
+          .select('id,user_id,action_type,occurred_at,created_at,target_id,target_name,old_values,new_values,details')
+          .in('action_type', ['LEASE_TRANSACTION_UPDATE','LEASE_TRANSACTION_REVISE','LEASE_TRANSACTION_VOID','LEASE_TRANSACTION_RESTORE'])
           .eq('target_table', 'lease_transactions')
           .order('occurred_at', { ascending: false })
           .limit(MAX_HISTORY_ROWS);
 
-        if (record?.id) historyQuery = historyQuery.eq('target_id', record.id);
+        if (record?.family_id && /^[a-f0-9-]{36}$/i.test(record.family_id)) {
+          // Include pre-upgrade events keyed by the original row as well as later revisions.
+          historyQuery = historyQuery.or(`target_id.eq.${record.family_id},new_values->>family_id.eq.${record.family_id}`);
+        } else if (record?.id) historyQuery = historyQuery.eq('target_id', record.id);
 
         const [historyResult, userResult] = await Promise.all([
           historyQuery,
@@ -125,7 +130,7 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
     })();
 
     return () => { cancelled = true; };
-  }, [open, record?.id]);
+  }, [open, record?.id, record?.family_id]);
 
   React.useEffect(() => {
     if (!open) {
@@ -206,6 +211,7 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {record?.id && <LeaseVersions key={record.id} sourceId={record.id} familyId={record.family_id}/>}
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-20 text-xs text-zinc-500"><Loader2 size={14} className="animate-spin" />正在读取变更记录</div>
           ) : loadError ? (
@@ -219,8 +225,9 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                   row.old_values || {},
                   row.new_values || {},
                 );
+                const operation=row.action_type==='LEASE_TRANSACTION_VOID'?'作废':row.action_type==='LEASE_TRANSACTION_RESTORE'?'恢复':null;
                 const expanded = expandedId === row.id;
-                const operatorName = userNames.get(row.user_id) || (row.user_id === 'system' ? '系统' : '未知用户');
+                const operatorName = String(row.details?.modified_by_name || '') || userNames.get(row.user_id) || (row.user_id === 'system' ? '系统' : '未知用户');
                 return (
                   <article key={row.id} className="bg-white">
                     <button type="button" onClick={() => setExpandedId((current) => current === row.id ? null : row.id)} className="flex w-full items-start gap-3 px-5 py-3.5 text-left hover:bg-zinc-50">
@@ -229,13 +236,14 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-semibold text-zinc-800">{operatorName}</span>
                           <span className="text-[13px] text-zinc-600">{formatTime(row.occurred_at || row.created_at)}</span>
-                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[13px] font-medium text-[#003e7e]">{changes.length > 0 ? `修改 ${changes.length} 项` : '其他修改'}</span>
+                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[13px] font-medium text-[#003e7e]">{operation || (changes.length > 0 ? `修改 ${changes.length} 项` : '其他修改')}</span>
                         </div>
                         <p className="mt-1 truncate text-[13px] text-zinc-500">{row.target_name || [row.new_values?.company, row.new_values?.new_building].filter(Boolean).join(' · ') || '成交记录'}</p>
                       </div>
                     </button>
                     {expanded && (
                       <div className="border-t border-zinc-100 bg-zinc-50/60 px-5 py-3">
+                        {Boolean(row.details?.reason)&&<p className="mb-2 break-words text-sm">原因　{String(row.details?.reason)}</p>}
                         {changes.length > 0 ? (
                           <div className="overflow-hidden rounded-md border border-zinc-200 bg-white">
                             <div className="grid grid-cols-[minmax(90px,.8fr)_1fr_1fr] border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-[13px] font-semibold text-zinc-400"><span>字段</span><span>修改前</span><span>修改后</span></div>
@@ -248,7 +256,7 @@ export function LeaseTransactionHistoryDrawer({ open, onClose, record = null }: 
                             ))}
                           </div>
                         ) : (
-                          <p className="rounded-md border border-zinc-200 bg-white px-3 py-3 text-[13px] text-zinc-500">成交内容无变动。</p>
+                          <p className="rounded-md border border-zinc-200 bg-white px-3 py-3 text-[13px] text-zinc-500">{operation?operation+'成交':'成交内容无变动。'}</p>
                         )}
                       </div>
                     )}

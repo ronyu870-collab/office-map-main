@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { authorizePlan } from '../query/admission';
-import { parseQueryPlan } from '../query/plan';
-import { loadDataAuthority, type VerifiedQueryIdentity } from '../query/serverAuthority';
+import { authorizePlan } from '../../business-core/authority/admission';
+import { parseQueryPlan } from '../../business-core/queries/plan';
+import { loadDataAuthority, type VerifiedQueryIdentity } from '../../business-core/authority/serverAuthority';
 import { recheckBusinessResults } from '../business/research';
 import { recheckLeaseResults } from '../lease/research';
 import { recheckKnowledgeResults } from '../knowledge/research';
