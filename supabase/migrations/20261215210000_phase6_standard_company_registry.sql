@@ -156,6 +156,9 @@ returns jsonb language sql security definer set search_path='' as $$
   select public.seed_standard_company_registry_from_leases_v1(false)
 $$;
 
+-- Ensure pg_trgm shared library is loaded in this session before setting its GUC on non-superuser PG17.
+do $$ begin perform extensions.similarity('',''); end $$;
+
 drop function if exists public.search_standard_company_registry_v1(text,integer);
 create or replace function public.search_standard_company_registry_v1(
   p_query text,p_limit integer default 8,p_include_history boolean default false,p_actor uuid default null,p_session uuid default null
