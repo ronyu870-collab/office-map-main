@@ -23,6 +23,68 @@ export function evaluatePermission(context: PermissionContext, capability: Capab
   }
 }
 
+export function evaluateTargetRoleCapability(context: PermissionContext, capability: Capability): boolean {
+  return evaluatePermission({ ...context, isImpersonating: false }, capability);
+}
+
+export function explainPermission(context: PermissionContext, capability: Capability): { allowed: boolean; reason: string } {
+  const { role, active, config, aiPaused, budgetExhausted } = context;
+  if (active !== true) return { allowed: false, reason: '账号未激活或权限配置未就绪' };
+  if (role !== 'admin' && role !== 'viewer' && role !== 'editor') return { allowed: false, reason: '未分配有效角色' };
+  const policy = config.role_ai_policy[role];
+  if (!policy) return { allowed: false, reason: '缺少角色权限配置' };
+
+  if (capability === 'manage') {
+    return role === 'admin' && policy.manage
+      ? { allowed: true, reason: '已开放' }
+      : { allowed: false, reason: '仅管理员可用' };
+  }
+
+  const normalized: Capability =
+    capability === 'ppt_model' || capability === 'draft_write' || capability === 'draft_delete'
+      ? 'ppt_studio'
+      : capability === 'ai_model'
+        ? 'ai_chat'
+        : capability;
+
+  if (role === 'viewer' && normalized !== 'business_read' && normalized !== 'building_library' && normalized !== 'building_photo_previews') {
+    return { allowed: false, reason: '查看用户仅支持只读查阅' };
+  }
+
+  if (normalized === 'knowledge') {
+    if (!policy.knowledge) return { allowed: false, reason: '该角色未开放知识库' };
+    const aiResult = explainPermission(context, 'ai_chat');
+    if (!aiResult.allowed) return { allowed: false, reason: `需先开放 Colliers AI（${aiResult.reason}）` };
+    return { allowed: true, reason: '已开放' };
+  }
+
+  const moduleKey: keyof typeof config.module_flags | null =
+    normalized === 'ai_chat'
+      ? 'ai_entry'
+      : normalized === 'ppt_studio' || normalized === 'lease_expiry' || normalized === 'building_photo_previews' || normalized === 'company_lookup'
+        ? normalized
+        : null;
+
+  if (moduleKey) {
+    const flag = config.module_flags[moduleKey];
+    if (flag === 'off') return { allowed: false, reason: '全站入口已关闭' };
+    if (flag === 'admin_only' && role !== 'admin') return { allowed: false, reason: '全站设为仅管理员可用' };
+  }
+
+  if ((normalized === 'ai_chat' || normalized === 'ppt_studio') && aiPaused !== false) {
+    return { allowed: false, reason: 'AI 全局急停已开启' };
+  }
+  if ((normalized === 'ai_chat' || normalized === 'ppt_studio') && budgetExhausted !== false) {
+    return { allowed: false, reason: 'AI 预算已用尽' };
+  }
+
+  if (policy[normalized] !== true) {
+    return { allowed: false, reason: '该角色未开启此功能' };
+  }
+
+  return { allowed: true, reason: '已开放' };
+}
+
 export function canDeleteDraft(context: PermissionContext, actorId: string, ownerId: string) {
   return !!actorId && !!ownerId && evaluatePermission(context, 'draft_delete')
     && (actorId === ownerId || evaluatePermission(context, 'manage'));

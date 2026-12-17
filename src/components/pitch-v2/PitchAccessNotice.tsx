@@ -10,9 +10,9 @@ const messages: Record<PitchAccessIssue, string> = {
   unavailable: '暂时无法打开 PPT Studio，请重试。',
 };
 
-export function PitchAccessNotice({ issue, retry, className }: { issue: PitchAccessIssue; retry?: () => void; className?: string }) {
+export function PitchAccessNotice({ issue, detail, retry, className }: { issue: PitchAccessIssue; detail?: string; retry?: () => void; className?: string }) {
   return <div className={className} style={{ padding: '16px 20px' }}>
-    <p role="alert">{messages[issue]}</p>
+    <p role="alert">{detail ?? messages[issue]}</p>
     <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 8 }}>
       <Link href="/" prefetch={false} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>返回首页</Link>
       {issue === 'session' && <Link href="/login" prefetch={false} style={{ textDecoration: 'underline', textUnderlineOffset: 4 }}>重新登录</Link>}

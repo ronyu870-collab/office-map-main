@@ -9,9 +9,10 @@ import styles from './HomeAiEntry.module.css';
 
 type EntryState = 'pending' | 'closed' | 'open' | 'unavailable';
 
-export function HomeAiEntry({ scope }: { scope: HandoffIdentity }) {
+export function HomeAiEntry({ scope, simulatedReadOnly = false }: { scope: HandoffIdentity; simulatedReadOnly?: boolean }) {
   const [state, setState] = React.useState<EntryState>('pending');
   React.useEffect(() => {
+    if (simulatedReadOnly) return;
     let pending: AbortController | undefined;
     const refresh = async () => {
       pending?.abort();
@@ -38,12 +39,13 @@ export function HomeAiEntry({ scope }: { scope: HandoffIdentity }) {
       window.removeEventListener('focus', visible);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [scope]);
+  }, [scope, simulatedReadOnly]);
 
-  if (state === 'pending' || state === 'closed') return null;
+  const effectiveState: EntryState = simulatedReadOnly ? 'open' : state;
+  if (effectiveState === 'pending' || effectiveState === 'closed') return null;
 
   return <section className={workspace.hero} id="colliers-ai" aria-label="Colliers AI">
-    <HomeQuestionEntry scope={scope} disabled={state !== 'open'} />
-    {state === 'unavailable' && <p className={styles.status} role="status">连接暂时中断，恢复后可以继续提问。</p>}
+    <HomeQuestionEntry scope={scope} disabled={simulatedReadOnly || effectiveState !== 'open'} simulatedReadOnly={simulatedReadOnly} />
+    {!simulatedReadOnly && effectiveState === 'unavailable' && <p className={styles.status} role="status">连接暂时中断，恢复后可以继续提问。</p>}
   </section>;
 }

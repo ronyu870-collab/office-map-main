@@ -1204,7 +1204,7 @@ describe('/ai', () => {
     fireEvent.change(await screen.findByRole('textbox', { name: '输入问题' }), { target: { value: '管理员正在编辑的草稿' } });
     mocks.impersonating = true;
     view.rerender(<AiPage />);
-    expect(screen.getByRole('heading', { name: '当前处于身份模拟模式' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: /模拟只读预览|当前模拟用户暂未开通/ })).toBeVisible();
     expect(screen.queryByRole('textbox', { name: '输入问题' })).not.toBeInTheDocument();
     expect(persistedDrafts()).toContain('管理员正在编辑的草稿');
     mocks.impersonating = false;

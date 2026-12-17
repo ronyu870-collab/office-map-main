@@ -108,17 +108,17 @@ it('offers one-click recovery for a completed cleanup and handles changed data',
 
 it('has three unified roles, one editor AI action and no individual override', async () => {
   mount(<RolePermissionPanel />)
-  fireEvent.click(screen.getByText('角色权限规则'))
-  expect(screen.getByText(/Viewer.*Admin/)).toBeVisible()
-  expect(screen.getByText('编辑（Editor）')).toBeVisible()
+  expect(screen.getByText('角色权限矩阵')).toBeVisible()
+  expect(screen.getByText('查看用户')).toBeVisible()
+  expect(screen.getByText(/编辑用户/)).toBeVisible()
+  expect(screen.getByText('管理员')).toBeVisible()
   expect(screen.getByText('AI 仅管理员可用')).toBeVisible()
   fireEvent.click(screen.getByText('向全体编辑开放 AI'))
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/api/system-config', { method: 'PATCH', body: JSON.stringify({ editorAi: true }) }))
 })
 it('opens an admin-only page to the editor role with one click', async () => {
   mount(<RolePermissionPanel />)
-  fireEvent.click(screen.getByText('角色权限规则'))
-  const page = screen.getByLabelText('租约到期')
+  const page = screen.getByLabelText('租约到期线索')
   expect(page).not.toBeChecked()
   fireEvent.click(page)
   await waitFor(() => expect(mocks.fetch).toHaveBeenCalledWith('/api/system-config', {

@@ -10,7 +10,7 @@
   min-block-size: 100dvh;
   background: var(--work-bg);
   color: var(--work-ink);
-  font: 14px/1.5 Arial, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font: 14px/1.5 var(--font-geist-sans);
   color-scheme: light;
 }
 

@@ -34,8 +34,12 @@ const ids = {
   beta: '33333333-3333-4333-8333-333333333333',
   disabled: '44444444-4444-4444-8444-444444444444',
 }
-const account = (user_id: string, chinese_name: string, role = 'editor', disabled = false) => ({
-  user_id, chinese_name, full_name: user_id === ids.alpha ? 'Qing Zhou' : null, role, disabled, isDormant: user_id === ids.alpha, phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null,
+const account = (user_id: string, chinese_name: string, role = 'editor', disabled = false, extra: Record<string, unknown> = {}) => ({
+  user_id, chinese_name, full_name: user_id === ids.alpha ? 'Qing Zhou' : null, role, disabled, is_offboarded: false,
+  isDormant: user_id === ids.alpha, must_change_password: false, has_active_session: !disabled,
+  gender: user_id === ids.alpha ? 'F' : null, title: user_id === ids.alpha ? 'Senior Associate' : null,
+  phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null, created_at: '2026-01-10T00:00:00Z',
+  ...extra,
 })
 const login = (id: string, created_at: string, result: string) => ({ id, action: 'login', created_at, result })
 const business = (id: number, name: string, at: string) => ({
@@ -70,9 +74,16 @@ beforeEach(() => {
       const body = JSON.parse(String(init.body))
       mocks.patch(body)
       rows = rows.map(row => row.user_id !== body.userId ? row
-        : body.action === 'offboard' ? { ...row, disabled: true, is_offboarded: true }
-        : body.action === 'set_status' ? { ...row, disabled: body.disabled } : { ...row, chinese_name: body.chinese_name })
-      return Response.json({ success: true, message: '账号状态已更新' })
+        : body.action === 'offboard' ? { ...row, disabled: true, is_offboarded: true, has_active_session: false }
+        : body.action === 'force_logout' ? { ...row, has_active_session: false }
+        : body.action === 'set_status' ? { ...row, disabled: body.disabled } : { ...row, chinese_name: body.chinese_name, gender: body.gender ?? row.gender })
+      return Response.json({ success: true, message: body.action === 'force_logout' ? '已强制下线' : '账号状态已更新' })
+    }
+    if (url.includes('view=user_assignments')) {
+      return Response.json({
+        stockBuildings: [{ id: 'b-1', name: '国贸三期A座', grade: '甲级', submarket: 'CBD', district: '朝阳区' }],
+        futureSupplies: [{ id: 'f-1', name: 'CBD Z6 项目', grade: '甲级', submarket: 'CBD', district: '朝阳区', record_year: 2027, record_quarter: 1 }],
+      })
     }
     if (url.endsWith('view=assignments')) return Response.json({ assignments: [{ user_id: ids.alpha, stock_assignment_count: 3, future_assignment_count: 2 }] })
     return Response.json({ users: rows })
@@ -219,12 +230,72 @@ it('supports the dormant landing filter and restores all users when cleared', as
   expect(screen.getByText('李航')).toBeVisible();
 });
 
+it('filters by status and role, displays assigned buildings, normalizes gender selector, and supports force logout', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  mount()
+  await screen.findByText('周青')
+
+  const statusGroup = within(screen.getByRole('group', { name: '按账号状态筛选' }))
+  fireEvent.click(statusGroup.getByRole('button', { name: /^已停用/ }))
+  expect(screen.getByText('王瑜')).toBeVisible()
+  expect(screen.queryByText('周青')).toBeNull()
+
+  fireEvent.click(statusGroup.getByRole('button', { name: /^全部/ }))
+  fireEvent.change(screen.getByLabelText('按角色筛选'), { target: { value: 'admin' } })
+  expect(screen.getByText('林管理员')).toBeVisible()
+  expect(screen.queryByText('周青')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+  const profile = await select('周青')
+
+  expect(await profile.findByText('国贸三期A座')).toBeVisible()
+  expect(profile.getByText('CBD Z6 项目')).toBeVisible()
+  expect(profile.getByRole('link', { name: /前往任务分配交接/ })).toHaveAttribute('href', '/admin?section=submissions&tab=assign')
+
+  expect(profile.getByRole('button', { name: '女' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(profile.getByRole('button', { name: '强制下线' }))
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.alpha }))
+});
+
+it('sorts active before disabled, folds offboarded users at the bottom until expanded, and supports batch actions', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const offboardedId = '55555555-5555-4555-8555-555555555555'
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes('view=directory')) {
+      const res = await baseFetch(url, init)
+      const json = await res.json()
+      return Response.json({
+        users: [
+          account(offboardedId, '离职同事', 'editor', true, { is_offboarded: true }),
+          ...json.users,
+        ],
+      })
+    }
+    return baseFetch(url, init)
+  })
+
+  mount()
+  await screen.findByText('周青')
+  // Offboarded users are sunk to the bottom and collapsed by default
+  expect(screen.queryByText('离职同事')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /已离职人员（1 人/ }))
+  expect(screen.getByText('离职同事')).toBeVisible()
+
+  // Batch select two active users and batch force logout
+  fireEvent.click(screen.getByLabelText('选择 周青'))
+  fireEvent.click(screen.getByLabelText('选择 李航'))
+  expect(screen.getByText('已选 2 人')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '批量下线' }))
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.alpha }))
+  expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.beta })
+});
+
 it('auto-opens a requested user from notification deep link and shows pending temporary password notice after reset', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   render(<UserManager initialUserId={ids.alpha} />)
   const article = await screen.findByRole('article')
-  expect(within(article).getByText('周青')).toBeVisible()
-  fireEvent.click(within(article).getByText('账号安全'))
+  expect(within(article).getByRole('heading', { name: '周青' })).toBeVisible()
   fireEvent.click(within(article).getByText('生成临时密码'))
   fireEvent.click(await screen.findByText('我已保存'))
   expect(within(article).getByText(/该账号已有待使用的临时密码/)).toBeVisible()

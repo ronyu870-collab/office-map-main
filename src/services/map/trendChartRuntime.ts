@@ -99,7 +99,7 @@ export function initTrendChart(
 
     return {
       animation: !motion?.matches,
-      textStyle: { fontFamily: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif', fontSize: 14, fontWeight: 400 },
+      textStyle: { fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif', fontSize: 14, fontWeight: 400 },
       grid: { top: 40, bottom: 16, left: 8, right: 20, containLabel: true },
       tooltip: {
         trigger: "axis",
