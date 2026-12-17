@@ -78,8 +78,8 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
   const showLabels = labels.length <= 20 && (horizontal ? width - labelWidth - valueWidth > 60 : width / labels.length / groups.length > valueWidth);
   const category = {
     type: 'category' as const, data: labels, inverse: horizontal,
-    axisTick: { show: false }, axisLine: { lineStyle: { color: token('--cd-color-border-strong') } },
-    axisLabel: { ...textStyle, width: horizontal ? labelWidth : Math.floor((width - 60) / labels.length),
+    axisTick: { show: false }, axisLine: { lineStyle: { color: '#CBD7E0' } },
+    axisLabel: { ...textStyle, color: '#334B5D', width: horizontal ? labelWidth : Math.floor((width - 60) / labels.length),
       height: 57, lineHeight: 19, overflow: 'breakAll' as const, lineOverflow: 'truncate' as const, interval: 0, hideOverlap: true },
   };
   const value = {
@@ -87,17 +87,19 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
     min: Math.min(0, ...values.map(n => n ?? 0)),
     max: ratio ? Math.max(100, ...values.map(n => n ?? 0)) : undefined,
     splitNumber: horizontal && width < 420 ? 2 : 5,
-    axisLabel: { ...textStyle, hideOverlap: true, formatter: valueTick(chart.yUnit, english, values) },
-    splitLine: { lineStyle: { color: token('--cd-color-border') } },
+    axisLine: { show: false },
+    axisTick: { show: false },
+    axisLabel: { ...textStyle, color: '#5A7080', hideOverlap: true, formatter: valueTick(chart.yUnit, english, values) },
+    splitLine: { lineStyle: { color: '#E6EEF3', type: 'dashed' as const } },
   };
   return {
     animation: false, color: SERIES_PALETTE, textStyle,
-    legend: grouped ? { type: 'scroll', top: 4, left: 8, right: 8, textStyle } : undefined,
-    grid: { top: (grouped ? 34 : 0) + (horizontal ? 8 : 28), right: showLabels && horizontal ? valueWidth : 20,
+    legend: grouped ? { type: 'scroll', top: 4, left: 8, right: 8, icon: 'roundRect', itemWidth: 11, itemHeight: 8, itemGap: 16, textStyle } : undefined,
+    grid: { top: (grouped ? 36 : 0) + (horizontal ? 10 : 28), right: showLabels && horizontal ? valueWidth + 6 : 22,
       bottom: 14, left: 12, outerBoundsMode: 'same' },
     tooltip: {
       trigger: 'axis', renderMode: 'richText', confine: true, axisPointer: { type: 'shadow' },
-      backgroundColor: token('--cd-color-surface-alt'), borderColor: token('--cd-color-border'), textStyle,
+      backgroundColor: '#FFFFFF', borderColor: '#D6E2EA', textStyle: { ...textStyle, color: '#142A3D' },
       formatter: params => {
         const index = (Array.isArray(params) ? params[0] : params)?.dataIndex;
         return [labels[index], ...groups.map((group, i) => {
@@ -108,12 +110,12 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
     },
     xAxis: horizontal ? value : category, yAxis: horizontal ? category : value,
     series: groups.map((group, i) => ({
-      name: group.label, type: 'bar', barMaxWidth: 26, barGap: '25%',
-      itemStyle: { borderRadius: 4 },
+      name: group.label, type: 'bar', barMaxWidth: 24, barGap: '28%',
+      itemStyle: { borderRadius: horizontal ? [0, 5, 5, 0] : [5, 5, 0, 0] },
       data: data[i].map(p => p?.state === 'valid' ? p.y : null),
       labelLayout: { hideOverlap: true },
       label: showLabels ? {
-        show: true, position: horizontal ? 'right' : 'top', color: textStyle.color, fontSize: 13,
+        show: true, position: horizontal ? 'right' : 'top', distance: 6, color: '#1A3448', fontSize: 12.5, fontWeight: 600,
         formatter: params => {
           const p = data[i][params.dataIndex];
           return p?.state === 'valid' ? pointValue(p.yText, p.y, chart.yUnit, english) : '';
@@ -308,21 +310,54 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
   const pointLabel = (point: ResultChart['points'][number]) => point.xText || point.label;
   // All V2 chart categories are quarters, ordered across groups even when one group has a gap.
   const quarterOrder = (label: string) => label.replace(/^Q([1-4]) (\d{4})$/, '$2Q$1');
-  const categories = [...new Set(groups.flatMap(group => group.points.map(pointLabel)))]
+  const allCategories = [...new Set(groups.flatMap(group => group.points.map(pointLabel)))]
     .sort((a, b) => quarterOrder(a).localeCompare(quarterOrder(b)));
-  const [min, max] = lineAxisDomain(chartBounds(chart, 'y'), chart.yUnit, chart.request.yAxis);
-  const ratio = chart.yUnit === 'ratio';
-  const unit = commercialUnitLabel(chart.yUnit, english);
   const byGroup = new Map(groups.map(group => [group.key, new Map(group.points.map(point => [pointLabel(point), point]))]));
+  // Trim leading quarters that have zero valid observations across every series on multi-quarter charts
+  // so empty starting periods (e.g. unrecorded base quarters) never leave an awkward blank void on the left.
+  const hasAnyValid = (category: string) => groups.some(group => {
+    const p = byGroup.get(group.key)?.get(category);
+    return p?.state === 'valid' && p.y !== null;
+  });
+  const firstValidIdx = allCategories.length >= 3 ? allCategories.findIndex(hasAnyValid) : 0;
+  const categories = firstValidIdx > 0 && allCategories.length - firstValidIdx >= 2
+    ? allCategories.slice(firstValidIdx)
+    : allCategories;
+  const ratio = chart.yUnit === 'ratio';
+  const validValues = groups.flatMap(group => group.points
+    .filter(p => p.state === 'valid' && typeof p.y === 'number')
+    .map(p => p.y as number));
+  let [min, max] = lineAxisDomain(chartBounds(chart, 'y'), chart.yUnit, chart.request.yAxis);
+  // Give trend lines focused visual breathing room instead of squashing all series into flat strips.
+  if (validValues.length >= 2) {
+    const dataMin = Math.min(...validValues);
+    const dataMax = Math.max(...validValues);
+    if (ratio && chart.request.yAxis?.max === undefined && dataMax > 0 && dataMax <= 55) {
+      min = 0;
+      max = Math.min(100, Math.max(15, Math.ceil((dataMax * 1.28) / 5) * 5));
+    } else if (!ratio && chart.request.yAxis?.min === undefined && dataMin > 0 && dataMin > dataMax * 0.25 && dataMax > dataMin) {
+      const span = dataMax - dataMin;
+      const stepBase = span > 150 ? 50 : span > 60 ? 20 : span > 20 ? 10 : 5;
+      const paddedMin = Math.max(0, Math.floor((dataMin - span * 0.16) / stepBase) * stepBase);
+      const paddedMax = Math.ceil((dataMax + span * 0.14) / stepBase) * stepBase;
+      if (paddedMax > paddedMin) {
+        min = paddedMin;
+        max = paddedMax;
+      }
+    }
+  }
+  const unit = commercialUnitLabel(chart.yUnit, english);
+  const showAllLabels = groups.length <= 2 && validValues.length <= 16 && categories.length <= 6;
+  const showEndpointLabels = !showAllLabels && groups.length <= 5 && categories.length <= 8;
   return {
     animation: false, color: SERIES_PALETTE, textStyle,
     tooltip: {
       trigger: 'axis',
       renderMode: 'richText',
       confine: true,
-      backgroundColor: token('--cd-color-surface-alt'),
-      borderColor: token('--cd-color-border'),
-      textStyle,
+      backgroundColor: '#FFFFFF',
+      borderColor: '#D6E2EA',
+      textStyle: { ...textStyle, color: '#142A3D' },
       formatter: params => {
         const items = Array.isArray(params) ? params : [params];
         const axisLabel = (items[0] as { axisValueLabel?: string; name?: string } | undefined)?.axisValueLabel
@@ -340,19 +375,43 @@ function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToke
         return [axisLabel, ...lines].filter(Boolean).join('\n');
       },
     },
-    legend: groups.length > 1 ? { type: 'scroll', top: 4, left: 8, right: 8, textStyle } : undefined,
-    grid: { top: groups.length > 1 ? 70 : 38, right: 16, bottom: 32, left: 12, outerBoundsMode: 'same' },
-    xAxis: { type: 'category', data: categories, axisTick: { show: false },
-      axisLine: { lineStyle: { color: token('--cd-color-border-strong') } }, axisLabel: { ...textStyle, hideOverlap: true } },
-    yAxis: { type: 'value', min, max, name: ratio ? undefined : unit, nameTextStyle: { ...textStyle, align: 'left' },
-      axisLabel: { ...textStyle, formatter: valueTick(chart.yUnit, english, [min ?? null, max ?? null]) }, splitLine: { lineStyle: { color: token('--cd-color-border') } } },
+    legend: groups.length > 1 ? { type: 'scroll', top: 4, left: 8, right: 8, icon: 'circle', itemWidth: 9, itemHeight: 9, itemGap: 18, textStyle: { ...textStyle, color: '#2E4759' } } : undefined,
+    grid: { top: groups.length > 1 ? 66 : 38, right: 26, bottom: 26, left: 16, outerBoundsMode: 'same' },
+    xAxis: { type: 'category', data: categories, boundaryGap: categories.length <= 5, axisTick: { show: false },
+      axisLine: { lineStyle: { color: '#CBD7E0' } }, axisLabel: { ...textStyle, color: '#455D6E', hideOverlap: true } },
+    yAxis: { type: 'value', min, max, name: ratio ? undefined : unit, nameTextStyle: { ...textStyle, color: '#617787', align: 'left', padding: [0, 0, 4, 0] },
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { ...textStyle, color: '#5A7080', formatter: valueTick(chart.yUnit, english, [min ?? null, max ?? null]) },
+      splitLine: { lineStyle: { color: '#E6EEF3', type: 'dashed' } } },
     series: groups.map((group, index) => {
       const points = byGroup.get(group.key)!;
-      return { name: displayLabels[index], type: 'line', connectNulls: false, symbolSize: 6,
+      const seriesColor = SERIES_PALETTE[index % SERIES_PALETTE.length];
+      const validIndices = categories
+        .map((cat, idx) => (points.get(cat)?.state === 'valid' && points.get(cat)?.y !== null ? idx : -1))
+        .filter(idx => idx >= 0);
+      const firstIdx = validIndices[0];
+      const lastIdx = validIndices[validIndices.length - 1];
+      return {
+        name: displayLabels[index], type: 'line', connectNulls: false,
+        symbol: 'circle', symbolSize: 7.5,
+        lineStyle: { width: 2.5 },
+        itemStyle: { color: seriesColor, borderColor: '#FFFFFF', borderWidth: 1.8 },
+        labelLayout: { hideOverlap: true },
+        label: showAllLabels || showEndpointLabels ? {
+          show: true, position: 'top', distance: 6, fontSize: 11.5, fontWeight: 600, color: '#274052',
+          formatter: params => {
+            if (showEndpointLabels && params.dataIndex !== firstIdx && params.dataIndex !== lastIdx) return '';
+            const cat = categories[params.dataIndex];
+            const point = cat ? points.get(cat) : undefined;
+            if (!point || point.state !== 'valid' || point.y === null) return '';
+            return ratio ? `${Number(point.y.toFixed(1))}%` : Number(point.y.toFixed(1)).toString();
+          },
+        } : undefined,
         data: categories.map(category => {
           const point = points.get(category);
           return point?.state === 'valid' ? point.y : null;
-        }) };
+        }),
+      };
     }),
   };
 }

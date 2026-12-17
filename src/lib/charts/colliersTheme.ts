@@ -2,11 +2,11 @@ import { designSpec, fontStack } from '../shared-intelligence/design/spec';
 
 const palette = designSpec.themes['colliers-official'];
 export const colliersTheme = {
-  color: [palette.accent, '#417766', '#92633D', '#746487', '#865967', '#597486'],
-  backgroundColor: palette.canvas,
+  color: ['#1B3F8B', '#0E9AA7', '#D97706', '#6366F1', '#E11D48', '#475569'],
+  backgroundColor: '#FFFFFF',
   textStyle: { fontFamily: fontStack, fontSize: designSpec.body, color: palette.ink },
-  title: { textStyle: { fontSize: designSpec.title, color: palette.ink } },
-  legend: { textStyle: { fontSize: designSpec.body, color: palette.ink } },
-  categoryAxis: { axisLabel: { fontSize: designSpec.body, hideOverlap: true } },
-  valueAxis: { axisLabel: { fontSize: designSpec.body }, splitLine: { lineStyle: { color: '#D3DFE0' } } },
+  title: { textStyle: { fontSize: designSpec.title, color: '#102940' } },
+  legend: { textStyle: { fontSize: designSpec.body, color: '#3B5162' } },
+  categoryAxis: { axisLabel: { fontSize: designSpec.body, hideOverlap: true, color: '#4B6273' } },
+  valueAxis: { axisLabel: { fontSize: designSpec.body, color: '#4B6273' }, splitLine: { lineStyle: { color: '#E5EDF2', type: 'dashed' } } },
 };
