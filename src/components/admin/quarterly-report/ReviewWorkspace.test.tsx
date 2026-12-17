@@ -101,7 +101,8 @@ describe('quarterly review workflow',()=>{
     vi.mocked(loadFutureSupply).mockResolvedValue({period,capturedAt:stamp,rows,submissions:[]});
     show();
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button',{name:/导出季度总表/}));
+    fireEvent.click(screen.getByRole('button',{name:/导出总表/}));
+    fireEvent.click(screen.getByRole('menuitem',{name:/导出全部楼宇总表/}));
     await waitFor(()=>expect(saveAs).toHaveBeenCalledTimes(1),{timeout:4000});
     expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','quarterly_submissions',3);
     expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q4.xlsx');

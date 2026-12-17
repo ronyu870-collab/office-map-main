@@ -1585,7 +1585,7 @@ describe('管理员代改与草稿隔离',()=>{
     render(<QuarterlyUpdateWorkspace/>);
     expect(await screen.findByText('当前没有指派给您的楼宇')).toBeVisible();
     expect(screen.getByRole('link',{name:'我的楼宇'})).toHaveAttribute('aria-current','page');
-    expect(screen.getByRole('button',{name:/导出季度总表/})).toBeVisible();
+    expect(screen.getByRole('button',{name:/导出总表/})).toBeVisible();
     expect(screen.getByRole('link',{name:'全部楼宇'})).toHaveAttribute('href','/update?mode=all');
     expect(screen.queryByRole('searchbox',{name:'搜索全部楼宇'})).toBeNull();
   });
@@ -1599,7 +1599,7 @@ describe('管理员代改与草稿隔离',()=>{
     try {
       render(<QuarterlyUpdateWorkspace/>);
       const input=await screen.findByLabelText('Synthetic Tower A 报价');
-      expect(screen.getByRole('button',{name:/导出季度总表/})).toBeVisible();
+      expect(screen.getByRole('button',{name:/导出总表/})).toBeVisible();
       expect(screen.getByRole('button',{name:'仅提交已修改的 0 栋'})).toBeDisabled();
       fireEvent.change(input,{target:{value:'100'}});
       fireEvent.change(screen.getByLabelText('未改动楼宇 报价'),{target:{value:'220'}});

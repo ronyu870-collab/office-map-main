@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度总表「仅导出甲级」模式、大类空 3 行留白与导出/回传工作组视觉升级
+
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[导出服务](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)新增 `scope: 'grade_a'` 仅甲级模式：Sheet 1「甲级楼宇最新汇总」仅含甲级（含超甲）楼宇、Sheet 2「市场汇总」仅含甲级板块、省略「未来供应」表、「原始提交记录」仅保留甲级提交；同时将 Sheet 1 与 Sheet 2 各大类（甲级 / 乙级 / 产业园 / 北京整体）之间的留白统一加大至空 3 行。
+- [Excel 回传解析](src/components/admin/quarterly-report/importQuarterlyWorkbook.ts)与[导入核对弹窗](src/components/admin/quarterly-report/QuarterlyImportDialog.tsx)自动识别上传文件是「完整季度总表」还是「仅甲级总表」，仅按实际改动的项目入库，绝不影响未导出大类与未来供应数据。
+- 新增统一视觉组件[Excel 导出与回传工作组](src/components/admin/quarterly-report/QuarterlyExcelActions.tsx)，在前台「季度数据填报」顶部与后台「填报管理」将零散双按钮整合为「导出总表（下拉选全部/仅甲级）｜回传修改表」一体化胶囊控件，显著提升辨识度与操作清晰度。
+
 # 未发布 — 12 月 17 日季度总表视觉降噪、子市场小计、改动自动标红、Excel 双向回传与离职人员口径
 
 - [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面升级：采用 11pt 舒适字号、舒展行高、顶部统一单位说明（去除表头重复单位）与窄空白分隔列/子市场前空行留白，统一深炭黑字色、柔绿上季与柔黄手填区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、基础信息列保持紧凑；Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 2 按「甲级（含超甲）→ 乙级 → 产业园 → 北京整体」编排且总计置于板块底部，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。

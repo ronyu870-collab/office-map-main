@@ -65,11 +65,11 @@ describe('quarterly report panel', () => {
     let reject!: (cause: Error) => void;
     vi.mocked(loadReport).mockReturnValue(new Promise((_resolve, r) => { reject = r; }));
     render(<Panel />);
-    expect(screen.getByRole('button', { name: '导出季度总表' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /导出总表/ })).toBeDisabled();
     await act(async () => { reject(new Error('读取失败测试')); });
     expect(screen.getByRole('alert').textContent).toContain('读取失败测试');
     expect(screen.queryByText('甲级写字楼')).toBeNull();
-    expect(screen.getByRole('button', { name: '导出季度总表' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /导出总表/ })).toBeDisabled();
   });
   it('ignores an old-quarter response that arrives after the new quarter', async () => {
     let resolveOld!: (r: Report) => void;
@@ -88,20 +88,22 @@ describe('quarterly report panel', () => {
     vi.mocked(loadFutureSupply).mockResolvedValue(future);
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    const button = screen.getByRole('button', { name: '导出季度总表' });
-    fireEvent.click(button); fireEvent.click(button);
+    const button = screen.getByRole('button', { name: /导出总表/ });
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1));
-    expect(unifiedWorkbookBytes).toHaveBeenCalledWith(snapshot, future);
+    expect(unifiedWorkbookBytes).toHaveBeenCalledWith(snapshot, future, 'all');
     expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q3.xlsx');
     expect(logAction).toHaveBeenCalledTimes(1);
-    expect(logAction).toHaveBeenCalledWith(undefined, 'EXPORT_DATA', expect.objectContaining({ year: 2026, quarter: 3, record_count: 1, latest_building_count: 1 }));
+    expect(logAction).toHaveBeenCalledWith(undefined, 'EXPORT_DATA', expect.objectContaining({ year: 2026, quarter: 3, record_count: 1, latest_building_count: 1, export_scope: 'all' }));
   });
   it('cancels an export when the selected quarter changes during generation', async () => {
     let resolveBytes!: (r: Uint8Array) => void;
     vi.mocked(unifiedWorkbookBytes).mockReturnValue(new Promise(r => { resolveBytes = r; }));
     const view = render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出季度总表' }));
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(unifiedWorkbookBytes).toHaveBeenCalledTimes(1));
     view.rerender(<Panel quarter={4} />);
     await act(async () => { resolveBytes(new Uint8Array([80, 75])); });
@@ -111,10 +113,11 @@ describe('quarterly report panel', () => {
     vi.mocked(unifiedWorkbookBytes).mockRejectedValue(new Error('文件生成失败测试'));
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出季度总表' }));
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('文件生成失败测试');
     expect(saveAs).not.toHaveBeenCalled(); expect(logAction).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '导出季度总表' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: /导出总表/ })).not.toBeDisabled();
   });
 });
 
@@ -122,7 +125,8 @@ it('withholds the workbook if durable delivery authorization fails', async () =>
   vi.mocked(authorizeCriticalExport).mockRejectedValueOnce(new Error('授权未完成'));
   render(<Panel />);
   await screen.findByText('甲级写字楼');
-  fireEvent.click(screen.getByRole('button', { name: /导出季度总表/ }));
+  fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
   await screen.findByText('授权未完成');
   expect(saveAs).not.toHaveBeenCalled();
 });
