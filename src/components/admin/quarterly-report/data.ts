@@ -4,6 +4,7 @@ import { supabase } from '@/src/services/supabaseClient';
 import { fetchAllSubmissionPages } from '../submissionReliability';
 import {
   buildReport,
+  createUserNameResolver,
   futureRows,
   previousPeriod,
   yoyPeriod,
@@ -38,7 +39,7 @@ export async function loadReport(period: Period, config?: SystemConfig) {
     fetchAllSubmissionPages<BuildingAssignmentInput>((from, to) => supabase.from('building_assignments')
       .select('building_id,user_id').order('id').range(from, to)),
     fetchAllSubmissionPages<User>((from, to) => supabase.from('user_roles')
-      .select('user_id,chinese_name,full_name').order('user_id').range(from, to)),
+      .select('user_id,chinese_name,full_name,is_offboarded').order('user_id').range(from, to)),
   ]);
   // No user/assignment filter, current-activity filter, draft fallback or cross-quarter carry-forward.
   return buildReport({ period, submissions, previousMetrics, yoyMetrics, buildings, assignments, users, capturedAt }, config);
@@ -55,7 +56,14 @@ export async function loadFutureSupply(period: Period, config: SystemConfig = DE
     fetchAllSubmissionPages<SupplyAssignment>((from,to) => supabase.from('future_supply_assignments')
       .select('future_supply_id,user_id,user_name').eq('record_year', period.year).eq('record_quarter', period.quarter)
       .order('created_at').order('id').range(from,to)),
-    fetchAllSubmissionPages<User>((from,to) => supabase.from('user_roles').select('user_id,chinese_name,full_name').order('user_id').range(from,to)),
+    fetchAllSubmissionPages<User>((from,to) => supabase.from('user_roles').select('user_id,chinese_name,full_name,is_offboarded').order('user_id').range(from,to)),
   ]);
-  return { period, capturedAt, submissions, rows: futureRows(period, projects, submissions, assignments, users, config.submarket_order) };
+  const userResolver = createUserNameResolver(users);
+  const normalizedSubmissions = submissions.map(s => ({
+    ...s,
+    owner_user_name: userResolver.resolve(s.owner_user_id, s.owner_user_name) || s.owner_user_name,
+    actual_operator_name: userResolver.resolve(s.actual_operator_id, s.actual_operator_name) || s.actual_operator_name,
+    user_name: userResolver.resolve(s.user_id, s.user_name) || s.user_name,
+  }));
+  return { period, capturedAt, submissions: normalizedSubmissions, rows: futureRows(period, projects, normalizedSubmissions, assignments, users, config.submarket_order) };
 }

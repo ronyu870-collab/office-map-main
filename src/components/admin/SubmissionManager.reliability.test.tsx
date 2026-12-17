@@ -171,7 +171,7 @@ describe('admin submission UI regressions', () => {
     expect(mock.rawColumns.mock.lastCall?.[0][0]).toMatchObject({ field: 'building_id', pinned: 'left', lockPinned: true });
     expect(mock.rawColumns.mock.lastCall?.[0].reduce((width, column) => width + (column.width ?? 0), 0)).toBeLessThan(1750);
 
-    const exportBtn = screen.getByRole('button', { name: '导出季度总表 (.xlsx)' });
+    const exportBtn = screen.getByRole('button', { name: '导出季度总表' });
     await waitFor(() => expect(exportBtn).not.toBeDisabled());
     fireEvent.click(exportBtn);
     await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));

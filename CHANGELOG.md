@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度总表视觉降噪、子市场小计、改动自动标红、Excel 双向回传与离职人员口径
+
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面视觉降噪（统一深炭黑字色、单色利落字段表头、柔绿上季与柔黄手填功能区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、拉宽业主/物业/负责人列宽），在 Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。
+- 新增[Excel 回传解析与差异核对](src/components/admin/quarterly-report/importQuarterlyWorkbook.ts)及[导入核对弹窗](src/components/admin/quarterly-report/QuarterlyImportDialog.tsx)，在管理员「全部楼宇」和后台「填报管理」顶部紧邻「导出季度总表」（已移除 `(.xlsx)` 后缀）提供「导入 Excel 更新」：按隐藏项目编号精准匹配存量与未来供应改动（支持业主/物业公司同步回写），自动校验当前开放季度、重算净有效租金/空置率、识别导出后线上并发新提交（默认跳过可勾选覆盖），确认后经管理员代改通道留痕入库。
+- 统一[季报数据模型](src/components/admin/quarterly-report/model.ts)、[全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)与[后台填报管理](src/components/admin/SubmissionManager.tsx)的离职人员口径：仅挂接已离职账号的楼宇归属栏直接展示「已离职人员（英文名）」，且在当季收数进度与催收统计中不计入已分配。
+
 # 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
 
 - 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。

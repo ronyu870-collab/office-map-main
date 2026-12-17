@@ -14,8 +14,9 @@ import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
 import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
-import type { SupplySubmission } from './quarterly-report/model';
+import { formatUserDisplayName, type SupplySubmission } from './quarterly-report/model';
 import { exportUnifiedQuarterlyWorkbook } from './quarterly-report/exportQuarterlyWorkbook';
+import { QuarterlyImportControl } from './quarterly-report/QuarterlyImportDialog';
 import styles from './submission.module.css';
 import type { DictBundle } from "./types";
 import type { ColDef as AgColDef } from 'ag-grid-community';
@@ -100,9 +101,11 @@ function describeUploadGrades(buildingIds: string[], grades: Record<string, stri
 function QuarterBar({
   period,
   onOpenSort,
+  onImported,
 }: {
   period: ReturnType<typeof useSubmissionPeriod>;
   onOpenSort: () => void;
+  onImported?: () => void;
 }) {
   const config = useSystemConfig();
   const dq = getCurrentQuarter();
@@ -248,8 +251,13 @@ function QuarterBar({
             className="gap-1.5"
           >
             {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-            {exporting ? '正在导出…' : '导出季度总表 (.xlsx)'}
+            {exporting ? '正在导出…' : '导出季度总表'}
           </Button>
+          <QuarterlyImportControl
+            openPeriod={configured.data ? { year: configured.data.year, quarter: configured.data.quarter } : null}
+            disabled={!period.ready || configured.loading}
+            onCommitted={() => onImported?.()}
+          />
           <a
             href="/update?mode=all"
             className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
@@ -418,10 +426,30 @@ function SubmissionProgressSection({
       .sort(baselineComparator(orders));
   }, [progress.data, kind, dicts, drafts.data, year, quarter, orders]);
 
+  const offboardedOwnersByProject = React.useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!progress.data || !people.data) return map;
+    const eligible = progress.data.eligible;
+    for (const a of progress.data[kind].assignments) {
+      if (eligible && eligible.has(a.user_id)) continue;
+      const label = people.data[a.user_id];
+      if (!label || !label.startsWith('已离职人员')) continue;
+      const list = map.get(a.id) ?? [];
+      if (!list.includes(label)) list.push(label);
+      map.set(a.id, list);
+    }
+    return map;
+  }, [progress.data, kind, people.data]);
+
   React.useEffect(() => {
     if (!progress.data || !onUnassignedCount) return;
     const stockProjects = progress.data.regular.projects;
-    const assignedSet = new Set(progress.data.regular.assignments.map(a => a.id));
+    const eligible = progress.data.eligible;
+    const assignedSet = new Set(
+      progress.data.regular.assignments
+        .filter(a => !eligible || eligible.has(a.user_id))
+        .map(a => a.id),
+    );
     const count = stockProjects.filter(b => !assignedSet.has(b.id)).length;
     onUnassignedCount(count);
   }, [progress.data, onUnassignedCount]);
@@ -721,7 +749,13 @@ function SubmissionProgressSection({
                           <span className="mt-0.5 block text-xs text-slate-500">{[group && gradeLabels[group], row.submarket].filter(Boolean).join(' · ')}</span>
                         </span>
                         <span className="min-w-0 break-words text-slate-700 max-sm:col-start-1 max-sm:row-start-2">
-                          {row.owners.length ? <MaskedText>{row.owners.map(id => people.data?.[id] ?? '—').join('、')}</MaskedText> : '未分配'}
+                          {row.owners.length ? (
+                            <MaskedText>{row.owners.map(id => people.data?.[id] ?? '—').join('、')}</MaskedText>
+                          ) : offboardedOwnersByProject.get(row.id)?.length ? (
+                            <span className="text-slate-500">{offboardedOwnersByProject.get(row.id)!.join('、')}</span>
+                          ) : (
+                            '未分配'
+                          )}
                         </span>
                         <span className={'justify-self-end rounded-md px-2 py-0.5 text-xs font-medium max-sm:col-start-2 max-sm:row-start-1 sm:justify-self-start ' + statuses[row.status].color}>
                           {statuses[row.status].label}
@@ -1083,6 +1117,7 @@ export function SubmissionManager() {
   useDocumentTitle(resolveAdminTitleSegments({ section: 'submissions', submissionTab: subTab }));
   const [sortOpen, setSortOpen] = React.useState(() => (typeof window !== 'undefined' ? readLocationTab().openSort : false));
   const [unassignedCount, setUnassignedCount] = React.useState(0);
+  const [importNonce, setImportNonce] = React.useState(0);
 
   React.useEffect(() => {
     const syncSort = () => {
@@ -1116,8 +1151,8 @@ export function SubmissionManager() {
   const historical = closedPeriod(period, period.assignmentPeriod);
   const needsNames = subTab === 'overview' || subTab === 'review' || (subTab === 'assign' && historical);
   const people = useSubmissionRead('submission-people', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('user_roles').select('user_id, chinese_name, full_name').order('user_id').range(from, to).abortSignal(signal), signal);
-    return Object.fromEntries(data.map(row => [row.user_id, row.chinese_name || row.full_name || row.user_id])) as Record<string, string>;
+    const { data } = await submissionPageResult((from, to) => supabase.from('user_roles').select('user_id, chinese_name, full_name, is_offboarded').order('user_id').range(from, to).abortSignal(signal), signal);
+    return Object.fromEntries(data.map(row => [row.user_id, formatUserDisplayName(row, row.user_id)])) as Record<string, string>;
   }, needsNames);
   const buildingNames = useSubmissionRead<DictBundle>('submission-buildings', async signal => {
     const { data } = await submissionPageResult((from, to) => supabase.from('buildings').select('id, name, grade, submarket, sort_order').order('id').range(from, to).abortSignal(signal), signal);
@@ -1146,7 +1181,11 @@ export function SubmissionManager() {
 
   return (
     <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto`}>
-      <QuarterBar period={period} onOpenSort={() => setSortOpen(true)} />
+      <QuarterBar
+        period={period}
+        onOpenSort={() => setSortOpen(true)}
+        onImported={() => setImportNonce(n => n + 1)}
+      />
       <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-3 border-b border-slate-200 bg-[var(--cd-color-surface)] px-1 sm:flex sm:gap-4 sm:px-5">
         {tabs.map(t => (
           <button
@@ -1172,7 +1211,7 @@ export function SubmissionManager() {
         {needsNames && futureNames.error && <ReadError message={futureNames.error} retry={futureNames.reload} />}
         {subTab === 'overview' && (
           <SubmissionProgressSection
-            key={period.year + ':' + period.quarter}
+            key={`${period.year}:${period.quarter}:${importNonce}`}
             dicts={dicts}
             period={period}
             people={people}
@@ -1182,7 +1221,7 @@ export function SubmissionManager() {
           />
         )}
         {subTab === 'review' && (
-          <>
+          <React.Fragment key={`review-${importNonce}`}>
             {people.error && <ReadError message={people.error} retry={people.reload} />}
             <QuarterlyReportPanel
               period={period}
@@ -1190,7 +1229,7 @@ export function SubmissionManager() {
               history={<SubmissionDataSection dicts={dicts} period={period} />}
               future={<FutureSupplySubmissionsSection dicts={dicts} period={period} />}
             />
-          </>
+          </React.Fragment>
         )}
         {subTab === 'assign' && period.ready && !period.configured.loading && (
           <ProjectAssignmentWorkbench

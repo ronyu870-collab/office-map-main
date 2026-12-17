@@ -1,0 +1,318 @@
+'use client';
+
+import * as React from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
+import { Button, Dialog } from '@/src/components/ui';
+import { useSystemConfig } from '@/src/lib/system-config/client';
+import type { Period } from './model';
+import {
+  analyzeQuarterlyWorkbookImport,
+  commitQuarterlyImport,
+  type ImportCandidateRow,
+  type QuarterlyImportAnalysis,
+} from './importQuarterlyWorkbook';
+
+interface Props {
+  openPeriod: Period | null;
+  disabled?: boolean;
+  actorId?: string;
+  onCommitted?: (savedCount: number) => void;
+}
+
+export function QuarterlyImportControl({ openPeriod, disabled, actorId, onCommitted }: Props) {
+  const config = useSystemConfig();
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const [parsing, setParsing] = React.useState(false);
+  const [parseError, setParseError] = React.useState('');
+  const [analysis, setAnalysis] = React.useState<QuarterlyImportAnalysis | null>(null);
+  const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(new Set());
+  const [reason, setReason] = React.useState('Excel 总表批量导入');
+  const [committing, setCommitting] = React.useState(false);
+  const [commitError, setCommitError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !openPeriod) return;
+
+    setParseError('');
+    setCommitError('');
+    setNotice('');
+    setParsing(true);
+    try {
+      const result = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
+      setAnalysis(result);
+      setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected).map(c => c.key)));
+      setReason('Excel 总表批量导入');
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : 'Excel 解析失败，请核对文件格式。');
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const toggleRow = (row: ImportCandidateRow) => {
+    if (row.errors.length > 0) return;
+    setSelectedKeys(prev => {
+      const next = new Set(prev);
+      if (next.has(row.key)) next.delete(row.key);
+      else next.add(row.key);
+      return next;
+    });
+  };
+
+  const handleClose = () => {
+    if (committing) return;
+    setAnalysis(null);
+    setCommitError('');
+  };
+
+  const selectedRows = React.useMemo(
+    () => (analysis ? analysis.candidates.filter(c => selectedKeys.has(c.key) && c.errors.length === 0) : []),
+    [analysis, selectedKeys],
+  );
+
+  const handleCommit = async () => {
+    if (!analysis || selectedRows.length === 0 || committing) return;
+    setCommitting(true);
+    setCommitError('');
+    try {
+      const { savedCount } = await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId);
+      setAnalysis(null);
+      setNotice(`已导入更新 ${savedCount} 个项目的数据。`);
+      onCommitted?.(savedCount);
+    } catch (err) {
+      setCommitError(err instanceof Error ? err.message : '导入提交未确认，请刷新核对。');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const stockCandidates = analysis?.candidates.filter(c => c.kind === 'stock') ?? [];
+  const futureCandidates = analysis?.candidates.filter(c => c.kind === 'future') ?? [];
+  const errorCount = analysis?.candidates.filter(c => c.errors.length > 0).length ?? 0;
+  const conflictCount = analysis?.candidates.filter(c => c.conflict).length ?? 0;
+
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        className="hidden"
+        aria-label="选择要导入的季度总表 Excel 文件"
+        onChange={e => void handleFileChange(e)}
+      />
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={disabled || parsing || !openPeriod}
+        onClick={() => {
+          setParseError('');
+          setNotice('');
+          fileInputRef.current?.click();
+        }}
+        className="gap-1.5"
+      >
+        {parsing ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+        {parsing ? '正在识别…' : '导入 Excel 更新'}
+      </Button>
+
+      {parseError ? (
+        <Dialog open onOpenChange={open => { if (!open) setParseError(''); }} title="无法导入这份 Excel" size="sm">
+          <div className="space-y-3 text-sm text-slate-700">
+            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800">
+              <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{parseError}</span>
+            </div>
+            <div className="flex justify-end">
+              <Button size="sm" variant="primary" onClick={() => setParseError('')}>
+                知道了
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
+
+      {notice ? (
+        <span role="status" className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800">
+          <CheckCircle2 size={13} aria-hidden="true" />
+          {notice}
+        </span>
+      ) : null}
+
+      <Dialog
+        open={Boolean(analysis)}
+        onOpenChange={open => { if (!open) handleClose(); }}
+        title={analysis ? `核对 Excel 改动并导入（${analysis.period.year} Q${analysis.period.quarter}）` : '核对 Excel 改动'}
+        size="lg"
+      >
+        {analysis ? (
+          <div className="space-y-4 text-sm">
+            {/* Summary strip */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                <FileSpreadsheet size={14} className="text-[#003e7e]" aria-hidden="true" />
+                识别到 {analysis.candidates.length} 个项目有改动
+              </span>
+              <span className="text-slate-400">·</span>
+              <span>存量楼宇 {stockCandidates.length} 栋</span>
+              <span>未来供应 {futureCandidates.length} 个</span>
+              {conflictCount > 0 ? (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900">
+                  {conflictCount} 项导出后线上有新提交（默认跳过）
+                </span>
+              ) : null}
+              {errorCount > 0 ? (
+                <span className="rounded bg-rose-100 px-1.5 py-0.5 font-medium text-rose-800">
+                  {errorCount} 项存在格式错误
+                </span>
+              ) : null}
+            </div>
+
+            {analysis.candidates.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-white px-4 py-8 text-center text-slate-600">
+                <p className="font-medium text-slate-800">未检测到任何字段改动</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  这份表格中的可编辑字段与系统当前数据完全一致，无需写入。
+                </p>
+              </div>
+            ) : (
+              <div className="max-h-[48vh] space-y-2.5 overflow-y-auto pr-1">
+                {analysis.candidates.map(row => {
+                  const checked = selectedKeys.has(row.key);
+                  const hasErrors = row.errors.length > 0;
+                  return (
+                    <div
+                      key={row.key}
+                      className={`rounded-lg border p-3 transition-colors ${
+                        hasErrors
+                          ? 'border-rose-200 bg-rose-50/50'
+                          : row.conflict
+                            ? 'border-amber-200 bg-amber-50/40'
+                            : checked
+                              ? 'border-blue-200 bg-white'
+                              : 'border-slate-200 bg-slate-50/60 opacity-75'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <label className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={hasErrors}
+                            onChange={() => toggleRow(row)}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-[#003e7e]"
+                          />
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-slate-900">{row.name}</span>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                {row.kind === 'future' ? '未来供应' : '存量楼宇'} · {row.submarket}
+                              </span>
+                              <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                row.isNewSubmission ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'
+                              }`}>
+                                {row.isNewSubmission ? '补填未提交项目' : '修订已有填报'}
+                              </span>
+                              {row.conflict ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
+                                  <AlertTriangle size={11} aria-hidden="true" />
+                                  导出后线上有新提交（勾选即覆盖）
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {/* Field diffs */}
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {row.diffs.map(d => (
+                                <span
+                                  key={d.field}
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-xs text-slate-700"
+                                >
+                                  <span className="text-slate-500">{d.label}：</span>
+                                  <span className="line-through text-slate-400">{d.before || '空'}</span>
+                                  <span className="text-slate-400">→</span>
+                                  <span className="font-semibold text-rose-700">{d.after || '清空'}</span>
+                                </span>
+                              ))}
+                            </div>
+
+                            {/* Recomputed preview */}
+                            {!hasErrors && (row.computedRent !== null || row.computedVacancyRate !== null) ? (
+                              <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-slate-600">
+                                {row.computedRent !== null ? (
+                                  <span>重算净有效租金：<strong className="text-slate-900">{row.computedRent.toFixed(1)}</strong></span>
+                                ) : null}
+                                {row.computedVacancyRate !== null ? (
+                                  <span>重算空置率：<strong className="text-slate-900">{row.computedVacancyRate.toFixed(1)}%</strong></span>
+                                ) : null}
+                              </div>
+                            ) : null}
+
+                            {row.warnings.length > 0 ? (
+                              <p className="mt-1.5 text-xs text-amber-800">
+                                波动提示：{row.warnings.join('；')}
+                              </p>
+                            ) : null}
+                            {row.errors.length > 0 ? (
+                              <p className="mt-1.5 text-xs font-medium text-rose-700">
+                                无法导入：{row.errors.join('；')}
+                              </p>
+                            ) : null}
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {analysis.candidates.length > 0 ? (
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  本次导入说明（记入操作留痕）
+                  <input
+                    type="text"
+                    value={reason}
+                    onChange={e => setReason(e.target.value)}
+                    placeholder="如：Excel 总表核查修订"
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#003e7e]"
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            {commitError ? (
+              <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                {commitError}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+              <span className="text-xs text-slate-500">
+                已勾选 <strong className="text-slate-900">{selectedRows.length}</strong> / {analysis.candidates.length} 项准备入库
+              </span>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="secondary" disabled={committing} onClick={handleClose}>
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={committing || selectedRows.length === 0}
+                  onClick={() => void handleCommit()}
+                >
+                  {committing ? '正在写入…' : `确认导入（${selectedRows.length} 项）`}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </Dialog>
+    </>
+  );
+}

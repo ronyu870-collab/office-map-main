@@ -65,11 +65,11 @@ describe('quarterly report panel', () => {
     let reject!: (cause: Error) => void;
     vi.mocked(loadReport).mockReturnValue(new Promise((_resolve, r) => { reject = r; }));
     render(<Panel />);
-    expect(screen.getByRole('button', { name: '导出季度总表 (.xlsx)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出季度总表' })).toBeDisabled();
     await act(async () => { reject(new Error('读取失败测试')); });
     expect(screen.getByRole('alert').textContent).toContain('读取失败测试');
     expect(screen.queryByText('甲级写字楼')).toBeNull();
-    expect(screen.getByRole('button', { name: '导出季度总表 (.xlsx)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出季度总表' })).toBeDisabled();
   });
   it('ignores an old-quarter response that arrives after the new quarter', async () => {
     let resolveOld!: (r: Report) => void;
@@ -88,7 +88,7 @@ describe('quarterly report panel', () => {
     vi.mocked(loadFutureSupply).mockResolvedValue(future);
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    const button = screen.getByRole('button', { name: '导出季度总表 (.xlsx)' });
+    const button = screen.getByRole('button', { name: '导出季度总表' });
     fireEvent.click(button); fireEvent.click(button);
     await waitFor(() => expect(saveAs).toHaveBeenCalledTimes(1));
     expect(unifiedWorkbookBytes).toHaveBeenCalledWith(snapshot, future);
@@ -101,7 +101,7 @@ describe('quarterly report panel', () => {
     vi.mocked(unifiedWorkbookBytes).mockReturnValue(new Promise(r => { resolveBytes = r; }));
     const view = render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出季度总表 (.xlsx)' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出季度总表' }));
     await waitFor(() => expect(unifiedWorkbookBytes).toHaveBeenCalledTimes(1));
     view.rerender(<Panel quarter={4} />);
     await act(async () => { resolveBytes(new Uint8Array([80, 75])); });
@@ -111,10 +111,10 @@ describe('quarterly report panel', () => {
     vi.mocked(unifiedWorkbookBytes).mockRejectedValue(new Error('文件生成失败测试'));
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button', { name: '导出季度总表 (.xlsx)' }));
+    fireEvent.click(screen.getByRole('button', { name: '导出季度总表' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('文件生成失败测试');
     expect(saveAs).not.toHaveBeenCalled(); expect(logAction).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: '导出季度总表 (.xlsx)' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: '导出季度总表' })).not.toBeDisabled();
   });
 });
 
