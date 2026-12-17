@@ -85,13 +85,23 @@ it.each(['internal', 'client'] as const)('prints %s brief with consistent audien
   expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
 });
 
-it('does not hide rendering errors and falls back only without Chrome', async () => {
+it('does not hide rendering errors and falls back cleanly without Chrome or Trigger', async () => {
   const print = vi.spyOn(printer, 'wysiwygPdf').mockRejectedValueOnce(Error('PDF_INVALID_OUTPUT'))
-    .mockRejectedValueOnce(Error('CHROME_NOT_INSTALLED'));
+    .mockRejectedValueOnce(Error('CHROME_NOT_INSTALLED'))
+    .mockRejectedValueOnce(Error('TRIGGER_SECRET_KEY missing'));
   try {
     await expect(briefPdf(...args)).rejects.toThrow('PDF_INVALID_OUTPUT');
-    expect((await PDFDocument.load(await briefPdf(...args))).getPageCount()).toBe(1);
-  } finally { print.mockRestore(); }
+    const noChrome = await briefPdf(...args);
+    expect((await PDFDocument.load(noChrome)).getPageCount()).toBe(1);
+    expect(await readPdfText(noChrome)).toContain('第1/1页');
+    vi.stubEnv('NODE_ENV', 'production');
+    const noTrigger = await briefPdf(...args);
+    expect((await PDFDocument.load(noTrigger)).getPageCount()).toBe(1);
+    expect(await readPdfText(noTrigger)).toContain('Colliers');
+  } finally {
+    vi.unstubAllEnvs();
+    print.mockRestore();
+  }
 });
 
 it.each(['internal', 'client'] as const)('exports %s Excel with numeric zero, true blanks, WPS-safe cached formulas and no hidden raw data', async edition => {

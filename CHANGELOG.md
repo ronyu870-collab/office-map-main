@@ -3,6 +3,12 @@
 - 新增数据库迁移[业主与物业同步回主档案](supabase/migrations/20261217202000_sync_quarterly_owner_pm_to_master.sql)：当季度填报（本人填报、管理员代改、Excel 回传或版本恢复）写入非空的业主或物业公司且与主档案不一致时，事务内自动同步回 `buildings` / `future_supplies` 主档案、`building_brochure_data.property_management` 及 `building_field_provenance` 来源状态（空值不清空主档案），并在审计日志中记录 `master_synced_fields`。
 - 新增[历史版本比对与恢复服务](src/components/admin/quarterly-report/restoreVersion.ts)及[版本历史与恢复弹窗](src/components/admin/quarterly-report/RestoreVersionDialog.tsx)，在后台[填报管理 · 提交流水与修改痕迹](src/components/admin/SubmissionManager.tsx)（存量与未来供应原始记录）及前台[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)提供单栋历史版本浏览与一键恢复：对比当前最新值与目标历史版本的逐字段差异、校验并发锁后经管理员代改通道追加生成最新生效记录，完整保留全部历史版本与审计痕迹。
 
+# 未发布 — 12 月 17 日 Colliers AI 胶囊数据抽屉、线上免依赖精美 PDF 简报、商业 Excel 视觉升级与回答排版精修
+
+- [回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)与[工作区样式](src/features/colliers-ai/client/workspace.module.css)以「轻质胶囊条 + 一体式数据抽屉」替换原生灰色小三角折叠，合并「支撑数据」与「口径与数据来源」于同一排并支持互斥切换与分段标签页；同步美化正文 Markdown 分隔线与标题层级，并在展示层去除冗余 `〔来源名称〕` 括号噪音。
+- [PDF 简报生成](src/features/colliers-ai/server/briefPdfHtml.ts)修复正式环境未配置外部云打印服务导致「导出精美 PDF 简报」报错的问题，并重构内置高力商业简报排版引擎（顶部深藏青品牌页眉线、柔底核心结论卡、比例列宽与跨页表头重复的精排表格、自动嵌入高清商业图表 PNG、底部顾问建议卡与页码页脚）。
+- [商业 Excel 导出](src/features/colliers-ai/server/commercialExcel.ts)全面对齐新版季度总表审美：白底深藏青顶线标题横幅（附期间/片区/记录数）、舒展 26pt 行高与清晰水平细线，Sheet 2「口径说明」新增 WPS 兼容的最小值/最大值实时公式列，并将期间、片区、交付版本整理为双列中文参数说明；同步在[顾问系统提示](src/features/colliers-ai/server/prompt.ts)引导多楼推荐附精简横向速览表并突出核心硬件优势。
+
 # 未发布 — 12 月 17 日合并停用与离职状态、优化「全部楼宇」入口及紧缩表格行高
 
 - [用户管理工作区](src/components/admin/UserManager.tsx)、[目录工具](src/components/admin/userDirectoryHelpers.ts)与[单人页眉](src/components/admin/UserProfileHeader.tsx)将原先并存的「已停用」与「已离职」合并为单一「已离职」状态，移除单独的停用/启用入口与筛选标签，单人操作、行内菜单与批量操作统一为「标记已离职 / 批量标记离职」（停用登录并释放楼宇分配），避免两种口径混淆。

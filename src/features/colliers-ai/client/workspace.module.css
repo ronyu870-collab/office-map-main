@@ -299,8 +299,13 @@
 }
 
 .markdown { min-width: 0; }
+.markdown > :first-child { margin-top: 0; }
 .markdown > :is(p, ul, ol, blockquote) { max-width: 50rem; }
 .markdown > * + * { margin-top: var(--cd-space-3); }
+.markdown h2 { font-size: 1.0625rem; font-weight: 600; color: #163247; margin-top: 1.375rem; margin-bottom: .375rem; line-height: 1.4; }
+.markdown h3 { font-size: .96875rem; font-weight: 600; color: #1c3f56; margin-top: 1.125rem; margin-bottom: .25rem; line-height: 1.45; }
+.markdown strong { color: #163247; }
+.markdown hr { border: 0; border-top: 1px solid #d6e2e8; margin: 1.125rem 0; }
 .markdown :is(ul, ol) { padding-inline-start: var(--cd-space-6); }
 .markdown ul { list-style: disc; }
 .markdown ol { list-style: decimal; }
@@ -383,16 +388,127 @@
 .workspace .followUps button:hover { background: var(--cd-color-control-active); }
 .clipboardBuffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
-.evidence, .methodology, .dataDrawer { min-width: 0; }
+.evidence, .methodology, .dataDrawer, .auxWrap { min-width: 0; }
 .featuredChart { min-width: 0; }
-.dataDrawer {
-  border-top: 1px solid var(--cd-color-border);
-  padding-top: var(--cd-space-2);
+.auxWrap {
+  display: grid;
+  gap: .625rem;
+  padding-top: .75rem;
+  border-top: 1px solid #d9e4ea;
+}
+.auxBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.workspace .auxPill {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 36px;
+  padding: .35rem .825rem;
+  border: 1px solid #d0dfe6;
+  border-radius: 999px;
+  background: var(--ai-white);
+  color: #2b4556;
+  font-size: .84375rem;
+  font-weight: 500;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.workspace .auxPill:hover {
+  background: #eaf2f6;
+  border-color: #b5cdd8;
+  color: var(--cd-color-brand);
+}
+.workspace .auxPill[aria-expanded="true"] {
+  background: #dfedf4;
+  border-color: #8cb4c9;
+  color: #164866;
+  font-weight: 600;
+}
+.auxPill svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.auxBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.25rem;
+  padding: 0 .4rem;
+  border-radius: 999px;
+  background: #edf3f6;
+  color: #416073;
+  font-size: .75rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.workspace .auxPill[aria-expanded="true"] .auxBadge {
+  background: #1b5678;
+  color: var(--ai-white);
+}
+.auxChevron { transition: transform .18s ease; }
+.workspace .auxPill[aria-expanded="true"] .auxChevron { transform: rotate(180deg); }
+.auxPanel {
+  display: grid;
+  gap: .75rem;
+  padding: .875rem 1rem;
+  border: 1px solid #d5e2e8;
+  border-radius: 12px;
+  background: var(--ai-white);
+  min-width: 0;
+}
+.auxPanelHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.auxPanelTitle {
+  font-size: .875rem;
+  font-weight: 600;
+  color: #1c3f56;
+}
+.workspace .auxClose {
+  min-height: 32px;
+  padding: .25rem .625rem;
+  border-radius: 7px;
+  color: var(--cd-color-text-secondary);
+  font-size: .8125rem;
+}
+.workspace .auxClose:hover {
+  background: #eef3f6;
+  color: var(--cd-color-brand);
+}
+.auxPanelHead .resultTabs {
+  background: #eef3f6;
+  padding: 3px;
+  border-radius: 9px;
+  gap: 2px;
+}
+.auxPanelHead .resultTab, .auxPanelHead .resultTabActive {
+  min-height: 30px;
+  padding: .2rem .75rem;
+  border-radius: 7px;
+  font-size: .8125rem;
+}
+.auxPanelHead .resultTab {
+  background: transparent;
+  color: #4a6070;
+}
+.auxPanelHead .resultTabActive {
+  background: var(--ai-white);
+  color: #174969;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(22 58 82 / .09);
+}
+.workspace .auxPanelHead .resultTabActive:hover {
+  background: var(--ai-white);
+  opacity: 1;
 }
 .dataDrawerContent {
   display: grid;
   gap: var(--cd-space-3);
-  padding-top: var(--cd-space-2);
   min-width: 0;
 }
 .methodologyContent { display: grid; gap: var(--cd-space-2); color: var(--cd-color-text-secondary); }
