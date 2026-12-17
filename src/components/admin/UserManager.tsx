@@ -304,7 +304,7 @@ function SortableHeader({
   )
 }
 
-export function UserManager({ initialDormant = false }: { initialDormant?: boolean } = {}) {
+export function UserManager({ initialDormant = false, initialUserId = null }: { initialDormant?: boolean; initialUserId?: string | null } = {}) {
   const [activeTab, setActiveTab] = React.useState<DirectoryTab>('directory')
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>(initialDormant ? 'dormant' : 'all')
   const [roleFilter, setRoleFilter] = React.useState<RoleFilter>('all')
@@ -315,13 +315,13 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set())
   const [rowMenu, setRowMenu] = React.useState<{ user: UserRow; top: number; right: number } | null>(null)
   const [copiedCell, setCopiedCell] = React.useState<string>('')
-
   const [rows, setRows] = React.useState<UserRow[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState('')
   const [assignmentState, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
+  const autoOpenedUserRef = React.useRef<string | null>(null)
   const operator = useAdminOperator()
   const permissions = usePermissionContext()
   const canManage = evaluatePermission(permissions, 'manage')
@@ -401,6 +401,15 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
         const next = new Set([...prev].filter(id => valid.has(id)))
         return next.size === prev.size ? prev : next
       })
+      if (initialUserId && autoOpenedUserRef.current !== initialUserId) {
+        const target = users.find((row) => row.user_id === initialUserId)
+        if (target) {
+          autoOpenedUserRef.current = initialUserId
+          setExpandProfileOnOpen(false)
+          setSelected(target)
+          setEditForm(toForm(target))
+        }
+      }
       return users
     } catch (fetchError) {
       if (controller.signal.aborted) return []
@@ -410,7 +419,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [fetchAssignmentCounts])
+  }, [fetchAssignmentCounts, initialUserId])
 
   React.useEffect(() => {
     let cancelled = false
@@ -714,6 +723,8 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       const { temporaryPassword } = await resetUserPassword(target.user_id)
       setCopyStatus('')
       setAuditRevision(value => value + 1)
+      setSelected(current => current?.user_id === target.user_id ? { ...current, must_change_password: true } : current)
+      setRows(current => current.map(row => row.user_id === target.user_id ? { ...row, must_change_password: true } : row))
       setOneTimeCredential({
         email: target.email ?? '',
         phone: target.phone ?? '',
@@ -722,7 +733,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       const refreshedUsers = await fetchUsers()
       if (selected?.user_id === target.user_id) {
         const savedUser = refreshedUsers.find(row => row.user_id === target.user_id)
-        if (savedUser) setSelected(savedUser)
+        if (savedUser) setSelected({ ...savedUser, must_change_password: true })
       }
     } catch (resetError) {
       showNotice(resetError instanceof Error ? resetError.message : '重置失败', false)
@@ -1337,6 +1348,11 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                   {!selected.is_offboarded && (
                     <ProfileSection title="账号安全" initialOpen>
                       <div className="space-y-3">
+                        {selected.must_change_password && (
+                          <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+                            该账号已有待使用的临时密码（首次登录后需修改）；如其他管理员刚处理过，请先核对再决定是否重新生成。
+                          </p>
+                        )}
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
                           <span>
                             密码：<strong className="font-medium text-slate-900">{selected.must_change_password ? '待首次改密' : '正式密码'}</strong>

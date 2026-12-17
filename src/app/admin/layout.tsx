@@ -13,6 +13,7 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { canAccessAdminConsole } from '@/src/utils/adminAccess';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { AppHeader, Button, IconButton, LoadingState } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import { AdminOperatorContext, type AdminOperator } from './adminOperatorEmail';
 
 function AdminGuardLoading() {
@@ -33,6 +34,7 @@ function ProtectedAdminLayout({ children }: { children: React.ReactNode }) {
   const { isImpersonating } = useImpersonation();
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [verifiedOperator, setVerifiedOperator] = React.useState<AdminOperator | null>(null);
+  useDocumentTitle('管理平台', { enabled: verifiedOperator === null || isImpersonating });
 
   React.useEffect(() => {
     let cancelled = false;

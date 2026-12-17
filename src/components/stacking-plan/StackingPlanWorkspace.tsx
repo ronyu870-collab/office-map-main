@@ -24,6 +24,8 @@ import {
 import { createStackingPresentationSvg } from './stackingPlanPresentation';
 import { StackingPlanInitialization } from './StackingPlanInitialization';
 import { StackingPlanOverview } from './StackingPlanOverview';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import styles from './StackingPlanWorkspace.module.css';
 
 type Tower = { id: string; code: string; display_name: string };
@@ -106,6 +108,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshing, setRefreshing] = useState(allowed);
+  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 12), 'Stacking Sheet'] : ['Stacking Sheet']);
   const content = useRef<HTMLDivElement>(null);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const drawer = useRef<HTMLElement>(null);

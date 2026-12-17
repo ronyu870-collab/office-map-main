@@ -1,12 +1,22 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
+import { formatTitleSegment, truncateTitleSegment } from '@/src/lib/pageTitle';
 import { SubmarketAtlasPage } from './SubmarketAtlasPage';
 
-export const metadata: Metadata = {
-  title: '北京 16 区办公市场图鉴｜高力国际',
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<{ submarket?: string | string[] }>;
+}): Promise<Metadata> {
+  const { submarket } = await searchParams;
+  const requested = Array.isArray(submarket) ? submarket[0] : submarket;
+  const label = truncateTitleSegment(requested, 10);
+  return {
+    title: label ? formatTitleSegment(label, '市场图鉴') : '16 区市场图鉴',
+    robots: { index: false, follow: false },
+  };
+}
 
 export default function BeijingSubmarketAtlasRoute() {
   return (

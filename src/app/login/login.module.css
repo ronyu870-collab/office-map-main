@@ -371,6 +371,21 @@
   color: var(--cd-color-danger);
 }
 
+.fallbackContact {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f5f8fc;
+  border: 1px solid #e4ebf4;
+  font-size: var(--cd-font-size-sm);
+  line-height: 1.55;
+  color: #4a586e;
+}
+
+.fallbackContact strong {
+  color: var(--cd-color-text-primary);
+  font-weight: 600;
+}
+
 @media (max-width: 639px) {
   .page {
     padding: 24px 16px;

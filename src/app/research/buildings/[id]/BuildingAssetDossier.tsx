@@ -21,6 +21,8 @@ import {
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { BuildingAssetDossierPayload } from '@/src/lib/research-studio/atlasTypes';
 import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import styles from './dossier.module.css';
 
 const DOSSIER_SCENES = [
@@ -99,6 +101,7 @@ function DossierReader({ buildingId }: { buildingId: string }) {
   const [photoIndex, setPhotoIndex] = useState(0);
   const sceneIds = useMemo(() => DOSSIER_SCENES.map(s => s.id), []);
   useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
+  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 12), '资产档案'] : ['资产档案']);
 
   const descriptor: ReportDocumentDescriptor = useMemo(
     () => ({

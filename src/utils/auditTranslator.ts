@@ -304,6 +304,8 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
       return `浏览了「${pageLabel(p.page)}」页面`;
     case "CHANGE_PASSWORD":
       return p.success === false ? "修改密码失败" : "修改了登录密码";
+    case "PASSWORD_RESET_REQUEST":
+      return `提交了密码重置申请${p.notified_count !== undefined ? `（已提醒 ${p.notified_count} 位管理员）` : ""}`;
     case "LOGIN_FAILED":
       return `登录失败${p.reason ? `：${p.reason}` : ""}${p.name ? `（${p.name}）` : p.email ? `（${p.email}）` : ""}`;
 
@@ -529,6 +531,7 @@ const BADGE_MAP: Record<string, BadgeStyle> = {
   LOGOUT: { variant: "green", label: "登出", className: "bg-green-50 text-green-700 ring-green-100" },
   LOGIN_FAILED: { variant: "red", label: "登录失败", className: "bg-red-50 text-red-700 ring-red-100" },
   CHANGE_PASSWORD: { variant: "orange", label: "修改密码", className: "bg-orange-50 text-orange-700 ring-orange-100" },
+  PASSWORD_RESET_REQUEST: { variant: "orange", label: "申请重置密码", className: "bg-orange-50 text-orange-700 ring-orange-100" },
 
   // 提交操作 → 绿色
   SUBMIT_QUARTERLY_DATA: { variant: "green", label: "提交数据", className: "bg-green-50 text-green-700 ring-green-100" },

@@ -82,16 +82,29 @@ it('focuses the first invalid credential and keeps a valid share through forced 
   await waitFor(() => expect(replace).toHaveBeenCalledWith('/settings?required=1&pitchShare=' + share));
 });
 
-const resetPasswordForEmail = vi.hoisted(() => vi.fn());
-vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { resetPasswordForEmail } } }));
-it('opens company email recovery with an administrator fallback and sends the reset to settings', async () => {
+it('submits an in-app admin password reset request with Vivi, Becky and Ron contact fallback', async () => {
   const user = userEvent.setup();
-  resetPasswordForEmail.mockResolvedValue({ error: null });
-  render(<LoginPage />);
-  await user.click(screen.getByRole('button', { name: '忘记密码？' }));
-  expect(screen.getByText(/团队管理员.*临时密码/)).toBeVisible();
-  await user.type(screen.getByLabelText('公司邮箱'), 'worker@example.test');
-  await user.click(screen.getByRole('button', { name: '发送重置邮件' }));
-  expect(await screen.findByText(/查收重置邮件/)).toBeVisible();
-  expect(resetPasswordForEmail).toHaveBeenCalledWith('worker@example.test', { redirectTo: window.location.origin + '/settings' });
+  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ok: true,
+    message: '重置申请已发送给系统管理员。管理员重置后会将临时密码发给你，使用临时密码登录后修改即可。',
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    render(<LoginPage />);
+    await user.click(screen.getByRole('button', { name: '忘记密码？' }));
+    const dialog = screen.getByRole('dialog', { name: '申请重置密码' });
+    expect(dialog).toHaveTextContent(/Vivi.*Becky.*Ron.*18801376617/);
+    const emailFields = screen.getAllByLabelText('企业邮箱');
+    const phoneFields = screen.getAllByLabelText('手机号');
+    await user.type(emailFields[emailFields.length - 1], 'worker@colliers.com');
+    await user.type(phoneFields[phoneFields.length - 1], '13800138000');
+    await user.click(screen.getByRole('button', { name: '通知管理员重置密码' }));
+    expect(await screen.findByText(/重置申请已发送给系统管理员/)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/request-password-reset', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ email: 'worker@colliers.com', phone: '13800138000' }),
+    }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
