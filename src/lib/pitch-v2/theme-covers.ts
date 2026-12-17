@@ -43,7 +43,7 @@ export const pitchCoverStyles = {
 } as const satisfies Record<PitchThemeId, CoverStyle>;
 
 export function businessArtwork(kind: 'cover' | 'agenda' | 'chapter-divider' | 'closing-contact', language?: PitchLanguage): PitchMedia {
-  const role = kind === 'cover' ? 'brand-3d-blue' : kind === 'closing-contact' ? 'closing-signature' : kind === 'chapter-divider' ? 'divider-light' : 'brand-rings';
+  const role = kind === 'cover' ? 'brand-3d-blue' : kind === 'closing-contact' ? 'closing-signature' : 'brand-rings';
   return { ...colliersDefaultMedia(role, language), origin: 'auto-library' };
 }
 

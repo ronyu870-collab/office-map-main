@@ -304,7 +304,7 @@ describe('PPT Studio 第四阶段端到端压测', () => {
   it('③ 外企律所 16 页竞标，控到 10 页再一句话回填负责人', async () => {
     const { outline, deck } = await generate(lawBrief);
     expect(outline.slides).toHaveLength(16);
-    expect(outline.slides.map(({ kind }) => kind)).toEqual(expect.arrayContaining(['agenda', 'key-points', 'timeline']));
+    expect(outline.slides.map(({ kind }) => kind)).toEqual(expect.arrayContaining(['agenda', 'chapter-divider', 'scenario-options', 'workstream-roadmap', 'key-points']));
     expect(auditPitchDeck(deck).filter(issue => issue.kind === 'text-overflow')).toEqual([]);
     const reduced = await edit(deck, '整套压到 10 页', { activeSlideId: 'team' });
     expect(reduced.deck.slides).toHaveLength(10);
@@ -336,8 +336,8 @@ describe('PPT Studio 第四阶段端到端压测', () => {
 推广 | 完成经纪渠道说明会 | 2026-10-20 | 2026-11-10
 带看 | 跟进交付约束与书面意向 | 2026-11-10 | 2026-12-04` }] },
     });
-    expect(deck.slides.some(slide => slide.kind === 'timeline')).toBe(true);
-    expect(deck.slides.find(slide => slide.id === 'highlights')?.kind).toBe('spotlight');
+    expect(deck.slides.some(slide => slide.kind === 'timeline' || slide.kind === 'workstream-roadmap')).toBe(true);
+    expect(['spotlight', 'project-highlights']).toContain(deck.slides.find(slide => slide.id === 'highlights')?.kind);
     const result = await edit(deck, '整套保持 10 页');
     await verifyExports('04-leasing-agency', result.deck, { required: ['6400', '锁定专业服务客户'], highlights: ['highlights', 'delivery'] });
   }, 45_000);

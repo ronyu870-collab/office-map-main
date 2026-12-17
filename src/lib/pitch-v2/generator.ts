@@ -660,9 +660,12 @@ function shellPage(draft: OutlineSlideDraft, plan: PitchOutlinePlan, chapter: nu
       const end = next.findIndex(item => shellKinds.has(item.kind));
       const section = next.slice(0, end >= 0 ? end : undefined).slice(0, 3);
       const agenda = distinctPitchSections(section.map(item => item.title)).filter(item => pitchSectionKey(item) !== pitchSectionKey(title));
-      return { id, title: pitchSectionTitle(title), kind, variant: variant as SlideOf<'chapter-divider'>['variant'],
+      const hasAgenda = plan.slides.some(item => item.kind === 'agenda');
+      return { id, title: pitchSectionTitle(title), kind,
+        variant: (internal && hasAgenda ? 'chapter-progress' : variant) as SlideOf<'chapter-divider'>['variant'],
         chapter: outlineChapter(plan, title, chapter),
-        verdict: visiblePitchCopy(manual) ?? '—', agenda: agenda.length ? agenda : ['—'], ...(internal && { image: businessShellMedia(kind, plan.language) }) };
+        verdict: visiblePitchCopy(manual) ?? '—', agenda: agenda.length ? agenda : ['—'],
+        ...(internal && !hasAgenda && { image: businessShellMedia(kind, plan.language) }) };
     }
   }
 }

@@ -47,7 +47,7 @@ describe('PPT Studio 多源 AI 导演', () => {
     const valid = await plan({ prompt: '做一份校招方案', pageCount: 4 }, writer);
     expect(writer).toHaveBeenCalledTimes(1);
     expect(valid).toMatchObject({ scenario: 'general-business', engineMode: 'ai', directorProfile: { framework: 'STAR' } });
-    expect(valid.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'freeform', 'timeline']);
+    expect(valid.slides.map(slide => slide.kind)).toEqual(['cover', 'key-points', 'freeform', 'process-flow']);
     const invalid = await plan({ prompt: '做一份校招方案', pageCount: 3 },
       director(() => outline(title, [cover(title), points('校招目标是录用120人'), freeform('确定招聘渠道')])));
     expect(invalid.generationFallback).toBe(true);

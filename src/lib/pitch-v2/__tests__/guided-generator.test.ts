@@ -312,7 +312,7 @@ describe('PPT Studio source-grounded generation', () => {
       const artwork = new Map(generated.slides.flatMap(slide =>
         (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider' || slide.kind === 'closing-contact') && slide.image
           ? [[slide.kind, slide.image.src] as const] : []));
-      expect(artwork.size).toBe(4);
+      expect(artwork.size).toBe(3);
       expect(new Set(artwork.values()).size).toBe(artwork.size);
       expect(text).toMatch(/860\s*万元/);
       expect(text).toContain('CNY 8.6 million');
