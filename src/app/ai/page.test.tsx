@@ -101,7 +101,6 @@ it('回答反馈等待保存回执并使用助手消息 ID', async () => {
   await screen.findByText('金融街第三季度数据已整理。');
   expect(screen.queryByRole('button', { name: '有用' })).not.toBeInTheDocument();
   await act(async () => complete());
-  fireEvent.click(await screen.findByText('口径与数据来源'));
   fireEvent.click(await screen.findByRole('button', { name: '有用' }));
   await waitFor(() => expect(submit).toHaveBeenCalledOnce());
   const [init] = submit.mock.calls[0];
@@ -244,7 +243,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   render(<AiPage />);
   await sendQuestion('按租金排一下楼宇');
   expect(await screen.findByText('楼宇筛选已完成。')).toBeVisible();
-  expect(screen.queryByRole('button', { name: '复制发客户' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '复制' })).not.toBeInTheDocument();
   expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
   await act(async () => finishFirst());
 
@@ -257,7 +256,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   expect(compare.searchParams.get('buildingId')).toBe(ids[0]);
   expect(compare.searchParams.get('competitors')?.split(',')).toEqual(ids.slice(1, MAX_COMPARE_SELECTION));
   expect(compare.searchParams.get('back')).toBe(`/ai?conversation=${conversation.id}`);
-  fireEvent.click(screen.getByRole('button', { name: '复制发客户' }));
+  fireEvent.click(screen.getByRole('button', { name: '复制' }));
   expect(await screen.findByRole('button', { name: '已复制' })).toBeVisible();
   expect(clipboard.writeText).toHaveBeenCalledWith('楼宇筛选已完成。');
 
@@ -304,7 +303,7 @@ it('falls back to selection copy and hides follow-ups after a tool error', async
   try {
     render(<AiPage />);
     await sendQuestion();
-    fireEvent.click(await screen.findByRole('button', { name: '复制发客户' }));
+    fireEvent.click(await screen.findByRole('button', { name: '复制' }));
     expect(copy).toHaveBeenCalledWith('copy');
     expect(screen.getByRole('button', { name: '已复制' })).toBeVisible();
     expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
@@ -753,7 +752,7 @@ describe('/ai', () => {
     expect(signal?.aborted).toBe(true);
     const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
     expect(within(unconfirmed).getByText('尚未完成')).toBeVisible();
-    expect(within(unconfirmed).getByRole('button', { name: '复制发客户' })).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制' })).toBeVisible();
     expect(within(unconfirmed).queryByRole('button', { name: '有帮助' })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue('比较两个季度');
     fireEvent.click(within(unconfirmed).getByRole('button', { name: '移除暂存内容' }));
@@ -1169,7 +1168,7 @@ describe('/ai', () => {
     expect(await screen.findByRole('alert', {}, { timeout: 2500 })).toHaveTextContent('连接已中断');
     const unconfirmed = screen.getByRole('region', { name: '未保存的回答内容' });
     expect(within(unconfirmed).getByText('生成了但未确认落盘')).toBeVisible();
-    expect(within(unconfirmed).getByRole('button', { name: '复制发客户' })).toBeVisible();
+    expect(within(unconfirmed).getByRole('button', { name: '复制' })).toBeVisible();
     view.unmount();
     render(<AiPage />);
     expect(screen.queryByText('生成了但未确认落盘')).not.toBeInTheDocument();
@@ -1787,7 +1786,7 @@ describe('/ai', () => {
                   },
                 },
               },
-              { type: 'text', text: '| 楼宇 | 租金 |\n| --- | --- |\n| 中国尊 | 360 |' },
+              { type: 'text', text: '| 楼宇 | 租金 |\n| --- | --- |\n| 中国尊 | 360 |\n\n## 口径说明\n含内部核对口径。' },
             ],
           },
         ],
@@ -1861,7 +1860,7 @@ describe('/ai', () => {
     await waitFor(() => expect(exportPayloads).toContainEqual(expect.objectContaining({ variant: 'internal', format: 'pdf' })));
 
     // 5. Rich HTML table copy writes both text/html and text/plain
-    fireEvent.click(screen.getByRole('button', { name: '复制发客户' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制' }));
     await waitFor(() => expect(writeClipboard).toHaveBeenCalledTimes(1));
     const [clipboardItem] = writeClipboard.mock.calls[0][0];
     expect(Object.keys(clipboardItem.items)).toEqual(expect.arrayContaining(['text/html', 'text/plain']));

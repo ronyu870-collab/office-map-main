@@ -16,8 +16,8 @@ const nextConfig: NextConfig = {
     '/api/quarterly-research/v2': reportAssets,
     '/api/research/ai': reportAssets,
     '/api/v2/ai/chat': reportAssets,
-    '/api/v2/ai/export': ['./private/chart-fonts/*'],
-    '/api/v2/ai/export/research': ['./private/chart-fonts/*'],
+    '/api/v2/ai/export': ['./private/chart-fonts/*', './public/colliers-logo.png'],
+    '/api/v2/ai/export/research': ['./private/chart-fonts/*', './public/colliers-logo.png'],
   },
   async redirects() {
     return [

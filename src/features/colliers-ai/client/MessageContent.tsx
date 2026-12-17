@@ -6,7 +6,7 @@ import { aiConversationHref } from '../conversation-link';
 import { pitchEvidenceDomain } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { resultContext } from '../result-context';
 import { brochureCitationLocation } from '../brochureCitationLocation';
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Download, FileSpreadsheet, FileText, Info, Table2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, Download, FileSpreadsheet, FileText, Info, Table2 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -216,8 +216,9 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     return ref ? [{ kind: 'ai-evidence' as const, conversationId, turnId: message.id, ...ref }] : [];
   })[0];
   const clientAllowed = !!exportTarget && canExportToolForClient(exportTarget.name, exportTarget.output);
+  const showEditionToggle = Boolean(reference) && (!clientAllowed || Boolean(prose.notes) || hasDirectDelivery);
   const blocked = !reference || (edition === 'client' && !clientAllowed);
-  const hasSources = suggestions || methodology.length || prose.notes || bundleArtifacts >= 2 || confirmed && text.trim()
+  const hasSources = suggestions || methodology.length || prose.notes || bundleArtifacts >= 2
     || results.some(({ output }) => output.status !== 'clarification' && output.evidence.length);
   const collapseSupporting = Boolean(fullProse.trim()) && supportingVisuals.length > 0;
   const useSupportingTabs = supportingVisuals.length >= 2 && (!hasDirectDelivery || collapseSupporting);
@@ -264,7 +265,10 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     {supportingTabBar}
     {supportingPanels}
   </>;
-  const showAuxBar = collapseSupporting || (Boolean(hasSources) && !hasRevokedCitation);
+  const showCopyQuick = usable && Boolean(prose.client);
+  const showFeedbackQuick = usable && Boolean(text.trim()) && Boolean(confirmed);
+  const showAuxBar = collapseSupporting || (Boolean(hasSources) && !hasRevokedCitation) || showCopyQuick || showFeedbackQuick;
+  const showExportActions = usable && Boolean(exportTarget || pitchSource);
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {displayProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(displayProse)}</div>}
     {!dataPanelOpen && featuredChartItem && featuredChartItem.output.status === 'ok' && (featuredChartItem.output.chart || featuredChartItem.output.charts?.[0]) && !hasRevokedCitation && (
@@ -293,19 +297,25 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
     {showAuxBar && <div className={styles.auxWrap}>
       <div className={styles.auxBar}>
-        {collapseSupporting && <button type="button" className={styles.auxPill} aria-expanded={dataPanelOpen}
-          onClick={() => setOpenPanel(current => current === 'data' ? null : 'data')}>
-          <Table2 aria-hidden />
-          <span>支撑数据</span>
-          <span className={styles.auxBadge}>{supportingVisuals.length}</span>
-          <ChevronDown className={styles.auxChevron} aria-hidden />
-        </button>}
-        {!!hasSources && !hasRevokedCitation && <button type="button" className={styles.auxPill} aria-expanded={metaPanelOpen}
-          onClick={() => setOpenPanel(current => current === 'meta' ? null : 'meta')}>
-          <Info aria-hidden />
-          <span>口径与数据来源</span>
-          <ChevronDown className={styles.auxChevron} aria-hidden />
-        </button>}
+        <div className={styles.auxPills}>
+          {collapseSupporting && <button type="button" className={styles.auxPill} aria-expanded={dataPanelOpen}
+            onClick={() => setOpenPanel(current => current === 'data' ? null : 'data')}>
+            <Table2 aria-hidden />
+            <span>支撑数据</span>
+            <span className={styles.auxBadge}>{supportingVisuals.length}</span>
+            <ChevronDown className={styles.auxChevron} aria-hidden />
+          </button>}
+          {!!hasSources && !hasRevokedCitation && <button type="button" className={styles.auxPill} aria-expanded={metaPanelOpen}
+            onClick={() => setOpenPanel(current => current === 'meta' ? null : 'meta')}>
+            <Info aria-hidden />
+            <span>口径与数据来源</span>
+            <ChevronDown className={styles.auxChevron} aria-hidden />
+          </button>}
+        </div>
+        {(showCopyQuick || showFeedbackQuick) && <div className={styles.auxQuick}>
+          {showCopyQuick && <CopyAnswer content={answerText} client={prose.client} rich={displayProse.trim() === prose.client.trim()} />}
+          {showFeedbackQuick && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
+        </div>}
       </div>
       {collapseSupporting && dataPanelOpen && <div className={styles.auxPanel}>
         <div className={styles.auxPanelHead}>
@@ -331,17 +341,15 @@ export function MessageContent({ message, suggestions, conversationId, streaming
           {bundleArtifacts >= 2 && <TurnBundleActions key={conversationId + message.id} conversationId={conversationId}
             messageId={message.id} clientExportable={clientBundleArtifacts >= 2} onAccessError={onAccessError} />}
           {suggestions}
-          {usable && text.trim() && confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
         </section>
       </div>}
     </div>}
-    {usable && (prose.client || exportTarget) && <>
+    {showExportActions && <>
       <div className={styles.answerActions} role="group" aria-label="交付回答">
-        {reference && <select aria-label="导出版本" value={edition} onChange={e => setEdition(e.target.value === 'internal' ? 'internal' : 'client')}>
+        {showEditionToggle && <select aria-label="导出版本" value={edition} onChange={e => setEdition(e.target.value === 'internal' ? 'internal' : 'client')}>
           <option value="client">客户版</option><option value="internal">内部版</option>
         </select>}
-        <CopyAnswer content={answerText} client={prose.client} rich={fullProse === prose.client} />
-        <FileAction format="pdf" disabled={blocked}
+        <FileAction format="pdf" disabled={blocked} primary
           onAccessError={onAccessError} run={signal => downloadBriefPdf(conversationId, reference!, message.id, signal, edition)} />
         <FileAction format="xlsx" disabled={blocked} onAccessError={onAccessError}
           run={signal => downloadEvidenceExcel(conversationId, reference!, signal, edition)} />
@@ -354,8 +362,8 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   </article>;
 }
 
-function FileAction({ format, disabled, run, onAccessError }: Pick<CitationAccess, 'onAccessError'> & {
-  format: 'pdf' | 'xlsx'; disabled: boolean; run: (signal: AbortSignal) => Promise<void>;
+function FileAction({ format, disabled, primary, run, onAccessError }: Pick<CitationAccess, 'onAccessError'> & {
+  format: 'pdf' | 'xlsx'; disabled: boolean; primary?: boolean; run: (signal: AbortSignal) => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -377,7 +385,7 @@ function FileAction({ format, disabled, run, onAccessError }: Pick<CitationAcces
   }
   const pdf = format === 'pdf';
   return <>
-    <button type="button" disabled={disabled || pending} onClick={() => void saveFile()}
+    <button type="button" className={primary ? styles.primaryExport : undefined} disabled={disabled || pending} onClick={() => void saveFile()}
       title={disabled ? '这条回答没有可导出的数据' : undefined}>
       {pdf ? <FileText aria-hidden /> : <FileSpreadsheet aria-hidden />}
       {pending ? '正在导出…' : pdf ? '导出精美 PDF 简报' : '导出商业 Excel'}
@@ -513,6 +521,35 @@ function buildStyledClipboardHtml(container: HTMLDivElement) {
   return clone.innerHTML;
 }
 
+function formatPlainClientText(raw: string): string {
+  const lines = raw.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*\|/.test(lines[i + 1] ?? '')) {
+      const parseCells = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const headers = parseCells(line);
+      i++; // skip separator line
+      while (i + 1 < lines.length && lines[i + 1].includes('|')) {
+        i++;
+        const cells = parseCells(lines[i]);
+        const pairs = cells.map((val, idx) => headers[idx] ? `${headers[idx]}：${val}` : val).filter(Boolean);
+        out.push(`· ${pairs.join(' ｜ ')}`);
+      }
+      continue;
+    }
+    const cleaned = line
+      .replace(/^#{1,6}\s+|^\s*>\s?/, '')
+      .replace(/^\s*[-*_]{3,}\s*$/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/(^|[\s(（])\*([^*\n]+)\*(?=[\s.,。，、)）]|$)/g, '$1$2')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    out.push(cleaned);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function CopyAnswer({ content, client, rich }: { client: string; rich: boolean; content: RefObject<HTMLDivElement | null> }) {
   const [feedback, setFeedback] = useState('');
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -521,9 +558,16 @@ function CopyAnswer({ content, client, rich }: { client: string; rich: boolean; 
     const node = rich ? content.current : null;
     const text = node ? Array.from(node.children).map(child => {
       const table = child.querySelector('table');
-      if (table) return Array.from(table.rows, row => Array.from(row.cells, cell => cell.textContent).join('\t')).join('\n');
-      return (child as HTMLElement).innerText || child.textContent;
-    }).join('\n\n').trim() : client.replace(/^#{1,6}\s+|^\s*>\s?/gm, '').replace(/\*\*|\x60/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      if (table) {
+        const rows = Array.from(table.rows).map(row => Array.from(row.cells, cell => (cell.textContent ?? '').trim()));
+        if (rows.length >= 2) {
+          const [headers, ...body] = rows;
+          return body.map(cells => `· ${cells.map((val, idx) => headers[idx] ? `${headers[idx]}：${val}` : val).join(' ｜ ')}`).join('\n');
+        }
+        return rows.map(cells => cells.join('\t')).join('\n');
+      }
+      return ((child as HTMLElement).innerText || child.textContent || '').trim();
+    }).filter(Boolean).join('\n\n').trim() : formatPlainClientText(client);
     if (!text) return;
     let copied = false;
     try {
@@ -553,8 +597,10 @@ function CopyAnswer({ content, client, rich }: { client: string; rich: boolean; 
     clearTimeout(reset.current);
     reset.current = setTimeout(() => setFeedback(''), 2000);
   }
-  return <button type="button" className={styles.copyAnswer} disabled={!client} onClick={() => void copy()}>
-    <Copy aria-hidden /><span aria-live="polite">{feedback || '复制发客户'}</span>
+  const copied = feedback === '已复制';
+  return <button type="button" className={styles.quickCopyBtn} disabled={!client} onClick={() => void copy()}
+    title="复制回答（可直接发给客户）">
+    {copied ? <Check aria-hidden /> : <Copy aria-hidden />}<span aria-live="polite">{feedback || '复制'}</span>
   </button>;
 }
 

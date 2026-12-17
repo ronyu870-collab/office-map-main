@@ -40,4 +40,19 @@ describe('客户交付内容', () => {
     expect(result.client).toContain('| 国贸大厦 A 座 | 351 元/㎡/月 | 1,739 万元 |');
     expect(result.client).toContain('您好，两栋楼对比已整理好。');
   });
+
+  it('自动剔除末尾 AI 客服式推销套话，保持正式顾问备忘录收尾', () => {
+    const result = splitAnswer([
+      '## 核心结论',
+      '优先推荐浦项中心与诺金写字楼。',
+      '',
+      '## 下一步建议',
+      '1. 优先约看诺金写字楼 2,042㎡ 标准层。',
+      '',
+      '*如需，我可以基于客户的具体承租面积、租期与装修投入，用精算工具出一套全租期成本对比与谈判空间测算。*',
+    ].join('\n'));
+    expect(result.client).toContain('优先约看诺金写字楼');
+    expect(result.client).not.toContain('如需，我可以');
+    expect(result.brief).not.toContain('如需，我可以');
+  });
 });
