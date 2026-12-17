@@ -235,11 +235,12 @@ it('filters by status and role, displays assigned buildings, normalizes gender s
   mount()
   await screen.findByText('周青')
 
-  fireEvent.click(screen.getByRole('button', { name: /^已停用/ }))
+  const statusGroup = within(screen.getByRole('group', { name: '按账号状态筛选' }))
+  fireEvent.click(statusGroup.getByRole('button', { name: /^已停用/ }))
   expect(screen.getByText('王瑜')).toBeVisible()
   expect(screen.queryByText('周青')).toBeNull()
 
-  fireEvent.click(screen.getByRole('button', { name: /^全部/ }))
+  fireEvent.click(statusGroup.getByRole('button', { name: /^全部/ }))
   fireEvent.change(screen.getByLabelText('按角色筛选'), { target: { value: 'admin' } })
   expect(screen.getByText('林管理员')).toBeVisible()
   expect(screen.queryByText('周青')).toBeNull()
@@ -254,4 +255,38 @@ it('filters by status and role, displays assigned buildings, normalizes gender s
   expect(profile.getByRole('button', { name: '女' })).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(profile.getByRole('button', { name: '强制下线' }))
   await waitFor(() => expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.alpha }))
+});
+
+it('sorts active before disabled, folds offboarded users at the bottom until expanded, and supports batch actions', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const offboardedId = '55555555-5555-4555-8555-555555555555'
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes('view=directory')) {
+      const res = await baseFetch(url, init)
+      const json = await res.json()
+      return Response.json({
+        users: [
+          account(offboardedId, '离职同事', 'editor', true, { is_offboarded: true }),
+          ...json.users,
+        ],
+      })
+    }
+    return baseFetch(url, init)
+  })
+
+  mount()
+  await screen.findByText('周青')
+  // Offboarded users are sunk to the bottom and collapsed by default
+  expect(screen.queryByText('离职同事')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /已离职人员（1 人/ }))
+  expect(screen.getByText('离职同事')).toBeVisible()
+
+  // Batch select two active users and batch force logout
+  fireEvent.click(screen.getByLabelText('选择 周青'))
+  fireEvent.click(screen.getByLabelText('选择 李航'))
+  expect(screen.getByText('已选 2 人')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '批量下线' }))
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.alpha }))
+  expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.beta })
 });

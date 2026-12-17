@@ -1,7 +1,8 @@
 'use client'
 
+import * as React from 'react'
 import Link from 'next/link'
-import { ClipboardList, Clock, KeyRound, Mail, Phone, ScanEye, ShieldCheck } from 'lucide-react'
+import { Check, ClipboardList, Clock, Copy, KeyRound, Mail, Phone, ScanEye, ShieldCheck } from 'lucide-react'
 import { Badge, Button } from '@/src/components/ui'
 import { getUserRoleLabel } from '@/src/types/auth'
 import { useAdminEditProtection } from './AdminEditProtection'
@@ -55,7 +56,17 @@ export function UserProfileHeader({
 }) {
   const { simulate, entering, error, isImpersonating } = useStartUserSimulation(operatorId)
   const { requestNavigation } = useAdminEditProtection()
+  const [copiedContact, setCopiedContact] = React.useState(false)
   const canSimulate = operatorId && operatorId !== id && !disabled && !offboarded && !!role && !isImpersonating
+
+  const copyContact = async () => {
+    const text = [name, englishName && englishName !== name ? englishName : null, title, email, phone].filter(Boolean).join(' · ')
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedContact(true)
+      window.setTimeout(() => setCopiedContact(false), 1800)
+    } catch { /* ignore */ }
+  }
 
   return (
     <header className="rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-4 py-3.5">
@@ -133,7 +144,15 @@ export function UserProfileHeader({
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void copyContact()}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--cd-color-border)] bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]"
+          >
+            {copiedContact ? <Check size={13} className="text-emerald-600" aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copiedContact ? '已复制' : '复制名片'}
+          </button>
           {canSimulate && (
             <Button
               type="button"
