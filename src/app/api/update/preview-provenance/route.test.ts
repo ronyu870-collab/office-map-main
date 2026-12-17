@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   callerRole: 'admin' as UserRole,
   targetRole: 'editor' as UserRole | null,
   targetMustChangePassword: false,
+  targetBannedUntil: null as string | null,
   permissionContext: vi.fn(),
   getTargetAccount: vi.fn(),
   ranges: [] as Array<{ from: number; to: number; filters: Record<string, unknown> }>,
@@ -68,6 +69,7 @@ beforeEach(() => {
   mocks.callerRole = 'admin';
   mocks.targetRole = 'editor';
   mocks.targetMustChangePassword = false;
+  mocks.targetBannedUntil = null;
   mocks.ranges = [];
   mocks.permissionContext.mockReset().mockImplementation((name: string, token: string) => {
     if (name !== 'unified_permission_context' || token !== 'authenticated') {
@@ -76,7 +78,7 @@ beforeEach(() => {
     return { data: permissionFixture(mocks.callerRole), error: null };
   });
   mocks.getTargetAccount.mockReset().mockImplementation(async (id: string) => ({
-    data: { user: { id, app_metadata: { must_change_password: mocks.targetMustChangePassword } } },
+    data: { user: { id, app_metadata: { must_change_password: mocks.targetMustChangePassword }, banned_until: mocks.targetBannedUntil } },
     error: null,
   }));
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
@@ -108,6 +110,9 @@ describe('quarterly preview provenance', () => {
     expect((await GET(request())).status).toBe(403);
     mocks.targetRole = 'editor';
     mocks.targetMustChangePassword = true;
+    expect((await GET(request())).status).toBe(200);
+    mocks.ranges = [];
+    mocks.targetBannedUntil = '2099-01-01T00:00:00Z';
     expect((await GET(request())).status).toBe(403);
     expect(mocks.ranges).toEqual([]);
   });

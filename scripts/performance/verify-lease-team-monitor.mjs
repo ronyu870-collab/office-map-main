@@ -154,10 +154,10 @@ try {
       await page.getByRole('button', { name: '退出全屏显示' }).click();
       await page.getByRole('button', { name: '显示全部' }).click();
       await all.waitFor();
-      assert.equal(await page.getByRole('button', { name: '管理记录' }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: '编辑模式' }).count(), 0);
       assert.deepEqual(requests, { directory: baseline ? 1 : 2, detail: 1 });
       const monitorRequests = { ...requests };
-      await page.getByRole('link', { name: '返回填报' }).click();
+      await page.getByRole('link', { name: '返回租赁成交' }).click();
       await page.waitForURL(url => url.pathname === '/lease-submission');
       observations.push({ width, role, detailBeforeDirectory: !baseline, requests: monitorRequests, visibleRecords: 25, selectedBrokerRecords: 23, returnToWorkspace: true });
     } finally { release(); await context.close(); }

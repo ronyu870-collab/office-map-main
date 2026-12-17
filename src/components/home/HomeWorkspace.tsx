@@ -8,14 +8,12 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
   BookOpen,
-  CalendarClock,
   ChevronDown,
   ClipboardList,
   Database,
   FileSearch,
   Handshake,
   Languages,
-  LayoutGrid,
   Lock,
   LogOut,
   Map as MapIcon,
@@ -58,13 +56,6 @@ const MAP_WORKSPACE: WorkspaceModule = {
   icon: MapIcon,
 };
 
-const COMPARE_WORKSPACE: WorkspaceModule = {
-  href: '/compare',
-  module: 'compare',
-  title: '楼宇对比',
-  icon: LayoutGrid,
-};
-
 const PITCH_WORKSPACE: WorkspaceModule = {
   href: '/intelligence/pitch',
   module: 'pitch-studio',
@@ -79,6 +70,13 @@ const RESEARCH_WORKSPACE: WorkspaceModule = {
   icon: BookOpen,
 };
 
+const LIBRARY_WORKSPACE: WorkspaceModule = {
+  href: '/oss',
+  module: 'oss',
+  title: '研究资料库',
+  icon: FileSearch,
+};
+
 const BUSINESS_WORKSPACES: WorkspaceModule[] = [
   {
     href: '/lease-submission',
@@ -87,22 +85,10 @@ const BUSINESS_WORKSPACES: WorkspaceModule[] = [
     icon: Handshake,
   },
   {
-    href: '/lease-submission/expiry',
-    module: 'lease-expiry',
-    title: '租约到期',
-    icon: CalendarClock,
-  },
-  {
     href: '/update',
     module: 'update',
     title: '季度数据填报',
     icon: ClipboardList,
-  },
-  {
-    href: '/oss',
-    module: 'oss',
-    title: '研究资料库',
-    icon: FileSearch,
   },
 ];
 
@@ -444,9 +430,8 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
       console.info('AI_WORKSPACE_EXIT', { reason });
     }
   }, [visibleQueryScope, status, activeSession, isImpersonating, targetUserId]);
-  // 季度研究与企业选址洞察报告统一收敛在研究报告中心（/research），首页不再重复占用网格位置。
-  const showExpiry = !isImpersonating && !targetUserId && evaluatePermission(permissions, 'lease_expiry');
-  const visibleBusinessWorkspaces = BUSINESS_WORKSPACES.filter(item => item.module !== 'lease-expiry' || showExpiry);
+  // 楼宇对比（二级页，从地图/搜索进入）与租约到期（二级页，从租赁成交进入）不再占用主页一级网格。
+  const visibleBusinessWorkspaces = BUSINESS_WORKSPACES;
 
   async function handleLogout() {
     if (!activeSession) return;
@@ -479,8 +464,8 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
   const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
     && evaluatePermission(permissions, 'ppt_studio'));
   const coreWorkspaces = showPitchWorkspace
-    ? [COMPARE_WORKSPACE, PITCH_WORKSPACE, RESEARCH_WORKSPACE]
-    : [COMPARE_WORKSPACE, RESEARCH_WORKSPACE];
+    ? [PITCH_WORKSPACE, RESEARCH_WORKSPACE, LIBRARY_WORKSPACE]
+    : [RESEARCH_WORKSPACE, LIBRARY_WORKSPACE];
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
   const feedbackTrigger = activeSession?.user.email ? (
     <React.Suspense fallback={null}>

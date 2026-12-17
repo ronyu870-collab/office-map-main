@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { ChevronLeft } from 'lucide-react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { isIntelligencePreviewEnabled } from '@/src/config/intelligencePreview';
@@ -236,7 +237,7 @@ export function AiAuditWorkspace({ embedded = false, initialActorId }: { embedde
   const scope = React.useMemo(() => ({ actorId: actorId ?? '', sessionId: sessionId ?? '' }), [actorId, sessionId]);
   const Container = embedded ? 'section' : 'main';
   return <Container className={embedded ? `${styles.workspace} ${styles.embedded}` : styles.workspace} aria-label={embedded ? 'AI 使用审计' : undefined}>
-    {!embedded && <header className={styles.header}><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch">PPT Studio</Link><Link href="/">返回主页</Link></nav></header>}
+    {!embedded && <header className={styles.header}><nav><Link href="/"><ChevronLeft size={16} aria-hidden="true" />返回首页</Link></nav><h1>AI 提问审计</h1><nav><Link href="/intelligence/pitch">PPT Studio</Link></nav></header>}
     <div className={styles.body}>
       {embedded && allowedIdentity && session?.role === 'admin' && <AiTraceAndFeedbackPanel
         key={JSON.stringify([actorId, sessionId, initialActorId])} scope={scope} actor={initialActorId} />}

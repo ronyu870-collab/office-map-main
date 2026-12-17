@@ -8,13 +8,14 @@ import { usePermissionContext } from '@/src/lib/system-config/client';
 import { pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
 import { pitchAccessIssue, pitchRequest, type PitchAccessIssue } from './client';
 import { PitchAccessNotice } from './PitchAccessNotice';
+import { PitchLoadingScreen } from './PitchLoadingScreen';
 import { PitchWorkbench } from './PitchWorkbench';
 
 export function PitchEntry({ studioEnabled = true }: { studioEnabled?: boolean } = {}) {
   const { session, status } = useAppSession();
   const { isImpersonating } = useImpersonation();
   const context = usePermissionContext(session?.role);
-  if (status === 'loading') return <p role="status">正在打开 PPT Studio…</p>;
+  if (status === 'loading') return <PitchLoadingScreen />;
   if (isImpersonating) return <PitchAccessNotice issue="impersonation" />;
   if (!session) return <PitchAccessNotice issue="session" />;
   if (!evaluatePermission(context, 'ppt_studio')) return <PitchAccessNotice issue="denied" />;
@@ -39,6 +40,6 @@ function AuthenticatedEntry({ userId, canManage }: { userId: string; canManage: 
     return () => controller.abort();
   }, [attempt, canManage]);
   if (issue) return <PitchAccessNotice issue={issue} retry={() => { setIssue(undefined); setAttempt(value => value + 1); }} />;
-  if (!entry) return <p role="status">正在打开 PPT Studio…</p>;
+  if (!entry) return <PitchLoadingScreen />;
   return <PitchWorkbench userId={userId} canManage={entry.canManage} handoff={entry.handoff} projectId={entry.projectId} initialLanguage={entry.language} />;
 }

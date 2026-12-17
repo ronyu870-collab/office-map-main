@@ -38,7 +38,7 @@ try {
           width: window.innerWidth, documentWidth: document.documentElement.scrollWidth,
         }));
         assert.deepEqual(viewport, { width, documentWidth: width }, `Viewport overflow at ${width}px`);
-        for (const control of [newDeck, main.getByRole('button', { name: 'PPT Studio 首页' }), field,
+        for (const control of [newDeck, main.getByRole('button', { name: 'PPT 草稿列表' }), field,
           blueprint, swatch]) {
           const bounds = await control.boundingBox();
           assert.ok(bounds && bounds.width > 0 && bounds.x >= 0 && bounds.x + bounds.width <= width + 0.5,
@@ -57,7 +57,7 @@ try {
         .evaluate(button => getComputedStyle(button.parentElement).gridTemplateColumns.trim().split(/\s+/).length);
       assert.equal(moreTracks, columns, `Expanded theme columns at ${width}px`);
       await checkLayout();
-      await main.getByRole('button', { name: 'PPT Studio 首页' }).click();
+      await main.getByRole('button', { name: 'PPT 草稿列表' }).click();
       await main.getByRole('heading', { name: '我的演示' }).waitFor();
       assert.equal(new URL(page.url()).searchParams.has('draft'), false);
       console.log(`${width}px: ${columns} columns, no horizontal overflow, one-click return home`);

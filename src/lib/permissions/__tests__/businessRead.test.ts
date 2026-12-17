@@ -10,7 +10,9 @@ it('requires both a live administrator and a currently authorized simulated acco
   const context = permissionFixture();
   query.mockResolvedValue({ data: context });
   const profile = { role: 'editor', is_offboarded: false };
-  const target = { id: 'target', app_metadata: { must_change_password: false } };
+  const target: { id: string; app_metadata: { must_change_password: boolean }; banned_until?: string | null } = {
+    id: 'target', app_metadata: { must_change_password: false }, banned_until: null,
+  };
   const admin = {
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: profile }) }) }) }),
     auth: { admin: { getUserById: async () => ({ data: { user: target } }) } },
@@ -23,7 +25,10 @@ it('requires both a live administrator and a currently authorized simulated acco
   expect(await allowed()).toBe(false);
   context.config.role_ai_policy.editor.business_read = true;
   target.app_metadata.must_change_password = true;
+  expect(await allowed()).toBe(true);
+  target.banned_until = '2099-01-01T00:00:00Z';
   expect(await allowed()).toBe(false);
+  target.banned_until = null;
   target.app_metadata.must_change_password = false;
   profile.role = 'viewer';
   expect(await allowed()).toBe(false);

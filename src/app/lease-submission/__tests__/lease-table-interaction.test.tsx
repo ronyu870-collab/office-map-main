@@ -107,7 +107,7 @@ describe('成交汇总交互', () => {
     expect(screen.queryByText('详情内容保持可达')).not.toBeInTheDocument();
     await user.click(screen.getByText('企业1'));
     expect(screen.getByText('详情内容保持可达')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: '管理记录' }));
+    await user.click(screen.getByRole('button', { name: '编辑模式' }));
     await user.click(screen.getByRole('button', { name: '编辑企业1的成交记录' }));
     expect(onEdit).toHaveBeenCalledExactlyOnceWith(record);
     expect(screen.getByText('详情内容保持可达')).toBeVisible();

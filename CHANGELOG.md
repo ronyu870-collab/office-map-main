@@ -1,3 +1,11 @@
+# 未发布 — 12 月 17 日主页精简、全站左上角返回、团队汇总瘦身、模拟放行与高德底图容错
+
+- [主页工作台](src/components/home/HomeWorkspace.tsx)移除二级入口「楼宇对比」与「租约到期」，一级网格收敛为「PPT Studio / 研究报告中心 / 研究资料库」与「租赁成交填报 / 季度数据填报」两排。
+- [用户模拟接口](src/app/api/admin/impersonate/route.ts)与[业务读取鉴权](src/lib/permissions/businessRead.ts)允许管理员对未完成首次改密的在职账号执行只读模拟，继续严格拦截已停用及离职账号。
+- [通用顶栏](src/components/ui/AppHeader.tsx)默认将返回入口统一置于左上角；[PPT Studio](src/components/pitch-v2/PitchWorkbench.tsx)新增左上角「返回首页」链接、将草稿页按钮更名为「PPT 草稿列表」，并替换原始纯文本加载提示为轻量 CSS 过渡页[PitchLoadingScreen](src/components/pitch-v2/PitchLoadingScreen.tsx)；同步拉齐租约到期、团队监控、历史成交、完整楼宇列表及 AI 审计页左上角返回层级。
+- [租赁成交团队汇总](src/app/lease-submission/components/SubmissionDetailTable.tsx)移除公司名下方重复常驻操作行以恢复紧凑行高，「已作废」补齐图标与描边样式，「管理记录」更名为「编辑模式」并将编辑/版本/作废统一收纳于编辑模式右侧操作列。
+- [地图运行时](src/app/map/runtime/useMapRuntime.ts)补齐空白画布检测与标准底图/栅格 `TileLayer` 自动回退，在矢量样式加载失败时自动恢复高德底图。
+
 # 未发布 — 12 月 16 日线上迁移非超管权限兼容修复
 
 - 修复[季度发布与租约活跃视图迁移](supabase/migrations/20261215063000_quarterly_publish_and_lease_family_active_view.sql)中 4 处函数头自定义参数设置（`app.quarterly_publish_rollback`、`app.lease_rpc_audit_handled`）在 Supabase 托管 PG17 非超级管理员角色下报 `42501` 的问题，改为函数体内设置并在正常返回及异常路径统一重置为 `off`，保留原有事务内回滚与审计隔离语义；同步简化[租约真实登录夹具](scripts/verification/verify-lease-expiry-auth.mjs)安装逻辑。

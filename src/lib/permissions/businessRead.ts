@@ -23,7 +23,7 @@ export async function canReadBusiness(request: Request, identity: EffectiveReque
     admin.auth.admin.getUserById(identity.effectiveUserId),
   ]);
   const target = account.data?.user;
-  return !account.error && !!target && target.id === identity.effectiveUserId && !target.app_metadata?.must_change_password
+  return !account.error && !!target && target.id === identity.effectiveUserId
     && (!target.banned_until || Date.parse(target.banned_until) <= Date.now())
     && !profile.error && profile.data?.role === identity.effectiveRole && profile.data?.is_offboarded === false
     && evaluatePermission({ ...context, role: identity.effectiveRole, isImpersonating: true }, 'business_read');

@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, FileText, Maximize2, Minimize2, ChevronDown, Edit2, History } from 'lucide-react';
+import { Archive, ArrowRight, FileText, Maximize2, Minimize2, ChevronDown, Edit2, History, Trash2 } from 'lucide-react';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 import { MaskedCell } from '@/src/components/demo';
 import { useIsDemo } from '@/src/components/demo/DemoProvider';
@@ -81,7 +81,7 @@ const DATA_COLUMNS_WIDTH = TABLE_COLUMNS.reduce((sum, column) => sum + column.wi
 const DESKTOP_COLUMN_WEIGHT = TABLE_COLUMNS.reduce((sum, column) => sum + (column.desktopWeight ?? column.width), 0);
 const ROW_NUMBER_WIDTH = 48;
 const DESKTOP_ROW_NUMBER_WIDTH = 40;
-const ACTION_COLUMN_WIDTH = 76;
+const ACTION_COLUMN_WIDTH = 96;
 const desktopWrap = 'lg:whitespace-normal lg:[overflow-wrap:anywhere]';
 const tableRule = 'border-[var(--cd-color-border)]/55';
 const startsColumnGroup = (key: string) => key === 'area' || key === 'year';
@@ -413,7 +413,12 @@ export function SubmissionDetailTable({
             aria-label="成交表格操作"
             className={`${toolbarActions} ${canManageTeamRecords ? 'grid w-full grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end max-sm:[&_button]:justify-start' : 'flex'}`}
           >
-            {canManageTeamRecords && !isDemo && <Button size="sm" variant="ghost" onClick={()=>setVoided(true)}>已作废</Button>}
+            {canManageTeamRecords && !isDemo && (
+              <Button size="sm" variant="secondary" onClick={() => setVoided(true)}>
+                <Archive aria-hidden="true" />
+                已作废
+              </Button>
+            )}
             {canManageTeamRecords && onEdit && (
               <Button
                 variant="ghost"
@@ -423,7 +428,7 @@ export function SubmissionDetailTable({
                 className={pressedAction}
               >
                 <Edit2 aria-hidden="true" />
-                {editMode ? '完成管理' : '管理记录'}
+                {editMode ? '退出编辑' : '编辑模式'}
               </Button>
             )}
             {canManageTeamRecords && (
@@ -550,17 +555,16 @@ export function SubmissionDetailTable({
                   <React.Fragment key={row.id ?? `${idx}`}>
                     {/* 主信息行 */}
                     <tr className={`cursor-pointer transition-colors ${rowBg}`} onClick={() => toggleExpand(row.id ?? `${idx}`)}>
-                      <td className={`border-b px-1 py-3 text-center ${tableRule}`}>
+                      <td className={`border-b px-1 py-2.5 text-center ${tableRule}`}>
                         <span className="text-xs text-zinc-400 tabular-nums">{rowNum}</span>
                       </td>
                       {TABLE_COLUMNS.map((col) => (
                         <td
                           key={col.key}
-                          className={`border-b px-2 py-3 lg:px-1.5 lg:[overflow-wrap:anywhere] ${tableRule} ${startsColumnGroup(col.key) ? 'border-l' : ''}`}
+                          className={`border-b px-2 py-2.5 lg:px-1.5 lg:[overflow-wrap:anywhere] ${tableRule} ${startsColumnGroup(col.key) ? 'border-l' : ''}`}
                           style={{ textAlign: col.align || 'left' }}
                         >
                           {col.key === 'company' ? (
-                            <div>
                             <div className="flex items-center gap-2 lg:gap-1">
                               <div className="min-w-0 flex-1">{renderCell(col.key, row)}</div>
                               <button
@@ -574,12 +578,6 @@ export function SubmissionDetailTable({
                                 <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${isExpanded ? 'rotate-180' : ''}`} />
                               </button>
                             </div>
-                            {canManageTeamRecords && !isDemo && row.id && <div className="flex flex-wrap gap-x-3 text-xs font-medium text-[#003e7e] [&_button]:min-h-8 max-md:[&_button]:min-h-11">
-                              {onEdit&&<button onClick={e=>{e.stopPropagation();onEdit(row)}}>编辑</button>}
-                              <button onClick={e=>{e.stopPropagation();setHistoryRecord(row);setHistoryOpen(true)}}>版本</button>
-                              <button className="text-red-800" onClick={e=>{e.stopPropagation();setVoidRow(row)}}>作废 / 删除</button>
-                            </div>}
-                            </div>
                           ) : col.key === 'building' && buildingAction ? (
                             <button
                               {...buildingAction}
@@ -592,13 +590,13 @@ export function SubmissionDetailTable({
                         </td>
                       ))}
                       {editMode && (
-                        <td className={`border-b px-1 py-3 text-center ${tableRule}`}>
+                        <td className={`border-b px-1 py-2.5 text-center ${tableRule}`}>
                           <div className="flex items-center justify-center gap-0.5">
                             <button
                               onClick={(e) => { e.stopPropagation(); setHistoryRecord(row); setHistoryOpen(true); }}
                               aria-label={`查看${fmt(row.company)}的变更记录`}
                               className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#003e7e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/30"
-                              title="查看变更记录"
+                              title="版本与变更记录"
                             >
                               <History size={14} />
                             </button>
@@ -610,6 +608,16 @@ export function SubmissionDetailTable({
                             >
                               <Edit2 size={14} />
                             </button>
+                            {!isDemo && row.id && (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); setVoidRow(row); }}
+                                aria-label={`作废${fmt(row.company)}的成交记录`}
+                                className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/30"
+                                title="作废此记录"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
                           </div>
                         </td>
                       )}

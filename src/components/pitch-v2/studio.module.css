@@ -24,7 +24,19 @@
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 }
 .nav {max-width:2200px; margin:auto;min-height:72px;justify-content:space-between;gap:12px;color:#35514b;font-size:14px}
-.nav .home{padding-left:0;font-weight:600;color:#225b50}
+.navLead {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.backHome {display:inline-flex;align-items:center;gap:4px;min-height:38px;padding:6px 10px 6px 6px;border-radius:10px;color:#2c3f55;font-weight:500;text-decoration:none;transition:background-color 150ms ease,color 150ms ease}
+.backHome:hover {background:#e2ebe6;color:#0e1b2a}
+.backHome:focus-visible {outline:2px solid #428875;outline-offset:2px}
+.navDivider {width:1px;height:16px;background:#cbd8d2;flex-shrink:0}
+.nav .home{padding-left:8px;font-weight:600;color:#225b50}
+.loadingShell {min-height:100dvh;display:grid;place-items:center;background:#f3f6fa;padding:24px;color:#1e293b;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.loadingCard {display:inline-flex;align-items:center;gap:12px;padding:14px 22px;border-radius:12px;background:#ffffff;border:1px solid #dce5f0;box-shadow:0 6px 20px rgba(10,30,60,0.05);animation:pitchFadeIn 180ms ease-out both}
+.loadingSpinner {width:18px;height:18px;border-radius:50%;border:2px solid #d7e5f4;border-top-color:#003e7e;animation:pitchSpin 700ms linear infinite;flex-shrink:0}
+.loadingLabel {font-weight:500;color:#2c3f55}
+@keyframes pitchSpin {to {transform:rotate(360deg)}}
+@keyframes pitchFadeIn {from {opacity:0;transform:translateY(4px)} to {opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce) {.loadingSpinner,.loadingCard {animation:none}}
 .nav button[aria-current], .tabs button[aria-pressed=true],.scope button[aria-pressed=true] {background:#d4e8df;color:#195649;font-weight:600}
 .steps {margin-right:auto}
 .actions,.moves{gap:2px}

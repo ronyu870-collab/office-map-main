@@ -3,7 +3,6 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, ChevronLeft } from 'lucide-react';
 
 import { useAppSession } from '@/src/components/SessionProvider';
 import { isUserAdmin } from '@/src/utils/accessControl';
@@ -46,10 +45,8 @@ export default function TeamMonitoringPage() {
       <header className="sticky top-0 z-[var(--cd-z-sticky)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
         <AppHeader
           title="租赁成交团队监控"
-          actions={<>
-            <Link href="/" className={navLink}><ChevronLeft aria-hidden="true" className="hidden size-4 sm:block" />主页</Link>
-            <Link href="/lease-submission" className={navLink}><ArrowLeft aria-hidden="true" className="hidden size-3.5 sm:block" />返回填报</Link>
-          </>}
+          homeHref="/lease-submission"
+          homeLabel="返回租赁成交"
         />
       </header>
 

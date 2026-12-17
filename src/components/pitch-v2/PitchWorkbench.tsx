@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowRight, CheckCircle2, House } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronLeft, House } from 'lucide-react';
 import { ZodError } from 'zod';
 import type { PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
@@ -33,6 +34,7 @@ import { type StudioRequestStage } from './GuidedInterview';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { markdownSource } from '@/src/lib/pitch-v2/markdown-deck';
 import { isNonOfficePitchScenario, type NonOfficePitchScenario } from '@/src/lib/pitch-v2/scenarios';
+import { PitchLoadingScreen } from './PitchLoadingScreen';
 import { PitchGenerationPreview, PitchStudioV2Preview } from './PitchStudioV2Preview';
 import type { AuthorizedBuildingPhoto } from './SlideCanvas';
 import { pitchHeaders, pitchPrepareRegeneration, pitchRefineStream, pitchRequest } from './client';
@@ -913,7 +915,7 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
     }
   }
 
-  if (!ready) return <p role="status">正在打开 PPT Studio…</p>;
+  if (!ready) return <PitchLoadingScreen />;
 
   const showingDeck = step === 'deck' || !!generatingDeck;
   const navigationLocked = changing || !!generatingDeck;
@@ -944,9 +946,15 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   const savedSuccessfully = currentSaveStatus === '已自动保存' || currentSaveStatus === syncedNotice;
   const retryLabel = retryingCloud ? '正在重试…' : '重试同步';
   const workspaceNavigation = <header className={ui.nav} data-canvas={showingDeck || undefined}>
-    <button className={ui.home} disabled={navigationLocked} type="button" onClick={() => void manage('home')}>
-      <House size={18} aria-hidden="true" />PPT Studio 首页
-    </button>
+    <div className={ui.navLead}>
+      <Link href="/" prefetch={false} className={ui.backHome}>
+        <ChevronLeft size={16} aria-hidden="true" />返回首页
+      </Link>
+      <span className={ui.navDivider} aria-hidden="true" />
+      <button className={ui.home} disabled={navigationLocked} type="button" onClick={() => void manage('home')}>
+        <House size={16} aria-hidden="true" />PPT 草稿列表
+      </button>
+    </div>
     <nav className={ui.steps} aria-label="制作步骤">
       <button type="button" aria-current={!showingDeck && (step === 'brief' || step === 'interview') ? 'step' : undefined}
         disabled={navigationLocked} onClick={() => openStep('brief')}>需求</button>
