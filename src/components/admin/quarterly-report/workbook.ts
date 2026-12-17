@@ -430,21 +430,21 @@ function buildStockSummarySheet(
   // Compact base info widths + comfortable 11pt readability on metric columns
   const widths = [
     // A..J (1..10)
-    6, 18, 7.5, 10.5, 8.5, 9.5, 12.5, 12, 12, 21,
+    6, 18, 7.5, 10.5, 8.5, 9.5, 12.5, 12, 12, 12,
     // K (11) spacer
-    2.4,
+    1.3,
     // L..R (12..18) prior
     11.5, 10, 11.5, 9.5, 13, 11.5, 10,
     // S (19) spacer
-    2.4,
+    1.3,
     // T..Z (20..26) current
     11.5, 10, 11.5, 9.5, 13, 11.5, 10,
     // AA (27) spacer
-    2.4,
+    1.3,
     // AB..AE (28..31) delta & check
     11.5, 14, 12.5, 22,
     // AF (32) spacer
-    2.4,
+    1.3,
     // AG..AL (33..38) meta
     11, 18, 12.5, 11, 19, 11,
     // AM..BF (39..58) hidden
@@ -1043,11 +1043,11 @@ function buildMarketSummarySheet(
     freezeColumns: 1,
     widths: [
       15, 11, 11, 15, 13,
-      2.6, // F spacer
+      1.3, // F spacer
       14.5, 11.5, 11.5,
-      2.6, // J spacer
+      1.3, // J spacer
       14, 11, 11,
-      2.6, // N spacer
+      1.3, // N spacer
       14.5, 14.5, 13.5, 13.5,
     ],
     formats: sheetFormats,
@@ -1387,11 +1387,11 @@ function buildFutureSupplySheet(
       // A..K (1..11) compact base info
       6, 18, 8.5, 11.5, 10.5, 12.5, 11, 12, 12, 12, 12,
       // L (12) spacer
-      2.4,
+      1.3,
       // M..R (13..18)
       11.5, 10, 11.5, 9.5, 13, 11.5,
       // S (19) spacer
-      2.4,
+      1.3,
       // T..X (20..24)
       11, 18, 12.5, 19, 11,
       // Y..AM (25..39) hidden
@@ -1736,9 +1736,9 @@ function buildRawAuditSheet(
       autoFilter: true,
       widths: [
         11, 18, 7.5, 10.5,
-        2.4, // E spacer
+        1.3, // E spacer
         11.5, 11.5, 10, 11.5, 9.5, 13, 11.5, 10,
-        2.4, // N spacer
+        1.3, // N spacer
         12.5, 12.5, 11, 22, 13, 13, 20,
       ],
       formats: {
