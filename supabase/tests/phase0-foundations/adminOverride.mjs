@@ -112,5 +112,50 @@ export async function adminOverride({query, value, login, actor, owner, viewer, 
   assert.deepEqual(await followUp(next.id),before)
   assert.equal(await value("select count(*)::int from lease_expiry_review_events where source_id=$1 and source_kind='live'",[next.id]),1)
   console.log('PASS admin V1 to V2 retained original reporter, follow-up and event, active count 1 -> 0 -> 1')
+
+  // Verify owner & property_management master sync migration on real PostgreSQL 17
+  await query('reset role')
+  await query('alter table public.buildings add column if not exists quarterly_reporting_enabled boolean not null default true')
+  await query('alter table public.future_supplies add column if not exists quarterly_reporting_enabled boolean not null default true')
+  const syncMigration = await read('20261217202000')
+  await query(syncMigration)
+  await query(syncMigration)
+  await login(owner)
+  const latestAdminRowId = await value("select id::text from quarterly_submissions where building_id=$1 and record_year=2026 and record_quarter=4 order by created_at desc,id desc limit 1", [a])
+  await query("select * from submit_quarterly_batch_v2($1,$2,'原同事',2026,4,'GradeA',$3)", [
+    randomUUID(), owner,
+    JSON.stringify([{ building_id: a, asking_rent: 76, owner: '同事新业主', property_management: '同事新物业', seen_override_id: latestAdminRowId }]),
+  ])
+  await query('reset role')
+  assert.deepEqual(
+    (await query('select owner, property_management from buildings where id=$1', [a])).rows[0],
+    { owner: '同事新业主', property_management: '同事新物业' },
+  )
+  await login(actor)
+  await value("select submit_quarterly_admin_override_v1($1,2026,4,'GradeA',$2,$3,'同步主档案与恢复验证')", [
+    'sync-req-1',
+    JSON.stringify([{ building_id: a, asking_rent: 82, owner: '管理员同步业主', property_management: '管理员同步物业' }]),
+    JSON.stringify([{ future_supply_id: f, asking_rent: 90, owner: '未来新业主', property_management: '未来新物业' }]),
+  ])
+  // Empty owner/pm should NOT wipe master values
+  await value("select submit_quarterly_admin_override_v1($1,2026,4,'GradeA',$2,'[]','空值不覆盖主档')", [
+    'sync-req-2',
+    JSON.stringify([{ building_id: a, asking_rent: 83, owner: null, property_management: '   ' }]),
+  ])
+  await query('reset role')
+  assert.deepEqual(
+    (await query('select owner, property_management from buildings where id=$1', [a])).rows[0],
+    { owner: '管理员同步业主', property_management: '管理员同步物业' },
+  )
+  assert.deepEqual(
+    (await query('select owner, property_management from future_supplies where id=$1', [f])).rows[0],
+    { owner: '未来新业主', property_management: '未来新物业' },
+  )
+  const syncedAudit = await value("select details->'master_synced_fields' from audit_logs where action_type='ADMIN_QUARTERLY_OVERRIDE' and target_id=$1 and details->>'request_id'='sync-req-1'", [a])
+  assert.deepEqual(syncedAudit, {
+    owner: { old: '同事新业主', new: '管理员同步业主' },
+    property_management: { old: '同事新物业', new: '管理员同步物业' },
+  })
+  console.log('PASS quarterly owner/property_management syncs back to buildings & future_supplies without blanking master fields')
   console.log('PASS real admin, unassigned/assigned stock and future, dual attribution, progress, stale draft lock, retry, diffs and family access')
 }

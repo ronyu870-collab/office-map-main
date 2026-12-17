@@ -1,3 +1,8 @@
+# 未发布 — 12 月 17 日季度填报业主/物业同步回主档案与单栋一键恢复历史版本
+
+- 新增数据库迁移[业主与物业同步回主档案](supabase/migrations/20261217202000_sync_quarterly_owner_pm_to_master.sql)：当季度填报（本人填报、管理员代改、Excel 回传或版本恢复）写入非空的业主或物业公司且与主档案不一致时，事务内自动同步回 `buildings` / `future_supplies` 主档案、`building_brochure_data.property_management` 及 `building_field_provenance` 来源状态（空值不清空主档案），并在审计日志中记录 `master_synced_fields`。
+- 新增[历史版本比对与恢复服务](src/components/admin/quarterly-report/restoreVersion.ts)及[版本历史与恢复弹窗](src/components/admin/quarterly-report/RestoreVersionDialog.tsx)，在后台[填报管理 · 提交流水与修改痕迹](src/components/admin/SubmissionManager.tsx)（存量与未来供应原始记录）及前台[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)提供单栋历史版本浏览与一键恢复：对比当前最新值与目标历史版本的逐字段差异、校验并发锁后经管理员代改通道追加生成最新生效记录，完整保留全部历史版本与审计痕迹。
+
 # 未发布 — 12 月 17 日合并停用与离职状态、优化「全部楼宇」入口及紧缩表格行高
 
 - [用户管理工作区](src/components/admin/UserManager.tsx)、[目录工具](src/components/admin/userDirectoryHelpers.ts)与[单人页眉](src/components/admin/UserProfileHeader.tsx)将原先并存的「已停用」与「已离职」合并为单一「已离职」状态，移除单独的停用/启用入口与筛选标签，单人操作、行内菜单与批量操作统一为「标记已离职 / 批量标记离职」（停用登录并释放楼宇分配），避免两种口径混淆。
