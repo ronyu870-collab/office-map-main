@@ -246,6 +246,32 @@ it('renders live DeepSeek account balance and per-user quota breakdown with sear
  expect(screen.getAllByText('DeepSeek Pro').length).toBeGreaterThan(0);
 });
 
+it('preserves member quota search focus, caret and Chinese composition across filtering and empty matches', async () => {
+ render(<ManagementConsole scope={scope} />);
+ await screen.findByText('¥168.50');
+ fireEvent.click(screen.getByRole('button', { name: /查看全部成员与趋势/ }));
+ const search = (await screen.findByLabelText('按成员姓名或邮箱筛选')) as HTMLInputElement;
+ search.focus();
+ fireEvent.change(search, { target: { value: '林' } });
+ search.setSelectionRange(1, 1);
+ expect(search).toHaveFocus();
+ expect(search.selectionStart).toBe(1);
+ expect(screen.getByText('林悦')).toBeVisible();
+ expect(screen.queryByText('陈晨')).toBeNull();
+
+ fireEvent.compositionStart(search);
+ fireEvent.change(search, { target: { value: '林不存在' } });
+ search.setSelectionRange(4, 4);
+ expect(search).toHaveFocus();
+ expect(search.selectionStart).toBe(4);
+ expect(screen.getByText('没有找到匹配的成员记录。')).toBeVisible();
+
+ fireEvent.compositionEnd(search);
+ fireEvent.change(search, { target: { value: '' } });
+ expect(search).toHaveFocus();
+ expect(screen.getByText('陈晨')).toBeVisible();
+});
+
 it('shows and submits vision capability in the model catalog', async () => {
  const flashModel = {
   id: 'ds-flash', provider: 'deepseek' as const, model: 'deepseek-flash', name: 'DeepSeek Flash', enabled: true,

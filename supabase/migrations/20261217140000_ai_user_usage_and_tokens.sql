@@ -253,7 +253,7 @@ create or replace function private.admin_ai_usage_summary_v1(
   p_from timestamptz,
   p_to timestamptz
 ) returns jsonb
-language plpgsql stable security definer set search_path='' set statement_timeout='6s' as $$
+language plpgsql security definer set search_path='' set statement_timeout='6s' as $$
 declare
   caps text[];
   bucket text;
@@ -535,7 +535,7 @@ create or replace function public.admin_ai_usage_summary_v1(
   p_from timestamptz,
   p_to timestamptz
 ) returns jsonb
-language sql stable security invoker set search_path='' as $$
+language sql security invoker set search_path='' as $$
   select private.admin_ai_usage_summary_v1(p_actor, p_session, p_from, p_to)
 $$;
 
