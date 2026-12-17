@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度总表视觉降噪、子市场小计、改动自动标红、Excel 双向回传与离职人员口径
+
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面升级：采用 11pt 舒适字号、舒展行高、顶部统一单位说明（去除表头重复单位）与窄空白分隔列/子市场前空行留白，统一深炭黑字色、柔绿上季与柔黄手填区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、基础信息列保持紧凑；Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 2 按「甲级（含超甲）→ 乙级 → 产业园 → 北京整体」编排且总计置于板块底部，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。
+- 新增[Excel 回传解析与差异核对](src/components/admin/quarterly-report/importQuarterlyWorkbook.ts)及[导入核对弹窗](src/components/admin/quarterly-report/QuarterlyImportDialog.tsx)，在管理员「全部楼宇」和后台「填报管理」顶部紧邻「导出季度总表」（已移除 `(.xlsx)` 后缀）提供「导入 Excel 更新」：按隐藏项目编号精准匹配存量与未来供应改动（支持业主/物业公司同步回写），自动校验当前开放季度、重算净有效租金/空置率、识别导出后线上并发新提交（默认跳过可勾选覆盖），确认后经管理员代改通道留痕入库。
+- 统一[季报数据模型](src/components/admin/quarterly-report/model.ts)、[全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)与[后台填报管理](src/components/admin/SubmissionManager.tsx)的离职人员口径：仅挂接已离职账号的楼宇归属栏直接展示「已离职人员（英文名）」，且在当季收数进度与催收统计中不计入已分配。
+
 # 未发布 — 12 月 17 日 Colliers AI 问答可读性、查数工作流与交付体验全面重构
 
 - [工具编排](src/features/colliers-ai/server/tools/groups.ts)与[模型输出投影](src/features/colliers-ai/server/tools/index.ts)收窄默认取数范围：`market_trends_and_supply` 无区间默认仅查单季指标、有区间默认仅查走势（不再无故打包 7～10 张无关附表与未来供应），`find_buildings_and_vacancies` 按需查询空置单元，`building_profile_and_compare` 多楼对比默认不拉取空图册；同时过滤模型输入中的工程覆盖列与 0 样本空壳子市场行，显著降低上下文体积并消除复杂走势问答超时崩溃。

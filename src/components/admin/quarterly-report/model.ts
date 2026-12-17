@@ -48,7 +48,51 @@ export interface BuildingAssignmentInput {
   building_id: string;
   user_id: string;
 }
-export interface User { user_id: string; chinese_name?: string | null; full_name?: string | null }
+export interface User {
+  user_id: string;
+  chinese_name?: string | null;
+  full_name?: string | null;
+  is_offboarded?: boolean | null;
+}
+
+export function formatUserDisplayName(
+  user?: Pick<User, 'chinese_name' | 'full_name' | 'is_offboarded'> | null,
+  fallback?: string | null,
+): string {
+  if (user?.is_offboarded) {
+    const label = user.full_name?.trim() || user.chinese_name?.trim() || fallback?.trim() || '';
+    return label ? `已离职人员（${label}）` : '已离职人员';
+  }
+  return user?.chinese_name?.trim() || user?.full_name?.trim() || fallback?.trim() || '';
+}
+
+export function createUserNameResolver(users: readonly User[]) {
+  const byId = new Map<string, User>();
+  const offboardedByName = new Map<string, string>();
+  for (const u of users) {
+    byId.set(u.user_id, u);
+    if (u.is_offboarded) {
+      const formatted = formatUserDisplayName(u);
+      const cn = u.chinese_name?.trim();
+      const en = u.full_name?.trim();
+      if (cn) offboardedByName.set(cn, formatted);
+      if (en) offboardedByName.set(en, formatted);
+    }
+  }
+  const resolve = (userId?: string | null, rawName?: string | null): string => {
+    if (userId) {
+      const u = byId.get(userId);
+      if (u) return formatUserDisplayName(u, rawName);
+    }
+    const trimmed = rawName?.trim() || '';
+    if (trimmed && offboardedByName.has(trimmed)) {
+      return offboardedByName.get(trimmed)!;
+    }
+    return trimmed;
+  };
+  const isOffboarded = (userId?: string | null): boolean => Boolean(userId && byId.get(userId)?.is_offboarded);
+  return { byId, resolve, isOffboarded };
+}
 export type Grade = 'A' | 'B' | 'BP';
 export const GRADES: { key: Grade; label: string }[] = [
   { key: 'A', label: '甲级写字楼' }, { key: 'B', label: '乙级写字楼' }, { key: 'BP', label: '产业园' },
@@ -276,14 +320,18 @@ export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG):
   const yoyRaw = latestRows((input.yoyMetrics ?? []).filter(r => inPeriod(r, yoyTarget)), true);
   const previousByBuilding = new Map(prior.map(r => [r.building_id, r]));
   const buildingById = new Map(input.buildings.map(b => [b.id, b]));
-  const userById = new Map(input.users.map(u => [u.user_id, u.chinese_name || u.full_name || u.user_id]));
-  const assignedNamesByBuilding = new Map<string, string[]>();
+  const userResolver = createUserNameResolver(input.users);
+  const activeAssignedByBuilding = new Map<string, string[]>();
+  const offboardedAssignedByBuilding = new Map<string, string[]>();
   for (const a of input.assignments ?? []) {
     if (!a.building_id || !a.user_id) continue;
-    const name = userById.get(a.user_id) || a.user_id;
-    const list = assignedNamesByBuilding.get(a.building_id) ?? [];
+    const name = userResolver.resolve(a.user_id, a.user_id);
+    const targetMap = userResolver.isOffboarded(a.user_id)
+      ? offboardedAssignedByBuilding
+      : activeAssignedByBuilding;
+    const list = targetMap.get(a.building_id) ?? [];
     if (!list.includes(name)) list.push(name);
-    assignedNamesByBuilding.set(a.building_id, list);
+    targetMap.set(a.building_id, list);
   }
   const detail = (source: MetricRow, compare: boolean, vacancyUnit: 'percent' | 'ratio' = 'percent'): Detail => {
     const b = buildingById.get(source.building_id), grade = gradeOf(b?.grade);
@@ -302,11 +350,17 @@ export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG):
     if (!b) checks.push('楼宇资料缺失');
     else if (!grade) checks.push('楼宇类型未分类');
     if (!b?.submarket?.trim()) checks.push('子市场未分类');
+    const submitter =
+      userResolver.resolve(source.owner_user_id, source.owner_user_name)
+      || (source.submission_source === 'admin_override'
+        ? '未分配'
+        : userResolver.resolve(source.user_id, source.user_name));
+    const operator =
+      userResolver.resolve(source.actual_operator_id, source.actual_operator_name)
+      || userResolver.resolve(source.user_id, source.user_name);
     return { source, name: b?.name || source.building_id, grade, gradeRaw: rawGradeLabel(b?.grade),
       category: GRADES.find(g => g.key === grade)?.label ?? '未分类',
-      submarket: b?.submarket?.trim() || '未分类', submitter: source.owner_user_name || userById.get(source.owner_user_id ?? '') ||
-        (source.submission_source === 'admin_override' ? '未分配' : userById.get(source.user_id ?? '') || source.user_name || ''),
-      operator: source.actual_operator_name || userById.get(source.actual_operator_id ?? '') || source.user_name || userById.get(source.user_id ?? '') || '',
+      submarket: b?.submarket?.trim() || '未分类', submitter, operator,
       warnings,
       order: b?.sort_order ?? 0, values, previous: previousRow, previousValues, checks };
   };
@@ -334,10 +388,13 @@ export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG):
       finite(b?.leasable_area),
     ];
     const totalArea = areaCandidates.find((n): n is number => n !== null && n > 0) ?? null;
-    const assignedList = assignedNamesByBuilding.get(buildingId);
-    const responsible = assignedList?.length
-      ? assignedList.join('、')
-      : (currentDetail?.submitter || '未分配');
+    const activeAssigned = activeAssignedByBuilding.get(buildingId);
+    const offboardedAssigned = offboardedAssignedByBuilding.get(buildingId);
+    const responsible = activeAssigned?.length
+      ? activeAssigned.join('、')
+      : offboardedAssigned?.length
+        ? offboardedAssigned.join('、')
+        : (currentDetail?.submitter || '未分配');
     return {
       buildingId,
       name: currentDetail?.name || b?.name || buildingId,
@@ -434,13 +491,41 @@ export function futureRows(period: Period, projects: SupplyProject[], submission
   const current = latestRows(submissions.filter(s => s.record_year === period.year && s.record_quarter === period.quarter)
     .map(s => ({ ...s, building_id: s.future_supply_id })));
   const latest = new Map(current.map(s => [s.building_id, s]));
-  const people = new Map(users.map(u => [u.user_id, u.chinese_name || u.full_name]));
-  const assigned = new Map(assignments.map(a => [a.future_supply_id, people.get(a.user_id) || a.user_name]));
+  const userResolver = createUserNameResolver(users);
+  const activeAssigned = new Map<string, string[]>();
+  const offboardedAssigned = new Map<string, string[]>();
+  for (const a of assignments) {
+    if (!a.future_supply_id || !a.user_id) continue;
+    const name = userResolver.resolve(a.user_id, a.user_name);
+    if (!name) continue;
+    const targetMap = userResolver.isOffboarded(a.user_id) ? offboardedAssigned : activeAssigned;
+    const list = targetMap.get(a.future_supply_id) ?? [];
+    if (!list.includes(name)) list.push(name);
+    targetMap.set(a.future_supply_id, list);
+  }
   return projects.filter(p => (p.quarterly_reporting_enabled !== false || latest.has(p.id)) && (!p.is_entered_market || latest.has(p.id) ||
     (Number(p.launch_year) === period.year && Number(String(p.launch_quarter ?? '').replace(/^Q/i,'')) === period.quarter)))
     .map(p => {
       const submission = latest.get(p.id);
-      return { ...p, submission, responsible: submission?.owner_user_name || assigned.get(p.id) ||
-        (submission?.submission_source !== 'admin_override' && submission?.user_name) || '未分配' };
+      const normalizedSubmission = submission
+        ? {
+            ...submission,
+            owner_user_name: userResolver.resolve(submission.owner_user_id, submission.owner_user_name) || submission.owner_user_name,
+            actual_operator_name: userResolver.resolve(submission.actual_operator_id, submission.actual_operator_name) || submission.actual_operator_name,
+            user_name: userResolver.resolve(submission.user_id, submission.user_name) || submission.user_name,
+          }
+        : undefined;
+      const activeNames = activeAssigned.get(p.id);
+      const offboardedNames = offboardedAssigned.get(p.id);
+      const fromSubmission = normalizedSubmission
+        ? (normalizedSubmission.owner_user_name
+          || (normalizedSubmission.submission_source !== 'admin_override' ? normalizedSubmission.user_name : ''))
+        : '';
+      const responsible = activeNames?.length
+        ? activeNames.join('、')
+        : offboardedNames?.length
+          ? offboardedNames.join('、')
+          : (fromSubmission || '未分配');
+      return { ...p, submission: normalizedSubmission, responsible };
     }).sort(baselineComparator(orders));
 }
