@@ -13,6 +13,8 @@ import { Check, ChevronDown, ChevronRight, Download, Search, SlidersHorizontal, 
 import { useIsDemo } from '@/src/components/demo';
 import { PageErrorBoundary } from '@/src/components/ErrorBoundary/PageErrorBoundary';
 import { useAppSession } from '@/src/components/SessionProvider';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import type { CompareReadIdentity } from '@/src/services/mapDataClient';
 import { MAX_COMPARE_COMPETITORS } from '@/src/lib/compareReadContract';
@@ -295,6 +297,8 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   },[selectionIds,targetId,loading,detail.loading,missingDetails,error,authorizationError,scope]);
   const competitorCount = selectedRows.length - (target ? 1 : 0);
   const canCompareDifferences = selectedRows.length > 1;
+  const compareTargetName = target?.name ?? params.get('name') ?? undefined;
+  useDocumentTitle(compareTargetName ? [truncateTitleSegment(compareTargetName, 12), '对比'] : ['楼宇对比']);
 
   if (authorizationError) return <div className="flex h-dvh min-h-0 flex-col bg-[var(--cd-color-workspace)]">
     <CompareHeader returnTo={returnTo} backHref={backHref} />
@@ -388,7 +392,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
       : field.kind === 'date' ? ['after', 'before', 'equals', 'between'] : ['contains', 'equals'];
 
   return <div className="flex h-screen h-[100dvh] min-h-0 flex-col bg-[var(--cd-color-workspace)]">
-    <CompareHeader returnTo={returnTo} backHref={backHref} targetName={target?.name ?? params.get('name') ?? undefined}
+    <CompareHeader returnTo={returnTo} backHref={backHref} targetName={compareTargetName}
       competitorCount={competitorCount} pitchProject={pitchProject} caseSubset={pitchProject && params.get('caseSubset') === '1' ? true : undefined}
       pitchSource={allowPitch && !missingDetails && !detail.loading && selectedRows.length ? {
         kind: 'buildings', buildingIds: selectedRows.map(row => row.id), comparison: {

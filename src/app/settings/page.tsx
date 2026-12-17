@@ -8,11 +8,13 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import { useLanguage } from '@/src/i18n/useLanguage';
 import { completePasswordChange, discardPasswordChangeSession, PasswordChangedSessionError } from '@/src/services/passwordChange';
 import { AppHeader, Button, Input, LoadingState, Panel } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 
 import { shareDestination } from '../login/shareDestination';
 
 export default function SettingsPage() {
   const { t } = useLanguage();
+  useDocumentTitle('修改密码');
   const router = useRouter();
   const { session: appSession, status, refreshSession } = useAppSession();
   const userEmail = appSession?.user.email ?? '';

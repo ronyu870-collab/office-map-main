@@ -13,11 +13,14 @@ import { perfStart, perfEnd, perfMark } from '@/src/utils/performanceLogger';
 import { hasPasswordChangeNotice, setPasswordChangeNotice, subscribeToPasswordChangeNotice } from '@/src/services/passwordChangeNotice';
 import { Button, Dialog, IconButton, Input } from '@/src/components/ui';
 import { isEditorialVisualPreview } from '@/src/utils/visualPreview';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { BRAND_TITLE } from '@/src/lib/pageTitle';
 import { shareDestination } from './shareDestination';
 import styles from './login.module.css';
 
 export default function LoginPage() {
   const { t } = useLanguage();
+  useDocumentTitle(['登录', BRAND_TITLE]);
   const editorialPreview = React.useSyncExternalStore(
     React.useCallback(() => () => {}, []),
     () => isEditorialVisualPreview(window.location.href),

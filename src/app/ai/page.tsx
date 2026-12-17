@@ -4,7 +4,7 @@ import { ColliersAiWorkspace } from '@/src/features/colliers-ai/client/ColliersA
 import { ColliersAiErrorBoundary } from '@/src/features/colliers-ai/client/ColliersAiErrorBoundary';
 
 export const dynamic = 'force-dynamic';
-export const metadata: Metadata = { title: 'Colliers AI | 高力国际', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Colliers AI', robots: { index: false, follow: false } };
 
 export default function AiPage() {
   return <PitchHandoffProvider><ColliersAiErrorBoundary><ColliersAiWorkspace /></ColliersAiErrorBoundary></PitchHandoffProvider>;

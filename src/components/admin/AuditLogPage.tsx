@@ -16,6 +16,8 @@ import { AuthAuditLogPanel } from './AuthAuditLogPanel';
 import { AuditQuarterlyEvidence } from './AuditQuarterlyEvidence';
 import { StackingExportHistory } from './StackingExportHistory';
 import { useAuditHealth, type AuditHealth } from './useAuditHealth';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
 import styles from './AuditLogPage.module.css';
 
 const AiAuditWorkspace = dynamic(
@@ -148,6 +150,7 @@ function HealthOverview({ health, error, onDrill }: {
 export function AuditLogPage({ initialView, initialUserId }: { initialView?: string | null; initialUserId?: string | null } = {}) {
   const id = useId();
   const [view, setView] = useState<View>(() => readView(initialView));
+  useDocumentTitle(resolveAdminTitleSegments({ section: 'logs', auditView: view }));
   const [businessMode, setBusinessMode] = useState<BusinessMode>('important');
   const [peopleMode, setPeopleMode] = useState<'auth' | 'changes'>(() => initialView === 'people' && initialUserId ? 'changes' : 'auth');
   const [activityMode, setActivityMode] = useState<'trail' | 'health'>(() => initialView === 'health' ? 'health' : 'trail');

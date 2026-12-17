@@ -24,6 +24,7 @@ import { DataEntryToolbar } from '@/src/components/data-entry/DataEntryToolbar';
 import { SaveStatus } from '@/src/components/data-entry/SaveStatus';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
 import { AppHeader, Badge, Button, Dialog, EmptyState, ErrorState, LoadingState } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import {
   buildQuarterlySubmissionPayload,
   getQuarterlyRowIssues,
@@ -285,6 +286,10 @@ export function QuarterlyUpdateWorkspace() {
   const now = React.useMemo(() => new Date(), []);
   const [submitYear, setSubmitYear] = React.useState(now.getFullYear());
   const [submitQuarter, setSubmitQuarter] = React.useState(Math.ceil((now.getMonth() + 1) / 3));
+  useDocumentTitle(
+    periodReady ? `${submitYear} Q${submitQuarter} 季度填报` : '季度填报',
+    { enabled: !allMode },
+  );
   const formalReadScope = JSON.stringify([draftUserId, submitYear, submitQuarter, requestedScope, userRole, formalRefresh]);
   const formalWriteBlocked = formalLoading || Boolean(formalError) || verifiedFormalScope !== formalReadScope;
   const sourcePeriod = readEditPeriod(searchParams);

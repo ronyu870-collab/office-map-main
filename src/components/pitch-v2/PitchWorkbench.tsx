@@ -13,6 +13,8 @@ import type { PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { pitchOutlinePlanSchema, type OutlineBuildingCandidate, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
 import { isBusinessPitchDeck } from '@/src/lib/pitch-v2/business-slides';
 import type { PitchGenerationOutline, PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import type { RefinePitchRequest, RefinePitchResult } from '@/src/lib/pitch-v2/refine';
 import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import type { PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
@@ -240,6 +242,13 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   const importedHash = useRef('');
   const entry = useRef(draft);
   const { plan, deck, generatedFrom, step, pinnedBuildingIds: pins, aiEvidence: ai, interview } = draft;
+  const activeDeckTitle = !home
+    ? truncateTitleSegment(
+      deck?.title?.trim() || plan?.title?.trim() || (draft.title !== '未命名演示' ? draft.title : ''),
+      14,
+    )
+    : null;
+  useDocumentTitle(activeDeckTitle ? [activeDeckTitle, 'PPT'] : ['PPT Studio']);
   const visibleDrafts = recent.filter(hasDraftContent);
   const busy = Boolean(stage);
   const canResumeDeck = Boolean(deck && draft.matchesPlan);
