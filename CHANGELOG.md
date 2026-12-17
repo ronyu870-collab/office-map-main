@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度总表「仅导出甲级」模式、大类空 3 行留白与导出/回传工作组视觉升级
+
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[导出服务](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)新增 `scope: 'grade_a'` 仅甲级模式：Sheet 1「甲级楼宇最新汇总」仅含甲级（含超甲）楼宇、Sheet 2「市场汇总」仅含甲级板块、省略「未来供应」表、「原始提交记录」仅保留甲级提交；同时将 Sheet 1 与 Sheet 2 各大类（甲级 / 乙级 / 产业园 / 北京整体）之间的留白统一加大至空 3 行。
+- [Excel 回传解析](src/components/admin/quarterly-report/importQuarterlyWorkbook.ts)与[导入核对弹窗](src/components/admin/quarterly-report/QuarterlyImportDialog.tsx)自动识别上传文件是「完整季度总表」还是「仅甲级总表」，仅按实际改动的项目入库，绝不影响未导出大类与未来供应数据。
+- 新增统一视觉组件[Excel 导出与回传工作组](src/components/admin/quarterly-report/QuarterlyExcelActions.tsx)，在前台「季度数据填报」顶部与后台「填报管理」将零散双按钮整合为「导出总表（下拉选全部/仅甲级）｜回传修改表」一体化胶囊控件，显著提升辨识度与操作清晰度。
+
 # 未发布 — 12 月 17 日用户模拟方案 A 升级、用户管理精细化改版与全站字体升级
 
 - **用户模拟（方案 A）**：[权限策略](src/lib/permissions/policy.ts)保持服务端写与消费鉴权 fail-closed，新增目标角色视角评估与原因说明；[主页](src/components/home/HomeWorkspace.tsx)、[Colliers AI](src/features/colliers-ai/client/ColliersAiWorkspace.tsx)、[PPT Studio](src/components/pitch-v2/PitchEntry.tsx)与[租约到期](src/components/intelligence/LeaseExpiryWorkspace.tsx)在模拟态按目标角色真实权限展示入口与只读预览，不消耗额度或读取私人草稿；[租赁成交填报](src/app/lease-submission/page.tsx)与[市场交流](src/components/CommunicationBoard.tsx)同步切为模拟只读并隔离管理员未读提醒；[顶部模拟横幅](src/components/ImpersonationBanner.tsx)角色名统一汉化。

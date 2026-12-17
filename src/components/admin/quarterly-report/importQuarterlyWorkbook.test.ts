@@ -138,6 +138,8 @@ describe('quarterly workbook round-trip import', () => {
     const parsed = await parseQuarterlyWorkbook(editedBytes);
     const analysis = diffQuarterlyWorkbook(parsed, live, period);
 
+    expect(parsed.scope).toBe('all');
+    expect(analysis.scope).toBe('all');
     expect(analysis.scannedStock).toBe(2); // Submarket header row skipped cleanly
     expect(analysis.scannedFuture).toBe(1);
     expect(analysis.candidates).toHaveLength(3);
@@ -197,5 +199,29 @@ describe('quarterly workbook round-trip import', () => {
     expect(() => diffQuarterlyWorkbook(parsed, live, { year: 2026, quarter: 4 })).toThrow(
       /只能导入到当前开放填报的 2026 Q4/,
     );
+  });
+
+  it('auto-detects Grade A only workbooks on import and only diffs Grade A stock edits without touching future supply', async () => {
+    const { period, report, future, live } = fixtureData();
+    const bytes = await reportBytes(report, future, 'grade_a');
+
+    const wb = createWorkbook();
+    await wb.xlsx.load(new Uint8Array(bytes).buffer);
+    expect(wb.getWorksheet('未来供应')).toBeUndefined();
+    const s1 = wb.getWorksheet('甲级楼宇最新汇总')!;
+    s1.getCell('V8').value = 306; // face_rent 270 -> 306
+
+    const editedBytes = new Uint8Array(await wb.xlsx.writeBuffer());
+    const parsed = await parseQuarterlyWorkbook(editedBytes);
+    expect(parsed.scope).toBe('grade_a');
+    expect(parsed.futureRows).toHaveLength(0);
+
+    const analysis = diffQuarterlyWorkbook(parsed, live, period);
+    expect(analysis.scope).toBe('grade_a');
+    expect(analysis.scannedStock).toBe(2);
+    expect(analysis.scannedFuture).toBe(0);
+    expect(analysis.candidates).toHaveLength(1);
+    expect(analysis.candidates[0].id).toBe(IDS.bA);
+    expect(analysis.candidates[0].diffs.map(d => d.field)).toEqual(['face_rent']);
   });
 });

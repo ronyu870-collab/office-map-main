@@ -15,6 +15,7 @@ import {
   SHEET_NAMES,
   STOCK_EDITABLE_COLUMNS,
   WORKBOOK_TEMPLATE_ID,
+  type QuarterlyExportScope,
 } from './workbook';
 import { finite, previousPeriod, type Period } from './model';
 
@@ -37,6 +38,7 @@ export interface ParsedEditableRow {
 
 export interface ParsedQuarterlyWorkbook {
   template: string;
+  scope: QuarterlyExportScope;
   year: number;
   quarter: number;
   capturedAt: string | null;
@@ -122,6 +124,7 @@ export interface ImportCandidateRow {
 
 export interface QuarterlyImportAnalysis {
   period: Period;
+  scope: QuarterlyExportScope;
   capturedAt: string | null;
   scannedStock: number;
   scannedFuture: number;
@@ -197,7 +200,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   const baselineSheet = workbook.getWorksheet(SHEET_NAMES.baseline);
   if (!baselineSheet) {
-    throw new Error('无法识别为本系统导出的季度总表，请先通过「导出季度总表」下载最新版表格后再编辑上传。');
+    throw new Error('无法识别为本系统导出的季度总表，请先通过「导出总表」下载最新版表格后再编辑上传。');
   }
 
   const meta = new Map<string, string>();
@@ -211,11 +214,20 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
   const year = Number(meta.get('year'));
   const quarter = Number(meta.get('quarter'));
   if (template !== WORKBOOK_TEMPLATE_ID || !Number.isInteger(year) || !Number.isInteger(quarter) || quarter < 1 || quarter > 4) {
-    throw new Error('表格缺少版本校验信息或属于旧版模板，请先重新点击「导出季度总表」再编辑上传。');
+    throw new Error('表格缺少版本校验信息或属于旧版模板，请先重新点击「导出总表」再编辑上传。');
   }
 
+  const stockSheetAll = workbook.getWorksheet(SHEET_NAMES.stock);
+  const stockSheetGradeA = workbook.getWorksheet(SHEET_NAMES.stockGradeA);
+  const stockSheet = stockSheetAll ?? stockSheetGradeA;
+  const futureSheet = workbook.getWorksheet(SHEET_NAMES.future);
+  const rawScope = meta.get('scope');
+  const scope: QuarterlyExportScope =
+    rawScope === 'grade_a' || (!rawScope && !futureSheet && Boolean(stockSheetGradeA))
+      ? 'grade_a'
+      : 'all';
+
   const stockRows: ParsedEditableRow[] = [];
-  const stockSheet = workbook.getWorksheet(SHEET_NAMES.stock);
   if (stockSheet) {
     for (let r = 6; r <= stockSheet.rowCount; r++) {
       const row = stockSheet.getRow(r);
@@ -240,7 +252,6 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
   }
 
   const futureRows: ParsedEditableRow[] = [];
-  const futureSheet = workbook.getWorksheet(SHEET_NAMES.future);
   if (futureSheet) {
     for (let r = 14; r <= futureSheet.rowCount; r++) {
       const row = futureSheet.getRow(r);
@@ -265,6 +276,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   return {
     template,
+    scope,
     year,
     quarter,
     capturedAt: meta.get('captured_at') || null,
@@ -442,6 +454,7 @@ export function diffQuarterlyWorkbook(
 
   return {
     period: { year: parsed.year, quarter: parsed.quarter },
+    scope: parsed.scope,
     capturedAt: parsed.capturedAt,
     scannedStock: parsed.stockRows.length,
     scannedFuture: parsed.futureRows.length,

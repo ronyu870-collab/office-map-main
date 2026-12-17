@@ -49,8 +49,11 @@ const SIGNED_INT = '+#,##0;-#,##0;0';
 
 export const WORKBOOK_TEMPLATE_ID = 'colliers-quarterly-unified-v3';
 
+export type QuarterlyExportScope = 'all' | 'grade_a';
+
 export const SHEET_NAMES = {
   stock: '全部楼宇最新汇总',
+  stockGradeA: '甲级楼宇最新汇总',
   summary: '市场汇总',
   future: '未来供应',
   raw: '原始提交记录',
@@ -180,6 +183,7 @@ function buildBaselineSheet(
   report: Report,
   previousLabel: string,
   yoyLabel: string,
+  scope: QuarterlyExportScope = 'all',
 ) {
   const headers = [
     '基准标识', '基准季度', '大类代码', '子市场', '楼宇名称',
@@ -196,6 +200,7 @@ function buildBaselineSheet(
     ['year', report.period.year],
     ['quarter', report.period.quarter],
     ['captured_at', report.capturedAt],
+    ['scope', scope],
   ];
   const totalRows = Math.max(items.length, metaPairs.length);
   const rows: ExcelRow[] = Array.from({ length: totalRows }, (_, i) => {
@@ -270,15 +275,36 @@ function groupStockBySubmarket(items: StockSummaryRow[]): StockBlock[] {
   return blocks;
 }
 
+function filterReportForScope(report: Report, scope: QuarterlyExportScope): Report {
+  if (scope === 'all') return report;
+  const gradeAMarkets = report.markets.filter(m => m.key === 'A');
+  const gradeATotal = gradeAMarkets[0]?.rows.find(r => r.total) ?? report.city;
+  return {
+    ...report,
+    stockSummary: report.stockSummary.filter(r => r.grade === 'A'),
+    latest: report.latest.filter(d => d.grade === 'A'),
+    raw: report.raw.filter(d => d.grade === 'A'),
+    prior: report.prior.filter(d => d.grade === 'A'),
+    yoy: report.yoy.filter(d => d.grade === 'A'),
+    markets: gradeAMarkets,
+    city: gradeATotal,
+  };
+}
+
 function buildStockSummarySheet(
   workbook: ReturnType<typeof createWorkbook>,
   report: Report,
   currentLabel: string,
   previousLabel: string,
   subtitle: string,
+  scope: QuarterlyExportScope = 'all',
 ) {
   const summaryRows = report.stockSummary;
   const blocks = groupStockBySubmarket(summaryRows);
+  const sheetName = scope === 'grade_a' ? SHEET_NAMES.stockGradeA : SHEET_NAMES.stock;
+  const sheetTitle = scope === 'grade_a'
+    ? `${currentLabel} 北京甲级（含超甲）楼宇最新汇总`
+    : `${currentLabel} 北京办公楼存量最新汇总`;
 
   // Clean single-line headers — units stated once cleanly in Row 2 subtitle
   const visibleHeaders: (string | null)[] = [
@@ -320,12 +346,17 @@ function buildStockSummarySheet(
   const entries: SheetEntry[] = [];
   const dataRows: ExcelRow[] = [];
 
+  let prevBlockGrade: Grade | null | undefined;
   for (const block of blocks) {
-    // Blank breathing row ABOVE every submarket block
-    entries.push({ kind: 'spacer' });
-    const blankRow: (string | number | null)[] = Array(allHeaders.length).fill(null);
-    blankRow[57] = 'E';
-    dataRows.push(blankRow);
+    // 1 blank row between submarkets within the same grade; 3 blank rows across major grades (甲级 / 乙级 / 产业园)
+    const spacerCount = prevBlockGrade !== undefined && prevBlockGrade !== block.grade ? 3 : 1;
+    for (let s = 0; s < spacerCount; s++) {
+      entries.push({ kind: 'spacer' });
+      const blankRow: (string | number | null)[] = Array(allHeaders.length).fill(null);
+      blankRow[57] = 'E';
+      dataRows.push(blankRow);
+    }
+    prevBlockGrade = block.grade;
 
     const summaryRowNum = 6 + dataRows.length;
     const startRow = summaryRowNum + 1;
@@ -486,9 +517,9 @@ function buildStockSummarySheet(
 
   const sheet = addSheet(
     workbook,
-    SHEET_NAMES.stock,
+    sheetName,
     [
-      [`${currentLabel} 北京办公楼存量最新汇总`],
+      [sheetTitle],
       [`单位：租金与物业费 元/㎡/月 · 面积 ㎡ · 免租期 月 · 空置率变化 百分点(pp)   ｜   ${subtitle}   ｜   在跟 ${summaryRows.length} 栋（已交 ${report.latest.length} 栋）   ｜   改格自动标红`],
       [],
       Array(allHeaders.length).fill(null),
@@ -881,7 +912,7 @@ function buildStockSummarySheet(
   }
 
   configurePrintSheet(sheet);
-  return { sheet, bodyRowCount: dataRows.length };
+  return { sheet, sheetName, bodyRowCount: dataRows.length };
 }
 
 function buildMarketSummarySheet(
@@ -891,8 +922,10 @@ function buildMarketSummarySheet(
   previousLabel: string,
   yoyLabel: string,
   subtitle: string,
+  stockSheetName: string,
   stockBodyRowCount: number,
   baselineRowCount: number,
+  scope: QuarterlyExportScope = 'all',
 ) {
   // 18 cols (A..R) with 3 narrow pure-white blank spacer columns at F(6), J(10), N(14)
   // Order: Grade A FIRST -> Grade B -> Business Park -> Beijing Overall at bottom
@@ -926,7 +959,7 @@ function buildMarketSummarySheet(
   ];
 
   const rows: ExcelRow[] = [
-    [`${currentLabel} 北京办公楼市场汇总`],
+    [scope === 'grade_a' ? `${currentLabel} 北京甲级（含超甲）市场汇总` : `${currentLabel} 北京办公楼市场汇总`],
     [`单位：净有效租金 元/㎡/月 · 面积与净吸纳量 ㎡ · 空置率变化 百分点(pp)   ｜   ${subtitle}`],
     [METHOD_NOTE],
     [],
@@ -950,19 +983,22 @@ function buildMarketSummarySheet(
     BP: '产业园合计',
   };
 
-  // Grade A first, then Grade B, then Business Park, then Beijing Overall at bottom
-  const sections = [
-    ...report.markets.map(g => {
-      const subRows = g.rows.filter(r => !r.total);
-      const totalRow = g.rows.find(r => r.total);
-      return {
-        key: g.key as string | null,
-        label: g.key === 'A' ? gradeLabels.A : g.label,
-        rows: totalRow ? [...subRows, totalRow] : subRows,
-      };
-    }),
-    { key: null as string | null, label: '北京全城整体', rows: [report.city] },
-  ];
+  // Grade A first, then Grade B, then Business Park, then Beijing Overall at bottom (or Grade A only when scope === 'grade_a')
+  const marketSections = report.markets.map(g => {
+    const subRows = g.rows.filter(r => !r.total);
+    const totalRow = g.rows.find(r => r.total);
+    return {
+      key: g.key as string | null,
+      label: g.key === 'A' ? gradeLabels.A : g.label,
+      rows: totalRow ? [...subRows, totalRow] : subRows,
+    };
+  });
+  const sections = scope === 'grade_a'
+    ? marketSections
+    : [
+        ...marketSections,
+        { key: null as string | null, label: '北京全城整体', rows: [report.city] },
+      ];
 
   sections.forEach((section, secIdx) => {
     const secRow = rows.length + 1;
@@ -1012,11 +1048,11 @@ function buildMarketSummarySheet(
     });
 
     if (secIdx < sections.length - 1) {
-      // 2 generous blank breathing rows between market sections
-      blankRows.push(rows.length + 1);
-      rows.push([]);
-      blankRows.push(rows.length + 1);
-      rows.push([]);
+      // 3 generous blank breathing rows between major market sections
+      for (let b = 0; b < 3; b++) {
+        blankRows.push(rows.length + 1);
+        rows.push([]);
+      }
     }
   });
 
@@ -1099,7 +1135,7 @@ function buildMarketSummarySheet(
     }
   }
 
-  const s1Name = SHEET_NAMES.stock;
+  const s1Name = stockSheetName;
   const refName = SHEET_NAMES.baseline;
   const s1Start = 6;
   const s1End = 5 + stockBodyRowCount;
@@ -1668,6 +1704,7 @@ function buildRawAuditSheet(
   futureSupply: FutureSupplyReport | undefined,
   currentLabel: string,
   subtitle: string,
+  scope: QuarterlyExportScope = 'all',
 ) {
   // 21 cols (A..U) with 2 narrow blank spacer cols at E(5) and N(14)
   const headers: (string | null)[] = [
@@ -1693,12 +1730,14 @@ function buildRawAuditSheet(
     ];
   });
 
-  const futureById = new Map((futureSupply?.rows ?? []).map(p => [p.id, p]));
-  const futureOrder = new Map((futureSupply?.rows ?? []).map((p, i) => [p.id, i]));
-  const sortedFutureSubs = [...(futureSupply?.submissions ?? [])].sort(
-    (a, b) => (futureOrder.get(a.future_supply_id) ?? Infinity) - (futureOrder.get(b.future_supply_id) ?? Infinity)
-      || b.created_at.localeCompare(a.created_at),
-  );
+  const futureById = new Map((scope === 'all' ? futureSupply?.rows ?? [] : []).map(p => [p.id, p]));
+  const futureOrder = new Map((scope === 'all' ? futureSupply?.rows ?? [] : []).map((p, i) => [p.id, i]));
+  const sortedFutureSubs = scope === 'all'
+    ? [...(futureSupply?.submissions ?? [])].sort(
+        (a, b) => (futureOrder.get(a.future_supply_id) ?? Infinity) - (futureOrder.get(b.future_supply_id) ?? Infinity)
+          || b.created_at.localeCompare(a.created_at),
+      )
+    : [];
   const futureRawRows: ExcelRow[] = sortedFutureSubs.map(s => {
     const p = futureById.get(s.future_supply_id);
     const rate = finite(s.vacancy_rate);
@@ -1716,12 +1755,15 @@ function buildRawAuditSheet(
     ];
   });
 
+  const rawTitle = scope === 'grade_a'
+    ? `${currentLabel} 甲级（含超甲）原始提交记录`
+    : `${currentLabel} 全部原始提交记录（存量 + 未来供应）`;
   const allRows = [...stockRawRows, ...futureRawRows];
   const sheet = addSheet(
     workbook,
     SHEET_NAMES.raw,
     [
-      [`${currentLabel} 全部原始提交记录（存量 + 未来供应）`],
+      [rawTitle],
       [`单位：面积 ㎡ · 租金与物业费 元/㎡/月 · 免租期 月   ｜   ${subtitle}   ｜   共 ${allRows.length} 条历史提交版本（用于审计与溯源）`],
       [],
       Array(headers.length).fill(null),
@@ -1837,13 +1879,21 @@ function buildRawAuditSheet(
  * Post-processes the generated XLSX XML to hide AutoFilter dropdown arrows on narrow blank spacer columns
  * using standard ECMA-376 <filterColumn colId="..." hiddenButton="1"/>.
  */
-async function hideSpacerAutoFilterButtons(bytes: Uint8Array): Promise<Uint8Array> {
+async function hideSpacerAutoFilterButtons(
+  bytes: Uint8Array,
+  scope: QuarterlyExportScope = 'all',
+): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(bytes);
-  const sheetSpacers: Record<string, ReadonlySet<number>> = {
-    'xl/worksheets/sheet1.xml': STOCK_SPACER_COLS,
-    'xl/worksheets/sheet3.xml': FUTURE_SPACER_COLS,
-    'xl/worksheets/sheet4.xml': RAW_SPACER_COLS,
-  };
+  const sheetSpacers: Record<string, ReadonlySet<number>> = scope === 'grade_a'
+    ? {
+        'xl/worksheets/sheet1.xml': STOCK_SPACER_COLS,
+        'xl/worksheets/sheet3.xml': RAW_SPACER_COLS,
+      }
+    : {
+        'xl/worksheets/sheet1.xml': STOCK_SPACER_COLS,
+        'xl/worksheets/sheet3.xml': FUTURE_SPACER_COLS,
+        'xl/worksheets/sheet4.xml': RAW_SPACER_COLS,
+      };
   for (const [entryPath, spacers] of Object.entries(sheetSpacers)) {
     const file = zip.file(entryPath);
     if (!file) continue;
@@ -1863,44 +1913,65 @@ async function hideSpacerAutoFilterButtons(bytes: Uint8Array): Promise<Uint8Arra
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
-export function buildUnifiedWorkbook(report: Report, futureSupply?: FutureSupplyReport) {
+export function buildUnifiedWorkbook(
+  report: Report,
+  futureSupply?: FutureSupplyReport,
+  scope: QuarterlyExportScope = 'all',
+) {
+  const scopedReport = filterReportForScope(report, scope);
   const workbook = createWorkbook();
-  const currentLabel = periodLabel(report.period);
-  const previousLabel = periodLabel(report.previous);
-  const yoyLabel = periodLabel(report.yoyPeriod);
-  const subtitle = '截至 ' + snapshotLabel(report.capturedAt) + '（北京时间）';
+  const currentLabel = periodLabel(scopedReport.period);
+  const previousLabel = periodLabel(scopedReport.previous);
+  const yoyLabel = periodLabel(scopedReport.yoyPeriod);
+  const subtitle = '截至 ' + snapshotLabel(scopedReport.capturedAt) + '（北京时间）';
 
-  const stockSheet = buildStockSummarySheet(workbook, report, currentLabel, previousLabel, subtitle);
-  const baseline = { rowCount: report.prior.length + report.yoy.length };
+  const stockSheet = buildStockSummarySheet(workbook, scopedReport, currentLabel, previousLabel, subtitle, scope);
+  const baseline = { rowCount: scopedReport.prior.length + scopedReport.yoy.length };
   buildMarketSummarySheet(
     workbook,
-    report,
+    scopedReport,
     currentLabel,
     previousLabel,
     yoyLabel,
     subtitle,
+    stockSheet.sheetName,
     stockSheet.bodyRowCount,
     baseline.rowCount,
+    scope,
   );
-  buildFutureSupplySheet(workbook, futureSupply, report.period, subtitle);
-  buildRawAuditSheet(workbook, report, futureSupply, currentLabel, subtitle);
-  buildBaselineSheet(workbook, report, previousLabel, yoyLabel);
+  if (scope === 'all') {
+    buildFutureSupplySheet(workbook, futureSupply, scopedReport.period, subtitle);
+  }
+  buildRawAuditSheet(workbook, scopedReport, scope === 'all' ? futureSupply : undefined, currentLabel, subtitle, scope);
+  buildBaselineSheet(workbook, scopedReport, previousLabel, yoyLabel, scope);
 
-  workbook.title = `${currentLabel} 季度总表`;
-  workbook.created = new Date(report.capturedAt);
+  workbook.title = scope === 'grade_a' ? `${currentLabel} 甲级季度总表` : `${currentLabel} 季度总表`;
+  workbook.created = new Date(scopedReport.capturedAt);
   workbook.views = [{ x: 0, y: 0, width: 24000, height: 14000, firstSheet: 0, activeTab: 0, visibility: 'visible' }];
   return { workbook };
 }
 
-export function buildWorkbook(report: Report, futureSupply?: FutureSupplyReport) {
-  return buildUnifiedWorkbook(report, futureSupply);
+export function buildWorkbook(
+  report: Report,
+  futureSupply?: FutureSupplyReport,
+  scope: QuarterlyExportScope = 'all',
+) {
+  return buildUnifiedWorkbook(report, futureSupply, scope);
 }
 
-export async function unifiedWorkbookBytes(report: Report, futureSupply?: FutureSupplyReport): Promise<Uint8Array> {
-  const raw = await workbookBytes(buildUnifiedWorkbook(report, futureSupply).workbook);
-  return hideSpacerAutoFilterButtons(raw);
+export async function unifiedWorkbookBytes(
+  report: Report,
+  futureSupply?: FutureSupplyReport,
+  scope: QuarterlyExportScope = 'all',
+): Promise<Uint8Array> {
+  const raw = await workbookBytes(buildUnifiedWorkbook(report, futureSupply, scope).workbook);
+  return hideSpacerAutoFilterButtons(raw, scope);
 }
 
-export async function reportBytes(report: Report, futureSupply?: FutureSupplyReport): Promise<Uint8Array> {
-  return unifiedWorkbookBytes(report, futureSupply);
+export async function reportBytes(
+  report: Report,
+  futureSupply?: FutureSupplyReport,
+  scope: QuarterlyExportScope = 'all',
+): Promise<Uint8Array> {
+  return unifiedWorkbookBytes(report, futureSupply, scope);
 }

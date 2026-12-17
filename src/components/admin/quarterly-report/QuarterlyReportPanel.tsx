@@ -4,11 +4,12 @@ import styles from './market.module.css';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/client';
 import * as React from 'react';
-import { Download, RotateCcw } from 'lucide-react';
 import { Button } from '@/src/components/ui';
 import { useSubmissionRead, type useSubmissionPeriod } from '../useSubmissionRead';
 import { loadReport } from './data';
 import { exportUnifiedQuarterlyWorkbook } from './exportQuarterlyWorkbook';
+import { QuarterlyExcelActions } from './QuarterlyExcelActions';
+import type { QuarterlyExportScope } from './workbook';
 import { formatNumber, formatRate, METHOD_NOTE, periodLabel, snapshotLabel, type Aggregate, type Report } from './model';
 
 type PeriodControl = ReturnType<typeof useSubmissionPeriod>;
@@ -201,7 +202,7 @@ export function QuarterlyReportPanel({
   const exporting = exportState.key === key && exportState.busy;
   const error = exportState.key === key ? exportState.error : undefined;
 
-  async function handleExport() {
+  async function handleExport(scope: QuarterlyExportScope = 'all') {
     const report = read.data;
     if (!report || read.loading || read.error || busyKey.current === key) return;
     const request = ++generation.current;
@@ -210,6 +211,7 @@ export function QuarterlyReportPanel({
     try {
       await exportUnifiedQuarterlyWorkbook({
         period: { year, quarter },
+        scope,
         config,
         report,
         isCurrent: () => generation.current === request,
@@ -257,16 +259,12 @@ export function QuarterlyReportPanel({
             刷新
           </Button>
           {!hideExportButton ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => void handleExport()}
-              disabled={!read.data || read.loading || !!read.error || exporting}
-              className="gap-1.5"
-            >
-              {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-              {exporting ? '正在导出…' : '导出季度总表'}
-            </Button>
+            <QuarterlyExcelActions
+              exportOnly
+              onExport={handleExport}
+              exporting={exporting}
+              exportDisabled={!read.data || read.loading || !!read.error}
+            />
           ) : null}
         </div>
       </div>

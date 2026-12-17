@@ -171,9 +171,10 @@ describe('admin submission UI regressions', () => {
     expect(mock.rawColumns.mock.lastCall?.[0][0]).toMatchObject({ field: 'building_id', pinned: 'left', lockPinned: true });
     expect(mock.rawColumns.mock.lastCall?.[0].reduce((width, column) => width + (column.width ?? 0), 0)).toBeLessThan(1750);
 
-    const exportBtn = screen.getByRole('button', { name: '导出季度总表' });
+    const exportBtn = screen.getByRole('button', { name: /导出总表/ });
     await waitFor(() => expect(exportBtn).not.toBeDisabled());
     fireEvent.click(exportBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));
     expect(mock.report).toHaveBeenCalledTimes(1);
     expect(mock.report.mock.calls[0][0].raw).toHaveLength(1107);
@@ -522,7 +523,7 @@ it('filters the actual record query by admin source and resets it when unchecked
   render(<SubmissionManager />);
   fireEvent.click(screen.getByRole('tab', { name: '核查与发布' }));
   fireEvent.click(screen.getByRole('tab', { name: '提交流水与修改痕迹' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: /导出季度总表/ })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: /导出总表/ })).toBeEnabled());
   const toggle = screen.getByRole('checkbox', { name: '仅看管理员改过的记录' });
   const last = () => mock.queries.filter(q => q.table === 'quarterly_submissions').at(-1)?.filters;
   fireEvent.click(toggle);

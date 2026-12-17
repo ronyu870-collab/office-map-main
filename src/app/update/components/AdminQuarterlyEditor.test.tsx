@@ -156,8 +156,14 @@ describe('AdminQuarterlyEditor workbench', () => {
   it('triggers unified Excel export directly from the admin header', async () => {
     render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
     await screen.findByText('国贸一期');
-    fireEvent.click(screen.getByRole('button', { name: '导出季度总表' }));
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(mockState.exportMock).toHaveBeenCalledTimes(1));
-    expect(mockState.exportMock.mock.calls[0][0]).toMatchObject({ period: { year: 2026, quarter: 4 } });
+    expect(mockState.exportMock.mock.calls[0][0]).toMatchObject({ period: { year: 2026, quarter: 4 }, scope: 'all' });
+
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /仅导出甲级/ }));
+    await waitFor(() => expect(mockState.exportMock).toHaveBeenCalledTimes(2));
+    expect(mockState.exportMock.mock.calls[1][0]).toMatchObject({ period: { year: 2026, quarter: 4 }, scope: 'grade_a' });
   });
 });

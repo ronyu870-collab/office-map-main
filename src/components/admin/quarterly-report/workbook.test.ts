@@ -125,9 +125,9 @@ describe('unified quarterly Excel workbook', () => {
     expect(s1.getCell('AG4').value).toBe('填报与留痕');
     expect(s1.getCell('AL5').value).toBe('本表修改');
 
-    // 5 header rows + 3 blank spacer rows + 3 submarket summary headers + 4 building rows = 15
-    expect(s1.rowCount).toBe(15);
-    expect(s1.getCell('BF6').value).toBe('E'); // blank spacer row above CBD
+    // 5 header rows + (1 + 3 + 3) blank spacer rows across Grade A / B / BP + 3 submarket summary headers + 4 building rows = 19
+    expect(s1.rowCount).toBe(19);
+    expect(s1.getCell('BF6').value).toBe('E'); // 1 blank row above CBD (first block)
     expect(s1.getCell('B7').value).toBe('CBD（甲级）');
     expect(s1.getCell('BF7').value).toBe('S');
     expect(s1.getCell('G7').result).toBe(300); // 100 + 200
@@ -135,12 +135,26 @@ describe('unified quarterly Excel workbook', () => {
     expect(s1.getCell('F8').value).toBe(2018); // numeric year
     expect(s1.getCell('J9').value).toBe('已离职人员（Ming Lu）');
     expect(s1.getCell('AG9').value).toBe('未提交');
+    // 3 blank rows between Grade A (row 9) and Grade B (row 13 submarket header)
+    expect(s1.getCell('BF10').value).toBe('E');
+    expect(s1.getCell('BF11').value).toBe('E');
+    expect(s1.getCell('BF12').value).toBe('E');
+    expect(s1.getCell('B13').value).toBe('金融街（乙级）');
+    // 3 blank rows between Grade B (row 14) and BP (row 18 submarket header)
+    expect(s1.getCell('BF15').value).toBe('E');
+    expect(s1.getCell('BF16').value).toBe('E');
+    expect(s1.getCell('BF17').value).toBe('E');
+    expect(s1.getCell('B18').value).toBe('上地（产业园）');
 
-    // Sheet 2 puts Grade A FIRST at top, with Grade A total at bottom of Grade A block, then B, then BP, then Beijing overall at bottom
+    // Sheet 2 puts Grade A FIRST at top, with Grade A total at bottom of Grade A block, separated by 3 blank rows
     const s2 = workbook.getWorksheet('市场汇总')!;
     expect(s2.getCell('A5').value).toBe('甲级（含超甲）');
     expect(s2.getCell('A7').value).toBe('CBD');
     expect(s2.getCell('A8').value).toBe('甲级合计');
+    expect(s2.getCell('A9').value).toBeNull();
+    expect(s2.getCell('A10').value).toBeNull();
+    expect(s2.getCell('A11').value).toBeNull();
+    expect(s2.getCell('A12').value).toBe('乙级写字楼');
 
     // Sheet 3 uses continuous numbering 1, 2... starting at row 14 and formats offboarded owner
     const s3 = workbook.getWorksheet('未来供应')!;
@@ -217,10 +231,10 @@ describe('unified quarterly Excel workbook', () => {
   it('handles no current submissions without inventing current values or changes', () => {
     const { workbook } = buildUnifiedWorkbook(sample(true), sampleFuture());
     const s1 = workbook.getWorksheet('全部楼宇最新汇总')!;
-    expect(s1.rowCount).toBe(15);
+    expect(s1.rowCount).toBe(19);
     expect(s1.getCell('X7').result).toBe(''); // CBD submarket summary stays blank, never 0 or -100%
     expect(s1.getCell('AB7').result).toBe('');
-    for (let r = 6; r <= 15; r++) {
+    for (let r = 6; r <= 19; r++) {
       if (s1.getCell(`BF${r}`).value === 'B') {
         expect(s1.getCell(`AG${r}`).value).toBe('未提交');
         expect(s1.getCell(`X${r}`).result).toBe('');
@@ -233,6 +247,50 @@ describe('unified quarterly Excel workbook', () => {
     }
     expect(s2.getCell(`B${cityRow}`).value).toBe(0);
     expect(s2.getCell(`K${cityRow}`).result).toBe('');
+  });
+
+  it('exports Grade A only workbook with Grade A stock, Grade A summary only, no future supply sheet, and Grade A raw submissions only', async () => {
+    const { workbook } = buildUnifiedWorkbook(sample(), sampleFuture(), 'grade_a');
+    expect(workbook.worksheets.map(s => [s.name, s.state])).toEqual([
+      ['甲级楼宇最新汇总', 'visible'],
+      ['市场汇总', 'visible'],
+      ['原始提交记录', 'visible'],
+      ['基准期参考', 'hidden'],
+    ]);
+    expect(workbook.getWorksheet('未来供应')).toBeUndefined();
+
+    const s1 = workbook.getWorksheet('甲级楼宇最新汇总')!;
+    // 5 header + 1 spacer + 1 submarket (CBD) + 2 Grade A/P buildings = 9
+    expect(s1.rowCount).toBe(9);
+    expect(s1.getCell('B7').value).toBe('CBD（甲级）');
+    expect(s1.getCell('B8').value).toBe('测试楼宇甲');
+    expect(s1.getCell('B9').value).toBe('未交楼宇丁');
+
+    const s2 = workbook.getWorksheet('市场汇总')!;
+    expect(s2.rowCount).toBe(8);
+    expect(s2.getCell('A5').value).toBe('甲级（含超甲）');
+    expect(s2.getCell('A7').value).toBe('CBD');
+    expect(s2.getCell('A8').value).toBe('甲级合计');
+    expect(s2.getCell('D8').formula).toContain("'甲级楼宇最新汇总'!");
+    expect(s2.getCell('D8').result).toBe(300);
+
+    const raw = workbook.getWorksheet('原始提交记录')!;
+    // 5 header + 2 Grade A raw submissions only (no Grade B, no BP, no future supply)
+    expect(raw.rowCount).toBe(7);
+    expect(raw.getCell('A6').value).toBe('存量楼宇');
+    expect(raw.getCell('B6').value).toBe('测试楼宇甲');
+    expect(raw.getCell('B7').value).toBe('测试楼宇甲');
+
+    const ref = workbook.getWorksheet('基准期参考')!;
+    expect(ref.getCell('O6').value).toBe('scope');
+    expect(ref.getCell('P6').value).toBe('grade_a');
+
+    const bytes = await reportBytes(sample(), sampleFuture(), 'grade_a');
+    const zip = await JSZip.loadAsync(new Uint8Array(bytes));
+    const sheet1Xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    const sheet3Xml = await zip.file('xl/worksheets/sheet3.xml')!.async('string');
+    expect(sheet1Xml).toContain('hiddenButton="1"');
+    expect(sheet3Xml).toContain('hiddenButton="1"');
   });
 
   it('round-trips independently copied XLSX bytes and validates XML, hidden spacer filter buttons, styles, panes, formulas, and conditional formatting', async () => {
