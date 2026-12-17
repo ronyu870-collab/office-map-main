@@ -12,7 +12,7 @@ export async function generateMetadata({
   const raw = Array.isArray(edition) ? edition[0] : edition;
   const period = formatEditionLabel(raw);
   return {
-    title: period ? `${period} 季度研究` : '北京写字楼季度研究',
+    title: period ? `${period} 季度研究` : '季度研究',
     robots: { index: false, follow: false },
   };
 }

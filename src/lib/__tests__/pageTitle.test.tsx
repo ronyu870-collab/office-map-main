@@ -46,19 +46,11 @@ vi.mock('@/src/lib/pitch-shared/workspace/sharing-v2', () => ({
 }));
 
 function renderRouteTitle(title: unknown): string {
+  if (typeof title === 'string') return title;
   if (typeof title === 'object' && title && 'absolute' in title && typeof (title as { absolute?: unknown }).absolute === 'string') {
     return (title as { absolute: string }).absolute;
   }
-  const template = typeof rootMetadata.title === 'object' && rootMetadata.title && 'template' in rootMetadata.title
-    ? rootMetadata.title.template
-    : null;
-  const fallback = typeof rootMetadata.title === 'object' && rootMetadata.title && 'default' in rootMetadata.title
-    ? rootMetadata.title.default
-    : BRAND_TITLE;
-  if (typeof title === 'string' && template) {
-    return template.replace('%s', title);
-  }
-  return fallback;
+  return typeof rootMetadata.title === 'string' ? rootMetadata.title : BRAND_TITLE;
 }
 
 function TitleProbe({ segments, enabled = true }: { segments: readonly (string | null | undefined)[]; enabled?: boolean }) {
@@ -73,12 +65,13 @@ afterEach(() => {
 });
 
 describe('pageTitle helpers', () => {
-  it('formats single and nested segments with Colliers Beijing brand suffix', () => {
+  it('formats concise titles without appending a default brand suffix', () => {
     expect(formatDocumentTitle()).toBe('Colliers Beijing');
-    expect(formatDocumentTitle('主页')).toBe('主页 | Colliers Beijing');
-    expect(formatDocumentTitle('楼宇档案', '管理平台')).toBe('楼宇档案 · 管理平台 | Colliers Beijing');
-    expect(formatDocumentTitle('Colliers Beijing', '主页', '主页', null, '  ')).toBe('主页 | Colliers Beijing');
-    expect(formatTitleSegment('提词屏', 'PPT Studio')).toBe('提词屏 · PPT Studio');
+    expect(formatDocumentTitle('市场地图')).toBe('市场地图');
+    expect(formatDocumentTitle('楼宇档案', '管理平台')).toBe('楼宇档案 · 管理平台');
+    expect(formatDocumentTitle('主页', BRAND_TITLE)).toBe('主页 · Colliers Beijing');
+    expect(formatDocumentTitle('主页', '主页', null, '  ')).toBe('主页');
+    expect(formatTitleSegment('提词屏', 'PPT')).toBe('提词屏 · PPT');
   });
 
   it('truncates long dynamic titles cleanly and formats quarterly edition labels', () => {
@@ -89,95 +82,95 @@ describe('pageTitle helpers', () => {
     expect(formatEditionLabel(null)).toBeNull();
   });
 
-  it('resolves every admin section, tab, legacy alias and sub-view under 管理平台', () => {
+  it('resolves every admin section, tab, legacy alias and sub-view concisely under 管理平台', () => {
     expect(resolveAdminTitleSegments({})).toEqual(['收数总览', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'submissions', tab: 'review' })).toEqual(['核查与发布', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'users' })).toEqual(['用户与权限', '管理平台']);
-    expect(resolveAdminTitleSegments({ section: 'buildings-materials', tab: 'pipeline' })).toEqual(['准入市清单', '管理平台']);
-    expect(resolveAdminTitleSegments({ section: 'oss' })).toEqual(['资料与知识库', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'buildings-materials', tab: 'pipeline' })).toEqual(['准入市', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'oss' })).toEqual(['资料库', '管理平台']);
     expect(resolveAdminTitleSegments({ filter: 'missing_coords' })).toEqual(['楼宇档案', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'settings' })).toEqual(['系统设置', '管理平台']);
-    expect(resolveAdminTitleSegments({ section: 'logs', auditView: 'ai' })).toEqual(['AI 使用审计', '管理平台']);
-    expect(resolveAdminTitleSegments({ section: 'ai-management', aiTab: '路由策略' })).toEqual(['AI 路由策略', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'logs', auditView: 'ai' })).toEqual(['AI 审计', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'ai-management', aiTab: '路由策略' })).toEqual(['AI 路由', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'operations', tab: 'notice' })).toEqual(['首页公告', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'operations', tab: 'pitch-shares' })).toEqual(['分享预约', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'database', tab: 'display-overrides' })).toEqual(['显示覆盖', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'pm', tab: 'roadmap' })).toEqual(['项目总览', '管理平台']);
   });
 });
 
 describe('route metadata coverage', () => {
-  it('sets Colliers Beijing as the root title template and default', () => {
-    expect(rootMetadata.title).toEqual({
-      default: 'Colliers Beijing',
-      template: '%s | Colliers Beijing',
-    });
+  it('uses Colliers Beijing as root fallback without a default suffix template', () => {
+    expect(rootMetadata.title).toBe('Colliers Beijing');
   });
 
-  it('renders crisp Colliers Beijing titles for every static route', () => {
+  it('renders concise essential titles for every static route without default suffix', () => {
     const cases: Array<[string, unknown, string]> = [
-      ['/', homeMetadata.title, '主页 | Colliers Beijing'],
-      ['/login', loginMetadata.title, '登录 | Colliers Beijing'],
-      ['/settings', settingsMetadata.title, '修改密码 | Colliers Beijing'],
-      ['/oss', ossMetadata.title, '研究资料库 | Colliers Beijing'],
-      ['/search', searchMetadata.title, '统一搜索 | Colliers Beijing'],
-      ['/update', updateMetadata.title, '季度数据填报 | Colliers Beijing'],
-      ['/compare', compareMetadata.title, '楼宇对比 | Colliers Beijing'],
-      ['/ai', aiMetadata.title, 'Colliers AI | Colliers Beijing'],
-      ['/intelligence/audit', auditMetadata.title, 'AI 提问审计 | Colliers Beijing'],
-      ['/intelligence/pitch', pitchMetadata.title, 'PPT Studio | Colliers Beijing'],
-      ['/intelligence/pitch/presenter', presenterMetadata.title, '提词屏 · PPT Studio | Colliers Beijing'],
-      ['/intelligence/pitch/shares', pitchSharesMetadata.title, '分享与看房预约 · PPT Studio | Colliers Beijing'],
-      ['/research', researchMetadata.title, '研究报告中心 | Colliers Beijing'],
-      ['/research/buildings/[id]', buildingDossierMetadata.title, '办公资产研究档案 | Colliers Beijing'],
-      ['/research/ai/[id]', aiReportMetadata.title, '专题研究报告 | Colliers Beijing'],
-      ['/occupier-insights/v2', occupierMetadata.title, '企业办公需求洞察 | Colliers Beijing'],
-      ['/stacking-plan/[buildingId]', stackingMetadata.title, '叠楼图 | Colliers Beijing'],
-      ['/lease-submission/history', leaseHistoryMetadata.title, '成交数据库 · 租赁成交 | Colliers Beijing'],
-      ['/lease-submission/monitoring', leaseMonitoringMetadata.title, '团队监控 · 租赁成交 | Colliers Beijing'],
+      ['/', homeMetadata.title, '主页 · Colliers Beijing'],
+      ['/login', loginMetadata.title, '登录 · Colliers Beijing'],
+      ['/settings', settingsMetadata.title, '修改密码'],
+      ['/oss', ossMetadata.title, '研究资料库'],
+      ['/search', searchMetadata.title, '统一搜索'],
+      ['/update', updateMetadata.title, '季度填报'],
+      ['/compare', compareMetadata.title, '楼宇对比'],
+      ['/ai', aiMetadata.title, 'Colliers AI'],
+      ['/intelligence/audit', auditMetadata.title, 'AI 提问审计'],
+      ['/intelligence/pitch', pitchMetadata.title, 'PPT Studio'],
+      ['/intelligence/pitch/presenter', presenterMetadata.title, '提词屏 · PPT'],
+      ['/intelligence/pitch/shares', pitchSharesMetadata.title, '分享与预约 · PPT'],
+      ['/research', researchMetadata.title, '研究报告'],
+      ['/research/buildings/[id]', buildingDossierMetadata.title, '资产档案'],
+      ['/research/ai/[id]', aiReportMetadata.title, '专题研究'],
+      ['/occupier-insights/v2', occupierMetadata.title, '企业选址洞察'],
+      ['/stacking-plan/[buildingId]', stackingMetadata.title, '叠楼图'],
+      ['/lease-submission/history', leaseHistoryMetadata.title, '成交数据库'],
+      ['/lease-submission/monitoring', leaseMonitoringMetadata.title, '团队监控 · 租赁'],
     ];
 
-    for (const [, title, expected] of cases) {
-      expect(renderRouteTitle(title)).toBe(expected);
+    for (const [route, title, expected] of cases) {
+      const resolved = renderRouteTitle(title);
+      expect(resolved, route).toBe(expected);
+      expect(resolved, route).not.toContain('| Colliers Beijing');
     }
   });
 
-  it('renders query- and entity-aware titles for every dynamic route', async () => {
+  it('renders query- and entity-aware concise titles for every dynamic route', async () => {
     expect(renderRouteTitle((await generateMapMetadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('市场地图 | Colliers Beijing');
+      .toBe('市场地图');
     expect(renderRouteTitle((await generateMapMetadata({ searchParams: Promise.resolve({ view: 'list' }) })).title))
-      .toBe('楼宇列表 · 市场地图 | Colliers Beijing');
+      .toBe('楼宇列表 · 地图');
 
     expect(renderRouteTitle((await generateAdminMetadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('收数总览 · 管理平台 | Colliers Beijing');
+      .toBe('收数总览 · 管理平台');
     expect(renderRouteTitle((await generateAdminMetadata({
       searchParams: Promise.resolve({ section: 'buildings-materials', tab: 'quarterly-reports' }),
-    })).title)).toBe('季报发布管理 · 管理平台 | Colliers Beijing');
+    })).title)).toBe('季报发布 · 管理平台');
 
     expect(renderRouteTitle((await generateSubmarketsMetadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('北京 16 区市场图鉴 | Colliers Beijing');
+      .toBe('16 区市场图鉴');
     expect(renderRouteTitle((await generateSubmarketsMetadata({ searchParams: Promise.resolve({ submarket: 'CBD' }) })).title))
-      .toBe('CBD · 市场图鉴 | Colliers Beijing');
+      .toBe('CBD · 市场图鉴');
 
     expect(renderRouteTitle((await generateQuarterlyV2Metadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('北京写字楼季度研究 | Colliers Beijing');
+      .toBe('季度研究');
     expect(renderRouteTitle((await generateQuarterlyV2Metadata({ searchParams: Promise.resolve({ edition: '2026Q3' }) })).title))
-      .toBe('2026 Q3 季度研究 | Colliers Beijing');
+      .toBe('2026 Q3 季度研究');
 
     expect(renderRouteTitle((await generateQuarterlyCompareMetadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('新老季报对照 | Colliers Beijing');
+      .toBe('新老季报对照');
     expect(renderRouteTitle((await generateQuarterlyCompareMetadata({
       searchParams: Promise.resolve({ reader: 'classic', edition: '2026Q3' }),
-    })).title)).toBe('2026 Q3 季度研究（经典版） | Colliers Beijing');
+    })).title)).toBe('2026 Q3 经典版');
 
     expect(renderRouteTitle((await generateLeaseExpiryMetadata({ searchParams: Promise.resolve({}) })).title))
-      .toBe('租约到期 · 租赁成交 | Colliers Beijing');
+      .toBe('租约到期');
     expect(renderRouteTitle((await generateLeaseExpiryMetadata({ searchParams: Promise.resolve({ source: 'history' }) })).title))
-      .toBe('历史租约到期 · 租赁成交 | Colliers Beijing');
+      .toBe('历史租约到期');
 
     const shareId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     vi.mocked(readV2ClientShare).mockResolvedValueOnce({ status: 'locked' });
     expect(renderRouteTitle((await generateSharedPitchMetadata({ params: Promise.resolve({ shareId }) })).title))
-      .toBe('客户演示 | Colliers Beijing');
+      .toBe('客户演示 · Colliers Beijing');
 
     vi.mocked(readV2ClientShare).mockResolvedValueOnce({
       status: 'ready',
@@ -186,7 +179,7 @@ describe('route metadata coverage', () => {
       deck: { title: '国贸核心区选址方案', slides: [] } as never,
     });
     expect(renderRouteTitle((await generateSharedPitchMetadata({ params: Promise.resolve({ shareId }) })).title))
-      .toBe('国贸核心区选址方案 | Colliers Beijing');
+      .toBe('国贸核心区选址方案');
   });
 
   it('removes legacy platform/brand strings from all app route metadata definitions', () => {
@@ -206,32 +199,33 @@ describe('route metadata coverage', () => {
       expect(content, file).not.toContain('北京办公楼市场数据平台');
       expect(content, file).not.toContain('｜高力国际');
       expect(content, file).not.toContain('| 高力国际');
+      expect(content, file).not.toContain('| Colliers Beijing');
     }
   });
 });
 
 describe('useDocumentTitle', () => {
-  it('updates document.title dynamically and adapts when switching interface language', async () => {
-    const { rerender } = render(<TitleProbe segments={['主页']} />);
-    await waitFor(() => expect(document.title).toBe('主页 | Colliers Beijing'));
+  it('updates document.title concisely and adapts when switching interface language', async () => {
+    const { rerender } = render(<TitleProbe segments={['主页', BRAND_TITLE]} />);
+    await waitFor(() => expect(document.title).toBe('主页 · Colliers Beijing'));
 
     act(() => {
       setInterfaceLanguage('en-US');
     });
-    await waitFor(() => expect(document.title).toBe('Home | Colliers Beijing'));
+    await waitFor(() => expect(document.title).toBe('Home · Colliers Beijing'));
 
     rerender(<TitleProbe segments={['楼宇档案', '管理平台']} />);
-    await waitFor(() => expect(document.title).toBe('楼宇档案 · Admin Console | Colliers Beijing'));
+    await waitFor(() => expect(document.title).toBe('楼宇档案 · Admin'));
 
     act(() => {
       setInterfaceLanguage('zh-CN');
     });
-    await waitFor(() => expect(document.title).toBe('楼宇档案 · 管理平台 | Colliers Beijing'));
+    await waitFor(() => expect(document.title).toBe('楼宇档案 · 管理平台'));
   });
 
   it('does not overwrite document.title when disabled', async () => {
-    document.title = '新老季报对照 | Colliers Beijing';
+    document.title = '新老季报对照';
     render(<TitleProbe segments={['2026 Q3 季度研究']} enabled={false} />);
-    await waitFor(() => expect(document.title).toBe('新老季报对照 | Colliers Beijing'));
+    await waitFor(() => expect(document.title).toBe('新老季报对照'));
   });
 });

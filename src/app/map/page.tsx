@@ -19,7 +19,7 @@ export async function generateMetadata({ searchParams }: MapPageProps): Promise<
   const resolved = await searchParams;
   const view = Array.isArray(resolved.view) ? resolved.view[0] : resolved.view;
   return {
-    title: view === 'list' ? formatTitleSegment('楼宇列表', '市场地图') : '市场地图',
+    title: view === 'list' ? formatTitleSegment('楼宇列表', '地图') : '市场地图',
   };
 }
 

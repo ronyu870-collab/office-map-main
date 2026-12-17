@@ -190,7 +190,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
   };
 
   const title = saved ? report.question : report.headline;
-  useDocumentTitle(title ? [truncateTitleSegment(title, 22), '专题研究报告'] : ['专题研究报告']);
+  useDocumentTitle(title ? [truncateTitleSegment(title, 16)] : ['专题研究']);
   const headlineParts = title.split(/(望京-酒仙桥|[+-]?[\d,.]+ ?(?:元\/㎡\/月|个百分点|万㎡|%))/u);
   const chartOrTableTitle = tableActive ? table.title : report.chart.title;
   const validDate = new Date(report.generatedAt);

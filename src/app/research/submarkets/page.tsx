@@ -11,9 +11,9 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { submarket } = await searchParams;
   const requested = Array.isArray(submarket) ? submarket[0] : submarket;
-  const label = truncateTitleSegment(requested, 16);
+  const label = truncateTitleSegment(requested, 10);
   return {
-    title: label ? formatTitleSegment(label, '市场图鉴') : '北京 16 区市场图鉴',
+    title: label ? formatTitleSegment(label, '市场图鉴') : '16 区市场图鉴',
     robots: { index: false, follow: false },
   };
 }

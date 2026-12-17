@@ -143,7 +143,7 @@ export default function LeaseHistoryPage() {
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [manager,setManager]=React.useState<{id:string;name:string}|null>(null);
   const [voided,setVoided]=React.useState(false);
-  useDocumentTitle(voided ? ['已作废记录', '成交数据库'] : ['成交数据库', '租赁成交']);
+  useDocumentTitle(voided ? ['已作废', '成交库'] : ['成交数据库']);
   const [voidRow,setVoidRow]=React.useState<LeaseReadRecord|null>(null);
   const [editing,setEditing]=React.useState<LeaseTransaction|null>(null);
   const [editError,setEditError]=React.useState('');

@@ -138,7 +138,7 @@ function FlagshipReader({
   const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', LATEST_RESEARCH_EDITION, researchEditions);
   const edition = dynamicEdition ?? controlledEdition ?? urlEdition;
   const formattedEdition = formatEditionLabel(edition);
-  useDocumentTitle(formattedEdition ? [`${formattedEdition} 季度研究`] : ['北京写字楼季度研究'], { enabled: !embedded });
+  useDocumentTitle(formattedEdition ? [`${formattedEdition} 季度研究`] : ['季度研究'], { enabled: !embedded });
   const legacyHref = `/quarterly-research?edition=${edition}`;
   const compareHref = `/quarterly-research/compare?edition=${edition}`;
   const [attempt, setAttempt] = useState(0);

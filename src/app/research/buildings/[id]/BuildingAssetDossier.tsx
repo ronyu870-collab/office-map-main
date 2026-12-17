@@ -101,7 +101,7 @@ function DossierReader({ buildingId }: { buildingId: string }) {
   const [photoIndex, setPhotoIndex] = useState(0);
   const sceneIds = useMemo(() => DOSSIER_SCENES.map(s => s.id), []);
   useActiveReportScene(sceneIds, setActiveScene, Boolean(payload));
-  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 20), '办公资产档案'] : ['办公资产研究档案']);
+  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 12), '资产档案'] : ['资产档案']);
 
   const descriptor: ReportDocumentDescriptor = useMemo(
     () => ({

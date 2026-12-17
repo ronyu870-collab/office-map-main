@@ -13,8 +13,8 @@ export async function generateMetadata({
   const mode = Array.isArray(reader) ? reader[0] : reader;
   const period = formatEditionLabel(Array.isArray(edition) ? edition[0] : edition);
   const title = mode === 'classic'
-    ? (period ? `${period} 季度研究（经典版）` : '北京写字楼季度研究（经典版）')
-    : (period ? `${period} 新老季报对照` : '新老季报对照');
+    ? (period ? `${period} 经典版` : '季度研究（经典版）')
+    : (period ? `${period} 季报对照` : '新老季报对照');
   return {
     title,
     robots: { index: false, follow: false },

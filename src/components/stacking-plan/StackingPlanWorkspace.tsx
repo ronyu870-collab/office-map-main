@@ -108,7 +108,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [refreshing, setRefreshing] = useState(allowed);
-  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 20), '叠楼图'] : ['叠楼图']);
+  useDocumentTitle(payload?.building.name ? [truncateTitleSegment(payload.building.name, 12), '叠楼图'] : ['叠楼图']);
   const content = useRef<HTMLDivElement>(null);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const drawer = useRef<HTMLElement>(null);

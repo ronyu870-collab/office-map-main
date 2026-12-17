@@ -18,7 +18,7 @@ function LeaseSubmissionGuardLoading() {
 export default function LeaseSubmissionLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  useDocumentTitle('租赁成交填报', { enabled: pathname === '/lease-submission' });
+  useDocumentTitle('租赁成交', { enabled: pathname === '/lease-submission' });
   const [authorized, setAuthorized] = React.useState(false);
 
   React.useEffect(() => {

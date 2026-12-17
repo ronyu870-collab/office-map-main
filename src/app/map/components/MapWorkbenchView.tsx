@@ -736,14 +736,14 @@ export function MapWorkbenchView({
       </div>
   );
   const effectiveKind = rightKind ?? (isSupplyOpen ? 'supply' : isListVisible ? 'list' : submarketDetailPanel ? 'submarket' : null);
-  const focusedBuildingName = rightView?.kind === 'building' ? truncateTitleSegment(rightView.building.name, 20) : null;
+  const focusedBuildingName = rightView?.kind === 'building' ? truncateTitleSegment(rightView.building.name, 12) : null;
   useDocumentTitle(
     focusedBuildingName
-      ? [focusedBuildingName, '市场地图']
+      ? [focusedBuildingName, '地图']
       : effectiveKind === 'list'
-        ? ['楼宇列表', '市场地图']
+        ? ['楼宇列表', '地图']
         : effectiveKind === 'supply'
-          ? ['未来供应', '市场地图']
+          ? ['未来供应', '地图']
           : ['市场地图'],
   );
   const panelKind = (searchChoicesVisible ? 'search' : effectiveKind ?? 'list') as WorkspaceKind;

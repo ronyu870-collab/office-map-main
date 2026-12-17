@@ -86,7 +86,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
   const productFilter = selection.filter;
   const [metric, setMetric] = useState<AtlasMetric>('rent');
   const selectedSubmarket = selection.name;
-  useDocumentTitle(selectedSubmarket ? [truncateTitleSegment(selectedSubmarket, 16), '市场图鉴'] : ['北京 16 区市场图鉴']);
+  useDocumentTitle(selectedSubmarket ? [truncateTitleSegment(selectedSubmarket, 10), '市场图鉴'] : ['16 区市场图鉴']);
   const [buildingSort, setBuildingSort] = useState<'area' | 'rent' | 'vacancy'>('area');
   const [activeScene, setActiveScene] = useState<string>('atlas-overview');
   const [drawerOpen, setDrawerOpen] = useState(false);

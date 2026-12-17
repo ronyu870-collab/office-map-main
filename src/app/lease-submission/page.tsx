@@ -176,7 +176,7 @@ export default function LeaseSubmissionPage() {
   const [teamSubmissions, setTeamSubmissions] = React.useState<LeaseTransaction[]>([]);
   const [teamSelected,setTeamSelected] = React.useState(false);
   const [teamAccessEnabled, setTeamAccessEnabled] = React.useState(false);
-  useDocumentTitle(teamAccessEnabled && teamSelected ? ['团队成交', '租赁成交填报'] : ['租赁成交填报']);
+  useDocumentTitle(teamAccessEnabled && teamSelected ? ['团队成交', '租赁'] : ['租赁成交']);
   const [teamLoading, setTeamLoading] = React.useState(false);
   const [teamError, setTeamError] = React.useState<string | null>(null);
   const [showForm, setShowForm] = React.useState(false);

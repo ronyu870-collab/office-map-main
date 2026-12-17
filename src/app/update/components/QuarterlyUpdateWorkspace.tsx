@@ -287,7 +287,7 @@ export function QuarterlyUpdateWorkspace() {
   const [submitYear, setSubmitYear] = React.useState(now.getFullYear());
   const [submitQuarter, setSubmitQuarter] = React.useState(Math.ceil((now.getMonth() + 1) / 3));
   useDocumentTitle(
-    periodReady ? [`${submitYear} Q${submitQuarter}`, '季度数据填报'] : ['季度数据填报'],
+    periodReady ? `${submitYear} Q${submitQuarter} 季度填报` : '季度填报',
     { enabled: !allMode },
   );
   const formalReadScope = JSON.stringify([draftUserId, submitYear, submitQuarter, requestedScope, userRole, formalRefresh]);

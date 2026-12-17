@@ -163,7 +163,7 @@ function ResearchReader({ token }: { token: string }) {
   const citation = researchView('classic', readingSearch);
   const [edition, setEdition] = useState(readEdition);
   const formattedEdition = formatEditionLabel(edition);
-  useDocumentTitle(formattedEdition ? `${formattedEdition} 季度研究（经典版）` : '北京写字楼季度研究（经典版）');
+  useDocumentTitle(formattedEdition ? `${formattedEdition} 经典版` : '季度研究（经典版）');
   const iframe = useRef<HTMLIFrameElement>(null);
   const { frame, error, offline, blocked, retry } = useLegacyResearchFrame(token, edition);
   const available = Boolean(frame);

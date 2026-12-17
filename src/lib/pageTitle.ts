@@ -5,9 +5,8 @@ import {
 } from '@/src/components/admin/adminNavigation';
 
 export const BRAND_TITLE = 'Colliers Beijing';
-export const TITLE_BRAND_SEPARATOR = ' | ';
 export const TITLE_SEGMENT_SEPARATOR = ' · ';
-const MAX_DYNAMIC_SEGMENT_LENGTH = 28;
+const MAX_DYNAMIC_SEGMENT_LENGTH = 14;
 
 export const ADMIN_SUBMISSION_TAB_LABELS: Readonly<Record<string, string>> = {
   overview: '收数总览',
@@ -16,25 +15,41 @@ export const ADMIN_SUBMISSION_TAB_LABELS: Readonly<Record<string, string>> = {
   sort: '楼宇排序',
 };
 
+export const ADMIN_TAB_SHORT_LABELS: Readonly<Record<string, string>> = {
+  plans: '开发计划',
+  roadmap: '项目总览',
+  buildings: '楼宇档案',
+  pipeline: '准入市',
+  library: '资料库',
+  'quarterly-reports': '季报发布',
+  tables: '数据表',
+  debug: '口径核查',
+  'display-overrides': '显示覆盖',
+  schema: '表结构',
+  feedback: '用户反馈',
+  notice: '首页公告',
+  'pitch-shares': '分享预约',
+};
+
 export const ADMIN_AUDIT_VIEW_LABELS: Readonly<Record<string, string>> = {
   business: '审计中心',
-  overrides: '管理员代改审计',
-  people: '人员与权限审计',
-  files: '文件与导出审计',
-  ai: 'AI 使用审计',
-  activity: '访问轨迹与健康',
+  overrides: '代改审计',
+  people: '权限审计',
+  files: '导出审计',
+  ai: 'AI 审计',
+  activity: '轨迹健康',
 };
 
 export const ADMIN_AI_TAB_LABELS: Readonly<Record<string, string>> = {
   '运行总览': 'AI 管理',
-  '模型管理': 'AI 模型管理',
-  '路由策略': 'AI 路由策略',
-  '用量与预算': 'AI 用量与预算',
-  '任务监控': 'AI 任务监控',
-  '追踪与差评复盘': 'AI 追踪复盘',
-  '故障诊断': 'AI 故障诊断',
-  '评估测试': 'AI 评估测试',
-  '配置记录': 'AI 配置记录',
+  '模型管理': 'AI 模型',
+  '路由策略': 'AI 路由',
+  '用量与预算': 'AI 预算',
+  '任务监控': 'AI 任务',
+  '追踪与差评复盘': 'AI 复盘',
+  '故障诊断': 'AI 诊断',
+  '评估测试': 'AI 评估',
+  '配置记录': 'AI 配置',
 };
 
 const ADMIN_SECTION_SHORT_TITLES: Readonly<Record<AdminSection, string>> = {
@@ -44,8 +59,8 @@ const ADMIN_SECTION_SHORT_TITLES: Readonly<Record<AdminSection, string>> = {
   settings: '系统设置',
   logs: '审计中心',
   'ai-management': 'AI 管理',
-  operations: '运营与反馈',
-  database: '数据库管理',
+  operations: '运营反馈',
+  database: '数据库',
   pm: '项目管理',
 };
 
@@ -65,7 +80,7 @@ export function normalizeTitleSegments(
   const result: string[] = [];
   for (const raw of segments) {
     const clean = raw?.replace(/\s+/g, ' ').trim();
-    if (!clean || clean === BRAND_TITLE) continue;
+    if (!clean) continue;
     if (result.at(-1) === clean) continue;
     result.push(clean);
   }
@@ -73,7 +88,7 @@ export function normalizeTitleSegments(
 }
 
 /**
- * Formats the page-specific portion (`%s`) used by Next.js Metadata `title.template`.
+ * Joins essential title segments concisely (`A · B`) without appending any default brand suffix.
  */
 export function formatTitleSegment(
   ...segments: (string | null | undefined)[]
@@ -82,13 +97,14 @@ export function formatTitleSegment(
 }
 
 /**
- * Formats the complete browser `<title>` string ending with `| Colliers Beijing`.
+ * Formats the browser `<title>` using only the provided segments,
+ * falling back to `Colliers Beijing` only when no segment is given.
  */
 export function formatDocumentTitle(
   ...segments: (string | null | undefined)[]
 ): string {
   const segment = formatTitleSegment(...segments);
-  return segment ? `${segment}${TITLE_BRAND_SEPARATOR}${BRAND_TITLE}` : BRAND_TITLE;
+  return segment || BRAND_TITLE;
 }
 
 export function formatEditionLabel(edition: string | null | undefined): string | null {
@@ -136,6 +152,9 @@ export function resolveAdminTitleSegments(input: {
   }
 
   const activeTab = tab ? tabs.find(item => item.id === tab) : undefined;
-  const leaf = activeTab?.label ?? ADMIN_SECTION_SHORT_TITLES[section] ?? ADMIN_SECTION_META[section].title;
+  const tabShort = activeTab?.id && Object.hasOwn(ADMIN_TAB_SHORT_LABELS, activeTab.id)
+    ? ADMIN_TAB_SHORT_LABELS[activeTab.id]
+    : activeTab?.label;
+  const leaf = tabShort ?? ADMIN_SECTION_SHORT_TITLES[section] ?? ADMIN_SECTION_META[section].title;
   return [leaf, '管理平台'];
 }

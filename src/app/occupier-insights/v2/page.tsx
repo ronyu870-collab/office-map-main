@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { OccupierInsightsEditorial } from './OccupierInsightsEditorial';
 
 export const metadata: Metadata = {
-  title: '企业办公需求洞察',
+  title: '企业选址洞察',
   description: '基于中国内地企业租户调研样本与北京看楼实务的企业办公需求洞察、选址因子、总占用成本与可执行核验清单。',
   robots: { index: false, follow: false },
 };

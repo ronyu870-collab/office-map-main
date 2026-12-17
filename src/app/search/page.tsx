@@ -83,7 +83,7 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
   const [companyAttempt, setCompanyAttempt] = React.useState(0);
   const [companyRead, setCompanyRead] = React.useState<{ query: string; results: LeaseCompanySuggestion[] | null }>();
   const query = composing ? '' : input.trim();
-  useDocumentTitle(query ? [truncateTitleSegment(query, 20), '统一搜索'] : ['统一搜索']);
+  useDocumentTitle(query ? [truncateTitleSegment(query, 12), '搜索'] : ['统一搜索']);
   React.useEffect(() => {
     if (!query || !companyAccess) return;
     const controller = new AbortController();

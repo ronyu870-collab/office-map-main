@@ -4,7 +4,7 @@ import { AppHeader } from '@/src/components/ui/AppHeader';
 import { formatTitleSegment } from '@/src/lib/pageTitle';
 
 export const metadata: Metadata = {
-  title: formatTitleSegment('分享与看房预约', 'PPT Studio'),
+  title: formatTitleSegment('分享与预约', 'PPT'),
   robots: { index: false, follow: false },
 };
 

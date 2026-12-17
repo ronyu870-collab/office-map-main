@@ -16,10 +16,7 @@ import { HtmlLanguage } from "@/src/i18n/useLanguage";
 import { BRAND_TITLE } from "@/src/lib/pageTitle";
 
 export const metadata: Metadata = {
-  title: {
-    default: BRAND_TITLE,
-    template: `%s | ${BRAND_TITLE}`,
-  },
+  title: BRAND_TITLE,
   description: "Colliers Beijing 办公楼市场数据与研究平台",
 };
 

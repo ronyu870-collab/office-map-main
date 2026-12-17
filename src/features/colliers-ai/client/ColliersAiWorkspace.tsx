@@ -126,7 +126,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [listAttempt, setListAttempt] = useState(0);
   const [active, setActive] = useState<ActiveConversation | null>(null);
-  useDocumentTitle(active?.reference.title ? [truncateTitleSegment(active.reference.title, 22), 'Colliers AI'] : ['Colliers AI']);
+  useDocumentTitle(active?.reference.title ? [truncateTitleSegment(active.reference.title, 14), 'AI'] : ['Colliers AI']);
   const [entry] = useState(() => {
     const { search } = window.location;
     const initialDrafts = openWorkspaceDrafts(draftScope, search);

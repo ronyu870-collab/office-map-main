@@ -66,7 +66,7 @@ async function readScope(year:number,quarter:number,future:boolean):Promise<Row[
 
 interface Props {year:number;quarter:number;actorId:string;target:string|null;returnTo:string|null;lag:boolean}
 export function AdminQuarterlyEditor({year,quarter,actorId,target,returnTo,lag}:Props) {
-  useDocumentTitle([`${year} Q${quarter} 全量填报`, '季度数据填报'])
+  useDocumentTitle(`${year} Q${quarter} 全量填报`)
   const orders=useSystemConfig().submarket_order
   const [rows,setRows]=React.useState<Row[]>()
   const [tab,setTab]=React.useState<Tab>('GradeA')

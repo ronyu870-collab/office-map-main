@@ -298,7 +298,7 @@ function Workspace({ token, userId, role, targetUserId, scope, allowPitch }: Com
   const competitorCount = selectedRows.length - (target ? 1 : 0);
   const canCompareDifferences = selectedRows.length > 1;
   const compareTargetName = target?.name ?? params.get('name') ?? undefined;
-  useDocumentTitle(compareTargetName ? [truncateTitleSegment(compareTargetName, 20), '楼宇对比'] : ['楼宇对比']);
+  useDocumentTitle(compareTargetName ? [truncateTitleSegment(compareTargetName, 12), '对比'] : ['楼宇对比']);
 
   if (authorizationError) return <div className="flex h-dvh min-h-0 flex-col bg-[var(--cd-color-workspace)]">
     <CompareHeader returnTo={returnTo} backHref={backHref} />

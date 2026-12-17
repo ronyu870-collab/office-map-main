@@ -245,10 +245,10 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   const activeDeckTitle = !home
     ? truncateTitleSegment(
       deck?.title?.trim() || plan?.title?.trim() || (draft.title !== '未命名演示' ? draft.title : ''),
-      22,
+      14,
     )
     : null;
-  useDocumentTitle(activeDeckTitle ? [activeDeckTitle, 'PPT Studio'] : ['PPT Studio']);
+  useDocumentTitle(activeDeckTitle ? [activeDeckTitle, 'PPT'] : ['PPT Studio']);
   const visibleDrafts = recent.filter(hasDraftContent);
   const busy = Boolean(stage);
   const canResumeDeck = Boolean(deck && draft.matchesPlan);
