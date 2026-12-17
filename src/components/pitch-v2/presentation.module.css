@@ -11,7 +11,7 @@
   padding-block-end: env(safe-area-inset-bottom);
   color: var(--reading-ink);
   background: #f3f0e9;
-  font: 15px/1.5 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  font: 15px/1.5 var(--font-geist-sans);
   outline: none;
 }
 
@@ -142,7 +142,7 @@
   color: #1f211c;
   background: #fbf8f0;
   box-shadow: 0 6px 20px #1b1a1640;
-  font: 15px/1.35 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  font: 15px/1.35 var(--font-geist-sans);
   pointer-events: auto;
   overflow-wrap: anywhere;
 }
@@ -187,7 +187,7 @@
   padding: 22px clamp(16px, 3vw, 44px);
   color: #f4f1e9;
   background: #121210;
-  font: 16px/1.5 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  font: 16px/1.5 var(--font-geist-sans);
 }
 .presenterPreviews { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 18px; max-width: 158dvh; align-items: start; }
 .presenterPreviews figure { display: grid; gap: 7px; margin: 0; min-width: 0; }

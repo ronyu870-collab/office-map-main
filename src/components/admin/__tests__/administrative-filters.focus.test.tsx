@@ -253,7 +253,10 @@ it('retries failed assignment counts without rereading the directory or discardi
   const counts = vi.fn()
     .mockImplementationOnce(() => new Response('{}', { status: 500 }))
     .mockImplementationOnce(() => new Promise(resolve => { finishCounts = resolve; }));
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => path.endsWith('view=assignments') ? counts() : directory()));
+  vi.stubGlobal('fetch', vi.fn(async (path: string) =>
+    path.includes('view=user_assignments')
+      ? new Response(JSON.stringify({ stockBuildings: [], futureSupplies: [] }))
+      : path.endsWith('view=assignments') ? counts() : directory()));
   render(<UserManager />);
 
   expect(await screen.findByText('已停用')).toBeVisible();

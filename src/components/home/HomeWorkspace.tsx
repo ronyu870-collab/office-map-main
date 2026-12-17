@@ -32,7 +32,7 @@ import type { HomeTeamActivityProps } from './HomeTeamActivity';
 import { useAppSession, useCanStartHomeNavigation } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { isDemoMode } from '@/src/config/demoMode';
-import { evaluatePermission } from '@/src/lib/permissions';
+import { evaluatePermission, evaluateTargetRoleCapability } from '@/src/lib/permissions';
 import { usePermissionContext } from '@/src/lib/system-config/client';
 import { signOut } from '@/src/services/Auth';
 import { getUserRoleLabel, parseUserRole, type UserRole } from '@/src/types/auth';
@@ -437,7 +437,12 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     impersonationActive: isImpersonating,
   }));
   const permissions = usePermissionContext(activeRole);
-  const canSeeIntelligence = Boolean(activeSession && !isImpersonating && !targetUserId && evaluatePermission(permissions, 'ai_chat'));
+  const simulatedRoleView = Boolean(isImpersonating || targetUserId);
+  const canSeeIntelligence = Boolean(activeSession && (
+    simulatedRoleView
+      ? evaluateTargetRoleCapability(permissions, 'ai_chat')
+      : evaluatePermission(permissions, 'ai_chat')
+  ));
   const visibleQueryScope = canSeeIntelligence ? JSON.stringify(queryScope) : null;
   const previousQueryScope = React.useRef(visibleQueryScope);
   React.useEffect(() => {
@@ -480,8 +485,11 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     }
   }
 
-  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
-    && evaluatePermission(permissions, 'ppt_studio'));
+  const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && (
+    simulatedRoleView
+      ? evaluateTargetRoleCapability(permissions, 'ppt_studio')
+      : evaluatePermission(permissions, 'ppt_studio')
+  ));
   const secondaryWorkspaces: WorkspaceModule[] = showPitchWorkspace
     ? [PITCH_WORKSPACE, RESEARCH_WORKSPACE, LIBRARY_WORKSPACE]
     : [RESEARCH_WORKSPACE, LIBRARY_WORKSPACE];
@@ -521,7 +529,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             <div className={styles.topRow}>
               <p className={styles.greeting}>{t("你好，")}{activeSession.displayName}。</p>
               {canSeeIntelligence && <AiRenderBoundary surface="workspace" resetKey={visibleQueryScope}>
-                <HomeAiEntry key={visibleQueryScope} scope={queryScope} />
+                <HomeAiEntry key={visibleQueryScope} scope={queryScope} simulatedReadOnly={simulatedRoleView} />
               </AiRenderBoundary>}
             </div>
           )}

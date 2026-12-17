@@ -8,7 +8,7 @@ import { HomeIntentLink } from './HomeIntentLink';
 import { createQuestionDraft } from './questionDraft';
 import styles from './HomeAiEntry.module.css';
 
-export function HomeQuestionEntry({ scope, disabled }: { scope: HandoffIdentity; disabled: boolean }) {
+export function HomeQuestionEntry({ scope, disabled, simulatedReadOnly = false }: { scope: HandoffIdentity; disabled: boolean; simulatedReadOnly?: boolean }) {
   const [draftStore] = React.useState(createQuestionDraft);
   const composingRef = React.useRef(false);
   const router = useRouter();
@@ -54,7 +54,7 @@ export function HomeQuestionEntry({ scope, disabled }: { scope: HandoffIdentity;
           )}
         </div>
         <textarea disabled={disabled} id="home-query" aria-label="输入研究问题" rows={1} maxLength={6000}
-          placeholder="输入楼宇对比、净有效租金测算、楼书条款核对或市场成交查询"
+          placeholder={simulatedReadOnly ? '模拟只读预览：该角色可在主页直接使用 Colliers AI（不消耗额度）' : '输入楼宇对比、净有效租金测算、楼书条款核对或市场成交查询'}
           value={draft} onChange={event => edit(event.target.value)}
           onCompositionStart={() => { composingRef.current = true; }}
           onCompositionEnd={() => { composingRef.current = false; }}
