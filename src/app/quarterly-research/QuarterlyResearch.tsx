@@ -14,6 +14,8 @@ import styles from './research.module.css';
 import { cleanResearchFilters, researchView } from '@/src/lib/quarterly-research/readingView';
 import { notifyReadingChange, useReadingSearch } from './useReadingParam';
 import { instrumentResearchHtml, notifyResearchActivity } from './readingInstrumentation';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { formatEditionLabel } from '@/src/lib/pageTitle';
 
 const sectionPattern = /^[a-zA-Z0-9_-]{1,64}$/;
 const isSection = (value: unknown): value is string => typeof value === 'string' && sectionPattern.test(value);
@@ -160,6 +162,8 @@ function ResearchReader({ token }: { token: string }) {
   const readingSearch = useReadingSearch();
   const citation = researchView('classic', readingSearch);
   const [edition, setEdition] = useState(readEdition);
+  const formattedEdition = formatEditionLabel(edition);
+  useDocumentTitle(formattedEdition ? `${formattedEdition} 季度研究（经典版）` : '北京写字楼季度研究（经典版）');
   const iframe = useRef<HTMLIFrameElement>(null);
   const { frame, error, offline, blocked, retry } = useLegacyResearchFrame(token, edition);
   const available = Boolean(frame);

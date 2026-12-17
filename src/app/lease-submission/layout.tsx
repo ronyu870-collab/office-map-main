@@ -7,6 +7,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { getSessionFast } from '@/src/services/Auth';
 import { canAccessModule } from '@/src/utils/accessControl';
 import { LoadingState } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 
 function LeaseSubmissionGuardLoading() {
   return (
@@ -17,6 +18,7 @@ function LeaseSubmissionGuardLoading() {
 export default function LeaseSubmissionLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  useDocumentTitle('租赁成交填报', { enabled: pathname === '/lease-submission' });
   const [authorized, setAuthorized] = React.useState(false);
 
   React.useEffect(() => {

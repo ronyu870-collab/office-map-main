@@ -13,6 +13,8 @@ import { trackReportDisplayed, trackReportInteraction, type ReportDocumentDescri
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
 import type { AiWebReportPayload } from '@/src/lib/research-studio/aiReportTypes';
 import { formatResearchGrade } from '@/src/lib/research-studio/researchGrade';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import { AiReportRichVisuals } from './AiReportRichVisuals';
 import { ResearchDataTable, ResearchFigure } from './ResearchFigure';
 import styles from './aiReport.module.css';
@@ -188,6 +190,7 @@ function ReportReader({ report }: { report: AiWebReportPayload }) {
   };
 
   const title = saved ? report.question : report.headline;
+  useDocumentTitle(title ? [truncateTitleSegment(title, 22), '专题研究报告'] : ['专题研究报告']);
   const headlineParts = title.split(/(望京-酒仙桥|[+-]?[\d,.]+ ?(?:元\/㎡\/月|个百分点|万㎡|%))/u);
   const chartOrTableTitle = tableActive ? table.title : report.chart.title;
   const validDate = new Date(report.generatedAt);

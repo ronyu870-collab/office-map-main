@@ -29,6 +29,8 @@ import { HistoryDualChart } from './components/HistoryDualChart';
 import { SpatialSubmarketWorkspace, type SpatialMetricKey } from './components/SpatialSubmarketWorkspace';
 import { RentVacancyMatrix } from './components/RentVacancyMatrix';
 import { DemandSupplyProjectsSection } from './components/DemandSupplyProjectsSection';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { formatEditionLabel } from '@/src/lib/pageTitle';
 import styles from './flagship.module.css';
 
 const flagshipSections = Object.keys(sectionNames).filter(id => id.startsWith('scene-'));
@@ -135,6 +137,8 @@ function FlagshipReader({
 
   const [urlEdition, setEdition] = useReadingParam<ResearchEdition>('edition', LATEST_RESEARCH_EDITION, researchEditions);
   const edition = dynamicEdition ?? controlledEdition ?? urlEdition;
+  const formattedEdition = formatEditionLabel(edition);
+  useDocumentTitle(formattedEdition ? [`${formattedEdition} 季度研究`] : ['北京写字楼季度研究'], { enabled: !embedded });
   const legacyHref = `/quarterly-research?edition=${edition}`;
   const compareHref = `/quarterly-research/compare?edition=${edition}`;
   const [attempt, setAttempt] = useState(0);

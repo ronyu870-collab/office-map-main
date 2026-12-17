@@ -11,6 +11,7 @@ import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
 import { quarterlyPresentation } from '../quarterlyPresentation'
 import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
 
 const management='/admin?section=submissions'
 const tabs={GradeA:'甲级',GradeB:'乙级',BP:'产业园'}
@@ -65,6 +66,7 @@ async function readScope(year:number,quarter:number,future:boolean):Promise<Row[
 
 interface Props {year:number;quarter:number;actorId:string;target:string|null;returnTo:string|null;lag:boolean}
 export function AdminQuarterlyEditor({year,quarter,actorId,target,returnTo,lag}:Props) {
+  useDocumentTitle([`${year} Q${quarter} 全量填报`, '季度数据填报'])
   const orders=useSystemConfig().submarket_order
   const [rows,setRows]=React.useState<Row[]>()
   const [tab,setTab]=React.useState<Tab>('GradeA')

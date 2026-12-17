@@ -23,6 +23,8 @@ import { useSubmissionRead, useSubmissionPeriod } from './useSubmissionRead';
 import { logAction } from '@/src/utils/audit';
 import { QuarterlyReportPanel } from './quarterly-report/QuarterlyReportPanel';
 import { assessSubmissionPeriodLag } from '@/src/app/update/quarterlyPeriodStatus';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
 
 const compactSelectClassName = 'max-sm:min-h-11 h-[var(--cd-control-height-sm)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-xs outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]';
 
@@ -824,6 +826,7 @@ function subscribeTab(listener: () => void) {
 export function SubmissionManager() {
   const period = useSubmissionPeriod();
   const subTab = React.useSyncExternalStore(subscribeTab, currentTab, () => 'overview' as const);
+  useDocumentTitle(resolveAdminTitleSegments({ section: 'submissions', submissionTab: subTab }));
   const historical = closedPeriod(period,period.assignmentPeriod);
   const needsNames = subTab === 'overview' || subTab === 'review' || (subTab === 'assign' && historical);
   const people = useSubmissionRead('submission-people', async signal => {

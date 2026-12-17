@@ -29,6 +29,7 @@ import { leaseVersions, LeaseVersions, VoidLease, VoidedLeases } from '../compon
 import { getSessionFast } from '@/src/services/Auth';
 import { IMPERSONATION_REQUEST_HEADER, getImpersonationTargetUserId, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { AppHeader, Button, LoadingState } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 
 const LeaseForm=dynamic(()=>import('../components/LeaseTransactionForm').then(m=>m.LeaseTransactionForm),{ssr:false});
 type LeaseReadRecord = {
@@ -142,6 +143,7 @@ export default function LeaseHistoryPage() {
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const [manager,setManager]=React.useState<{id:string;name:string}|null>(null);
   const [voided,setVoided]=React.useState(false);
+  useDocumentTitle(voided ? ['已作废记录', '成交数据库'] : ['成交数据库', '租赁成交']);
   const [voidRow,setVoidRow]=React.useState<LeaseReadRecord|null>(null);
   const [editing,setEditing]=React.useState<LeaseTransaction|null>(null);
   const [editError,setEditError]=React.useState('');

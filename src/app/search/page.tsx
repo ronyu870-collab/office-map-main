@@ -13,6 +13,8 @@ import { buildingChoices, normalizeBuildingQuery } from '@/src/lib/broker/buildi
 import { hasMapCoordinates } from '@/src/lib/map-coordinates';
 import { dealHistoryHref, mapBuildingHref } from '@/src/lib/broker/links';
 import type { LeaseCompanySuggestion } from '../lease-submission/leaseCompanyLookup';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 
 const action = 'inline-flex min-h-11 items-center text-sm text-[var(--cd-color-brand)] hover:underline';
 const pageSize = 20;
@@ -81,6 +83,7 @@ function SearchWorkspace({ companyAccess }: { companyAccess: boolean }) {
   const [companyAttempt, setCompanyAttempt] = React.useState(0);
   const [companyRead, setCompanyRead] = React.useState<{ query: string; results: LeaseCompanySuggestion[] | null }>();
   const query = composing ? '' : input.trim();
+  useDocumentTitle(query ? [truncateTitleSegment(query, 20), '统一搜索'] : ['统一搜索']);
   React.useEffect(() => {
     if (!query || !companyAccess) return;
     const controller = new AbortController();

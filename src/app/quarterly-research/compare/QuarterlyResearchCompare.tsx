@@ -13,6 +13,7 @@ import { useLegacyResearchFrame } from '../QuarterlyResearch';
 import { notifyResearchActivity } from '../readingInstrumentation';
 import { QuarterlyResearchFlagship } from '../v2/QuarterlyResearchFlagship';
 import { useReadingParam } from '../useReadingParam';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import styles from './compare.module.css';
 
 const desktopQuery = '(min-width: 1024px)';
@@ -64,6 +65,7 @@ function CompareReader({ token }: { token: string }) {
   const loadedLegacy = useRef(new WeakSet<HTMLIFrameElement>());
   const loggedLegacy = useRef(new WeakSet<HTMLIFrameElement>());
   const editionLabel = edition.replace('Q', ' Q');
+  useDocumentTitle(`${editionLabel} 新老季报对照`);
   const [newReading, setNewReading] = useState<{ edition: ResearchEdition; href: string }>();
   const [legacyReading, setLegacyReading] = useState<{ edition: ResearchEdition; view: ResearchView }>();
   const newHref = newReading?.edition === edition ? newReading.href : `/quarterly-research/v2?edition=${edition}`;

@@ -8,8 +8,10 @@ import { useRouter } from 'next/navigation';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { OSSManager } from '@/src/components/OSSManager';
 import { AppHeader, LoadingState } from '@/src/components/ui';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 
 export default function OSSPage() {
+  useDocumentTitle('研究资料库');
   const origin = useWorkspaceOrigin();
   const router = useRouter();
   const { session, status } = useAppSession();

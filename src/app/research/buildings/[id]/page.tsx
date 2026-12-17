@@ -3,7 +3,7 @@ import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoff
 import { BuildingAssetDossier } from './BuildingAssetDossier';
 
 export const metadata: Metadata = {
-  title: '办公资产研究档案｜高力国际',
+  title: '办公资产研究档案',
   robots: { index: false, follow: false },
 };
 

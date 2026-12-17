@@ -1,5 +1,7 @@
+import type { Metadata } from 'next';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { BROKER_ID, brokerReturn } from '@/src/lib/broker/links';
+import { formatTitleSegment } from '@/src/lib/pageTitle';
 import { MapSalesMaterialsBridge } from './MapSalesMaterialsBridge';
 import './map-workbench.css';
 import './map-native-overlays.css';
@@ -12,6 +14,14 @@ import { parseIntelligenceMapHandoff } from './model/intelligenceMapHandoff';
 type MapPageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+export async function generateMetadata({ searchParams }: MapPageProps): Promise<Metadata> {
+  const resolved = await searchParams;
+  const view = Array.isArray(resolved.view) ? resolved.view[0] : resolved.view;
+  return {
+    title: view === 'list' ? formatTitleSegment('楼宇列表', '市场地图') : '市场地图',
+  };
+}
 
 function toUrlSearchParams(input: Record<string, string | string[] | undefined>) {
   const params = new URLSearchParams();
