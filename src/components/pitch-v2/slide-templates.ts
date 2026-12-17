@@ -131,24 +131,226 @@ export function variantSlide(slide: PitchSlide, variant: PitchSlide['variant']):
     if (variant === 'colliers-signature') return { ...slide, variant, image: colliersDefaultMedia('closing-signature') };
     if (variant === 'colliers-advisory') return { ...slide, variant, image: colliersDefaultMedia('closing-advisory') };
   }
+  if (slide.kind === 'spotlight' && !slide.image && variant !== 'data-only') {
+    return { ...slide, variant: variant as Extract<PitchSlide, { kind: 'spotlight' }>['variant'], image: pitchPhotos.facade };
+  }
   // Choices come from this slide kind's variant list.
   return { ...slide, variant } as PitchSlide;
 }
 
-
-/** Convert only lossless narrative layouts. Tables, figures and source media retain their typed slots. */
-export function classicSlideChoice(slide: PitchSlide, kind: SlideKind) {
+/** Convert between compatible slide kinds while preserving structured facts, notes, and media. */
+export function classicSlideChoice(slide: PitchSlide, kind: SlideKind): PitchSlide | undefined {
   if (kind === slide.kind) return slide;
   const { id, title, subtitle, sourceNote, sourceRecordId, speakerNotes } = slide;
   const base = { id, title, subtitle, sourceNote, sourceRecordId, speakerNotes };
-  const notes = slide.kind === 'key-points' && !slide.image ? slide.points
-    : slide.kind === 'freeform' && !slide.images?.length ? slide.sections
-    : slide.kind === 'agenda' && !slide.image && slide.items.every(item => item.summary)
-      ? slide.items.map(item => ({ heading: item.title, body: item.summary })) : undefined;
-  if (!notes) return;
-  const shape = kind === 'key-points' ? { variant: 'anchor-split', points: notes }
-    : kind === 'freeform' ? { variant: 'two-column-story', sections: notes }
-    : kind === 'agenda' ? { variant: 'clean-index', items: notes.map(item => ({ title: item.heading, summary: item.body })) }
+  const tryParse = (shape: Record<string, unknown>) => pitchSlideSchema.safeParse({ ...base, kind, ...shape }).data;
+
+  // 1. Single-building family: spotlight <-> monograph-spread <-> project-highlights
+  if (slide.kind === 'spotlight') {
+    if (kind === 'monograph-spread') {
+      return tryParse({
+        variant: 'detail-pair',
+        positioning: slide.facts.find(f => f.label.includes('商圈'))?.value ?? slide.buildingName,
+        facts: slide.facts.slice(0, 4).length >= 4 ? slide.facts.slice(0, 4)
+          : [...slide.facts, ...Array.from({ length: Math.max(0, 4 - slide.facts.length) }, () => ({ label: '待核验', value: '—' }))],
+        image: slide.image ?? pitchPhotos.facade,
+      });
+    }
+    if (kind === 'project-highlights') {
+      const specs = [...slide.facts.slice(0, 4)];
+      while (specs.length < 3) specs.push({ label: '核心配置', value: slide.buildingName });
+      const highlights = [...slide.highlights.slice(0, 4)];
+      while (highlights.length < 3) {
+        const extra = highlights.length === 1
+          ? { heading: '商务条件与报价', body: '结合当期租金、物业费与免租期统一测算全周期成本。' }
+          : { heading: '交付与现场核验', body: '带看时核对连续可租楼层、电梯等候与绿建资质。' };
+        highlights.push(extra);
+      }
+      return tryParse({
+        variant: 'hero-pillars',
+        projectName: slide.buildingName,
+        positioning: slide.subtitle ?? `${slide.buildingName} 核心亮点与硬件规格`,
+        specs,
+        highlights,
+        image: slide.image ?? pitchPhotos.facade,
+      });
+    }
+    if (kind === 'freeform') {
+      return tryParse({
+        variant: slide.image ? 'photo-essay' : 'two-column-story',
+        sections: [
+          { heading: `${slide.buildingName}核心参数`, body: slide.facts.map(f => `${f.label}：${f.value}`).join(' · ') },
+          ...slide.highlights,
+        ].slice(0, 4),
+        ...(slide.image && { images: [slide.image] }),
+      });
+    }
+  }
+  if (slide.kind === 'monograph-spread' && kind === 'spotlight') {
+    return tryParse({
+      variant: slide.image ? 'photo-left' : 'data-only',
+      buildingName: slide.title,
+      facts: slide.facts.slice(0, 6),
+      highlights: [{ heading: '项目定位', body: slide.positioning || slide.title }],
+      image: slide.image,
+    });
+  }
+  if (slide.kind === 'project-highlights' && kind === 'spotlight') {
+    return tryParse({
+      variant: slide.image ? 'photo-left' : 'data-only',
+      buildingName: slide.projectName,
+      facts: slide.specs.slice(0, 6),
+      highlights: slide.highlights.slice(0, 3).map(({ heading, body }) => ({ heading, body })),
+      image: slide.image,
+    });
+  }
+
+  // 2. Multi-building comparison family: comparison <-> dual-showcase <-> property-gallery
+  if (slide.kind === 'comparison' && (kind === 'dual-showcase' || kind === 'property-gallery')) {
+    const shortlist = slide.options.slice(0, 3);
+    if (shortlist.length >= 2) {
+      const toFacts = (opt: typeof shortlist[number]) => slide.columns.slice(0, 4).map(col => ({
+        label: col.label, value: String(opt.values[col.key] ?? '—'),
+      }));
+      if (kind === 'property-gallery') {
+        return tryParse({
+          variant: 'three-up-cards',
+          properties: shortlist.map((opt, idx) => ({
+            name: opt.name, recommended: opt.recommended,
+            image: pitchMediaCatalog[idx % pitchMediaCatalog.length],
+            facts: toFacts(opt).slice(0, 3),
+          })),
+        });
+      }
+      return tryParse({
+        variant: 'building-compare',
+        takeaway: slide.subtitle ?? '基于统一口径横向对标候选楼宇核心条件。',
+        properties: shortlist.map((opt, idx) => ({
+          name: opt.name,
+          submarket: String(opt.values.submarket ?? opt.values.location ?? '核心商圈'),
+          tagline: opt.recommended ? '优先推荐方案' : '备选对标方案',
+          recommended: opt.recommended,
+          image: pitchMediaCatalog[idx % pitchMediaCatalog.length],
+          facts: toFacts(opt).slice(0, 4),
+          note: '带看时核对连续可租面积、免租期与交付标准。',
+        })),
+      });
+    }
+  }
+  if ((slide.kind === 'dual-showcase' || slide.kind === 'property-gallery') && kind === 'comparison') {
+    const props = slide.properties;
+    const keys = [...new Set(props.flatMap(p => p.facts.map(f => f.label)))].slice(0, 5);
+    return tryParse({
+      variant: 'matrix-table',
+      columns: keys.map((label, i) => ({ key: `c${i}`, label })),
+      options: props.map(p => ({
+        name: p.name, recommended: p.recommended,
+        values: Object.fromEntries(keys.map((label, i) => [`c${i}`, p.facts.find(f => f.label === label)?.value ?? '—'])),
+      })),
+    });
+  }
+  if (slide.kind === 'dual-showcase' && kind === 'property-gallery') {
+    return tryParse({
+      variant: 'three-up-cards',
+      properties: slide.properties.slice(0, 4).map((p, idx) => ({
+        name: p.name, recommended: p.recommended,
+        image: p.image ?? pitchMediaCatalog[idx % pitchMediaCatalog.length],
+        facts: p.facts.slice(0, 3).map(({ label, value }) => ({ label, value })),
+      })),
+    });
+  }
+  if (slide.kind === 'property-gallery' && kind === 'dual-showcase') {
+    return tryParse({
+      variant: 'building-compare',
+      takeaway: slide.subtitle ?? '重点候选楼宇图文对标。',
+      properties: slide.properties.slice(0, 3).map(p => ({
+        name: p.name, submarket: p.facts[0]?.value ?? '核心商圈',
+        tagline: p.recommended ? '优先推荐方案' : '候选对标楼宇',
+        recommended: p.recommended, image: p.image,
+        facts: p.facts.slice(0, 4), note: '现场核验可租楼层与交付条件。',
+      })),
+    });
+  }
+
+  // 3. Executive summary <-> KPI showcase <-> Decision matrix
+  if (slide.kind === 'executive-summary') {
+    if (kind === 'kpi-showcase') {
+      return tryParse({
+        variant: 'hero-four-up',
+        metrics: slide.metrics.slice(0, 4),
+        conclusion: slide.verdict,
+      });
+    }
+    if (kind === 'decision-matrix') {
+      const pillars = [...slide.rationale, ...slide.actions].slice(0, 3).map(({ heading, body }) => ({ heading, body }));
+      if (pillars.length >= 2) return tryParse({ variant: 'three-pillar-verdict', conclusion: slide.verdict, pillars });
+    }
+  }
+  if (slide.kind === 'kpi-showcase' && kind === 'executive-summary') {
+    return tryParse({
+      variant: 'board-brief',
+      verdict: slide.conclusion,
+      metrics: slide.metrics.slice(0, 4),
+      rationale: [{ heading: '核心数据结论', body: slide.conclusion }],
+      actions: [{ heading: '下一步确认', body: '基于以上关键指标推进后续比选与审批。' }],
+      partialEvidence: true,
+    });
+  }
+
+  // 4. Timeline <-> Process flow <-> Workstream roadmap
+  if (slide.kind === 'timeline') {
+    if (kind === 'process-flow') {
+      return tryParse({
+        variant: 'stage-sequence',
+        diagram: {
+          nodes: slide.milestones.slice(0, 6).map(m => ({ heading: m.heading.slice(0, 62), body: m.body.slice(0, 132), period: m.period.slice(0, 62) })),
+        },
+      });
+    }
+    if (kind === 'workstream-roadmap') {
+      const periods = slide.milestones.slice(0, 6).map(m => m.period);
+      return tryParse({
+        variant: 'swimlane-gantt',
+        periods: periods.length >= 3 ? periods : ['第 1 阶段', '第 2 阶段', '第 3 阶段'],
+        streams: [{
+          name: '主推进条线',
+          tasks: slide.milestones.slice(0, 3).map((m, idx) => ({ label: m.heading, start: idx, span: 1 })),
+        }, {
+          name: '协同支持',
+          tasks: [{ label: '商务条款与交付核验', start: 0, span: Math.min(2, Math.max(1, periods.length - 1)) }],
+        }],
+      });
+    }
+  }
+
+  // 5. Narrative / points / consulting diagrams family
+  const notes = slide.kind === 'key-points' ? slide.points
+    : slide.kind === 'freeform' ? slide.sections
+    : slide.kind === 'agenda' && slide.items.every(item => item.summary)
+      ? slide.items.map(item => ({ heading: item.title, body: item.summary! }))
+    : slide.kind === 'decision-matrix' && slide.pillars?.length ? slide.pillars.map(({ heading, body }) => ({ heading, body }))
+    : slide.kind === 'timeline' ? slide.milestones.map(({ heading, body }) => ({ heading, body }))
+    : slide.kind === 'chart-insight' ? slide.insights
+    : slide.kind === 'process-flow' || slide.kind === 'pros-cons-split' || slide.kind === 'layered-architecture' || slide.kind === 'funnel-stages' || slide.kind === 'matrix-2x2'
+      ? slide.diagram.nodes.map(n => ({ heading: n.heading, body: n.body }))
     : undefined;
-  return shape ? pitchSlideSchema.safeParse({ ...base, kind, ...shape }).data : undefined;
+  if (!notes?.length) return;
+
+  const shape = kind === 'key-points' ? { variant: notes.length >= 4 ? 'structured-grid' : 'anchor-split', points: notes.slice(0, 6) }
+    : kind === 'freeform' ? { variant: 'two-column-story', sections: notes.slice(0, 4) }
+    : kind === 'agenda' ? { variant: 'clean-index', items: notes.slice(0, 6).map(item => ({ title: item.heading, summary: item.body })) }
+    : kind === 'decision-matrix' && notes.length >= 2 ? { variant: 'three-pillar-verdict', conclusion: slide.subtitle ?? notes[0].body, pillars: notes.slice(0, 3) }
+    : kind === 'timeline' && notes.length >= 2 ? { variant: 'milestone-track', milestones: notes.slice(0, 6).map((item, i) => ({ period: `阶段 ${i + 1}`, heading: item.heading, body: item.body })) }
+    : kind === 'process-flow' && notes.length >= 2 ? { variant: 'stage-sequence', diagram: { nodes: notes.slice(0, 6).map(item => ({ heading: item.heading.slice(0, 62), body: item.body.slice(0, 132) })) } }
+    : kind === 'pros-cons-split' && notes.length >= 2 ? {
+      variant: 'paired-columns',
+      diagram: {
+        nodes: [
+          { heading: notes[0].heading.slice(0, 62), body: notes[0].body.slice(0, 240) },
+          { heading: notes[1].heading.slice(0, 62), body: notes[1].body.slice(0, 240) },
+        ],
+      },
+    }
+    : undefined;
+  return shape ? tryParse(shape) : undefined;
 }

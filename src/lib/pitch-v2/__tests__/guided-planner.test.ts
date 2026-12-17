@@ -293,4 +293,40 @@ describe('引导式开场与大纲', () => {
       ['matrix-2x2', 'strategy-quadrants'],
     ]);
   });
+
+  it('商办选址后半程页面输出饱满的多要点内容与 6 个月 5 阶段倒排时间轴', async () => {
+    const service = ports();
+    const pool: PitchBuilding[] = [
+      { id: 'cbd-1', name: '正大中心', submarket: 'CBD', grade: 'P', effectiveRent: 233.33, rentPerSqmDay: 8.5, managementFee: 38, vacantArea: 22900, vacancyRate: 0.1231, totalArea: 186000, completionYear: 2019, lat: 39.91, lng: 116.46, quarterLabel: '2026-Q3' },
+      { id: 'cbd-2', name: '环球金融中心', submarket: 'CBD', grade: 'P', effectiveRent: 186.67, rentPerSqmDay: 6.8, managementFee: 36, vacantArea: 39300, vacancyRate: 0.2214, totalArea: 177847, completionYear: 2009, lat: 39.915, lng: 116.458, quarterLabel: '2026-Q3' },
+      { id: 'wj-1', name: '富泽人寿大厦', submarket: '望京-酒仙桥', grade: 'P', effectiveRent: 150, rentPerSqmDay: 5.2, managementFee: 32, vacantArea: 25600, vacancyRate: 0.3435, totalArea: 74722, completionYear: 2021, lat: 39.996, lng: 116.48, quarterLabel: '2026-Q3' },
+    ];
+    service.searchBuildings.mockResolvedValue(pool);
+    service.getMarketTrends.mockResolvedValue({
+      quarterLabel: '2026-Q3',
+      series: [
+        { name: 'CBD', metric: 'rent', categories: ['2026-Q1', '2026-Q2', '2026-Q3'], values: [211.6, 205.3, 217.5] },
+        { name: '望京-酒仙桥', metric: 'rent', categories: ['2026-Q1', '2026-Q2', '2026-Q3'], values: [131.5, 126.8, 124.5] },
+      ],
+      headlineMetrics: [{ label: 'CBD净有效租金', value: '217.5 元/㎡/月', detail: '2026-Q3' }],
+      sourceNote: '高力国际正式季度统计 · 2026-Q3',
+    });
+    const plan = await planPitchOutline({
+      prompt: '围绕 CBD 核心区为主、望京作为高性价比备选，目标面积 2,600–3,000 ㎡，测算 3 年全口径成本，排好未来 6 个月看楼谈判与入驻时间轴。',
+      authoring: 'guided', commercialSources: true, pageCount: 12,
+    }, service);
+    const deck = await generateDeckFromOutline(plan, service);
+    const chart = deck.slides.find(s => s.kind === 'chart-insight');
+    expect(chart?.kind === 'chart-insight' && chart.insights.length).toBeGreaterThanOrEqual(3);
+    const matrix = deck.slides.find(s => s.kind === 'positioning-matrix');
+    expect(matrix?.kind === 'positioning-matrix' && matrix.insights.length).toBeGreaterThanOrEqual(3);
+    const spotlight = deck.slides.find(s => s.kind === 'spotlight');
+    expect(spotlight?.kind === 'spotlight' && spotlight.highlights.length).toBeGreaterThanOrEqual(3);
+    const terms = deck.slides.find(s => s.kind === 'key-points');
+    expect(terms?.kind === 'key-points' && terms.points.length).toBeGreaterThanOrEqual(4);
+    const timeline = deck.slides.find(s => s.kind === 'timeline');
+    expect(timeline?.kind === 'timeline' && timeline.milestones).toHaveLength(5);
+    const closing = deck.slides.find(s => s.kind === 'closing-contact');
+    expect(closing?.kind === 'closing-contact' && closing.contacts.length).toBeGreaterThanOrEqual(2);
+  });
 });

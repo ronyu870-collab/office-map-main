@@ -351,3 +351,18 @@ it('粘贴超过 280 字的多点商办选址需求时不误判为通用原文�
   });
   expect(submitted.documentMode).toBeUndefined();
 });
+
+it('画布页型转换器支持单楼、多楼、摘要、时间轴与要点同族无损切换', async () => {
+  const { classicSlideChoice } = await import('../slide-templates');
+  const { createSampleSiteSelectionDeck } = await import('@/src/lib/pitch-v2/sample-deck');
+  const sample = createSampleSiteSelectionDeck();
+  const spotlight = sample.slides.find(s => s.kind === 'spotlight')!;
+  expect(classicSlideChoice(spotlight, 'monograph-spread')?.kind).toBe('monograph-spread');
+  expect(classicSlideChoice(spotlight, 'project-highlights')?.kind).toBe('project-highlights');
+  const comparison = sample.slides.find(s => s.kind === 'comparison')!;
+  expect(classicSlideChoice(comparison, 'dual-showcase')?.kind).toBe('dual-showcase');
+  expect(classicSlideChoice(comparison, 'property-gallery')?.kind).toBe('property-gallery');
+  const timeline = sample.slides.find(s => s.kind === 'timeline')!;
+  expect(classicSlideChoice(timeline, 'process-flow')?.kind).toBe('process-flow');
+  expect(classicSlideChoice(timeline, 'workstream-roadmap')?.kind).toBe('workstream-roadmap');
+});
