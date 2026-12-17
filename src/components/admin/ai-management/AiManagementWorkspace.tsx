@@ -2,16 +2,10 @@
 
 import * as React from 'react';
 import {
-  Activity,
   AlertOctagon,
-  Clock,
-  Cpu,
-  Gauge,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
-  Sparkles,
-  Wallet,
 } from 'lucide-react';
 import { z } from 'zod';
 import { AiTraceAndFeedbackPanel } from './AiTraceAndFeedbackPanel';
@@ -53,7 +47,6 @@ import { ControlConfiguration } from './ControlConfiguration';
 import { ModelCatalog } from './ModelCatalog';
 import { DiagnosticsPanel, EvaluationPanel } from './DiagnosticsAndEvaluations';
 import {
-  formatCurrency,
   formatDurationMs,
   formatModelLabel,
   formatTokens,
@@ -93,7 +86,7 @@ const PERIOD_OPTIONS = [
   ['custom', '自定义'],
 ] as const;
 
-const QUICK_PERIODS = ['today', '24h', '7d', 'month'] as const;
+const QUICK_PERIODS = ['today', '7d', 'month'] as const;
 
 const primaryTabs = ['运行总览', '模型与路由', '用量与预算', '任务监控', '追踪与差评复盘'] as const;
 const modelTabs = ['模型管理', '路由策略'] as const;
@@ -175,50 +168,39 @@ function Observations({ overview, read }: { overview: OperationsOverview; read: 
   const completionRate = terminal ? `${((m.businessCompleted / terminal) * 100).toFixed(1)}%` : '未知';
 
   const tiles = [
-    { label: 'AI 请求', value: number(m.requests), sub: m.formalResults ? `正式交付 ${m.formalResults}` : '含对话与查询' },
-    { label: '业务任务完成率', value: completionRate, sub: terminal ? `完成 ${m.businessCompleted} / ${terminal}` : '暂无已结束样本' },
-    { label: '执行中', value: number(m.running), sub: m.possiblyInterrupted ? `疑似中断 ${m.possiblyInterrupted}` : '当前实时并发' },
-    { label: 'P95 响应', value: m.p95Ms === null ? '未知' : formatDurationMs(m.p95Ms), sub: m.failed ? `失败 ${m.failed} 次` : '端到端响应' },
-    { label: '已报告 Token', value: tokens === null ? '未知' : formatTokens(tokens), sub: u.calls ? `模型调用 ${u.calls} 次` : '模型统计口径' },
-    { label: '已知估算费用', value: u.estimatedUsd === null ? '未知' : formatUsd(u.estimatedUsd), sub: '按登记费率估算' },
+    { label: 'AI 请求', value: number(m.requests) },
+    { label: '业务任务完成率', value: completionRate },
+    { label: '执行中', value: number(m.running) },
+    { label: 'P95 响应', value: m.p95Ms === null ? '未知' : formatDurationMs(m.p95Ms) },
+    { label: '已报告 Token', value: tokens === null ? '未知' : formatTokens(tokens) },
+    { label: '已知估算费用', value: u.estimatedUsd === null ? '未知' : formatUsd(u.estimatedUsd) },
   ];
 
   const totalRoutes = Math.max(1, overview.routes.reduce((sum, item) => sum + item.requests, 0));
 
   return (
     <div className="cc-ops-stack">
-      {/* Core KPI Strip */}
-      <div className="cc-metrics">
-        {tiles.map(tile => (
-          <div key={tile.label} className="cc-kpi-card">
-            <span className="cc-kpi-label">{tile.label}</span>
-            <strong className="cc-kpi-value cc-num">{tile.value}</strong>
-            <span className="cc-kpi-sub">{tile.sub}</span>
-          </div>
-        ))}
-      </div>
-
-      {/* Trend + Provider Status */}
-      <div className="cc-analytics-grid">
-        <article className="cc-card cc-chart-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <Activity size={17} aria-hidden="true" />
-              <h2>请求趋势</h2>
+      <section className="cc-panel cc-panel-pad">
+        <div className="cc-panel-head">
+          <h2>服务运行指标</h2>
+          <span className="cc-quiet-label">
+            部分完成 {number(m.partial)} · 失败 {number(m.failed)} · 文件完成率 {m.fileTasks ? `${((m.fileTasksCompleted / m.fileTasks) * 100).toFixed(1)}%` : '未知'}
+          </span>
+        </div>
+        <div className="cc-metrics">
+          {tiles.map(tile => (
+            <div key={tile.label} className="cc-metric-item">
+              <span className="cc-cell-label">{tile.label}</span>
+              <strong className="cc-metric-val cc-num">{tile.value}</strong>
             </div>
-            <span className="cc-meta-inline">
-              {shortTime(overview.from)} — {shortTime(overview.to)} · 北京时间 · {overview.bucket === 'minute' ? '分钟' : overview.bucket === 'hour' ? '小时' : '日'}
-            </span>
-          </div>
-          <AiRequestTrendChart data={overview.trend} bucket={overview.bucket} />
-        </article>
+          ))}
+        </div>
+      </section>
 
-        <article className="cc-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <Cpu size={17} aria-hidden="true" />
-              <h2>供应商运行状态</h2>
-            </div>
+      <div className="cc-columns">
+        <article className="cc-panel cc-panel-pad">
+          <div className="cc-panel-head">
+            <h2>供应商运行状态</h2>
           </div>
           <div className="cc-provider-list">
             {(['deepseek', 'openai'] as const).map(provider => {
@@ -239,78 +221,33 @@ function Observations({ overview, read }: { overview: OperationsOverview; read: 
                         : failure && (!success || failure > success)
                           ? '异常'
                           : '近期调用成功';
-              const tone = state === '近期调用成功'
-                ? 'healthy'
+              const dot = state === '近期调用成功'
+                ? 'ok'
                 : state === '异常' || state === '已暂停'
                   ? 'danger'
                   : state === '数据过期'
-                    ? 'warning'
-                    : 'neutral';
+                    ? 'warn'
+                    : 'muted';
 
               return (
-                <div key={provider} className="cc-provider-item">
-                  <div className="cc-provider-top">
+                <div key={provider} className="cc-provider-row">
+                  <div className="cc-provider-left">
+                    <span className={`cc-dot cc-dot-${dot}`} aria-hidden="true" />
                     <strong>{provider === 'deepseek' ? 'DeepSeek' : 'OpenAI'}</strong>
-                    <span className={`cc-pill cc-pill-${tone}`}>
-                      <span className="cc-dot" aria-hidden="true" />
-                      {state}
-                    </span>
+                    <span className="cc-quiet-label">{state}</span>
                   </div>
-                  <div className="cc-provider-meta">
-                    <span>凭据：{env.credentials ? '已配置' : '未配置'}</span>
-                    <span>最近成功：{shortTime(success)}</span>
-                    {failure && <span>最近失败：{shortTime(failure)}</span>}
-                  </div>
+                  <span className="cc-quiet-label">
+                    凭据{env.credentials ? '已配置' : '未配置'} · 最近成功 {shortTime(success)}
+                  </span>
                 </div>
               );
             })}
           </div>
         </article>
-      </div>
 
-      {/* Delivery Quality & Route Mix */}
-      <div className="cc-columns">
-        <article className="cc-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <Gauge size={17} aria-hidden="true" />
-              <h2>回答与交付质量</h2>
-            </div>
-          </div>
-          <dl className="cc-quality-grid">
-            <div>
-              <dt>部分完成</dt>
-              <dd className="cc-num">{number(m.partial)}</dd>
-            </div>
-            <div>
-              <dt>未完成</dt>
-              <dd className="cc-num">{number(m.incomplete)}</dd>
-            </div>
-            <div>
-              <dt>失败</dt>
-              <dd className="cc-num">{number(m.failed)}</dd>
-            </div>
-            <div>
-              <dt>文件完成率</dt>
-              <dd className="cc-num">{m.fileTasks ? `${((m.fileTasksCompleted / m.fileTasks) * 100).toFixed(1)}%` : '未知'}</dd>
-            </div>
-          </dl>
-          {overview.efficiency && (
-            <div className="cc-efficiency-strip">
-              <span>零付费直答 {overview.efficiency.zeroPaidRequests} / {m.requests}</span>
-              <span>平均模型调用 {number(overview.efficiency.modelCallsPerRequest)} 次</span>
-              <span>工具复用 {number(overview.efficiency.reusedTools)} 次</span>
-              <span>回退请求 {overview.efficiency.fallbackRequests} 次</span>
-            </div>
-          )}
-        </article>
-
-        <article className="cc-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <Sparkles size={17} aria-hidden="true" />
-              <h2>执行路径分布</h2>
-            </div>
+        <article className="cc-panel cc-panel-pad">
+          <div className="cc-panel-head">
+            <h2>执行路径分布</h2>
           </div>
           {overview.routes.length > 0 ? (
             <ul className="cc-route-bars">
@@ -323,7 +260,7 @@ function Observations({ overview, read }: { overview: OperationsOverview; read: 
                       <strong className="cc-num">{r.requests} 次</strong>
                     </div>
                     <div className="cc-bar-track cc-bar-thin" aria-hidden="true">
-                      <div className="cc-bar-fill cc-bar-healthy" style={{ width: `${Math.max(4, pct)}%` }} />
+                      <div className="cc-bar-fill cc-bar-accent" style={{ width: `${Math.max(4, pct)}%` }} />
                     </div>
                   </li>
                 );
@@ -335,12 +272,15 @@ function Observations({ overview, read }: { overview: OperationsOverview; read: 
         </article>
       </div>
 
-      <details className="cc-disclosure-subtle">
-        <summary>统计口径与覆盖范围</summary>
-        <p>
-          业务完成率按已结束的业务任务计算；单用户与模型费用按登记费率估算，DeepSeek 账户可用余额直接同步自 DeepSeek 官方接口。
-          统计起始 {time(overview.coverage.firstProjectedAt)} · 已纳入请求 {overview.coverage.projectedRequests} / {overview.coverage.auditRequests} · 缺失事件 {overview.coverage.missingEvents}。
-        </p>
+      <details className="cc-panel cc-disclosure-card">
+        <summary>请求状态趋势与统计口径</summary>
+        <div className="cc-disclosure-body">
+          <AiRequestTrendChart data={overview.trend} bucket={overview.bucket} />
+          <p className="cc-muted">
+            业务完成率按已结束的业务任务计算；成员与模型费用按登记费率估算，DeepSeek 账户可用余额直接同步自 DeepSeek 官方接口。
+            统计起始 {time(overview.coverage.firstProjectedAt)} · 已纳入请求 {overview.coverage.projectedRequests} / {overview.coverage.auditRequests} · 缺失事件 {overview.coverage.missingEvents}。
+          </p>
+        </div>
       </details>
     </div>
   );
@@ -355,77 +295,45 @@ function UsageLedgerDetails({
 }) {
   if (!overview && !budget) return null;
   return (
-    <details className="cc-card cc-disclosure-card">
+    <details className="cc-panel cc-disclosure-card">
       <summary>展开底层模型性能与账本明细</summary>
       <div className="cc-disclosure-body">
         {overview && (
-          <>
-            <div className="cc-table">
-              <table>
-                <thead>
-                  <tr>
-                    <th>模型</th>
-                    <th>发送 / 拦截 / 未知</th>
-                    <th>输入 / 输出 Token</th>
-                    <th>已知估算</th>
-                    <th>业务完成 · 失败 / 回退</th>
-                    <th>P50 / P95</th>
+          <div className="cc-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th>发送 / 拦截 / 未知</th>
+                  <th>输入 / 输出 Token</th>
+                  <th>已知估算</th>
+                  <th>业务完成 · 失败 / 回退</th>
+                  <th>P50 / P95</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overview.models.map(m => (
+                  <tr key={m.provider + m.model}>
+                    <td><strong>{formatModelLabel(m.model)}</strong><br /><span className="cc-muted-sub">{m.provider} · {m.model}</span></td>
+                    <td className="cc-num">{m.calls} / {m.not_sent} / {m.unknown_usage}</td>
+                    <td className="cc-num">{formatTokens(m.input_tokens)} / {formatTokens(m.output_tokens)}</td>
+                    <td className="cc-num">{formatUsd(m.estimated_usd)}</td>
+                    <td className="cc-num">{m.business_completed ?? '—'} / {m.business_requests ?? '—'} · {m.failed_calls ?? 0} / {m.fallback_calls ?? 0}</td>
+                    <td className="cc-num">{formatDurationMs(m.p50_ms)} / {formatDurationMs(m.p95_ms)}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {overview.models.map(m => (
-                    <tr key={m.provider + m.model}>
-                      <td><strong>{formatModelLabel(m.model)}</strong><br /><span className="cc-muted-sub">{m.provider} · {m.model}</span></td>
-                      <td className="cc-num">{m.calls} / {m.not_sent} / {m.unknown_usage}</td>
-                      <td className="cc-num">{formatTokens(m.input_tokens)} / {formatTokens(m.output_tokens)}</td>
-                      <td className="cc-num">{formatUsd(m.estimated_usd)}</td>
-                      <td className="cc-num">{m.business_completed ?? '—'} / {m.business_requests ?? '—'} · {m.failed_calls ?? 0} / {m.fallback_calls ?? 0}</td>
-                      <td className="cc-num">{formatDurationMs(m.p50_ms)} / {formatDurationMs(m.p95_ms)}</td>
-                    </tr>
-                  ))}
-                  {!overview.models.length && (
-                    <tr>
-                      <td colSpan={6} className="cc-empty-cell">当前时段暂无模型明细。</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {overview.costRanking && overview.costRanking.length > 0 && (
-              <details className="cc-disclosure-subtle">
-                <summary>单次高消耗请求排行（最多 20 项）</summary>
-                <div className="cc-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>请求 ID</th>
-                        <th>状态 / 类型</th>
-                        <th>模型调用 / 耗时</th>
-                        <th>估算费用</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {overview.costRanking.map(t => (
-                        <tr key={t.request_id}>
-                          <td className="cc-mono">{t.request_id.slice(0, 8)}…</td>
-                          <td>{labels[t.state] ?? t.state} · {labels[t.task_type ?? ''] ?? t.task_type ?? '未知'}</td>
-                          <td className="cc-num">{t.calls} 次 / {formatDurationMs(t.duration_ms)}</td>
-                          <td className="cc-num">{formatUsd(t.estimated_usd)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
-            )}
-          </>
+                ))}
+                {!overview.models.length && (
+                  <tr>
+                    <td colSpan={6} className="cc-empty-cell">当前时段暂无模型明细。</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         )}
-
         {budget && (
           <div className="cc-ledger-meta">
-            <span>账本更新时间：{time(budget.asOf)}</span>
-            <span>待结算记录：{budget.unsettledAttempts} 次</span>
+            <span>账本更新时间：{time(budget.asOf)} · 待结算记录：{budget.unsettledAttempts} 次</span>
             {budget.totals.length > 0 && (
               <div className="cc-table">
                 <table>
@@ -741,13 +649,13 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
   const caps = read?.capabilities ?? [];
   const ops = caps.includes('operations:read');
   const showPeriod = ops && ['运行总览', '用量与预算', '任务监控'].includes(tab);
-  const serviceTone = !read
-    ? 'neutral'
+  const serviceDot = !read
+    ? 'muted'
     : read.globalControl?.enabled === false
       ? 'danger'
       : read.state.paused
-        ? 'warning'
-        : 'healthy';
+        ? 'warn'
+        : 'ok';
   const serviceText = !read
     ? '资格待核对'
     : read.globalControl?.enabled === false
@@ -756,90 +664,128 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
         ? '新增付费调用已暂停'
         : '付费入口未暂停';
 
-  const headerWallet = deepSeekUsage?.balance.status === 'connected'
-    ? (deepSeekUsage.balance.balances.find(b => b.currency === 'CNY') ?? deepSeekUsage.balance.balances[0] ?? null)
-    : null;
-
   return (
     <div className="ai-control-center">
-      <div className="cc-shell">
-        <header className="cc-header">
-          <div className="cc-header-title">
-            <h1>AI 管理</h1>
-            <span className={`cc-pill cc-pill-${serviceTone}`}>
-              <span className="cc-dot" aria-hidden="true" />
-              {serviceText}
-            </span>
-            {headerWallet && (
+      {/* Clean single top bar (matches Colliers admin native style, no box-in-box) */}
+      <div className="cc-topbar">
+        <div className="cc-topbar-inner">
+          <header className="cc-header">
+            <div className="cc-header-title">
+              <h1>AI 管理</h1>
+              <span className="cc-status-inline">
+                <span className={`cc-dot cc-dot-${serviceDot}`} aria-hidden="true" />
+                {serviceText}
+              </span>
+            </div>
+
+            <div className="cc-header-actions">
+              {showPeriod && (
+                <div className="cc-period-bar">
+                  <div className="cc-period-group" role="group" aria-label="常用时段">
+                    {QUICK_PERIODS.map(id => (
+                      <button
+                        type="button"
+                        key={id}
+                        className={period === id ? 'cc-period-btn cc-period-active' : 'cc-period-btn'}
+                        onClick={() => setPeriod(id)}
+                      >
+                        {periodDisplayLabel(id)}
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    aria-label="统计范围"
+                    className="cc-period-select"
+                    value={QUICK_PERIODS.includes(period as (typeof QUICK_PERIODS)[number]) ? '' : period}
+                    onChange={e => {
+                      if (e.target.value) setPeriod(e.target.value);
+                    }}
+                  >
+                    <option value="">更多时段</option>
+                    {PERIOD_OPTIONS.filter(([id]) => !QUICK_PERIODS.includes(id as (typeof QUICK_PERIODS)[number])).map(([id, label]) => (
+                      <option key={id} value={id}>{label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="cc-toggle-label">
+                <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
+                <span>自动刷新</span>
+              </label>
+
               <button
                 type="button"
-                className="cc-pill cc-pill-teal cc-pill-button"
-                onClick={() => selectTab('用量与预算')}
-              >
-                <Wallet size={13} aria-hidden="true" />
-                DeepSeek 余额 {formatCurrency(headerWallet.totalBalance, headerWallet.currency)}
-              </button>
-            )}
-          </div>
-          <div className="cc-row">
-            <button
-              type="button"
-              className="cc-btn cc-btn-secondary"
-              disabled={busy}
-              onClick={() => {
-                stopped.current = false;
-                refreshReadiness();
-                void refresh();
-              }}
-            >
-              <RefreshCw size={15} className={busy ? 'cc-spin' : undefined} aria-hidden="true" />
-              刷新
-            </button>
-            {caps.includes('emergency:write') && (
-              <button
-                type="button"
-                className={`cc-btn ${emergency ? 'cc-btn-danger-active' : 'cc-btn-danger-outline'}`}
+                className="cc-btn cc-btn-secondary cc-btn-sm"
+                disabled={busy}
                 onClick={() => {
-                  setEmergency(!emergency);
-                  setConfirmed(false);
+                  stopped.current = false;
+                  refreshReadiness();
+                  void refresh();
                 }}
               >
-                <ShieldAlert size={15} aria-hidden="true" />
-                紧急控制
+                <RefreshCw size={14} className={busy ? 'cc-spin' : undefined} aria-hidden="true" />
+                刷新
               </button>
-            )}
-          </div>
-        </header>
 
-        <nav className="cc-navigation" aria-label="AI 管理标签">
-          <div className="cc-tabs">
-            {primaryTabs.map(name => {
-              const selected = name === '模型与路由' ? isModelTab(tab) : tab === name;
-              return (
+              {caps.includes('emergency:write') && (
                 <button
                   type="button"
-                  key={name}
-                  aria-current={selected ? 'page' : undefined}
-                  onClick={() => selectTab(name === '模型与路由' ? modelTab : name)}
+                  className={`cc-btn cc-btn-sm ${emergency ? 'cc-btn-danger-active' : 'cc-btn-danger-outline'}`}
+                  onClick={() => {
+                    setEmergency(!emergency);
+                    setConfirmed(false);
+                  }}
                 >
-                  {name}
+                  <ShieldAlert size={14} aria-hidden="true" />
+                  紧急控制
                 </button>
-              );
-            })}
-            <button
-              type="button"
-              className="cc-more"
-              aria-expanded={advancedOpen}
-              aria-controls={advancedId}
-              data-current={inAdvanced || undefined}
-              onClick={() => setAdvancedOpen(open => !open)}
-            >
-              {inAdvanced ? `更多设置 · ${tab}` : '更多设置'}
-            </button>
-          </div>
-          {isModelTab(tab) && (
-            <div className="cc-subtabs" role="group" aria-label="模型与路由工具">
-              {modelTabs.map(name => (
+              )}
+            </div>
+          </header>
+
+          <nav className="cc-navigation" aria-label="AI 管理标签">
+            <div className="cc-tabs">
+              {primaryTabs.map(name => {
+                const selected = name === '模型与路由' ? isModelTab(tab) : tab === name;
+                return (
+                  <button
+                    type="button"
+                    key={name}
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => selectTab(name === '模型与路由' ? modelTab : name)}
+                  >
+                    {name}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="cc-more"
+                aria-expanded={advancedOpen}
+                aria-controls={advancedId}
+                data-current={inAdvanced || undefined}
+                onClick={() => setAdvancedOpen(open => !open)}
+              >
+                {inAdvanced ? `更多设置 · ${tab}` : '更多设置'}
+              </button>
+            </div>
+            {isModelTab(tab) && (
+              <div className="cc-subtabs" role="group" aria-label="模型与路由工具">
+                {modelTabs.map(name => (
+                  <button
+                    type="button"
+                    key={name}
+                    aria-pressed={tab === name}
+                    onClick={() => selectTab(name)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div id={advancedId} className="cc-subtabs" role="group" aria-label="更多设置工具" hidden={!advancedOpen}>
+              {advancedTabs.map(name => (
                 <button
                   type="button"
                   key={name}
@@ -850,80 +796,31 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                 </button>
               ))}
             </div>
-          )}
-          <div id={advancedId} className="cc-subtabs" role="group" aria-label="更多设置工具" hidden={!advancedOpen}>
-            {advancedTabs.map(name => (
-              <button
-                type="button"
-                key={name}
-                aria-pressed={tab === name}
-                onClick={() => selectTab(name)}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-        </nav>
+          </nav>
+        </div>
+      </div>
 
+      <div className="cc-shell">
         {tab === '追踪与差评复盘' ? (
           <AiTraceAndFeedbackPanel scope={scope} actor={traceActor} revision={readinessRevision} />
         ) : (
           <>
-            {showPeriod && (
-              <div className="cc-toolbar">
-                <div className="cc-period-pills" role="group" aria-label="快捷时段">
-                  {QUICK_PERIODS.map(id => (
-                    <button
-                      type="button"
-                      key={id}
-                      className={period === id ? 'cc-period-pill cc-period-active' : 'cc-period-pill'}
-                      onClick={() => setPeriod(id)}
-                    >
-                      {periodDisplayLabel(id)}
-                    </button>
-                  ))}
-                </div>
-                <div className="cc-toolbar-right">
-                  <label className="cc-inline-field">
-                    <span>统计范围</span>
-                    <select value={period} onChange={e => setPeriod(e.target.value)}>
-                      {PERIOD_OPTIONS.map(([id, label]) => (
-                        <option key={id} value={id}>{label}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {period === 'custom' && (
-                    <>
-                      <label className="cc-inline-field">
-                        <span>开始（北京时间）</span>
-                        <input type="datetime-local" value={from} onChange={e => setFrom(e.target.value)} />
-                      </label>
-                      <label className="cc-inline-field">
-                        <span>结束（北京时间）</span>
-                        <input type="datetime-local" value={to} onChange={e => setTo(e.target.value)} />
-                      </label>
-                    </>
-                  )}
-                  <label className="cc-toggle-label">
-                    <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
-                    <span>自动刷新</span>
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {!showPeriod && (
-              <div className="cc-toolbar cc-toolbar-compact">
-                <label className="cc-toggle-label">
-                  <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
-                  <span>自动刷新</span>
+            {showPeriod && period === 'custom' && (
+              <div className="cc-panel cc-panel-pad cc-custom-range">
+                <label className="cc-inline-field">
+                  <span>开始（北京时间）</span>
+                  <input type="datetime-local" value={from} onChange={e => setFrom(e.target.value)} />
+                </label>
+                <label className="cc-inline-field">
+                  <span>结束（北京时间）</span>
+                  <input type="datetime-local" value={to} onChange={e => setTo(e.target.value)} />
                 </label>
               </div>
             )}
 
             {(busy || message) && (
               <p className="cc-status" role="status">
-                {busy ? '正在同步实时数据… ' : ''}
+                {busy ? '正在同步数据… ' : ''}
                 {message}
               </p>
             )}
@@ -1028,7 +925,6 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
               </fieldset>
             )}
 
-            {/* Show readiness at top when operational data is unavailable or on non-analytics tabs */}
             {(!read || !ops || !['运行总览', '用量与预算'].includes(tab)) && (
               <AiReadinessOverview scope={scope} revision={readinessRevision} showModules={tab === '运行总览'} />
             )}
@@ -1055,12 +951,12 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       <AiReadinessOverview scope={scope} revision={readinessRevision} showModules />
                     </>
                   ) : (
-                    <p className="cc-card cc-empty-hint">需要独立运营读取资格。</p>
+                    <p className="cc-panel cc-panel-pad cc-empty-hint">需要独立运营读取资格。</p>
                   )
                 )}
 
                 {tab === '模型管理' && (
-                  <div className="cc-card">
+                  <div className="cc-panel cc-panel-pad">
                     <ModelCatalog
                       registry={registry}
                       inherited={read.environment.models}
@@ -1073,7 +969,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                 )}
 
                 {tab === '路由策略' && (
-                  <div className="cc-card">
+                  <div className="cc-panel cc-panel-pad">
                     <ControlConfiguration
                       read={read}
                       hardLimits={read.environment.limits ?? undefined}
@@ -1101,74 +997,76 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                         }}
                         onInspectUserFeedback={userId => selectTab('追踪与差评复盘', userId)}
                       />
-                      <details className="cc-filter-bar">
+                      <details className="cc-panel cc-disclosure-card">
                         <summary>
                           <SlidersHorizontal size={14} aria-hidden="true" />
                           <span>按维度筛选底层请求账本</span>
                         </summary>
-                        <form
-                          onSubmit={e => {
-                            e.preventDefault();
-                            setUsageFilters({ ...usageDraft });
-                          }}
-                        >
-                          <div className="cc-grid">
-                            {(['provider', 'model', 'taskType', 'mode', 'route', 'state', 'purpose'] as const).map(key => (
-                              <label key={key}>
-                                {{
-                                  provider: '供应商',
-                                  model: '实际 Model ID',
-                                  taskType: '任务类型',
-                                  mode: '模式',
-                                  route: '执行路径',
-                                  state: '请求状态',
-                                  purpose: '调用职责',
-                                }[key]}
-                                {filterOptions[key] ? (
-                                  <select
-                                    value={usageDraft[key] ?? ''}
-                                    onChange={e => setUsageDraft({ ...usageDraft, [key]: e.target.value })}
-                                  >
-                                    <option value="">全部</option>
-                                    {filterOptions[key].map(value => (
-                                      <option key={value} value={value}>{labels[value] ?? value}</option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  <input
-                                    value={usageDraft[key] ?? ''}
-                                    onChange={e => setUsageDraft({ ...usageDraft, [key]: e.target.value })}
-                                  />
-                                )}
+                        <div className="cc-disclosure-body">
+                          <form
+                            onSubmit={e => {
+                              e.preventDefault();
+                              setUsageFilters({ ...usageDraft });
+                            }}
+                          >
+                            <div className="cc-grid">
+                              {(['provider', 'model', 'taskType', 'mode', 'route', 'state', 'purpose'] as const).map(key => (
+                                <label key={key}>
+                                  {{
+                                    provider: '供应商',
+                                    model: '实际 Model ID',
+                                    taskType: '任务类型',
+                                    mode: '模式',
+                                    route: '执行路径',
+                                    state: '请求状态',
+                                    purpose: '调用职责',
+                                  }[key]}
+                                  {filterOptions[key] ? (
+                                    <select
+                                      value={usageDraft[key] ?? ''}
+                                      onChange={e => setUsageDraft({ ...usageDraft, [key]: e.target.value })}
+                                    >
+                                      <option value="">全部</option>
+                                      {filterOptions[key].map(value => (
+                                        <option key={value} value={value}>{labels[value] ?? value}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      value={usageDraft[key] ?? ''}
+                                      onChange={e => setUsageDraft({ ...usageDraft, [key]: e.target.value })}
+                                    />
+                                  )}
+                                </label>
+                              ))}
+                              <label>
+                                请求排行
+                                <select
+                                  value={usageDraft.costOrder ?? 'estimated_usd'}
+                                  onChange={e => setUsageDraft({ ...usageDraft, costOrder: e.target.value })}
+                                >
+                                  {[
+                                    ['estimated_usd', '已知估算费用'],
+                                    ['tokens', '已报告 Token'],
+                                    ['calls', '模型调用次数'],
+                                    ['tools', '工具调用次数'],
+                                    ['duration', '请求耗时'],
+                                    ['failed', '未成功任务费用'],
+                                  ].map(([value, label]) => (
+                                    <option key={value} value={value}>{label}</option>
+                                  ))}
+                                </select>
                               </label>
-                            ))}
-                            <label>
-                              请求排行
-                              <select
-                                value={usageDraft.costOrder ?? 'estimated_usd'}
-                                onChange={e => setUsageDraft({ ...usageDraft, costOrder: e.target.value })}
-                              >
-                                {[
-                                  ['estimated_usd', '已知估算费用'],
-                                  ['tokens', '已报告 Token'],
-                                  ['calls', '模型调用次数'],
-                                  ['tools', '工具调用次数'],
-                                  ['duration', '请求耗时'],
-                                  ['failed', '未成功任务费用'],
-                                ].map(([value, label]) => (
-                                  <option key={value} value={value}>{label}</option>
-                                ))}
-                              </select>
-                            </label>
-                          </div>
-                          <div className="cc-row">
-                            <button type="submit" className="cc-btn cc-btn-primary" disabled={busy}>应用统计筛选</button>
-                          </div>
-                        </form>
+                            </div>
+                            <div className="cc-row">
+                              <button type="submit" className="cc-btn cc-btn-primary" disabled={busy}>应用统计筛选</button>
+                            </div>
+                          </form>
+                        </div>
                       </details>
                       <UsageLedgerDetails overview={overview} budget={budget} />
-                      <div className="cc-card">
-                        <div className="cc-card-head">
+                      <div className="cc-panel cc-panel-pad">
+                        <div className="cc-panel-head">
                           <h2>预算上限与阈值设置</h2>
                         </div>
                         <ControlConfiguration
@@ -1184,18 +1082,15 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       </div>
                     </>
                   ) : (
-                    <p className="cc-card cc-empty-hint">需要独立运营读取资格。</p>
+                    <p className="cc-panel cc-panel-pad cc-empty-hint">需要独立运营读取资格。</p>
                   )
                 )}
 
                 {tab === '任务监控' && (
                   ops ? (
-                    <section className="cc-card">
-                      <div className="cc-card-head">
-                        <div className="cc-card-title-row">
-                          <Clock size={17} aria-hidden="true" />
-                          <h2>当前与历史任务</h2>
-                        </div>
+                    <section className="cc-panel cc-panel-pad">
+                      <div className="cc-panel-head">
+                        <h2>当前与历史任务</h2>
                       </div>
                       <form
                         onSubmit={e => {
@@ -1303,11 +1198,11 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       )}
                       {detail && (
                         <div className="cc-detail" ref={detailRef} tabIndex={-1}>
-                          <div className="cc-card-head">
+                          <div className="cc-panel-head">
                             <h2>请求 {detail.request?.request_id ?? '不存在'}</h2>
                             <button
                               type="button"
-                              className="cc-btn cc-btn-ghost cc-btn-sm"
+                              className="cc-link-btn"
                               onClick={() => {
                                 setDetail(null);
                                 lastFocus.current?.focus();
@@ -1338,22 +1233,22 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       )}
                     </section>
                   ) : (
-                    <p className="cc-card cc-empty-hint">需要独立运营读取资格。</p>
+                    <p className="cc-panel cc-panel-pad cc-empty-hint">需要独立运营读取资格。</p>
                   )
                 )}
 
                 {tab === '故障诊断' && (
                   ops ? (
-                    <div className="cc-card">
+                    <div className="cc-panel cc-panel-pad">
                       <DiagnosticsPanel data={diagnostics} act={safeAct} busy={busy} canEdit={caps.includes('emergency:write')} />
                     </div>
                   ) : (
-                    <p className="cc-card cc-empty-hint">需要独立运营读取资格。</p>
+                    <p className="cc-panel cc-panel-pad cc-empty-hint">需要独立运营读取资格。</p>
                   )
                 )}
 
                 {tab === '评估测试' && (
-                  <div className="cc-card">
+                  <div className="cc-panel cc-panel-pad">
                     <EvaluationPanel
                       evaluations={evaluations}
                       registry={registry}
@@ -1365,10 +1260,10 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                 )}
 
                 {tab === '配置记录' && (
-                  <section className="cc-card">
-                    <div className="cc-card-head">
+                  <section className="cc-panel cc-panel-pad">
+                    <div className="cc-panel-head">
                       <h2>配置版本与回滚</h2>
-                      <span className="cc-meta-inline">
+                      <span className="cc-quiet-label">
                         当前版本 {read.state.version ?? '沿用部署设置'} · 最近变更 {time(read.state.changed_at)}
                       </span>
                     </div>

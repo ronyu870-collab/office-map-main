@@ -2,21 +2,16 @@
 
 import * as React from 'react';
 import {
-  Activity,
-  AlertTriangle,
   ArrowRight,
   ChevronDown,
   ChevronUp,
-  Coins,
   RefreshCw,
   Search,
-  Users,
-  Wallet,
-  Zap,
 } from 'lucide-react';
 import type { DeepSeekUsageResponse, UserQuotaUsage } from '@/src/lib/intelligence/control/deepseekUsageView';
 import { AiSpendTrendChart } from './AiUsageTrendChart';
 import {
+  formatApproxCny,
   formatCurrency,
   formatModelLabel,
   formatTokens,
@@ -34,26 +29,20 @@ const BUDGET_MODE_LABELS = {
 } as const;
 
 const BALANCE_ERROR_COPY: Record<string, string> = {
-  missing_key: '服务端尚未配置 DeepSeek API Key，请先在环境变量中配置后即可自动拉取余额。',
-  invalid_config: 'DeepSeek 接口地址配置异常，请检查环境变量。',
-  unauthorized: 'DeepSeek API Key 校验未通过，请核对密钥是否有效或已被吊销。',
-  rate_limited: 'DeepSeek 余额查询触发频控，稍后点击刷新即可重试。',
-  timeout: '连接 DeepSeek 官方接口超时，请点击刷新重试。',
-  provider_unavailable: '暂时无法连接 DeepSeek 官方接口，请稍后重试。',
-  invalid_response: 'DeepSeek 余额接口返回格式异常，请稍后重试。',
+  missing_key: '未配置 DeepSeek API Key，配置后自动同步余额',
+  invalid_config: 'DeepSeek 接口地址配置异常',
+  unauthorized: 'DeepSeek 密钥校验未通过',
+  rate_limited: '查询频控中，请稍后刷新',
+  timeout: '连接 DeepSeek 超时，请重试',
+  provider_unavailable: '暂无法连接 DeepSeek 接口',
+  invalid_response: '余额接口返回格式异常',
 };
 
 function budgetTone(percent: number, warningThresholds: number[]) {
   const warn = warningThresholds.length ? Math.min(...warningThresholds) : 85;
   if (percent >= 95) return 'danger';
   if (percent >= warn) return 'warning';
-  return 'healthy';
-}
-
-function userInitial(name: string) {
-  const trimmed = name.trim();
-  if (!trimmed) return '成';
-  return Array.from(trimmed)[0]?.toUpperCase() ?? '成';
+  return 'accent';
 }
 
 function sortUsers(users: UserQuotaUsage[], sortBy: SortKey) {
@@ -71,21 +60,15 @@ function sortUsers(users: UserQuotaUsage[], sortBy: SortKey) {
   });
 }
 
-function estimateDaysLeft(data: DeepSeekUsageResponse): { days: number; currency: string } | null {
+function estimateDaysLeft(data: DeepSeekUsageResponse): number | null {
   const { balance, summary } = data;
   if (balance.status !== 'connected' || !balance.balances.length) return null;
   const dailyUsd = summary.last7dUsd > 0 ? summary.last7dUsd / 7 : summary.last30dUsd > 0 ? summary.last30dUsd / 30 : 0;
   if (dailyUsd <= 0) return null;
   const usdWallet = balance.balances.find(item => item.currency === 'USD');
-  if (usdWallet && usdWallet.totalBalance > 0) {
-    return { days: Math.floor(usdWallet.totalBalance / dailyUsd), currency: 'USD' };
-  }
+  if (usdWallet && usdWallet.totalBalance > 0) return Math.floor(usdWallet.totalBalance / dailyUsd);
   const cnyWallet = balance.balances.find(item => item.currency === 'CNY');
-  if (cnyWallet && cnyWallet.totalBalance > 0) {
-    // Reference conversion at ~7.2 CNY/USD solely for rough runway indication
-    const approxDailyCny = dailyUsd * 7.2;
-    return { days: Math.floor(cnyWallet.totalBalance / approxDailyCny), currency: 'CNY' };
-  }
+  if (cnyWallet && cnyWallet.totalBalance > 0) return Math.floor(cnyWallet.totalBalance / (dailyUsd * 7.2));
   return null;
 }
 
@@ -115,29 +98,22 @@ export function DeepSeekLiveSection({
   if (status === 'loading' && !data) {
     return (
       <section className="cc-live-shell" aria-label="DeepSeek 实时余额与成员额度">
-        <div className="cc-hero-grid">
-          <div className="cc-card cc-skeleton-card" />
-          <div className="cc-card cc-skeleton-card" />
-          <div className="cc-card cc-skeleton-card" />
-        </div>
+        <div className="cc-panel cc-summary-strip cc-skeleton-strip" />
       </section>
     );
   }
 
   if (!data) {
     return (
-      <section className="cc-card cc-live-error" aria-label="DeepSeek 实时余额与成员额度">
-        <div className="cc-card-head">
-          <div className="cc-card-title-row">
-            <Wallet size={18} aria-hidden="true" />
-            <h2>DeepSeek 实时消耗与成员额度</h2>
-          </div>
-          <button type="button" className="cc-btn cc-btn-secondary" disabled={busy} onClick={onRefresh}>
+      <section className="cc-panel cc-panel-pad" aria-label="DeepSeek 实时余额与成员额度">
+        <div className="cc-panel-head">
+          <h2>DeepSeek 实时余额与成员额度</h2>
+          <button type="button" className="cc-btn cc-btn-secondary cc-btn-sm" disabled={busy} onClick={onRefresh}>
             <RefreshCw size={14} aria-hidden="true" />
             重试连接
           </button>
         </div>
-        <p className="cc-muted">暂时未能读取 DeepSeek 实时账户余额与成员额度数据，请刷新重试。</p>
+        <p className="cc-muted">暂时未能读取 DeepSeek 实时余额与成员额度数据，请刷新重试。</p>
       </section>
     );
   }
@@ -145,15 +121,15 @@ export function DeepSeekLiveSection({
   const { balance, summary, budget, users, models, trend } = data;
   const primaryWallet = balance.balances.find(b => b.currency === 'CNY') ?? balance.balances[0] ?? null;
   const secondaryWallets = balance.balances.filter(b => b !== primaryWallet);
-  const runway = estimateDaysLeft(data);
+  const runwayDays = estimateDaysLeft(data);
 
   const dailyCap = budget.dailyUsd;
   const monthlyCap = budget.monthlyUsd;
   const dailyUsed = budget.todayGlobalUsd || summary.todayUsd;
   const monthlyUsed = budget.monthGlobalUsd || summary.monthUsd;
-  const dailyPct = dailyCap && dailyCap > 0 ? Math.min(100, (dailyUsed / dailyCap) * 100) : 0;
   const monthlyPct = monthlyCap && monthlyCap > 0 ? Math.min(100, (monthlyUsed / monthlyCap) * 100) : 0;
   const totalRangeTokens = summary.rangeInputTokens + summary.rangeOutputTokens;
+  const approxRangeCny = formatApproxCny(summary.rangeUsd);
 
   const normalizedQuery = search.trim().toLocaleLowerCase();
   const filteredUsers = sortUsers(
@@ -165,265 +141,208 @@ export function DeepSeekLiveSection({
     }),
     sortBy,
   );
-  const visibleUsers = mode === 'compact' ? filteredUsers.slice(0, 5) : filteredUsers;
+  const topUsers = filteredUsers.slice(0, 5);
   const maxUserSpend = Math.max(0.000001, ...users.map(u => u.rangeUsd));
   const totalModelUsd = models.reduce((acc, m) => acc + m.estimatedUsd, 0);
 
+  const balanceStateText = balance.status === 'connected'
+    ? (balance.isAvailable ? '已实时直连 · 账户可用' : '已连接 · 余额不足')
+    : balance.status === 'not_configured'
+      ? '未配置密钥'
+      : balance.status === 'unauthorized'
+        ? '密钥无效'
+        : '暂不可达';
+  const balanceDotTone = balance.status === 'connected'
+    ? (balance.isAvailable ? 'ok' : 'danger')
+    : balance.status === 'not_configured'
+      ? 'muted'
+      : 'warn';
+
   return (
-    <section className="cc-live-shell" aria-label="DeepSeek 实时消耗与成员额度">
-      <div className="cc-hero-grid">
-        {/* 1. Real-time DeepSeek Official Account Balance */}
-        <article className="cc-card cc-balance-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <span className="cc-icon-badge cc-icon-teal" aria-hidden="true">
-                <Wallet size={17} />
-              </span>
-              <h2>DeepSeek 账户实时余额</h2>
-            </div>
+    <section className="cc-live-shell" aria-label="DeepSeek 实时余额与成员额度">
+      {/* Unified 4-column executive ledger strip (single crisp surface, hairline dividers) */}
+      <div className="cc-panel cc-summary-strip">
+        <div className="cc-summary-cell cc-summary-primary">
+          <div className="cc-cell-head">
+            <span className="cc-cell-label">DeepSeek 账户实时余额</span>
             <button
               type="button"
-              className="cc-btn cc-btn-ghost cc-btn-sm"
+              className="cc-link-btn"
               disabled={busy}
               onClick={onRefresh}
               aria-label="刷新 DeepSeek 实时余额"
             >
-              <RefreshCw size={14} className={busy ? 'cc-spin' : undefined} aria-hidden="true" />
+              <RefreshCw size={13} className={busy ? 'cc-spin' : undefined} aria-hidden="true" />
               刷新
             </button>
           </div>
-
-          <div className="cc-live-status-row">
-            <span className={`cc-pill cc-pill-${balance.status === 'connected' ? (balance.isAvailable ? 'healthy' : 'danger') : balance.status === 'not_configured' ? 'neutral' : 'warning'}`}>
-              <span className="cc-dot" aria-hidden="true" />
-              {balance.status === 'connected'
-                ? (balance.isAvailable ? '已实时直连 · 账户可用' : '已连接 · 余额不足')
-                : balance.status === 'not_configured'
-                  ? '未配置 DeepSeek 密钥'
-                  : balance.status === 'unauthorized'
-                    ? '密钥校验未通过'
-                    : '直连暂不可达'}
-            </span>
-            {balance.latencyMs !== null && (
-              <span className="cc-meta-inline">响应 {balance.latencyMs} ms</span>
-            )}
-            <span className="cc-meta-inline">{shortTime(balance.fetchedAt)} 同步</span>
-          </div>
-
           {balance.status === 'connected' && primaryWallet ? (
             <>
-              <div className="cc-balance-amount">
+              <div className="cc-hero-figure cc-num">
                 <strong>{formatCurrency(primaryWallet.totalBalance, primaryWallet.currency)}</strong>
-                {secondaryWallets.map(wallet => (
-                  <span key={wallet.currency} className="cc-balance-secondary">
-                    {formatCurrency(wallet.totalBalance, wallet.currency)}
-                  </span>
+                {secondaryWallets.map(w => (
+                  <span key={w.currency} className="cc-hero-alt">{formatCurrency(w.totalBalance, w.currency)}</span>
                 ))}
               </div>
-              <dl className="cc-balance-split">
-                <div>
-                  <dt>充值余额</dt>
-                  <dd>{formatCurrency(primaryWallet.toppedUpBalance, primaryWallet.currency)}</dd>
-                </div>
-                <div>
-                  <dt>赠送额度</dt>
-                  <dd>{formatCurrency(primaryWallet.grantedBalance, primaryWallet.currency)}</dd>
-                </div>
-                <div>
-                  <dt>预计续航</dt>
-                  <dd>{runway ? `约 ${runway.days} 天` : '暂无日均消耗'}</dd>
-                </div>
-              </dl>
+              <div className="cc-cell-meta-line">
+                <span className="cc-status-inline">
+                  <span className={`cc-dot cc-dot-${balanceDotTone}`} aria-hidden="true" />
+                  {balanceStateText}
+                </span>
+                {balance.latencyMs !== null && <span>{balance.latencyMs}ms</span>}
+                <span>{shortTime(balance.fetchedAt)}</span>
+              </div>
+              <div className="cc-cell-sub-row">
+                <span>充值 {formatCurrency(primaryWallet.toppedUpBalance, primaryWallet.currency)}</span>
+                <span>赠送 {formatCurrency(primaryWallet.grantedBalance, primaryWallet.currency)}</span>
+                {runwayDays !== null && <span>预计可用约 {runwayDays} 天</span>}
+              </div>
             </>
           ) : (
-            <p className="cc-balance-fallback">
-              {BALANCE_ERROR_COPY[balance.errorCode ?? 'provider_unavailable']}
-            </p>
+            <>
+              <div className="cc-status-inline cc-status-block">
+                <span className={`cc-dot cc-dot-${balanceDotTone}`} aria-hidden="true" />
+                <strong>{balanceStateText}</strong>
+              </div>
+              <p className="cc-cell-sub">{BALANCE_ERROR_COPY[balance.errorCode ?? 'provider_unavailable']}</p>
+            </>
           )}
-        </article>
+        </div>
 
-        {/* 2. Platform Budget Waterline (Today + Month) */}
-        <article className="cc-card cc-budget-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <span className="cc-icon-badge cc-icon-slate" aria-hidden="true">
-                <Coins size={17} />
-              </span>
-              <h2>预算水位与管控</h2>
-            </div>
-            <span className={`cc-pill cc-pill-${budget.kind === 'hard' ? 'warning' : 'neutral'}`}>
-              {BUDGET_MODE_LABELS[budget.kind]}
-            </span>
+        <div className="cc-summary-cell">
+          <div className="cc-cell-head">
+            <span className="cc-cell-label">本月预算进度</span>
+            <span className="cc-quiet-label">{BUDGET_MODE_LABELS[budget.kind]}</span>
           </div>
-
-          <div className="cc-waterlines">
-            <div className="cc-waterline">
-              <div className="cc-waterline-head">
-                <span>今日已消耗</span>
-                <strong>
-                  {formatUsd(dailyUsed)}
-                  {dailyCap ? <span className="cc-muted-val"> / {formatUsd(dailyCap)}</span> : null}
-                </strong>
-              </div>
-              <div className="cc-bar-track" aria-hidden="true">
-                <div
-                  className={`cc-bar-fill cc-bar-${budgetTone(dailyPct, budget.warningPercent)}`}
-                  style={{ width: `${dailyCap ? Math.max(dailyUsed > 0 ? 3 : 0, dailyPct) : 0}%` }}
-                />
-              </div>
-              <div className="cc-waterline-foot">
-                <span>今日调用 {summary.todayCalls.toLocaleString('zh-CN')} 次</span>
-                <span>{dailyCap ? `剩余 ${formatUsd(Math.max(0, dailyCap - dailyUsed))}` : '未设日上限'}</span>
-              </div>
-            </div>
-
-            <div className="cc-waterline">
-              <div className="cc-waterline-head">
-                <span>本月累计消耗</span>
-                <strong>
-                  {formatUsd(monthlyUsed)}
-                  {monthlyCap ? <span className="cc-muted-val"> / {formatUsd(monthlyCap)}</span> : null}
-                </strong>
-              </div>
-              <div className="cc-bar-track" aria-hidden="true">
-                <div
-                  className={`cc-bar-fill cc-bar-${budgetTone(monthlyPct, budget.warningPercent)}`}
-                  style={{ width: `${monthlyCap ? Math.max(monthlyUsed > 0 ? 3 : 0, monthlyPct) : 0}%` }}
-                />
-              </div>
-              <div className="cc-waterline-foot">
-                <span>本月调用 {summary.monthCalls.toLocaleString('zh-CN')} 次</span>
-                <span>{monthlyCap ? `剩余 ${formatUsd(Math.max(0, monthlyCap - monthlyUsed))}` : '未设月上限'}</span>
-              </div>
-            </div>
+          <div className="cc-stat-figure cc-num">
+            <strong>{formatUsd(monthlyUsed)}</strong>
+            {monthlyCap ? <span className="cc-stat-unit">/ {formatUsd(monthlyCap)}</span> : null}
           </div>
-        </article>
+          <div className="cc-bar-track" aria-hidden="true">
+            <div
+              className={`cc-bar-fill cc-bar-${budgetTone(monthlyPct, budget.warningPercent)}`}
+              style={{ width: `${monthlyCap ? Math.max(monthlyUsed > 0 ? 2 : 0, monthlyPct) : 0}%` }}
+            />
+          </div>
+          <div className="cc-cell-sub">
+            今日 {formatUsd(dailyUsed)}{dailyCap ? ` / ${formatUsd(dailyCap)}` : ''} · {summary.todayCalls} 次调用
+          </div>
+        </div>
 
-        {/* 3. Selected Period Burn & Activity Snapshot */}
-        <article className="cc-card cc-period-card">
-          <div className="cc-card-head">
-            <div className="cc-card-title-row">
-              <span className="cc-icon-badge cc-icon-amber" aria-hidden="true">
-                <Activity size={17} />
-              </span>
-              <h2>{periodLabel}消耗概览</h2>
-            </div>
+        <div className="cc-summary-cell">
+          <div className="cc-cell-head">
+            <span className="cc-cell-label">{periodLabel}估算消耗</span>
+            {approxRangeCny && <span className="cc-quiet-label">{approxRangeCny}</span>}
+          </div>
+          <div className="cc-stat-figure cc-num">
+            <strong>{formatUsd(summary.rangeUsd)}</strong>
+          </div>
+          <div className="cc-cell-sub">
+            DeepSeek {summary.rangeDeepseekCalls.toLocaleString('zh-CN')} 次 · {formatTokens(totalRangeTokens)} Token
+          </div>
+          {summary.rangeCachedTokens > 0 && (
+            <div className="cc-cell-sub">缓存命中 {formatTokens(summary.rangeCachedTokens)}</div>
+          )}
+        </div>
+
+        <div className="cc-summary-cell">
+          <div className="cc-cell-head">
+            <span className="cc-cell-label">{periodLabel}活跃成员</span>
             {summary.unsettledAttempts > 0 && (
-              <span className="cc-pill cc-pill-warning" title="尚未完成最终结算的调用记录">
-                <AlertTriangle size={12} aria-hidden="true" />
-                {summary.unsettledAttempts} 笔待结算
-              </span>
+              <span className="cc-warn-text">{summary.unsettledAttempts} 笔待结算</span>
             )}
           </div>
-
-          <dl className="cc-mini-kpis">
-            <div>
-              <dt>区间估算费用</dt>
-              <dd>{formatUsd(summary.rangeUsd)}</dd>
-            </div>
-            <div>
-              <dt>活跃成员</dt>
-              <dd>{summary.activeUsers} 人</dd>
-            </div>
-            <div>
-              <dt>DeepSeek 调用</dt>
-              <dd>{summary.rangeDeepseekCalls.toLocaleString('zh-CN')} 次</dd>
-            </div>
-            <div>
-              <dt>总 Token 消耗</dt>
-              <dd>{formatTokens(totalRangeTokens)}</dd>
-            </div>
-          </dl>
-
-          {totalRangeTokens > 0 && (
-            <p className="cc-token-breakdown">
-              输入 {formatTokens(summary.rangeInputTokens)} · 输出 {formatTokens(summary.rangeOutputTokens)}
-              {summary.rangeCachedTokens > 0 ? ` · 缓存命中 ${formatTokens(summary.rangeCachedTokens)}` : ''}
-            </p>
-          )}
-        </article>
+          <div className="cc-stat-figure cc-num">
+            <strong>{summary.activeUsers}</strong>
+            <span className="cc-stat-unit">人</span>
+          </div>
+          <div className="cc-cell-sub">总调用 {summary.rangeCalls.toLocaleString('zh-CN')} 次</div>
+          <div className="cc-cell-sub">本月累计 {summary.monthCalls.toLocaleString('zh-CN')} 次</div>
+        </div>
       </div>
 
-      {/* Full Mode: Trend Chart + Model Split Side-by-Side */}
-      {mode === 'full' && (
-        <div className="cc-analytics-grid">
-          <article className="cc-card cc-chart-card">
-            <div className="cc-card-head">
-              <div className="cc-card-title-row">
-                <Zap size={17} aria-hidden="true" />
-                <h2>消耗与调用趋势（{periodLabel}）</h2>
-              </div>
-              <span className="cc-meta-inline">
-                北京时间 · 按{data.bucket === 'hour' ? '小时' : '日'}聚合
+      {/* Compact Overview Stage: Spend Trend (Left) + Clean Ranked Top 5 Members (Right) */}
+      {mode === 'compact' && (
+        <div className="cc-stage-grid">
+          <article className="cc-panel cc-panel-pad">
+            <div className="cc-panel-head">
+              <h2>消耗与调用趋势</h2>
+              <span className="cc-quiet-label">
+                {periodLabel} · 按{data.bucket === 'hour' ? '小时' : '日'}
               </span>
             </div>
-            <AiSpendTrendChart data={trend} bucket={data.bucket} />
+            <AiSpendTrendChart data={trend} bucket={data.bucket} height={248} />
           </article>
 
-          <article className="cc-card cc-models-card">
-            <div className="cc-card-head">
-              <div className="cc-card-title-row">
-                <Coins size={17} aria-hidden="true" />
-                <h2>模型费用分布</h2>
-              </div>
-              <span className="cc-meta-inline">{models.length} 个活跃模型</span>
+          <article className="cc-panel cc-panel-pad">
+            <div className="cc-panel-head">
+              <h2>成员额度排行</h2>
+              {onOpenFullUsage && (
+                <button type="button" className="cc-link-btn" onClick={onOpenFullUsage}>
+                  查看全部成员与趋势
+                  <ArrowRight size={14} aria-hidden="true" />
+                </button>
+              )}
             </div>
-            {models.length ? (
-              <ul className="cc-model-bars">
-                {models.map(item => {
-                  const share = totalModelUsd > 0 ? (item.estimatedUsd / totalModelUsd) * 100 : 0;
+
+            {topUsers.length > 0 ? (
+              <ol className="cc-rank-list">
+                {topUsers.map((user, index) => {
+                  const share = summary.rangeUsd > 0 ? (user.rangeUsd / summary.rangeUsd) * 100 : 0;
+                  const barPct = Math.max(user.rangeUsd > 0 ? 4 : 0, (user.rangeUsd / maxUserSpend) * 100);
                   return (
-                    <li key={`${item.provider}:${item.model}`}>
-                      <div className="cc-model-bar-head">
-                        <div>
-                          <strong>{formatModelLabel(item.model)}</strong>
-                          <span className="cc-tag-soft">{item.provider === 'deepseek' ? 'DeepSeek' : 'OpenAI'}</span>
+                    <li key={user.userId} className="cc-rank-item">
+                      <span className="cc-rank-no cc-num">{index + 1}</span>
+                      <div className="cc-rank-body">
+                        <div className="cc-rank-top">
+                          <span className="cc-rank-name">
+                            <strong>{user.displayName}</strong>
+                            <span className="cc-quiet-label">{roleLabel(user.role)}</span>
+                          </span>
+                          <span className="cc-rank-val cc-num">
+                            <strong>{formatUsd(user.rangeUsd)}</strong>
+                            <span className="cc-quiet-label">{share.toFixed(0)}%</span>
+                          </span>
                         </div>
-                        <span className="cc-num">
-                          <strong>{formatUsd(item.estimatedUsd)}</strong>
-                          <span className="cc-muted-val"> ({share.toFixed(1)}%)</span>
-                        </span>
-                      </div>
-                      <div className="cc-bar-track" aria-hidden="true">
-                        <div className="cc-bar-fill cc-bar-healthy" style={{ width: `${Math.max(4, share)}%` }} />
-                      </div>
-                      <div className="cc-model-bar-meta">
-                        <span>{item.calls.toLocaleString('zh-CN')} 次调用</span>
-                        <span>Token {formatTokens(item.inputTokens + item.outputTokens)}</span>
+                        <div className="cc-bar-track cc-bar-thin" aria-hidden="true">
+                          <div className="cc-bar-fill cc-bar-accent" style={{ width: `${barPct}%` }} />
+                        </div>
+                        <div className="cc-rank-sub">
+                          <span>今日 {formatUsd(user.todayUsd)} · 本月 {formatUsd(user.monthUsd)}</span>
+                          <span>{user.rangeCalls} 次 · {formatTokens(user.rangeInputTokens + user.rangeOutputTokens)} Token</span>
+                        </div>
                       </div>
                     </li>
                   );
                 })}
-              </ul>
+              </ol>
             ) : (
-              <p className="cc-empty-hint">所选时段内暂无模型调用记录。</p>
+              <p className="cc-empty-hint">
+                {data.usageSource === 'fallback'
+                  ? '升级数据库汇总函数后自动展示按成员拆分的额度排行。'
+                  : '当前时段内暂无成员模型消耗。'}
+              </p>
             )}
           </article>
         </div>
       )}
 
-      {/* Per-User Quota & Consumption Table */}
-      <article className="cc-card cc-users-card">
-        <div className="cc-card-head cc-users-head">
-          <div className="cc-card-title-row">
-            <span className="cc-icon-badge cc-icon-teal" aria-hidden="true">
-              <Users size={17} />
-            </span>
-            <div>
-              <h2>成员额度消耗明细</h2>
-              <p className="cc-card-sub">
-                {data.usageSource === 'fallback'
-                  ? '数据库汇总接口待升级，当前已实时连接 DeepSeek 余额；升级数据库后自动展示按成员拆分的额度排行。'
-                  : `统计覆盖 Colliers AI 对话与 PPT Studio 全部模型调用 · 共 ${users.length} 位成员有消耗记录`}
-              </p>
-            </div>
-          </div>
-
-          <div className="cc-users-controls">
-            {mode === 'full' && (
-              <>
+      {/* Full Usage Workbench: Member Quota Table + Trend & Model Split */}
+      {mode === 'full' && (
+        <>
+          <article className="cc-panel cc-panel-pad">
+            <div className="cc-panel-head cc-users-head">
+              <div>
+                <h2>成员额度消耗明细</h2>
+                <p className="cc-panel-sub">
+                  {data.usageSource === 'fallback'
+                    ? '数据库汇总函数待升级，当前已实时连接 DeepSeek 余额。'
+                    : `覆盖 Colliers AI 对话与 PPT Studio 全部调用 · 共 ${users.length} 位成员`}
+                </p>
+              </div>
+              <div className="cc-users-controls">
                 <label className="cc-search-box">
-                  <Search size={15} aria-hidden="true" />
+                  <Search size={14} aria-hidden="true" />
                   <input
                     type="search"
                     aria-label="按成员姓名或邮箱筛选"
@@ -433,7 +352,7 @@ export function DeepSeekLiveSection({
                   />
                 </label>
                 <label className="cc-sort-box">
-                  <span className="cc-sr-only">排序方式</span>
+                  <span className="cc-sr-only">成员消耗排序</span>
                   <select
                     aria-label="成员消耗排序"
                     value={sortBy}
@@ -447,152 +366,185 @@ export function DeepSeekLiveSection({
                     <option value="lastUsedAt">按最近使用</option>
                   </select>
                 </label>
-              </>
-            )}
-            {mode === 'compact' && onOpenFullUsage && (
-              <button type="button" className="cc-btn cc-btn-secondary cc-btn-sm" onClick={onOpenFullUsage}>
-                查看全部成员与趋势
-                <ArrowRight size={14} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </div>
+              </div>
+            </div>
 
-        {visibleUsers.length > 0 ? (
-          <div className="cc-table">
-            <table className="cc-user-table">
-              <thead>
-                <tr>
-                  <th>成员</th>
-                  <th>{periodLabel}消耗与占比</th>
-                  <th>今日 / 本月累计</th>
-                  <th>调用与 Token</th>
-                  <th>使用场景</th>
-                  <th>最近使用</th>
-                  <th aria-label="展开详情" />
-                </tr>
-              </thead>
-              <tbody>
-                {visibleUsers.map(user => {
-                  const shareOfTotal = summary.rangeUsd > 0 ? (user.rangeUsd / summary.rangeUsd) * 100 : 0;
-                  const barPct = Math.max(user.rangeUsd > 0 ? 4 : 0, (user.rangeUsd / maxUserSpend) * 100);
-                  const totalTok = user.rangeInputTokens + user.rangeOutputTokens;
-                  const expanded = expandedUserId === user.userId;
-                  return (
-                    <React.Fragment key={user.userId}>
-                      <tr className={expanded ? 'cc-row-expanded' : undefined}>
-                        <td>
-                          <div className="cc-user-identity">
-                            <span className="cc-avatar" aria-hidden="true">{userInitial(user.displayName)}</span>
-                            <div className="cc-user-meta">
-                              <div className="cc-user-name-line">
-                                <strong>{user.displayName}</strong>
-                                <span className="cc-tag-soft">{roleLabel(user.role)}</span>
-                                {user.isOffboarded && <span className="cc-tag-muted">已离职</span>}
+            {filteredUsers.length > 0 ? (
+              <div className="cc-table">
+                <table className="cc-user-table">
+                  <thead>
+                    <tr>
+                      <th>成员</th>
+                      <th>{periodLabel}消耗</th>
+                      <th>今日 / 本月</th>
+                      <th>调用与 Token</th>
+                      <th>最近使用</th>
+                      <th aria-label="展开明细" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredUsers.map(user => {
+                      const shareOfTotal = summary.rangeUsd > 0 ? (user.rangeUsd / summary.rangeUsd) * 100 : 0;
+                      const barPct = Math.max(user.rangeUsd > 0 ? 4 : 0, (user.rangeUsd / maxUserSpend) * 100);
+                      const totalTok = user.rangeInputTokens + user.rangeOutputTokens;
+                      const cnyHint = formatApproxCny(user.rangeUsd);
+                      const expanded = expandedUserId === user.userId;
+                      const scenes = [
+                        user.qaRuns > 0 ? `对话 ${user.qaRuns}` : null,
+                        user.pptRuns > 0 ? `PPT ${user.pptRuns}` : null,
+                      ].filter(Boolean).join(' · ');
+
+                      return (
+                        <React.Fragment key={user.userId}>
+                          <tr className={expanded ? 'cc-row-expanded' : undefined}>
+                            <td>
+                              <div className="cc-user-meta">
+                                <div className="cc-user-name-line">
+                                  <strong>{user.displayName}</strong>
+                                  <span className="cc-quiet-label">{roleLabel(user.role)}</span>
+                                  {user.isOffboarded && <span className="cc-warn-text">已离职</span>}
+                                </div>
+                                {user.email && <span className="cc-user-email">{user.email}</span>}
                               </div>
-                              {user.email && <span className="cc-user-email">{user.email}</span>}
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="cc-spend-cell">
-                            <div className="cc-spend-cell-top">
-                              <strong className="cc-num">{formatUsd(user.rangeUsd)}</strong>
-                              <span className="cc-muted-val">{shareOfTotal.toFixed(1)}%</span>
-                            </div>
-                            <div className="cc-bar-track cc-bar-thin" aria-hidden="true">
-                              <div className="cc-bar-fill cc-bar-healthy" style={{ width: `${barPct}%` }} />
-                            </div>
-                          </div>
-                        </td>
-                        <td className="cc-num">
-                          <div>{formatUsd(user.todayUsd)} <span className="cc-muted-val">今</span></div>
-                          <div className="cc-muted-sub">{formatUsd(user.monthUsd)} 本月</div>
-                        </td>
-                        <td className="cc-num">
-                          <div>{user.rangeCalls.toLocaleString('zh-CN')} 次</div>
-                          <div className="cc-muted-sub">
-                            {totalTok > 0 ? `${formatTokens(totalTok)} Token` : 'DeepSeek ' + user.rangeDeepseekCalls + ' 次'}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="cc-scene-tags">
-                            {user.qaRuns > 0 && <span className="cc-tag-soft">对话 {user.qaRuns}</span>}
-                            {user.pptRuns > 0 && <span className="cc-tag-soft">PPT {user.pptRuns}</span>}
-                            {user.qaRuns === 0 && user.pptRuns === 0 && (
-                              <span className="cc-muted-val">
-                                {user.models[0] ? formatModelLabel(user.models[0].model) : '—'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="cc-num cc-muted-val">{shortTime(user.lastUsedAt)}</td>
-                        <td className="cc-action-cell">
-                          <button
-                            type="button"
-                            className="cc-btn cc-btn-ghost cc-btn-icon"
-                            aria-expanded={expanded}
-                            aria-label={`${expanded ? '收起' : '展开'} ${user.displayName} 的模型消耗明细`}
-                            onClick={() => setExpandedUserId(expanded ? null : user.userId)}
-                          >
-                            {expanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-                          </button>
-                        </td>
-                      </tr>
-                      {expanded && (
-                        <tr className="cc-user-detail-row">
-                          <td colSpan={7}>
-                            <div className="cc-user-detail-panel">
-                              <div className="cc-user-detail-models">
-                                <strong>{user.displayName} 的模型使用拆解</strong>
-                                {user.models.length > 0 ? (
-                                  <div className="cc-chip-list">
-                                    {user.models.map(model => (
-                                      <div key={`${model.provider}:${model.model}`} className="cc-model-chip">
-                                        <span>{formatModelLabel(model.model)}</span>
-                                        <strong>{formatUsd(model.usd)}</strong>
-                                        <span className="cc-muted-val">
-                                          {model.calls} 次
-                                          {model.inputTokens + model.outputTokens > 0
-                                            ? ` · ${formatTokens(model.inputTokens + model.outputTokens)} Token`
-                                            : ''}
-                                        </span>
+                            </td>
+                            <td>
+                              <div className="cc-spend-cell">
+                                <div className="cc-spend-cell-top">
+                                  <strong className="cc-num">{formatUsd(user.rangeUsd)}</strong>
+                                  <span className="cc-quiet-label">
+                                    {cnyHint ? `${cnyHint} · ` : ''}{shareOfTotal.toFixed(1)}%
+                                  </span>
+                                </div>
+                                <div className="cc-bar-track cc-bar-thin" aria-hidden="true">
+                                  <div className="cc-bar-fill cc-bar-accent" style={{ width: `${barPct}%` }} />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="cc-num">
+                              <div>今日 {formatUsd(user.todayUsd)}</div>
+                              <div className="cc-muted-sub">本月 {formatUsd(user.monthUsd)}</div>
+                            </td>
+                            <td className="cc-num">
+                              <div>{user.rangeCalls.toLocaleString('zh-CN')} 次 · {formatTokens(totalTok)} Token</div>
+                              {scenes && <div className="cc-muted-sub">{scenes}</div>}
+                            </td>
+                            <td className="cc-num cc-muted-val">{shortTime(user.lastUsedAt)}</td>
+                            <td className="cc-action-cell">
+                              <button
+                                type="button"
+                                className="cc-link-btn"
+                                aria-expanded={expanded}
+                                aria-label={`${expanded ? '收起' : '展开'} ${user.displayName} 的模型消耗明细`}
+                                onClick={() => setExpandedUserId(expanded ? null : user.userId)}
+                              >
+                                {expanded ? '收起' : '明细'}
+                                {expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+                              </button>
+                            </td>
+                          </tr>
+                          {expanded && (
+                            <tr className="cc-user-detail-row">
+                              <td colSpan={6}>
+                                <div className="cc-user-detail-panel">
+                                  <div className="cc-user-detail-models">
+                                    <strong>{user.displayName} 的模型使用拆解</strong>
+                                    {user.models.length > 0 ? (
+                                      <div className="cc-model-inline-list">
+                                        {user.models.map(model => (
+                                          <span key={`${model.provider}:${model.model}`} className="cc-model-inline-item">
+                                            <strong>{formatModelLabel(model.model)}</strong>
+                                            <span className="cc-num">{formatUsd(model.usd)}</span>
+                                            <span className="cc-quiet-label">
+                                              {model.calls} 次
+                                              {model.inputTokens + model.outputTokens > 0
+                                                ? ` · ${formatTokens(model.inputTokens + model.outputTokens)} Token`
+                                                : ''}
+                                            </span>
+                                          </span>
+                                        ))}
                                       </div>
-                                    ))}
+                                    ) : (
+                                      <p className="cc-muted">该成员当前筛选时段内无额外调用明细。</p>
+                                    )}
                                   </div>
-                                ) : (
-                                  <p className="cc-muted">该成员在当前筛选时段内无额外调用明细（仅含本月累计记录）。</p>
-                                )}
-                              </div>
-                              {onInspectUserFeedback && (
-                                <button
-                                  type="button"
-                                  className="cc-btn cc-btn-secondary cc-btn-sm"
-                                  onClick={() => onInspectUserFeedback(user.userId)}
-                                >
-                                  查看该成员问答与差评记录
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                                  {onInspectUserFeedback && (
+                                    <button
+                                      type="button"
+                                      className="cc-link-btn"
+                                      onClick={() => onInspectUserFeedback(user.userId)}
+                                    >
+                                      查看该成员问答与差评记录
+                                      <ArrowRight size={14} aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="cc-empty-hint">
+                {normalizedQuery
+                  ? '没有找到匹配的成员记录。'
+                  : data.usageSource === 'fallback'
+                    ? '等待同步最新数据库迁移后，即可按成员展示额度排行。'
+                    : '当前统计范围内还没有成员产生 AI 模型消耗。'}
+              </p>
+            )}
+          </article>
+
+          <div className="cc-stage-grid">
+            <article className="cc-panel cc-panel-pad">
+              <div className="cc-panel-head">
+                <h2>消耗与调用趋势</h2>
+                <span className="cc-quiet-label">
+                  {periodLabel} · 北京时间 · 按{data.bucket === 'hour' ? '小时' : '日'}
+                </span>
+              </div>
+              <AiSpendTrendChart data={trend} bucket={data.bucket} height={240} />
+            </article>
+
+            <article className="cc-panel cc-panel-pad">
+              <div className="cc-panel-head">
+                <h2>模型费用拆解</h2>
+                <span className="cc-quiet-label">{models.length} 个模型</span>
+              </div>
+              {models.length ? (
+                <ul className="cc-model-bars">
+                  {models.map(item => {
+                    const share = totalModelUsd > 0 ? (item.estimatedUsd / totalModelUsd) * 100 : 0;
+                    return (
+                      <li key={`${item.provider}:${item.model}`}>
+                        <div className="cc-model-bar-head">
+                          <strong>{formatModelLabel(item.model)}</strong>
+                          <span className="cc-num">
+                            <strong>{formatUsd(item.estimatedUsd)}</strong>
+                            <span className="cc-quiet-label"> · {share.toFixed(1)}%</span>
+                          </span>
+                        </div>
+                        <div className="cc-bar-track cc-bar-thin" aria-hidden="true">
+                          <div className="cc-bar-fill cc-bar-accent" style={{ width: `${Math.max(4, share)}%` }} />
+                        </div>
+                        <div className="cc-model-bar-meta">
+                          <span>{item.calls.toLocaleString('zh-CN')} 次调用</span>
+                          <span>{formatTokens(item.inputTokens + item.outputTokens)} Token</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="cc-empty-hint">所选时段内暂无模型调用记录。</p>
+              )}
+            </article>
           </div>
-        ) : (
-          <p className="cc-empty-hint">
-            {normalizedQuery
-              ? '没有找到匹配的成员记录。'
-              : data.usageSource === 'fallback'
-                ? '等待同步最新数据库迁移后，即可按成员展示额度排行。'
-                : '当前统计范围内还没有成员产生 AI 模型消耗。'}
-          </p>
-        )}
-      </article>
+        </>
+      )}
     </section>
   );
 }

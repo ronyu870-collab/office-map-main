@@ -45,9 +45,11 @@ function axisLabel(iso: string, bucket: 'minute' | 'hour' | 'day') {
 export function AiSpendTrendChart({
   data,
   bucket,
+  height = 240,
 }: {
   data: SpendTrendItem[];
   bucket: 'hour' | 'day';
+  height?: number;
 }) {
   const hostRef = React.useRef<HTMLDivElement>(null);
 
@@ -65,42 +67,43 @@ export function AiSpendTrendChart({
       instance = chart;
       const xLabels = data.map(item => axisLabel(item.at, bucket));
       chart.setOption({
-        animationDuration: 260,
-        grid: { left: 46, right: 56, top: 42, bottom: 28 },
+        animationDuration: 240,
+        grid: { left: 42, right: 52, top: 40, bottom: 26 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: '#172033',
+          backgroundColor: '#111827',
           borderWidth: 0,
-          textStyle: { color: '#f8fafc', fontSize: 12 },
+          padding: [10, 12],
+          textStyle: { color: '#f9fafb', fontSize: 12 },
           formatter: (params: Array<{ dataIndex?: number }>) => {
             const idx = params?.[0]?.dataIndex ?? 0;
             const row = data[idx];
             if (!row) return '';
             const totalTok = row.inputTokens + row.outputTokens;
             return [
-              `<div style="font-weight:600;margin-bottom:4px">${shortTime(row.at)}</div>`,
-              `<div>估算消耗：<b>${formatUsd(row.estimatedUsd)}</b></div>`,
-              `<div>模型调用：<b>${row.calls}</b> 次（DeepSeek ${row.deepseekCalls} 次）</div>`,
+              `<div style="font-weight:600;margin-bottom:4px;color:#e5e7eb">${shortTime(row.at)}</div>`,
+              `<div>估算费用：<b>${formatUsd(row.estimatedUsd)}</b></div>`,
+              `<div>调用次数：<b>${row.calls}</b> 次（DeepSeek ${row.deepseekCalls}）</div>`,
               totalTok > 0 ? `<div>Token：<b>${formatTokens(totalTok)}</b></div>` : '',
               `<div>活跃成员：<b>${row.activeUsers}</b> 人</div>`,
             ].filter(Boolean).join('');
           },
         },
         legend: {
-          top: 2,
+          top: 0,
           left: 'center',
           itemWidth: 10,
           itemHeight: 10,
-          itemGap: 18,
-          textStyle: { color: '#475569', fontSize: 12 },
+          itemGap: 20,
+          textStyle: { color: '#4b5563', fontSize: 12 },
           data: ['调用次数', '估算费用 (USD)'],
         },
         xAxis: {
           type: 'category',
           data: xLabels,
-          axisLine: { lineStyle: { color: '#dce4ee' } },
+          axisLine: { lineStyle: { color: '#e5e7eb' } },
           axisTick: { show: false },
-          axisLabel: { color: '#64748b', fontSize: 12 },
+          axisLabel: { color: '#6b7280', fontSize: 12, margin: 10 },
         },
         yAxis: [
           {
@@ -108,18 +111,18 @@ export function AiSpendTrendChart({
             name: '次',
             minInterval: 1,
             nameGap: 12,
-            nameTextStyle: { color: '#64748b', fontSize: 12, align: 'right' },
-            splitLine: { lineStyle: { color: '#eef2f6', type: 'dashed' } },
-            axisLabel: { color: '#64748b', fontSize: 12 },
+            nameTextStyle: { color: '#6b7280', fontSize: 12, align: 'right' },
+            splitLine: { lineStyle: { color: '#f3f4f6' } },
+            axisLabel: { color: '#6b7280', fontSize: 12 },
           },
           {
             type: 'value',
             name: 'USD',
             nameGap: 12,
-            nameTextStyle: { color: '#64748b', fontSize: 12, align: 'left' },
+            nameTextStyle: { color: '#6b7280', fontSize: 12, align: 'left' },
             splitLine: { show: false },
             axisLabel: {
-              color: '#64748b',
+              color: '#6b7280',
               fontSize: 12,
               formatter: (v: number) => (v === 0 ? '$0' : `$${v < 0.1 ? v.toFixed(3) : v.toFixed(2)}`),
             },
@@ -129,20 +132,21 @@ export function AiSpendTrendChart({
           {
             name: '调用次数',
             type: 'bar',
-            barMaxWidth: 20,
-            itemStyle: { color: '#c7e3e0', borderRadius: [4, 4, 0, 0] },
-            emphasis: { itemStyle: { color: '#176360' } },
+            barMaxWidth: 18,
+            itemStyle: { color: '#e2e8f0', borderRadius: [4, 4, 0, 0] },
+            emphasis: { itemStyle: { color: '#94a3b8' } },
             data: data.map(item => item.calls),
           },
           {
             name: '估算费用 (USD)',
             type: 'line',
             yAxisIndex: 1,
-            smooth: 0.35,
-            showSymbol: data.length <= 24,
+            smooth: 0.3,
+            showSymbol: data.length <= 16,
+            symbol: 'circle',
             symbolSize: 6,
-            lineStyle: { color: '#146562', width: 2.2 },
-            itemStyle: { color: '#146562' },
+            lineStyle: { color: '#1d5fa7', width: 2.2 },
+            itemStyle: { color: '#1d5fa7', borderColor: '#ffffff', borderWidth: 1.5 },
             areaStyle: {
               color: {
                 type: 'linear',
@@ -151,8 +155,8 @@ export function AiSpendTrendChart({
                 x2: 0,
                 y2: 1,
                 colorStops: [
-                  { offset: 0, color: 'rgba(20, 101, 98, 0.18)' },
-                  { offset: 1, color: 'rgba(20, 101, 98, 0.01)' },
+                  { offset: 0, color: 'rgba(29, 95, 167, 0.14)' },
+                  { offset: 1, color: 'rgba(29, 95, 167, 0.00)' },
                 ],
               },
             },
@@ -182,6 +186,7 @@ export function AiSpendTrendChart({
       <div
         ref={hostRef}
         className="cc-echarts-canvas"
+        style={{ height }}
         role="img"
         aria-label="AI 调用次数与估算费用趋势图"
       />
@@ -240,34 +245,35 @@ export function AiRequestTrendChart({
       const chart = echarts.init(hostRef.current, undefined, { renderer: 'svg' });
       instance = chart;
       chart.setOption({
-        animationDuration: 260,
-        grid: { left: 44, right: 20, top: 28, bottom: 28 },
+        animationDuration: 240,
+        grid: { left: 40, right: 16, top: 38, bottom: 26 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: '#172033',
+          backgroundColor: '#111827',
           borderWidth: 0,
-          textStyle: { color: '#f8fafc', fontSize: 12 },
+          textStyle: { color: '#f9fafb', fontSize: 12 },
         },
         legend: {
           top: 0,
-          right: 4,
+          left: 'center',
           itemWidth: 10,
           itemHeight: 10,
-          textStyle: { color: '#475569', fontSize: 12 },
+          itemGap: 18,
+          textStyle: { color: '#4b5563', fontSize: 12 },
           data: ['总请求', '已完成', '失败'],
         },
         xAxis: {
           type: 'category',
           data: data.map(item => axisLabel(item.at, bucket)),
-          axisLine: { lineStyle: { color: '#dce4ee' } },
+          axisLine: { lineStyle: { color: '#e5e7eb' } },
           axisTick: { show: false },
-          axisLabel: { color: '#64748b', fontSize: 12 },
+          axisLabel: { color: '#6b7280', fontSize: 12, margin: 10 },
         },
         yAxis: {
           type: 'value',
           minInterval: 1,
-          splitLine: { lineStyle: { color: '#eef2f6', type: 'dashed' } },
-          axisLabel: { color: '#64748b', fontSize: 12 },
+          splitLine: { lineStyle: { color: '#f3f4f6' } },
+          axisLabel: { color: '#6b7280', fontSize: 12 },
         },
         series: [
           {
@@ -275,9 +281,9 @@ export function AiRequestTrendChart({
             type: 'line',
             smooth: 0.3,
             showSymbol: false,
-            lineStyle: { color: '#2b5b84', width: 2 },
-            itemStyle: { color: '#2b5b84' },
-            areaStyle: { color: 'rgba(43, 91, 132, 0.08)' },
+            lineStyle: { color: '#1d5fa7', width: 2 },
+            itemStyle: { color: '#1d5fa7' },
+            areaStyle: { color: 'rgba(29, 95, 167, 0.08)' },
             data: data.map(item => item.requests),
           },
           {
@@ -285,14 +291,14 @@ export function AiRequestTrendChart({
             type: 'line',
             smooth: 0.3,
             showSymbol: false,
-            lineStyle: { color: '#15803d', width: 2 },
-            itemStyle: { color: '#15803d' },
+            lineStyle: { color: '#16a34a', width: 2 },
+            itemStyle: { color: '#16a34a' },
             data: data.map(item => item.completed),
           },
           {
             name: '失败',
             type: 'bar',
-            barMaxWidth: 14,
+            barMaxWidth: 12,
             itemStyle: { color: '#dc2626', borderRadius: [3, 3, 0, 0] },
             data: data.map(item => item.failed),
           },

@@ -34,8 +34,16 @@ export const formatUsd = (value: number | null | undefined) => {
   if (value === 0) return '$0.00';
   if (value < 0.0001) return '<$0.0001';
   if (value < 0.01) return `$${value.toFixed(4)}`;
-  if (value < 1) return `$${value.toFixed(3)}`;
+  if (value < 1) return `$${value.toFixed(2)}`;
   return `$${value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+
+export const formatApproxCny = (usdValue: number | null | undefined, rate = 7.2) => {
+  if (usdValue == null || !Number.isFinite(usdValue) || usdValue <= 0) return null;
+  const cny = usdValue * rate;
+  if (cny < 0.01) return '约 ¥0.01';
+  if (cny < 1) return `约 ¥${cny.toFixed(2)}`;
+  return `约 ¥${cny.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`;
 };
 
 export const formatCurrency = (value: number, currency: string) => {
