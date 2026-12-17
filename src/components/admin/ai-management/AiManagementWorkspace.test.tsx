@@ -134,3 +134,35 @@ it('keeps both model tools and all three advanced tools reachable without adding
   await waitFor(()=>expect(screen.getByRole('button',{name:'刷新'})).toBeEnabled());
  }
 });
+
+it('shows and submits vision capability in the model catalog', async () => {
+ const flashModel = {
+  id: 'ds-flash', provider: 'deepseek' as const, model: 'deepseek-flash', name: 'DeepSeek Flash', enabled: true,
+  verification: 'verified' as const, verifiedAt: now, tools: true, structured: true, streaming: true, reasoning: true,
+  continuation: true, vision: true, contextLimit: null, outputLimit: 8192, inputRate: .3, cachedInputRate: null,
+  outputRate: 1.2, currency: 'USD' as const, priceSource: 'official', priceDate: '2026-12-17',
+ };
+ request.mockImplementation(async (_scope, input) => {
+  if (input.action === 'read') return { ...read(), capabilities: ['operations:read', 'models:write'] };
+  if (input.action === 'registry') return { allowed: true, models: [{ id: flashModel.id, definition: flashModel, revision: crypto.randomUUID(), updated_at: now }], tests: [] };
+  if (input.action === 'catalog') return { allowed: true };
+  return input.action === 'overview' ? overview() : { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 };
+ });
+ render(<ManagementConsole scope={scope} />);
+ await screen.findByText('AI 请求');
+ fireEvent.click(screen.getByRole('button', { name: '模型与路由' }));
+ expect(await screen.findByText(/识图 支持/)).toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button', { name: '登记候选模型' }));
+ fireEvent.change(screen.getByLabelText('内部稳定标识'), { target: { value: 'ds-vision' } });
+ fireEvent.change(screen.getByLabelText('供应商 Model ID'), { target: { value: 'deepseek-flash' } });
+ fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'DeepSeek Flash Vision' } });
+ fireEvent.change(screen.getByLabelText('价格来源'), { target: { value: 'official' } });
+ fireEvent.click(screen.getByLabelText('视觉识图'));
+ fireEvent.change(screen.getByLabelText('变更原因'), { target: { value: '启用视觉识图' } });
+ fireEvent.click(screen.getByLabelText(/已核实填写的能力/));
+ fireEvent.click(screen.getByRole('button', { name: '保存候选（清除验证）' }));
+ await waitFor(() => expect(request).toHaveBeenCalledWith(scope, expect.objectContaining({
+  action: 'catalog',
+  definition: expect.objectContaining({ id: 'ds-vision', model: 'deepseek-flash', vision: true }),
+ }), expect.any(AbortSignal)));
+});

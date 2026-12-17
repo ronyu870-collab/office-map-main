@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日 DeepSeek Pro 深度档与 Flash 视觉识图默认就绪及后台开关
+
+- [环境模型配置](src/lib/shared-intelligence/models/environment.ts)调整深度档解析规则：当全局仅配置 `deepseek-flash`／`deepseek-v4-flash` 且未显式覆盖 `DEEPSEEK_CHAT_MODEL_DEEP` 时，深度模式自动启用 `deepseek-v4-pro`（不再被全局常规档覆盖）；`deepseek-flash`／`deepseek-v4-flash` 默认启用视觉识图能力，仅在显式配置 `DEEPSEEK_VISION_ATTESTED=false` 时关闭。
+- [管理端环境模型投影](src/lib/intelligence/control/environment.ts)统一复用上述环境模型逻辑，在「AI 管理 → 模型管理」中同步暴露 `deepseek-v4-pro` 与带视觉能力的 `deepseek-flash`。
+- [模型目录管理](src/components/admin/ai-management/ModelCatalog.tsx)新增「视觉识图」能力展示与勾选开关，并配套[模型目录视觉字段迁移](supabase/migrations/20261217133000_ai_model_catalog_vision.sql)允许 `private.ai_control_admin` 保存布尔类型 `vision` 字段。
+
 # 未发布 — 12 月 17 日地图背景地铁路网、筛选退淡联动与点击地铁站查周边
 
 - [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至楼宇层级自动按可视区渲染低饱和线路色与干净地铁站标）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。

@@ -55,7 +55,10 @@ describe('model routing and disclosure', () => {
     expect(resolveModelRoute(request, { ...env, DEEPSEEK_API_BASE_URL: 'https://api.deepseek.com:444/v1' })).toEqual(missing);
     expect(resolveModelRoute(request, { ...env, V2_MODEL_ROLE_RESEARCH_DEEP: 'unknown:bad' })).toEqual(missing);
     expect(resolveModelRoute({ ...request, attempt: 'fallback' }, { ...env, OPENAI_AGENT_INPUT_USD_PER_MILLION: '' })).toEqual(missing);
-    expect(resolveModelRoute({ ...request, role: 'vision.document' }, env)).toEqual({ ok: false, code: 'CAPABILITY_MISMATCH' });
+    expect(resolveModelRoute({ ...request, role: 'vision.document' }, env))
+      .toMatchObject({ ok: true, route: { modelId: env.DEEPSEEK_MODEL, capabilities: { supportsVision: true } } });
+    expect(resolveModelRoute({ ...request, role: 'vision.document' }, { ...env, DEEPSEEK_VISION_ATTESTED: 'false' }))
+      .toEqual({ ok: false, code: 'CAPABILITY_MISMATCH' });
     const model: VerifiedRoleModel = {
       id: 'vision-approved', provider: 'openai', model: env.OPENAI_AGENT_MODEL, name: 'Test approved model', enabled: true,
       verification: 'verified', verifiedAt: '2026-11-20T00:00:00Z', vision: true, tools: false, structured: true, streaming: true,

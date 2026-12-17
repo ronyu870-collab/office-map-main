@@ -297,7 +297,7 @@ describe('PPT Studio real model dispatch', () => {
   });
 
   it('uses professional DeepSeek when Pro is unavailable', async () => {
-    vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', undefined);
+    vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-v4-flash');
     const { write, requests, port } = setup();
     const plan = await planPitchOutline({ prompt: ordinaryPrompt, scenario: 'executive-report' }, port, { write });
     expect(plan.engineMode).toBe('ai');

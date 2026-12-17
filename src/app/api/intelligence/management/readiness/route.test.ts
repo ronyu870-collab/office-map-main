@@ -35,7 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
-it('sends an allowlisted read-only summary with inactive vision, local retrieval and a Pro fallback', async () => {
+it('sends an allowlisted read-only summary with default DeepSeek Pro and Flash vision enabled', async () => {
   const response = await GET(requestFor(endpoint));
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('private, no-store');
@@ -44,8 +44,8 @@ it('sends an allowlisted read-only summary with inactive vision, local retrieval
   expect(JSON.parse(payload)).toMatchObject({
     model: {
       chat: { tier: 'deepseek-flash' },
-      deep: { state: 'fallback', reason: 'not-configured' },
-      vision: 'not-configured',
+      deep: { state: 'ready', reason: null },
+      vision: 'ready',
       knowledge: 'local',
     },
     modules: {
@@ -59,6 +59,21 @@ it('sends an allowlisted read-only summary with inactive vision, local retrieval
   expect(db.client.rpc).toHaveBeenCalledWith('pitch_v2_team_has_access', expect.objectContaining({ p_actor: expect.any(String) }));
   expect(db.calls.filter(call => call.name === 'ai_control_manage').every(call => call.args.p_action === 'read')).toBe(true);
   expect(db.calls.some(call => /audit|budget/.test(call.name))).toBe(false);
+});
+
+it('reports Pro fallback and inactive vision when explicitly disabled in deployment env', async () => {
+  vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-flash');
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
+  const response = await GET(requestFor(endpoint));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    model: {
+      chat: { tier: 'deepseek-flash' },
+      deep: { state: 'fallback', reason: 'not-configured' },
+      vision: 'not-configured',
+      knowledge: 'local',
+    },
+  });
 });
 
 it('uses the live vision route and reports configured BGE-M3 without touching the provider', async () => {
