@@ -4,6 +4,11 @@
 - **用户管理精细化改版**：[管理用户接口](src/app/api/admin/users/route.ts)补充返回待首次改密与会话在线状态，新增单用户负责楼宇/未来供应明细视图（`view=user_assignments`）及强制下线操作（`action=force_logout`）；[用户管理工作区](src/components/admin/UserManager.tsx)重构为「人员目录 / 角色权限矩阵」双标签结构，目录升级为单行高密表格，默认按「在职（管理→编辑→查看、负责楼宇降序）→ 已停用（仍挂楼宇优先并标预警）→ 已离职沉底折叠」智能排序，支持列头排序、停用仍挂楼筛选、多选批量改角色/停用/启用/下线、行内快捷菜单、一键复制邮箱手机与花名册 CSV 导出；单人详情取消双侧栏，改用顶部单行快切条与双栏工作台，整合[单人页眉](src/components/admin/UserProfileHeader.tsx)、[子市场分组负责项目](src/components/admin/UserAssignmentsSection.tsx)、[八项权限与近期操作](src/components/admin/UserActivityOverview.tsx)及账号安全生命周期，性别改为分段选择，新增用户弹窗补齐职位、性别与分机号。
 - **全站字体与管理后台质感升级**：[全局样式](src/app/globals.css)与各业务工作区样式将网页默认字体栈从 `Arial` 优先升级为现代系统无衬线字体栈（`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`）并启用字体抗锯齿，同时清理用户管理表格与详情页过度框线堆叠，明确可恢复停用与不可恢复离职的危险按钮层级；同步更新[系统设计语言](docs/standards/01_系统设计语言.md)。
 
+# 未发布 — 12 月 17 日地图背景地铁路网、筛选退淡联动与点击地铁站查周边
+
+- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至楼宇层级自动按可视区渲染低饱和线路色与干净地铁站标）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
+- [地图工作台](src/app/map/components/MapWorkbenchView.tsx)与[地图入口](src/app/map/MapClient.tsx)在现有「图例」下拉菜单新增「地铁路网与站点」开关（默认开启，与「底图地点标注」并排）；点击地图任意地铁站标签可弹出快捷查周边卡片（500m / 1000m / 1500m），一键联动侧边栏筛选、楼宇统计与辐射圈绘制。
+
 # 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
 
 - [季度填报范围迁移](supabase/migrations/20261217120000_quarterly_reporting_scope.sql)在 `buildings` 与 `future_supplies` 新增 `quarterly_reporting_enabled` 开关，将地图展示与季度填报彻底解耦；默认将四季青、玉渊潭未分配且未填报过的 27 栋存量楼与 3 栋未来供应设为免填，同时保留已分配填报中的「益园文化创意产业基地」与「裕阜商务中心」继续参与季度填报。

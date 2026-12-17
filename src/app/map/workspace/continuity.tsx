@@ -14,6 +14,7 @@ const sort = z.enum(['default', 'name', 'area', 'rent', 'rent-desc', 'vacancy', 
 const readingSchema = z.object({
   drawingToolsOpen: z.boolean().optional(),
   baseMapPointsVisible: z.boolean().optional(),
+  ambientSubwayVisible: z.boolean().optional(),
   listQuery: z.string().max(200).optional(), listSort: sort.optional(), fullSort: sort.optional(),
   listCount: z.number().int().min(1).max(100000).optional(), listViewMode: z.enum(['cards', 'compact']).optional(), listSelectionMode: z.boolean().optional(),
   listScroll: scrollPosition.optional(), fullScroll: scrollPosition.optional(),
