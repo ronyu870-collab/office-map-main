@@ -107,6 +107,7 @@ type MapWorkbenchViewProps = {
   mapReady: boolean;
   mapStage?: 'sdk' | 'tiles' | 'ready' | 'error';
   mapError: string | null;
+  baseTileWarning?: string | null;
   listError?: string | null;
   mapDataLoading: boolean;
   hasBuildings: boolean;
@@ -461,7 +462,7 @@ export function MapWorkbenchView({
   currentSubwayStations,
   filterCommand,
   mapReady, mapStage, canOpenList,
-  mapError, listError,
+  mapError, baseTileWarning, listError,
   mapDataLoading,
   hasBuildings,
   isExporting,
@@ -667,6 +668,9 @@ export function MapWorkbenchView({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [closeListMore, listMoreOpen, searchChoicesVisible, rightKind, onWorkspaceClose, isFilterPanelOpen, onFilterPanelOpenChange, isListVisible, isSupplyOpen, onCloseList, onSupplyOpenChange]);
+
+  const [dismissedTileWarning, setDismissedTileWarning] = React.useState<string | null>(null);
+  const visibleTileWarning = baseTileWarning && baseTileWarning !== dismissedTileWarning ? baseTileWarning : null;
 
   const toggleFilterPanel = () => {
     setSearchChoicesOpen(false);
@@ -945,6 +949,31 @@ export function MapWorkbenchView({
         onWidthChange={value => onWorkspaceWidth?.(value, panelKind)}>
       <main className="relative min-h-0 flex-1 overflow-hidden map-workspace-canvas">
         <div id="map-container" className="absolute inset-0 bg-[#f3f6f8]" aria-label="北京办公楼地理分布" />
+
+        {mapReady && !mapError && visibleTileWarning ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute left-3 top-3 z-[220] flex max-w-[min(460px,calc(100%-6rem))] items-start gap-2.5 rounded-[var(--cd-radius-md)] border border-amber-300/80 bg-white/95 px-3.5 py-2.5 text-xs leading-relaxed text-slate-700 shadow-[var(--cd-shadow-panel)] backdrop-blur-sm"
+          >
+            <span className="min-w-0 flex-1">{visibleTileWarning}</span>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="shrink-0 font-medium text-[var(--cd-color-brand)] hover:underline"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              aria-label="关闭底图提示"
+              onClick={() => setDismissedTileWarning(visibleTileWarning)}
+              className="shrink-0 text-slate-400 hover:text-slate-600"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
 
         {mapReady && !mapError && onZoom && onResetCamera ? (
           <div className="map-camera-controls" data-map-avoidance role="group" aria-label="地图视角">

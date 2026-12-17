@@ -110,3 +110,18 @@ it('refuses cross-document Markdown reads and supports a scoped storage preview'
   expect((await res.json()).markdown_inline_content).toBe('正文')
   expect((await ledger.PATCH(request({action:'markdown',id,revision,filename:'错.pdf',content:'正文'}))).status).toBe(400)
 })
+it('allows creating quarterly-exempt buildings without an assignee and rejects mismatched assignee state',async()=>{
+  const base={name:'四季青产业园',former_names:[],grade:'BP',submarket:'四季青',city:'北京',district:'海淀区',address:null,
+    completion_year:null,owner:null,property_management:null,contact_phone:null,hvac_system:null,leasable_area:10000,
+    building_height:null,building_floors:null,standard_floor_area:null,clear_height:null,elevator_passenger:null,parking_total:null,
+    location_lng:116.27,location_lat:39.94}
+  mock.rpc.mockImplementation(name=>({data:name==='unified_permission_context'?permissionFixture():{id:building,sort_order:1}}))
+  expect((await buildings.POST(request({...base,quarterly_reporting_enabled:true,assignee_id:null}))).status).toBe(400)
+  expect((await buildings.POST(request({...base,quarterly_reporting_enabled:false,assignee_id:id}))).status).toBe(400)
+  const exemptRes=await buildings.POST(request({...base,quarterly_reporting_enabled:false,assignee_id:null}))
+  expect(exemptRes.status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_save_building_v1',{
+    p_action:'create',
+    p_data:expect.objectContaining({quarterly_reporting_enabled:false,assignee_id:null}),
+  })
+})

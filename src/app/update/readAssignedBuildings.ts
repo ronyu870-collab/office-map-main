@@ -15,7 +15,7 @@ export async function readAssignedBuildings(assignedIds: readonly string[]): Pro
   // row cap. A single bounded read avoids the empty-page round trip.
   const pages = await Promise.all(batches.map(async batch => {
     const { data, error } = await supabase.from('buildings').select(SELECT)
-      .eq('is_active', true).eq('tracking_scope', 'tracked')
+      .eq('is_active', true).eq('tracking_scope', 'tracked').eq('quarterly_reporting_enabled', true)
       .in('id', batch).order('id');
     if (error) throw error;
     if (!Array.isArray(data)) throw new Error('楼宇数据返回格式异常，请重新读取。');
