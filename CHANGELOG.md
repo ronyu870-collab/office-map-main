@@ -1,3 +1,10 @@
+# 未发布 — 12 月 17 日 PPT Studio 商办场景识别、预算面积解析、Supabase 选楼排序与逐页 AI 洞察修复
+
+- [提案工作台](src/components/pitch-v2/PitchWorkbench.tsx)与[场景识别](src/lib/pitch-v2/scenarios.ts)修复超过 160/280 字的多点商办选址需求被误判为「通用商业 PPT · 保留原文排版」而绕过 AI 与数据库的问题，以及选址需求中提及“季度市场行情”时被误归为市场季报的问题。
+- [需求材料解析](src/lib/pitch-v2/brief-material.ts)与[大纲规划](src/lib/pitch-v2/planner.ts)优先提取明确的目标面积区间（避免误抓客户现状办公面积）、支持 `280–340 元/㎡/月` 单价预算区间与含修饰词的候选栋数解析，并同步修正引导模式下的成本测算面积。
+- [服务端楼宇检索](src/lib/pitch-v2/server-data.ts)与[候选筛选](src/lib/pitch-v2/planner.ts)将多商圈筛选从名称拼音截断升级为按超甲/甲级、报价与物业费完整度、体量代表性及主辅商圈配额均衡筛选；[经典大纲校验](src/lib/pitch-v2/classic-generation.ts)保留核心证据齐备的 AI 定制大纲。
+- [场景洞察](src/lib/pitch-v2/scenario-copy.ts)、[模型安全校验](src/lib/pitch-v2/http.ts)与[逐页生成器](src/lib/pitch-v2/generator.ts)打通逐页生成模式下的单页 AI 洞察，按页型动态绑定洞察槽位，使市场走势、候选对比、单楼精讲与成本页均可获得基于真实底表的 AI 顾问分析。
+
 # 未发布 — 12 月 17 日合并停用与离职状态、优化「全部楼宇」入口及紧缩表格行高
 
 - [用户管理工作区](src/components/admin/UserManager.tsx)、[目录工具](src/components/admin/userDirectoryHelpers.ts)与[单人页眉](src/components/admin/UserProfileHeader.tsx)将原先并存的「已停用」与「已离职」合并为单一「已离职」状态，移除单独的停用/启用入口与筛选标签，单人操作、行内菜单与批量操作统一为「标记已离职 / 批量标记离职」（停用登录并释放楼宇分配），避免两种口径混淆。
