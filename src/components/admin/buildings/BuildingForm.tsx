@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { defaultQuarterlyReportingEnabled } from '@/src/lib/buildings/quarterlyScope'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { Coordinates } from './Coordinates'
 import { type Directory, type Building, grades, root, send, useGuard, useOperation } from './model'
@@ -15,6 +16,10 @@ export function BuildingForm({ row, people, promote=false, onSave, onDirty }: {
 }) {
   const [grade,setGrade] = useState(row?.grade || 'A')
   const [market,setMarket] = useState(row?.submarket || '')
+  const [reportingEnabled,setReportingEnabled] = useState(() =>
+    row && !promote ? row.quarterly_reporting_enabled !== false : defaultQuarterlyReportingEnabled(row?.submarket))
+  const [reportingTouched,setReportingTouched] = useState(false)
+  const [assigneeId,setAssigneeId] = useState('')
   const [changed,setChanged] = useState(false)
   const { busy, error, run } = useOperation()
   const orders = useSystemConfig().submarket_order
@@ -22,7 +27,7 @@ export function BuildingForm({ row, people, promote=false, onSave, onDirty }: {
   const mark = () => { setChanged(true); onDirty(true) }
   useGuard(changed,busy)
   const fields = (entries: string[][]) => entries.map(([key,label]) => <label key={key}>{label}
-    <input name={key} defaultValue={row?.[key] ?? (key==='city' ? '北京' : '')} type={numbers.has(key) ? 'number' : 'text'}
+    <input name={key} defaultValue={String(row?.[key] ?? (key==='city' ? '北京' : ''))} type={numbers.has(key) ? 'number' : 'text'}
       maxLength={300} step={integers.has(key) ? 1 : 'any'} min={key==='leasable_area' ? .01 : 0}/>
   </label>)
   return <form className={s.form} onChange={mark} onSubmit={e=>{
@@ -30,9 +35,12 @@ export function BuildingForm({ row, people, promote=false, onSave, onDirty }: {
     const form = new FormData(e.currentTarget)
     const body: Record<string,unknown> = {}
     form.forEach((v,key) => {
+      if (key === 'quarterly_reporting_enabled') return
       const text = String(v).trim()
       body[key] = text && numbers.has(key) ? Number(text) : text || null
     })
+    body.quarterly_reporting_enabled = reportingEnabled
+    if (!reportingEnabled) body.assignee_id = null
     if (row) Object.assign(body,{ id:row.id, revision:row.revision })
     if (!promote) {
       if (row) body.brochure_revision = row.brochure_revision
@@ -54,11 +62,28 @@ export function BuildingForm({ row, people, promote=false, onSave, onDirty }: {
         <label>大类<select name="grade" value={grade} onChange={e=>{setGrade(e.target.value as Building['grade']);setMarket('')}}>
           {Object.entries(grades).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select></label>
-        <label>商圈<select name="submarket" value={market} required onChange={e=>setMarket(e.target.value)}>
+        <label>商圈<select name="submarket" value={market} required onChange={e=>{
+          const next = e.target.value
+          setMarket(next)
+          if ((!row || promote) && !reportingTouched) {
+            const nextEnabled = defaultQuarterlyReportingEnabled(next)
+            setReportingEnabled(nextEnabled)
+            if (!nextEnabled) setAssigneeId('')
+          }
+        }}>
           <option value="">选择商圈</option>{markets.map(m=><option key={m}>{m}</option>)}
         </select></label>
-        <label>填报负责人<select name="assignee_id" required={!row}>
-          <option value="">{!row ? '请选择负责人' : row.assignee ? '保留原负责人' : '暂不分配'}</option>
+        <label>季度数据填报<select name="quarterly_reporting_enabled" value={reportingEnabled ? 'enabled' : 'exempt'} onChange={e=>{
+          const nextEnabled = e.target.value === 'enabled'
+          setReportingTouched(true)
+          setReportingEnabled(nextEnabled)
+          if (!nextEnabled) setAssigneeId('')
+        }}>
+          <option value="enabled">参与填报</option>
+          <option value="exempt">免填报</option>
+        </select></label>
+        <label>填报负责人<select name="assignee_id" value={reportingEnabled ? assigneeId : ''} disabled={!reportingEnabled} required={!row && reportingEnabled} onChange={e=>setAssigneeId(e.target.value)}>
+          <option value="">{!reportingEnabled ? '免填报无需分配' : !row ? '请选择负责人' : row.assignee ? '保留原负责人' : '暂不分配'}</option>
           {people.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
         </select></label>
         {!promote && fields(row ? basic : basic.slice(0,3))}
@@ -68,7 +93,7 @@ export function BuildingForm({ row, people, promote=false, onSave, onDirty }: {
         <Coordinates row={row} dirty={mark}/>
         {row && <><h3>楼书硬件参数</h3><div className={s.fields}>{fields(hardware)}</div></>}
       </>}
-      {(!row || promote) && <p>保存后将排在目标商圈末尾，负责人同步到填报管理。</p>}
+      {(!row || promote) && <p>{reportingEnabled ? '保存后将排在目标商圈末尾，负责人同步到填报管理。' : '保存后仅在地图与楼宇档案中展示，不进入季度填报。'}</p>}
       {error && <p role="alert">{error}</p>}
       <div className={s.actions}><button className={s.primary} disabled={busy || (!!row && !promote && !changed)}>
         {busy ? '正在保存…' : promote ? '确认转正' : row ? '保存档案' : '保存并进入档案'}

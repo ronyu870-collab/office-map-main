@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
+
+- [季度填报范围迁移](supabase/migrations/20261217120000_quarterly_reporting_scope.sql)在 `buildings` 与 `future_supplies` 新增 `quarterly_reporting_enabled` 开关，将地图展示与季度填报彻底解耦；默认将四季青、玉渊潭未分配且未填报过的 27 栋存量楼与 3 栋未来供应设为免填，同时保留已分配填报中的「益园文化创意产业基地」与「裕阜商务中心」继续参与季度填报。
+- 同步收口项目分配快照与指派/撤销、健康体检未分配与季度面积核对、季度催交提醒、[我的楼宇读取](src/app/update/readAssignedBuildings.ts)、[管理员全部楼宇](src/app/update/components/AdminQuarterlyEditor.tsx)、[填报进度总览](src/components/admin/SubmissionManager.tsx)与[未来供应季报](src/components/admin/quarterly-report/model.ts)，确保免填项目不干扰进度统计与催交。
+- [楼宇与资料表单](src/components/admin/buildings/BuildingForm.tsx)与[楼宇接口](src/app/api/admin/buildings/route.ts)新增「季度数据填报」开关，新建或转正四季青/玉渊潭楼宇时默认免填且无需强制分配负责人。
+
 # 未发布 — 12 月 17 日主页精简、全站左上角返回、团队汇总瘦身、模拟放行与高德底图容错
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)移除二级入口「楼宇对比」与「租约到期」，一级网格收敛为「PPT Studio / 研究报告中心 / 研究资料库」与「租赁成交填报 / 季度数据填报」两排。

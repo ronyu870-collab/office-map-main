@@ -162,3 +162,26 @@ it('preserves material search focus and caret as the ledger loads and matches ch
   typeSearch(input, '手册', 1)
   expect(screen.getByText('招商手册.pdf')).toBeVisible()
 })
+
+it('treats quarterly-exempt buildings as non-reporting without flagging missing quarterly area', async () => {
+  mock.fetch.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (options?.body) return { id: 'exempt-1' }
+    if (path.includes('photos')) return { photos: [] }
+    if (path.includes('knowledge-ledger')) return { items: [] }
+    return {
+      buildings: [
+        { ...row, id: 'exempt-1', name: '四季慧谷数字产业园', grade: 'BP', submarket: '四季青', leasable_area: 2400, total_area: null, location_lng: 116.27, location_lat: 39.94, quarterly_reporting_enabled: false },
+        { ...row, id: 'normal-missing', name: '待补面积楼', location_lng: 116.4, location_lat: 39.9, total_area: null, quarterly_reporting_enabled: true },
+      ],
+      people: [{ name: '张经理', id: 'owner' }],
+    }
+  })
+  workspace('buildings', 'missing_area')
+  expect(await screen.findByRole('heading', { name: '待补面积楼' })).toBeVisible()
+  expect(screen.queryByText('四季慧谷数字产业园')).toBeNull()
+
+  fireEvent.change(screen.getByLabelText('缺失项筛选'), { target: { value: '' } })
+  fireEvent.click(await screen.findByRole('button', { name: /四季慧谷数字产业园/ }))
+  expect(screen.getByText('不参与季度填报')).toBeVisible()
+  expect(screen.getByLabelText('填报负责人')).toBeDisabled()
+})

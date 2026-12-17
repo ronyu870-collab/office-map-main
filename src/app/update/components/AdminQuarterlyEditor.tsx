@@ -43,8 +43,8 @@ type Formal=Record<string,unknown>&{id:string;building_id:string;future_supply_i
 async function readScope(year:number,quarter:number,future:boolean):Promise<Row[]> {
   const [projects,formal,scope]=await Promise.all([
     readQuarterlyPages<Project>((from,to)=>(future
-      ?supabase.from('future_supplies').select('id,name,grade,submarket,total_area,owner,property_management').not('is_entered_market','is',true)
-      :supabase.from('buildings').select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management').eq('is_active',true).eq('project_type','stock').eq('tracking_scope','tracked')
+      ?supabase.from('future_supplies').select('id,name,grade,submarket,total_area,owner,property_management').not('is_entered_market','is',true).eq('quarterly_reporting_enabled',true)
+      :supabase.from('buildings').select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management').eq('is_active',true).eq('project_type','stock').eq('tracking_scope','tracked').eq('quarterly_reporting_enabled',true)
     ).order('id').range(from,to)),
     readQuarterlyPages<Formal>((from,to)=>supabase.from(future?'future_supply_submissions':'quarterly_submissions')
       .select('*').eq('record_year',year).eq('record_quarter',quarter).order('created_at',{ascending:false}).order('id',{ascending:false}).range(from,to)),
