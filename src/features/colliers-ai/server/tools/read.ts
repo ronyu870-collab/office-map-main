@@ -115,7 +115,8 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
     case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
     case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));
     case 'building_delivery': return queryProject(context, { tool: 'query_building_dossier',
-      buildingIds: toolSchemas.building_delivery.parse(input).buildingIds, fields: ['delivery', 'metro', 'leed', 'greenStandard'] });
+      buildingIds: toolSchemas.building_delivery.parse(input).buildingIds,
+      fields: ['completionYear', 'standardFloorArea', 'delivery', 'metro', 'propertyManagement', 'leed', 'greenStandard'] });
     case 'get_building_profile': {
       const p = toolSchemas.get_building_profile.parse(input);
       return queryBuildingProfile(context, p.building_id, p.fields);

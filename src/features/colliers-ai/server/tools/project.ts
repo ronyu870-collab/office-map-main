@@ -183,7 +183,7 @@ export async function readSubmarketProfiles(context: BusinessQueryContext, subma
   const policy = commonResearchPolicy(snapshots.map(snapshot => ({
     actorId: actor.actorId, effectiveUserId: actor.effectiveUserId, sessionId: actor.sessionId,
     policyVersion: snapshot.version, permissionRevision: snapshot.permission_revision, exportAllowedAtRead: snapshot.export,
-    classification: 'confidential', externalModel: 'requires_disclosure_check',
+    classification: 'internal', externalModel: 'requires_disclosure_check',
   })));
   const ids = snapshots.flatMap(snapshot => snapshot.records.map(record => record.id));
   const profiles = ids.length ? await client.from('map_submarket_profiles')

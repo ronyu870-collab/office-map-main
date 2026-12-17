@@ -173,3 +173,44 @@ it('正文完整连贯在前、底表默认折叠、过滤工程列与空行、�
   expect(within(supplyRegion).queryByText('已关联楼宇编号')).not.toBeInTheDocument();
   expect(within(supplyRegion).queryByText('目录状态')).not.toBeInTheDocument();
 });
+
+it('隐藏多余的实体识别废表，且受控附表不会破坏正文优先与支撑表折叠', () => {
+  const ev = { evidenceId: 'ev1-' + 'c'.repeat(64), digest: 'd'.repeat(64), sourceVersion: 'fixture', period: null, quality: {} };
+  const entityTable: ToolTablePayload = {
+    id: 'entities',
+    columns: [{ key: 'name', label: '名称', unit: null }, { key: 'submarket', label: '子市场', unit: null }],
+    rows: [{ entityId: ids[0], cells: { name: { kind: 'text', value: '浦项中心', sourceIds: [] }, submarket: { kind: 'text', value: '望京-酒仙桥', sourceIds: [] } } }],
+  };
+  const deliveryTable: ToolTablePayload = {
+    id: 'query_building_dossier',
+    columns: [{ key: 'name', label: '楼宇', unit: null }, { key: 'metro', label: '地铁交通（楼书）', unit: null }],
+    rows: [{ entityId: ids[0], cells: { name: { kind: 'text', value: '浦项中心', sourceIds: [] }, metro: { kind: 'text', value: '地铁14号线望京站', sourceIds: [] } } }],
+  };
+  const message: UIMessage = {
+    id: 'reply-hide-entities',
+    role: 'assistant',
+    parts: [
+      { type: 'text', text: '## 核心结论\n优先推荐浦项中心、诺金写字楼和首开广场。' },
+      { type: 'dynamic-tool', toolName: 'search_buildings', toolCallId: 'search', state: 'output-available', input: {},
+        output: { status: 'ok', modelAllowed: true, clientExportable: true, evidence: [ev], exportableRows: ids, table } },
+      { type: 'dynamic-tool', toolName: 'building_delivery', toolCallId: 'delivery', state: 'output-available', input: {},
+        output: { status: 'ok', modelAllowed: false, clientExportable: false, evidence: [ev], exportableRows: [ids[0]], table: deliveryTable } },
+      { type: 'dynamic-tool', toolName: 'resolve_entities', toolCallId: 'resolve-1', state: 'output-available', input: {},
+        output: { status: 'ok', modelAllowed: true, clientExportable: false, evidence: [ev], table: entityTable } },
+    ],
+  };
+  render(<PitchHandoffProvider>
+    <MessageContent message={message} conversationId={ids[0]} streaming={false}
+      onAccessError={() => false} revokedDocuments={new Set()} revokeDocument={vi.fn()} />
+  </PitchHandoffProvider>);
+
+  expect(screen.getByText('优先推荐浦项中心、诺金写字楼和首开广场。')).toBeVisible();
+  // Drawer stays collapsed with only 2 supporting tables (search + delivery), hiding resolve_entities
+  const summary = screen.getByText('查看支撑数据与明细表（2 项）');
+  expect(summary).toBeVisible();
+  expect(summary.closest('details')).not.toHaveAttribute('open');
+  fireEvent.click(summary);
+  expect(screen.queryByRole('tab', { name: /实体识别/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: /楼宇筛选/ })).toBeVisible();
+  expect(screen.getByRole('tab', { name: /交付条件/ })).toBeVisible();
+});

@@ -19,7 +19,7 @@ const text = (value: string) => ({ kind: 'text' as const, value, sourceIds: [] }
 // still checks current grants before reuse and again before releasing evidence.
 type CatalogBatch = {
   snapshots: Map<string, ReturnType<typeof readQuerySnapshots>>;
-  aliases: Map<string, Map<string, string[]>>;
+  aliases: Map<string, Promise<Map<string, string[]>>>;
 };
 const catalogBatches = new WeakMap<object, CatalogBatch>();
 function catalogBatch(context: BusinessQueryContext): CatalogBatch | undefined {
@@ -93,24 +93,30 @@ export async function queryEntityResolution(context: BusinessQueryContext, input
     ]);
     if (aliasPairs.some(pair => pair.error || (pair.data?.length ?? 0) >= 100)) throw new Error('QUERY_READ_UNAVAILABLE');
     const batch = catalogBatch(context);
-    const cached = batch?.aliases.get(key);
-    const aliases = cached ?? new Map<string, string[]>();
-    if (!cached) for (let offset = 0; offset < buildings.length; offset += 300) {
-      const ids = buildings.slice(offset, offset + 300).map(row => row.id);
-      const [catalog, brochures] = await Promise.all([
-        client.from('buildings').select('id,former_names').in('id', ids).abortSignal(signal),
-        authority.grants.includes('query:brochure')
-          ? client.from('building_brochure_data').select('building_id,name_cn,name_en').in('building_id', ids).limit(1000).abortSignal(signal)
-          : null,
-      ]);
-      if (catalog.error || brochures?.error || (brochures?.data?.length ?? 0) >= 1000) throw new Error('QUERY_READ_UNAVAILABLE');
-      for (const row of catalog.data ?? []) aliases.set(row.id, row.former_names ?? []);
-      for (const row of brochures?.data ?? []) {
-        const names = [row.name_cn, row.name_en].filter((value): value is string => typeof value === 'string');
-        aliases.set(row.building_id, [...(aliases.get(row.building_id) ?? []), ...names]);
-      }
+    let aliasesPromise = batch?.aliases.get(key);
+    if (!aliasesPromise) {
+      aliasesPromise = (async () => {
+        const map = new Map<string, string[]>();
+        for (let offset = 0; offset < buildings.length; offset += 300) {
+          const ids = buildings.slice(offset, offset + 300).map(row => row.id);
+          const [catalog, brochures] = await Promise.all([
+            client.from('buildings').select('id,former_names').in('id', ids).abortSignal(signal),
+            authority.grants.includes('query:brochure')
+              ? client.from('building_brochure_data').select('building_id,name_cn,name_en').in('building_id', ids).limit(1000).abortSignal(signal)
+              : null,
+          ]);
+          if (catalog.error || brochures?.error || (brochures?.data?.length ?? 0) >= 1000) throw new Error('QUERY_READ_UNAVAILABLE');
+          for (const row of catalog.data ?? []) map.set(row.id, row.former_names ?? []);
+          for (const row of brochures?.data ?? []) {
+            const names = [row.name_cn, row.name_en].filter((value): value is string => typeof value === 'string');
+            map.set(row.building_id, [...(map.get(row.building_id) ?? []), ...names]);
+          }
+        }
+        return map;
+      })();
+      batch?.aliases.set(key, aliasesPromise);
     }
-    batch?.aliases.set(key, aliases);
+    const aliases = await aliasesPromise;
     const resolved = resolveBuildingEntity({ name, allowShortName: true }, buildings.map(row => ({ ...row, aliases: aliases.get(row.id) })),
       aliasPairs[0].data ?? [], aliasPairs[1].data ?? []);
     candidates = resolved.candidates.slice(0, 30).map(row => ({ id: row.id, name: row.name, submarket: row.submarket }));

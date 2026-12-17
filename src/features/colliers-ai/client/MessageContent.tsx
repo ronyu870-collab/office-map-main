@@ -88,9 +88,8 @@ function resultPriorityScore(item: Result): number {
 }
 
 function isDirectDeliveryResult({ name, output }: Result): boolean {
-  if (INTERNAL_ONLY_EXPORT_TOOLS.has(name)) return true;
+  if (INTERNAL_ONLY_EXPORT_TOOLS.has(name) || name === 'get_building_assets' || name === 'query_map_selection') return true;
   if (output.status === 'clarification' || output.status === 'error') return true;
-  if (output.status === 'ok' && output.modelAllowed === false) return true;
   if ((output.status === 'ok' || output.status === 'no_data') && (
     Boolean(output.leaseExpirySummary)
     || Boolean(output.citations?.length)
@@ -138,7 +137,9 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     else failed.push(label);
   }
   const hasAnyOkResult = results.some(({ output }) => output.status === 'ok');
+  const hasPrimaryOkResult = results.some(({ name, output }) => output.status === 'ok' && name !== 'resolve_entities');
   const displayableResults = results.filter(item => {
+    if (item.name === 'resolve_entities' && item.output.status === 'ok' && hasPrimaryOkResult) return false;
     if (item.output.status !== 'no_data') return true;
     if (item.output.unavailableCitationCount || item.output.unindexedAuthorizedCount) return true;
     return !hasAnyOkResult;
@@ -180,8 +181,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   });
   const visualResults = displayableResults.filter(({ output }) => output.status === 'ok'
     && (!!output.table?.rows.length || !!output.matrix || !!output.chart || !!output.charts?.length));
-  const hasDirectDelivery = visualResults.some(({ name, output }) =>
-    INTERNAL_ONLY_EXPORT_TOOLS.has(name) || (output.status === 'ok' && output.modelAllowed === false));
+  const hasDirectDelivery = visualResults.some(({ name }) => INTERNAL_ONLY_EXPORT_TOOLS.has(name));
   const directResults = displayableResults.filter(isDirectDeliveryResult);
   const directIds = new Set(directResults.map(item => item.id));
   const supportingVisuals = visualResults.filter(item => !directIds.has(item.id));
@@ -216,8 +216,8 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const blocked = !reference || (edition === 'client' && !clientAllowed);
   const hasSources = suggestions || methodology.length || prose.notes || bundleArtifacts >= 2 || confirmed && text.trim()
     || results.some(({ output }) => output.status !== 'clarification' && output.evidence.length);
-  const collapseSupporting = Boolean(fullProse) && supportingVisuals.length > 0 && !hasDirectDelivery;
-  const useSupportingTabs = supportingVisuals.length >= 2 && !hasDirectDelivery;
+  const collapseSupporting = Boolean(fullProse.trim()) && supportingVisuals.length > 0;
+  const useSupportingTabs = supportingVisuals.length >= 2 && (!hasDirectDelivery || collapseSupporting);
   const featuredChartItem = collapseSupporting
     ? rankedSupporting.find(({ output }) => output.status === 'ok' && (Boolean(output.chart) || Boolean(output.charts?.length)))
     : undefined;

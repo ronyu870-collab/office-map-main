@@ -95,10 +95,11 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
         }
         if (map) args.buildingIds = map.ids;
         else if (Array.isArray(args.buildingNames)) {
+          const submarket = Array.isArray(args.submarkets) && args.submarkets.length === 1 ? args.submarkets[0] : undefined;
+          const resolved = await Promise.all(args.buildingNames.map(buildingName =>
+            run('resolve_entities', { name: buildingName, kind: 'building', submarket }, true)));
           const ids = new Set<string>();
-          for (const buildingName of args.buildingNames) {
-            const result = await run('resolve_entities', { name: buildingName, kind: 'building',
-              submarket: Array.isArray(args.submarkets) && args.submarkets.length === 1 ? args.submarkets[0] : undefined }, true);
+          for (const result of resolved) {
             if (result.status !== 'ok' || result.table?.rows.length !== 1 || result.limitations?.length) {
               return finish('请先确认楼宇名称或商圈。');
             }
