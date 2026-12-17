@@ -16,6 +16,7 @@ import { logAction } from '@/src/utils/audit';
 import { discardUnsentLeaseTransfer, getPendingLeaseTransfers, LeaseTransferError, prepareLeaseTransfer, submitLeaseTransfer } from '@/src/services/leaseTransferService';
 import type { LeaseTransferRecord, PendingLeaseTransfer } from '@/src/services/leaseTransferService';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { canViewLeaseTeamSubmissions, canWriteBusinessData, isUserAdmin } from '@/src/utils/accessControl';
 import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
@@ -191,8 +192,9 @@ export default function LeaseSubmissionPage() {
   const transferBusyRef = React.useRef(false);
   const transferDialogRef = React.useRef(0);
   const activeUserRef = React.useRef(userId);
+  const { isImpersonating, targetUserId } = useImpersonation();
   const [buildingSelection, setBuildingSelection] = React.useState<{ record: LeaseTransaction; trigger: HTMLButtonElement } | null>(null);
-  const canWrite = canWriteBusinessData(userRole);
+  const canWrite = canWriteBusinessData(userRole) && !isImpersonating && !targetUserId;
 
   const syncPendingTransfers = React.useCallback((uid: string) => {
     try {
@@ -425,7 +427,7 @@ export default function LeaseSubmissionPage() {
             <>
               {admin && <Link href="/lease-submission/monitoring" className={`hidden min-h-8 sm:inline-flex ${monitoringLinkClass}`}>团队监控</Link>}
               {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
-              {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[13px] font-medium text-slate-400">只读模式</span>}
+              {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[13px] font-medium text-slate-500">{isImpersonating ? '模拟只读' : '只读模式'}</span>}
             </>
           )}
         />

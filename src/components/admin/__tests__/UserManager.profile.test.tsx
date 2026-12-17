@@ -34,8 +34,12 @@ const ids = {
   beta: '33333333-3333-4333-8333-333333333333',
   disabled: '44444444-4444-4444-8444-444444444444',
 }
-const account = (user_id: string, chinese_name: string, role = 'editor', disabled = false) => ({
-  user_id, chinese_name, full_name: user_id === ids.alpha ? 'Qing Zhou' : null, role, disabled, isDormant: user_id === ids.alpha, phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null,
+const account = (user_id: string, chinese_name: string, role = 'editor', disabled = false, extra: Record<string, unknown> = {}) => ({
+  user_id, chinese_name, full_name: user_id === ids.alpha ? 'Qing Zhou' : null, role, disabled, is_offboarded: false,
+  isDormant: user_id === ids.alpha, must_change_password: false, has_active_session: !disabled,
+  gender: user_id === ids.alpha ? 'F' : null, title: user_id === ids.alpha ? 'Senior Associate' : null,
+  phone: '13000000000', email: `${user_id[0]}@example.test`, last_sign_in_at: null, created_at: '2026-01-10T00:00:00Z',
+  ...extra,
 })
 const login = (id: string, created_at: string, result: string) => ({ id, action: 'login', created_at, result })
 const business = (id: number, name: string, at: string) => ({
@@ -70,9 +74,16 @@ beforeEach(() => {
       const body = JSON.parse(String(init.body))
       mocks.patch(body)
       rows = rows.map(row => row.user_id !== body.userId ? row
-        : body.action === 'offboard' ? { ...row, disabled: true, is_offboarded: true }
-        : body.action === 'set_status' ? { ...row, disabled: body.disabled } : { ...row, chinese_name: body.chinese_name })
-      return Response.json({ success: true, message: '账号状态已更新' })
+        : body.action === 'offboard' ? { ...row, disabled: true, is_offboarded: true, has_active_session: false }
+        : body.action === 'force_logout' ? { ...row, has_active_session: false }
+        : body.action === 'set_status' ? { ...row, disabled: body.disabled } : { ...row, chinese_name: body.chinese_name, gender: body.gender ?? row.gender })
+      return Response.json({ success: true, message: body.action === 'force_logout' ? '已强制下线' : '账号状态已更新' })
+    }
+    if (url.includes('view=user_assignments')) {
+      return Response.json({
+        stockBuildings: [{ id: 'b-1', name: '国贸三期A座', grade: '甲级', submarket: 'CBD', district: '朝阳区' }],
+        futureSupplies: [{ id: 'f-1', name: 'CBD Z6 项目', grade: '甲级', submarket: 'CBD', district: '朝阳区', record_year: 2027, record_quarter: 1 }],
+      })
     }
     if (url.endsWith('view=assignments')) return Response.json({ assignments: [{ user_id: ids.alpha, stock_assignment_count: 3, future_assignment_count: 2 }] })
     return Response.json({ users: rows })
@@ -217,4 +228,30 @@ it('supports the dormant landing filter and restores all users when cleared', as
   expect(screen.getByText('超180天未登录', { selector: 'span' })).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: /取消筛选/ }));
   expect(screen.getByText('李航')).toBeVisible();
+});
+
+it('filters by status and role, displays assigned buildings, normalizes gender selector, and supports force logout', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  mount()
+  await screen.findByText('周青')
+
+  fireEvent.click(screen.getByRole('button', { name: /^已停用/ }))
+  expect(screen.getByText('王瑜')).toBeVisible()
+  expect(screen.queryByText('周青')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /^全部/ }))
+  fireEvent.change(screen.getByLabelText('按角色筛选'), { target: { value: 'admin' } })
+  expect(screen.getByText('林管理员')).toBeVisible()
+  expect(screen.queryByText('周青')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+  const profile = await select('周青')
+
+  expect(await profile.findByText('国贸三期A座')).toBeVisible()
+  expect(profile.getByText('CBD Z6 项目')).toBeVisible()
+  expect(profile.getByRole('link', { name: /前往任务分配交接/ })).toHaveAttribute('href', '/admin?section=submissions&tab=assign')
+
+  expect(profile.getByRole('button', { name: '女' })).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.click(profile.getByRole('button', { name: '强制下线' }))
+  await waitFor(() => expect(mocks.patch).toHaveBeenCalledWith({ action: 'force_logout', userId: ids.alpha }))
 });

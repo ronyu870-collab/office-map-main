@@ -1,3 +1,8 @@
+# 未发布 — 12 月 17 日用户模拟方案 A 升级与用户管理精细化改版
+
+- **用户模拟（方案 A）**：[权限策略](src/lib/permissions/policy.ts)保持服务端写与消费鉴权 fail-closed，新增目标角色视角评估与原因说明；[主页](src/components/home/HomeWorkspace.tsx)、[Colliers AI](src/features/colliers-ai/client/ColliersAiWorkspace.tsx)、[PPT Studio](src/components/pitch-v2/PitchEntry.tsx)与[租约到期](src/components/intelligence/LeaseExpiryWorkspace.tsx)在模拟态按目标角色真实权限展示入口与只读预览，不消耗额度或读取私人草稿；[租赁成交填报](src/app/lease-submission/page.tsx)与[市场交流](src/components/CommunicationBoard.tsx)同步切为模拟只读并隔离管理员未读提醒；[顶部模拟横幅](src/components/ImpersonationBanner.tsx)角色名统一汉化。
+- **用户管理精细化改版**：[管理用户接口](src/app/api/admin/users/route.ts)补充返回待首次改密与会话在线状态，新增单用户负责楼宇/未来供应明细视图（`view=user_assignments`）及强制下线操作（`action=force_logout`）；[用户管理工作区](src/components/admin/UserManager.tsx)重构为「人员目录 / 角色权限规则」双标签结构，新增状态汇总筛选、角色筛选与多维排序，升级[单人页眉](src/components/admin/UserProfileHeader.tsx)、[负责项目明细](src/components/admin/UserAssignmentsSection.tsx)、[八项权限说明与近期操作](src/components/admin/UserActivityOverview.tsx)及统一账号安全/生命周期卡片，性别改为分段选择，新增用户弹窗补齐职位、性别与分机号。
+
 # 未发布 — 12 月 17 日主页精简、全站左上角返回、团队汇总瘦身、模拟放行与高德底图容错
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)移除二级入口「楼宇对比」与「租约到期」，一级网格收敛为「PPT Studio / 研究报告中心 / 研究资料库」与「租赁成交填报 / 季度数据填报」两排。

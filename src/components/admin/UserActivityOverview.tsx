@@ -2,10 +2,10 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, Lock } from 'lucide-react'
 import { applyAuditFilters, auditFiltersSchema } from '@/src/lib/audit/query'
 import { usePermissionContext } from '@/src/lib/system-config/client'
-import { evaluatePermission } from '@/src/lib/permissions'
+import { explainPermission, type Capability } from '@/src/lib/permissions'
 import { supabase } from '@/src/services/supabaseClient'
 import { auditOutcome } from '@/src/utils/auditRegistry'
 import { parseAuditLog } from '@/src/utils/auditTranslator'
@@ -13,22 +13,67 @@ import { AUDIT_MODULE_NAMES } from './AuditLogRecord'
 import { getUserRoleLabel } from '@/src/types/auth'
 
 export const profileActionClass = 'inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]'
-const profileSectionClass = 'border-t border-slate-200 py-3 [&_summary]:min-h-11 [&_label:has(input[type=checkbox])]:min-h-11 [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11 [&_button]:min-h-11'
 
 export function profileAuditHref(userId: string) {
   return `/admin?section=logs&userId=${encodeURIComponent(userId)}`
 }
 
-export function ProfileSection({ title, children, initialOpen = false }: { title: string; children: ReactNode; initialOpen?: boolean }) {
-  return <details className={`group ${profileSectionClass}`} open={initialOpen}>
-    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-sm text-base font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
-      {title}<ChevronDown className="shrink-0 transition-transform group-open:rotate-180" size={18} aria-hidden="true" />
-    </summary>
-    <div className="pt-3">{children}</div>
-  </details>
+export function ProfileSection({
+  title,
+  badge,
+  headerAction,
+  children,
+  initialOpen = false,
+}: {
+  title: string
+  badge?: string
+  headerAction?: ReactNode
+  children: ReactNode
+  initialOpen?: boolean
+}) {
+  return (
+    <details
+      className="group rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] [&_label:has(input[type=checkbox])]:min-h-11"
+      open={initialOpen}
+    >
+      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
+        <span className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <span>{title}</span>
+          {badge && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
+              {badge}
+            </span>
+          )}
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {headerAction && (
+            <span onClick={event => event.stopPropagation()}>
+              {headerAction}
+            </span>
+          )}
+          <ChevronDown
+            className="shrink-0 text-slate-400 transition-transform duration-150 group-open:rotate-180"
+            size={17}
+            aria-hidden="true"
+          />
+        </span>
+      </summary>
+      <div className="border-t border-slate-100 px-5 py-4">{children}</div>
+    </details>
+  )
 }
 
-const capabilities = [['ai_chat','Colliers AI'], ['ppt_studio','PPT Studio'], ['knowledge','知识检索']] as const
+const CAPABILITY_ITEMS: ReadonlyArray<readonly [Capability, string]> = [
+  ['business_read', '业务数据查阅'],
+  ['business_write', '业务数据填报'],
+  ['building_photo_previews', '楼宇图片预览'],
+  ['lease_expiry', '租约到期线索'],
+  ['company_lookup', '企业名称核验'],
+  ['ai_chat', 'Colliers AI'],
+  ['ppt_studio', 'PPT Studio'],
+  ['knowledge', '知识检索'],
+]
+
 const activityTime = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' })
 
 type RecentRow = { id: string; at: string; summary: string; module: string; outcome: string }
@@ -81,10 +126,24 @@ async function readRecent(userId: string, email: string | null, signal: AbortSig
   return { state: 'ready', rows, incomplete: available.length !== results.length }
 }
 
-export function UserActivityOverview({ userId, role, email, revision }: {
-  userId: string; role: string | null; email: string | null; operatorId: string; sessionId: string | null; revision: number
+export function UserActivityOverview({
+  userId,
+  role,
+  previewRole,
+  email,
+  revision,
+}: {
+  userId: string
+  role: string | null
+  previewRole?: string | null
+  email: string | null
+  operatorId: string
+  sessionId: string | null
+  revision: number
 }) {
-  const permissions = { ...usePermissionContext(role), role }
+  const effectiveRole = previewRole ?? role
+  const isRolePreview = Boolean(previewRole && previewRole !== role)
+  const permissions = { ...usePermissionContext(effectiveRole), role: effectiveRole }
   const [recent, setRecent] = useState<Recent>({ state: 'loading' })
 
   useEffect(() => {
@@ -94,34 +153,93 @@ export function UserActivityOverview({ userId, role, email, revision }: {
     return () => controller.abort()
   }, [email, userId, revision])
 
-  return <>
-    <ProfileSection title="功能权限一览" initialOpen>
-      <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
-        <div><dt className="font-medium text-slate-800">系统角色</dt><dd className="mt-1 text-slate-600">{getUserRoleLabel(role)}</dd></div>
-        {capabilities.map(([key, label]) => <div key={key}>
-          <dt className="font-medium text-slate-800">{label}</dt>
-          <dd className="mt-1 text-slate-600">{evaluatePermission(permissions, key) ? '开放' : '未开放'}</dd>
-        </div>)}
-      </dl>
-    </ProfileSection>
-    <ProfileSection title="近期关键操作" initialOpen>
-      {recent.state === 'loading' && <p role="status" className="text-sm text-slate-600">正在读取近期操作…</p>}
-      {recent.state === 'failed' && <p role="status" className="text-sm text-slate-600">暂时无法读取近期操作。</p>}
-      {recent.state === 'ready' && <>
-        {recent.incomplete && <p role="status" className="mb-2 text-sm text-slate-600">部分记录暂时无法读取。</p>}
-        {recent.rows.length === 0 && !recent.incomplete && <p className="text-sm text-slate-600">没有近期关键操作。</p>}
-        <ol className="divide-y divide-slate-200">
-          {recent.rows.map(row => <li key={row.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 py-3 text-sm xl:grid-cols-[minmax(0,1fr)_8rem_9.5rem_4.5rem]">
-            <strong className="break-words font-medium text-slate-900">{row.summary}</strong>
-            <span className={`col-start-2 row-start-1 text-right xl:col-start-4 ${row.outcome === '失败' || row.outcome === '拒绝' ? 'text-red-700' : 'text-slate-700'}`}>{row.outcome}</span>
-            <span className="text-slate-600 xl:col-start-2 xl:row-start-1">{row.module}</span>
-            <time className="text-right tabular-nums text-slate-600 xl:col-start-3 xl:row-start-1 xl:text-left" dateTime={row.at}>
-              {Number.isFinite(Date.parse(row.at)) ? activityTime.format(new Date(row.at)) : '—'}
-            </time>
-          </li>)}
-        </ol>
-      </>}
-      <Link href={profileAuditHref(userId)} prefetch={false} className={`mt-2 -ml-2 ${profileActionClass}`}>在审计中心查看完整轨迹 →</Link>
-    </ProfileSection>
-  </>
+  const openCount = CAPABILITY_ITEMS.filter(([key]) => explainPermission(permissions, key).allowed).length
+
+  return (
+    <>
+      <ProfileSection
+        title="功能权限一览"
+        badge={`${getUserRoleLabel(effectiveRole)} · ${openCount}/${CAPABILITY_ITEMS.length} 项开放${isRolePreview ? '（未保存预览）' : ''}`}
+        initialOpen
+      >
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          {CAPABILITY_ITEMS.map(([key, label]) => {
+            const state = explainPermission(permissions, key)
+            return (
+              <div
+                key={key}
+                className={`rounded-lg border px-3.5 py-2.5 ${
+                  state.allowed
+                    ? 'border-emerald-200/70 bg-emerald-50/40'
+                    : 'border-slate-200/80 bg-slate-50/70'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-slate-800">{label}</span>
+                  {state.allowed ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700">
+                      <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                      开放
+                    </span>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-500">
+                      <Lock size={12} aria-hidden="true" />
+                      未开放
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-600">{state.allowed ? '按当前角色规则可用' : state.reason}</p>
+              </div>
+            )
+          })}
+        </div>
+      </ProfileSection>
+
+      <ProfileSection
+        title="近期关键操作"
+        badge={recent.state === 'ready' ? `${recent.rows.length} 条` : undefined}
+        initialOpen
+      >
+        {recent.state === 'loading' && <p role="status" className="text-sm text-slate-600">正在读取近期操作…</p>}
+        {recent.state === 'failed' && <p role="status" className="text-sm text-slate-600">暂时无法读取近期操作。</p>}
+        {recent.state === 'ready' && (
+          <>
+            {recent.incomplete && <p role="status" className="mb-2 text-sm text-slate-600">部分记录暂时无法读取。</p>}
+            {recent.rows.length === 0 && !recent.incomplete && <p className="text-sm text-slate-600">没有近期关键操作。</p>}
+            {recent.rows.length > 0 && (
+              <ol className="divide-y divide-slate-100">
+                {recent.rows.map(row => (
+                  <li
+                    key={row.id}
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 text-sm xl:grid-cols-[minmax(0,1fr)_8.5rem_10rem_4.5rem]"
+                  >
+                    <strong className="break-words font-medium text-slate-900">{row.summary}</strong>
+                    <span
+                      className={`col-start-2 row-start-1 text-right text-xs font-medium xl:col-start-4 ${
+                        row.outcome === '失败' || row.outcome === '拒绝' ? 'text-red-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      {row.outcome}
+                    </span>
+                    <span className="text-xs text-slate-600 xl:col-start-2 xl:row-start-1">{row.module}</span>
+                    <time
+                      className="text-right text-xs tabular-nums text-slate-600 xl:col-start-3 xl:row-start-1 xl:text-left"
+                      dateTime={row.at}
+                    >
+                      {Number.isFinite(Date.parse(row.at)) ? activityTime.format(new Date(row.at)) : '—'}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </>
+        )}
+        <div className="mt-3 border-t border-slate-100 pt-2">
+          <Link href={profileAuditHref(userId)} prefetch={false} className={`-ml-2 ${profileActionClass}`}>
+            在审计中心查看完整轨迹 →
+          </Link>
+        </div>
+      </ProfileSection>
+    </>
+  )
 }

@@ -78,7 +78,7 @@ type RequestTiming = ReturnType<typeof createIsolatedRequestTiming>
 
 async function directoryProfiles(client: SupabaseClient) {
   const page = (offset: number) => client.from('user_roles')
-    .select('user_id, role, chinese_name, full_name, email, phone, gender, title, internal_number, created_at, is_offboarded, offboarded_at', { count: 'exact' })
+    .select('user_id, role, chinese_name, full_name, email, phone, gender, title, internal_number, created_at, is_offboarded, offboarded_at, session_id', { count: 'exact' })
     .order('created_at', { ascending: false }).order('user_id').range(offset, offset + 499)
   const rows: NonNullable<Awaited<ReturnType<typeof page>>['data']> = []
   for (;;) {
@@ -109,20 +109,115 @@ async function readUserDirectory(client: SupabaseClient, timing: RequestTiming) 
   ])
   const now = Date.now()
   return profiles.map((profile) => {
+    const { session_id, ...safeProfile } = profile
     const authUser = authById.get(profile.user_id)
     const bannedUntil = authUser?.banned_until ?? null
     const disabled = !authUser || profile.is_offboarded || Boolean(bannedUntil && Date.parse(bannedUntil) > now)
     const lastActive = authUser?.last_sign_in_at ?? authUser?.created_at ?? profile.created_at
     return {
-      ...profile,
+      ...safeProfile,
       role: toDatabaseRole(profile.role),
       email: authUser?.email ?? profile.email,
       disabled,
       isDormant: !disabled && Date.parse(lastActive) < now - 180 * 86400000,
+      must_change_password: Boolean(authUser?.app_metadata?.must_change_password),
+      has_active_session: !disabled && Boolean(session_id),
       banned_until: bannedUntil,
       last_sign_in_at: authUser?.last_sign_in_at ?? null,
     }
   })
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+async function readUserAssignmentDetails(client: SupabaseClient, userId: string, timing: RequestTiming) {
+  const period = currentQuarter()
+  const [stockAssign, futureAssign] = await Promise.all([
+    timing.measure('stock-assignments', async () => {
+      const { data, error } = await client
+        .from('building_assignments')
+        .select('building_id, project_name, grade, submarket')
+        .eq('user_id', userId)
+        .order('submarket', { ascending: true, nullsFirst: false })
+        .order('project_name', { ascending: true, nullsFirst: false })
+        .limit(500)
+      if (error) throw error
+      return data ?? []
+    }),
+    timing.measure('future-assignments', async () => {
+      const { data, error } = await client
+        .from('future_supply_assignments')
+        .select('future_supply_id, record_year, record_quarter')
+        .eq('user_id', userId)
+        .order('record_year', { ascending: true })
+        .order('record_quarter', { ascending: true })
+        .limit(500)
+      if (error) throw error
+      return (data ?? []).filter(row =>
+        Number(row.record_year) > period.year
+        || (Number(row.record_year) === period.year && Number(row.record_quarter) >= period.quarter),
+      )
+    }),
+  ])
+
+  const buildingIds = [...new Set(stockAssign.map(row => row.building_id).filter(Boolean))]
+  const futureIds = [...new Set(futureAssign.map(row => row.future_supply_id).filter(Boolean))]
+
+  const [buildingRows, futureRows] = await Promise.all([
+    buildingIds.length ? timing.measure('database', async () => {
+      const result: Array<{ id: string; name: string | null; grade: string | null; submarket: string | null; district: string | null }> = []
+      for (let i = 0; i < buildingIds.length; i += 100) {
+        const { data, error } = await client
+          .from('buildings')
+          .select('id, name, grade, submarket, district')
+          .in('id', buildingIds.slice(i, i + 100))
+        if (error) throw error
+        if (data) result.push(...data)
+      }
+      return result
+    }) : Promise.resolve([]),
+    futureIds.length ? timing.measure('database', async () => {
+      const result: Array<{ id: string; name: string | null; grade: string | null; submarket: string | null; district: string | null }> = []
+      for (let i = 0; i < futureIds.length; i += 100) {
+        const { data, error } = await client
+          .from('future_supplies')
+          .select('id, name, grade, submarket, district')
+          .in('id', futureIds.slice(i, i + 100))
+        if (error) throw error
+        if (data) result.push(...data)
+      }
+      return result
+    }) : Promise.resolve([]),
+  ])
+
+  const buildingById = new Map(buildingRows.map(row => [row.id, row]))
+  const futureById = new Map(futureRows.map(row => [row.id, row]))
+
+  const stockBuildings = stockAssign.map(row => {
+    const live = buildingById.get(row.building_id)
+    return {
+      id: row.building_id,
+      name: live?.name || row.project_name || '未命名楼宇',
+      grade: live?.grade || row.grade || null,
+      submarket: live?.submarket || row.submarket || null,
+      district: live?.district || null,
+    }
+  }).sort((a, b) => (a.submarket ?? 'zzz').localeCompare(b.submarket ?? 'zzz', 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
+
+  const futureSupplies = futureAssign.map(row => {
+    const live = futureById.get(row.future_supply_id)
+    return {
+      id: row.future_supply_id,
+      name: live?.name || '未命名项目',
+      grade: live?.grade || null,
+      submarket: live?.submarket || null,
+      district: live?.district || null,
+      record_year: Number(row.record_year),
+      record_quarter: Number(row.record_quarter),
+    }
+  })
+
+  return { stockBuildings, futureSupplies }
 }
 
 async function readAssignmentCounts(client: SupabaseClient, timing: RequestTiming) {
@@ -169,6 +264,11 @@ export async function GET(request: NextRequest) {
     if (view === 'assignments') {
       const counts = await readAssignmentCounts(client, timing)
       return await respond({ assignments: Array.from(counts, ([user_id, values]) => ({ user_id, ...values })) })
+    }
+    if (view === 'user_assignments') {
+      const targetUserId = request.nextUrl.searchParams.get('userId')?.trim() ?? ''
+      if (!UUID_RE.test(targetUserId)) return NextResponse.json({ error: '目标用户参数无效' }, { status: 400 })
+      return await respond(await readUserAssignmentDetails(client, targetUserId, timing))
     }
     if (view !== null) return NextResponse.json({ error: '不支持的用户列表视图' }, { status: 400 })
 
@@ -295,6 +395,20 @@ export async function PATCH(request: NextRequest) {
         message: '用户资料和角色已更新',
         user: { ...savedProfile, role: toDatabaseRole(savedProfile.role) },
       })
+    }
+
+    if (action === 'force_logout') {
+      if (userId === caller.id) return NextResponse.json({ error: '不能将自己强制下线' }, { status: 400 })
+      const { data: cleared, error: clearError } = await client
+        .from('user_roles')
+        .update({ session_id: null })
+        .eq('user_id', userId)
+        .eq('is_offboarded', false)
+        .select('user_id')
+        .maybeSingle()
+      if (clearError) return NextResponse.json({ error: '强制下线失败，请稍后重试' }, { status: 500 })
+      if (!cleared) return NextResponse.json({ error: '账号已离职或不存在' }, { status: 409 })
+      return NextResponse.json({ success: true, message: '已强制下线，对方下次操作需重新登录' })
     }
 
     if (action === 'set_status') {

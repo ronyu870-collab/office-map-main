@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useAppSession } from '../SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
-import { evaluatePermission } from '@/src/lib/permissions';
+import { evaluatePermission, explainPermission } from '@/src/lib/permissions';
+import { getUserRoleLabel } from '@/src/types/auth';
 import { usePermissionContext } from '@/src/lib/system-config/client';
 import { pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
 import { pitchAccessIssue, pitchRequest, type PitchAccessIssue } from './client';
@@ -16,7 +17,14 @@ export function PitchEntry({ studioEnabled = true }: { studioEnabled?: boolean }
   const { isImpersonating } = useImpersonation();
   const context = usePermissionContext(session?.role);
   if (status === 'loading') return <PitchLoadingScreen />;
-  if (isImpersonating) return <PitchAccessNotice issue="impersonation" />;
+  if (isImpersonating) {
+    if (!studioEnabled) return <PitchAccessNotice issue="disabled" />;
+    const check = explainPermission(context, 'ppt_studio');
+    const roleLabel = getUserRoleLabel(session?.role);
+    return check.allowed
+      ? <PitchAccessNotice issue="impersonation" detail={`当前模拟角色（${roleLabel}）已开通 PPT Studio；为保护个人草稿与模型额度，模拟期间仅作只读权限核验，请退出模拟身份后再进入操作。`} />
+      : <PitchAccessNotice issue="denied" detail={`当前模拟角色（${roleLabel}）暂未开通 PPT Studio（${check.reason}）。`} />;
+  }
   if (!session) return <PitchAccessNotice issue="session" />;
   if (!evaluatePermission(context, 'ppt_studio')) return <PitchAccessNotice issue="denied" />;
   if (!studioEnabled) return <PitchAccessNotice issue="disabled" />;
