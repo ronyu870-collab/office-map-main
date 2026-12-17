@@ -198,4 +198,27 @@ describe('NotificationBell', () => {
     fireEvent.click(within(dialog).getByRole('link'));
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/update'));
   });
+
+  it('docks the notification popover flush to an enclosing header bottom edge without overlapping or gapping', async () => {
+    const view = render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <header data-testid="nav-header">
+          <NotificationBell />
+        </header>
+      </SWRConfig>,
+    );
+    const header = view.getByTestId('nav-header');
+    const trigger = screen.getByRole('button', { name: '消息提醒' });
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({
+      top: 0, bottom: 59, left: 0, right: 1280, width: 1280, height: 59, x: 0, y: 0, toJSON: () => ({}),
+    });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      top: 10, bottom: 48, left: 1080, right: 1118, width: 38, height: 38, x: 1080, y: 10, toJSON: () => ({}),
+    });
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog', { name: '消息提醒' });
+    expect(Number.parseFloat(dialog.style.top)).toBe(59);
+    expect(dialog.dataset.docked).toBe('true');
+  });
 });

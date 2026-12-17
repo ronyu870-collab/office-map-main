@@ -260,10 +260,12 @@ describe('Home workspace behavior', () => {
     }
   });
 
-  it('connects the feedback dialog, search and administration to their real entries', async () => {
+  it('connects the feedback dialog, search and administration to their real entries without duplicating admin in the top bar', async () => {
     render(<HomeWorkspace pitchStudioVisible />);
     expect(screen.getByRole('link', { name: '统一搜索' })).toHaveAttribute('href', '/search');
-    expect(screen.getByRole('link', { name: '系统管理' })).toHaveAttribute('href', '/admin');
+    expect(screen.queryByRole('link', { name: '系统管理' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '用户菜单' }));
+    expect(screen.getByRole('menuitem', { name: '系统管理' })).toHaveAttribute('href', '/admin');
     expect(screen.queryByRole('link', { name: '楼宇对比' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '租约到期' })).not.toBeInTheDocument();
     const trigger = await screen.findByRole('button', { name: '问题与建议' });
