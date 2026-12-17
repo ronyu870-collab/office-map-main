@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日「楼宇与资料」板块架构与视觉全面重构
+
+- 重构[楼宇与资料工作台](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)的「楼宇档案」布局：以全宽可扫描资产目录替代原“极窄 22% 滚动侧栏 + 默认全展巨型表单”，顶部新增一键状态筛选带（全部在跟 / 缺坐标 / 缺面积 / 未分配负责人 / 免填报及实时计数），支持大类/商圈/负责人多维筛选、排序、分页（25/50/100 栋每页）及「表格列表 / 按商圈分组」双视图切换，解决 600+ 栋海量楼宇难以浏览与排查的问题。
+- 新增[右侧滑出楼宇档案抽屉](src/components/admin/buildings/BuildingDetailDrawer.tsx)，点击任意楼宇按需展开，内部拆分为「基础信息」「地址与硬件」「照片与附件」三段并保留跨分段编辑状态与底部固定保存条；高德地图改为切换至位置分段时按需初始化，避免隐藏容器初始化问题。
+- 同步重构[准入市清单](src/components/admin/buildings/PipelineDirectory.tsx)与[资料与知识库台账](src/components/admin/buildings/KnowledgeLedger.tsx)为统一状态筛选带 + 清晰表格式布局（含分页与独立发布操作列），并将[季报发布管理样式](src/components/admin/quarterly-report/publicationPanel.module.css)全面统一至全站 `--cd-*` 设计令牌；通过 2560 / 1920 / 1440 / 390 四档真实渲染验证。
+
 # 未发布 — 12 月 17 日 DeepSeek Pro 深度档与 Flash 视觉识图默认就绪及后台开关
 
 - [环境模型配置](src/lib/shared-intelligence/models/environment.ts)调整深度档解析规则：当全局仅配置 `deepseek-flash`／`deepseek-v4-flash` 且未显式覆盖 `DEEPSEEK_CHAT_MODEL_DEEP` 时，深度模式自动启用 `deepseek-v4-pro`（不再被全局常规档覆盖）；`deepseek-flash`／`deepseek-v4-flash` 默认启用视觉识图能力，仅在显式配置 `DEEPSEEK_VISION_ATTESTED=false` 时关闭。
