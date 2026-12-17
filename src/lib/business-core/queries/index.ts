@@ -156,7 +156,7 @@ export async function queryProject(context: BusinessQueryContext, input: Project
   const built = buildBusinessResult(snapshot, plan);
   const result = project ? project(built) : built;
   return delivery(result, accessPolicy(identity, { policyVersion: snapshot.version, permissionRevision: snapshot.permission_revision,
-    exportAllowedAtRead: snapshot.export, classification: plan.tool === 'query_stacking_plan' ? 'restricted' : 'confidential' }),
+    exportAllowedAtRead: snapshot.export, classification: plan.tool === 'query_stacking_plan' ? 'restricted' : 'internal' }),
   { sourceType: snapshot.version, observedAt: null, period: 'period' in plan ? plan.period ?? null : null, metric: plan.tool });
 }
 

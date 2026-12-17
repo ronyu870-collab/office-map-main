@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日 Colliers AI 楼宇硬件模型可读放开、防超时并行优化与折叠抽屉修复
+
+- [业务查询核心](src/lib/business-core/queries/index.ts)与[商圈及供应工具](src/features/colliers-ai/server/tools/project.ts)将楼宇基础硬件档案（`query_building_dossier`）、已发布商圈画像与未来供应由 `confidential` 调整为 `internal`（叠楼图、空置单元、单笔成交、租约到期等租户/单元级敏感数据继续严格保持 `restricted` 与禁止发给模型），使 AI 在选址推荐与多楼对比中可直接读取地铁、标准层面积、建成年份、交付标准、物业与绿建等事实参数，同时消除“盲查打转”引发的多轮超时。
+- [楼宇交付查询](src/features/colliers-ai/server/tools/read.ts)、[目录实体解析](src/lib/business-core/queries/catalog.ts)、[工具编排](src/features/colliers-ai/server/tools/groups.ts)与[顾问系统提示](src/features/colliers-ai/server/prompt.ts)在首轮找楼的 `building_delivery` 中补齐建成年份、标准层面积与物业服务字段，将多栋楼名消歧改为共享缓存的并发查询，并引导模型首轮取数后直接收口或复用 `buildingIds` 精选对比。
+- [回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)修复非内部受控附表触发连坐展开导致整页表格全部铺开的缺陷，并在存在正式业务结果时自动隐藏 `resolve_entities`（「实体识别」）中间匹配卡片。
+
 # 未发布 — 12 月 17 日季度总表视觉降噪、子市场小计、改动自动标红、Excel 双向回传与离职人员口径
 
 - [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面升级：采用 11pt 舒适字号、舒展行高、顶部统一单位说明（去除表头重复单位）与窄空白分隔列/子市场前空行留白，统一深炭黑字色、柔绿上季与柔黄手填区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、基础信息列保持紧凑；Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 2 按「甲级（含超甲）→ 乙级 → 产业园 → 北京整体」编排且总计置于板块底部，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。

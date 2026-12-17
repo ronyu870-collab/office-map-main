@@ -1134,7 +1134,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     const assetDetail = await loadTurn(app, owner, assets.submitted);
     const profile = toolOutput(assetDetail, 'compare_buildings');
     assert.equal(profile.table.rows[0].cells.gfaTotal.value.numeric, 12345.67);
-    assertModelRedacted(prompts.assets, 'compare_buildings', profile);
+    assert.equal(profile.modelAllowed, true);
     assertModelRedacted(prompts.assets, 'get_building_assets', toolOutput(assetDetail, 'get_building_assets'));
     await cell(table(assets.answer, '楼宇项目资料'), '合成资料_仅界面可见').waitFor();
     await setAiAccess(sql, 'role_based', true);
@@ -1148,6 +1148,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
         assert.equal(aggregate.table.rows[0].cells.area.reason, 'disclosure_threshold');
         assert.ok(!JSON.stringify(history.messages).includes(secretValues[0]));
         assert.ok(history.messages.at(-1).parts.every(part => part.type !== 'tool-query_transaction_records'));
+        await openDataDrawer(summary.answer);
         await cell(table(summary.answer, '租赁成交汇总'), '—').waitFor();
         await (await methodologyFor(summary.answer)).getByText(/少于 3 条的分组不交付/).waitFor();
         await newChat(aggregatePage);
