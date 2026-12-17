@@ -14,9 +14,11 @@ import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
 import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
-import { formatUserDisplayName, type SupplySubmission } from './quarterly-report/model';
+import { formatUserDisplayName, type MetricRow, type SupplySubmission } from './quarterly-report/model';
 import { exportUnifiedQuarterlyWorkbook } from './quarterly-report/exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './quarterly-report/QuarterlyExcelActions';
+import { RestoreVersionDialog } from './quarterly-report/RestoreVersionDialog';
+import { computeLatestRowIds } from './quarterly-report/restoreVersion';
 import type { QuarterlyExportScope } from './quarterly-report/workbook';
 import styles from './submission.module.css';
 import type { DictBundle } from "./types";
@@ -895,20 +897,37 @@ function SubmissionProgressSection({
 
 // ─── 提交流水（存量 + 未来供应）──────────────────────────────────────────────
 
-function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: ReturnType<typeof useSubmissionPeriod> }) {
-  const { year, quarter } = period;
+function SubmissionDataSection({
+  dicts,
+  period,
+  onRestored,
+}: {
+  dicts: DictBundle;
+  period: ReturnType<typeof useSubmissionPeriod>;
+  onRestored?: () => void;
+}) {
+  const { year, quarter, configured } = period;
+  const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
   const [userId, setUserId] = React.useState("all");
   const [adminOnly, setAdminOnly] = React.useState(false);
   const [showLog, setShowLog] = React.useState(false);
+  const [restoreTarget, setRestoreTarget] = React.useState<MetricRow | null>(null);
+  const [restoreNotice, setRestoreNotice] = React.useState('');
   const requestKey = `${year}:Q${quarter}:${userId}:${adminOnly}`;
-  const result = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<any>((from, to) => {
+  const result = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<MetricRow>((from, to) => {
     let query = supabase.from('quarterly_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter).order('created_at', { ascending: false }).order('id');
     if (userId !== 'all') query = query.eq('user_id', userId);
     if (adminOnly) query = query.eq('submission_source', 'admin_override');
     return query.range(from, to);
   }));
-  const rows = result.data || [];
+  const rows = React.useMemo(() => result.data ?? [], [result.data]);
   const loading = result.loading;
+  const unfiltered = userId === 'all' && !adminOnly;
+  const latestIds = React.useMemo(
+    () => (unfiltered ? computeLatestRowIds(rows, 'stock') : new Set<string>()),
+    [rows, unfiltered],
+  );
+  const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
   const logs = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<any>((from, to) => {
     let query = supabase.from('audit_logs').select('*').eq('action_type', adminOnly ? 'ADMIN_QUARTERLY_OVERRIDE' : 'SUBMIT_QUARTERLY_DATA').eq('details->>year', String(year)).eq('details->>quarter', String(quarter)).order('occurred_at', { ascending: false }).order('id');
     if (adminOnly) query = query.eq('target_table', 'quarterly_submissions');
@@ -921,7 +940,35 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
   const dataColumns = React.useMemo<AgColDef[]>(() => [
     { headerName: '项目名称', field: 'building_id', width: 152, pinned: 'left', lockPinned: true, lockPosition: 'left', valueFormatter: ({ value }) => dicts.buildings?.[value] || value?.slice(0, 8) || '-' },
     { headerName: '#', field: 'index', width: 48, valueGetter: ({ node }) => (node?.rowIndex ?? 0) + 1 },
-    { headerName: '直改', width: 88, sortable: false, cellRenderer: (p: { data?: { building_id: string } }) => p.data ? <a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(p.data.building_id, { year, quarter })}>填报页 →</a> : null },
+    {
+      headerName: '操作',
+      width: 130,
+      sortable: false,
+      cellRenderer: (p: { data?: MetricRow }) => {
+        if (!p.data) return null;
+        const row = p.data;
+        const isLatest = latestIds.has(String(row.id));
+        return (
+          <div className="flex items-center gap-2">
+            <a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(row.building_id, { year, quarter })}>
+              填报页 →
+            </a>
+            {isLatest ? (
+              <span className="rounded bg-emerald-50 px-1.5 py-0 text-[11px] font-medium text-emerald-700">当前</span>
+            ) : isOpenPeriod ? (
+              <button
+                type="button"
+                aria-label="恢复此历史版本"
+                onClick={() => setRestoreTarget(row)}
+                className="text-xs font-medium text-[#003e7e] hover:underline"
+              >
+                恢复此版
+              </button>
+            ) : null}
+          </div>
+        );
+      },
+    },
     ...attributionColumns(dicts),
     { headerName: '总面积', field: 'total_area', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
     { headerName: '报价租金', field: 'asking_rent', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
@@ -934,7 +981,7 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
     { headerName: '业主', field: 'owner', width: 94 },
     { headerName: '物业', field: 'property_management', width: 94 },
     { headerName: '备注', field: 'notes', width: 114 },
-  ], [dicts, year, quarter]);
+  ], [dicts, year, quarter, latestIds, isOpenPeriod]);
 
   const userOptions = React.useMemo(() => {
     const list = Object.entries(dicts.user_roles || {}).map(([id, name]) => ({ id, name }));
@@ -968,6 +1015,12 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
         </button>
       </div>
 
+      {restoreNotice ? (
+        <div role="status" className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+          {restoreNotice}
+        </div>
+      ) : null}
+
       {result.error && <ReadError message={result.error} retry={result.reload} />}
 
       <div className={`${styles.readingSurface} min-h-0 flex-1 overflow-hidden`}>
@@ -976,9 +1029,30 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
           columns={dataColumns}
           data={rows}
           loading={loading}
+          latestIds={latestIds}
+          onRestore={isOpenPeriod ? row => setRestoreTarget(row as MetricRow) : undefined}
           emptyMessage={result.error ? "数据读取失败，不能判断是否存在提交记录" : "当前筛选条件下没有提交记录"}
         />
       </div>
+
+      {restoreTarget ? (
+        <RestoreVersionDialog
+          open
+          onClose={() => setRestoreTarget(null)}
+          kind="stock"
+          entityId={restoreTarget.building_id}
+          projectName={dicts.buildings?.[restoreTarget.building_id] || restoreTarget.building_id}
+          period={periodObj}
+          isOpenPeriod={isOpenPeriod}
+          initialTargetRow={restoreTarget}
+          resolveUserName={row => row.actual_operator_name || dicts.user_roles?.[row.actual_operator_id ?? ''] || row.user_name || ''}
+          onRestored={name => {
+            setRestoreNotice(`已将「${name}」恢复至所选历史版本并生成最新记录。`);
+            result.reload();
+            onRestored?.();
+          }}
+        />
+      ) : null}
 
       {showLog && (
         <div className="mt-3 shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-50/50">
@@ -1025,21 +1099,65 @@ function SubmissionDataSection({ dicts, period }: { dicts: DictBundle; period: R
   );
 }
 
-function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; period: ReturnType<typeof useSubmissionPeriod> }) {
-  const { year, quarter } = period;
+function FutureSupplySubmissionsSection({
+  dicts,
+  period,
+  onRestored,
+}: {
+  dicts: DictBundle;
+  period: ReturnType<typeof useSubmissionPeriod>;
+  onRestored?: () => void;
+}) {
+  const { year, quarter, configured } = period;
+  const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
   const [adminOnly, setAdminOnly] = React.useState(false);
+  const [restoreTarget, setRestoreTarget] = React.useState<SupplySubmission | null>(null);
+  const [restoreNotice, setRestoreNotice] = React.useState('');
   const result = useSubmissionRead(`${year}:Q${quarter}:${adminOnly}`, () => fetchAllSubmissionPages<SupplySubmission>((from, to) => {
     let query = supabase.from('future_supply_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter);
     if (adminOnly) query = query.eq('submission_source', 'admin_override');
     return query.order('created_at', { ascending: false }).order('id').range(from, to);
   }));
-  const rows = result.data || [];
+  const rows = React.useMemo(() => result.data ?? [], [result.data]);
   const loading = result.loading;
+  const latestIds = React.useMemo(
+    () => (!adminOnly ? computeLatestRowIds(rows, 'future') : new Set<string>()),
+    [rows, adminOnly],
+  );
+  const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
 
   const futureSupplyColumns = React.useMemo<AgColDef[]>(() => [
     { headerName: '项目名称', field: 'future_supply_id', width: 152, pinned: 'left', lockPinned: true, lockPosition: 'left', valueFormatter: ({ value }) => dicts.future_supplies?.[value] || value || '-' },
     { headerName: '#', field: 'index', width: 48, valueGetter: ({ node }) => (node?.rowIndex ?? 0) + 1 },
-    { headerName: '直改', width: 88, sortable: false, cellRenderer: (p: { data?: { future_supply_id: string } }) => p.data ? <a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(p.data.future_supply_id, { year, quarter })}>填报页 →</a> : null },
+    {
+      headerName: '操作',
+      width: 130,
+      sortable: false,
+      cellRenderer: (p: { data?: SupplySubmission }) => {
+        if (!p.data) return null;
+        const row = p.data;
+        const isLatest = latestIds.has(String(row.id));
+        return (
+          <div className="flex items-center gap-2">
+            <a className="text-[#003e7e] hover:underline" aria-label="去填报页直改" href={directEdit(row.future_supply_id, { year, quarter })}>
+              填报页 →
+            </a>
+            {isLatest ? (
+              <span className="rounded bg-emerald-50 px-1.5 py-0 text-[11px] font-medium text-emerald-700">当前</span>
+            ) : isOpenPeriod ? (
+              <button
+                type="button"
+                aria-label="恢复此历史版本"
+                onClick={() => setRestoreTarget(row)}
+                className="text-xs font-medium text-[#003e7e] hover:underline"
+              >
+                恢复此版
+              </button>
+            ) : null}
+          </div>
+        );
+      },
+    },
     ...attributionColumns(dicts),
     { headerName: '报价租金', field: 'asking_rent', width: 100, type: 'numericColumn' },
     { headerName: '物业费', field: 'management_fee', width: 90, type: 'numericColumn' },
@@ -1050,7 +1168,7 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
     { headerName: '业主', field: 'owner', width: 120 },
     { headerName: '物业', field: 'property_management', width: 120 },
     { headerName: '备注', field: 'notes', width: 150 },
-  ], [dicts, year, quarter]);
+  ], [dicts, year, quarter, latestIds, isOpenPeriod]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -1061,6 +1179,11 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
           仅看管理员改过的记录
         </label>
       </div>
+      {restoreNotice ? (
+        <div role="status" className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+          {restoreNotice}
+        </div>
+      ) : null}
       {result.error && <ReadError message={result.error} retry={result.reload} />}
       <div className={`${styles.readingSurface} min-h-0 flex-1 overflow-auto`}>
         {loading ? (
@@ -1070,9 +1193,34 @@ function FutureSupplySubmissionsSection({ dicts, period }: { dicts: DictBundle; 
         ) : result.error ? <p className="p-4 text-sm text-red-700">无法判断提交状态，请重试</p> : rows.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">暂无未来供应提交数据</p>
         ) : (
-          <SubmissionRecords dicts={dicts} columns={futureSupplyColumns} data={rows} emptyMessage="暂无未来供应提交数据" />
+          <SubmissionRecords
+            dicts={dicts}
+            columns={futureSupplyColumns}
+            data={rows}
+            latestIds={latestIds}
+            onRestore={isOpenPeriod ? row => setRestoreTarget(row as SupplySubmission) : undefined}
+            emptyMessage="暂无未来供应提交数据"
+          />
         )}
       </div>
+      {restoreTarget ? (
+        <RestoreVersionDialog
+          open
+          onClose={() => setRestoreTarget(null)}
+          kind="future"
+          entityId={restoreTarget.future_supply_id}
+          projectName={dicts.future_supplies?.[restoreTarget.future_supply_id] || restoreTarget.future_supply_id}
+          period={periodObj}
+          isOpenPeriod={isOpenPeriod}
+          initialTargetRow={restoreTarget}
+          resolveUserName={row => row.actual_operator_name || dicts.user_roles?.[row.actual_operator_id ?? ''] || row.user_name || ''}
+          onRestored={name => {
+            setRestoreNotice(`已将「${name}」恢复至所选历史版本并生成最新记录。`);
+            result.reload();
+            onRestored?.();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1221,8 +1369,8 @@ export function SubmissionManager() {
             <QuarterlyReportPanel
               period={period}
               hideExportButton
-              history={<SubmissionDataSection dicts={dicts} period={period} />}
-              future={<FutureSupplySubmissionsSection dicts={dicts} period={period} />}
+              history={<SubmissionDataSection dicts={dicts} period={period} onRestored={() => setImportNonce(n => n + 1)} />}
+              future={<FutureSupplySubmissionsSection dicts={dicts} period={period} onRestored={() => setImportNonce(n => n + 1)} />}
             />
           </React.Fragment>
         )}

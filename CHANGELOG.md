@@ -1,3 +1,8 @@
+# 未发布 — 12 月 17 日季度填报业主/物业同步回主档案与单栋一键恢复历史版本
+
+- 新增数据库迁移[业主与物业同步回主档案](supabase/migrations/20261217202000_sync_quarterly_owner_pm_to_master.sql)：当季度填报（本人填报、管理员代改、Excel 回传或版本恢复）写入非空的业主或物业公司且与主档案不一致时，事务内自动同步回 `buildings` / `future_supplies` 主档案、`building_brochure_data.property_management` 及 `building_field_provenance` 来源状态（空值不清空主档案），并在审计日志中记录 `master_synced_fields`。
+- 新增[历史版本比对与恢复服务](src/components/admin/quarterly-report/restoreVersion.ts)及[版本历史与恢复弹窗](src/components/admin/quarterly-report/RestoreVersionDialog.tsx)，在后台[填报管理 · 提交流水与修改痕迹](src/components/admin/SubmissionManager.tsx)（存量与未来供应原始记录）及前台[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)提供单栋历史版本浏览与一键恢复：对比当前最新值与目标历史版本的逐字段差异、校验并发锁后经管理员代改通道追加生成最新生效记录，完整保留全部历史版本与审计痕迹。
+
 # 未发布 — 12 月 17 日 PPT Studio 商办场景识别、预算面积解析、Supabase 选楼排序与逐页 AI 洞察修复
 
 - [提案工作台](src/components/pitch-v2/PitchWorkbench.tsx)与[场景识别](src/lib/pitch-v2/scenarios.ts)修复超过 160/280 字的多点商办选址需求被误判为「通用商业 PPT · 保留原文排版」而绕过 AI 与数据库的问题，以及选址需求中提及“季度市场行情”时被误归为市场季报的问题。

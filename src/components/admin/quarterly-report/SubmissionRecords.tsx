@@ -32,8 +32,14 @@ function subscribe(notify:()=>void) {
   return ()=>media?.removeEventListener?.('change',notify);
 }
 const mobile = ()=>window.matchMedia?.(query).matches ?? false;
-export function SubmissionRecords({dicts,...props}: {
-  dicts: DictBundle; columns: ColDef[]; data: RecordRow[]; loading?: boolean; emptyMessage: string;
+export function SubmissionRecords({dicts,latestIds,onRestore,...props}: {
+  dicts: DictBundle;
+  columns: ColDef[];
+  data: RecordRow[];
+  loading?: boolean;
+  emptyMessage: string;
+  latestIds?: ReadonlySet<string>;
+  onRestore?: (row: RecordRow) => void;
 }) {
   const compact = React.useSyncExternalStore(subscribe,mobile,()=>false);
   if (!compact || props.loading || !props.data.length) return <SubmissionGrid {...props}/>;
@@ -42,9 +48,28 @@ export function SubmissionRecords({dicts,...props}: {
       const id = 'building_id' in row ? row.building_id : row.future_supply_id;
       const names = 'building_id' in row ? dicts.buildings : dicts.future_supplies;
       const {responsible,operator,source} = identities(row,dicts);
+      const isLatest = latestIds?.has(String(row.id)) ?? false;
       return <li key={row.id} className="break-words py-2">
         <div className="flex flex-wrap items-center justify-between gap-x-2">
-          <strong className="font-semibold">{names?.[id] || '未命名项目'}</strong><EditLink id={id} period={{year:row.record_year,quarter:row.record_quarter}}/>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <strong className="font-semibold">{names?.[id] || '未命名项目'}</strong>
+            {isLatest ? (
+              <span className="rounded bg-emerald-50 px-1.5 py-0 text-xs font-medium text-emerald-700">当前生效</span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-3">
+            {onRestore && !isLatest ? (
+              <button
+                type="button"
+                aria-label="恢复此历史版本"
+                onClick={() => onRestore(row)}
+                className="text-xs font-medium text-[#003e7e] hover:underline"
+              >
+                恢复此版
+              </button>
+            ) : null}
+            <EditLink id={id} period={{year:row.record_year,quarter:row.record_quarter}}/>
+          </div>
         </div>
         <p>负责人 {responsible} · {source} {operator}</p>
         <p>提交时间 {snapshotLabel(row.created_at)}</p>

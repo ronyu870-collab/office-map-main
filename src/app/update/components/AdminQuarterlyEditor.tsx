@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, User } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, History, User } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { adminSubmission } from '@/src/services/adminSubmission'
@@ -11,6 +11,7 @@ import { baselineComparator } from '@/src/lib/buildings/baselineSort'
 import { draftEntries } from '@/src/components/admin/submissionReliability'
 import { exportUnifiedQuarterlyWorkbook } from '@/src/components/admin/quarterly-report/exportQuarterlyWorkbook'
 import { QuarterlyExcelActions } from '@/src/components/admin/quarterly-report/QuarterlyExcelActions'
+import { RestoreVersionDialog } from '@/src/components/admin/quarterly-report/RestoreVersionDialog'
 import type { QuarterlyExportScope } from '@/src/components/admin/quarterly-report/workbook'
 import { createUserNameResolver, type User as ReportUser } from '@/src/components/admin/quarterly-report/model'
 import { readQuarterlyPages } from '../quarterlyReadPages'
@@ -464,6 +465,8 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [statusFilter, setStatusFilter] = React.useState('')
   const [anomalyOnly, setAnomalyOnly] = React.useState(false)
   const [expandedMetaKey, setExpandedMetaKey] = React.useState<string | null>(null)
+  const [historyRow, setHistoryRow] = React.useState<Row | null>(null)
+  const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter])
   const [editedOnly, setEditedOnly] = React.useState(false)
   const [edits, setEdits] = React.useState<Record<string, QuarterlyDraftRow>>({})
   const [confirm, setConfirm] = React.useState(false)
@@ -920,7 +923,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               className="block h-8 w-[160px] rounded border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
             />
           </td>
-          <td className="min-w-[140px] px-2 py-1.5 text-xs text-slate-600">
+          <td className="min-w-[164px] px-2 py-1.5 text-xs text-slate-600">
             {r.lastOperator || r.lastSubmittedAt ? (
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1 font-medium text-slate-800">
@@ -929,9 +932,22 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                     <span className="rounded bg-blue-50 px-1 py-0 text-xs text-[#003e7e]">代改</span>
                   ) : null}
                 </div>
-                {r.lastSubmittedAt ? (
-                  <div className="tabular-nums text-slate-500">{formatShanghaiDateTime(r.lastSubmittedAt)}</div>
-                ) : null}
+                <div className="flex items-center gap-2">
+                  {r.lastSubmittedAt ? (
+                    <span className="tabular-nums text-slate-500">{formatShanghaiDateTime(r.lastSubmittedAt)}</span>
+                  ) : null}
+                  {r.status === 'submitted' ? (
+                    <button
+                      type="button"
+                      aria-label={`${r.name} 历史版本`}
+                      onClick={() => setHistoryRow(r)}
+                      className="inline-flex shrink-0 items-center gap-0.5 font-medium text-[#003e7e] hover:underline"
+                    >
+                      <History size={11} aria-hidden="true" />
+                      版本
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ) : (
               <span className="text-slate-400">暂无提交</span>
@@ -1074,7 +1090,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           </div>
         </div>
 
-        <div className="mt-2 text-xs text-slate-600">
+        <div className="mt-2 flex items-center justify-between text-xs text-slate-600">
           <button
             type="button"
             aria-expanded={expandedMetaKey === r.key}
@@ -1084,22 +1100,33 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             <span>业主与物业</span>
             <ChevronDown size={13} aria-hidden="true" className={`transition-transform duration-150 ${expandedMetaKey === r.key ? 'rotate-180' : ''}`} />
           </button>
-          {expandedMetaKey === r.key ? (
-            <div className="mt-1 grid grid-cols-2 gap-2">
-              {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
-                <label key={field} className="block">
-                  <span>{fieldLabel}</span>
-                  <input
-                    aria-label={r.name + ' ' + fieldLabel}
-                    className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
-                    value={draft[field] ?? ''}
-                    onChange={e => edit(r, field, e.target.value)}
-                  />
-                </label>
-              ))}
-            </div>
+          {r.status === 'submitted' ? (
+            <button
+              type="button"
+              aria-label={`${r.name} 历史版本`}
+              onClick={() => setHistoryRow(r)}
+              className="inline-flex items-center gap-1 py-1 font-medium text-[#003e7e]"
+            >
+              <History size={12} aria-hidden="true" />
+              历史版本
+            </button>
           ) : null}
         </div>
+        {expandedMetaKey === r.key ? (
+          <div className="mt-1 grid grid-cols-2 gap-2 text-xs text-slate-600">
+            {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+              <label key={field} className="block">
+                <span>{fieldLabel}</span>
+                <input
+                  aria-label={r.name + ' ' + fieldLabel}
+                  className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                  value={draft[field] ?? ''}
+                  onChange={e => edit(r, field, e.target.value)}
+                />
+              </label>
+            ))}
+          </div>
+        ) : null}
       </article>
     )
   }
@@ -1449,6 +1476,29 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           </p>
         ) : null}
       </Dialog>
+
+      {historyRow ? (
+        <RestoreVersionDialog
+          open
+          onClose={() => setHistoryRow(null)}
+          kind={historyRow.future ? 'future' : 'stock'}
+          entityId={historyRow.id}
+          projectName={historyRow.name}
+          period={periodObj}
+          isOpenPeriod
+          actorId={actorId}
+          onRestored={() => {
+            setEdits(prev => {
+              if (!prev[historyRow.key]) return prev
+              const next = { ...prev }
+              delete next[historyRow.key]
+              return next
+            })
+            setSaved(1)
+            setReload(n => n + 1)
+          }}
+        />
+      ) : null}
     </main>
   )
 }
