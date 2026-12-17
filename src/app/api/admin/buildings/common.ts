@@ -3,6 +3,7 @@ import { z } from 'zod'
 export const group = z.strictObject({
   grade: z.enum(['A','P','B','BP']), submarket: z.string().trim().min(1).max(200),
   assignee_id: z.guid().nullable(),
+  quarterly_reporting_enabled: z.boolean().optional(),
 })
 export const existing = { id: z.guid(), revision: z.string().regex(/^\d+$/) }
 export function fail(error = '需要管理员权限', status = 403) {

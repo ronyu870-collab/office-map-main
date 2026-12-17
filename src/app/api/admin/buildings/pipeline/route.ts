@@ -2,6 +2,7 @@ import { managementClient } from '../../managementAccess'
 import { existing, fail, group, invalid, problem, response } from '../common'
 
 const schema = group.extend(existing)
+  .refine(v => v.quarterly_reporting_enabled !== false || v.assignee_id === null)
 export async function GET(request: Request) {
   const client = await managementClient(request)
   if (!client) return fail()

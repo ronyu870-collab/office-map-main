@@ -192,12 +192,10 @@ function HomeHeader({
       </div>
       <div className={styles.tools}>
         <BrokerSearchLink />
-        {canSeeAdminWorkspace && <HomeIntentLink href={ADMIN_WORKSPACE.href} mayPrefetch
-          className={styles.admin} onClick={onAdminActivate}>{t("系统管理")}</HomeIntentLink>}
         <NotificationBell />
         <div
           ref={menuRef}
-          className="relative shrink-0"
+          className="relative flex h-full shrink-0 items-center"
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
           }}
@@ -233,14 +231,14 @@ function HomeHeader({
               role="menu"
               aria-label={t("账户操作")}
               onKeyDown={handleMenuKeyDown}
-              className="absolute right-0 top-full z-[var(--cd-z-dropdown)] mt-2 w-52 overflow-hidden rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)]"
+              className="absolute right-0 top-[calc(100%+1px)] z-[var(--cd-z-dropdown)] w-52 overflow-hidden rounded-b-[var(--cd-radius-md)] rounded-t-none border border-t-0 border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[0_12px_28px_-4px_rgb(14_27_42/0.14),0_4px_10px_-2px_rgb(14_27_42/0.06)]"
             >
-              <div className="border-b border-[var(--cd-color-border)] px-3.5 py-3">
+              <div className="border-b border-[var(--cd-color-border)] px-4 py-3">
                 <div className="truncate text-sm font-medium text-[var(--cd-color-text-primary)]" title={displayName}>{displayName}</div>
                 <div className="mt-0.5 text-sm text-[var(--cd-color-text-muted)]">{roleLabel}</div>
               </div>
 
-              <div className="border-b border-[var(--cd-color-border)] px-3 py-2.5">
+              <div className="border-b border-[var(--cd-color-border)] px-4 py-2.5">
                 <div className="mb-1.5 flex items-center gap-1.5 text-xs text-[var(--cd-color-text-muted)]">
                   <Languages size={13} strokeWidth={1.75} aria-hidden="true" />
                   语言 / Language

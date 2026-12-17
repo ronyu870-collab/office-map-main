@@ -493,7 +493,7 @@ export function QuarterlyUpdateWorkspace() {
                     .from('future_supplies')
                     .select('id,name,submarket,grade,owner,total_area,district')
                     .in('id', idsToLoad.slice(start, start + 100))
-                    .eq('is_entered_market', false).order('id').range(from, to)));
+                    .eq('is_entered_market', false).eq('quarterly_reporting_enabled', true).order('id').range(from, to)));
                 }
                 if (cancelled) return;
                 const supplyMap: Record<string, any> = {};

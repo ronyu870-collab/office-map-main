@@ -24,6 +24,7 @@
   padding-top: env(safe-area-inset-top);
   background: var(--home-nav-bg);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  --bell-dot-ring: var(--home-nav-bg);
 }
 
 .scrollArea {
@@ -87,7 +88,8 @@
 .tools {
   display: flex;
   align-items: center;
-  gap: 14px;
+  height: 100%;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -97,6 +99,7 @@
   color: #e8f0fa !important;
   font-size: 14px;
   font-weight: 500;
+  height: 38px;
   min-height: 38px;
   border-radius: 6px;
   transition: background-color 150ms ease, color 150ms ease;
@@ -104,15 +107,11 @@
 
 .tools > a:hover,
 .tools > button:hover,
-.userTrigger:hover {
+.tools > button[aria-expanded="true"],
+.userTrigger:hover,
+.userTrigger[aria-expanded="true"] {
   color: #ffffff !important;
   background: rgba(255, 255, 255, 0.12) !important;
-}
-
-.admin {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 10px;
 }
 
 .page {
@@ -479,9 +478,6 @@
   }
   .tools {
     gap: 4px;
-  }
-  .tools > .admin {
-    display: none;
   }
   .page {
     padding-block: 18px calc(24px + env(safe-area-inset-bottom));

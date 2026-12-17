@@ -23,6 +23,7 @@ export type MapRuntimeHandle = {
   controllerRef: React.MutableRefObject<any>;
   mapReady: boolean;
   mapStage: 'sdk' | 'tiles' | 'ready' | 'error';
+  baseTileWarning: string | null;
   controllerGeneration: number;
   shouldReloadOnRetry: () => boolean;
   retryMap: () => void;
@@ -267,27 +268,22 @@ async function repairAndVerifyMapVisuals(
     console.warn('[MapRuntime] AMap resize failed', error);
   }
 
-  const container = document.getElementById(containerId);
-
   // Check immediately after the tile wait. Give a transiently incomplete
-  // visual tree or blank WebGL canvas a brief grace window before recovery.
+  // visual tree 250 ms before attempting the heavier recovery path.
   let snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) return;
+  if (snapshotLooksHealthy(snapshot)) return;
 
-  await wait(350);
+  await wait(250);
   await waitForMapSurfaceVisibility(containerId, signal);
   if (isCancelled()) return;
 
   snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) return;
+  if (snapshotLooksHealthy(snapshot)) return;
 
-  console.warn('[MapRuntime] AMap visual layer unhealthy or blank; attempting recovery', snapshot);
+  console.warn('[MapRuntime] AMap visual layer unhealthy; attempting recovery', snapshot);
 
   const amapGlobal = (window as typeof window & {
-    AMap?: {
-      createDefaultLayer?: (options?: Record<string, unknown>) => unknown;
-      TileLayer?: new (options?: Record<string, unknown>) => unknown;
-    };
+    AMap?: { createDefaultLayer?: (options?: Record<string, unknown>) => unknown };
   }).AMap;
 
   try {
@@ -300,7 +296,7 @@ async function repairAndVerifyMapVisuals(
       });
       map.setLayers([defaultLayer]);
     }
-    map.setMapStyle?.('amap://styles/normal');
+    map.setMapStyle?.('amap://styles/whitesmoke');
     map.resize?.();
   } catch (error) {
     console.warn('[MapRuntime] AMap standard-layer recovery failed', error);
@@ -313,40 +309,8 @@ async function repairAndVerifyMapVisuals(
   if (isCancelled()) return;
 
   snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) {
-    console.info('[MapRuntime] AMap visual layer recovered', snapshot);
-    return;
-  }
-
-  // Fallback to standard raster road tiles when vector style/WebGL tile loading fails (e.g. AMap loadData rejection).
-  if (typeof amapGlobal?.TileLayer === 'function' && typeof map.setLayers === 'function') {
-    try {
-      const rasterLayer = new amapGlobal.TileLayer({
-        tileUrl: 'https://webrd0[1,2,3,4].is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=[x]&y=[y]&z=[z]',
-        zooms: [3, 20],
-        visible: true,
-        opacity: 1,
-        zIndex: 0,
-      });
-      map.setLayers([rasterLayer]);
-      map.resize?.();
-      await wait(1000);
-      await waitForMapSurfaceVisibility(containerId, signal);
-      if (isCancelled()) return;
-      await nextPaint();
-      if (isCancelled()) return;
-    } catch (error) {
-      console.warn('[MapRuntime] AMap raster TileLayer fallback failed', error);
-    }
-  }
-
-  snapshot = readVisualSnapshot(controller, containerId);
   if (snapshotLooksHealthy(snapshot)) {
-    if (isCanvasProvablyBlank(container)) {
-      console.warn('[MapRuntime] AMap base tiles remained blank after fallback; continuing with markers', snapshot);
-    } else {
-      console.info('[MapRuntime] AMap visual layer recovered via raster fallback', snapshot);
-    }
+    console.info('[MapRuntime] AMap visual layer recovered', snapshot);
     return;
   }
 
@@ -454,6 +418,7 @@ export function useMapRuntime({
   const controllerRef = React.useRef<any>(null);
   const [mapReady, setMapReady] = React.useState(false);
   const [mapStage, setMapStage] = React.useState<MapRuntimeHandle['mapStage']>('sdk');
+  const [tileWarningState, setTileWarningState] = React.useState<{ nonce: number; message: string } | null>(null);
   const [retryReloadReason, setRetryReloadReason] = React.useState<RetryReloadReason>(null);
   const [retryNonce, setRetryNonce] = React.useState(0);
   const [controllerGeneration, setControllerGeneration] = React.useState(0);
@@ -595,5 +560,28 @@ export function useMapRuntime({
     applyAdminMode(controllerRef.current as MapController);
   }, [applyAdminMode, currentUserId, mapReady, userRole]);
 
-  return { controllerRef, mapReady, mapStage, controllerGeneration, shouldReloadOnRetry, retryMap };
+  React.useEffect(() => {
+    if (!mapReady) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!active || document.visibilityState === 'hidden') return;
+      const container = document.getElementById(containerId);
+      if (!container || container.closest(MAP_SURFACE_HIDDEN_SELECTOR)) return;
+      if (isCanvasProvablyBlank(container)) {
+        setTileWarningState({
+          nonce: retryNonce,
+          message: '高德底图加载受阻，当前网络或代理可能拦截了高德服务（jsapi.amap.com），请将 amap.com 设为直连后刷新。',
+        });
+      } else {
+        setTileWarningState(null);
+      }
+    }, 3500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [containerId, mapReady, retryNonce]);
+
+  const baseTileWarning = mapReady && tileWarningState?.nonce === retryNonce ? tileWarningState.message : null;
+  return { controllerRef, mapReady, mapStage, baseTileWarning, controllerGeneration, shouldReloadOnRetry, retryMap };
 }

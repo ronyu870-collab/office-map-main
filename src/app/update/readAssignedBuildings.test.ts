@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
-  calls: [] as Array<{ table: string; ids: string[] | null; rangeCalled: boolean }>,
+  calls: [] as Array<{ table: string; ids: string[] | null; rangeCalled: boolean; eqs: Array<[string, unknown]> }>,
   failId: '',
 }));
 
@@ -11,14 +11,15 @@ vi.mock('@/src/services/supabaseClient', () => ({
     from: (table: string) => {
       let ids: string[] | null = null;
       let rangeCalled = false;
+      const eqs: Array<[string, unknown]> = [];
       const query: Record<string, any> = {};
       query.select = () => query;
-      query.eq = () => query;
+      query.eq = (field: string, value: unknown) => { eqs.push([field, value]); return query; };
       query.in = (_field: string, values: string[]) => { ids = values; return query; };
       query.order = () => query;
       query.range = () => { rangeCalled = true; return query; };
       query.then = (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => {
-        state.calls.push({ table, ids, rangeCalled });
+        state.calls.push({ table, ids, rangeCalled, eqs });
         const failed = ids?.includes(state.failId);
         const result = failed
           ? { data: null, error: new Error('synthetic missing batch') }
@@ -65,6 +66,9 @@ describe('quarterly assigned-building retrieval', () => {
     expect(state.calls.every(call => call.table === 'buildings' && call.ids && call.ids.length <= 100)).toBe(true);
     expect(state.calls.flatMap(call => call.ids ?? []).sort()).toEqual(ids.sort());
     expect(state.calls.every(call => call.rangeCalled === false)).toBe(true);
+    expect(state.calls.every(call =>
+      call.eqs.some(([field, value]) => field === 'quarterly_reporting_enabled' && value === true),
+    )).toBe(true);
   });
   it('never reports partial records when a later batch fails', async () => {
     state.failId = 'id-150';

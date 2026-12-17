@@ -275,9 +275,9 @@ function SubmissionProgressSection({ dicts, period, people, buildingNamesReady }
   async function fetchData(signal: AbortSignal) {
     const [stock,future,assigned,formal,futureAssigned,futureFormal,directory] = await Promise.all([
       fetchAllSubmissionPages<{id:string}>((from,to) => supabase.from('buildings').select('id').eq('is_active',true)
-        .eq('tracking_scope','tracked').eq('project_type','stock').order('id').range(from,to).abortSignal(signal),signal),
+        .eq('tracking_scope','tracked').eq('project_type','stock').eq('quarterly_reporting_enabled',true).order('id').range(from,to).abortSignal(signal),signal),
       fetchAllSubmissionPages<BaselineBuilding>((from,to) => supabase.from('future_supplies').select('id,name,grade,submarket')
-        .not('is_entered_market','is',true).order('id').range(from,to).abortSignal(signal),signal),
+        .not('is_entered_market','is',true).eq('quarterly_reporting_enabled',true).order('id').range(from,to).abortSignal(signal),signal),
       submissionPageResult((from,to) => supabase.from('building_assignments').select('user_id, building_id').neq('user_id','')
         .order('id').range(from,to).abortSignal(signal),signal),
       // The summary RPC groups stock by COALESCE(owner_user_id, user_id).

@@ -381,7 +381,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     }
   }, [candidateIds]);
 
-  const { controllerRef, mapReady, mapStage, controllerGeneration, shouldReloadOnRetry, retryMap } = useMapRuntime({
+  const { controllerRef, mapReady, mapStage, baseTileWarning, controllerGeneration, shouldReloadOnRetry, retryMap } = useMapRuntime({
     enabled: allowed,
     containerId: 'map-container',
     userRole,
@@ -1093,6 +1093,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         mapReady={mapReady}
         mapStage={mapStage}
         mapError={mapError}
+        baseTileWarning={baseTileWarning}
         listError={dataError}
         mapDataLoading={mapDataLoading}
         hasBuildings={allBuildings.length > 0}

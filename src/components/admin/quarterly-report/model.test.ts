@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReport, evaluate, finite, formatRate, gradeOf, latestRows, previousPeriod, type MetricRow, type ReportInput } from './model';
+import { buildReport, evaluate, finite, formatRate, futureRows, gradeOf, latestRows, previousPeriod, type MetricRow, type ReportInput } from './model';
 
 export function submission(overrides: Partial<MetricRow> = {}): MetricRow {
   return { id: 's-1', building_id: 'one', record_year: 2026, record_quarter: 3, created_at: '2026-10-10T01:00:00.123456Z', total_area: 100, net_effective_rent: 100, vacant_area: 10, vacancy_rate: 10, user_id: 'u-1', user_name: '提交人', ...overrides };
@@ -122,5 +122,22 @@ describe('source-specific historical vacancy units', () => {
     expect(report.markets[0].rows[0].current.vacancy).toBe(0.005);
     expect(report.markets[0].rows[0].previous.vacancy).toBe(0.005);
     expect(evaluate(current, 'ratio').issues).toContain('填报空置率与面积不一致');
+  });
+
+  it('excludes exempt future supplies unless they already have a submission in the period', () => {
+    const rows = futureRows(
+      { year: 2026, quarter: 4 },
+      [
+        { id: 'f-normal', name: '常规未来楼', grade: 'A', submarket: 'CBD', is_entered_market: false, quarterly_reporting_enabled: true },
+        { id: 'f-exempt', name: '常青产业园', grade: 'BP', submarket: '四季青', is_entered_market: false, quarterly_reporting_enabled: false },
+        { id: 'f-exempt-sub', name: '历史已填未来楼', grade: 'B', submarket: '玉渊潭', is_entered_market: false, quarterly_reporting_enabled: false },
+      ],
+      [
+        { id: 'sub-1', future_supply_id: 'f-exempt-sub', record_year: 2026, record_quarter: 4, created_at: '2026-12-01T00:00:00Z', total_area: 1000 },
+      ],
+      [],
+      [],
+    );
+    expect(rows.map(r => r.id)).toEqual(['f-normal', 'f-exempt-sub']);
   });
 });

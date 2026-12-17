@@ -1,10 +1,16 @@
+# 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
+
+- [季度填报范围迁移](supabase/migrations/20261217120000_quarterly_reporting_scope.sql)在 `buildings` 与 `future_supplies` 新增 `quarterly_reporting_enabled` 开关，将地图展示与季度填报彻底解耦；默认将四季青、玉渊潭未分配且未填报过的 27 栋存量楼与 3 栋未来供应设为免填，同时保留已分配填报中的「益园文化创意产业基地」与「裕阜商务中心」继续参与季度填报。
+- 同步收口项目分配快照与指派/撤销、健康体检未分配与季度面积核对、季度催交提醒、[我的楼宇读取](src/app/update/readAssignedBuildings.ts)、[管理员全部楼宇](src/app/update/components/AdminQuarterlyEditor.tsx)、[填报进度总览](src/components/admin/SubmissionManager.tsx)与[未来供应季报](src/components/admin/quarterly-report/model.ts)，确保免填项目不干扰进度统计与催交。
+- [楼宇与资料表单](src/components/admin/buildings/BuildingForm.tsx)与[楼宇接口](src/app/api/admin/buildings/route.ts)新增「季度数据填报」开关，新建或转正四季青/玉渊潭楼宇时默认免填且无需强制分配负责人。
+
 # 未发布 — 12 月 17 日主页精简、全站左上角返回、团队汇总瘦身、模拟放行与高德底图容错
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)移除二级入口「楼宇对比」与「租约到期」，一级网格收敛为「PPT Studio / 研究报告中心 / 研究资料库」与「租赁成交填报 / 季度数据填报」两排。
 - [用户模拟接口](src/app/api/admin/impersonate/route.ts)与[业务读取鉴权](src/lib/permissions/businessRead.ts)允许管理员对未完成首次改密的在职账号执行只读模拟，继续严格拦截已停用及离职账号。
 - [通用顶栏](src/components/ui/AppHeader.tsx)默认将返回入口统一置于左上角；[PPT Studio](src/components/pitch-v2/PitchWorkbench.tsx)新增左上角「返回首页」链接、将草稿页按钮更名为「PPT 草稿列表」，并替换原始纯文本加载提示为轻量 CSS 过渡页[PitchLoadingScreen](src/components/pitch-v2/PitchLoadingScreen.tsx)；同步拉齐租约到期、团队监控、历史成交、完整楼宇列表及 AI 审计页左上角返回层级。
 - [租赁成交团队汇总](src/app/lease-submission/components/SubmissionDetailTable.tsx)移除公司名下方重复常驻操作行以恢复紧凑行高，「已作废」补齐图标与描边样式，「管理记录」更名为「编辑模式」并将编辑/版本/作废统一收纳于编辑模式右侧操作列。
-- [地图运行时](src/app/map/runtime/useMapRuntime.ts)补齐空白画布检测与标准底图/栅格 `TileLayer` 自动回退，在矢量样式加载失败时自动恢复高德底图。
+- [地图运行时](src/app/map/runtime/useMapRuntime.ts)与[地图工作台](src/app/map/components/MapWorkbenchView.tsx)恢复素雅灰白底图（`amap://styles/whitesmoke`），不再在低对比灰白底图尚未完全绘制时误切为彩色标准底图；当底图因网络或代理拦截（如 `jsapi.amap.com`）持续空白超过 3.5 秒时，在地图左上角展示可关闭的温和直连提示与刷新入口。
 
 # 未发布 — 12 月 16 日线上迁移非超管权限兼容修复
 

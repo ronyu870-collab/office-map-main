@@ -85,10 +85,21 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
       const anchor = trigger.current?.getBoundingClientRect();
       const box = panel.current;
       if (!anchor || !box) return;
-      const top = Math.max(8, Math.min(anchor.bottom + 6, window.innerHeight - 180));
+      const header = trigger.current?.closest('header');
+      const headerRect = header?.getBoundingClientRect();
+      const docked = Boolean(headerRect && headerRect.bottom > 0);
+      const mobileFlush = docked && window.innerWidth <= 640;
+      box.dataset.docked = docked ? 'true' : 'false';
+      box.dataset.mobileFlush = mobileFlush ? 'true' : 'false';
+      const desiredTop = docked ? headerRect!.bottom : anchor.bottom + 8;
+      const top = Math.max(0, Math.min(desiredTop, window.innerHeight - 180));
       box.style.top = top + 'px';
-      box.style.left = Math.max(12, Math.min(anchor.right - box.offsetWidth, window.innerWidth - box.offsetWidth - 12)) + 'px';
-      box.style.maxHeight = 'calc(100dvh - ' + (top + 12) + 'px)';
+      if (mobileFlush) {
+        box.style.left = '0px';
+      } else {
+        box.style.left = Math.max(12, Math.min(anchor.right - box.offsetWidth, window.innerWidth - box.offsetWidth - 12)) + 'px';
+      }
+      box.style.maxHeight = 'calc(100dvh - ' + (top + (mobileFlush ? 0 : 12)) + 'px)';
     };
     const outside = (event: Event) => {
       if (!trigger.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) setOpen(false);
@@ -152,15 +163,29 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
     {open && createPortal(
       <div id={panelId} ref={panel} role="dialog" aria-label="消息提醒" tabIndex={-1} className={styles.panel}>
         <div className={styles.head}>
-          <strong>消息提醒</strong>
-          <button type="button" disabled={!unread || pending} onClick={() => void mark()}>全部标为已读</button>
-          <button type="button" aria-label="关闭提醒" onClick={() => { setOpen(false); trigger.current?.focus(); }}>
-            <X size={17} aria-hidden="true" />
-          </button>
+          <strong className={styles.title}>消息提醒</strong>
+          <div className={styles.headActions}>
+            <button
+              type="button"
+              className={styles.markAll}
+              disabled={!unread || pending}
+              onClick={() => void mark()}
+            >
+              全部标为已读
+            </button>
+            <button
+              type="button"
+              className={styles.close}
+              aria-label="关闭提醒"
+              onClick={() => { setOpen(false); trigger.current?.focus(); }}
+            >
+              <X size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-        {(failed || error) && <p role="alert">提醒同步失败，请重试。</p>}
-        {!error && !data && <p role="status">正在加载提醒…</p>}
-        {!error && data?.length === 0 && <p>暂时没有提醒</p>}
+        {(failed || error) && <p role="alert" className={styles.alert}>提醒同步失败，请重试。</p>}
+        {!error && !data && <p role="status" className={styles.state}>正在加载提醒…</p>}
+        {!error && data?.length === 0 && <p className={styles.state}>暂时没有提醒</p>}
         <div className={styles.list}>
           {data?.map(item => {
             const buildings = item.category === 'quarter_open'
