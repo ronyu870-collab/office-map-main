@@ -140,7 +140,8 @@ function AdminPageContent() {
           {section === 'ai-management' && <AiManagementWorkspace />}
           {tab === 'tables' && <DatabaseManager />}
           {section === 'users' && <UserManager initialDormant={searchParams.get('filter') === 'dormant'}
-            key={JSON.stringify([operator?.userId, operator?.sessionId, searchParams.get('filter')])} />}
+            initialUserId={searchParams.get('userId')}
+            key={JSON.stringify([operator?.userId, operator?.sessionId, searchParams.get('filter'), searchParams.get('userId')])} />}
           {section === 'settings' && <SystemSettingsWorkspace />}
           {section === 'submissions' && <div className="flex h-full min-h-0 flex-col">
             <AdminHealthCheckCard />

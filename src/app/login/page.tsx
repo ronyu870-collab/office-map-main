@@ -30,23 +30,51 @@ export default function LoginPage() {
   const { session } = useAppSession();
   const [email, setEmail] = React.useState('');
   const [phone, setPhone] = React.useState('');
-  const [resetEmail, setResetEmail] = React.useState<string | null>(null);
-  const [resetMessage, setResetMessage] = React.useState('');
+  const [resetOpen, setResetOpen] = React.useState(false);
+  const [resetEmail, setResetEmail] = React.useState('');
+  const [resetPhone, setResetPhone] = React.useState('');
+  const [resetFeedback, setResetFeedback] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [sending, setSending] = React.useState(false);
-  async function resetPassword(event: React.FormEvent) {
+  async function requestAdminPasswordReset(event: React.FormEvent) {
     event.preventDefault();
-    if (sending || !resetEmail?.trim()) return;
+    if (sending) return;
+    const trimmedEmail = resetEmail.trim();
+    const trimmedPhone = resetPhone.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setResetFeedback({ type: 'error', text: t('请输入有效的企业邮箱') });
+      return;
+    }
+    if (!/^\d{11}$/.test(trimmedPhone)) {
+      setResetFeedback({ type: 'error', text: t('请输入有效的 11 位手机号码') });
+      return;
+    }
     setSending(true);
-    setResetMessage('');
+    setResetFeedback(null);
     try {
-      const { supabase } = await import('@/src/services/supabaseClient');
-      const { error } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), {
-        redirectTo: new URL('/settings', window.location.origin).href,
+      const response = await fetch('/api/auth/request-password-reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: trimmedEmail, phone: trimmedPhone }),
       });
-      setResetMessage(error ? '邮件发送失败，请稍后再试。' : '如果该邮箱已注册，请查收重置邮件，点击邮件中的链接设置新密码。');
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setResetFeedback({
+          type: 'error',
+          text: typeof result.error === 'string' && result.error ? result.error : '提交失败，请稍后重试或直接联系管理员。',
+        });
+        return;
+      }
+      setResetFeedback({
+        type: 'success',
+        text: typeof result.message === 'string' && result.message
+          ? result.message
+          : '重置申请已发送给系统管理员。管理员重置后会将临时密码发给你，使用临时密码登录后修改即可。',
+      });
     } catch {
-      setResetMessage('暂时无法发送邮件，请检查网络后重试。');
-    } finally { setSending(false); }
+      setResetFeedback({ type: 'error', text: '网络暂时不可用，请直接联系下方管理员协助重置密码。' });
+    } finally {
+      setSending(false);
+    }
   }
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
@@ -238,7 +266,12 @@ export default function LoginPage() {
                   <button
                     className={styles.forgotLink}
                     type="button"
-                    onClick={() => { setResetEmail(email); setResetMessage(''); }}
+                    onClick={() => {
+                      setResetEmail(email);
+                      setResetPhone(phone);
+                      setResetFeedback(null);
+                      setResetOpen(true);
+                    }}
                   >
                     忘记密码？
                   </button>
@@ -266,17 +299,62 @@ export default function LoginPage() {
               </div>
             </form>
 
-            {resetEmail !== null && <Dialog soft open title="找回密码" size="sm" onOpenChange={open => { if (!open && !sending) setResetEmail(null); }}>
-              <form className="space-y-4 text-sm text-slate-800" onSubmit={resetPassword}>
-                <label className="block">公司邮箱
-                  <Input className="mt-2" autoComplete="email" type="email" required value={resetEmail}
-                    onChange={event => { setResetEmail(event.target.value); setResetMessage(''); }} disabled={sending} />
-                </label>
-                <Button type="submit" disabled={sending}>{sending ? '正在发送…' : '发送重置邮件'}</Button>
-                {resetMessage && <p role="status">{resetMessage}</p>}
-                <p>没收到邮件？请查看垃圾邮件，或联系团队管理员在后台为你生成临时密码。</p>
-              </form>
-            </Dialog>}
+            {resetOpen && (
+              <Dialog
+                open
+                title="申请重置密码"
+                size="sm"
+                onOpenChange={open => { if (!open && !sending) setResetOpen(false); }}
+              >
+                <form noValidate className="space-y-4 text-sm text-slate-700" onSubmit={requestAdminPasswordReset}>
+                  <p className="leading-relaxed text-slate-600">
+                    填写企业邮箱和手机号，系统会立即提醒管理员为你生成临时密码；管理员重置后会将临时密码发给你。
+                  </p>
+                  <label className="block font-medium text-slate-700">
+                    企业邮箱
+                    <Input
+                      className="mt-1.5"
+                      autoComplete="email"
+                      type="email"
+                      placeholder="name@colliers.com"
+                      required
+                      value={resetEmail}
+                      onChange={event => { setResetEmail(event.target.value); setResetFeedback(null); }}
+                      disabled={sending}
+                    />
+                  </label>
+                  <label className="block font-medium text-slate-700">
+                    手机号
+                    <Input
+                      className="mt-1.5"
+                      autoComplete="tel"
+                      type="tel"
+                      inputMode="numeric"
+                      placeholder="请输入 11 位手机号"
+                      required
+                      value={resetPhone}
+                      onChange={event => { setResetPhone(event.target.value); setResetFeedback(null); }}
+                      disabled={sending}
+                    />
+                  </label>
+                  {resetFeedback && (
+                    <p
+                      role={resetFeedback.type === 'error' ? 'alert' : 'status'}
+                      className={resetFeedback.type === 'error' ? styles.errorAlert : styles.notice}
+                    >
+                      {resetFeedback.text}
+                    </p>
+                  )}
+                  <Button type="submit" loading={sending} loadingLabel="正在通知管理员…" className="w-full">
+                    通知管理员重置密码
+                  </Button>
+                  <div className={styles.fallbackContact}>
+                    若急需使用或提交失败，可直接联系 <strong>Vivi</strong>、<strong>Becky</strong> 或 <strong>Ron</strong>
+                    <span className="whitespace-nowrap">（微信：18801376617）</span>。
+                  </div>
+                </form>
+              </Dialog>
+            )}
           </div>
         </div>
       </div>
