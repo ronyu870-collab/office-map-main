@@ -248,6 +248,7 @@ it.each([21, 6])('links %s buildings and sends a follow-up independently of the 
   expect(screen.queryByRole('group', { name: '下一步追问' })).not.toBeInTheDocument();
   await act(async () => finishFirst());
 
+  fireEvent.click(screen.getByRole('button', { name: /支撑数据\s*1/ }));
   const map = new URL(screen.getByRole('link', { name: count > 20 ? '在地图查看前 20 栋' : '在地图查看' }).getAttribute('href')!, window.location.origin);
   expect(map.pathname).toBe('/map');
   expect(parseIntelligenceMapHandoff(map.searchParams)?.candidateIds).toEqual(ids.slice(0, 20));
@@ -696,11 +697,12 @@ describe('/ai', () => {
     expect(await screen.findByText('样本有限。')).toHaveProperty('tagName', 'STRONG');
     expect(screen.getByRole('region', { name: '回答中的表格' })).toBeInTheDocument();
     expect(document.querySelector('script')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /支撑数据\s*1/ }));
     const table = within(screen.getByRole('region', { name: '市场趋势数据表' }));
     expect(table.getByRole('columnheader', { name: '净有效租金（元/㎡/月）' })).toBeInTheDocument();
     expect(table.getAllByRole('cell', { name: '—' }).length).toBeGreaterThan(0);
-    const methodology = screen.getByText('口径与数据来源');
-    expect(methodology.parentElement).not.toHaveAttribute('open');
+    const methodology = screen.getByRole('button', { name: '口径与数据来源' });
+    expect(methodology).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(methodology);
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent('2 / 12 栋');
     await waitFor(() => expect(mocks.setOption).toHaveBeenCalledWith(expect.objectContaining({
@@ -1056,6 +1058,7 @@ describe('/ai', () => {
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await advance(0);
     fireEvent.change(input, { target: { value: '还在编辑的问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '口径与数据来源' }));
     fireEvent.click(screen.getByRole('button', { name: '把刚才的结论整理成客户简报' }));
     await advance(1200);
     if (saved) {
@@ -1411,8 +1414,8 @@ describe('/ai', () => {
     }] }] }) });
     render(<AiPage />);
     await openHistory();
-    const methodology = screen.getByText('口径与数据来源');
-    expect(methodology.closest('details')).not.toHaveAttribute('open');
+    const methodology = screen.getByRole('button', { name: '口径与数据来源' });
+    expect(methodology).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(methodology);
     expect(screen.getByRole('region', { name: '统计口径' })).toHaveTextContent(limitation);
     expect(screen.getByRole('button', { name: '查看依据' })).toHaveAttribute('aria-expanded', 'false');
@@ -1435,8 +1438,8 @@ describe('/ai', () => {
     }] }) });
     render(<AiPage />);
     await openHistory();
-    const disclosure = screen.getByText('口径与数据来源');
-    expect(disclosure.closest('details')).not.toHaveAttribute('open');
+    const disclosure = screen.getByRole('button', { name: '口径与数据来源' });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(disclosure);
     const methodology = within(screen.getByRole('region', { name: '统计口径' }));
     const rent = methodology.getByRole('heading', { name: /净有效租金 · CBD/ }).parentElement;
@@ -1812,7 +1815,7 @@ describe('/ai', () => {
     fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
 
     // 1. Supporting tables live in the collapsible data drawer; opening it defaults to compare_buildings
-    fireEvent.click(await screen.findByText('查看支撑数据与明细表（3 项）'));
+    fireEvent.click(await screen.findByRole('button', { name: /支撑数据\s*3/ }));
     const viewTabs = await screen.findByRole('tablist', { name: '本轮数据视图' });
     expect(within(viewTabs).getByRole('tab', { name: /多楼行情对比/ })).toHaveAttribute('aria-selected', 'true');
 

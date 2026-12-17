@@ -6,7 +6,7 @@ import { aiConversationHref } from '../conversation-link';
 import { pitchEvidenceDomain } from '@/src/lib/pitch-shared/contracts/ai-evidence';
 import { resultContext } from '../result-context';
 import { brochureCitationLocation } from '../brochureCitationLocation';
-import { ArrowDown, ArrowUp, ChevronDown, Copy, Download, FileSpreadsheet, FileText } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, Copy, Download, FileSpreadsheet, FileText, Info, Table2 } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -122,7 +122,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const [edition, setEdition] = useState<'client' | 'internal'>('client');
   const answerText = useRef<HTMLDivElement>(null);
   const [selectedResultTab, setSelectedResultTab] = useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [openPanel, setOpenPanel] = useState<'data' | 'meta' | null>(null);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
   if (message.role === 'user') return <article className={styles.question} aria-label="你的提问">{text}</article>;
   if (message.role !== 'assistant') return null;
@@ -194,6 +194,9 @@ export function MessageContent({ message, suggestions, conversationId, streaming
 
   const prose = splitAnswer(text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments));
   const fullProse = [prose.lead, prose.tail].filter(Boolean).join('\n\n');
+  const displayProse = fullProse.replace(/\s*〔[^〔〕\n]+〕/g, '');
+  const dataPanelOpen = openPanel === 'data';
+  const metaPanelOpen = openPanel === 'meta';
   const usable = !streaming && !hasRevokedCitation && !hasUnavailableCitation;
   const primary = visualResults.find(item => item.id === activeResultId) ?? rankedVisuals[0];
   const exportTarget = (() => {
@@ -238,30 +241,33 @@ export function MessageContent({ message, suggestions, conversationId, streaming
       table: ({ children }) => <div className={styles.tableScroll} role="region" aria-label="回答中的表格" tabIndex={0}><table>{children}</table></div>,
     }}>{content}</ReactMarkdown>;
   }
-  const supportingContent = <>
-    {useSupportingTabs && <div className={styles.resultTabs} role="tablist" aria-label="本轮数据视图">
-      {supportingVisuals.map((item, index) => {
-        const count = item.output.status === 'ok' ? item.output.table?.rows.length ?? item.output.matrix?.buildings.length : undefined;
-        const tabLabel = count ? `${item.label}（${count}）` : item.label;
-        const selected = item.id === activeResultId;
-        return <button key={item.id} type="button" role="tab" aria-selected={selected}
-          className={selected ? styles.resultTabActive : styles.resultTab}
-          onClick={() => { setSelectedResultTab(item.id); setEdition('client'); }}>
-          {supportingVisuals.filter(r => r.label === item.label).length > 1 ? `${tabLabel} #${index + 1}` : tabLabel}
-        </button>;
-      })}
-    </div>}
-    {supportingVisuals.map(item => {
-      const visible = !useSupportingTabs || item.id === activeResultId;
-      const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
-        streaming={streaming} unconfirmed={unconfirmed} visible={visible && (!collapseSupporting || drawerOpen)}
-        revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
-      return useSupportingTabs ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
+  const supportingTabBar = useSupportingTabs ? <div className={styles.resultTabs} role="tablist" aria-label="本轮数据视图">
+    {supportingVisuals.map((item, index) => {
+      const count = item.output.status === 'ok' ? item.output.table?.rows.length ?? item.output.matrix?.buildings.length : undefined;
+      const tabLabel = count ? `${item.label}（${count}）` : item.label;
+      const selected = item.id === activeResultId;
+      return <button key={item.id} type="button" role="tab" aria-selected={selected}
+        className={selected ? styles.resultTabActive : styles.resultTab}
+        onClick={() => { setSelectedResultTab(item.id); setEdition('client'); }}>
+        {supportingVisuals.filter(r => r.label === item.label).length > 1 ? `${tabLabel} #${index + 1}` : tabLabel}
+      </button>;
     })}
+  </div> : null;
+  const supportingPanels = supportingVisuals.map(item => {
+    const visible = !useSupportingTabs || item.id === activeResultId;
+    const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+      streaming={streaming} unconfirmed={unconfirmed} visible={visible && (!collapseSupporting || dataPanelOpen)}
+      revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
+    return useSupportingTabs ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
+  });
+  const supportingContent = <>
+    {supportingTabBar}
+    {supportingPanels}
   </>;
+  const showAuxBar = collapseSupporting || (Boolean(hasSources) && !hasRevokedCitation);
   return <article className={styles.answer} aria-label="Colliers AI 回答">
-    {fullProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(fullProse)}</div>}
-    {!drawerOpen && featuredChartItem && featuredChartItem.output.status === 'ok' && (featuredChartItem.output.chart || featuredChartItem.output.charts?.[0]) && !hasRevokedCitation && (
+    {displayProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(displayProse)}</div>}
+    {!dataPanelOpen && featuredChartItem && featuredChartItem.output.status === 'ok' && (featuredChartItem.output.chart || featuredChartItem.output.charts?.[0]) && !hasRevokedCitation && (
       <div className={styles.featuredChart}>
         <ColliersAiChart
           chart={(featuredChartItem.output.chart ?? featuredChartItem.output.charts![0])!}
@@ -277,12 +283,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
         revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
     ))}
-    {supportingVisuals.length > 0 && (collapseSupporting ? (
-      <details className={styles.dataDrawer} open={drawerOpen} onToggle={event => setDrawerOpen(event.currentTarget.open)}>
-        <summary>查看支撑数据与明细表（{supportingVisuals.length} 项）</summary>
-        <div className={styles.dataDrawerContent}>{supportingContent}</div>
-      </details>
-    ) : supportingContent)}
+    {supportingVisuals.length > 0 && !collapseSupporting && supportingContent}
     {!hasAnyOkResult && displayableResults.filter(item => !directIds.has(item.id) && !supportingIds.has(item.id)).map(item => (
       <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
@@ -290,23 +291,50 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     ))}
     {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
-    {!!hasSources && !hasRevokedCitation && <details className={styles.methodology}>
-      <summary>口径与数据来源</summary>
-      <section className={styles.methodologyContent} aria-label="统计口径">
-        {prose.notes && <div className={styles.markdown}>{markdown(prose.notes)}</div>}
-        {methodology.map(({ id, heading, lines }) => <div key={id}>
-          <h3>{heading}</h3>
-          {lines.map(line => <p key={line}>{line}</p>)}
-        </div>)}
-        {!unconfirmed && results.map(({ output, label, id, name }) => output.status !== 'clarification' && output.evidence.length > 0
-          ? <EvidenceActions key={id} output={output} label={label} clientExportable={canExportToolForClient(name, output)}
-              conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} /> : null)}
-        {bundleArtifacts >= 2 && <TurnBundleActions key={conversationId + message.id} conversationId={conversationId}
-          messageId={message.id} clientExportable={clientBundleArtifacts >= 2} onAccessError={onAccessError} />}
-        {suggestions}
-        {usable && text.trim() && confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
-      </section>
-    </details>}
+    {showAuxBar && <div className={styles.auxWrap}>
+      <div className={styles.auxBar}>
+        {collapseSupporting && <button type="button" className={styles.auxPill} aria-expanded={dataPanelOpen}
+          onClick={() => setOpenPanel(current => current === 'data' ? null : 'data')}>
+          <Table2 aria-hidden />
+          <span>支撑数据</span>
+          <span className={styles.auxBadge}>{supportingVisuals.length}</span>
+          <ChevronDown className={styles.auxChevron} aria-hidden />
+        </button>}
+        {!!hasSources && !hasRevokedCitation && <button type="button" className={styles.auxPill} aria-expanded={metaPanelOpen}
+          onClick={() => setOpenPanel(current => current === 'meta' ? null : 'meta')}>
+          <Info aria-hidden />
+          <span>口径与数据来源</span>
+          <ChevronDown className={styles.auxChevron} aria-hidden />
+        </button>}
+      </div>
+      {collapseSupporting && dataPanelOpen && <div className={styles.auxPanel}>
+        <div className={styles.auxPanelHead}>
+          {supportingTabBar ?? <strong className={styles.auxPanelTitle}>{supportingVisuals[0]?.label ?? '支撑数据'}</strong>}
+          <button type="button" className={styles.auxClose} onClick={() => setOpenPanel(null)}>收起</button>
+        </div>
+        <div className={styles.dataDrawerContent}>{supportingPanels}</div>
+      </div>}
+      {!!hasSources && !hasRevokedCitation && metaPanelOpen && <div className={styles.auxPanel}>
+        <div className={styles.auxPanelHead}>
+          <strong className={styles.auxPanelTitle}>口径与数据来源</strong>
+          <button type="button" className={styles.auxClose} onClick={() => setOpenPanel(null)}>收起</button>
+        </div>
+        <section className={styles.methodologyContent} aria-label="统计口径">
+          {prose.notes && <div className={styles.markdown}>{markdown(prose.notes)}</div>}
+          {methodology.map(({ id, heading, lines }) => <div key={id}>
+            <h3>{heading}</h3>
+            {lines.map(line => <p key={line}>{line}</p>)}
+          </div>)}
+          {!unconfirmed && results.map(({ output, label, id, name }) => output.status !== 'clarification' && output.evidence.length > 0
+            ? <EvidenceActions key={id} output={output} label={label} clientExportable={canExportToolForClient(name, output)}
+                conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} /> : null)}
+          {bundleArtifacts >= 2 && <TurnBundleActions key={conversationId + message.id} conversationId={conversationId}
+            messageId={message.id} clientExportable={clientBundleArtifacts >= 2} onAccessError={onAccessError} />}
+          {suggestions}
+          {usable && text.trim() && confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
+        </section>
+      </div>}
+    </div>}
     {usable && (prose.client || exportTarget) && <>
       <div className={styles.answerActions} role="group" aria-label="交付回答">
         {reference && <select aria-label="导出版本" value={edition} onChange={e => setEdition(e.target.value === 'internal' ? 'internal' : 'client')}>

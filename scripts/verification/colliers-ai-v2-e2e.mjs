@@ -753,10 +753,10 @@ const answers = page => page.getByRole('article', { name: 'Colliers AI 回答' }
 const question = (page, text) => page.getByRole('article', { name: '你的提问' }).filter({ hasText: text });
 const table = (answer, name) => answer.getByRole('region', { name: name + '数据表' });
 async function openDataDrawer(answer) {
-  const summary = answer.getByText(/^查看支撑数据与明细表（\d+ 项）$/);
-  if (await summary.count()) {
-    const open = await summary.first().evaluate(node => Boolean(node.closest('details')?.open));
-    if (!open) await summary.first().click();
+  const trigger = answer.getByRole('button', { name: /^支撑数据/ });
+  if (await trigger.count()) {
+    const expanded = await trigger.first().getAttribute('aria-expanded');
+    if (expanded !== 'true') await trigger.first().click();
   }
 }
 const cell = (region, name) => region.getByRole('cell', { name, exact: true }).first();

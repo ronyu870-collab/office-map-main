@@ -275,40 +275,190 @@ export async function commercialExcel(result: QueryResult, edition: Edition = 'c
     : rows.some(row => typeof row[i] === 'number' && !Number.isInteger(row[i])) ? '#,##0.####' : formats.integer);
   const safeHeading = edition === 'client' ? clientText(title) : title;
   const heading = english ? commercialCellText(safeHeading, 'title', true, commercialReportTitle(result, true)) || commercialReportTitle(result, true) : safeHeading;
-  const sheet = addSheet(book, dataSheetName, [[heading ? 'Colliers   /   ' + heading : 'Colliers'], labels, ...rows], {
+  const quickContext = notes.filter(note => /^\d{4}Q[1-4]$/.test(note) || (!english && note.length <= 16 && !/[：:。；;]/.test(note))).slice(0, 2);
+  const countBadge = english ? `${rows.length} rows` : `共 ${rows.length} 项`;
+  const contextSuffix = quickContext.length ? [...quickContext, countBadge].join(' · ') : countBadge;
+  const bannerTitle = heading
+    ? (english ? `Colliers  ·  ${heading} (${contextSuffix})` : `Colliers  ·  ${heading}（${contextSuffix}）`)
+    : 'Colliers';
+
+  const NAVY = 'FF16324F';
+  const INK = 'FF111827';
+  const MUTED = 'FF475569';
+  const HEADER_BG = 'FFEDF3F7';
+  const GROUP_BG = 'FFEBF1F6';
+  const ALT_ROW_BG = 'FFF8FBFD';
+  const WHITE = 'FFFFFFFF';
+  const LINE_SOFT = 'FFD8E2EC';
+  const LINE_HEADER = 'FF475569';
+  const solid = (argb: string) => ({ type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb } });
+
+  const sheet = addSheet(book, dataSheetName, [[bannerTitle], labels, ...rows], {
     headerRow: 2, freezeRows: 2, roles: { 1: 'title' }, autoFilter: true,
     formats: Object.fromEntries(style.map((format, i) => [i + 1, format])),
   });
+  if (sheet.views?.length) sheet.views = sheet.views.map(v => ({ ...v, showGridLines: true }));
+  sheet.pageSetup = { orientation: columns.length > 4 ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' };
   if (columns.length > 1) sheet.mergeCells(1, 1, 1, columns.length);
   else sheet.getColumn(1).width = Math.max(42, sheet.getColumn(1).width ?? 0);
+
+  // Polish Sheet 1: white editorial title banner with navy top accent, roomy 26pt rows, crisp horizontal hairlines
+  const titleRow = sheet.getRow(1);
+  titleRow.height = 38;
+  for (let c = 1; c <= Math.max(1, columns.length); c++) {
+    const cell = titleRow.getCell(c);
+    cell.fill = solid(WHITE);
+    cell.font = { name: 'Microsoft YaHei', size: 15, bold: true, color: { argb: NAVY } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.border = { top: { style: 'medium', color: { argb: NAVY } }, bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+  }
+  const headerRow = sheet.getRow(2);
+  headerRow.height = 32;
+  columns.forEach((col, i) => {
+    const isNum = Boolean(col.unit) || rows.some(r => typeof r[i] === 'number');
+    const cell = headerRow.getCell(i + 1);
+    cell.fill = solid(HEADER_BG);
+    cell.font = { name: 'Microsoft YaHei', size: 11, bold: true, color: { argb: NAVY } };
+    cell.alignment = { vertical: 'middle', horizontal: isNum ? 'right' : 'left', wrapText: true };
+    cell.border = { bottom: { style: 'medium', color: { argb: LINE_HEADER } } };
+    const colObj = sheet.getColumn(i + 1);
+    colObj.width = Math.min(62, Math.max(14, (colObj.width ?? 16) + 3));
+  });
+  for (let r = 3; r <= sheet.rowCount; r++) {
+    const rowObj = sheet.getRow(r);
+    rowObj.height = Math.max(26, rowObj.height ?? 26);
+    const zebra = r % 2 === 0;
+    for (let c = 1; c <= columns.length; c++) {
+      const cell = rowObj.getCell(c);
+      const isNum = typeof cell.value === 'number' || Boolean(columns[c - 1]?.unit);
+      cell.fill = solid(zebra ? ALT_ROW_BG : WHITE);
+      cell.font = { name: isNum ? 'Calibri' : 'Microsoft YaHei', size: 11, bold: false, color: { argb: INK } };
+      cell.border = { bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+      cell.alignment = { vertical: 'middle', horizontal: isNum ? 'right' : 'left', wrapText: !isNum };
+    }
+  }
+
   const metrics = columns.flatMap((col, i) => {
     const values = rows.map(row => row[i]).filter((v): v is number => typeof v === 'number');
     if (!values.length) return [];
     const letter = sheet.getColumn(i + 1).letter;
-    return [{ label: labels[i], range: dataSheetRef + letter + '3:' + letter + (rows.length + 2),
-      count: values.length, sum: values.reduce((a, b) => a + b, 0), format: style[i] }];
+    return [{
+      label: labels[i],
+      range: dataSheetRef + letter + '3:' + letter + (rows.length + 2),
+      count: values.length,
+      sum: values.reduce((a, b) => a + b, 0),
+      min: Math.min(...values),
+      max: Math.max(...values),
+      format: style[i],
+    }];
   });
+
+  const labelNote = (note: string): [string, string] => {
+    if (/^\d{4}Q[1-4]$/.test(note)) return [english ? 'Period' : '统计期间', note];
+    if (/正式样本|sample:/i.test(note)) return [english ? 'Sample Coverage' : '样本覆盖', note];
+    if (/测算面积|Area\s+\d/i.test(note)) return [english ? 'Lease Parameters' : '测算前提', note];
+    if (/免租期|Rent-free/i.test(note)) return [english ? 'Option Terms' : '方案条款', note];
+    if (note.length <= 18 && !/[：:。；;.]/.test(note)) return [english ? 'Submarket / Scope' : '覆盖片区', note];
+    return [english ? 'Basis Note' : '口径说明', note];
+  };
+  const labeledNotes: [string, string][] = [
+    ...notes.map(labelNote),
+    [english ? 'Edition' : '交付版本', english ? (edition === 'client' ? 'Client Edition' : 'Internal Edition') : (edition === 'client' ? '客户版' : '内部版')],
+  ];
+
   const noteStart = metrics.length + 3;
+  const hasMetrics = metrics.length > 0;
+  const summaryCols = hasMetrics ? 5 : 3;
   const summary = addSheet(book, notesSheetName, [
-    [english ? 'Comparison Summary' : '核心对比与汇总'],
-    english ? ['Measure', 'Valid Observations', 'Mean'] : ['指标', '有效样本', '样本均值'],
-    ...metrics.map(m => [m.label, null, null]),
-    [english ? 'Comparison Basis' : '明细与参数'], ...notes.map(note => [note]),
-  ], { headerRow: 2, widths: [42, 22, 24], roles: { 1: 'title', [noteStart]: 'group' },
-    formats: { 2: formats.integer, 3: formats.decimal } });
-  for (const i of [1, noteStart, ...notes.map((_, j) => noteStart + j + 1)]) summary.mergeCells(i, 1, i, 3);
-  notes.forEach((note, i) => {
-    const lines = Math.max(1, Math.ceil(displayWidth(note) / 82));
-    summary.getRow(noteStart + i + 1).height = lines * 18 + 7;
+    [english ? 'Colliers  ·  Key Metrics & Basis' : 'Colliers  ·  核心指标摘要与口径说明'],
+    hasMetrics
+      ? (english ? ['Measure', 'Valid Observations', 'Mean', 'Min', 'Max'] : ['指标', '有效样本', '样本均值', '最小值', '最大值'])
+      : (english ? ['Data Rows', null, null] : ['数据行数', null, null]),
+    ...metrics.map(m => [m.label, null, null, null, null]),
+    [english ? 'Scope & Basis' : '筛查范围与口径说明'],
+    ...labeledNotes.map(([k, v]) => hasMetrics ? [k, v, null, null, null] : [k, v, null]),
+  ], {
+    headerRow: 2,
+    widths: hasMetrics ? [36, 16, 20, 20, 20] : [32, 24, 32],
+    roles: { 1: 'title', [noteStart]: 'group' },
+    formats: hasMetrics
+      ? { 2: formats.integer, 3: formats.decimal, 4: formats.decimal, 5: formats.decimal }
+      : { 2: formats.integer, 3: formats.decimal },
   });
-  metrics.forEach(({ range, count, sum, format }, i) => {
+  if (summary.views?.length) summary.views = summary.views.map(v => ({ ...v, showGridLines: true }));
+  summary.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' };
+  summary.mergeCells(1, 1, 1, summaryCols);
+  summary.mergeCells(noteStart, 1, noteStart, summaryCols);
+
+  // Style Sheet 2 title, header, metric rows, and labeled basis table
+  const sumTitle = summary.getRow(1);
+  sumTitle.height = 38;
+  for (let c = 1; c <= summaryCols; c++) {
+    const cell = sumTitle.getCell(c);
+    cell.fill = solid(WHITE);
+    cell.font = { name: 'Microsoft YaHei', size: 15, bold: true, color: { argb: NAVY } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.border = { top: { style: 'medium', color: { argb: NAVY } }, bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+  }
+  const sumHeader = summary.getRow(2);
+  sumHeader.height = 30;
+  for (let c = 1; c <= summaryCols; c++) {
+    const cell = sumHeader.getCell(c);
+    cell.fill = solid(HEADER_BG);
+    cell.font = { name: 'Microsoft YaHei', size: 11, bold: true, color: { argb: NAVY } };
+    cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right' };
+    cell.border = { bottom: { style: 'medium', color: { argb: LINE_HEADER } } };
+  }
+
+  metrics.forEach(({ range, count, sum, min, max, format }, i) => {
     const row = i + 3;
+    const rowObj = summary.getRow(row);
+    rowObj.height = 26;
     writeFormulaCell(summary.getCell('B' + row), 'IFERROR(COUNT(' + range + '),0)', count, formats.integer);
     writeFormulaCell(summary.getCell('C' + row), safeDivideFormula(safeSumFormula(range), 'B' + row), sum / count, format);
+    writeFormulaCell(summary.getCell('D' + row), 'IFERROR(IF(COUNT(' + range + ')>0,MIN(' + range + '),""),"")', min, format);
+    writeFormulaCell(summary.getCell('E' + row), 'IFERROR(IF(COUNT(' + range + ')>0,MAX(' + range + '),""),"")', max, format);
+    const zebra = row % 2 === 0;
+    for (let c = 1; c <= summaryCols; c++) {
+      const cell = rowObj.getCell(c);
+      cell.fill = solid(zebra ? ALT_ROW_BG : WHITE);
+      cell.font = { name: c === 1 ? 'Microsoft YaHei' : 'Calibri', size: 11, bold: false, color: { argb: INK } };
+      cell.alignment = { vertical: 'middle', horizontal: c === 1 ? 'left' : 'right', wrapText: c === 1 };
+      cell.border = { bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+    }
   });
-  if (!metrics.length) {
-    summary.getCell('A2').value = english ? 'Data Rows' : '数据行数';
-    summary.getCell('C2').value = null;
+
+  const groupRow = summary.getRow(noteStart);
+  groupRow.height = 28;
+  for (let c = 1; c <= summaryCols; c++) {
+    const cell = groupRow.getCell(c);
+    cell.fill = solid(GROUP_BG);
+    cell.font = { name: 'Microsoft YaHei', size: 11, bold: true, color: { argb: NAVY } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.border = { top: { style: 'thin', color: { argb: LINE_HEADER } }, bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+  }
+
+  labeledNotes.forEach(([, value], i) => {
+    const rowNum = noteStart + i + 1;
+    summary.mergeCells(rowNum, 2, rowNum, summaryCols);
+    const rowObj = summary.getRow(rowNum);
+    const lines = Math.max(1, Math.ceil(displayWidth(value) / 68));
+    rowObj.height = Math.max(25, lines * 18 + 8);
+    const labelCell = rowObj.getCell(1);
+    labelCell.fill = solid(ALT_ROW_BG);
+    labelCell.font = { name: 'Microsoft YaHei', size: 10.5, bold: true, color: { argb: MUTED } };
+    labelCell.alignment = { vertical: 'middle', horizontal: 'left' };
+    labelCell.border = { bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+    for (let c = 2; c <= summaryCols; c++) {
+      const valCell = rowObj.getCell(c);
+      valCell.fill = solid(WHITE);
+      valCell.font = { name: 'Microsoft YaHei', size: 10.5, bold: false, color: { argb: INK } };
+      valCell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+      valCell.border = { bottom: { style: 'thin', color: { argb: LINE_SOFT } } };
+    }
+  });
+
+  if (!hasMetrics) {
     const last = sheet.getColumn(columns.length).letter;
     // A hidden scalar per row keeps the visible total below Excel's formula length limit.
     const helper = summary.getColumn(4);
