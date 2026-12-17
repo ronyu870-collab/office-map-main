@@ -22,6 +22,7 @@ const ADMIN_TABS = {
   ],
   'buildings-materials': [
     { id: 'buildings', label: '楼宇档案' },
+    { id: 'data-enrichment', label: '数据建设' },
     { id: 'pipeline', label: '准入市清单' },
     { id: 'library', label: '资料与知识库' },
     { id: 'quarterly-reports', label: '季报发布管理' },

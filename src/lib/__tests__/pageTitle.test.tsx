@@ -86,6 +86,7 @@ describe('pageTitle helpers', () => {
     expect(resolveAdminTitleSegments({})).toEqual(['收数总览', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'submissions', tab: 'review' })).toEqual(['核查与发布', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'users' })).toEqual(['用户与权限', '管理平台']);
+    expect(resolveAdminTitleSegments({ section: 'buildings-materials', tab: 'data-enrichment' })).toEqual(['数据建设', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'buildings-materials', tab: 'pipeline' })).toEqual(['准入市', '管理平台']);
     expect(resolveAdminTitleSegments({ section: 'oss' })).toEqual(['资料库', '管理平台']);
     expect(resolveAdminTitleSegments({ filter: 'missing_coords' })).toEqual(['楼宇档案', '管理平台']);

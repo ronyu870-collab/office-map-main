@@ -2,10 +2,22 @@
 
 import { useEffect, useId, useState } from 'react'
 import Link from 'next/link'
-import { Building2, Images, MapPin, X } from 'lucide-react'
+import { Building2, Images, MapPin, Sparkles, X } from 'lucide-react'
+import { summarizeBuildingEnrichment } from '@/src/lib/buildings/enrichment'
 import { BuildingForm, type BuildingFormSection } from './BuildingForm'
 import { BuildingMedia } from './BuildingMedia'
-import { type Building, type Directory, grades, hasMissingArea, hasValidCoords, isQuarterlyExempt, ledgerHref } from './model'
+import {
+  type Building,
+  type Directory,
+  enrichmentRoot,
+  grades,
+  hasMissingArea,
+  hasValidCoords,
+  isQuarterlyExempt,
+  ledgerHref,
+  send,
+  useOperation,
+} from './model'
 import s from './workspace.module.css'
 
 const sections: { id: BuildingFormSection; label: string; icon: typeof Building2 }[] = [
@@ -21,6 +33,7 @@ export function BuildingDetailDrawer({
   initialSection = 'basic',
   onClose,
   onSave,
+  onRefresh,
   onDirtyChange,
 }: {
   building: Building
@@ -29,40 +42,61 @@ export function BuildingDetailDrawer({
   initialSection?: BuildingFormSection
   onClose: () => void
   onSave: (id: string) => Promise<void>
+  onRefresh?: () => Promise<void>
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSection, setActiveSection] = useState<BuildingFormSection>(initialSection)
   const [dirty, setDirty] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [aiNotice, setAiNotice] = useState('')
+  const aiOp = useOperation()
   const formId = useId()
   const titleId = useId()
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !busy && !aiOp.busy) {
         event.preventDefault()
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busy, onClose])
+  }, [busy, aiOp.busy, onClose])
 
   function handleDirty(next: boolean) {
     setDirty(next)
     onDirtyChange(next)
   }
 
+  function triggerAiEnrich() {
+    setAiNotice('')
+    void aiOp.run(async () => {
+      const result = await send(
+        enrichmentRoot,
+        { action: 'generate', building_id: building.id, mode: 'brochure_first' },
+        'POST',
+      )
+      if (onRefresh) await onRefresh()
+      if (result.count > 0) {
+        setAiNotice(`已生成 ${result.count} 项待核验建议，请在下方字段核对后采纳。`)
+      } else {
+        setAiNotice(result.message || '本次未发现可补充的新参数。')
+      }
+    })
+  }
+
   const exempt = isQuarterlyExempt(building)
   const missingCoords = !hasValidCoords(building)
   const missingArea = hasMissingArea(building)
   const missingQuarterlyTotal = gap === 'missing_area' && !exempt && !(Number(building.total_area) > 0)
+  const enrichmentSummary = summarizeBuildingEnrichment(building)
 
   return (
     <div
       className={s.drawerBackdrop}
       onMouseDown={e => {
-        if (e.target === e.currentTarget && !busy) onClose()
+        if (e.target === e.currentTarget && !busy && !aiOp.busy) onClose()
       }}
     >
       <aside className={s.drawerPanel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -72,6 +106,9 @@ export function BuildingDetailDrawer({
               <h2 id={titleId} className={s.drawerTitle}>{building.name}</h2>
               <span className={s.gradeBadge} data-grade={building.grade}>
                 {grades[building.grade] || '未分级'}
+              </span>
+              <span className={enrichmentSummary.coveragePct >= 80 ? s.pillGood : s.pillNeutral}>
+                核心参数 {enrichmentSummary.completed}/{enrichmentSummary.total}
               </span>
             </div>
             <div className={s.drawerMetaRow}>
@@ -86,16 +123,32 @@ export function BuildingDetailDrawer({
               </span>
               {missingCoords && <span className={s.pillWarn}>缺坐标</span>}
               {missingArea && <span className={s.pillWarn}>缺面积</span>}
+              {enrichmentSummary.pendingFields.length > 0 && (
+                <span className={s.pillWarn}>{enrichmentSummary.pendingFields.length} 项待核验</span>
+              )}
             </div>
-            <Link className={s.drawerLedgerLink} href={ledgerHref(building.id)}>
-              查看本楼资料与招商附件台账 →
-            </Link>
+            <div className={s.drawerQuickRow}>
+              <Link className={s.drawerLedgerLink} href={ledgerHref(building.id)}>
+                查看本楼资料与招商附件台账 →
+              </Link>
+              {enrichmentSummary.missingAiFields.length > 0 && (
+                <button
+                  type="button"
+                  className={s.aiMiniBtn}
+                  disabled={aiOp.busy || busy}
+                  onClick={triggerAiEnrich}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  {aiOp.busy ? '正在 AI 补齐…' : `AI 补齐缺口（${enrichmentSummary.missingAiFields.length} 项）`}
+                </button>
+              )}
+            </div>
           </div>
           <button
             type="button"
             className={s.drawerCloseBtn}
             aria-label="关闭楼宇档案"
-            disabled={busy}
+            disabled={busy || aiOp.busy}
             onClick={onClose}
           >
             <X size={18} aria-hidden="true" />
@@ -106,7 +159,16 @@ export function BuildingDetailDrawer({
           {sections.map(section => {
             const Icon = section.icon
             const selected = activeSection === section.id
-            const showDot = section.id === 'location' && missingCoords
+            const showDot =
+              (section.id === 'location' && missingCoords) ||
+              (section.id === 'basic' &&
+                enrichmentSummary.pendingFields.some(k =>
+                  ['completion_year', 'developer', 'owner', 'property_management', 'leasable_area', 'gfa_total'].includes(k),
+                )) ||
+              (section.id === 'location' &&
+                enrichmentSummary.pendingFields.some(k =>
+                  ['address', 'building_height', 'building_floors', 'standard_floor_area', 'clear_height', 'elevator_passenger', 'parking_total', 'hvac_system', 'metro_access', 'leed_certification', 'delivery_standard'].includes(k),
+                ))
             return (
               <button
                 key={section.id}
@@ -117,7 +179,7 @@ export function BuildingDetailDrawer({
               >
                 <Icon size={15} aria-hidden="true" />
                 <span>{section.label}</span>
-                {showDot && <span className={s.warnDot} aria-label="存在待补项" />}
+                {showDot && <span className={s.warnDot} aria-label="存在待处理项" />}
               </button>
             )
           })}
@@ -127,8 +189,18 @@ export function BuildingDetailDrawer({
           {missingQuarterlyTotal && (
             <p className={s.warnBanner}>最近一期总面积缺失，请到填报管理核对季度数据。</p>
           )}
+          {aiNotice && (
+            <p className={s.statusBanner} role="status" style={{ marginBottom: 14 }}>
+              {aiNotice}
+            </p>
+          )}
+          {aiOp.error && (
+            <p className={s.alertBanner} role="alert" style={{ marginBottom: 14 }}>
+              {aiOp.error}
+            </p>
+          )}
           <BuildingForm
-            key={building.id + building.revision}
+            key={building.id + building.revision + JSON.stringify(building.field_provenance ?? {})}
             row={building}
             people={people}
             formId={formId}
@@ -138,6 +210,7 @@ export function BuildingDetailDrawer({
               await onSave(id)
               handleDirty(false)
             }}
+            onRefresh={onRefresh}
             onDirty={handleDirty}
             onBusyChange={setBusy}
           />
@@ -155,11 +228,11 @@ export function BuildingDetailDrawer({
             )}
           </div>
           <div className={s.drawerFooterActions}>
-            <button type="button" className={s.ghostBtn} disabled={busy} onClick={onClose}>
+            <button type="button" className={s.ghostBtn} disabled={busy || aiOp.busy} onClick={onClose}>
               关闭
             </button>
             {(activeSection !== 'media' || dirty) && (
-              <button type="submit" form={formId} className={s.primaryBtn} disabled={busy || !dirty}>
+              <button type="submit" form={formId} className={s.primaryBtn} disabled={busy || aiOp.busy || !dirty}>
                 {busy ? '正在保存…' : '保存档案'}
               </button>
             )}

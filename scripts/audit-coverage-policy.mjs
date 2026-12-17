@@ -13,6 +13,7 @@ export const RELIABLE_ROUTES = new Map([
     "await client.rpc('admin_update_ai_feedback_v1'", 'if (error) return failure(error.code)', 'data?.id !== entry.id']],
   ['src/app/api/notifications/route.ts', ['mark.safeParse(', 'configClient(token)', "await client.rpc('user_inbox_v1'", 'if (error) throw error', 'inbox.parse(data)']],
   ['src/app/api/admin/buildings/route.ts', ['await managementClient(request)', "await client.rpc('admin_save_building_v1'", 'if (error || !data?.id']],
+  ['src/app/api/admin/buildings/enrichment/route.ts', ['await managementClient(request)', "await client.rpc('admin_building_enrichment_stage_v1'", "await client.rpc('admin_building_enrichment_review_v1'", 'staged?.building_id !== building_id', 'data?.building_id !== building_id']],
   ['src/app/api/admin/buildings/pipeline/route.ts', ['await managementClient(request)', "await client.rpc('admin_save_building_v1'", "p_action: 'promote'", 'data?.id !== input.data.id']],
   ['src/app/api/admin/buildings/photos/route.ts', ['await managementClient(request)', "await client.rpc('admin_building_photo_v1'", "await client.rpc('set_building_cover_photo_v1'", 'data !== input.data.id']],
   ['src/app/api/admin/knowledge-ledger/route.ts', ['await managementClient(request)', "await client.rpc('admin_ledger_write_v1'", "await write('finish'", 'receipt.data?.id !== id']],
@@ -98,6 +99,10 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 
 
 export const CORE_AUDIT_SOURCES = new Map([
+  ['supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql', [
+    'perform private.require_assignment_admin_v1()', 'public.admin_building_enrichment_stage_v1(',
+    'public.admin_building_enrichment_review_v1(', 'insert into public.audit_logs', "'AI_FIELD_FILL'",
+  ]],
   ['supabase/migrations/20261216040000_admin_undo_recovery_and_notifications.sql', [
     'perform private.require_assignment_admin_v1()', 'public.undo_project_assignment_batch_v1(',
     'public.restore_inactive_cleanup_v1(', 'insert into public.audit_logs(', "'PROJECTS_ASSIGNED'",

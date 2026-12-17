@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日「楼宇与资料」数据建设看板、18 项核心参数矩阵与字段级来源标注
+
+- 新增[字段级来源与待核验队列迁移](supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql)：建立 `building_field_provenance` 表与 `admin_building_enrichment_stage_v1` / `admin_building_enrichment_review_v1` 两个管理员事务审计 RPC，自动将 2026-11-24 历史 `AI_FIELD_FILL` 批次记录幂等回标为 `ai_legacy`（历史 AI · 待复核），并扩展 `admin_buildings_read_v1` 与 `admin_save_building_v1` 覆盖 18 项核心参数与媒体计数。
+- 新增[AI 补齐与核验接口](src/app/api/admin/buildings/enrichment/route.ts)与[参数清洗模块](src/lib/buildings/enrichmentAi.ts)：严格遵守“先入待核验队列，采纳再生效”原则，优先提取本楼已关联 Markdown 楼书正文，再补充公开权威信息，强制携带出处与依据摘要；核验支持单条微调采纳、整栋一键采纳、驳回、标记“无此项”及历史 AI 复核确认。
+- 在「楼宇与资料」新增[数据建设看板](src/components/admin/buildings/DataEnrichmentDashboard.tsx)（浏览器标签页名「数据建设 · 管理平台」）：顶部展示综合与 4 大分组覆盖率，主体提供 18 项核心参数缺口矩阵、AI 待核验队列与历史 AI 待复核三个视图，并与右侧楼宇档案抽屉实时联动展示字段来源徽章与内联核验卡片。
+
 # 未发布 — 12 月 17 日「楼宇与资料」板块架构与视觉全面重构
 
 - 重构[楼宇与资料工作台](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)的「楼宇档案」布局：以全宽可扫描资产目录替代原“极窄 22% 滚动侧栏 + 默认全展巨型表单”，顶部新增一键状态筛选带（全部在跟 / 缺坐标 / 缺面积 / 未分配负责人 / 免填报及实时计数），支持大类/商圈/负责人多维筛选、排序、分页（25/50/100 栋每页）及「表格列表 / 按商圈分组」双视图切换，解决 600+ 栋海量楼宇难以浏览与排查的问题。
