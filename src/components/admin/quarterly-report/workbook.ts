@@ -98,9 +98,21 @@ export interface FutureSupplyReport {
   submissions?: SupplySubmission[];
 }
 
-function submittedAt(iso: string) {
+function submittedAtFull(iso: string) {
   const fraction = iso.match(/:\d{2}\.(\d+)/)?.[1];
   return snapshotLabel(iso) + (fraction ? '.' + fraction : '');
+}
+
+function submittedAtDisplay(iso: string) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(iso));
 }
 
 function parseCompletionYear(value?: string | null): number | string | null {
@@ -268,26 +280,26 @@ function buildStockSummarySheet(
   const summaryRows = report.stockSummary;
   const blocks = groupStockBySubmarket(summaryRows);
 
-  // Visible cols 1..38 (A..AL) with narrow blank spacer cols at 11(K), 19(S), 27(AA), 32(AF)
+  // Clean single-line headers — units stated once cleanly in Row 2 subtitle
   const visibleHeaders: (string | null)[] = [
     // 基础信息 (1..10, A..J)
-    '编号', '项目名称', '等级', '子市场', '行政区', '入市\n时间', '可租赁面积\n(㎡)', '业主', '物业公司', '归属负责人',
+    '编号', '项目名称', '等级', '子市场', '行政区', '入市时间', '可租赁面积', '业主', '物业公司', '归属负责人',
     // Spacer (11, K)
     null,
     // 上季度 (12..18, L..R)
-    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    '报价租金', '物业费', '表面租金', '免租期', '净有效租金', '空置面积', '空置率',
     // Spacer (19, S)
     null,
     // 本季度 (20..26, T..Z)
-    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    '报价租金', '物业费', '表面租金', '免租期', '净有效租金', '空置面积', '空置率',
     // Spacer (27, AA)
     null,
     // 环比与核查 (28..31, AB..AE)
-    '租金\n变化率', '空置面积\n变化(㎡)', '空置率\n变化(pp)', '数据检查',
+    '租金环比', '空置面积变化', '空置率变化', '数据检查',
     // Spacer (32, AF)
     null,
     // 填报与留痕 (33..38, AG..AL)
-    '提交\n状态', '备注', '实际填写/\n修改人', '提交\n来源', '提交时间\n(北京时间)', '本表\n修改',
+    '提交状态', '备注', '实际修改人', '提交来源', '提交时间', '本表修改',
   ];
   // Hidden cols (39..58, AM..BF)
   const hiddenHeaders = [
@@ -394,7 +406,7 @@ function buildStockSummarySheet(
         notesVal,
         item.latest?.operator || null,
         item.latest ? (c?.submission_source === 'admin_override' ? '管理员修改' : '本人填报') : null,
-        c ? submittedAt(c.created_at) : null,
+        c ? submittedAtDisplay(c.created_at) : null,
         null, // AL: 本表修改 (formula)
         // AM..BF (39..58) hidden
         item.grade ?? '',
@@ -415,26 +427,26 @@ function buildStockSummarySheet(
     });
   }
 
-  // Compact base info widths per user request ("先按窄的来设计，需要的话自己拉长看")
+  // Compact base info widths + comfortable 11pt readability on metric columns
   const widths = [
     // A..J (1..10)
-    5.5, 18, 7, 10, 8, 8, 11.5, 12, 12, 11,
+    6, 18, 7.5, 10.5, 8.5, 9.5, 12.5, 12, 12, 21,
     // K (11) spacer
-    2.2,
+    2.4,
     // L..R (12..18) prior
-    12.5, 11.5, 12.5, 9.5, 13, 11.5, 10,
+    11.5, 10, 11.5, 9.5, 13, 11.5, 10,
     // S (19) spacer
-    2.2,
+    2.4,
     // T..Z (20..26) current
-    12.5, 11.5, 12.5, 9.5, 13, 11.5, 10,
+    11.5, 10, 11.5, 9.5, 13, 11.5, 10,
     // AA (27) spacer
-    2.2,
+    2.4,
     // AB..AE (28..31) delta & check
-    11, 12.5, 11.5, 22,
+    11.5, 14, 12.5, 22,
     // AF (32) spacer
-    2.2,
+    2.4,
     // AG..AL (33..38) meta
-    10.5, 18, 11.5, 10, 18, 9.5,
+    11, 18, 12.5, 11, 19, 11,
     // AM..BF (39..58) hidden
     10, 14, 16, 14, 14, 14, 16, 14, 14,
     24, 24,
@@ -477,7 +489,7 @@ function buildStockSummarySheet(
     SHEET_NAMES.stock,
     [
       [`${currentLabel} 北京办公楼存量最新汇总`],
-      [`${subtitle}   ·   在跟存量 ${summaryRows.length} 栋（已提交 ${report.latest.length} 栋）   ·   修改可编辑格自动标红，最右侧「本表修改」列可筛选核对`],
+      [`单位：租金与物业费 元/㎡/月 · 面积 ㎡ · 免租期 月 · 空置率变化 百分点(pp)   ｜   ${subtitle}   ｜   在跟 ${summaryRows.length} 栋（已交 ${report.latest.length} 栋）   ｜   改格自动标红`],
       [],
       Array(allHeaders.length).fill(null),
       allHeaders,
@@ -514,9 +526,9 @@ function buildStockSummarySheet(
   styleGroupBanner(sheet, 4, 33, 38, '填报与留痕', PALETTE.neutralBanner, { ink: PALETTE.inkPrimary });
   for (const sc of STOCK_SPACER_COLS) clearSpacerCell(sheet.getCell(4, sc));
 
-  // 3. Row 5: Unified single-tone headers, left-aligned so AutoFilter arrows never cover text
+  // 3. Row 5: Clean single-line headers, comfortable height, left-aligned away from AutoFilter arrows
   const headerRow = sheet.getRow(5);
-  headerRow.height = 38;
+  headerRow.height = 32;
   for (let col = 1; col <= visibleCols; col++) {
     if (STOCK_SPACER_COLS.has(col)) {
       clearSpacerCell(headerRow.getCell(col));
@@ -572,7 +584,7 @@ function buildStockSummarySheet(
     const row = sheet.getRow(r);
 
     if (entry.kind === 'spacer') {
-      row.height = idx === 0 ? 10 : 14;
+      row.height = idx === 0 ? 12 : 16;
       for (let col = 1; col <= visibleCols; col++) clearSpacerCell(row.getCell(col));
       return;
     }
@@ -580,7 +592,7 @@ function buildStockSummarySheet(
 
     const item = entry.item;
     const checkLen = (item.submitted ? item.latest?.checks.join('；') ?? '' : '本季未提交').length;
-    row.height = checkLen > 20 ? 44 : 24;
+    row.height = checkLen > 18 ? 48 : 27;
 
     const p = item.previous;
     const c = item.latest?.source;
@@ -776,7 +788,7 @@ function buildStockSummarySheet(
     const r = idx + 6;
     const { startRow: s, endRow: e } = entry;
     const row = sheet.getRow(r);
-    row.height = 25;
+    row.height = 29;
 
     let areaSum = 0, hasArea = false;
     let pRentW = 0, pRentN = 0, pVacW = 0, pVacN = 0;
@@ -888,22 +900,22 @@ function buildMarketSummarySheet(
   const headers: (string | null)[] = [
     // Block 1: 规模与吸纳 (1..5, A..E)
     '商圈',
-    '本季已交\n(栋)',
-    '在跟总数\n(栋)',
-    '当前存量面积\n(㎡)',
-    '净吸纳量\n(㎡)',
+    '已交栋数',
+    '在跟总数',
+    '当前存量面积',
+    '净吸纳量',
     // Spacer (6, F)
     null,
     // Block 2: 空置率表现 (7..9, G..I)
     `${currentLabel}\n空置率`,
-    '空置环比\n(pp)',
-    '空置同比\n(pp)',
+    '空置环比',
+    '空置同比',
     // Spacer (10, J)
     null,
     // Block 3: 净有效租金表现 (11..13, K..M)
-    `${currentLabel}\n净有效租金`,
-    '租金\n环比',
-    '租金\n同比',
+    `${currentLabel}\n租金`,
+    '租金环比',
+    '租金同比',
     // Spacer (14, N)
     null,
     // Block 4: 历史基准对照 (15..18, O..R)
@@ -915,7 +927,7 @@ function buildMarketSummarySheet(
 
   const rows: ExcelRow[] = [
     [`${currentLabel} 北京办公楼市场汇总`],
-    [`净有效租金：元/㎡/月   ·   面积：㎡   ·   ${subtitle}`],
+    [`单位：净有效租金 元/㎡/月 · 面积与净吸纳量 ㎡ · 空置率变化 百分点(pp)   ｜   ${subtitle}`],
     [METHOD_NOTE],
     [],
   ];
@@ -1030,13 +1042,13 @@ function buildMarketSummarySheet(
     freezeRows: 3,
     freezeColumns: 1,
     widths: [
-      15, 10, 10, 14, 12.5,
-      2.4, // F spacer
-      11.5, 10.5, 10.5,
-      2.4, // J spacer
-      12.5, 10, 10,
-      2.4, // N spacer
-      11.5, 12, 11, 12,
+      15, 11, 11, 15, 13,
+      2.6, // F spacer
+      14.5, 11.5, 11.5,
+      2.6, // J spacer
+      14, 11, 11,
+      2.6, // N spacer
+      14.5, 14.5, 13.5, 13.5,
     ],
     formats: sheetFormats,
   });
@@ -1051,7 +1063,7 @@ function buildMarketSummarySheet(
 
   styleTitleBlock(sheet, visibleCols, { hasMethodNote: true, accentColor: PALETTE.titleAccent });
   for (const br of blankRows) {
-    sheet.getRow(br).height = 12;
+    sheet.getRow(br).height = 14;
     for (let col = 1; col <= visibleCols; col++) clearSpacerCell(sheet.getCell(br, col));
   }
 
@@ -1061,7 +1073,7 @@ function buildMarketSummarySheet(
 
   for (const r of tableHeaderRows) {
     const hdr = sheet.getRow(r);
-    hdr.height = 34;
+    hdr.height = 40;
     for (let col = 1; col <= visibleCols; col++) {
       if (spacerCols.has(col)) {
         clearSpacerCell(hdr.getCell(col));
@@ -1080,6 +1092,7 @@ function buildMarketSummarySheet(
         bg,
         ink,
         align: col === 1 ? 'left' : 'right',
+        wrap: true,
         blockStart: blockStartCols.has(col),
         blockEnd: blockEndCols.has(col),
       });
@@ -1176,7 +1189,7 @@ function buildMarketSummarySheet(
       });
     } else {
       const row = sheet.getRow(r);
-      row.height = 24;
+      row.height = 27;
       for (let col = 1; col <= visibleCols; col++) {
         if (spacerCols.has(col)) {
           clearSpacerCell(row.getCell(col));
@@ -1227,15 +1240,15 @@ function buildFutureSupplySheet(
   // Visible cols 1..24 (A..X) with narrow blank spacer cols at L(12), S(19)
   const visibleHeaders: (string | null)[] = [
     // 基础规划信息 (1..11, A..K)
-    '序号', '项目名称', '等级', '子市场', '行政区', '预计\n年份', '预计\n时间', '体量\n(㎡)', '业主', '物业公司', '归属负责人',
+    '序号', '项目名称', '等级', '子市场', '行政区', '预计年份', '预计时间', '体量', '业主', '物业公司', '归属负责人',
     // Spacer (12, L)
     null,
     // 本季预租指标 (13..18, M..R)
-    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)',
+    '报价租金', '物业费', '表面租金', '免租期', '净有效租金', '空置面积',
     // Spacer (19, S)
     null,
     // 状态与留痕 (20..24, T..X)
-    '提交\n状态', '备注', '实际\n修改人', '提交时间\n(北京时间)', '本表\n修改',
+    '提交状态', '备注', '实际修改人', '提交时间', '本表修改',
   ];
   // Hidden cols (25..39, Y..AM)
   const hiddenHeaders = [
@@ -1290,7 +1303,7 @@ function buildFutureSupplySheet(
       s ? '已提交' : '未提交',
       notesVal,
       s ? (s.actual_operator_name || s.user_name || null) : null,
-      s ? submittedAt(s.created_at) : null,
+      s ? submittedAtDisplay(s.created_at) : null,
       null, // X: 本表修改
       // Y..AM (25..39) hidden
       grade ?? '',
@@ -1343,10 +1356,10 @@ function buildFutureSupplySheet(
 
   const sheetRows: ExcelRow[] = [
     [`${currentLabel} 北京办公楼未来供应汇总与明细`],
-    [`面积：㎡   ·   租金：元/㎡/月   ·   ${subtitle}   ·   修改可编辑格自动标红，最右侧「本表修改」列可筛选核对`],
+    [`单位：体量与空置面积 ㎡ · 租金与物业费 元/㎡/月 · 免租期 月   ｜   ${subtitle}   ｜   改格自动标红`],
     [],
     ['未来供应按等级汇总'],
-    ['类型', null, '项目数', '合计体量\n(㎡)', '加权报价\n(元/㎡/月)', '净有效租金\n(元/㎡/月)', '已提交数'],
+    ['类型', null, '项目数', '合计体量', '加权报价', '净有效租金', '已提交数'],
     ...summaryRows,
     [],
     [],
@@ -1372,15 +1385,15 @@ function buildFutureSupplySheet(
     freezeColumns: 2,
     widths: [
       // A..K (1..11) compact base info
-      5.5, 18, 8, 11, 10, 11.5, 10.5, 11.5, 12, 12, 11,
+      6, 18, 8.5, 11.5, 10.5, 12.5, 11, 12, 12, 12, 12,
       // L (12) spacer
-      2.2,
+      2.4,
       // M..R (13..18)
-      12.5, 11.5, 12.5, 9.5, 13, 11.5,
+      11.5, 10, 11.5, 9.5, 13, 11.5,
       // S (19) spacer
-      2.2,
+      2.4,
       // T..X (20..24)
-      10, 18, 11.5, 18, 9.5,
+      11, 18, 12.5, 19, 11,
       // Y..AM (25..39) hidden
       10, 14, 16, 14, 16,
       24, 24,
@@ -1414,7 +1427,7 @@ function buildFutureSupplySheet(
   styleSectionHeading(sheet, 4, 7, PALETTE.titleAccent);
   sheet.mergeCells(5, 1, 5, 2);
   const sumHdr = sheet.getRow(5);
-  sumHdr.height = 34;
+  sumHdr.height = 32;
   for (let col = 1; col <= 7; col++) {
     styleColumnHeaderCell(sumHdr.getCell(col), {
       bg: PALETTE.sumCoreHeader,
@@ -1438,7 +1451,7 @@ function buildFutureSupplySheet(
   for (const sc of FUTURE_SPACER_COLS) clearSpacerCell(sheet.getCell(12, sc));
 
   const detHdr = sheet.getRow(13);
-  detHdr.height = 38;
+  detHdr.height = 32;
   for (let col = 1; col <= visibleCols; col++) {
     if (FUTURE_SPACER_COLS.has(col)) {
       clearSpacerCell(detHdr.getCell(col));
@@ -1479,7 +1492,7 @@ function buildFutureSupplySheet(
     const r = idx + 14;
     const lastRow = idx === supplyRows.length - 1;
     const row = sheet.getRow(r);
-    row.height = 24;
+    row.height = 27;
 
     const s = p.submission;
     const area = finite(s?.total_area) ?? finite(p.total_area);
@@ -1631,7 +1644,7 @@ function buildFutureSupplySheet(
         blockEndCols: new Set([7]),
       });
     } else {
-      sheet.getRow(r).height = 24;
+      sheet.getRow(r).height = 27;
       for (let col = 1; col <= 7; col++) {
         styleGridCell(sheet.getCell(r, col), {
           fill: PALETTE.white,
@@ -1658,11 +1671,11 @@ function buildRawAuditSheet(
 ) {
   // 21 cols (A..U) with 2 narrow blank spacer cols at E(5) and N(14)
   const headers: (string | null)[] = [
-    '项目\n类型', '项目名称', '等级', '子市场',
+    '项目类型', '项目名称', '等级', '子市场',
     null, // E spacer
-    '总面积\n(㎡)', '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    '总面积', '报价租金', '物业费', '表面租金', '免租期', '净有效租金', '空置面积', '空置率',
     null, // N spacer
-    '归属负责人', '实际修改人', '提交\n来源', '提交时间\n(北京时间)', '业主', '物业公司', '备注',
+    '归属负责人', '实际修改人', '提交来源', '提交时间', '业主', '物业公司', '备注',
   ];
   const stockRawRows: ExcelRow[] = report.raw.map(d => {
     const s = d.source;
@@ -1676,7 +1689,7 @@ function buildRawAuditSheet(
       null,
       d.submitter, d.operator,
       s.submission_source === 'admin_override' ? '管理员修改' : '本人填报',
-      submittedAt(s.created_at), s.owner || null, s.property_management || null, s.notes || null,
+      submittedAtFull(s.created_at), s.owner || null, s.property_management || null, s.notes || null,
     ];
   });
 
@@ -1699,7 +1712,7 @@ function buildRawAuditSheet(
       s.owner_user_name || (s.submission_source === 'admin_override' ? '未分配' : s.user_name || ''),
       s.actual_operator_name || s.user_name || '',
       s.submission_source === 'admin_override' ? '管理员修改' : '本人填报',
-      submittedAt(s.created_at), s.owner || null, s.property_management || null, s.notes || null,
+      submittedAtFull(s.created_at), s.owner || null, s.property_management || null, s.notes || null,
     ];
   });
 
@@ -1709,7 +1722,7 @@ function buildRawAuditSheet(
     SHEET_NAMES.raw,
     [
       [`${currentLabel} 全部原始提交记录（存量 + 未来供应）`],
-      [`${subtitle}   ·   共 ${allRows.length} 条历史提交版本（用于审计与溯源留痕）`],
+      [`单位：面积 ㎡ · 租金与物业费 元/㎡/月 · 免租期 月   ｜   ${subtitle}   ｜   共 ${allRows.length} 条历史提交版本（用于审计与溯源）`],
       [],
       Array(headers.length).fill(null),
       headers,
@@ -1722,11 +1735,11 @@ function buildRawAuditSheet(
       freezeColumns: 2,
       autoFilter: true,
       widths: [
-        9.5, 18, 7, 10,
-        2.2, // E spacer
-        11.5, 12.5, 11.5, 12.5, 9.5, 13, 11.5, 10,
-        2.2, // N spacer
-        12, 12, 10, 18, 13, 13, 20,
+        11, 18, 7.5, 10.5,
+        2.4, // E spacer
+        11.5, 11.5, 10, 11.5, 9.5, 13, 11.5, 10,
+        2.4, // N spacer
+        12.5, 12.5, 11, 22, 13, 13, 20,
       ],
       formats: {
         6: formats.integer,
@@ -1756,7 +1769,7 @@ function buildRawAuditSheet(
   for (const sc of RAW_SPACER_COLS) clearSpacerCell(sheet.getCell(4, sc));
 
   const hdr = sheet.getRow(5);
-  hdr.height = 38;
+  hdr.height = 32;
   for (let col = 1; col <= visibleCols; col++) {
     if (RAW_SPACER_COLS.has(col)) {
       clearSpacerCell(hdr.getCell(col));
@@ -1775,7 +1788,7 @@ function buildRawAuditSheet(
     const r = idx + 6;
     const lastRow = idx === allRows.length - 1;
     const row = sheet.getRow(r);
-    row.height = 24;
+    row.height = 27;
     const isFuture = rawRow[0] === '未来供应';
     const isSuperGrade = String(rawRow[2] ?? '').includes('超甲');
 

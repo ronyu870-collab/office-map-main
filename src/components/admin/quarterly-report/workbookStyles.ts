@@ -3,68 +3,68 @@ import type { Cell, Worksheet } from '@/src/lib/excel';
 export const FONT_FAMILY = 'Microsoft YaHei';
 
 /**
- * Serene, airy editorial design system for long Excel working sessions:
- * - Generous blank spacer rows & narrow blank spacer columns separate functional groups cleanly
- * - Zero color-block clutter: calculated columns, deltas, status & remarks sit on crisp pure white
- * - Only gentle, low-fatigue tints where they genuinely guide the eye (prior sage, input ivory, soft headers)
- * - Soft sage total rows at the bottom of summary tables (no harsh dark navy / dark green blocks)
- * - Blush-red conditional highlight pops effortlessly whenever an editable cell is modified
+ * Senior-friendly, high-legibility editorial design system for commercial real estate Excel workbooks:
+ * - Comfortable 11pt body / 11pt header / 10pt notes (zero tiny 9pt squinting)
+ * - Generous 27pt body row height & 29pt summary row height for effortless visual tracking
+ * - Crisp high-contrast charcoal ink (#111827) with clear horizontal gridlines (#CFD9E5)
+ * - Clean single-line headers (units stated once in the subtitle instead of repeating per column)
+ * - Generous blank spacer rows & narrow blank spacer columns; zero color-block clutter
  */
 export const PALETTE = {
-  // Typography ink
-  inkPrimary: 'FF1F2937',
-  inkSecondary: 'FF475569',
-  inkMuted: 'FF64748B',
-  inkNavy: 'FF1B3A5C',
-  inkSage: 'FF1D4E36',
-  inkAmber: 'FF6B4C0A',
+  // High-contrast, easy-on-the-eyes typography ink
+  inkPrimary: 'FF111827',
+  inkSecondary: 'FF374151',
+  inkMuted: 'FF4B5563',
+  inkNavy: 'FF16324F',
+  inkSage: 'FF164A32',
+  inkAmber: 'FF664607',
   inkAlert: 'FFB42318',
 
-  // Semantic deltas & status text (on clean white background)
-  inkPositive: 'FFC02C2C',
-  inkNegative: 'FF1D5FA7',
-  statusDoneInk: 'FF1D6640',
-  statusPendingInk: 'FF9A5B13',
+  // Semantic deltas & statuses (sharp & readable on clean white)
+  inkPositive: 'FFBE2626',
+  inkNegative: 'FF1A569C',
+  statusDoneInk: 'FF16613A',
+  statusPendingInk: 'FF92530E',
 
   // Conditional formatting highlight for user-modified cells
   modifiedFill: 'FFFEE2E2',
   modifiedInk: 'FFB91C1C',
 
-  // Base surfaces
+  // Surfaces
   white: 'FFFFFFFF',
-  titleAccent: 'FF1B3A5C',
-  headerSurface: 'FFF8FAFC',
-  submarketRowBg: 'FFEDF2F7',
+  titleAccent: 'FF16324F',
+  headerSurface: 'FFF4F7FA',
+  submarketRowBg: 'FFE9EFF6',
 
-  // Sheet 1 / Sheet 3 / Sheet 4 soft group banners
-  neutralBanner: 'FFEBF0F5',
-  prevBanner: 'FFE2EFE7',
-  prevTint: 'FFF3F8F5',
-  currBanner: 'FFF8ECC6',
-  currInputTint: 'FFFFFBEB',
+  // Soft functional group banners & gentle body tints
+  neutralBanner: 'FFE7EDF4',
+  prevBanner: 'FFDDECE3',
+  prevTint: 'FFF2F8F4',
+  currBanner: 'FFF7E9BF',
+  currInputTint: 'FFFFFBE8',
 
-  // Sheet 2: Market Summary (airy, calm institutional tints — zero heavy dark blocks)
-  sumCoreHeader: 'FFE6EEF7',
-  sumDeltaHeader: 'FFF8EED3',
-  sumRefHeader: 'FFF1F5F9',
-  sumTotalBg: 'FFE7F1EC',
-  sumTotalInk: 'FF17442D',
+  // Sheet 2: Market Summary (composed, comfortable institutional tints)
+  sumCoreHeader: 'FFE3ECF6',
+  sumDeltaHeader: 'FFF7EBCF',
+  sumRefHeader: 'FFEDF2F7',
+  sumTotalBg: 'FFE4EFE9',
+  sumTotalInk: 'FF14422B',
 
-  // Borders
-  borderCell: 'FFE2E8F0',
-  borderSubmarket: 'FFB6C4D4',
-  borderGroup: 'FFC5D1DE',
-  borderHeaderBottom: 'FF64748B',
-  borderTotalTop: 'FF94A3B8',
+  // Clear, effortless tracking borders
+  borderCell: 'FFD0DAE6',
+  borderSubmarket: 'FF9FB0C4',
+  borderGroup: 'FFB0BFCE',
+  borderHeaderBottom: 'FF475569',
+  borderTotalTop: 'FF7B8FA6',
 } as const;
 
 export const SIZES = {
-  title: 14,
-  sectionTitle: 11.5,
-  banner: 10.5,
-  header: 10,
-  body: 10,
-  note: 9,
+  title: 16,
+  sectionTitle: 12,
+  banner: 11,
+  header: 11,
+  body: 11,
+  note: 10,
 } as const;
 
 export function solidFill(argb: string) {
@@ -103,7 +103,7 @@ export function styleTitleBlock(
   const accent = options.accentColor ?? PALETTE.titleAccent;
 
   const titleRow = sheet.getRow(1);
-  titleRow.height = 34;
+  titleRow.height = 38;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = titleRow.getCell(c);
     cell.fill = solidFill(PALETTE.white);
@@ -115,11 +115,11 @@ export function styleTitleBlock(
   }
 
   const subRow = sheet.getRow(2);
-  subRow.height = 22;
+  subRow.height = 25;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = subRow.getCell(c);
     cell.fill = solidFill(PALETTE.white);
-    cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkMuted });
+    cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkSecondary });
     cell.alignment = { vertical: 'middle', horizontal: 'left' };
     cell.border = {
       bottom: { style: 'thin', color: { argb: PALETTE.borderCell } },
@@ -128,7 +128,7 @@ export function styleTitleBlock(
 
   if (options.hasMethodNote) {
     const noteRow = sheet.getRow(3);
-    noteRow.height = 24;
+    noteRow.height = 32;
     for (let c = 1; c <= visibleCols; c++) {
       const cell = noteRow.getCell(c);
       cell.fill = solidFill(PALETTE.white);
@@ -149,7 +149,7 @@ export function styleGroupBanner(
   options: { ink?: string } = {},
 ) {
   sheet.mergeCells(rowNumber, startCol, rowNumber, endCol);
-  sheet.getRow(rowNumber).height = 25;
+  sheet.getRow(rowNumber).height = 28;
   for (let c = startCol; c <= endCol; c++) {
     const cell = sheet.getCell(rowNumber, c);
     cell.fill = solidFill(bgArgb);
@@ -173,6 +173,7 @@ export function styleColumnHeaderCell(
     align?: 'left' | 'center' | 'right';
     blockStart?: boolean;
     blockEnd?: boolean;
+    wrap?: boolean;
   } = {},
 ) {
   cell.fill = solidFill(options.bg ?? PALETTE.headerSurface);
@@ -180,7 +181,7 @@ export function styleColumnHeaderCell(
   cell.alignment = {
     vertical: 'middle',
     horizontal: options.align ?? 'left',
-    wrapText: true,
+    wrapText: options.wrap ?? false,
   };
   cell.border = {
     top: { style: 'thin', color: { argb: PALETTE.borderCell } },
@@ -204,7 +205,7 @@ export function styleSectionHeading(
 ) {
   sheet.mergeCells(rowNumber, 1, rowNumber, visibleCols);
   const row = sheet.getRow(rowNumber);
-  row.height = 26;
+  row.height = 30;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
     cell.fill = solidFill(PALETTE.white);
@@ -276,7 +277,7 @@ export function styleGridCell(
   };
   cell.border = {
     bottom: {
-      style: options.lastRow ? 'thin' : 'thin',
+      style: 'thin',
       color: { argb: options.lastRow ? PALETTE.borderSubmarket : PALETTE.borderCell },
     },
     left: {
@@ -303,7 +304,7 @@ export function styleSummaryTotalRow(
   } = {},
 ) {
   const row = sheet.getRow(rowNumber);
-  row.height = 26;
+  row.height = 29;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
     if (options.spacerCols?.has(c)) {

@@ -123,7 +123,7 @@ describe('unified quarterly Excel workbook', () => {
     expect(s1.getCell('T4').value).toBe('本季度数据（2026 Q3）');
     expect(s1.getCell('AB4').value).toBe('环比变化与核查');
     expect(s1.getCell('AG4').value).toBe('填报与留痕');
-    expect(s1.getCell('AL5').value).toBe('本表\n修改');
+    expect(s1.getCell('AL5').value).toBe('本表修改');
 
     // 5 header rows + 3 blank spacer rows + 3 submarket summary headers + 4 building rows = 15
     expect(s1.rowCount).toBe(15);
@@ -148,7 +148,7 @@ describe('unified quarterly Excel workbook', () => {
     expect(s3.getCell('A14').value).toBe(1);
     expect(s3.getCell('A15').value).toBe(2);
     expect(s3.getCell('K15').value).toBe('已离职人员（Ming Lu）');
-    expect(s3.getCell('X13').value).toBe('本表\n修改');
+    expect(s3.getCell('X13').value).toBe('本表修改');
 
     const ref = workbook.getWorksheet('基准期参考')!;
     expect(ref.getCell('P2').value).toBe(WORKBOOK_TEMPLATE_ID);
@@ -181,7 +181,9 @@ describe('unified quarterly Excel workbook', () => {
     expect(s1.getCell(`AC${rowA}`).result).toBe(-0.5);
     expect(s1.getCell(`AH${rowA}`).value).toBe('=1+1');
     expect(s1.getCell(`AH${rowA}`).formula).toBeUndefined();
-    expect(s1.getCell(`AK${rowA}`).value).toContain('09:00:00.123456');
+    expect(s1.getCell(`AK${rowA}`).value).toBe('2026/10/10 09:00');
+    const rawSheet = workbook.getWorksheet('原始提交记录')!;
+    expect(rawSheet.getCell('R6').value).toContain('09:00:00.123456');
     expect(s1.getCell(`AL${rowA}`).formula).toContain('已修改');
     expect(s1.getCell(`AL${rowA}`).result).toBe('');
 
