@@ -218,3 +218,14 @@ it('supports the dormant landing filter and restores all users when cleared', as
   fireEvent.click(screen.getByRole('button', { name: /取消筛选/ }));
   expect(screen.getByText('李航')).toBeVisible();
 });
+
+it('auto-opens a requested user from notification deep link and shows pending temporary password notice after reset', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  render(<UserManager initialUserId={ids.alpha} />)
+  const article = await screen.findByRole('article')
+  expect(within(article).getByText('周青')).toBeVisible()
+  fireEvent.click(within(article).getByText('账号安全'))
+  fireEvent.click(within(article).getByText('生成临时密码'))
+  fireEvent.click(await screen.findByText('我已保存'))
+  expect(within(article).getByText(/该账号已有待使用的临时密码/)).toBeVisible()
+})

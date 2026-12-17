@@ -27,6 +27,7 @@ type UserRow = {
   created_at: string | null
   is_offboarded: boolean
   disabled: boolean
+  must_change_password?: boolean
   isDormant?: boolean
   banned_until: string | null
   last_sign_in_at: string | null
@@ -179,7 +180,7 @@ function RoleField({
   )
 }
 
-export function UserManager({ initialDormant = false }: { initialDormant?: boolean } = {}) {
+export function UserManager({ initialDormant = false, initialUserId = null }: { initialDormant?: boolean; initialUserId?: string | null } = {}) {
   const [dormant, setDormant] = React.useState(initialDormant)
   const [rows, setRows] = React.useState<UserRow[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -187,6 +188,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
   const [assignmentState, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
+  const autoOpenedUserRef = React.useRef<string | null>(null)
   const operator = useAdminOperator()
   const searchKey = operator ? 'admin:user-search:' + operator.userId : null
   const [search, setSearch] = React.useState(() => {
@@ -242,6 +244,15 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       if (!Array.isArray(data.users)) throw new Error('用户列表加载失败')
       const users = data.users as UserRow[]
       setRows(users)
+      if (initialUserId && autoOpenedUserRef.current !== initialUserId) {
+        const target = users.find((row) => row.user_id === initialUserId)
+        if (target) {
+          autoOpenedUserRef.current = initialUserId
+          setExpandProfileOnOpen(false)
+          setSelected(target)
+          setEditForm(toForm(target))
+        }
+      }
       return users
     } catch (fetchError) {
       if (controller.signal.aborted) return []
@@ -251,7 +262,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [fetchAssignmentCounts])
+  }, [fetchAssignmentCounts, initialUserId])
 
   React.useEffect(() => {
     let cancelled = false
@@ -429,6 +440,8 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       const { temporaryPassword } = await resetUserPassword(selected.user_id)
       setCopyStatus('')
       setAuditRevision(value => value + 1)
+      setSelected(current => current ? { ...current, must_change_password: true } : current)
+      setRows(current => current.map(row => row.user_id === selected.user_id ? { ...row, must_change_password: true } : row))
       setOneTimeCredential({
         email: selected.email ?? '',
         phone: selected.phone ?? '',
@@ -628,6 +641,11 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
             </ProfileSection>
 
             <ProfileSection title="账号安全">
+              {selected.must_change_password && (
+                <p role="status" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
+                  该账号已有待使用的临时密码（首次登录后需修改）；如其他管理员刚处理过，请先核对再决定是否重新生成。
+                </p>
+              )}
               <div className="flex flex-wrap gap-3">
                 <Button type="button" variant="secondary" onClick={() => void handleResetPassword()} disabled={Boolean(busy)}>
                   {busy === 'password' ? '生成中…' : '生成临时密码'}

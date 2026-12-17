@@ -118,6 +118,7 @@ async function readUserDirectory(client: SupabaseClient, timing: RequestTiming) 
       role: toDatabaseRole(profile.role),
       email: authUser?.email ?? profile.email,
       disabled,
+      must_change_password: Boolean(authUser?.app_metadata?.must_change_password),
       isDormant: !disabled && Date.parse(lastActive) < now - 180 * 86400000,
       banned_until: bannedUntil,
       last_sign_in_at: authUser?.last_sign_in_at ?? null,
