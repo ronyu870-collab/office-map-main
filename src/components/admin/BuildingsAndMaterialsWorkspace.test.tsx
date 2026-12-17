@@ -375,3 +375,25 @@ it('renders the data enrichment dashboard, triggers AI staging, and accepts pend
     ),
   )
 })
+
+it('preserves enrichment dashboard search focus and caret as matches and empty results change', async () => {
+  workspace('data-enrichment')
+  const input = await screen.findByRole<HTMLInputElement>('searchbox', { name: '检索数据建设楼宇' })
+  input.focus()
+  typeSearch(input, '环大', 1)
+  expect(await screen.findByRole('button', { name: /中环大厦.*CBD/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /中心楼.*CBD/ })).toBeNull()
+  expect(screen.getByRole('searchbox', { name: '检索数据建设楼宇' })).toBe(input)
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(1)
+
+  typeSearch(input, '环在大', 2)
+  expect(screen.getByText('当前筛选条件下没有楼宇记录')).toBeVisible()
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(2)
+
+  typeSearch(input, '环大', 1)
+  expect(await screen.findByRole('button', { name: /中环大厦.*CBD/ })).toBeVisible()
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(1)
+})

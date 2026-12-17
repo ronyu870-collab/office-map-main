@@ -662,6 +662,16 @@
     ]
   },
   {
+    "id": "admin-data-enrichment-search",
+    "roots": [
+      "src/components/admin/buildings/DataEnrichmentDashboard.tsx"
+    ],
+    "file": "src/components/admin/BuildingsAndMaterialsWorkspace.test.tsx",
+    "cases": [
+      "preserves enrichment dashboard search focus and caret as matches and empty results change"
+    ]
+  },
+  {
     "id": "admin-quarterly-publish-navigation",
     "roots": [
       "src/components/admin/SubmissionManager.tsx"
