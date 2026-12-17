@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM,
   AMBIENT_SUBWAY_OVERVIEW_COLOR,
+  AMBIENT_SUBWAY_STATION_MIN_ZOOM,
   buildAmbientSubwayStations,
   filterVisibleAmbientStations,
   matchSidebarSubwayLine,
@@ -71,5 +73,11 @@ describe('subwayOverlay', () => {
     expect(pickMutedSubwayLineColor('地铁1号线八通线')).not.toBe(AMBIENT_SUBWAY_OVERVIEW_COLOR);
     expect(pickMutedSubwayLineColor('地铁10号线')).not.toBe(AMBIENT_SUBWAY_OVERVIEW_COLOR);
     expect(pickMutedSubwayLineColor('规划线路')).toBe(AMBIENT_SUBWAY_OVERVIEW_COLOR);
+  });
+
+  it('waits until street-block zoom before showing ambient station pills so mid-zoom buildings stay uncluttered', () => {
+    expect(AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM).toBe(13.5);
+    expect(AMBIENT_SUBWAY_STATION_MIN_ZOOM).toBeGreaterThanOrEqual(15.5);
+    expect(AMBIENT_SUBWAY_STATION_MIN_ZOOM).toBeGreaterThan(AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM);
   });
 });

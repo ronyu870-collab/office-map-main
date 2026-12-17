@@ -30,6 +30,7 @@ import { mapOptionalNumber } from "@/src/app/map/model/vacancyMetrics";
 import { futureSupplyDate, isPendingFutureSupply } from "@/src/lib/future-supply-status";
 import { MAP_BUILDING_TIER_MIN_ZOOM } from "@/src/app/map/runtime/mapMarkerZoom";
 import {
+  AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM,
   AMBIENT_SUBWAY_OVERVIEW_COLOR,
   AMBIENT_SUBWAY_STATION_MIN_ZOOM,
   SUBWAY_FOCUS_COLOR,
@@ -481,7 +482,8 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private _syncAmbientSubwayAppearance(): void {
     if (!this.map || !this.AMap || !this.ambientSubwayVisible) return;
     const zoom = Number(this.map.getZoom?.() ?? DEFAULT_MAP_ZOOM);
-    const zoomedIn = zoom >= AMBIENT_SUBWAY_STATION_MIN_ZOOM;
+    const showLineColors = zoom >= AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM;
+    const showStationPills = zoom >= AMBIENT_SUBWAY_STATION_MIN_ZOOM;
     const hasFocusLine = Boolean(this.ambientSubwayFocusLine);
     const hasFocusStation = Boolean(this.ambientSubwayFocusStation);
 
@@ -493,7 +495,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
           strokeWeight: 1.1,
           strokeOpacity: 0.1,
         });
-      } else if (zoomedIn) {
+      } else if (showLineColors) {
         item.polyline.setOptions({
           strokeColor: pickMutedSubwayLineColor(item.name),
           strokeWeight: 2.2,
@@ -509,7 +511,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     }
 
     this._clearAmbientSubwayStations();
-    if (!zoomedIn || hasFocusStation || this.ambientSubwayStations.length === 0) return;
+    if (!showStationPills || hasFocusStation || this.ambientSubwayStations.length === 0) return;
 
     const visible = filterVisibleAmbientStations(
       this.ambientSubwayStations,
