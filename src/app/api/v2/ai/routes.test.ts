@@ -582,8 +582,13 @@ describe('V2 authenticated routes', () => {
     expect((await chat(requestFor(endpoint + '/chat', {}))).status).toBe(403);
     vi.stubEnv('COLLIERS_AI_V2_PAUSED', 'false');
     const response = await status(requestFor(endpoint + '/status'));
-    expect(await response.json()).toEqual({ enabled: true, rollout: 'global', briefImageAvailable: false, briefImageStatus: 'not-configured',
+    expect(await response.json()).toEqual({ enabled: true, rollout: 'global', briefImageAvailable: true, briefImageStatus: 'ready',
       model: { role: 'chat.agent', available: true, provider: 'deepseek' } });
+    vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
+    const withoutVision = await status(requestFor(endpoint + '/status'));
+    expect(await withoutVision.json()).toEqual({ enabled: true, rollout: 'global', briefImageAvailable: false, briefImageStatus: 'not-configured',
+      model: { role: 'chat.agent', available: true, provider: 'deepseek' } });
+    vi.stubEnv('DEEPSEEK_VISION_ATTESTED', undefined);
     db.settings.revoke = true;
     expect((await list(requestFor(endpoint + '/conversations'))).status).toBe(403);
   });

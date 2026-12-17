@@ -330,6 +330,18 @@ try {
     const events=(await db.setup.query("select actor_id,session_id,action from private.ai_management_events where after_state->>'id'=$1",[candidate.id])).rows;
     assert.ok(events.some(e=>e.actor_id===OWNER&&e.session_id===SESSION&&e.action==='approve'));
   });
+  await check('vision catalog migration accepts boolean vision capability and rejects non-boolean values',async()=>{
+    const visionCandidate={...model,id:'candidate-vision',model:'deepseek-flash',vision:true};
+    await assert.rejects(()=>admin('catalog',{definition:visionCandidate,expectedRevision:null,reason:'before vision migration'}),/invalid candidate/);
+    await db.setup.query(await readFile(new URL('../../migrations/20261217133000_ai_model_catalog_vision.sql',import.meta.url),'utf8'));
+    const created=await admin('catalog',{definition:visionCandidate,expectedRevision:null,reason:'after vision migration'});
+    assert.equal(created.allowed,true);
+    assert.equal(created.result.definition.vision,true);
+    const inherited=await admin('inherit',{modelId:'environment-deepseek-deepseek-flash',definition:{...model,id:'environment-deepseek-deepseek-flash',vision:true},reason:'inherit flash with vision'});
+    assert.equal(inherited.allowed,true);
+    assert.equal(inherited.result.definition.vision,true);
+    await assert.rejects(()=>admin('catalog',{definition:{...visionCandidate,id:'candidate-bad-vision',vision:'yes'},expectedRevision:null,reason:'non-boolean vision rejected'}),/invalid candidate/);
+  });
   await check('grant management preserves domain separation, target revision, actual human audit and denies self escalation',async()=>{
     await db.setup.query("alter table auth.users add column if not exists raw_user_meta_data jsonb default '{}'");
     // Exact grant-table DDL from the real feature migrations; no synthetic permissive replacement.

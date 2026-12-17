@@ -4,9 +4,21 @@
 - **用户管理精细化改版**：[管理用户接口](src/app/api/admin/users/route.ts)补充返回待首次改密与会话在线状态，新增单用户负责楼宇/未来供应明细视图（`view=user_assignments`）及强制下线操作（`action=force_logout`）；[用户管理工作区](src/components/admin/UserManager.tsx)重构为「人员目录 / 角色权限矩阵」双标签结构，目录升级为单行高密表格，默认按「在职（管理→编辑→查看、负责楼宇降序）→ 已停用（仍挂楼宇优先并标预警）→ 已离职沉底折叠」智能排序，支持列头排序、停用仍挂楼筛选、多选批量改角色/停用/启用/下线、行内快捷菜单、一键复制邮箱手机与花名册 CSV 导出；单人详情取消双侧栏，改用顶部单行快切条与双栏工作台，整合[单人页眉](src/components/admin/UserProfileHeader.tsx)、[子市场分组负责项目](src/components/admin/UserAssignmentsSection.tsx)、[八项权限与近期操作](src/components/admin/UserActivityOverview.tsx)及账号安全生命周期，性别改为分段选择，新增用户弹窗补齐职位、性别与分机号。
 - **全站字体与管理后台质感升级**：[全局样式](src/app/globals.css)与各业务工作区样式将网页默认字体栈从 `Arial` 优先升级为现代系统无衬线字体栈（`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`）并启用字体抗锯齿，同时清理用户管理表格与详情页过度框线堆叠，明确可恢复停用与不可恢复离职的危险按钮层级；同步更新[系统设计语言](docs/standards/01_系统设计语言.md)。
 
+# 未发布 — 12 月 17 日「楼宇与资料」板块架构与视觉全面重构
+
+- 重构[楼宇与资料工作台](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)的「楼宇档案」布局：以全宽可扫描资产目录替代原“极窄 22% 滚动侧栏 + 默认全展巨型表单”，顶部新增一键状态筛选带（全部在跟 / 缺坐标 / 缺面积 / 未分配负责人 / 免填报及实时计数），支持大类/商圈/负责人多维筛选、排序、分页（25/50/100 栋每页）及「表格列表 / 按商圈分组」双视图切换，解决 600+ 栋海量楼宇难以浏览与排查的问题。
+- 新增[右侧滑出楼宇档案抽屉](src/components/admin/buildings/BuildingDetailDrawer.tsx)，点击任意楼宇按需展开，内部拆分为「基础信息」「地址与硬件」「照片与附件」三段并保留跨分段编辑状态与底部固定保存条；高德地图改为切换至位置分段时按需初始化，避免隐藏容器初始化问题。
+- 同步重构[准入市清单](src/components/admin/buildings/PipelineDirectory.tsx)与[资料与知识库台账](src/components/admin/buildings/KnowledgeLedger.tsx)为统一状态筛选带 + 清晰表格式布局（含分页与独立发布操作列），并将[季报发布管理样式](src/components/admin/quarterly-report/publicationPanel.module.css)全面统一至全站 `--cd-*` 设计令牌；通过 2560 / 1920 / 1440 / 390 四档真实渲染验证。
+
+# 未发布 — 12 月 17 日 DeepSeek Pro 深度档与 Flash 视觉识图默认就绪及后台开关
+
+- [环境模型配置](src/lib/shared-intelligence/models/environment.ts)调整深度档解析规则：当全局仅配置 `deepseek-flash`／`deepseek-v4-flash` 且未显式覆盖 `DEEPSEEK_CHAT_MODEL_DEEP` 时，深度模式自动启用 `deepseek-v4-pro`（不再被全局常规档覆盖）；`deepseek-flash`／`deepseek-v4-flash` 默认启用视觉识图能力，仅在显式配置 `DEEPSEEK_VISION_ATTESTED=false` 时关闭。
+- [管理端环境模型投影](src/lib/intelligence/control/environment.ts)统一复用上述环境模型逻辑，在「AI 管理 → 模型管理」中同步暴露 `deepseek-v4-pro` 与带视觉能力的 `deepseek-flash`。
+- [模型目录管理](src/components/admin/ai-management/ModelCatalog.tsx)新增「视觉识图」能力展示与勾选开关，并配套[模型目录视觉字段迁移](supabase/migrations/20261217133000_ai_model_catalog_vision.sql)允许 `private.ai_control_admin` 保存布尔类型 `vision` 字段。
+
 # 未发布 — 12 月 17 日地图背景地铁路网、筛选退淡联动与点击地铁站查周边
 
-- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至楼宇层级自动按可视区渲染低饱和线路色与干净地铁站标）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
+- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至子市场层级切换低饱和线路色，放大至街区精细层级 `zoom >= 15.6` 才按可视区显示干净地铁站标，避免中焦距与楼宇名称重叠）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
 - [地图工作台](src/app/map/components/MapWorkbenchView.tsx)与[地图入口](src/app/map/MapClient.tsx)在现有「图例」下拉菜单新增「地铁路网与站点」开关（默认开启，与「底图地点标注」并排）；点击地图任意地铁站标签可弹出快捷查周边卡片（500m / 1000m / 1500m），一键联动侧边栏筛选、楼宇统计与辐射圈绘制。
 
 # 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
