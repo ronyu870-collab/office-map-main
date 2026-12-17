@@ -199,6 +199,7 @@ export function AdminGrid({
       <AgGridReact
         ref={gridRef}
         theme={adminTheme}
+        suppressContentVisibilityAuto={true}
         rowData={data}
         columnDefs={columnDefs}
         defaultColDef={defaultColDef}

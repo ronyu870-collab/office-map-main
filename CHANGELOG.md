@@ -5,6 +5,11 @@
 - [版式目录](src/lib/pitch-v2/layout-catalog.ts)、[大纲整理](src/lib/pitch-v2/classic-generation.ts)与[生成器](src/lib/pitch-v2/generator.ts)解除 12 页型降级限制，解锁 32 种商办与咨询高级版式（含双维定位矩阵、楼宇深度对标、区位交通核验、建筑画册双拼、多楼画廊、指标大屏、决策矩阵、三情景策略、跨条线协同及 5 类咨询图示）与深色版式变体。
 - [启动页](src/components/pitch-v2/StudioStart.tsx)、[大纲编辑器](src/components/pitch-v2/StudioOutline.tsx)与[画布预览工作台](src/components/pitch-v2/PitchStudioV2Preview.tsx)上线 10 套模板可视化封面缩略图画廊（支持展开预览封面与正文双样张）、分组式高级版式选择器与画布右侧快捷主题配色面板，同步将工作台整体视觉升级为高对比浅灰藏青咨询工作台风格。
 
+# 未发布 — 12 月 17 日修复后台填报流水空白屏并增强代改记录检索
+
+- [提交流水表格](src/components/admin/SubmissionGrid.tsx)、[后台通用表格](src/components/admin/AdminGrid.tsx)、[填报管理](src/components/admin/SubmissionManager.tsx)、[核查面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)与[管理后台容器](src/app/admin/AdminPageClient.tsx)显式关闭 AG Grid 35.3 默认的 `content-visibility: auto` 跳过绘制行为，打通整条 Flex 高度链并补全 `loading` 透传与安全数值格式化，彻底解决「核查与发布 → 提交流水与修改痕迹」显示记录总数但下方表格整片空白的问题。
+- [存量与未来供应提交流水](src/components/admin/SubmissionManager.tsx)将用户筛选扩展为同时匹配归属负责人（`user_id` / `owner_user_id`）与实际修改人（`actual_operator_id`），使管理员按本人姓名筛选时也能直接查到代改他人楼宇的记录；同步新增按项目名称、负责人或备注即时搜索输入框，快速定位目标楼宇的历次提交与修改记录。
+
 # 未发布 — 12 月 17 日 Colliers AI 高力品牌 PDF 简报重做、轻量复制点赞操作条与资深顾问写作升级
 
 - [高力品牌 PDF 简报](src/features/colliers-ai/server/briefPdfHtml.ts)、[简报指标洞察](src/features/colliers-ai/server/briefInsights.ts)与[导出接口](src/features/colliers-ai/server/http.ts)全面重构商业视觉与版式：顶部嵌入高力四色品牌条与正式 `Colliers` Logo（同步写入 `next.config.ts` Serverless 打包白名单），自动生成商业化片区标题、4 张核心 KPI 指标卡、按甲级旗舰与成本基准分层提炼的摘要、超过 10 栋楼自动生成前 10 栋横向对照条形图（含等级标识），并按 8 栋阈值自动切换「单页紧凑版」与「双页管理简报版（第 1 页高管总览+图表+建议、第 2 页完整明细表）」，彻底消除孤页与中文标点避头换行瑕疵。

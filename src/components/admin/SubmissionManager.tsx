@@ -897,6 +897,18 @@ function SubmissionProgressSection({
 
 // ─── 提交流水（存量 + 未来供应）──────────────────────────────────────────────
 
+function formatGridNumber(value: unknown): string {
+  if (value == null || value === '') return '-';
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toLocaleString() : '-';
+}
+
+function formatGridDecimal1(value: unknown): string {
+  if (value == null || value === '') return '-';
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(1) : '-';
+}
+
 function SubmissionDataSection({
   dicts,
   period,
@@ -910,13 +922,14 @@ function SubmissionDataSection({
   const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
   const [userId, setUserId] = React.useState("all");
   const [adminOnly, setAdminOnly] = React.useState(false);
+  const [searchTerm, setSearchTerm] = React.useState("");
   const [showLog, setShowLog] = React.useState(false);
   const [restoreTarget, setRestoreTarget] = React.useState<MetricRow | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
   const requestKey = `${year}:Q${quarter}:${userId}:${adminOnly}`;
   const result = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<MetricRow>((from, to) => {
     let query = supabase.from('quarterly_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter).order('created_at', { ascending: false }).order('id');
-    if (userId !== 'all') query = query.eq('user_id', userId);
+    if (userId !== 'all') query = query.or(`user_id.eq.${userId},owner_user_id.eq.${userId},actual_operator_id.eq.${userId}`);
     if (adminOnly) query = query.eq('submission_source', 'admin_override');
     return query.range(from, to);
   }));
@@ -927,11 +940,29 @@ function SubmissionDataSection({
     () => (unfiltered ? computeLatestRowIds(rows, 'stock') : new Set<string>()),
     [rows, unfiltered],
   );
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredRows = React.useMemo(() => {
+    if (!normalizedSearch) return rows;
+    return rows.filter(row => {
+      const haystack = [
+        dicts.buildings?.[row.building_id] ?? '',
+        row.owner_user_name ?? dicts.user_roles?.[row.owner_user_id ?? ''] ?? '',
+        row.actual_operator_name ?? dicts.user_roles?.[row.actual_operator_id ?? ''] ?? '',
+        row.user_name ?? '',
+        row.notes ?? '',
+      ].join(' ').toLowerCase();
+      return haystack.includes(normalizedSearch);
+    });
+  }, [rows, normalizedSearch, dicts.buildings, dicts.user_roles]);
   const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
   const logs = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<any>((from, to) => {
     let query = supabase.from('audit_logs').select('*').eq('action_type', adminOnly ? 'ADMIN_QUARTERLY_OVERRIDE' : 'SUBMIT_QUARTERLY_DATA').eq('details->>year', String(year)).eq('details->>quarter', String(quarter)).order('occurred_at', { ascending: false }).order('id');
     if (adminOnly) query = query.eq('target_table', 'quarterly_submissions');
-    if (userId !== 'all') query = query.eq(adminOnly ? 'details->>owner_user_id' : 'user_id', userId);
+    if (userId !== 'all') {
+      query = adminOnly
+        ? query.or(`user_id.eq.${userId},details->>owner_user_id.eq.${userId}`)
+        : query.eq('user_id', userId);
+    }
     return query.range(from, to);
   }), showLog);
   const logRows = logs.data || [];
@@ -970,14 +1001,14 @@ function SubmissionDataSection({
       },
     },
     ...attributionColumns(dicts),
-    { headerName: '总面积', field: 'total_area', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
-    { headerName: '报价租金', field: 'asking_rent', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
-    { headerName: '物业费', field: 'management_fee', width: 72, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '总面积', field: 'total_area', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => formatGridNumber(value) },
+    { headerName: '报价租金', field: 'asking_rent', width: 84, type: 'numericColumn', valueFormatter: ({ value }) => formatGridNumber(value) },
+    { headerName: '物业费', field: 'management_fee', width: 72, type: 'numericColumn', valueFormatter: ({ value }) => formatGridNumber(value) },
     { headerName: '表面租金', field: 'face_rent', width: 84, type: 'numericColumn' },
     { headerName: '免租期', field: 'rent_free_period', width: 72, type: 'numericColumn' },
-    { headerName: '净有效租金', field: 'net_effective_rent', width: 98, type: 'numericColumn', cellStyle: { fontWeight: 'bold', color: '#003e7e' }, valueFormatter: ({ value }) => value?.toFixed(1) ?? '-' },
-    { headerName: '空置率', field: 'vacancy_rate', width: 74, type: 'numericColumn', valueFormatter: ({ value }) => value != null ? `${value}%` : '-' },
-    { headerName: '空置面积', field: 'vacant_area', width: 88, type: 'numericColumn', valueFormatter: ({ value }) => value?.toLocaleString() ?? '-' },
+    { headerName: '净有效租金', field: 'net_effective_rent', width: 98, type: 'numericColumn', cellStyle: { fontWeight: 'bold', color: '#003e7e' }, valueFormatter: ({ value }) => formatGridDecimal1(value) },
+    { headerName: '空置率', field: 'vacancy_rate', width: 74, type: 'numericColumn', valueFormatter: ({ value }) => value != null && value !== '' ? `${value}%` : '-' },
+    { headerName: '空置面积', field: 'vacant_area', width: 88, type: 'numericColumn', valueFormatter: ({ value }) => formatGridNumber(value) },
     { headerName: '业主', field: 'owner', width: 94 },
     { headerName: '物业', field: 'property_management', width: 94 },
     { headerName: '备注', field: 'notes', width: 114 },
@@ -990,8 +1021,16 @@ function SubmissionDataSection({
   }, [dicts.user_roles]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
+        <input
+          type="search"
+          value={searchTerm}
+          onChange={event => setSearchTerm(event.target.value)}
+          placeholder="搜索项目名称、负责人或备注"
+          aria-label="搜索存量提交记录"
+          className={`${compactSelectClassName} w-52 sm:w-60`}
+        />
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-zinc-500">用户</span>
           <select value={userId} onChange={(e) => setUserId(e.target.value)} className={`${compactSelectClassName} min-w-[120px]`}>
@@ -1004,7 +1043,7 @@ function SubmissionDataSection({
           仅看管理员改过的记录
         </label>
         <span className="ml-auto text-xs text-zinc-600">
-          {loading ? "加载中…" : result.error ? "记录数量未知" : `${rows.length} 条记录`}
+          {loading ? "加载中…" : result.error ? "记录数量未知" : normalizedSearch ? `${filteredRows.length} / ${rows.length} 条记录` : `${rows.length} 条记录`}
         </span>
         <button
           type="button"
@@ -1023,11 +1062,11 @@ function SubmissionDataSection({
 
       {result.error && <ReadError message={result.error} retry={result.reload} />}
 
-      <div className={`${styles.readingSurface} min-h-0 flex-1 overflow-hidden`}>
+      <div className={`${styles.readingSurface} flex min-h-[420px] flex-1 flex-col overflow-hidden`}>
         <SubmissionRecords
           dicts={dicts}
           columns={dataColumns}
-          data={rows}
+          data={filteredRows}
           loading={loading}
           latestIds={latestIds}
           onRestore={isOpenPeriod ? row => setRestoreTarget(row as MetricRow) : undefined}
@@ -1111,6 +1150,7 @@ function FutureSupplySubmissionsSection({
   const { year, quarter, configured } = period;
   const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
   const [adminOnly, setAdminOnly] = React.useState(false);
+  const [searchTerm, setSearchTerm] = React.useState('');
   const [restoreTarget, setRestoreTarget] = React.useState<SupplySubmission | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
   const result = useSubmissionRead(`${year}:Q${quarter}:${adminOnly}`, () => fetchAllSubmissionPages<SupplySubmission>((from, to) => {
@@ -1124,6 +1164,20 @@ function FutureSupplySubmissionsSection({
     () => (!adminOnly ? computeLatestRowIds(rows, 'future') : new Set<string>()),
     [rows, adminOnly],
   );
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredRows = React.useMemo(() => {
+    if (!normalizedSearch) return rows;
+    return rows.filter(row => {
+      const haystack = [
+        dicts.future_supplies?.[row.future_supply_id] ?? '',
+        row.owner_user_name ?? dicts.user_roles?.[row.owner_user_id ?? ''] ?? '',
+        row.actual_operator_name ?? dicts.user_roles?.[row.actual_operator_id ?? ''] ?? '',
+        row.user_name ?? '',
+        row.notes ?? '',
+      ].join(' ').toLowerCase();
+      return haystack.includes(normalizedSearch);
+    });
+  }, [rows, normalizedSearch, dicts.future_supplies, dicts.user_roles]);
   const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
 
   const futureSupplyColumns = React.useMemo<AgColDef[]>(() => [
@@ -1171,13 +1225,23 @@ function FutureSupplySubmissionsSection({
   ], [dicts, year, quarter, latestIds, isOpenPeriod]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
-        <span className="text-xs text-zinc-600">{loading ? "加载中…" : result.error ? "记录数量未知" : `${rows.length} 条未来供应记录`}</span>
+        <input
+          type="search"
+          value={searchTerm}
+          onChange={event => setSearchTerm(event.target.value)}
+          placeholder="搜索未来供应项目或备注"
+          aria-label="搜索未来供应记录"
+          className={`${compactSelectClassName} w-52 sm:w-60`}
+        />
         <label className="flex min-h-9 items-center gap-2 text-sm text-slate-800">
           <input type="checkbox" checked={adminOnly} onChange={event => setAdminOnly(event.target.checked)} />
           仅看管理员改过的记录
         </label>
+        <span className="ml-auto text-xs text-zinc-600">
+          {loading ? "加载中…" : result.error ? "记录数量未知" : normalizedSearch ? `${filteredRows.length} / ${rows.length} 条未来供应记录` : `${rows.length} 条未来供应记录`}
+        </span>
       </div>
       {restoreNotice ? (
         <div role="status" className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
@@ -1185,18 +1249,18 @@ function FutureSupplySubmissionsSection({
         </div>
       ) : null}
       {result.error && <ReadError message={result.error} retry={result.reload} />}
-      <div className={`${styles.readingSurface} min-h-0 flex-1 overflow-auto`}>
+      <div className={`${styles.readingSurface} flex min-h-[420px] flex-1 flex-col overflow-hidden`}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" />
           </div>
-        ) : result.error ? <p className="p-4 text-sm text-red-700">无法判断提交状态，请重试</p> : rows.length === 0 ? (
+        ) : result.error ? <p className="p-4 text-sm text-red-700">无法判断提交状态，请重试</p> : filteredRows.length === 0 ? (
           <p className="py-16 text-center text-sm text-zinc-500">暂无未来供应提交数据</p>
         ) : (
           <SubmissionRecords
             dicts={dicts}
             columns={futureSupplyColumns}
-            data={rows}
+            data={filteredRows}
             latestIds={latestIds}
             onRestore={isOpenPeriod ? row => setRestoreTarget(row as SupplySubmission) : undefined}
             emptyMessage="暂无未来供应提交数据"
@@ -1349,7 +1413,7 @@ export function SubmissionManager() {
         ))}
       </div>
 
-      <div key={subTab} role="tabpanel" className="min-h-80 min-w-0 flex-1 overflow-y-auto p-3 sm:p-5">
+      <div key={subTab} role="tabpanel" className="flex min-h-80 min-w-0 flex-1 flex-col overflow-y-auto p-3 sm:p-5">
         {needsNames && buildingNames.error && <ReadError message={buildingNames.error} retry={buildingNames.reload} />}
         {needsNames && futureNames.error && <ReadError message={futureNames.error} retry={futureNames.reload} />}
         {subTab === 'overview' && (

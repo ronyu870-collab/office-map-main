@@ -145,7 +145,7 @@ function AdminPageContent() {
           {section === 'settings' && <SystemSettingsWorkspace />}
           {section === 'submissions' && <div className="flex h-full min-h-0 flex-col">
             <AdminHealthCheckCard />
-            <div className="min-h-0 flex-1"><SubmissionManager key={searchParams.get('filter')} /></div>
+            <div className="flex min-h-0 flex-1 flex-col"><SubmissionManager key={searchParams.get('filter')} /></div>
           </div>}
           {(tab === 'buildings' || tab === 'data-enrichment' || tab === 'pipeline' || tab === 'library' || tab === 'quarterly-reports') &&
             <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, filter, reportQuarter, ledgerBuildingId])}
