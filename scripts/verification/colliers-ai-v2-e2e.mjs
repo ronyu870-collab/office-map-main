@@ -775,7 +775,7 @@ async function openPage(browser, app, gateway, account, mobile = false, path = '
     const labels = new WeakMap();
     window.colliersE2eCanvasText = labels;
     CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (text === '0%' || text === '100%') {
+      if (typeof text === 'string' && /^\d+(?:\.\d+)?%$/.test(text)) {
         const ticks = labels.get(this.canvas) ?? new Set();
         ticks.add(text);
         labels.set(this.canvas, ticks);
