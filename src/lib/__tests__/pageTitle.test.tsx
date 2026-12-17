@@ -122,7 +122,7 @@ describe('route metadata coverage', () => {
       ['/research/buildings/[id]', buildingDossierMetadata.title, '资产档案'],
       ['/research/ai/[id]', aiReportMetadata.title, '专题研究'],
       ['/occupier-insights/v2', occupierMetadata.title, '企业选址洞察'],
-      ['/stacking-plan/[buildingId]', stackingMetadata.title, '叠楼图'],
+      ['/stacking-plan/[buildingId]', stackingMetadata.title, 'Stacking Sheet'],
       ['/lease-submission/history', leaseHistoryMetadata.title, '成交数据库'],
       ['/lease-submission/monitoring', leaseMonitoringMetadata.title, '团队监控 · 租赁'],
     ];

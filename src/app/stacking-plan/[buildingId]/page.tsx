@@ -4,7 +4,7 @@ import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoff
 import { brokerReturn } from '@/src/lib/broker/links';
 
 export const metadata: Metadata = {
-  title: '叠楼图',
+  title: 'Stacking Sheet',
   robots: { index: false, follow: false },
 };
 

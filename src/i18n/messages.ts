@@ -15,7 +15,7 @@ export const englishUiCopy: Readonly<Record<string, string>> = {
   "统一搜索": "Search",
   "搜索": "Search",
   "对比": "Compare",
-  "叠楼图": "Stacking Plan",
+  "叠楼图": "Stacking Sheet",
   "成交数据库": "Lease DB",
   "成交库": "Lease DB",
   "租赁成交": "Leases",
