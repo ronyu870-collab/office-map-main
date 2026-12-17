@@ -4,6 +4,11 @@
 - [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[统一导出入口](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)将原「存量季度总表」与「未来供应表」合并为单一工作簿导出：Sheet 1「全部楼宇最新汇总」按纯明细行与双层分组表头展示全部在跟存量楼宇（含未提交留空标注），Sheet 2「市场汇总」通过实时公式联动计算全城与各等级子市场租金/空置率/净吸纳量及环比、同比，Sheet 3「未来供应」汇总与明细一体，Sheet 4「原始提交记录」保留存量与未来供应全量审计流水。
 - [后台填报管理](src/components/admin/SubmissionManager.tsx)与[核查与发布面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)按「收数与催收 / 核查与发布 / 项目分配」三主标签重构，将「切换开放季度」收进独立确认弹窗防误触，将「楼宇排序」移至右上角设置弹窗，顶部常驻统一导出与直达代改入口，并在「收数与催收」新增一键复制待交催收名单，在「核查与发布」把存量/未来供应原始记录与操作日志整合为「提交流水与修改痕迹」二级视图。
 
+# 未发布 — 12 月 17 日地图背景地铁路网、筛选退淡联动与点击地铁站查周边
+
+- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至楼宇层级自动按可视区渲染低饱和线路色与干净地铁站标）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
+- [地图工作台](src/app/map/components/MapWorkbenchView.tsx)与[地图入口](src/app/map/MapClient.tsx)在现有「图例」下拉菜单新增「地铁路网与站点」开关（默认开启，与「底图地点标注」并排）；点击地图任意地铁站标签可弹出快捷查周边卡片（500m / 1000m / 1500m），一键联动侧边栏筛选、楼宇统计与辐射圈绘制。
+
 # 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
 
 - [季度填报范围迁移](supabase/migrations/20261217120000_quarterly_reporting_scope.sql)在 `buildings` 与 `future_supplies` 新增 `quarterly_reporting_enabled` 开关，将地图展示与季度填报彻底解耦；默认将四季青、玉渊潭未分配且未填报过的 27 栋存量楼与 3 栋未来供应设为免填，同时保留已分配填报中的「益园文化创意产业基地」与「裕阜商务中心」继续参与季度填报。
