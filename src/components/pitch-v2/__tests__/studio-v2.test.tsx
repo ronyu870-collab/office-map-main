@@ -185,12 +185,12 @@ describe('方案工作台', () => {
     fireEvent.compositionEnd(body);
     expect(document.activeElement).toBe(body);
 
-    const choices = ['高力浅雾', '浅青石韵', '柔沙画册', '暖雅米白'];
-    let current = '暖雅米白';
+    const choices = ['高力官方深蓝', '雅致墨翠咨询', '投行黑曜陶土', '瑞士石板画册', '暖砂古铜画册'];
+    let current = '暖砂古铜画册';
     for (const label of choices) {
       await user.click(screen.getByText(current, { selector: 'summary' }));
       const palette = within(screen.getByRole('group', { name: '方案配色' }));
-      expect(palette.getAllByRole('button')).toHaveLength(choices.length);
+      expect(palette.getAllByRole('button')).toHaveLength(10);
       expect(palette.getByRole('button', { name: current, pressed: true })).toBeTruthy();
       await user.click(palette.getByRole('button', { name: label }));
       expect(screen.getByText(label, { selector: 'summary' })).toBeTruthy();

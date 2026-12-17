@@ -156,7 +156,7 @@ describe('Pitch Studio 策划和成稿', () => {
     const ports = fixture();
     const plan = await planPitchOutline({ prompt: '为金融中心做一份招商推介，补充地铁通勤' }, ports);
     expect(plan.candidates.map(row => row.id)).toEqual(['first']);
-    expect(plan.slides.map(s => s.kind)).toEqual(['cover', 'executive-summary', 'spotlight', 'freeform', 'cost-model', 'timeline']);
+    expect(plan.slides.map(s => s.kind)).toEqual(['cover', 'kpi-showcase', 'spotlight', 'freeform', 'cost-model', 'timeline']);
     const deck = await generateDeckFromOutline(plan, ports);
     expect(deck.slides.find(s => s.kind === 'spotlight')).toMatchObject({
       buildingName: '金融中心', variant: 'data-only',

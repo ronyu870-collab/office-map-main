@@ -1,3 +1,10 @@
+# 未发布 — 12 月 17 日 PPT Studio 大纲生成防超时提速、10 套高颜值商业模板画廊与 32 种高级版式全面恢复
+
+- [模型调用层](src/lib/pitch-v2/http.ts)与[大纲规划接口](src/app/api/intelligence/pitch/v2/plan/route.ts)根治长需求生成大纲 120 秒超时卡死：将前置结构化拆解与只读检索切换为快速通道并设置严格步进预算，大纲编排单次生成限流 45 秒并在服务端配置 75 秒柔性超时兜底，确保复杂选址需求也能稳定秒级出大纲。
+- [设计规范](src/lib/shared-intelligence/design/spec.ts)、[主题配色](src/lib/pitch-v2/themes.ts)、[封面样式](src/lib/pitch-v2/theme-covers.ts)与[文档主题识别](src/lib/pitch-v2/markdown-deck.ts)全面恢复 10 套商业画册与咨询视觉主题（含高力官方深蓝、暖砂古铜画册、雅致墨翠咨询、投行黑曜陶土、城市暮色深蓝等）及真实深浅明暗层级，并在[工作台样式](src/components/pitch-v2/studio.module.css)移除压扁画布深色层的覆盖，恢复深色封面、深色章节扉页与衬线标题质感。
+- [版式目录](src/lib/pitch-v2/layout-catalog.ts)、[大纲整理](src/lib/pitch-v2/classic-generation.ts)与[生成器](src/lib/pitch-v2/generator.ts)解除 12 页型降级限制，解锁 32 种商办与咨询高级版式（含双维定位矩阵、楼宇深度对标、区位交通核验、建筑画册双拼、多楼画廊、指标大屏、决策矩阵、三情景策略、跨条线协同及 5 类咨询图示）与深色版式变体。
+- [启动页](src/components/pitch-v2/StudioStart.tsx)、[大纲编辑器](src/components/pitch-v2/StudioOutline.tsx)与[画布预览工作台](src/components/pitch-v2/PitchStudioV2Preview.tsx)上线 10 套模板可视化封面缩略图画廊（支持展开预览封面与正文双样张）、分组式高级版式选择器与画布右侧快捷主题配色面板，同步将工作台整体视觉升级为高对比浅灰藏青咨询工作台风格。
+
 # 未发布 — 12 月 17 日修复后台填报流水空白屏并增强代改记录检索
 
 - [提交流水表格](src/components/admin/SubmissionGrid.tsx)、[后台通用表格](src/components/admin/AdminGrid.tsx)、[填报管理](src/components/admin/SubmissionManager.tsx)、[核查面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)与[管理后台容器](src/app/admin/AdminPageClient.tsx)显式关闭 AG Grid 35.3 默认的 `content-visibility: auto` 跳过绘制行为，打通整条 Flex 高度链并补全 `loading` 透传与安全数值格式化，彻底解决「核查与发布 → 提交流水与修改痕迹」显示记录总数但下方表格整片空白的问题。

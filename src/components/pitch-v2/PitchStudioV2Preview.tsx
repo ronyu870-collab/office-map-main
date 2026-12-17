@@ -63,10 +63,11 @@ import { applyPitchTheme } from '@/src/lib/pitch-v2/theme-covers';
 import { themeNames, slideNames } from './labels';
 
 const slideGroups = [
-  { name: '开篇与结构', kinds: ['cover', 'agenda', 'key-points', 'timeline', 'closing-contact'] },
-  { name: '数据与决策', kinds: ['executive-summary', 'chart-insight'] },
-  { name: '项目展示', kinds: ['spotlight', 'comparison'] },
-  { name: '财务与自由', kinds: ['cost-model', 'freeform', 'cost-waterfall'] },
+  { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'executive-summary', 'closing-contact'] },
+  { name: '数据与定位', kinds: ['chart-insight', 'kpi-showcase', 'positioning-matrix', 'location-schematic', 'market-overview'] },
+  { name: '楼宇与成本', kinds: ['dual-showcase', 'comparison', 'spotlight', 'monograph-spread', 'property-gallery', 'project-highlights', 'cost-model', 'cost-waterfall'] },
+  { name: '咨询图示与决策', kinds: ['decision-matrix', 'scenario-options', 'key-points', 'process-flow', 'funnel-stages', 'matrix-2x2', 'layered-architecture', 'pros-cons-split'] },
+  { name: '推进与自由', kinds: ['timeline', 'workstream-roadmap', 'value-proposition', 'case-study', 'team-roster', 'freeform'] },
 ] satisfies { name: string; kinds: SlideKind[] }[];
 
 const isRetrievedPage = (id: string) => id.startsWith(PITCH_EVIDENCE_PAGE_ID);
@@ -1828,7 +1829,7 @@ export function PitchStudioV2Preview({
             <button type="button" aria-pressed={dataPanel} onClick={()=>setDataPanel(true)}>版式与数据</button>
           </div>
           {dataPanel ? <>
-            <label>经典版式<select aria-label="经典版式" disabled={activeProtected || !!busy} value={active.kind}
+            <label>页面版式<select aria-label="页面版式" disabled={activeProtected || !!busy} value={active.kind}
               onChange={event => {
                 const next = classicSlideChoice(active, event.target.value as PitchSlide['kind']);
                 if (next) updateSlide(next);
@@ -1837,15 +1838,30 @@ export function PitchStudioV2Preview({
               {Object.values(pitchLayoutCatalog).map(({ kind }) => <option key={kind} value={kind}
                 disabled={!classicSlideChoice(active, kind)}>{slideNames[kind]}</option>)}
             </select></label>
-            <label>本页版式<select aria-label="本页版式" disabled={activeProtected || !!busy} value={active.variant}
+            <label>本页视觉排法<select aria-label="本页版式" disabled={activeProtected || !!busy} value={active.variant}
               onChange={e=>updateSlide(variantSlide(active,e.target.value as PitchSlide['variant']))}>
               {layoutGuide(active.kind).variants.map(id=><option key={id} value={id}
                 disabled={active.kind === 'spotlight' && !active.image && id !== 'data-only'
                   || !pitchSlideSchema.safeParse({ ...active, variant: id }).success}>{layoutNames[id as PitchSlide['variant']] ?? '原版式'}</option>)}
             </select></label>
-            <label>主题<select value={deck.themeId} onChange={e=>commitDeck(applyPitchTheme(deck,e.target.value as PitchThemeId))}>
-              {themeIds.map(id=><option key={id} value={id}>{designSpec.themes[id].name}</option>)}
-            </select></label>
+            <div className={ui.panelThemes}>
+              <span>主题配色</span>
+              <div role="group" aria-label="画布主题切换" className={ui.panelThemeGrid}>
+                {themeIds.map(id => {
+                  const palette = pitchThemes[id];
+                  const selected = deck.themeId === id;
+                  return <button type="button" key={id} aria-pressed={selected} title={designSpec.themes[id].name}
+                    onClick={() => commitDeck(applyPitchTheme(deck, id))}>
+                    <span className={ui.panelThemeSwatches} aria-hidden="true">
+                      <i style={{ background: palette.darkSurface }} />
+                      <i style={{ background: palette.soft }} />
+                      <i style={{ background: palette.accent }} />
+                    </span>
+                    <span>{designSpec.themes[id].name}</span>
+                  </button>;
+                })}
+              </div>
+            </div>
             {active.kind==='cost-model' && <CostParameters slide={active} onChange={updateSlide}/>}
             {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={!!busy} onSync={handleSyncBuildings}/>}
             <button type="button" disabled={!!busy || isPinnedPitchSourcePage(active)} onClick={togglePageLock}>{active.locked?'解除本页锁定':'锁定本页'}</button>

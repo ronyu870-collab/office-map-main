@@ -89,16 +89,16 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
     expect(plan.candidates[1].grade).toMatch(/^[AP]$/);
     expect(plan.candidates.length).toBeGreaterThanOrEqual(2);
     expect(plan.slides.map(s => s.kind)).toEqual(expect.arrayContaining([
-      'cover', 'executive-summary', 'chart-insight', 'comparison', 'spotlight', 'freeform', 'key-points', 'timeline',
+      'cover', 'kpi-showcase', 'chart-insight', 'comparison', 'spotlight', 'freeform', 'key-points', 'timeline',
     ]));
 
     const deck = await generateDeckFromOutline(plan, ports);
     expect(pitchDeckSchema.parse(deck)).toEqual(deck);
     expect(deck.slides.some(s => s.kind === 'key-points' && s.points.some(p => p.heading.includes('目标租户')))).toBe(true);
-    const agencyKpi = deck.slides.find(s => s.kind === 'executive-summary');
-    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.metrics[0].value).toBe('280.5');
-    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.metrics[0].detail).toBe('元/㎡/月');
-    expect(agencyKpi?.kind === 'executive-summary' && agencyKpi.verdict).not.toContain('1,000 ㎡');
+    const agencyKpi = deck.slides.find(s => s.kind === 'kpi-showcase');
+    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.metrics[0].value).toBe('280.5');
+    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.metrics[0].detail).toBe('元/㎡/月');
+    expect(agencyKpi?.kind === 'kpi-showcase' && agencyKpi.conclusion).not.toContain('1,000 ㎡');
     const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);
     expect(pptx.byteLength).toBeGreaterThan(20_000);
     expect(Buffer.from(pdf.subarray(0, 5)).toString('ascii')).toBe('%PDF-');
@@ -137,10 +137,10 @@ describe('Stage 4 四大高频提案场景统一复用', () => {
     expect(charts).toHaveLength(2);
     expect(charts[0].kind === 'chart-insight' && charts[0].chart.unit).toContain('净有效租金');
     expect(charts[1].kind === 'chart-insight' && charts[1].chart.unit).toContain('空置率');
-    const kpi = deck.slides.find(s => s.kind === 'executive-summary');
-    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].label).toBe('CBD净有效租金');
-    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].value).toBe('205.32');
-    expect(kpi?.kind === 'executive-summary' && kpi.metrics[0].detail).toContain('元/㎡/月');
+    const kpi = deck.slides.find(s => s.kind === 'kpi-showcase');
+    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].label).toBe('CBD净有效租金');
+    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].value).toBe('205.32');
+    expect(kpi?.kind === 'kpi-showcase' && kpi.metrics[0].detail).toContain('元/㎡/月');
     expect(plan.candidates.find(c => c.submarket === 'CBD')?.grade).toMatch(/^[AP]$/);
 
     const [pptx, pdf] = await Promise.all([exportPitchV2Pptx(deck), exportPitchV2Pdf(deck)]);

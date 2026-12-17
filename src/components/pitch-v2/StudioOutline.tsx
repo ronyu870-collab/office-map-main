@@ -1,18 +1,30 @@
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react';
 import { useRef } from 'react';
 import { isOutlineSourcePage, type OutlineSlideDraft, type PitchOutlinePlan } from '@/src/lib/pitch-v2/outline-types';
-import { pitchLayoutCatalog } from '@/src/lib/pitch-v2/layout-catalog';
-import type { ClassicLayout } from '@/src/lib/shared-intelligence/design/spec';
+import { compactCatalogForScenario, pitchLayoutCatalog } from '@/src/lib/pitch-v2/layout-catalog';
+import { isSingleBuildingOutlineKind } from '@/src/lib/pitch-v2/outline-copy';
+import type { StudioLayout } from '@/src/lib/shared-intelligence/design/spec';
+import type { SlideKind } from '@/src/lib/pitch-v2/types';
 import { slideNames } from './labels';
 import ui from './studio.module.css';
+
+const outlineGroups: readonly { label: string; kinds: readonly SlideKind[] }[] = [
+  { label: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'executive-summary', 'closing-contact'] },
+  { label: '数据与定位', kinds: ['chart-insight', 'kpi-showcase', 'positioning-matrix', 'location-schematic', 'market-overview'] },
+  { label: '楼宇与成本', kinds: ['dual-showcase', 'comparison', 'spotlight', 'monograph-spread', 'property-gallery', 'project-highlights', 'cost-model', 'cost-waterfall'] },
+  { label: '咨询图示与决策', kinds: ['decision-matrix', 'scenario-options', 'key-points', 'process-flow', 'funnel-stages', 'matrix-2x2', 'layered-architecture', 'pros-cons-split'] },
+  { label: '推进与团队', kinds: ['timeline', 'workstream-roadmap', 'value-proposition', 'case-study', 'team-roster', 'freeform'] },
+];
 
 function source(plan:PitchOutlinePlan, page:OutlineSlideDraft) {
   if (isOutlineSourcePage(page)) return '已带入资料';
   const building = plan.candidates.find(item => item.id === page.buildingId);
   if (building) return [building.name, building.quarterLabel].filter(Boolean).join(' · ');
-  if (page.kind === 'chart-insight' && plan.marketSnapshot?.series.length) return plan.marketSnapshot.quarterLabel + ' · 市场走势';
+  if ((page.kind === 'chart-insight' || page.kind === 'market-overview') && plan.marketSnapshot?.series.length) return plan.marketSnapshot.quarterLabel + ' · 市场走势';
   if (page.kind.startsWith('cost-')) return [plan.assumptions.areaSqm+' ㎡',plan.assumptions.termMonths+' 个月'].join(' · ');
-  if (page.kind === 'comparison' && plan.candidates.length) return plan.candidates.length + ' 栋楼宇';
+  if (['comparison', 'dual-showcase', 'positioning-matrix', 'location-schematic', 'property-gallery'].includes(page.kind) && plan.candidates.length) {
+    return plan.candidates.length + ' 栋候选楼宇';
+  }
   return plan.intake?.materials[0]?.name ?? '演示需求';
 }
 
@@ -20,6 +32,10 @@ export function StudioOutline({plan,lockedIds,onChange}:{plan:PitchOutlinePlan;l
   const dragging = useRef<number | null>(null);
   const fixed = (page:OutlineSlideDraft) => Boolean(isOutlineSourcePage(page) || page.locked || lockedIds?.includes(page.id));
   const update = (slides:OutlineSlideDraft[]) => onChange({...plan,slides,pageCount:Math.min(30,slides.filter(page=>!isOutlineSourcePage(page)).length)});
+  const allowedKinds = new Set<SlideKind>(compactCatalogForScenario(plan.scenario ?? 'site-selection').map(item => item.kind));
+  const groupedOptions = outlineGroups
+    .map(group => ({ label: group.label, kinds: group.kinds.filter(kind => allowedKinds.has(kind)) }))
+    .filter(group => group.kinds.length > 0);
   function move(from:number,to:number) {
     if (!plan.slides[to] || from===to || plan.slides.slice(Math.min(from,to),Math.max(from,to)+1).some(fixed)) return;
     const pages = [...plan.slides];
@@ -35,6 +51,7 @@ export function StudioOutline({plan,lockedIds,onChange}:{plan:PitchOutlinePlan;l
         const locked = fixed(page);
         const change = (patch:Partial<OutlineSlideDraft>) => update(plan.slides.map(p=>p===page?{...p,...patch}:p));
         const label = '第 '+(i+1)+' 页';
+        const singleBuilding = isSingleBuildingOutlineKind(page.kind);
         return <li key={page.id} draggable={!locked} onDragStart={e=>{dragging.current=i;e.dataTransfer.setData('text/plain',page.id);}}
           onDragOver={e=>{if(dragging.current!==null)e.preventDefault();}} onDragEnd={()=>{dragging.current=null;}}
           onDrop={e=>{e.preventDefault();if(dragging.current!==null)move(dragging.current,i);dragging.current=null;}}>
@@ -44,14 +61,16 @@ export function StudioOutline({plan,lockedIds,onChange}:{plan:PitchOutlinePlan;l
               onChange={e=>change({title:e.target.value,manualTitle:true,coreClaim:e.target.value||undefined})}/>
             <div className={ui.tags}>
               <select aria-label={label+'版式'} disabled={locked} value={page.kind} onChange={e=>{
-                const kind = e.target.value as ClassicLayout;
+                const kind = e.target.value as StudioLayout;
                 change({kind, variant:pitchLayoutCatalog[kind].variants[0], visualIntent:undefined,
-                  buildingId:kind==='spotlight'?page.buildingId??plan.candidates[0]?.id:undefined});
+                  buildingId:isSingleBuildingOutlineKind(kind)?page.buildingId??plan.candidates[0]?.id:undefined});
               }}>
-                {!Object.hasOwn(pitchLayoutCatalog,page.kind) && <option value={page.kind}>{slideNames[page.kind]}</option>}
-                {Object.values(pitchLayoutCatalog).map(({kind})=><option key={kind} value={kind}>{slideNames[kind]}</option>)}
+                {!allowedKinds.has(page.kind) && <option value={page.kind}>{slideNames[page.kind]}</option>}
+                {groupedOptions.map(group => <optgroup key={group.label} label={group.label}>
+                  {group.kinds.map(kind => <option key={kind} value={kind}>{slideNames[kind]}</option>)}
+                </optgroup>)}
               </select>
-              {page.kind==='spotlight' && plan.candidates.length ? <select aria-label={label+'楼宇'} disabled={locked} value={page.buildingId??''}
+              {singleBuilding && plan.candidates.length ? <select aria-label={label+'楼宇'} disabled={locked} value={page.buildingId??''}
                 onChange={e=>change({buildingId:e.target.value})}>{!page.buildingId&&<option value="">选择楼宇</option>}
                 {plan.candidates.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select> : <span>{source(plan,page)}</span>}
             </div>

@@ -2,17 +2,18 @@ import { expect, it } from 'vitest';
 import { pitchThemes, pitchTypography } from '../../pitch-v2/themes';
 import { pitchLayoutCatalog } from '../../pitch-v2/layout-catalog';
 import { colliersTheme } from '../../charts/colliersTheme';
-import { designSpec, fitsLayout, layoutLimits, themeIds, type ClassicLayout } from './spec';
+import { designSpec, fitsLayout, layoutLimits, studioLayoutKinds, themeIds, type ClassicLayout } from './spec';
 
-it('统一四套浅色主题和跨平台字体，保留排版余量', () => {
+it('统一十套商业视觉主题、明暗层次和跨平台字体，保留排版余量', () => {
   expect(Object.keys(pitchThemes)).toEqual([...themeIds]);
-  expect(themeIds).toHaveLength(4);
+  expect(themeIds).toHaveLength(10);
   for (const id of themeIds) {
     const t = pitchThemes[id];
-    for (const color of [t.canvas,t.soft,t.surface,t.darkSurface]) {
+    for (const color of [t.canvas, t.soft, t.surface]) {
       expect(color).not.toBe('#FFFFFF');
       expect(Math.min(...color.slice(1).match(/../g)!.map(hex => parseInt(hex, 16)))).toBeGreaterThan(205);
     }
+    expect(Math.max(...t.darkSurface.slice(1).match(/../g)!.map(hex => parseInt(hex, 16)))).toBeLessThan(90);
   }
   for (const font of [pitchTypography.fonts.zh, pitchTypography.fonts.latin, pitchTypography.fonts.serifZh, pitchTypography.fonts.serifLatin])
     expect(designSpec.fonts).toContain(font);
@@ -21,8 +22,9 @@ it('统一四套浅色主题和跨平台字体，保留排版余量', () => {
   expect(designSpec.reserve).toBeLessThanOrEqual(.15);
 });
 
-it('十二种版式的标题、单条、条数及行列均有边界', () => {
-  expect(Object.keys(pitchLayoutCatalog)).toEqual(Object.keys(layoutLimits));
+it('核心版式与扩展商办咨询版式均受目录与边界约束', () => {
+  expect(Object.keys(pitchLayoutCatalog)).toEqual([...studioLayoutKinds]);
+  expect(studioLayoutKinds).toHaveLength(32);
   expect(Object.keys(layoutLimits)).toHaveLength(12);
   for (const kind of Object.keys(layoutLimits) as ClassicLayout[]) {
     const l = layoutLimits[kind];

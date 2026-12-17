@@ -1,28 +1,28 @@
-import { layoutLimits, themeIds, type ClassicLayout } from '../shared-intelligence/design/spec';
+import { themeIds, type StudioLayout } from '../shared-intelligence/design/spec';
 import { pitchLayoutCatalog } from './layout-catalog';
 import { pitchCopy, type PitchLanguage } from './locale';
 import { pitchSectionKey } from './document-copy';
 import { PITCH_EVIDENCE_PAGE_ID } from './evidence-contract';
 import { isOutlineSourcePage, PITCH_COMPACT_HANDOFF_PAGE_ID, type OutlineSlideDraft, type PitchOutlinePlan } from './outline-types';
 import { isNonOfficePitchScenario } from './scenarios';
-import type { PitchSlide, SlideKind } from './types';
+import { pitchVariants, type PitchSlide, type SlideKind } from './types';
 
-function classicKind(kind: SlideKind, buildingId?: string): ClassicLayout {
-  if (Object.hasOwn(layoutLimits, kind)) return kind as ClassicLayout;
-  if (buildingId && ['project-highlights', 'monograph-spread', 'stacking-plan'].includes(kind)) return 'spotlight';
-  if (kind === 'kpi-showcase') return 'executive-summary';
-  if (kind === 'dual-showcase' || kind === 'property-gallery') return 'comparison';
-  if (kind === 'workstream-roadmap' || kind === 'process-flow') return 'timeline';
-  return kind === 'chapter-divider' ? 'freeform' : 'key-points';
+function studioKind(kind: SlideKind, buildingId?: string): StudioLayout {
+  if (Object.hasOwn(pitchLayoutCatalog, kind)) return kind as StudioLayout;
+  if (buildingId && kind === 'stacking-plan') return 'spotlight';
+  if (kind === 'renewal-relocation' || kind === 'mep-esg') return 'comparison';
+  if (kind === 'credentials-team') return 'team-roster';
+  return 'key-points';
 }
 
 export function classicOutline(plan: PitchOutlinePlan, preserveSource = false): PitchOutlinePlan {
   const themeId = themeIds.find(id => id === plan.themeId) ?? themeIds[0];
   const slides = plan.slides.map(page => {
     if (preserveSource || isOutlineSourcePage(page) || page.locked) return page;
-    const kind = classicKind(page.kind, page.buildingId);
-    const variants = pitchLayoutCatalog[kind].variants;
-    const variant = page.kind === kind && !/dark|midnight/.test(page.variant) ? page.variant : variants[0];
+    const kind = studioKind(page.kind, page.buildingId);
+    const catalogVariants = pitchLayoutCatalog[kind].variants;
+    const validVariant = page.kind === kind && (pitchVariants[kind] as readonly string[]).includes(page.variant);
+    const variant = validVariant ? page.variant : catalogVariants[0];
     return { ...page, kind, variant };
   });
   const hints = [...plan.dataNotes];
@@ -138,18 +138,19 @@ export function siteSelectionPages(plan: PitchOutlinePlan): PitchOutlinePlan {
   // Keep a complete director proposal. Recover the evidence sequence if a generic outline omitted it.
   if (plan.engineMode === 'ai') {
     const supplied = new Set(slots.map(page => page.kind));
-    const covered = marketBrief ? slots.filter(page => page.kind === 'chart-insight').length >= 2
-      : landlord ? supplied.has('spotlight') && (supplied.has('comparison') || supplied.has('chart-insight'))
-      : supplied.has('comparison') && (!costs || plan.handoffEconomics || supplied.has('cost-model'))
+    const hasCompare = supplied.has('comparison') || supplied.has('dual-showcase') || supplied.has('positioning-matrix');
+    const covered = marketBrief ? slots.filter(page => page.kind === 'chart-insight' || page.kind === 'market-overview').length >= 2
+      : landlord ? (supplied.has('spotlight') || supplied.has('project-highlights') || supplied.has('monograph-spread')) && (hasCompare || supplied.has('chart-insight'))
+      : hasCompare && (!costs || plan.handoffEconomics || supplied.has('cost-model'))
         && (plan.candidates.some(row => slots.some(page => page.buildingId === row.id)) || supplied.has('chart-insight'));
     if (covered || slots.length < 5 || !plan.marketSnapshot?.series.length) return plan;
   }
   const pages: typeof slots = [];
-  function add(kind:ClassicLayout, zh:string, en:string, extra: Partial<typeof slots[number]> = {}) {
+  function add(kind: StudioLayout, zh: string, en: string, extra: Partial<typeof slots[number]> = {}) {
     const slot = slots[pages.length];
     if (!slot) return;
-    const title = pitchCopy(plan.language,zh,en);
-    pages.push({id:slot.id, kind, title, purpose:title, variant:pitchLayoutCatalog[kind].variants[0], ...extra});
+    const title = pitchCopy(plan.language, zh, en);
+    pages.push({ id: slot.id, kind, title, purpose: title, variant: pitchLayoutCatalog[kind].variants[0], ...extra });
   }
   const series = plan.marketSnapshot?.series ?? [];
   const rent = series.find(row => (row.metric ?? 'rent')==='rent' && row.values.length > 1);
@@ -187,21 +188,36 @@ export function siteSelectionPages(plan: PitchOutlinePlan): PitchOutlinePlan {
     let cursor = 0;
     return { ...plan, slides: plan.slides.map(page => slots.includes(page) ? pages[cursor++] ?? page : page) };
   }
-  if (slots.length >= 5) add('executive-summary','选址条件与候选楼宇','Requirements and shortlist');
+  if (slots.length >= 5) add('executive-summary', '选址条件与候选楼宇', 'Requirements and shortlist');
   if (rent && slots.length >= 4) {
     const change = rent.values.at(-1)! - rent.values.at(-2)!;
-    add('chart-insight',rent.name+' 净有效租金环比'+(change<0?'下降':change>0?'上升':'持平'),
-      'Quarterly effective rents '+(change<0?'fell':change>0?'rose':'held steady'),{marketMetric:'rent'});
+    add('chart-insight', rent.name + ' 净有效租金环比' + (change < 0 ? '下降' : change > 0 ? '上升' : '持平'),
+      'Quarterly effective rents ' + (change < 0 ? 'fell' : change > 0 ? 'rose' : 'held steady'), { marketMetric: 'rent' });
   }
-  if (plan.candidates.length > 1) add('comparison','候选楼宇租金与空置率对比','Rents and vacancy rates', { variant: 'matrix-transposed' });
-  if (costs) add('cost-model',plan.assumptions.termMonths+' 个月全租期成本',plan.assumptions.termMonths+'-month occupancy costs');
-  for (const [i,b] of plan.candidates.entries()) {
-    add('spotlight',b.name+'的租金与空置率','Property '+(i+1)+' · Rent and vacancy',{buildingId:b.id});
+  const canPosition = plan.candidates.filter(row => row.effectiveRent != null && row.vacancyRate != null).length >= 2;
+  const canLocate = plan.candidates.some(row => row.lat != null && row.lng != null);
+  const canDualShowcase = plan.candidates.length >= 2 && plan.candidates.length <= 3 && plan.candidates.every(row => Boolean(row.photoSrc));
+  if (canPosition && slots.length >= 8) {
+    add('positioning-matrix', '候选楼宇租金与空置率四象限定位', 'Shortlist rent vs. vacancy positioning');
   }
-  if (vacancy && pages.length + 3 < slots.length) add('chart-insight','商圈空置率走势','Vacancy trends',{marketMetric:'vacancy'});
-  if (costs && pages.length + 2 < slots.length) add('cost-waterfall',plan.candidates[0].name+'的费用构成','Cost breakdown for the first property',{buildingId:plan.candidates[0].id});
+  if (canDualShowcase) {
+    add('dual-showcase', '候选楼宇核心条件深度对标', 'Shortlist visual comparison', { variant: 'building-compare' });
+  } else if (plan.candidates.length > 1) {
+    add('comparison', '候选楼宇租金与空置率对比', 'Rents and vacancy rates', { variant: 'matrix-transposed' });
+  }
+  if (costs) add('cost-model', plan.assumptions.termMonths + ' 个月全租期成本', plan.assumptions.termMonths + '-month occupancy costs');
+  const reserveTail = (canLocate ? 1 : 0) + (costs ? 1 : 0) + 2;
+  const maxSpotlights = Math.max(1, Math.min(plan.candidates.length, slots.length - pages.length - reserveTail));
+  for (const [i, b] of plan.candidates.slice(0, maxSpotlights).entries()) {
+    add('spotlight', b.name + '的租金与空置率', 'Property ' + (i + 1) + ' · Rent and vacancy', { buildingId: b.id });
+  }
+  if (canLocate && pages.length + 2 < slots.length) {
+    add('location-schematic', '候选楼宇区位与轨道交通可达性', 'Location and transit accessibility');
+  }
+  if (vacancy && pages.length + 3 < slots.length) add('chart-insight', '商圈空置率走势', 'Vacancy trends', { marketMetric: 'vacancy' });
+  if (costs && pages.length + 2 < slots.length) add('cost-waterfall', plan.candidates[0].name + '的费用构成', 'Cost breakdown for the first property', { buildingId: plan.candidates[0].id });
   if (pages.length + 1 < slots.length) topic('terms', '谈判优先争取免租与交付条件', 'Negotiation priorities');
-  add('timeline','看房、询价与签约计划','From quotations to lease signing');
+  add('timeline', '看房、询价与签约计划', 'From quotations to lease signing');
   let index = 0;
   return {...plan,slides:plan.slides.map(p=>slots.includes(p)?pages[index++]??p:p)};
 }

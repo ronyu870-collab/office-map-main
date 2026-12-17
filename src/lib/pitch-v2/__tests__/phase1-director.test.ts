@@ -46,12 +46,13 @@ const proposal = {
 };
 
 describe('PPT Studio Phase 1', () => {
-  it('offers twelve classic layouts, separates office layouts, and detects a third consecutive layout', () => {
-    expect(Object.keys(pitchLayoutCatalog)).toHaveLength(12);
+  it('offers rich commercial and consulting layouts, separates office layouts, and detects a third consecutive layout', () => {
+    expect(Object.keys(pitchLayoutCatalog)).toHaveLength(32);
     expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind))
-      .toEqual(expect.arrayContaining(['cover', 'key-points', 'chart-insight']));
+      .toEqual(expect.arrayContaining(['cover', 'key-points', 'chart-insight', 'process-flow', 'matrix-2x2']));
     expect(compactCatalogForScenario('executive-report').map(({ kind }) => kind)).not.toContain('cost-waterfall');
-    expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).toContain('cost-waterfall');
+    expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind))
+      .toEqual(expect.arrayContaining(['cost-waterfall', 'dual-showcase', 'positioning-matrix', 'location-schematic', 'chapter-divider']));
     expect(compactCatalogForScenario('site-selection').map(({ kind }) => kind)).not.toContain('renewal-relocation');
     expect(isScenarioLayout('site-selection', 'mep-esg', 'specification')).toBe(false);
     expect(isScenarioLayout('executive-report', 'cover', 'minimal-center')).toBe(true);

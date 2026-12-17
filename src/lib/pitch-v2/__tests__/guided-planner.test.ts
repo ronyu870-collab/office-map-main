@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { coreScenario } from '../scenarios';
-import { layoutLimits } from '../../shared-intelligence/design/spec';
+import { studioLayoutKinds } from '../../shared-intelligence/design/spec';
 import { planPitchOutline } from '../planner';
 import { generateDeckFromOutline } from '../generator';
 import { generateRequestSchema, planRequestSchema, type PitchScenario } from '../outline-types';
@@ -67,8 +67,8 @@ describe('引导式开场与大纲', () => {
     expect(quick.slides.every(slide => !/\p{Script=Han}/u.test(slide.title))).toBe(true);
     const long = await planPitchOutline({ prompt: 'CBD 写字楼选址', scenario: 'site-selection', pageCount: 16, language: 'bilingual' }, service);
     expect(long.slides).toHaveLength(16);
-    expect(long.slides.every(slide => Object.hasOwn(layoutLimits, slide.kind))).toBe(true);
-    expect(long.slides.map(slide => slide.kind)).toEqual(expect.arrayContaining(['agenda', 'key-points', 'timeline']));
+    expect(long.slides.every(slide => (studioLayoutKinds as readonly string[]).includes(slide.kind))).toBe(true);
+    expect(long.slides.map(slide => slide.kind)).toEqual(expect.arrayContaining(['agenda', 'chapter-divider', 'scenario-options', 'workstream-roadmap']));
     expect(long.slides.every(slide => slide.title.includes(' / '))).toBe(true);
   });
 
@@ -141,7 +141,7 @@ describe('引导式开场与大纲', () => {
     }, ports());
     expect(plan.title).toBe('医保对账迁移复盘');
     expect(plan.slides[0].title).toBe(plan.title);
-    expect(plan.slides.slice(3, 6).map(slide => slide.kind)).toEqual(['executive-summary', 'executive-summary', 'key-points']);
+    expect(plan.slides.slice(3, 6).map(slide => slide.kind)).toEqual(['executive-summary', 'kpi-showcase', 'key-points']);
   });
 
   it('无商办语境的商业方案默认进入通用场景', async () => {
@@ -263,5 +263,34 @@ describe('引导式开场与大纲', () => {
       expect(single.slides[0].insights[0].body).toContain('优先以同商圈可比条件争取免租与交付让利');
     }
     expect(write).toHaveBeenCalled();
+  });
+
+  it('保留高级商办与咨询版式及深色封面变体，不降级为基础页型', async () => {
+    const { classicOutline } = await import('../classic-generation');
+    const service = ports();
+    const base = await planPitchOutline({ prompt: 'CBD 写字楼选址', scenario: 'site-selection', pageCount: 8 }, service);
+    const rich = classicOutline({
+      ...base,
+      themeId: 'obsidian-bronze',
+      slides: [
+        { id: 'c1', kind: 'cover', variant: 'colliers-midnight', title: 'CBD 选址策略', purpose: '封面' },
+        { id: 'd1', kind: 'chapter-divider', variant: 'dark-split', title: '市场与定位', purpose: '章节扉页' },
+        { id: 'p1', kind: 'positioning-matrix', variant: 'quadrants', title: '候选楼宇四象限定位', purpose: '租金空置定位' },
+        { id: 's1', kind: 'dual-showcase', variant: 'building-compare', title: '重点楼宇双屏对标', purpose: '图文对标' },
+        { id: 'l1', kind: 'location-schematic', variant: 'transit', title: '区位与地铁通勤', purpose: '区位交通' },
+        { id: 'f1', kind: 'process-flow', variant: 'stage-sequence', title: '六个月搬迁推进流程', purpose: '阶段流程' },
+        { id: 'm1', kind: 'matrix-2x2', variant: 'strategy-quadrants', title: '搬迁与续租战略矩阵', purpose: '战略四象限' },
+      ],
+    });
+    expect(rich.themeId).toBe('obsidian-bronze');
+    expect(rich.slides.map(slide => [slide.kind, slide.variant])).toEqual([
+      ['cover', 'colliers-midnight'],
+      ['chapter-divider', 'dark-split'],
+      ['positioning-matrix', 'quadrants'],
+      ['dual-showcase', 'building-compare'],
+      ['location-schematic', 'transit'],
+      ['process-flow', 'stage-sequence'],
+      ['matrix-2x2', 'strategy-quadrants'],
+    ]);
   });
 });

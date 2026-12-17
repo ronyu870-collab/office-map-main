@@ -299,7 +299,7 @@ describe('PPT Studio source-grounded generation', () => {
     expect(generated.slides).toHaveLength(pageCount);
     expect(generated.slides[0]).toMatchObject({ kind: 'cover', variant: 'colliers-editorial', title });
     expect(generated.slides.at(-1)).toMatchObject({ kind: 'closing-contact', variant: 'colliers-signature' });
-    expect(generated.slides.filter(slide => slide.kind === 'chapter-divider')).toHaveLength(0);
+    expect(generated.slides.filter(slide => slide.kind === 'chapter-divider')).toHaveLength(pageCount >= 16 ? 2 : 0);
     expect(generated.slides.some(slide => slide.provenance !== undefined)).toBe(false);
     const { text, xml } = await verifyFiles(generated, file);
     expect(auditPitchDeck(generated).filter(issue => issue.kind === 'text-overflow')).toEqual([]);
@@ -326,7 +326,7 @@ describe('PPT Studio source-grounded generation', () => {
       expect(metrics.some(metric => metric.value.includes('860'))).toBe(true);
       expect(metrics.every(metric => !/^2026-1\d-/.test(metric.value))).toBe(true);
       expect(text).toContain('42.6%');
-      expect(generated.slides.some(slide => slide.kind === 'timeline')).toBe(true);
+      expect(generated.slides.some(slide => slide.kind === 'timeline' || slide.kind === 'workstream-roadmap')).toBe(true);
       expect(xml).toContain('en-US');
       expect(xml).toContain('zh-CN');
     }

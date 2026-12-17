@@ -179,9 +179,9 @@ describe('source-grounded pages', () => {
     expect(slide).not.toHaveProperty('records');
   });
 
-  it('keeps old weighted decision charts readable outside the new picker', () => {
+  it('exposes decision-matrix variants in the studio catalog and scenario validator', () => {
     expect(compactCatalogForScenario('executive-report').find(({ kind }) => kind === 'decision-matrix')?.variants)
-      .toBeUndefined();
+      .toEqual(['three-pillar-verdict', 'weighted-bars']);
     expect(isScenarioLayout('project-review', 'decision-matrix', 'weighted-bars')).toBe(true);
     expect(isScenarioLayout('site-selection', 'decision-matrix', 'weighted-bars')).toBe(true);
   });

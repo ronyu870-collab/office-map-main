@@ -109,7 +109,11 @@ export function createDeckMediaAssigner(options: DeckMediaOptions) {
     const business = isNonOfficePitchScenario(deck.scenario);
     if (business && (slide.kind === 'cover' || slide.kind === 'agenda' || slide.kind === 'chapter-divider' || slide.kind === 'closing-contact')) {
       if (slide.image?.origin === 'client-upload' || slide.image?.origin === 'library-selection') return slide;
-      return { ...slide, image: claim(businessArtwork(slide.kind, deck.language)) };
+      const art = businessArtwork(slide.kind, deck.language);
+      if (slide.kind === 'chapter-divider' && (slide.variant !== 'colliers-light' && slide.variant !== 'colliers-midnight' || !unused(art.src))) {
+        return slide.image ? { ...slide, image: undefined } : slide;
+      }
+      return { ...slide, image: claim(art) };
     }
     const pool = business ? assets.filter(businessSubject) : assets;
     const marks = layoutPitchPage(deck, slide, index).marks.filter((mark): mark is ImageMark =>

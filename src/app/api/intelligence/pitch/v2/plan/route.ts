@@ -17,6 +17,19 @@ export const POST = withPitchRequest(async context => {
   }
   const input = planRequestSchema.safeParse(body);
   if (!input.success) return pitchJson({ error: '请检查演示需求、场景与配色。' }, 400);
-  return pitchJson(await planPitchOutline(input.data, context.ports(), { write: pitchWriting(context),
-    parseBrief: pitchBriefWriting(context), directEvidence: pitchEvidenceDirection(context), signal: context.request.signal }));
+  const aiDeadline = AbortSignal.timeout(75_000);
+  const writer = pitchWriting(context);
+  const write: typeof writer = req => aiDeadline.aborted
+    ? Promise.resolve(undefined)
+    : writer({ ...req, signal: AbortSignal.any([aiDeadline, ...(req.signal ? [req.signal] : [])]) });
+  const briefParser = pitchBriefWriting(context);
+  const parseBrief: typeof briefParser = (text, signal) => aiDeadline.aborted
+    ? Promise.resolve(undefined)
+    : briefParser(text, AbortSignal.any([aiDeadline, ...(signal ? [signal] : [])]));
+  const evidenceDirector = pitchEvidenceDirection(context);
+  const directEvidence: typeof evidenceDirector = req => aiDeadline.aborted
+    ? Promise.resolve()
+    : evidenceDirector({ ...req, signal: AbortSignal.any([aiDeadline, ...(req.signal ? [req.signal] : [])]) });
+  return pitchJson(await planPitchOutline(input.data, context.ports(), { write,
+    parseBrief, directEvidence, signal: context.request.signal }));
 });
