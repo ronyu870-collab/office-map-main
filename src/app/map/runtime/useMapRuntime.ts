@@ -230,6 +230,23 @@ async function waitForMapSurfaceVisibility(containerId: string, signal: AbortSig
   });
 }
 
+function isCanvasProvablyBlank(container: HTMLElement | null): boolean {
+  if (!container) return false;
+  const hasVisibleTile = Array.from(container.querySelectorAll<HTMLImageElement>('img.amap-tile, .amap-tile img')).some(tile => (
+    tile.complete && tile.naturalWidth > 0 && tile.naturalHeight > 0
+  ));
+  if (hasVisibleTile) return false;
+  const canvases = Array.from(container.querySelectorAll('canvas')).filter(canvas => canvas.width > 0 && canvas.height > 0);
+  if (canvases.length === 0) return false;
+  let inspected = 0;
+  for (const canvas of canvases) {
+    const state = inspectCanvasSurface(canvas);
+    if (state === 'painted' || state === 'unreadable') return false;
+    inspected++;
+  }
+  return inspected > 0;
+}
+
 async function repairAndVerifyMapVisuals(
   controller: MapController,
   containerId: string,
@@ -250,22 +267,27 @@ async function repairAndVerifyMapVisuals(
     console.warn('[MapRuntime] AMap resize failed', error);
   }
 
-  // Check immediately after the tile wait. Give a transiently incomplete
-  // visual tree 250 ms before attempting the heavier recovery path.
-  let snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot)) return;
+  const container = document.getElementById(containerId);
 
-  await wait(250);
+  // Check immediately after the tile wait. Give a transiently incomplete
+  // visual tree or blank WebGL canvas a brief grace window before recovery.
+  let snapshot = readVisualSnapshot(controller, containerId);
+  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) return;
+
+  await wait(350);
   await waitForMapSurfaceVisibility(containerId, signal);
   if (isCancelled()) return;
 
   snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot)) return;
+  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) return;
 
-  console.warn('[MapRuntime] AMap visual layer unhealthy; attempting recovery', snapshot);
+  console.warn('[MapRuntime] AMap visual layer unhealthy or blank; attempting recovery', snapshot);
 
   const amapGlobal = (window as typeof window & {
-    AMap?: { createDefaultLayer?: (options?: Record<string, unknown>) => unknown };
+    AMap?: {
+      createDefaultLayer?: (options?: Record<string, unknown>) => unknown;
+      TileLayer?: new (options?: Record<string, unknown>) => unknown;
+    };
   }).AMap;
 
   try {
@@ -291,8 +313,40 @@ async function repairAndVerifyMapVisuals(
   if (isCancelled()) return;
 
   snapshot = readVisualSnapshot(controller, containerId);
-  if (snapshotLooksHealthy(snapshot)) {
+  if (snapshotLooksHealthy(snapshot) && !isCanvasProvablyBlank(container)) {
     console.info('[MapRuntime] AMap visual layer recovered', snapshot);
+    return;
+  }
+
+  // Fallback to standard raster road tiles when vector style/WebGL tile loading fails (e.g. AMap loadData rejection).
+  if (typeof amapGlobal?.TileLayer === 'function' && typeof map.setLayers === 'function') {
+    try {
+      const rasterLayer = new amapGlobal.TileLayer({
+        tileUrl: 'https://webrd0[1,2,3,4].is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=[x]&y=[y]&z=[z]',
+        zooms: [3, 20],
+        visible: true,
+        opacity: 1,
+        zIndex: 0,
+      });
+      map.setLayers([rasterLayer]);
+      map.resize?.();
+      await wait(1000);
+      await waitForMapSurfaceVisibility(containerId, signal);
+      if (isCancelled()) return;
+      await nextPaint();
+      if (isCancelled()) return;
+    } catch (error) {
+      console.warn('[MapRuntime] AMap raster TileLayer fallback failed', error);
+    }
+  }
+
+  snapshot = readVisualSnapshot(controller, containerId);
+  if (snapshotLooksHealthy(snapshot)) {
+    if (isCanvasProvablyBlank(container)) {
+      console.warn('[MapRuntime] AMap base tiles remained blank after fallback; continuing with markers', snapshot);
+    } else {
+      console.info('[MapRuntime] AMap visual layer recovered via raster fallback', snapshot);
+    }
     return;
   }
 

@@ -213,7 +213,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/compare', '/research', '/lease-submission', '/update', '/oss',
+      '/map', '/research', '/oss', '/lease-submission', '/update',
     ]);
   });
 
@@ -222,7 +222,7 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/compare', '/research', '/lease-submission', '/lease-submission/expiry', '/update', '/oss',
+      '/map', '/research', '/oss', '/lease-submission', '/update',
     ]);
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
@@ -238,10 +238,15 @@ describe('Home workspace behavior', () => {
     if (role === 'admin') {
       expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
       expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-        '/map', '/compare', '/intelligence/pitch', '/research', '/lease-submission', '/lease-submission/expiry', '/update', '/oss',
+        '/map', '/intelligence/pitch', '/research', '/oss', '/lease-submission', '/update',
       ]);
     }
-    else expect(pitchLink).not.toBeInTheDocument();
+    else {
+      expect(pitchLink).not.toBeInTheDocument();
+      expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+        '/map', '/research', '/oss', '/lease-submission', '/update',
+      ]);
+    }
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: /北京写字楼季度研究|企业选址洞察报告/ })).not.toBeInTheDocument();
 
@@ -259,8 +264,8 @@ describe('Home workspace behavior', () => {
     render(<HomeWorkspace pitchStudioVisible />);
     expect(screen.getByRole('link', { name: '统一搜索' })).toHaveAttribute('href', '/search');
     expect(screen.getByRole('link', { name: '系统管理' })).toHaveAttribute('href', '/admin');
-    expect(screen.getByRole('link', { name: '楼宇对比' })).toHaveAttribute('href', '/compare');
-    expect(screen.getByRole('link', { name: '租约到期' })).toHaveAttribute('href', '/lease-submission/expiry');
+    expect(screen.queryByRole('link', { name: '楼宇对比' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '租约到期' })).not.toBeInTheDocument();
     const trigger = await screen.findByRole('button', { name: '问题与建议' });
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
     fireEvent.click(trigger);

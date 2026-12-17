@@ -5,7 +5,7 @@ import { MapReadingContext, useMapReadingState, useMapReadingScroll } from '../w
 import * as React from 'react';
 import { AppHeader, Button } from '@/src/components/ui';
 import { SearchBar } from '@/src/components/SearchBar';
-import { ChevronDown, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, X } from 'lucide-react';
 import { futureSupplyDisplayLabel, type ActiveFilterChip } from '../model/mapDomain';
 import type { SidebarFilterState } from '@/src/components/SidebarFilter';
 import { MaskedText } from '@/src/components/demo';
@@ -96,7 +96,10 @@ export function FullBuildingList({ active, searchContextKey, buildings, queryKey
   return (
     <section ref={rootRef} className={styles.workspace} aria-label="完整楼宇列表">
       <header className={styles.header}>
-        <AppHeader title="楼宇列表" actions={<Button variant="secondary" onClick={onBack}>返回地图</Button>} />
+        <AppHeader
+          title="楼宇列表"
+          leading={<Button variant="ghost" size="sm" onClick={onBack} className="-ml-2"><ChevronLeft size={16} aria-hidden="true" />返回地图</Button>}
+        />
       </header>
       <div className={styles.query}>
         <div className={styles.search}>

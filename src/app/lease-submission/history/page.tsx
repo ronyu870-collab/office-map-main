@@ -456,7 +456,7 @@ export default function LeaseHistoryPage() {
             actions={<BrokerSearchLink />}
             leading={<Database className="h-[17px] w-[17px] text-[var(--cd-color-brand)]" aria-hidden="true" />}
             homeHref="/lease-submission"
-            homeLabel="成交填报"
+            homeLabel="返回租赁成交"
             status={<span className={`text-[13px] ${error ? 'text-[var(--cd-color-danger)]' : 'text-[var(--cd-color-text-secondary)]'}`}>{headerStatus}</span>}
           />
         </div>

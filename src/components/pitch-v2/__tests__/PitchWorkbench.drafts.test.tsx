@@ -313,7 +313,7 @@ it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及
   fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
   const brief = await screen.findByRole('textbox', { name: '演示需求' });
   fireEvent.change(brief, { target: { value: '手写需求' } });
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   await choosePreset('site-selection', pitchPresets[0].title);
   const title = await screen.findByRole('textbox', { name: '方案标题' });
   expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
@@ -321,10 +321,10 @@ it('IndexedDB 不可用且浏览器存储已满时，继续新建、切预设及
   fireEvent.click(screen.getByRole('button', { name: '新建演示' }));
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('');
   expect(screen.getByText(/草稿仅保留在当前页面/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   await choosePreset('site-selection', pitchPresets[1].title);
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue(pitchPresets[1].title);
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   fireEvent.click(await screen.findByRole('button', { name: '继续编辑 手写律所标题' }));
   expect(await screen.findByRole('textbox', { name: '方案标题' })).toHaveValue('手写律所标题');
 });
@@ -354,7 +354,7 @@ it.each(['brief', 'interview', 'outline', 'deck'] as const)('从 %s 一步回首
   };
   await open();
   await check();
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   await waitFor(() => expect(screen.getByRole('heading',{name:'这次要做什么演示？'})).toHaveFocus());
   expect(screen.getByRole('button',{name:'需求'})).toHaveAttribute('aria-current','step');
   expect(new URLSearchParams(window.location.search).has('draft')).toBe(false);
@@ -392,7 +392,7 @@ it('直接切换、返回主页再打开与刷新均保留选中页、原始材�
   expect(screen.getByRole('region', { name: '第 2 页' })).toBeVisible();
   expect(screen.getByRole('button', { name: '撤销上一步' })).toBeEnabled();
 
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   fireEvent.click(await screen.findByRole('button', { name: '继续编辑 手工定稿' }));
   expect(await screen.findByRole('region', { name: '第 2 页' })).toBeVisible();
   const stored = await store.loadDraft(source.id);
@@ -421,7 +421,7 @@ it('浏览器前进和后退可在首页与草稿间切换，删除的草稿不�
   await act(async () => { window.history.forward(); });
   await waitFor(()=>expect(screen.getByRole('textbox', { name: '演示需求' })).toHaveValue('历史位置'));
 
-  fireEvent.click(screen.getByRole('button', { name: 'PPT Studio 首页' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   fireEvent.click(await screen.findByRole('button', { name: '删除 历史位置' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: '继续编辑 历史位置' })).not.toBeInTheDocument());

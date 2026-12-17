@@ -56,8 +56,8 @@ async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId:
     return NextResponse.json({ error: '模拟用户校验失败，请重试' }, { status: 500 });
   }
   if (!data?.user) return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
-  if (data.user.app_metadata?.must_change_password || (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now())) {
-    return NextResponse.json({ error: '该账号已停用或尚未完成密码修改' }, { status: 403 });
+  if (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now()) {
+    return NextResponse.json({ error: '该账号已停用，无法模拟' }, { status: 403 });
   }
   return data.user;
 }

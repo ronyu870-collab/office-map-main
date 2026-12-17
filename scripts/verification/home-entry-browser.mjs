@@ -80,12 +80,11 @@ try {
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
       const pitch = role === 'admin' && businessOrder.includes('/intelligence/pitch') ? ['/intelligence/pitch'] : [];
-      const expiry = role === 'admin' && businessOrder.includes('/lease-submission/expiry') ? ['/lease-submission/expiry'] : [];
-      assert.deepEqual(businessOrder, ['/map', '/compare', ...pitch, '/research', '/lease-submission', ...expiry, '/update', '/oss']);
+      assert.deepEqual(businessOrder, ['/map', ...pitch, '/research', '/oss', '/lease-submission', '/update']);
       await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
       assert.equal(await nav.getByRole('link', { name: 'AI 选址', exact: true }).count(), 0, 'AI 选址');
-      for (const consolidatedName of ['北京写字楼季度研究', '企业选址洞察报告']) {
-        assert.equal(await nav.getByRole('link', { name: consolidatedName, exact: true }).count(), 0, consolidatedName);
+      for (const removedName of ['楼宇对比', '租约到期', '北京写字楼季度研究', '企业选址洞察报告']) {
+        assert.equal(await nav.getByRole('link', { name: removedName, exact: true }).count(), 0, removedName);
       }
     }
     const initialScrollTop = await page.locator('main > div').evaluate(el => el.scrollTop);

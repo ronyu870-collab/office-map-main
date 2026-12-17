@@ -1,8 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import Link from 'next/link';
-import { ChevronLeft, Download } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useLeaseExpiryAccess } from './useLeaseExpiryAccess';
 import { AppHeader, Button, LoadingState } from '@/src/components/ui';
@@ -25,7 +24,7 @@ export function LeaseExpiryTimeline({ initialAssignee = '', source = 'live' }: T
   if (status !== 'authenticated' || !session) return null;
   const accessMessage = !permitted ? '当前账号无法查看租约到期记录，请核对权限或退出用户模拟。' : null;
   return <div className={styles.workspace}>
-    <header className={styles.header}><AppHeader title={source === 'history' ? '历史租约到期' : '租约到期'} actions={<Link href="/lease-submission" aria-label="返回租赁成交" className={styles.back}><ChevronLeft size={16} aria-hidden="true" />租赁成交</Link>} /></header>
+    <header className={styles.header}><AppHeader title={source === 'history' ? '历史租约到期' : '租约到期'} homeHref="/lease-submission" homeLabel="返回租赁成交" /></header>
     <main className={styles.main}>
       {accessMessage ? <p role="alert" className={styles.error}>{accessMessage}</p>
         : <LeaseExpiryTimelinePanel key={session.user.id + ':' + source + ':' + initialAssignee} source={source} token={session.session.access_token} initialAssignee={initialAssignee} />}
