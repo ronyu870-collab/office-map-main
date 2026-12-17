@@ -454,3 +454,78 @@ it('derives explicit client briefs from the approved rows even if a caller suppl
   expect(html).toContain('lowest reported');
   expect(html).toContain('contiguous space');
 });
+
+it('renders a 20-building shortlist into a branded Colliers 2-page advisory brief with logo, KPI cards, chart and zero orphan page', async () => {
+  const rows20: [string, string, number, number, number][] = [
+    ['浦项中心', 'A', 108.33, 8095, 89177],
+    ['诺金写字楼', 'A', 133.33, 3331, 30000],
+    ['恒通国际商务园', 'BP', 132.92, 20000, 230000],
+    ['首开广场', 'B', 85.0, 13049, 56000],
+    ['望京大厦', 'B', 84.44, 18300, 25525],
+    ['万科时代中心.望京', 'B', 124.44, 3814, 55000],
+    ['望京诚盈中心', 'B', 101.11, 4886, 74448],
+    ['大望京中心', 'B', 90.42, 4898, 60000],
+    ['西门子大厦', 'B', 129.17, 2172, 36000],
+    ['锐创国际中心', 'B', 83.33, 15791, 40000],
+    ['瀚海国际', 'B', 91.67, 3341, 46317],
+    ['宝能中心', 'B', 58.33, 5352, 31497],
+    ['樱辉大厦', 'B', 80.0, 6597, 17000],
+    ['环球创意广场', 'B', 161.33, 6570, 17870],
+    ['望京科技园G座（启明国际大厦）-电子城部分', 'BP', 145.83, 7780, 19500],
+    ['望京生命科学创新园一期2号楼-数字医疗创新港', 'BP', 112.5, 17028, 28380],
+    ['望京生命科学创新园一期3号楼-时代凌宇大厦', 'BP', 116.25, 3628, 18100],
+    ['洛娃大厦A/B/C/D/E', 'BP', 99.0, 6600, 30000],
+    ['望京科创大厦', 'BP', 104.0, 5100, 22722],
+    ['阳光878商务中心', 'BP', 80.0, 4200, 13769],
+  ];
+  const num = (n: number) => ({ kind: 'number' as const, sourceIds: [], value: { numeric: n, exact: { numerator: String(Math.round(n * 100)), denominator: '100' } } });
+  const shortlist: QueryResult = {
+    ...data,
+    operation: 'list',
+    parameters: { period: { year: 2026, quarter: 3 }, submarket: '望京-酒仙桥' },
+    limitations: [],
+    table: {
+      id: 'search_buildings',
+      columns: [
+        { key: 'name', label: '楼宇', unit: null },
+        { key: 'submarket', label: '子市场', unit: null },
+        { key: 'grade', label: '等级', unit: null },
+        { key: 'netEffectiveRent', label: '净有效租金', unit: 'CNY/m2/month' },
+        { key: 'vacantArea', label: '季度空置面积', unit: 'm2' },
+        { key: 'totalArea', label: '季度总面积', unit: 'm2' },
+      ],
+      rows: rows20.map(([name, grade, rent, vac, tot], i) => ({
+        entityId: String(i),
+        cells: {
+          name: { kind: 'text', value: name, sourceIds: [] },
+          submarket: { kind: 'text', value: '望京-酒仙桥', sourceIds: [] },
+          grade: { kind: 'text', value: grade, sourceIds: [] },
+          netEffectiveRent: num(rent),
+          vacantArea: num(vac),
+          totalArea: num(tot),
+        },
+      })),
+    },
+  };
+  const { html } = await briefPdfHtml(shortlist, '望京-酒仙桥 写字楼选址筛选简报', '', undefined, 'client', false);
+  expect(html).toContain('alt="Colliers"');
+  expect(html).toContain('class="kpis"');
+  expect(html).toContain('浦项中心');
+  expect(html).toContain('<figure><img');
+  const print = vi.spyOn(printer, 'wysiwygPdf').mockRejectedValueOnce(Error('CHROME_NOT_INSTALLED'));
+  try {
+    const builtIn = await briefPdf(shortlist, '望京-酒仙桥 写字楼选址筛选简报', '', undefined, 'client', false, false);
+    if (dir) await writeFile(dir + '/wangjing-20-builtin.pdf', builtIn);
+    const builtInDoc = await PDFDocument.load(builtIn);
+    expect(builtInDoc.getPageCount()).toBe(2);
+    const builtInText = await readPdfText(builtIn);
+    expect(builtInText).toContain('望京-酒仙桥写字楼选址筛选简报');
+    expect(builtInText).toContain('第1/2页');
+    expect(builtInText).toContain('第2/2页');
+  } finally {
+    print.mockRestore();
+  }
+  const chromePdf = await briefPdf(shortlist, '望京-酒仙桥 写字楼选址筛选简报', '', undefined, 'client', false, false);
+  if (dir) await writeFile(dir + '/wangjing-20-chrome.pdf', chromePdf);
+  expect((await PDFDocument.load(chromePdf)).getPageCount()).toBeLessThanOrEqual(2);
+});

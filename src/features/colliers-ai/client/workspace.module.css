@@ -325,32 +325,32 @@
 .chart { width: 100%; height: 17rem; min-width: 0; border-radius: var(--cd-radius-lg); background: var(--cd-color-surface-alt); }
 .answerActions {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
   gap: .5rem;
 }
-.answerActions:has(> select) { grid-template-columns: max-content repeat(4, minmax(0, 1fr)); }
+.answerActions:has(> select) { grid-template-columns: max-content repeat(3, minmax(0, 1fr)); }
 .workspace .answerActions > :is(button, a, select) {
   justify-content: center;
   min-width: 0;
   gap: .4rem;
-  padding: .5rem;
-  min-height: 46px;
+  padding: .5rem .75rem;
+  min-height: 42px;
   font-size: .875rem;
   line-height: 1.45;
   color: var(--cd-color-brand);
-  background: #e1ebef;
+  background: #e7eff3;
   border-radius: 10px;
   text-align: center;
 }
 .workspace .answerActions > select {
   padding-inline: .75rem;
-  background: #e9f0f2;
+  background: #edf3f5;
   text-align: start;
 }
-.workspace .answerActions > :is(button, a, select):hover:not(:disabled) { background: #d5e6eb; }
-.workspace .answerActions .copyAnswer { color: #fff; background: var(--cd-color-brand); }
-.workspace .answerActions .copyAnswer:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
+.workspace .answerActions > :is(button, a, select):hover:not(:disabled) { background: #d9e8ee; }
+.workspace .answerActions .primaryExport { color: #fff; background: var(--cd-color-brand); }
+.workspace .answerActions .primaryExport:hover:not(:disabled) { background: var(--cd-color-brand-hover); }
 .fileError { grid-column: 1 / -1; color: var(--cd-color-danger); order: 1; }
 @media (max-width: 56rem) {
   .answerActions, .answerActions:has(> select) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -358,24 +358,25 @@
 }
 @media (max-width: 24rem) { .workspace .answerActions > :is(button, a) { padding-inline: .25rem; gap: .25rem; } }
 .feedback, .feedbackChoices, .feedbackForm { display: flex; flex-wrap: wrap; align-items: center; }
-.feedback { gap: 0 .5rem; min-width: 0; }
+.feedback { gap: 0 .375rem; min-width: 0; }
 .feedbackChoices { gap: .125rem; }
-.feedbackForm { gap: 0 .375rem; }
-.feedback :is(button, input, select), .feedbackStatus, .feedbackError { font-size: .875rem; }
-.feedback button { min-width: 44px; color: var(--cd-color-text-secondary); }
+.feedbackForm { gap: .375rem; }
+.feedback :is(button, input, select), .feedbackStatus, .feedbackError { font-size: .8125rem; }
+.feedback button { min-width: 34px; color: var(--cd-color-text-secondary); }
 .feedbackForm :is(input, select) {
-  min-height: 44px;
+  min-height: 36px;
   color: var(--cd-color-text-primary);
   border: 1px solid var(--ai-line);
   border-radius: var(--cd-radius-md);
   padding-inline: .5rem;
+  background: var(--ai-white);
 }
 .feedbackForm select { appearance: auto; }
-.feedbackForm input { flex: 1 1 9rem; min-width: 8rem; width: 11rem; }
+.feedbackForm input { flex: 1 1 8rem; min-width: 7rem; width: 10rem; }
 .feedbackForm input::placeholder { color: var(--cd-color-text-secondary); }
 .feedback .feedbackSubmit, .feedbackStatus { color: var(--cd-color-brand); }
-.feedbackStatus { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .5rem; }
-.feedbackError { color: var(--cd-color-text-primary); padding: .25rem .5rem; }
+.feedbackStatus { display: inline-flex; align-items: center; min-height: 34px; padding-inline: .45rem; font-weight: 500; }
+.feedbackError { color: var(--cd-color-danger); padding: .15rem .35rem; }
 .followUps { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: -.5rem; min-width: 0; }
 .workspace .followUps button {
   max-width: 100%;
@@ -400,7 +401,49 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: .5rem;
+}
+.auxPills, .auxQuick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+.auxQuick {
+  margin-inline-start: auto;
+}
+.workspace .quickCopyBtn,
+.workspace .quickIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .3rem;
+  min-height: 34px;
+  border-radius: 8px;
+  background: transparent;
+  color: #516878;
+  font-size: .8125rem;
+  font-weight: 500;
+  transition: background .14s ease, color .14s ease;
+}
+.workspace .quickCopyBtn {
+  padding: .25rem .55rem;
+}
+.workspace .quickIconBtn {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+}
+.workspace .quickCopyBtn:hover:not(:disabled),
+.workspace .quickIconBtn:hover:not(:disabled) {
+  background: #e7eff4;
+  color: var(--cd-color-brand);
+}
+.quickCopyBtn svg, .quickIconBtn svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
 }
 .workspace .auxPill {
   display: inline-flex;

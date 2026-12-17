@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日 Colliers AI 高力品牌 PDF 简报重做、轻量复制点赞操作条与资深顾问写作升级
+
+- [高力品牌 PDF 简报](src/features/colliers-ai/server/briefPdfHtml.ts)、[简报指标洞察](src/features/colliers-ai/server/briefInsights.ts)与[导出接口](src/features/colliers-ai/server/http.ts)全面重构商业视觉与版式：顶部嵌入高力四色品牌条与正式 `Colliers` Logo（同步写入 `next.config.ts` Serverless 打包白名单），自动生成商业化片区标题、4 张核心 KPI 指标卡、按甲级旗舰与成本基准分层提炼的摘要、超过 10 栋楼自动生成前 10 栋横向对照条形图（含等级标识），并按 8 栋阈值自动切换「单页紧凑版」与「双页管理简报版（第 1 页高管总览+图表+建议、第 2 页完整明细表）」，彻底消除孤页与中文标点避头换行瑕疵。
+- [回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)、[回答反馈](src/features/colliers-ai/client/TurnFeedback.tsx)、[工作区样式](src/features/colliers-ai/client/workspace.module.css)与[对客文本清洗](src/features/colliers-ai/answerText.ts)重构底部交互：将「复制」与「点赞 / 点踩」图标按钮外移至回答底部右侧同一轻量快捷条，仅在确实存在对客/内部口径差异时展示「导出版本」下拉切换，纯文本回答不再显示置灰文档导出按钮；同时修复带引用回答未命中富文本复制的问题，复制纯文本时自动把 Markdown 表格转为微信友好的清晰要点行并剔除末尾 AI 客服套话。
+- [顾问系统提示](src/features/colliers-ai/server/prompt.ts)泛化升级 5 项高阶商办顾问标准：首段校准预算与市场定位、严格区分纯写字楼与产业园载体边界并完整核对楼龄/标准层等硬件短板、给出承租面积时顺手量化月/年总成本及方案价差、严禁把净有效租金写成业主报价，以及禁止末尾输出 AI 推销套话。
+
 # 未发布 — 12 月 17 日季度填报业主/物业同步回主档案与单栋一键恢复历史版本
 
 - 新增数据库迁移[业主与物业同步回主档案](supabase/migrations/20261217202000_sync_quarterly_owner_pm_to_master.sql)：当季度填报（本人填报、管理员代改、Excel 回传或版本恢复）写入非空的业主或物业公司且与主档案不一致时，事务内自动同步回 `buildings` / `future_supplies` 主档案、`building_brochure_data.property_management` 及 `building_field_provenance` 来源状态（空值不清空主档案），并在审计日志中记录 `master_synced_fields`。

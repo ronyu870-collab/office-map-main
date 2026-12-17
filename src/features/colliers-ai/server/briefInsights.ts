@@ -88,13 +88,45 @@ export function briefInsights({ rows, columns }: Projection, tableId: string, en
   if (rentKey && index('name') >= 0 && index('period') < 0) {
     const rents = ranked(rentKey);
     const best = rents[0].i;
+    const highest = rents[rents.length - 1];
     const label = commercialColumnLabel(columns[index(rentKey)], english);
+    const unit = columns[index(rentKey)].unit;
+    const isMonthly = unit === 'CNY/m2/month';
     const vacant = typeof cell(best, 'vacantArea') === 'number' ? metric(best, 'vacantArea') : undefined;
-    const lead = t(display(best, 'name') + '的' + label + '为 ' + metric(best, rentKey) + (rents.length > 1 ? '，在可比样本中最低' : '') + (vacant ? '，空置面积为 ' + vacant : '') + '。',
-      display(best, 'name') + ' has ' + (rents.length > 1 ? 'the lowest reported ' : 'a reported ') + label.toLowerCase() + ' of ' + metric(best, rentKey) + (vacant ? ', with ' + vacant + ' vacant' : '') + '.');
+    let lead: string;
+    if (rents.length >= 4) {
+      const avg = rents.reduce((sum, item) => sum + item.value, 0) / rents.length;
+      const dailySuffix = isMonthly
+        ? t(`（约 ${number((avg * 12) / 365, true)} 元/㎡/天）`, ` (approx. CNY ${number((avg * 12) / 365, true)}/m²/day)`)
+        : '';
+      const gradeIdx = index('grade');
+      const gradeABuildings = gradeIdx >= 0
+        ? rents.filter(item => {
+            const g = String(cell(item.i, 'grade') ?? '').trim().toUpperCase();
+            return g === 'A' || g === '甲级' || g === 'GRADE A';
+          })
+        : [];
+      const topGradeA = gradeABuildings.slice(0, 2).map(item => {
+        const v = typeof cell(item.i, 'vacantArea') === 'number' ? metric(item.i, 'vacantArea') : undefined;
+        return t(
+          `${display(item.i, 'name')}（${metric(item.i, rentKey)}${v ? `，空置 ${v}` : ''}）`,
+          `${display(item.i, 'name')} (${metric(item.i, rentKey)}${v ? `, ${v} vacant` : ''})`,
+        );
+      });
+      const flagshipNote = topGradeA.length
+        ? t(`其中甲级标的包括${topGradeA.join('、')}；`, `Grade A options include ${topGradeA.join(' and ')}; `)
+        : '';
+      lead = t(
+        `本次共筛选 ${rents.length} 栋有效楼宇，${label}区间 ${number(rents[0].value)}–${number(highest.value)} ${commercialUnitLabel(unit, false)}，样本均值 ${number(avg, true)} ${commercialUnitLabel(unit, false)}${dailySuffix}。${flagshipNote}成本基准最低为${display(best, 'name')}（${metric(best, rentKey)}${vacant ? `，空置 ${vacant}` : ''}）。`,
+        `${rents.length} buildings matched with ${label.toLowerCase()} ranging from ${number(rents[0].value)} to ${number(highest.value)} ${commercialUnitLabel(unit, true)} (mean ${number(avg, true)} ${commercialUnitLabel(unit, true)}${dailySuffix}). ${flagshipNote}${display(best, 'name')} has the lowest reported ${label.toLowerCase()} at ${metric(best, rentKey)}${vacant ? ` (${vacant} vacant)` : ''}.`,
+      );
+    } else {
+      lead = t(display(best, 'name') + '的' + label + '为 ' + metric(best, rentKey) + (rents.length > 1 ? '，在可比样本中最低' : '') + (vacant ? '，空置面积为 ' + vacant : '') + '。',
+        display(best, 'name') + ' has ' + (rents.length > 1 ? 'the lowest reported ' : 'a reported ') + label.toLowerCase() + ' of ' + metric(best, rentKey) + (vacant ? ', with ' + vacant + ' vacant' : '') + '.');
+    }
     return { lead, keys: ['name', rentKey, 'vacantArea', 'vacancy', 'submarket', 'grade', 'totalArea'], chartKey: rentKey,
-      tail: t('先核对同层连续可租面积和交付日，再按相同租期比较报价。全楼空置面积不能直接视为可用整层面积。',
-        'Confirm contiguous space and handover dates, then compare offers over the same term. Building-wide vacancy does not establish floor availability.') };
+      tail: t('建议优先核对目标楼宇的同层连续可租面积、交付标准与免租/装补条款，再按统一租期口径比对总成本。全楼空置面积不直接等同于整层可得面积。',
+        'Confirm contiguous space, handover specifications and rent-free or fit-out incentives, then compare total occupancy cost over the same term. Building-wide vacancy does not establish floor availability.') };
   }
   const key = ['value', 'current', 'vacancy', 'rentChange', 'vacancyChange', 'totalArea', 'area', 'vacantArea', 'rent_value', 'vacancy_value',
     ...columns.map(c => c.key)].find(k => ranked(k).length);
@@ -112,4 +144,63 @@ export function briefInsights({ rows, columns }: Projection, tableId: string, en
   }
   return { lead, chartKey: key, tail: t('核对各期样本覆盖和统计范围，再用同一批楼宇复核变化幅度。缺失值不按零计算。',
     'Check coverage and scope for each period, then compare the same buildings over time. Exclude missing values from the calculation.') };
+}
+
+export type BriefKpi = { label: string; value: string; sub?: string };
+
+export function briefKpis({ rows, columns }: Projection, tableId: string, english: boolean): BriefKpi[] {
+  const t = (zh: string, en: string) => (english ? en : zh);
+  const idx = (key: string) => columns.findIndex(c => c.key === key);
+  const numVals = (key: string) => {
+    const i = idx(key);
+    if (i < 0) return [];
+    return rows.map(r => r[i]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  };
+  if (tableId === 'calculate_lease_economics') {
+    const totals = numVals('totalTermCost');
+    const netRents = numVals('netEffectiveRent');
+    const deltas = numVals('deltaVsFirst');
+    const cards: BriefKpi[] = [];
+    if (rows.length) cards.push({ label: t('对比方案', 'Options'), value: t(`${rows.length} 套`, `${rows.length}`), sub: t('统一租期口径', 'Matched lease term') });
+    if (totals.length) {
+      const min = Math.min(...totals);
+      cards.push({ label: t('最低全期总成本', 'Lowest Total Cost'), value: english ? `CNY ${number(min)}` : `${number(min / 10000, true)} 万元`, sub: t('含基本租金与物业', 'Incl. rent & service charge') });
+    }
+    if (netRents.length) {
+      const minRent = Math.min(...netRents);
+      cards.push({ label: t('最优净有效租金', 'Best Net Effective'), value: english ? `CNY ${number(minRent, true)}` : `${number(minRent, true)} 元/㎡/月`, sub: t(`约 ${number((minRent * 12) / 365, true)} 元/㎡/天`, `~CNY ${number((minRent * 12) / 365, true)}/m²/day`) });
+    }
+    if (deltas.length >= 2) {
+      const spread = Math.max(...deltas) - Math.min(...deltas);
+      if (spread >= 1) cards.push({ label: t('方案最大价差', 'Max Cost Spread'), value: english ? `CNY ${number(spread)}` : `${number(spread / 10000, true)} 万元`, sub: t('全租期可节省空间', 'Potential term saving') });
+    }
+    return cards.slice(0, 4);
+  }
+  const rentKey = ['netEffectiveRent', 'rent', 'ask'].find(key => numVals(key).length > 0);
+  if (rentKey && idx('name') >= 0 && idx('period') < 0) {
+    const rents = numVals(rentKey);
+    const vacants = numVals('vacantArea');
+    const unit = columns[idx(rentKey)].unit;
+    const isMonthly = unit === 'CNY/m2/month';
+    const avg = rents.reduce((a, b) => a + b, 0) / rents.length;
+    const min = Math.min(...rents);
+    const max = Math.max(...rents);
+    const cards: BriefKpi[] = [
+      { label: t('有效标的', 'Matched Buildings'), value: t(`${rows.length} 栋`, `${rows.length}`), sub: t('正式季度数据', 'Formal quarterly data') },
+      { label: t('样本均价', 'Mean Rent'), value: english ? `CNY ${number(avg, true)}` : `${number(avg, true)} 元/㎡/${isMonthly ? '月' : '天'}`,
+        sub: isMonthly ? t(`折合 ${number((avg * 12) / 365, true)} 元/㎡/天`, `~CNY ${number((avg * 12) / 365, true)}/m²/day`) : undefined },
+      { label: t('租金区间', 'Rent Range'), value: `${number(min)}–${number(max)}`, sub: commercialUnitLabel(unit, english) || undefined },
+    ];
+    if (vacants.length) {
+      const totalVacant = vacants.reduce((a, b) => a + b, 0);
+      const maxVacant = Math.max(...vacants);
+      cards.push({
+        label: t('合计空置体量', 'Total Vacancy'),
+        value: totalVacant >= 10000 && !english ? `${number(totalVacant / 10000, true)} 万㎡` : `${number(totalVacant)} m²`,
+        sub: t(`单楼最高 ${number(maxVacant)} ㎡`, `Max ${number(maxVacant)} m²`),
+      });
+    }
+    return cards.slice(0, 4);
+  }
+  return [];
 }

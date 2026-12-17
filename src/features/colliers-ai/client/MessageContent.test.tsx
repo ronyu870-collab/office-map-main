@@ -46,7 +46,7 @@ it('选择列和楼名列一起固定，指标保持可横向滚动', () => {
   expect(within(region).getAllByRole('columnheader')[0]).toHaveClass(styles.stickyCol);
 });
 
-it('导出版本与四个动作同组，切换版本继续遵循可导出范围', () => {
+it('导出版本仅在存在内部差异时显示，快捷复制与点赞直接展示于操作条', () => {
   const output: ToolOutputPayload = {
     status: 'ok', modelAllowed: true, clientExportable: false,
     evidence: [{ evidenceId: 'ev1-' + 'a'.repeat(64), digest: 'b'.repeat(64), sourceVersion: 'fixture', period: null, quality: {} }],
@@ -60,16 +60,18 @@ it('导出版本与四个动作同组，切换版本继续遵循可导出范围'
     ],
   };
   render(<PitchHandoffProvider>
-    <MessageContent message={message} conversationId={ids[0]} streaming={false}
+    <MessageContent message={message} conversationId={ids[0]} streaming={false} confirmed
       onAccessError={() => false} revokedDocuments={new Set()} revokeDocument={vi.fn()} />
   </PitchHandoffProvider>);
 
+  expect(screen.getByRole('button', { name: '复制' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '有用' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '有误' })).toBeVisible();
   const actions = within(screen.getByRole('group', { name: '交付回答' }));
   const version = actions.getByRole('combobox', { name: '导出版本' });
   const excel = actions.getByRole('button', { name: '导出商业 Excel' });
   const pdf = actions.getByRole('button', { name: '导出精美 PDF 简报' });
   expect(version).toHaveValue('client');
-  expect(actions.getByRole('button', { name: '复制发客户' })).toBeEnabled();
   expect(actions.getByRole('link', { name: '一键带入 PPT Studio 做提案' })).toBeVisible();
   expect(excel).toBeDisabled();
   expect(pdf).toBeDisabled();
@@ -154,7 +156,9 @@ it('正文完整连贯在前、底表默认折叠、过滤工程列与空行、�
   expect(screen.queryByText('暂无匹配记录。')).not.toBeInTheDocument();
 
   // Bottom export buttons stay enabled in client edition (bound to market metrics, not trailing non-exportable supply)
+  // And since the active export target has no client-vs-internal difference, the edition selector stays hidden
   const actions = within(screen.getByRole('group', { name: '交付回答' }));
+  expect(actions.queryByRole('combobox', { name: '导出版本' })).not.toBeInTheDocument();
   expect(actions.getByRole('button', { name: '导出商业 Excel' })).toBeEnabled();
   expect(actions.getByRole('button', { name: '导出精美 PDF 简报' })).toBeEnabled();
 

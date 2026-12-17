@@ -659,13 +659,32 @@ async function exportEvidenceFile(data: RequestContext) {
     if (input.format === 'pdf') {
       // Customer documents derive their content exclusively from the refreshed,
       // projected result. Assistant prose can also repeat private brief text.
-      const prose = !clientEdition && turn.evidence.length === 1 && !isBrochureMatrix
+      const prose = !clientEdition && !isBrochureMatrix
         ? turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') : '';
       const chart = fresh?.chart ?? fresh?.charts?.[0];
       const publicEvidence = Boolean(fresh?.evidence.length && [...receipt.evidence, ...fresh.evidence].every(item =>
         item.accessPolicy.classification === 'public' && item.accessPolicy.exportAllowedAtRead
         && item.accessPolicy.externalModel !== 'prohibited'));
-      const heading = (!clientEdition ? chart?.title : undefined) ?? TOOL_LABELS[receipt.name] ?? '选址简报';
+      const rawScope = result.parameters.scope && typeof result.parameters.scope === 'object'
+        ? result.parameters.scope as Record<string, unknown> : undefined;
+      const scopeSubmarkets = Array.isArray(rawScope?.submarkets)
+        ? rawScope.submarkets.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        : [];
+      const scopePrefix = !english && scopeSubmarkets.length > 0 && scopeSubmarkets.length <= 2
+        ? scopeSubmarkets.join(' / ') + ' ' : '';
+      const briefTitles: Readonly<Record<string, string>> = {
+        search_buildings: `${scopePrefix}写字楼选址筛选简报`,
+        compare_buildings: `${scopePrefix}多楼横向对比简报`,
+        rank_buildings: `${scopePrefix}楼宇指标排名简报`,
+        calculate_lease_economics: '全租期租赁成本测算简报',
+        query_market_metrics: `${scopePrefix}办公楼季度行情简报`,
+        query_market_trend: `${scopePrefix}办公楼市场走势简报`,
+        compare_brochure_clauses: '楼书核心条款对比简报',
+      };
+      const heading = (!clientEdition ? chart?.title : undefined)
+        ?? (!english ? briefTitles[receipt.name] : undefined)
+        ?? TOOL_LABELS[receipt.name]
+        ?? '选址简报';
       const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence, english, weekendOnly);
       await finalKnowledgeCheck?.();
       await finalAuthority();
