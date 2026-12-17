@@ -9,7 +9,8 @@ export type AmbientSubwayStation = {
   primaryLine: string;
 };
 
-export const AMBIENT_SUBWAY_STATION_MIN_ZOOM = 13.5;
+export const AMBIENT_SUBWAY_LINE_COLOR_MIN_ZOOM = 13.5;
+export const AMBIENT_SUBWAY_STATION_MIN_ZOOM = 15.6;
 export const AMBIENT_SUBWAY_OVERVIEW_COLOR = '#5e7fa3';
 export const SUBWAY_FOCUS_COLOR = '#003e7e';
 
