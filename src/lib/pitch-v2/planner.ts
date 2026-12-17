@@ -340,14 +340,14 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
     }
   }
 
-  const gradeRank = (grade?: string) => grade === 'P' ? 3 : grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
+  const gradeRank = (grade?: string) => grade === 'P' || grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
   const candidateQuality = (row: PitchBuilding) =>
     Number(row.rentPerSqmDay != null && row.managementFee != null) * 16
     + gradeRank(row.grade) * 4
     + Number(row.effectiveRent != null) + Number(row.vacancyRate != null) + Number(row.vacantArea != null) + Number(row.totalArea != null);
   const add = (rows: PitchBuilding[], relax: boolean) => {
     const ranked = rows.map(row => ({ row, reasons: candidateReasons(row, intent), quality: candidateQuality(row) }))
-      .sort((a, b) => a.reasons.length - b.reasons.length || b.quality - a.quality || (b.row.totalArea ?? 0) - (a.row.totalArea ?? 0));
+      .sort((a, b) => a.reasons.length - b.reasons.length || b.quality - a.quality);
     const pushRow = (row: PitchBuilding, reasons: string[]) => {
       if (selected.length >= desired || alreadySelected(row) || (!relax && reasons.length)) return false;
       selected.push({ ...row, matchStatus: reasons.length ? 'relaxed' : 'matched',

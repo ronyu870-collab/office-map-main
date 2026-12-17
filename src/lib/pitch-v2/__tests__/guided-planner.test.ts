@@ -242,7 +242,7 @@ describe('引导式开场与大纲', () => {
       maxRentPerMonth: 340,
       minAreaSqm: 2600,
     }));
-    expect(plan.candidates.map(row => row.id)).toEqual(['cbd-a2', 'cbd-a1', 'wj-a1']);
+    expect(plan.candidates.map(row => row.id)).toEqual(['cbd-a1', 'cbd-a2', 'wj-a1']);
     expect(plan.slides.some(slide => slide.kind === 'cost-model')).toBe(true);
 
     const chartSlide = plan.slides.find(slide => slide.kind === 'chart-insight')!;
