@@ -1,7 +1,8 @@
-import { Building2, Check, ChartNoAxesCombined, MapPinned, Presentation, ArrowRight, Pencil, Trash2, Copy } from 'lucide-react';
+import { Building2, Check, ChartNoAxesCombined, ChevronDown, MapPinned, PanelsTopLeft, Presentation, ArrowRight, Pencil, Trash2, Copy } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { designSpec, themeIds } from '@/src/lib/shared-intelligence/design/spec';
+import { pitchThemes } from '@/src/lib/pitch-v2/themes';
 import type { PitchDraft, PitchDraftContent } from '@/src/lib/pitch-v2/draft-store';
 import { MAX_PITCH_CANDIDATES, type OutlineBuildingCandidate, type PitchScenario } from '@/src/lib/pitch-v2/outline-types';
 import { MAX_PITCH_BRIEF_LENGTH, cleanPitchText } from '@/src/lib/pitch-v2/intake';
@@ -14,6 +15,7 @@ import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { pitchRequest } from './client';
 import { BriefAttachments } from './BriefAttachments';
 import { SlideFrame } from './SlideFrame';
+import { TemplatePageImage } from './TemplatePicker';
 import { scenarioNames } from './labels';
 import ui from './studio.module.css';
 
@@ -72,6 +74,8 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
   const intent = pitchIntent(draft.prompt);
   const document = !office && markdownSource(draft.prompt,(draft.attachments??[]).flatMap(({text,name})=>text?[{name,text}]:[]));
   const pages = draft.pageCount ?? (document ? 0 : intent.pageCount ?? 12);
+  const selectedTheme = draft.themeId && themeIds.includes(draft.themeId) ? draft.themeId : themeIds[0];
+  const selectedSpec = designSpec.themes[selectedTheme];
   return <div className={ui.start}>
     <h1 id="studio-start-heading" tabIndex={-1}>这次要做什么演示？</h1>
     <form onSubmit={event => { event.preventDefault(); submit(); }}>
@@ -128,16 +132,55 @@ export function StudioStart({ draft, scenario, change, reading, onReading, disab
           {document && <option value={0}>按原稿页数</option>}
             {[...new Set([8,10,12,15,...pages?[pages]:[]])].sort((a,b) => a-b).map(n => <option key={n} value={n}>{n} 页</option>)}
           </select>
-          <div role="group" className={ui.themes} aria-label="主题">
-            {themeIds.map(id => {
-              const theme = designSpec.themes[id];
-              return <button type="button" key={id} title={theme.name} aria-label={theme.name} aria-pressed={(draft.themeId ?? themeIds[0]) === id}
-                onClick={() => change({themeId:id})}><i style={{background:theme.soft, borderColor:theme.accent}}/>{theme.name}</button>;
-            })}
-          </div>
+          <span className={ui.activeThemePill}>
+            <i style={{ background: selectedSpec.soft, borderColor: selectedSpec.accent }} aria-hidden="true" />
+            {selectedSpec.name}
+          </span>
           <button className={ui.primary} disabled={reading || !(draft.prompt.trim() || draft.attachments?.length || draft.pinnedBuildingIds?.length)}>
             {stage ?? (reading ? '正在读取…' : '生成大纲')}<ArrowRight size={17}/></button>
         </div>
+        <section className={ui.themeGallery} aria-label="视觉风格与模板画廊">
+          <div className={ui.themeGalleryHead}>
+            <div>
+              <strong>视觉模板</strong>
+              <span>10 套商办画册与咨询配色体系</span>
+            </div>
+            <details className={ui.themeSampleDrawer}>
+              <summary><PanelsTopLeft size={15} aria-hidden="true" />预览当前封面与正文样张<ChevronDown size={15} aria-hidden="true" /></summary>
+              <div className={ui.themeSamplePair} aria-label={`${selectedSpec.name}封面与正文预览`}>
+                <figure>
+                  <TemplatePageImage theme={selectedTheme} page="cover" alt={`${selectedSpec.name}封面样张`} sizes="(max-width: 760px) 92vw, 44vw" />
+                  <figcaption>封面版式 · {selectedSpec.name}</figcaption>
+                </figure>
+                <figure>
+                  <TemplatePageImage theme={selectedTheme} page="body" alt={`${selectedSpec.name}正文样张`} sizes="(max-width: 760px) 92vw, 44vw" />
+                  <figcaption>正文与数据表格</figcaption>
+                </figure>
+              </div>
+            </details>
+          </div>
+          <div role="group" className={ui.themes} aria-label="主题">
+            {themeIds.map(id => {
+              const theme = designSpec.themes[id];
+              const palette = pitchThemes[id];
+              const activeTheme = selectedTheme === id;
+              return <button type="button" key={id} title={theme.name} aria-label={theme.name} aria-pressed={activeTheme}
+                className={ui.themeCard} onClick={() => change({ themeId: id })}>
+                <span className={ui.themeThumb} aria-hidden="true">
+                  <TemplatePageImage theme={id} page="cover" sizes="(max-width: 760px) 46vw, 220px" />
+                </span>
+                <span className={ui.themeCardMeta}>
+                  <span className={ui.themeSwatches} aria-hidden="true">
+                    {[palette.darkSurface, palette.soft, palette.accent].map((color, idx) =>
+                      <i key={`${id}-${idx}`} style={{ background: color }} />)}
+                  </span>
+                  <span className={ui.themeCardName}>{theme.name}</span>
+                  {activeTheme && <Check size={14} className={ui.themeCardCheck} aria-hidden="true" />}
+                </span>
+              </button>;
+            })}
+          </div>
+        </section>
       </fieldset>
       {stage && <button type="button" onClick={cancel}>取消生成</button>}
       {children}

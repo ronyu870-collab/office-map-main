@@ -740,6 +740,7 @@ function readyForGuidedOfficePage(draft: OutlineSlideDraft, plan: PitchOutlinePl
     }
     case 'comparison': case 'dual-showcase': case 'property-gallery': return buildings.length >= 2;
     case 'spotlight': return buildings.length > 0 && (!draft.buildingId || buildings.some(row => row.id === draft.buildingId));
+    case 'monograph-spread': return buildings.length > 0 && (!draft.buildingId || buildings.some(row => row.id === draft.buildingId));
     case 'positioning-matrix': return buildings.some(row => row.effectiveRent != null && row.vacancyRate != null);
     case 'location-schematic': return buildings.some(row => row.lat !== undefined && row.lng !== undefined);
     default: return false;
@@ -1516,9 +1517,10 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
         draft, model, suggestion)];
     }
     if (guided) {
-      const group = draft.kind === 'spotlight' && boundBuilding ? [boundBuilding] : pageGroups(draft.kind, buildings)[0];
+      const group = (draft.kind === 'spotlight' || draft.kind === 'monograph-spread') && boundBuilding ? [boundBuilding] : pageGroups(draft.kind, buildings)[0];
       const shown = draft.buildingId ? group.find(row => row.id === draft.buildingId) : group[0];
       const page = draft.kind === 'spotlight' && !shown?.photoSrc ? { ...draft, variant: 'data-only' }
+        : draft.kind === 'monograph-spread' && !shown?.photoSrc ? { ...draft, kind: 'spotlight' as const, variant: 'data-only' }
         : (draft.kind === 'dual-showcase' || draft.kind === 'property-gallery') && group.some(row => !row.photoSrc)
           ? { ...draft, kind: 'comparison' as const, variant: 'matrix-table' } : draft;
       const built = buildSlide(page, confirmed, pageGroups(page.kind, group)[0], market, highlights, chapter, model?.copy, suggestion, location, recordMarket);

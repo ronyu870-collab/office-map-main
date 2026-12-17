@@ -139,9 +139,10 @@ it('真实 CSV 的公开团队列进入成稿，空值不移列，私密列及�
   const ports = {} as PitchDataPort;
   const deck = await generateDeckFromOutline(await planPitchOutline(planInput, ports), ports);
   const team = deck.slides.find(slide => slide.id === 'team');
-  expect(team).toMatchObject({ kind: 'key-points', points: expect.arrayContaining([
-    { heading: '林雨', body: '项目经理' }, { heading: '唐沐', body: '合同审核' },
-    { heading: '高青', body: '复核数据 · 分析员' },
+  expect(team).toMatchObject({ kind: 'team-roster', members: expect.arrayContaining([
+    expect.objectContaining({ name: '林雨', title: '项目经理' }),
+    expect.objectContaining({ name: '唐沐', roleTag: '合同审核' }),
+    expect.objectContaining({ name: '高青', title: '分析员', roleTag: '复核数据' }),
   ]) });
   expect(JSON.stringify(deck)).not.toMatch(/王某[甲乙丙]|应排除|待补充/);
 });

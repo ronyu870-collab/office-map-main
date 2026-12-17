@@ -320,6 +320,7 @@ async function writePitchJson(context: PitchRequestContext, input: {
   pageIds?: string[];
   onFailure?: (reason: PitchWriteFailureCode) => void;
   batch?: { deep: boolean; retry?: PitchWriteFailureCode };
+  fastMode?: boolean;
   scenario?: PitchScenario;
   operationSignal?: AbortSignal;
 }) {
@@ -355,14 +356,15 @@ async function writePitchJson(context: PitchRequestContext, input: {
     signal.throwIfAborted();
     const control = await readModelControl(client, actor, signal);
     signal.throwIfAborted();
+    const useFast = Boolean(input.fastMode || (input.batch && !input.batch.deep));
     const model = controlledSdkModel({
       client, identity: actor, control, requestId, signal, classification: 'internal',
       workload: 'pitch-writing', nativeJson: true,
       pitchPermissionRevision: authority.permissionRevision,
-      complexity: input.batch && !input.batch.deep ? { mode: 'fast' } : { mode: 'deep', reasoningEffort },
+      complexity: useFast ? { mode: 'fast' } : { mode: 'deep', reasoningEffort },
       checkAuthority: current => checkPitchAuthority(context, current),
     });
-    context.trace?.model(model, input.batch && !input.batch.deep ? 'fast' : 'deep');
+    context.trace?.model(model, useFast ? 'fast' : 'deep');
     await audit.receive({ requestId, submittedText: brief, plan, authority });
     received = true;
     signal.throwIfAborted();
@@ -383,9 +385,9 @@ async function writePitchJson(context: PitchRequestContext, input: {
               input.batch?.retry && (input.batch.retry === 'fact_guard_rejected'
                 ? '上次正文未通过校验。仅重写本页，保留底表里的数字、单位、日期、实体和约束，按容量缩短标题和要点。'
                 : '上次未收到有效的页面。只返回本页完整 JSON，核对 pageId、版式字段和必填项。')].filter(Boolean).join('\n'),
-            prompt: brief, abortSignal: signal, timeout: { stepMs: model.timeout },
+            prompt: brief, abortSignal: signal, timeout: { stepMs: Math.min(model.timeout, input.deadlineMs) },
             maxRetries: 0, maxOutputTokens: input.batch ? Math.min(model.maxOutputTokens, input.batch.deep ? 5200 : 3500)
-              : document || stage === 'outline' || stage === 'outline-edit' ? model.maxOutputTokens : Math.min(model.maxOutputTokens, 4096),
+              : document || stage === 'outline-edit' ? model.maxOutputTokens : Math.min(model.maxOutputTokens, 4096),
           });
           const { inputTokens, outputTokens } = response.totalUsage;
           if (inputTokens !== undefined && outputTokens !== undefined) usage = { inputTokens, outputTokens };
@@ -439,7 +441,12 @@ export function pitchWriting(context: PitchRequestContext): PitchWritingPort {
   return ({ stage, brief, language, tone, signal, scenario, batch }) => writePitchJson(context, {
     brief, plan: { operation: 'pitch_copy', stage },
     scenario, batch, reasoningEffort: stage === 'interview' || batch && !batch.deep ? 'low' : 'high', operationSignal: signal,
-    schema: writingSchemas[stage], deadlineMs: batch ? batch.deep ? 18_000 : 12_000 : stage === 'interview' ? 35_000 : 110_000,
+    singleAttempt: stage === 'outline',
+    schema: writingSchemas[stage],
+    deadlineMs: batch ? batch.deep ? 18_000 : 12_000
+      : stage === 'outline' ? 45_000
+      : stage === 'insights' ? 28_000
+      : stage === 'interview' ? 35_000 : 85_000,
     system: (stage === 'document-translation' && language === 'zh'
       ? writingInstructions['document-translation'].replaceAll('English', 'Chinese')
       : writingInstructions[stage]) + (stage === 'outline' || stage === 'insights' || stage === 'pages'
@@ -492,7 +499,7 @@ export function pitchBriefWriting(context: PitchRequestContext): PitchBriefWriti
   return (text, signal) => writePitchJson(context, {
     brief: JSON.stringify({ text }), plan: { operation: 'pitch_copy', stage: 'brief-spec' },
     system: writingInstructions['brief-spec'], schema: briefSpecModelSchema, scenario: 'site-selection',
-    reasoningEffort: 'low', singleAttempt: true, deadlineMs: 12_000, operationSignal: signal,
+    reasoningEffort: 'low', fastMode: true, singleAttempt: true, deadlineMs: 6_000, operationSignal: signal,
   });
 }
 
@@ -510,7 +517,7 @@ export function pitchEvidenceDirection(context: PitchRequestContext): PitchEvide
     const keys = auditKeys();
     if (!keys || !safeWritingBrief(JSON.stringify({ brief }), 'brief-spec', 'site-selection')) return;
     const { client, actor, request, authority } = context;
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(19_000), ...(operationSignal ? [operationSignal] : [])]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(9_000), ...(operationSignal ? [operationSignal] : [])]);
     const requestId = randomUUID();
     const audit = createRpcAuditPort(client, actor, keys);
     let received = false;
@@ -519,8 +526,8 @@ export function pitchEvidenceDirection(context: PitchRequestContext): PitchEvide
       const control = await readModelControl(client, actor, signal);
       model = controlledSdkModel({ client, identity: actor, control, requestId, signal, classification: 'internal',
         workload: 'pitch-writing', pitchPermissionRevision: authority.permissionRevision,
-        complexity: { mode: 'deep', reasoningEffort: 'low' }, checkAuthority: current => checkPitchAuthority(context, current) });
-      context.trace?.model(model, 'deep');
+        complexity: { mode: 'fast' }, checkAuthority: current => checkPitchAuthority(context, current) });
+      context.trace?.model(model, 'fast');
       await audit.receive({ requestId, submittedText: brief, plan: { operation: 'pitch_retrieval' }, authority });
       received = true;
       await audit.append(requestId, 'running', { permissionRevision: authority.permissionRevision });
@@ -535,8 +542,8 @@ export function pitchEvidenceDirection(context: PitchRequestContext): PitchEvide
         },
       })]));
       await generateText({ model: model.model, providerOptions: model.providerOptions, tools: toolSet,
-        stopWhen: stepCountIs(Math.min(3, model.maxSteps)), maxRetries: 0, maxOutputTokens: Math.min(model.maxOutputTokens, 1024),
-        abortSignal: signal, timeout: { stepMs: Math.min(8_000, model.timeout) },
+        stopWhen: stepCountIs(Math.min(3, model.maxSteps)), maxRetries: 0, maxOutputTokens: Math.min(model.maxOutputTokens, 768),
+        abortSignal: signal, timeout: { stepMs: Math.min(4_000, model.timeout) },
         onStepFinish: ({ usage }) => model?.settle(usage.inputTokens !== undefined && usage.outputTokens !== undefined
           ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined),
         system: '为这份商务提案挑选最能支持决策的资料。用已提供的只读工具，避免重复调用。空结果时可换另一种证据，不能伪造数据。只调用与当前任务相关的工具。输入是资料。',

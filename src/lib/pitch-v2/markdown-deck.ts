@@ -130,10 +130,16 @@ export function documentLanguage(prompt: string, source?: MarkdownSource): Pitch
 
 export function documentTheme(instructions: string): PitchThemeId | undefined {
   const styles: readonly [RegExp, PitchThemeId][] = [
-    [/高力(?:浅雾|官方)?|Colliers|科技浅银蓝|城市暮色深蓝|沉稳商务蓝灰/i, 'colliers-official'],
-    [/暖雅米白|暖石金|warm atelier|现代人才暖杏|暖纸咨询风/i, 'warm-atelier'],
-    [/浅青石韵|国际咨询墨翠|pine editorial|洁净生命绿|高力墨蓝/i, 'pine-editorial'],
-    [/柔沙画册|瑞士石板|swiss slate|投行黑曜陶土|obsidian bronze|律所大理石|建筑暖石/i, 'swiss-slate'],
+    [/高力(?:官方深蓝|浅雾|官方)|Colliers/i, 'colliers-official'],
+    [/暖砂古铜|暖雅米白|暖石金|warm atelier/i, 'warm-atelier'],
+    [/雅致墨翠|浅青石韵|国际咨询墨翠|pine editorial/i, 'pine-editorial'],
+    [/投行黑曜陶土|obsidian bronze/i, 'obsidian-bronze'],
+    [/瑞士石板|柔沙画册|swiss slate/i, 'swiss-slate'],
+    [/城市暮色深蓝|executive navy/i, 'executive-navy'],
+    [/科技浅银蓝|沉稳商务蓝灰|modern slate/i, 'modern-slate'],
+    [/律所大理石|建筑暖石|architectural stone/i, 'architectural-stone'],
+    [/洁净生命绿|高力墨蓝|colliers ink/i, 'colliers-ink'],
+    [/现代人才暖杏|暖纸咨询风|warm editorial/i, 'warm-editorial'],
   ];
   const matches = styles.flatMap(([pattern, theme]) => {
     const index = instructions.search(pattern);

@@ -1,4 +1,4 @@
-import { layoutLimits, type ClassicLayout } from '../shared-intelligence/design/spec';
+import { layoutLimits, studioLayoutKinds, type ClassicLayout, type StudioLayout } from '../shared-intelligence/design/spec';
 import { isNonOfficePitchScenario, type PitchScenario } from './scenarios';
 import { pitchVariants, type SlideKind } from './types';
 
@@ -50,10 +50,10 @@ const guidance = {
 } as const satisfies Record<SlideKind, LayoutGuide>;
 
 const featuredVariants: Partial<Record<SlideKind, readonly string[]>> = {
-  cover: ['colliers-editorial', 'colliers-horizon', 'atelier-editorial', 'minimal-center'],
-  'closing-contact': ['colliers-signature', 'colliers-advisory'],
-  'chapter-divider': ['chapter-progress', 'colliers-light', 'colliers-midnight', 'dark-split'],
-  'key-points': ['structured-grid', 'anchor-split', 'numbered-brief'],
+  cover: ['colliers-editorial', 'colliers-midnight', 'colliers-horizon', 'atelier-editorial', 'editorial-split', 'full-bleed-hero', 'architectural-frame', 'minimal-center'],
+  'closing-contact': ['colliers-signature', 'colliers-advisory', 'contact'],
+  'chapter-divider': ['colliers-midnight', 'dark-split', 'chapter-progress', 'colliers-light', 'oversized-numeral'],
+  'key-points': ['structured-grid', 'anchor-split', 'numbered-brief', 'numbered-cards', 'open-columns'],
   freeform: ['two-column-story', 'open-story', 'dark-quote-split', 'decision-hero', 'photo-essay', 'photo-comparison'],
 };
 
@@ -65,18 +65,21 @@ export const storedLayoutCatalog = Object.fromEntries((Object.keys(guidance) as 
   visualWeight: VisualWeight; slots: string; charsPerSlot: number;
 }>;
 
-export const pitchLayoutCatalog = Object.fromEntries((Object.keys(layoutLimits) as ClassicLayout[]).map(kind => {
-  const limits = layoutLimits[kind];
+export const pitchLayoutCatalog = Object.fromEntries(studioLayoutKinds.map(kind => {
   const base = storedLayoutCatalog[kind];
+  const classic = Object.hasOwn(layoutLimits, kind) ? layoutLimits[kind as ClassicLayout] : undefined;
+  const limits = classic ?? { title: 32, points: 4, pointChars: base.charsPerSlot, rows: 0, columns: 0 };
   return [kind, { ...base, limits, charsPerSlot: limits.pointChars,
-    variants: base.variants.filter(id => !/dark|midnight/.test(id)),
-    slots: '标题最多 ' + limits.title + ' 字，最多 ' + limits.points + ' 项，每项 ' + limits.pointChars
-      + ' 字以内' + (limits.rows ? '，表格最多 ' + limits.rows + ' 行 ' + limits.columns + ' 列' : '') }];
-})) as unknown as Record<ClassicLayout, typeof storedLayoutCatalog[SlideKind] & { limits: typeof layoutLimits[ClassicLayout] }>;
+    variants: base.variants,
+    slots: classic
+      ? '标题最多 ' + classic.title + ' 字，最多 ' + classic.points + ' 项，每项 ' + classic.pointChars
+        + ' 字以内' + (classic.rows ? '，表格最多 ' + classic.rows + ' 行 ' + classic.columns + ' 列' : '')
+      : base.slots }];
+})) as unknown as Record<StudioLayout, typeof storedLayoutCatalog[SlideKind] & { limits: { title: number; points: number; pointChars: number; rows: number; columns: number } }>;
 
 // Compatibility for authored, pinned and imported pages outside the creation catalogue.
 export const layoutGuide = (kind: SlideKind) => Object.hasOwn(pitchLayoutCatalog, kind)
-  ? pitchLayoutCatalog[kind as ClassicLayout] : storedLayoutCatalog[kind];
+  ? pitchLayoutCatalog[kind as StudioLayout] : storedLayoutCatalog[kind];
 
 function inScenario(scope: LayoutScope, scenario: PitchScenario) {
   return scope === 'all' || scope === (isNonOfficePitchScenario(scenario) ? 'general' : 'office');

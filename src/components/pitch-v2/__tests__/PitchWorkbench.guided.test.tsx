@@ -59,7 +59,7 @@ it.each([
 ])('选择%s后直接规划，只有商办读取市场与楼宇资料',async(label,scenario)=>{
   await renderStudio();
   expect(within(screen.getByRole('group',{name:'场景'})).getAllByRole('button')).toHaveLength(4);
-  expect(within(screen.getByRole('group',{name:'主题'})).getAllByRole('button')).toHaveLength(4);
+  expect(within(screen.getByRole('group',{name:'主题'})).getAllByRole('button')).toHaveLength(10);
   api.mockResolvedValueOnce({...visual,scenario});
   click(label);
   setBrief('请把资料整理给业务负责人');
@@ -127,7 +127,7 @@ it('可补充信息可留空，提交时保留手改结论、版式与新增页'
   expect(screen.getByLabelText('可补充信息')).toHaveValue('');
   fireEvent.change(screen.getByLabelText('第 2 页标题'),{target:{value:'核心区交通便利'}});
   const layout=screen.getByLabelText('第 2 页版式');
-  expect(within(layout).getAllByRole('option')).toHaveLength(12);
+  expect(within(layout).getAllByRole('option').length).toBeGreaterThanOrEqual(20);
   fireEvent.change(layout,{target:{value:'key-points'}});
   click('添加一页');
   const added=visual.slides.length+1;

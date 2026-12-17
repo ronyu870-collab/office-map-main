@@ -13,7 +13,7 @@ import { UNCONFIRMED_GUIDED_COST_INPUT } from '@/src/lib/pitch-v2/cost-model';
 import { inferDirectorProfile } from '@/src/lib/pitch-v2/director-profile';
 import { pitchIntent } from '@/src/lib/pitch-v2/planner';
 import { createSampleSiteSelectionDeck } from '@/src/lib/pitch-v2/sample-deck';
-import { layoutLimits } from '@/src/lib/shared-intelligence/design/spec';
+import { pitchLayoutCatalog } from '@/src/lib/pitch-v2/layout-catalog';
 import { isConsultingDiagramKind, pitchThemeIds, MAX_LEASE_TERM_MONTHS, pitchVariants, type PitchSlide, type SlideKind } from '@/src/lib/pitch-v2/types';
 import { scenarioNames, slideNames, themeNames } from './labels';
 import { pitchRequest } from './client';
@@ -264,7 +264,7 @@ export function OutlineEditor({ personal, plan, onChange, onAdjusting, lockedIds
         </li>;
       })}</ol>
       <div className={styles.add}><select aria-label="新增页类型" value={kind} onChange={e => setKind(e.target.value as SlideKind)}>
-        {Object.entries(slideNames).filter(([key]) => Object.hasOwn(layoutLimits, key) && (!document || isBusinessSlideKind(key as SlideKind)))
+        {Object.entries(slideNames).filter(([key]) => Object.hasOwn(pitchLayoutCatalog, key) && (!document || isBusinessSlideKind(key as SlideKind)))
           .map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="插入位置" value={plan.slides.some(s => s.id === after) ? after : ''} onChange={e => setAfter(e.target.value)}>
           <option value="">放在末尾</option>{plan.slides.map((s, i) => <option value={s.id} key={s.id}>第 {i + 1} 页之后</option>)}</select>

@@ -91,7 +91,7 @@ it.each(pitchThemeIds)('renders %s using its own palette and photographic cover'
   expect(businessCover.marks.flatMap(mark => mark.kind === 'image' && !mark.logo ? [mark.media] : [])).toEqual([
     expect.objectContaining({ src: '/brand/colliers/brand-3d-blue.jpg', alt: expect.stringContaining('几何') }),
   ]);
-  expect(new Set(pitchThemeIds.map(theme => pitchCoverStyles[theme].photo)).size).toBe(4);
+  expect(new Set(pitchThemeIds.map(theme => pitchCoverStyles[theme].photo)).size).toBe(10);
   const output = process.env.PITCH_THEME_OUTPUT;
   if (!output) return;
   const zh = applyPitchTheme({ ...boardBrief('zh'), scenario: base.scenario }, id);

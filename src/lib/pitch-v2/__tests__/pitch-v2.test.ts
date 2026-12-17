@@ -80,9 +80,10 @@ describe('租赁成本', () => {
 });
 
 describe('北京选址样板', () => {
-  it('四套浅色配色与三张代表页', () => {
+  it('十套视觉配色与三张代表页', () => {
     expect(pitchThemeIds).toEqual([
-      'colliers-official', 'warm-atelier', 'pine-editorial', 'swiss-slate',
+      'colliers-official', 'warm-atelier', 'pine-editorial', 'obsidian-bronze', 'swiss-slate',
+      'executive-navy', 'modern-slate', 'architectural-stone', 'colliers-ink', 'warm-editorial',
     ]);
     const sample = createSampleSiteSelectionDeck();
     expect(sample.themeId).toBe('warm-atelier');

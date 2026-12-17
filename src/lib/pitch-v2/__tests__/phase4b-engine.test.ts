@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
-import { layoutLimits, themeIds } from '../../shared-intelligence/design/spec';
+import { studioLayoutKinds, themeIds } from '../../shared-intelligence/design/spec';
 import { pitchChartDataset, pitchOfficeSeries } from '../chart-safety';
 import { cleanChatBrief } from '../brief-spec';
 import { repairPitchSentences, groundedDocumentCopy } from '../copy-guard';
@@ -22,7 +22,7 @@ it('四个新入口兼容五种旧标识，英文一句话直接给出可改大�
   const plan = await planPitchOutline({ prompt: 'Prepare a presentation on induction training.' }, ports);
   expect(plan).toMatchObject({ scenario: 'general-business', language: 'en', optionalHints: expect.any(Array) });
   expect(themeIds).toContain(plan.themeId);
-  expect(plan.slides.every(slide => Object.hasOwn(layoutLimits, slide.kind) && !/\p{Script=Han}/u.test(slide.title))).toBe(true);
+  expect(plan.slides.every(slide => (studioLayoutKinds as readonly string[]).includes(slide.kind) && !/\p{Script=Han}/u.test(slide.title))).toBe(true);
 });
 
 it('只恢复冲突金额，保留同段商业判断和比较词', () => {

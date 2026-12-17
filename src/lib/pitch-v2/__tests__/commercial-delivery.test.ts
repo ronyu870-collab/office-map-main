@@ -174,9 +174,9 @@ it('keeps the public line and drops private multiline copy and unreviewed excerp
   expect(text).not.toMatch(clientCopyPlaceholder);
 });
 
-it('uses the four canvas palettes for printing', async () => {
+it('uses all ten canvas palettes for printing', async () => {
   const themes = Object.keys(pitchThemes) as (keyof typeof pitchThemes)[];
-  expect(themes).toHaveLength(4);
+  expect(themes).toHaveLength(10);
   for (const themeId of themes) {
     const model = { ...deck, themeId };
     const i = slides.findIndex(slide => slide.kind === 'comparison');

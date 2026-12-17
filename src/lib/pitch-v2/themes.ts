@@ -44,33 +44,81 @@ interface PitchTheme extends PitchPalette {
   cover?: PitchPalette;
 }
 
-function palette(id: keyof typeof designSpec.themes): PitchTheme {
-  const colors = designSpec.themes[id];
-  return {
-    ...colors, line: '#D3DAD6', secondary: '#505D5D', positive: '#326950', negative: '#984C40',
-    darkSurface: colors.soft, darkInk: colors.ink, darkMuted: '#475754', darkAccent: colors.accent,
-    highlightSoft: colors.soft, chart: [colors.accent, '#536877', '#8C795F', '#93A29B'],
-  };
-}
-
-const activeThemes = {
-  'colliers-official': palette('colliers-official'), 'warm-atelier': palette('warm-atelier'),
-  'pine-editorial': palette('pine-editorial'), 'swiss-slate': palette('swiss-slate'),
+export const pitchThemes: Record<PitchThemeId, PitchTheme> = {
+  'colliers-official': {
+    ...designSpec.themes['colliers-official'],
+    line: '#D4DFEB', secondary: '#485A70', positive: '#25614C', negative: '#9A4842',
+    darkSurface: '#0D2240', darkInk: '#F7FAFD', darkMuted: '#C9D8EA', darkAccent: '#7DB2E8',
+    highlightSoft: '#DCE9F7', chart: ['#003E7E', '#3A5878', '#788FA6', '#AEBECE'],
+  },
+  'warm-atelier': {
+    ...designSpec.themes['warm-atelier'],
+    line: '#DCD5C9', secondary: '#615C54', positive: '#255A49', negative: '#975549',
+    darkSurface: '#181614', darkInk: '#FAF8F4', darkMuted: '#D6D1C8', darkAccent: '#D7B57E',
+    highlightSoft: '#F0E5D5', chart: ['#9B6B36', '#464038', '#8F8578', '#BFB6A9'],
+  },
+  'pine-editorial': {
+    ...designSpec.themes['pine-editorial'],
+    line: '#D3DCD7', secondary: '#52605A', positive: '#1D5B47', negative: '#955349',
+    darkSurface: '#122923', darkInk: '#F7FAF8', darkMuted: '#C9D7D1', darkAccent: '#9FD4BF',
+    highlightSoft: '#E1EFE9', chart: ['#1D5B47', '#3E4E47', '#7F9088', '#AFBDB5'],
+  },
+  'obsidian-bronze': {
+    ...designSpec.themes['obsidian-bronze'],
+    line: '#D8D1C7', secondary: '#4F5561', positive: '#34634C', negative: '#984B37',
+    darkSurface: '#151618', darkInk: '#F6F4EF', darkMuted: '#CEC8BE', darkAccent: '#D4B47C',
+    highlightSoft: '#EFE3D9', chart: ['#8F4F32', '#3F3B37', '#8F8175', '#B9ABA0'],
+    cover: {
+      canvas: '#151618', surface: '#22211F', soft: '#2B2825', ink: '#F5F2EB',
+      secondary: '#D4C9BE', accent: '#D4B47C', line: '#4E4740',
+    },
+  },
+  'swiss-slate': {
+    ...designSpec.themes['swiss-slate'],
+    line: '#D4D5D1', secondary: '#555A64', positive: '#3F6546', negative: '#9C4A2F',
+    darkSurface: '#1E252B', darkInk: '#F5F6F5', darkMuted: '#C8D0D5', darkAccent: '#DEAA8C',
+    highlightSoft: '#EFE1D8', chart: ['#9C4A2F', '#2E373E', '#838C93', '#B6BDC2'],
+  },
+  'executive-navy': {
+    ...designSpec.themes['executive-navy'],
+    line: '#D6DBE3', secondary: '#515E6F', positive: '#32665B', negative: '#975344',
+    darkSurface: '#142236', darkInk: '#F7F6F2', darkMuted: '#D6DDE6', darkAccent: '#C8B48A',
+    highlightSoft: '#EAE4D6', chart: ['#1B4B7A', '#4D6478', '#8799A8', '#B8C4CD'],
+    cover: {
+      canvas: '#142236', surface: '#1E2E45', soft: '#263852', ink: '#F5F3EE',
+      secondary: '#D6DCE3', accent: '#C8B48A', line: '#42536A',
+    },
+  },
+  'modern-slate': {
+    ...designSpec.themes['modern-slate'],
+    line: '#D5DFEC', secondary: '#536074', positive: '#2D6B5F', negative: '#9B514E',
+    darkSurface: '#152538', darkInk: '#F8FAFD', darkMuted: '#D6E2F0', darkAccent: '#8FC4F0',
+    highlightSoft: '#DDEBF8', chart: ['#0B5598', '#334E68', '#7D96AA', '#B0C2CF'],
+  },
+  'architectural-stone': {
+    ...designSpec.themes['architectural-stone'],
+    line: '#DCD2C5', secondary: '#61564A', positive: '#3D5F4B', negative: '#934F47',
+    darkSurface: '#2A241F', darkInk: '#FCFAF6', darkMuted: '#E2D7C9', darkAccent: '#DFC298',
+    highlightSoft: '#EFE2CE', chart: ['#8C6A3D', '#444542', '#877F75', '#BDB7AB'],
+  },
+  'colliers-ink': {
+    ...designSpec.themes['colliers-ink'],
+    line: '#C8DACD', secondary: '#4F6458', positive: '#276B52', negative: '#9B5950',
+    darkSurface: '#1A3127', darkInk: '#F3F8F4', darkMuted: '#D2E2D6', darkAccent: '#9AD1B3',
+    highlightSoft: '#DFEDE4', chart: ['#276B52', '#354D40', '#7B9587', '#B0C4B5'],
+  },
+  'warm-editorial': {
+    ...designSpec.themes['warm-editorial'],
+    line: '#DFD6C8', secondary: '#63574F', positive: '#47664B', negative: '#9A4D41',
+    darkSurface: '#342A25', darkInk: '#FCFBF8', darkMuted: '#E2D6CB', darkAccent: '#E3C793',
+    highlightSoft: '#F0DFCF', chart: ['#A35834', '#635246', '#A68E7D', '#CBBBAD'],
+  },
 };
-// Non-enumerable aliases let saved decks render without exposing extra themes in pickers.
-export const pitchThemes = Object.defineProperties(activeThemes, {
-  'warm-editorial': { value: activeThemes['warm-atelier'] },
-  'modern-slate': { value: activeThemes['colliers-official'] },
-  'executive-navy': { value: activeThemes['colliers-official'] },
-  'architectural-stone': { value: activeThemes['swiss-slate'] },
-  'obsidian-bronze': { value: activeThemes['swiss-slate'] },
-  'colliers-ink': { value: activeThemes['pine-editorial'] },
-}) as Record<PitchThemeId, PitchTheme>;
 
 export const pitchTypography = {
   fonts: {
     web: fontStack, zh: 'Microsoft YaHei', latin: 'Arial',
-    serifWeb: fontStack, serifZh: 'Microsoft YaHei', serifLatin: 'Calibri',
+    serifWeb: 'Georgia, "Songti SC", "STSong", "Noto Serif SC", serif', serifZh: 'Microsoft YaHei', serifLatin: 'Calibri',
   },
   title: designSpec.title, section: 14, body: designSpec.body, table: 14, caption: 14, footer: 14,
 } as const;
