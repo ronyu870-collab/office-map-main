@@ -29,6 +29,16 @@ import { officialVacancyPercent } from "@/src/lib/quarterly";
 import { mapOptionalNumber } from "@/src/app/map/model/vacancyMetrics";
 import { futureSupplyDate, isPendingFutureSupply } from "@/src/lib/future-supply-status";
 import { MAP_BUILDING_TIER_MIN_ZOOM } from "@/src/app/map/runtime/mapMarkerZoom";
+import {
+  AMBIENT_SUBWAY_OVERVIEW_COLOR,
+  AMBIENT_SUBWAY_STATION_MIN_ZOOM,
+  SUBWAY_FOCUS_COLOR,
+  buildAmbientSubwayStations,
+  filterVisibleAmbientStations,
+  pickMutedSubwayLineColor,
+  type AmbientSubwayStation,
+  type MapBoundsBox,
+} from "@/src/app/map/model/subwayOverlay";
 import { latestFormalMetric } from "@/src/app/map/model/quarterlyFacts";
 import { clearMapReadCache } from "./mapReadCache";
 import { bindBuildingPopup } from "./map/buildingPopup";
@@ -346,6 +356,15 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   private map: any | null = null;
   private initialTilesReady = false;
   private baseMapPointsVisible = false;
+  private ambientSubwayVisible = true;
+  private ambientSubwayFocusLine: string | null = null;
+  private ambientSubwayFocusStation: string | null = null;
+  private ambientSubwayLines: Array<{ name: string; polyline: any }> = [];
+  private ambientSubwayStations: AmbientSubwayStation[] = [];
+  private ambientSubwayStationMarkers: any[] = [];
+  private ambientSubwayLoadVersion = 0;
+  private ambientSubwayViewportHandler: (() => void) | null = null;
+  private ambientSubwayStationClickHandler: ((station: AmbientSubwayStation) => void) | null = null;
   private infoWindow: any | null = null;
   private workspaceDetailHandler: ((detail: WorkspaceBuildingDetail) => void) | null = null;
   private workspaceBuilding: WorkspaceBuilding | null = null;
@@ -385,6 +404,167 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
   }
   private baseMapFeatures(): string[] {
     return this.baseMapPointsVisible ? ['bg', 'road', 'building', 'point'] : ['bg', 'road', 'building'];
+  }
+
+  setAmbientSubwayStationClickHandler(handler: ((station: AmbientSubwayStation) => void) | null): void {
+    this.ambientSubwayStationClickHandler = handler;
+  }
+
+  setAmbientSubwayVisible(visible: boolean): void {
+    this.ambientSubwayVisible = visible;
+    if (!visible) {
+      this._clearAmbientSubwayLayer();
+      return;
+    }
+    void this._ensureAmbientSubwayLayer();
+  }
+
+  private _readMapBoundsBox(): MapBoundsBox | null {
+    const raw = this.map?.getBounds?.();
+    if (!raw) return null;
+    const sw = typeof raw.getSouthWest === 'function' ? raw.getSouthWest() : raw.southwest;
+    const ne = typeof raw.getNorthEast === 'function' ? raw.getNorthEast() : raw.northeast;
+    const west = Number(typeof sw?.getLng === 'function' ? sw.getLng() : sw?.lng);
+    const south = Number(typeof sw?.getLat === 'function' ? sw.getLat() : sw?.lat);
+    const east = Number(typeof ne?.getLng === 'function' ? ne.getLng() : ne?.lng);
+    const north = Number(typeof ne?.getLat === 'function' ? ne.getLat() : ne?.lat);
+    if (![west, south, east, north].every(Number.isFinite)) return null;
+    return { south, west, north, east };
+  }
+
+  private async _ensureAmbientSubwayLayer(): Promise<void> {
+    if (!this.ambientSubwayVisible || !this.AMap || !this.map || this._destroyed) return;
+    if (this.ambientSubwayLines.length > 0) {
+      this._syncAmbientSubwayAppearance();
+      return;
+    }
+    const version = ++this.ambientSubwayLoadVersion;
+    try {
+      const mapData = await this.loadLocalMapData();
+      if (this._destroyed || !this.ambientSubwayVisible || version !== this.ambientSubwayLoadVersion || !this.AMap || !this.map) return;
+      if (this.ambientSubwayLines.length > 0) {
+        this._syncAmbientSubwayAppearance();
+        return;
+      }
+      const polylines: Array<{ name: string; polyline: any }> = [];
+      for (const line of mapData.subways ?? []) {
+        if (!Array.isArray(line.path) || line.path.length < 2) continue;
+        const polyline = new this.AMap.Polyline({
+          path: line.path,
+          strokeColor: AMBIENT_SUBWAY_OVERVIEW_COLOR,
+          strokeWeight: 1.4,
+          strokeOpacity: 0.34,
+          strokeStyle: 'solid',
+          lineJoin: 'round',
+          zIndex: 8,
+          bubble: true,
+          clickable: false,
+        });
+        polylines.push({ name: line.name, polyline });
+      }
+      this.ambientSubwayLines = polylines;
+      this.ambientSubwayStations = buildAmbientSubwayStations(mapData.subways ?? []);
+      if (polylines.length > 0) {
+        this.map.add(polylines.map(item => item.polyline));
+      }
+      if (!this.ambientSubwayViewportHandler) {
+        this.ambientSubwayViewportHandler = () => this._syncAmbientSubwayAppearance();
+        this.map.on?.('zoomend', this.ambientSubwayViewportHandler);
+        this.map.on?.('moveend', this.ambientSubwayViewportHandler);
+      }
+      this._syncAmbientSubwayAppearance();
+    } catch (error) {
+      console.warn('[MapController] 背景地铁图层加载失败:', error);
+    }
+  }
+
+  private _syncAmbientSubwayAppearance(): void {
+    if (!this.map || !this.AMap || !this.ambientSubwayVisible) return;
+    const zoom = Number(this.map.getZoom?.() ?? DEFAULT_MAP_ZOOM);
+    const zoomedIn = zoom >= AMBIENT_SUBWAY_STATION_MIN_ZOOM;
+    const hasFocusLine = Boolean(this.ambientSubwayFocusLine);
+    const hasFocusStation = Boolean(this.ambientSubwayFocusStation);
+
+    for (const item of this.ambientSubwayLines) {
+      if (typeof item.polyline?.setOptions !== 'function') continue;
+      if (hasFocusLine) {
+        item.polyline.setOptions({
+          strokeColor: AMBIENT_SUBWAY_OVERVIEW_COLOR,
+          strokeWeight: 1.1,
+          strokeOpacity: 0.1,
+        });
+      } else if (zoomedIn) {
+        item.polyline.setOptions({
+          strokeColor: pickMutedSubwayLineColor(item.name),
+          strokeWeight: 2.2,
+          strokeOpacity: 0.48,
+        });
+      } else {
+        item.polyline.setOptions({
+          strokeColor: AMBIENT_SUBWAY_OVERVIEW_COLOR,
+          strokeWeight: 1.4,
+          strokeOpacity: 0.34,
+        });
+      }
+    }
+
+    this._clearAmbientSubwayStations();
+    if (!zoomedIn || hasFocusStation || this.ambientSubwayStations.length === 0) return;
+
+    const visible = filterVisibleAmbientStations(
+      this.ambientSubwayStations,
+      this._readMapBoundsBox(),
+      this.ambientSubwayFocusStation,
+    );
+    if (visible.length === 0) return;
+
+    const markers: any[] = [];
+    for (const station of visible) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'map-ambient-subway-station';
+      btn.setAttribute('data-subway-station', station.name);
+      btn.setAttribute('aria-label', `${station.name}地铁站，点击查周边楼宇`);
+      btn.title = `${station.name}（${station.lines.join(' / ')}）· 点击查周边楼宇`;
+      const dot = document.createElement('i');
+      dot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dot);
+      btn.appendChild(document.createTextNode(station.name));
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.ambientSubwayStationClickHandler?.(station);
+      });
+      const marker = new this.AMap.Marker({
+        position: station.center,
+        anchor: 'center',
+        content: btn,
+        zIndex: 18,
+      });
+      markers.push(marker);
+    }
+    this.ambientSubwayStationMarkers = markers;
+    this.map.add(markers);
+  }
+
+  private _clearAmbientSubwayStations(): void {
+    if (this.ambientSubwayStationMarkers.length > 0 && this.map) {
+      this._safeRemove(this.ambientSubwayStationMarkers);
+    }
+    this.ambientSubwayStationMarkers = [];
+  }
+
+  private _clearAmbientSubwayLayer(): void {
+    this.ambientSubwayLoadVersion += 1;
+    this._clearAmbientSubwayStations();
+    if (this.ambientSubwayLines.length > 0 && this.map) {
+      this._safeRemove(this.ambientSubwayLines.map(item => item.polyline));
+    }
+    this.ambientSubwayLines = [];
+    if (this.ambientSubwayViewportHandler && this.map) {
+      this.map.off?.('zoomend', this.ambientSubwayViewportHandler);
+      this.map.off?.('moveend', this.ambientSubwayViewportHandler);
+    }
+    this.ambientSubwayViewportHandler = null;
   }
 
   getWorkspaceSubmarkets(): ReadonlySet<string> { return this.workspaceSubmarkets; }
@@ -1726,13 +1906,16 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
 
       this.subwayPolyline = new this.AMap.Polyline({
         path: subwayData.path,
-        strokeColor: TRANSIT_OVERLAY_COLOR,
-        strokeWeight: 2.5,
-        strokeOpacity: 0.65,
+        strokeColor: SUBWAY_FOCUS_COLOR,
+        strokeWeight: 3.5,
+        strokeOpacity: 0.88,
         strokeStyle: "solid",
         lineJoin: "round",
+        zIndex: 24,
       });
       this.map.add(this.subwayPolyline);
+      this.ambientSubwayFocusLine = subwayData.name;
+      this._syncAmbientSubwayAppearance();
       // Completing an asynchronous layer read does not own the workspace camera.
       if (!this.isWorkspaceActive()) this.map.setFitView([this.subwayPolyline]);
       return subwayData.stations;
@@ -1752,22 +1935,24 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
 
     this.stationMarker = new this.AMap.Marker({
       position: station.center,
-      content: `<div style="width:12px;height:12px;background:${TRANSIT_OVERLAY_COLOR};border:1px solid #f8fafc;border-radius:50%;"></div>`,
+      content: `<div class="map-focus-subway-station"><i aria-hidden="true"></i>${escapeHtml(String(station.name ?? '地铁站'))}</div>`,
       anchor: "center",
       zIndex: 105,
     });
     this.radiusCircle = new this.AMap.Circle({
       center: station.center,
       radius: distanceMeters,
-      strokeColor: TRANSIT_OVERLAY_COLOR,
-      strokeOpacity: 0.35,
-      strokeWeight: 1.5,
+      strokeColor: SUBWAY_FOCUS_COLOR,
+      strokeOpacity: 0.48,
+      strokeWeight: 1.8,
       strokeStyle: "dashed",
-      fillColor: TRANSIT_OVERLAY_COLOR,
+      fillColor: SUBWAY_FOCUS_COLOR,
       fillOpacity: 0.06,
       zIndex: 50,
     });
     this.map.add([this.stationMarker, this.radiusCircle]);
+    this.ambientSubwayFocusStation = String(station.name ?? '') || null;
+    this._syncAmbientSubwayAppearance();
     if (!this.isWorkspaceActive()) this.map.setFitView([this.radiusCircle]);
   }
 
@@ -1782,9 +1967,23 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     this.radiusCircle = null;
   }
 
+  clearSubwayRadiusOnly() {
+    if (this.map) {
+      if (this.stationMarker) this.map.remove(this.stationMarker);
+      if (this.radiusCircle) this.map.remove(this.radiusCircle);
+    }
+    this.stationMarker = null;
+    this.radiusCircle = null;
+    this.ambientSubwayFocusStation = null;
+    this._syncAmbientSubwayAppearance();
+  }
+
   clearSubwayElements() {
     this._subwayRenderVersion += 1;
     this._clearSubwayElementsNow();
+    this.ambientSubwayFocusLine = null;
+    this.ambientSubwayFocusStation = null;
+    this._syncAmbientSubwayAppearance();
   }
 
   calculateDistance(
@@ -2658,6 +2857,8 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
     this.releaseBuildingPopup();
     this.releaseFuturePhotoGallery();
     this.destroyHoverTooltip();
+    this._clearAmbientSubwayLayer();
+    this.ambientSubwayStationClickHandler = null;
     this.clearMap();
     if (isBrowser()) {
       if ((window as any).__colliers_analyzeCompetitors) {
