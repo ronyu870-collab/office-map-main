@@ -130,6 +130,7 @@ export function RolePermissionPanel() {
                         <label className={`inline-flex items-center gap-2 text-[12.5px] ${restricted ? 'cursor-not-allowed text-[#9ca3af]' : 'cursor-pointer text-[#374151]'}`}>
                           <input
                             type="checkbox"
+                            aria-label={row.label}
                             disabled={busy || restricted}
                             checked={checked}
                             onChange={event => void save(page
@@ -146,6 +147,7 @@ export function RolePermissionPanel() {
                       <label className={`inline-flex items-center gap-2 text-[12.5px] ${flags.ai_entry === 'off' ? 'cursor-not-allowed text-[#9ca3af]' : 'cursor-pointer text-[#374151]'}`}>
                         <input
                           type="checkbox"
+                          aria-label={row.label}
                           disabled={busy || flags.ai_entry === 'off'}
                           checked={open}
                           onChange={() => void save({ editorAi: !open })}

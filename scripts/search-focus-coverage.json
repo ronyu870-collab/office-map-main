@@ -710,5 +710,15 @@
     "cases": [
       "连续搜索楼宇时在结果刷新后保留焦点和光标"
     ]
+  },
+  {
+    "id": "admin-role-permission-matrix",
+    "roots": [
+      "src/components/admin/RolePermissionPanel.tsx"
+    ],
+    "file": "src/components/admin/__tests__/RolePermissionPanel.test.tsx",
+    "cases": [
+      "retains checkbox focus while toggling editor capabilities in the permission matrix"
+    ]
   }
 ]

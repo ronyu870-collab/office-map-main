@@ -1004,7 +1004,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
 
         <td className="hidden whitespace-nowrap px-1.5 py-2 text-[12.5px] tabular-nums md:table-cell">
           {assignmentState.status === 'loading' ? (
-            <span className="text-[#9ca3af]">…</span>
+            <span className="text-[#9ca3af]">统计加载中…</span>
           ) : assignmentState.status === 'failed' ? (
             <span className="text-[#9ca3af]">—</span>
           ) : totalCount === 0 ? (
@@ -1016,8 +1016,8 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
               title="点击查看名下楼宇明细"
               className={`rounded px-1.5 -mx-1.5 py-0.5 text-left transition hover:bg-[#eef4fb] ${needsHandover ? 'font-medium text-amber-700' : 'text-[#4b5563]'}`}
             >
-              <span className={`font-medium ${needsHandover ? 'text-amber-700' : 'text-[#111827]'}`}>{stockCount}</span> 存
-              {futureCount > 0 && <span className="ml-0.5 text-[#9ca3af]">/ {futureCount} 未</span>}
+              <span className={`font-medium ${needsHandover ? 'text-amber-700' : 'text-[#111827]'}`}>{stockCount} 个存量</span>
+              {futureCount > 0 && <span className="ml-1 text-[#9ca3af]">/ {futureCount} 未来</span>}
             </button>
           )}
         </td>
@@ -1498,7 +1498,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                   <input
                     value={search}
                     onChange={(event) => changeSearch(event.target.value)}
-                    placeholder="搜索姓名、邮箱、电话、职位"
+                    placeholder="搜索姓名、邮箱、电话或角色"
                     className="h-8 w-full rounded-lg border border-transparent bg-[#f4f6f9] pl-8 pr-2.5 text-[12.5px] text-[#111827] outline-none transition placeholder:text-[#9ca3af] hover:bg-[#eef1f6] focus:border-[#003e7e]/35 focus:bg-white focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                   />
                 </label>
@@ -1530,7 +1530,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
 
           {!loading && !error && assignmentState.status === 'failed' && (
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/80 px-3 py-1 text-xs text-amber-900" role="status">
-              <span>负责楼宇统计暂时加载失败</span>
+              <span>任务统计加载失败</span>
               <Button type="button" variant="secondary" size="sm" className="h-6 text-xs" onClick={() => void fetchAssignmentCounts()}>重试统计</Button>
             </div>
           )}
@@ -1712,7 +1712,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
           <Field label="中文名" field="chinese_name" form={createForm} setForm={setCreateForm} placeholder="例如：张明" />
           <Field label="英文名" field="full_name" form={createForm} setForm={setCreateForm} placeholder="例如：Ming Zhang" />
           <Field label="邮箱 *" field="email" form={createForm} setForm={setCreateForm} required type="email" placeholder="name@colliers.com" />
-          <Field label="手机号 *" field="phone" form={createForm} setForm={setCreateForm} required type="tel" placeholder="11 位数字手机号" />
+          <Field label="手机号 *" field="phone" form={createForm} setForm={setCreateForm} required type="tel" />
           <RoleField form={createForm} setForm={setCreateForm} />
           <GenderField form={createForm} setForm={setCreateForm} />
           <Field label="职位" field="title" form={createForm} setForm={setCreateForm} placeholder="例如：Senior Associate" />
