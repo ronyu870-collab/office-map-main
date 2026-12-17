@@ -41,7 +41,7 @@ import { createCommercialTemplate } from './commercial-templates';
 import { pitchOutlinePlanSchema, type OutlineSlideDraft, type PitchKnowledgeHighlight, type PitchMarketSnapshot, type PitchOutlinePlan } from './outline-types';
 import { advisoryCopy, officePitchContent, pitchModelInstruction, verifiedAdvisoryCopy } from './copy-guard';
 import { pitchSourcePorts, readPitchCandidates, pitchIntent, pitchMarketTargets, pitchSingleBuildingTarget, pitchTopicGuidance, type PitchEngineOptions } from './planner';
-import { pairedMarketObservation, scenarioInsightGuidance, writeScenarioInsights } from './scenario-copy';
+import { pairedMarketObservation, resolveScenarioInsightSlots, writeScenarioInsights } from './scenario-copy';
 import { resolvePitchScenario } from './scenarios';
 import type { PitchBuilding, PitchDataPort } from './server-data';
 import { isConsultingDiagramKind, pitchDeckSchema, type LeaseCostCandidate, type PitchDeck, type PitchMedia, type PitchSlide, type SlideKind } from './types';
@@ -530,14 +530,16 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
             : row.completionYear ? [{ label: '建成年份', value: String(row.completionYear) }] : []),
         ].filter(fact => fact.value !== pending), highlights: [
           ...evidence.flatMap(item => excerptNote(short(item.title, 40), item.excerpt, 115)),
-          row.vacantArea != null && plan.commercialSources && plan.scenario === 'site-selection'
-            ? { heading: pitchCopy(plan.language, '季度空置面积', 'Quarter-end vacancy'),
+          ...(row.vacantArea != null && plan.commercialSources && plan.scenario === 'site-selection'
+            ? [{ heading: pitchCopy(plan.language, '季度空置面积', 'Quarter-end vacancy'),
               body: pitchCopy(plan.language, number.format(row.vacantArea) + ' ㎡，连续楼层和交付时间需向业主确认。',
-                number.format(row.vacantArea) + ' sq m. Confirm contiguous space and handover dates with the landlord.') }
+                number.format(row.vacantArea) + ' sq m. Confirm contiguous space and handover dates with the landlord.') },
+            ...(insight('action') ? [{ heading: pitchCopy(plan.language, '现场核验', 'Site check'), body: insight('action')! }] : [])]
             : plan.scenario === 'landlord-leasing' && row.vacantArea != null
-              ? { heading: '本季招商重点', body: '季度空置面积为 ' + number.format(row.vacantArea) + ' ㎡。先确认可交付的连续楼层，再向扩租客户分批推介。' }
-            : { heading: '现场核验', body: insight('action') ?? '确认连续可租面积、团队与访客动线，并核对可进场日期。' },
-        ], image: photo, ...quarterlyPitchSource([evidence.length && row.provenance === 'official_locked'
+              ? [{ heading: '本季招商重点', body: '季度空置面积为 ' + number.format(row.vacantArea) + ' ㎡。先确认可交付的连续楼层，再向扩租客户分批推介。' },
+              ...(insight('action') ? [{ heading: '定位与核验', body: insight('action')! }] : [])]
+            : [{ heading: '现场核验', body: insight('action') ?? '确认连续可租面积、团队与访客动线，并核对可进场日期。' }]),
+        ].slice(0, 3), image: photo, ...quarterlyPitchSource([evidence.length && row.provenance === 'official_locked'
           ? { ...row, provenance: 'unverified' } : row], plan.language, 'building', sourceNotes(evidence)) };
     }
     case 'comparison':
@@ -1371,7 +1373,9 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
     await outlineReady(confirmed, targets);
     return { evidencePages, stackedPages, location };
   };
-  const modelPromise = writer && !onlySlideId ? writeScenarioInsights(writer, confirmed.scenario, confirmed, buildings, factLedger) : undefined;
+  const insightTargets = resolveScenarioInsightSlots(confirmed.scenario, targets, onlySlideId);
+  const modelPromise = writer && (!onlySlideId || insightTargets.length > 0 || targets.some(slide => Boolean(slide.customTopic && !slide.handoffEvidence && !slide.aiEvidence && !outlineEvidenceTopic(slide))))
+    ? writeScenarioInsights(writer, confirmed.scenario, confirmed, buildings, factLedger, onlySlideId) : undefined;
   const [{ evidencePages, stackedPages, location }, baseWriting, legacyModel] = await Promise.all([
     prepare(),
     needsWriting ? preparePitchPageWriting({ ...pageInput, write: progressive ? undefined : writer }) : undefined,
@@ -1566,7 +1570,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const ledgersByPage = new Map(targets.map(draft => [draft.id, pageLedger(draft)]));
   const streamOfficePages = async () => {
     const written = targets.map(() => Promise.withResolvers<typeof baseWriting>());
-    const insightSlots = Object.keys(scenarioInsightGuidance[confirmed.scenario ?? intent.scenario] ?? {});
+    const insightSlots = resolveScenarioInsightSlots(confirmed.scenario ?? intent.scenario, targets, onlySlideId).map(([key]) => key);
     const streamed = targets.map(async (draft, index) => {
       const writing = await written[index].promise;
       const { position, pending, suggestion } = positions.get(draft.id)!;

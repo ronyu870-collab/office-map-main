@@ -33,7 +33,7 @@ import { pitchRefinePatchPlanSchema } from './refine-patches';
 import { deckEditGuideSchema, type PitchRefineCoordinator } from './refine-coordinator';
 import { pitchRefineEvidenceSelectionSchema, type RefineEvidenceSelection } from './refine-evidence';
 import { sanitizeRefineTurn } from './refine-history';
-import { scenarioInsightGuidance } from './scenario-copy';
+import { isAllowedScenarioInsightSlot } from './scenario-copy';
 import { isNonOfficePitchScenario, pitchScenarioSchema, type PitchScenario } from './scenarios';
 import { checkPitchAuthority, createPitchDataPort } from './server-data';
 import { pitchAuditKeys as auditKeys } from './audit';
@@ -245,7 +245,6 @@ function safeWritingBrief(brief: string, stage: keyof typeof writingSchemas | 'r
   if (!parsed.success) return false;
   scenario ??= pitchScenarioSchema.safeParse(parsed.data.scenario).data;
   const guidance = scenario && !isNonOfficePitchScenario(scenario) ? commercialAdvisory[scenario === 'landlord-leasing' ? 'leasing-agency' : scenario] : undefined;
-  const insightFields = scenario && scenarioInsightGuidance[scenario];
   const safeText = (value: string) => {
     if (hasInvalidPitchPlaceholder(value)) return false;
     const cleaned = cleanPitchModelContacts(pitchWritingSafetyText(value));
@@ -269,9 +268,9 @@ function safeWritingBrief(brief: string, stage: keyof typeof writingSchemas | 'r
     if (stage === 'outline' && key === 'styleReferences') return isPitchReferenceHints(field, scenario);
     if ((stage === 'outline' || stage === 'insights') && key === 'guidance'
       && guidance && JSON.stringify(field) === JSON.stringify(guidance)) return true;
-    if (stage === 'insights' && key === 'slots' && insightFields && field && typeof field === 'object' && !Array.isArray(field)) {
+    if (stage === 'insights' && key === 'slots' && scenario && field && typeof field === 'object' && !Array.isArray(field)) {
       return Object.entries(field).every(([slot, instruction]) =>
-        Object.hasOwn(insightFields, slot) && insightFields[slot] === instruction);
+        isAllowedScenarioInsightSlot(scenario, slot, instruction));
     }
     if (stage === 'interview' && key === 'questions' && Array.isArray(field)) {
       return field.every(question => {

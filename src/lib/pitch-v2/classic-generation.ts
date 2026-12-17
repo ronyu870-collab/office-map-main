@@ -133,13 +133,15 @@ export function siteSelectionPages(plan: PitchOutlinePlan): PitchOutlinePlan {
     || (marketBrief ? !plan.marketSnapshot?.series.length : !plan.candidates.length)
     || plan.slides.length < 4 || plan.slides.some(p => p.locked || p.manualTitle)) return plan;
   const slots = plan.slides.filter(p => !isOutlineSourcePage(p) && !['cover', 'agenda', 'closing-contact'].includes(p.kind));
+  const costs = !plan.handoffEconomics && plan.assumptions.areaSqm > 1 && plan.assumptions.termMonths > 1
+    && plan.candidates.every(row => row.rentPerSqmDay != null && row.managementFee != null);
   // Keep a complete director proposal. Recover the evidence sequence if a generic outline omitted it.
   if (plan.engineMode === 'ai') {
     const supplied = new Set(slots.map(page => page.kind));
-    const covered = marketBrief ? slots.filter(page => page.kind === 'chart-insight').length >= 4
-      : landlord ? supplied.has('spotlight') && supplied.has('comparison') && supplied.has('chart-insight')
-      : supplied.has('comparison') && (plan.handoffEconomics || supplied.has('cost-model'))
-        && plan.candidates.every(row => slots.some(page => page.buildingId === row.id));
+    const covered = marketBrief ? slots.filter(page => page.kind === 'chart-insight').length >= 2
+      : landlord ? supplied.has('spotlight') && (supplied.has('comparison') || supplied.has('chart-insight'))
+      : supplied.has('comparison') && (!costs || plan.handoffEconomics || supplied.has('cost-model'))
+        && (plan.candidates.some(row => slots.some(page => page.buildingId === row.id)) || supplied.has('chart-insight'));
     if (covered || slots.length < 5 || !plan.marketSnapshot?.series.length) return plan;
   }
   const pages: typeof slots = [];
@@ -185,8 +187,6 @@ export function siteSelectionPages(plan: PitchOutlinePlan): PitchOutlinePlan {
     let cursor = 0;
     return { ...plan, slides: plan.slides.map(page => slots.includes(page) ? pages[cursor++] ?? page : page) };
   }
-  const costs = !plan.handoffEconomics && plan.assumptions.areaSqm > 1 && plan.assumptions.termMonths > 1 &&
-    plan.candidates.every(row=>row.rentPerSqmDay!=null && row.managementFee!=null);
   if (slots.length >= 5) add('executive-summary','选址条件与候选楼宇','Requirements and shortlist');
   if (rent && slots.length >= 4) {
     const change = rent.values.at(-1)! - rent.values.at(-2)!;

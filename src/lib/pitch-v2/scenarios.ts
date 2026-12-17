@@ -47,9 +47,13 @@ export function resolvePitchScenario(prompt: string, explicit?: PitchScenario, n
   if (guided && /季度(?:简报|报告|回顾)|quarterly (?:brief|report|review)/i.test(prompt)
     && !/市场|租赁|楼宇|写字楼|商圈|market|leasing|office|submarket/i.test(prompt))
     return 'general-business';
-  if (/季度(?:市场)?(?:简报|研报|报告|回顾|行情)|市场季报|(?:写字楼|办公楼|商圈)(?:市场|行情|季报|租金走势)|quarterly (?:market |office )?(?:brief|report|review)|\boffice market\b/i.test(prompt))
+  const explicitSiteSelection = /选址(?:比选|方案|提案|建议|评估|决策)?|看楼|候选楼|换签|(?:升级|原商圈)?搬迁|扩租|退租|续租(?:与|还是|或)搬迁|\bsite selection\b|\boffice relocation\b|\bbuilding shortlist\b/i.test(prompt);
+  const explicitLandlord = /招商|业主提案|招租策略|去化方案|代理提案|业主汇报|招租推广|租赁代理|leasing agency|landlord (?:pitch|mandate)/i.test(prompt);
+  const explicitQuarterlyReport = /(?:做|写|制作|生成|准备|输出|一份|一套|本季|季度).{0,10}(?:季度(?:市场)?(?:简报|研报|报告|回顾)|市场季报|写字楼(?:市场)?季报)|^(?:北京)?(?:甲级)?写字楼(?:季度)?(?:市场)?(?:简报|研报|报告|回顾|行情)|quarterly (?:market |office )?(?:brief|report|review)/i.test(prompt);
+  if (/季度(?:市场)?(?:简报|研报|报告|回顾|行情)|市场季报|(?:写字楼|办公楼|商圈)(?:市场|行情|季报|租金走势)|quarterly (?:market |office )?(?:brief|report|review)|\boffice market\b/i.test(prompt)
+    && (explicitQuarterlyReport || !explicitSiteSelection && !explicitLandlord))
     return 'quarterly-brief';
-  if (/招商|业主提案|招租策略|去化方案|代理提案|业主汇报|招租推广|租赁代理|leasing agency|landlord (?:pitch|mandate)/i.test(prompt))
+  if (explicitLandlord)
     return 'landlord-leasing';
   if (!document && !officeIntent && generalTopic.test(prompt)) return 'general-business';
   if (namedBuilding || /单楼|单个楼宇|一栋(?:楼|写字楼)|单栋|项目推介|single-building|building proposal/i.test(prompt))
