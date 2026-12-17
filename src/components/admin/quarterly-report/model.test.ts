@@ -140,4 +140,19 @@ describe('source-specific historical vacancy units', () => {
     );
     expect(rows.map(r => r.id)).toEqual(['f-normal', 'f-exempt-sub']);
   });
+
+  it('excludes exempt stock buildings from stockSummary unless they already have a submission in the period', () => {
+    const report = buildReport(fixture({
+      buildings: [
+        { id: 'one', name: '常规存量楼', grade: 'A', submarket: 'CBD', is_active: true, project_type: 'stock', tracking_scope: 'tracked', quarterly_reporting_enabled: true },
+        { id: 'exempt-none', name: '四季青免填楼', grade: 'BP', submarket: '四季青', is_active: true, project_type: 'stock', tracking_scope: 'tracked', quarterly_reporting_enabled: false },
+        { id: 'exempt-sub', name: '玉渊潭已填楼', grade: 'B', submarket: '玉渊潭', is_active: true, project_type: 'stock', tracking_scope: 'tracked', quarterly_reporting_enabled: false },
+      ],
+      submissions: [
+        submission({ id: 's-exempt', building_id: 'exempt-sub' }),
+      ],
+      previousMetrics: [],
+    }));
+    expect(report.stockSummary.map(r => r.buildingId).sort()).toEqual(['exempt-sub', 'one']);
+  });
 });

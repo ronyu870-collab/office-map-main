@@ -1,199 +1,1290 @@
 'use client'
 
 import * as React from 'react'
+import { AlertCircle, AlertTriangle, CheckCircle2, Download, RotateCcw } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { adminSubmission } from '@/src/services/adminSubmission'
 import { useSystemConfig } from '@/src/lib/system-config/client'
+import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
 import { baselineComparator } from '@/src/lib/buildings/baselineSort'
+import { draftEntries } from '@/src/components/admin/submissionReliability'
+import { exportUnifiedQuarterlyWorkbook } from '@/src/components/admin/quarterly-report/exportQuarterlyWorkbook'
 import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
 import { quarterlyPresentation } from '../quarterlyPresentation'
+import { formatShanghaiDateTime } from '../quarterlyPeriodStatus'
 import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
 
-const management='/admin?section=submissions'
-const tabs={GradeA:'甲级',GradeB:'乙级',BP:'产业园'}
-type Tab=keyof typeof tabs
-export function categoryForGrade(grade:unknown):Tab {
-  const value=String(grade??'').trim().toUpperCase()
-  return value.includes('BP')||value==='BUSINESS PARK'?'BP':value.startsWith('B')?'GradeB':'GradeA'
+const management = '/admin?section=submissions'
+const tabs = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' } as const
+type Tab = keyof typeof tabs
+const TAB_KEYS: readonly Tab[] = ['GradeA', 'GradeB', 'BP']
+
+export function categoryForGrade(grade: unknown): Tab {
+  const value = String(grade ?? '').trim().toUpperCase()
+  return value.includes('BP') || value === 'BUSINESS PARK' ? 'BP' : value.startsWith('B') ? 'GradeB' : 'GradeA'
 }
 
-export const draftFields=[...BATCH_COLUMNS,{field:'qOwner',label:'业主'},{field:'qPropMan',label:'物业公司'}]
-export function formalDraft(row:Record<string,unknown>):QuarterlyDraftRow {
-  const draft:QuarterlyDraftRow=restoreQuarterlyNotes(String(row.notes??''))
-  for (const [field,column] of Object.entries({qQuote:'asking_rent',qProp:'management_fee',qFace:'face_rent',qFree:'rent_free_period',qVacArea:'vacant_area',qOwner:'owner',qPropMan:'property_management'}))
-    draft[field]=String(row[column]??'')
+export const draftFields = [...BATCH_COLUMNS, { field: 'qOwner', label: '业主' }, { field: 'qPropMan', label: '物业公司' }]
+export function formalDraft(row: Record<string, unknown>): QuarterlyDraftRow {
+  const draft: QuarterlyDraftRow = restoreQuarterlyNotes(String(row.notes ?? ''))
+  for (const [field, column] of Object.entries({
+    qQuote: 'asking_rent',
+    qProp: 'management_fee',
+    qFace: 'face_rent',
+    qFree: 'rent_free_period',
+    qVacArea: 'vacant_area',
+    qOwner: 'owner',
+    qPropMan: 'property_management',
+  })) {
+    draft[field] = String(row[column] ?? '')
+  }
   return draft
 }
 
-export function AdminScope({all=false}:{all?:boolean}) {
-  return <nav aria-label="填报范围" className="flex flex-wrap items-center gap-x-3 border-t border-slate-200 bg-white px-3 text-sm sm:px-5">
-    <a href="/update?mode=mine" aria-current={!all?'page':undefined} className="py-3 aria-current:font-semibold aria-current:text-[#003e7e]">我的楼宇</a>
-    <a href="/update?mode=all" aria-current={all?'page':undefined} className="py-3 aria-current:font-semibold aria-current:text-[#003e7e]">全部楼宇</a>
-    <a href={management} className="ml-auto py-3 font-medium text-[#003e7e]">进入填报管理 →</a>
-  </nav>
+export function AdminScope({ all = false, year, quarter }: { all?: boolean; year?: number; quarter?: number }) {
+  const config = useSystemConfig()
+  const [exporting, setExporting] = React.useState(false)
+  const [exportError, setExportError] = React.useState('')
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  async function handleExport() {
+    if (!year || !quarter || exporting) return
+    setExporting(true)
+    setExportError('')
+    try {
+      await exportUnifiedQuarterlyWorkbook({
+        period: { year, quarter },
+        config,
+        isCurrent: () => mounted.current,
+      })
+    } catch (cause) {
+      if (mounted.current) {
+        setExportError(cause instanceof Error ? cause.message : '导出失败，请重试')
+      }
+    } finally {
+      if (mounted.current) setExporting(false)
+    }
+  }
+
+  return (
+    <div className="border-t border-slate-200 bg-white">
+      <nav aria-label="填报范围" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 text-sm sm:px-5">
+        <a
+          href="/update?mode=mine"
+          aria-current={!all ? 'page' : undefined}
+          className="border-b-2 border-transparent py-2.5 text-slate-600 transition-colors hover:text-[#003e7e] aria-current:border-[#003e7e] aria-current:font-semibold aria-current:text-[#003e7e]"
+        >
+          我的楼宇
+        </a>
+        <a
+          href="/update?mode=all"
+          aria-current={all ? 'page' : undefined}
+          className="border-b-2 border-transparent py-2.5 text-slate-600 transition-colors hover:text-[#003e7e] aria-current:border-[#003e7e] aria-current:font-semibold aria-current:text-[#003e7e]"
+        >
+          全部楼宇
+        </a>
+        <div className="ml-auto flex flex-wrap items-center gap-3 py-1.5">
+          {year && quarter ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={exporting}
+              onClick={() => void handleExport()}
+              className="gap-1.5"
+            >
+              {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
+              {exporting ? '正在导出…' : '导出季度总表 (.xlsx)'}
+            </Button>
+          ) : null}
+          <a href={management} className="py-1 font-medium text-[#003e7e] hover:underline">
+            进入填报管理 →
+          </a>
+        </div>
+      </nav>
+      {exportError ? (
+        <p role="alert" className="border-t border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700 sm:px-5">
+          导出失败：{exportError}
+        </p>
+      ) : null}
+    </div>
+  )
 }
 
-type Project={sort_order?:number|null;id:string;name:string;grade:string;submarket:string;total_area:number;owner:string;property_management:string}
-type Row=Project & {prior?:Formal;future:boolean;tab:Tab;key:string;assigned:string;baseline:QuarterlyDraftRow;expected:string|null}
-type Snapshot={projects:{id:string;owners:string[]}[];people:{id:string;name:string}[]}
-type Formal=Record<string,unknown>&{id:string;building_id:string;future_supply_id:string;total_area:number}
-async function readScope(year:number,quarter:number,future:boolean):Promise<Row[]> {
-  const [projects,formal,scope]=await Promise.all([
-    readQuarterlyPages<Project>((from,to)=>(future
-      ?supabase.from('future_supplies').select('id,name,grade,submarket,total_area,owner,property_management').not('is_entered_market','is',true).eq('quarterly_reporting_enabled',true)
-      :supabase.from('buildings').select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management').eq('is_active',true).eq('project_type','stock').eq('tracking_scope','tracked').eq('quarterly_reporting_enabled',true)
-    ).order('id').range(from,to)),
-    readQuarterlyPages<Formal>((from,to)=>supabase.from(future?'future_supply_submissions':'quarterly_submissions')
-      .select('*').eq('record_year',year).eq('record_quarter',quarter).order('created_at',{ascending:false}).order('id',{ascending:false}).range(from,to)),
-    supabase.rpc('project_assignment_snapshot_v1',{p_kind:future?'future':'stock',p_year:year,p_quarter:quarter}),
+type Project = {
+  sort_order?: number | null
+  id: string
+  name: string
+  grade: string
+  submarket: string
+  total_area: number
+  owner: string
+  property_management: string
+  launch_year?: string | number | null
+  launch_quarter?: string | null
+}
+type Formal = Record<string, unknown> & {
+  id: string
+  building_id?: string
+  future_supply_id?: string
+  total_area?: number | string | null
+  created_at?: string
+  actual_operator_name?: string | null
+  user_name?: string | null
+  submission_source?: string | null
+}
+type PriorMetric = Record<string, unknown> & {
+  building_id: string
+  total_area?: number | string | null
+  asking_rent?: number | string | null
+  management_fee?: number | string | null
+  face_rent?: number | string | null
+  rent_free_period?: number | string | null
+  net_effective_rent?: number | string | null
+  vacant_area?: number | string | null
+  vacancy_rate?: number | string | null
+}
+type Snapshot = { projects: { id: string; owners: string[] }[]; people: { id: string; name: string }[] }
+type StatusKind = 'submitted' | 'draft' | 'untouched'
+
+type Row = Project & {
+  prior?: Formal
+  priorMetric?: PriorMetric | null
+  future: boolean
+  tab: Tab
+  key: string
+  assigned: string
+  assignedIds: string[]
+  status: StatusKind
+  baseline: QuarterlyDraftRow
+  expected: string | null
+  lastOperator: string
+  lastSubmittedAt: string
+  isAdminOverride: boolean
+}
+
+const STATUS_META: Record<StatusKind, { label: string; className: string }> = {
+  submitted: { label: '已提交', className: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  draft: { label: '有草稿', className: 'bg-amber-50 text-amber-800 border-amber-200' },
+  untouched: { label: '未填', className: 'bg-slate-100 text-slate-600 border-slate-200' },
+}
+
+const mobileQuery = '(max-width: 767px)'
+function subscribeMobile(notify: () => void) {
+  const media = typeof window !== 'undefined' ? window.matchMedia?.(mobileQuery) : undefined
+  media?.addEventListener?.('change', notify)
+  return () => media?.removeEventListener?.('change', notify)
+}
+const getIsMobile = () => (typeof window !== 'undefined' ? window.matchMedia?.(mobileQuery)?.matches ?? false : false)
+
+function parseNum(value: unknown): number | null {
+  if (value === null || value === undefined || String(value).trim() === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function vacancyRatioToPercent(value: unknown): number | null {
+  const n = parseNum(value)
+  if (n === null) return null
+  return n <= 1 ? n * 100 : n
+}
+
+async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; people: { id: string; name: string }[] }> {
+  const lastYear = quarter === 1 ? year - 1 : year
+  const lastQuarter = quarter === 1 ? 4 : quarter - 1
+
+  const [
+    stockProjects,
+    futureProjects,
+    stockFormal,
+    futureFormal,
+    stockScope,
+    futureScope,
+    priorMetricsResult,
+    draftRowsResult,
+  ] = await Promise.all([
+    readQuarterlyPages<Project>((from, to) =>
+      supabase
+        .from('buildings')
+        .select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management')
+        .eq('is_active', true)
+        .eq('project_type', 'stock')
+        .eq('tracking_scope', 'tracked')
+        .eq('quarterly_reporting_enabled', true)
+        .order('id')
+        .range(from, to),
+    ),
+    readQuarterlyPages<Project>((from, to) =>
+      supabase
+        .from('future_supplies')
+        .select('id,name,grade,submarket,total_area,owner,property_management,launch_year,launch_quarter')
+        .not('is_entered_market', 'is', true)
+        .eq('quarterly_reporting_enabled', true)
+        .order('id')
+        .range(from, to),
+    ),
+    readQuarterlyPages<Formal>((from, to) =>
+      supabase
+        .from('quarterly_submissions')
+        .select('*')
+        .eq('record_year', year)
+        .eq('record_quarter', quarter)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to),
+    ),
+    readQuarterlyPages<Formal>((from, to) =>
+      supabase
+        .from('future_supply_submissions')
+        .select('*')
+        .eq('record_year', year)
+        .eq('record_quarter', quarter)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to),
+    ),
+    supabase.rpc('project_assignment_snapshot_v1', { p_kind: 'stock', p_year: year, p_quarter: quarter }),
+    supabase.rpc('project_assignment_snapshot_v1', { p_kind: 'future', p_year: year, p_quarter: quarter }),
+    readQuarterlyPages<PriorMetric>((from, to) =>
+      supabase
+        .from('building_metrics')
+        .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
+        .eq('record_year', lastYear)
+        .eq('record_quarter', lastQuarter)
+        .order('building_id')
+        .range(from, to),
+    ).catch(() => [] as PriorMetric[]),
+    readQuarterlyPages<{ user_id: string; draft_data: unknown }>((from, to) =>
+      supabase
+        .from('update_drafts')
+        .select('user_id,draft_data')
+        .eq('record_year', year)
+        .eq('record_quarter', quarter)
+        .order('updated_at', { ascending: false })
+        .order('id')
+        .range(from, to),
+    ).catch(() => [] as { user_id: string; draft_data: unknown }[]),
   ])
-  if (scope.error||!scope.data) throw new Error('分配信息读取失败')
-  const {people,projects:assignments}=scope.data as Snapshot
-  const names=new Map(people.map(p=>[p.id,p.name]))
-  const byId=new Map(assignments.map(a=>[a.id,a.owners.map(id=>names.get(id)).filter(Boolean).join('、')]))
-  const last=new Map(formal.reverse().map(r=>[future?r.future_supply_id:r.building_id,r]))
-  return projects.map(project=>{
-    const prior=last.get(project.id)
-    return {...project,prior,future,tab:categoryForGrade(project.grade),key:(future?'future:':'stock:')+project.id,
-      assigned:byId.get(project.id)||'未分配',baseline:formalDraft(prior??project),expected:prior?.id??null,
-      total_area:Number(prior?.total_area && Number(prior.total_area)>0 ? prior.total_area : project.total_area)}
-  })
+
+  if (stockScope.error || !stockScope.data || futureScope.error || !futureScope.data) {
+    throw new Error('分配信息读取失败')
+  }
+
+  const stockSnap = stockScope.data as Snapshot
+  const futureSnap = futureScope.data as Snapshot
+  const peopleMap = new Map<string, string>()
+  for (const p of [...(stockSnap.people ?? []), ...(futureSnap.people ?? [])]) {
+    if (p.id && p.name) peopleMap.set(p.id, p.name)
+  }
+
+  const priorMetricMap = new Map<string, PriorMetric>()
+  for (const m of priorMetricsResult) {
+    if (m.building_id && !priorMetricMap.has(m.building_id)) priorMetricMap.set(m.building_id, m)
+  }
+
+  const draftSet = new Set<string>()
+  for (const d of draftRowsResult) {
+    for (const entry of draftEntries(d.draft_data)) {
+      draftSet.add(`${entry.kind === 'future' ? 'future' : 'stock'}:${entry.id}`)
+    }
+  }
+
+  const buildRows = (projects: Project[], formal: Formal[], snap: Snapshot, future: boolean): Row[] => {
+    const ownersById = new Map<string, string[]>(snap.projects.map(a => [a.id, a.owners]))
+    const last = new Map<string, Formal>()
+    for (const r of [...formal].reverse()) {
+      const pid = future ? r.future_supply_id : r.building_id
+      if (pid) last.set(pid, r)
+    }
+    return projects.map(project => {
+      const prior = last.get(project.id)
+      const priorMetric = future ? null : priorMetricMap.get(project.id) ?? null
+      const assignedIds = ownersById.get(project.id) ?? []
+      const assigned = assignedIds.map(id => peopleMap.get(id)).filter(Boolean).join('、') || '未分配'
+      const key = (future ? 'future:' : 'stock:') + project.id
+      const status: StatusKind = prior ? 'submitted' : draftSet.has(key) ? 'draft' : 'untouched'
+      const areaCandidates = [
+        parseNum(prior?.total_area),
+        parseNum(priorMetric?.total_area),
+        parseNum(project.total_area),
+      ]
+      const totalArea = areaCandidates.find((v): v is number => v !== null && v > 0) ?? 0
+      return {
+        ...project,
+        prior,
+        priorMetric,
+        future,
+        tab: categoryForGrade(project.grade),
+        key,
+        assigned,
+        assignedIds,
+        status,
+        baseline: formalDraft(prior ?? project),
+        expected: prior?.id ?? null,
+        total_area: totalArea,
+        lastOperator: prior ? String(prior.actual_operator_name || prior.user_name || '') : '',
+        lastSubmittedAt: prior?.created_at ? String(prior.created_at) : '',
+        isAdminOverride: prior?.submission_source === 'admin_override',
+      }
+    })
+  }
+
+  const rows = [
+    ...buildRows(stockProjects, stockFormal, stockSnap, false),
+    ...buildRows(futureProjects, futureFormal, futureSnap, true),
+  ]
+  const people = [...peopleMap.entries()]
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  return { rows, people }
 }
 
-interface Props {year:number;quarter:number;actorId:string;target:string|null;returnTo:string|null;lag:boolean}
-export function AdminQuarterlyEditor({year,quarter,actorId,target,returnTo,lag}:Props) {
+interface Props {
+  year: number
+  quarter: number
+  actorId: string
+  target: string | null
+  returnTo: string | null
+  lag: boolean
+}
+
+export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo, lag }: Props) {
   useDocumentTitle(`${year} Q${quarter} 全量填报`)
-  const orders=useSystemConfig().submarket_order
-  const [rows,setRows]=React.useState<Row[]>()
-  const [tab,setTab]=React.useState<Tab>('GradeA')
-  const [query,setQuery]=React.useState('')
-  const [edits,setEdits]=React.useState<Record<string,QuarterlyDraftRow>>({})
-  const [confirm,setConfirm]=React.useState(false)
-  const [reason,setReason]=React.useState('')
-  const [busy,setBusy]=React.useState(false)
-  const [error,setError]=React.useState('')
-  const [saved,setSaved]=React.useState(0)
-  const [reload,setReload]=React.useState(0)
-  const pending=React.useRef<{body:string;key:string}|null>(null)
-  const back=returnTo?.startsWith('/admin?') && new URLSearchParams(returnTo.slice(7)).get('section')==='submissions'?returnTo:management
-  React.useEffect(()=>{
-    let alive=true
-    Promise.all([readScope(year,quarter,false),readScope(year,quarter,true)]).then(groups=>{
-      if (!alive) return
-      const projects=groups.flat()
-      const focused=projects.find(r=>r.id===target)
-      if (target&&!focused) setError('当前季度找不到该在跟项目，请核对分配范围。')
-      if (!reload) setTab(focused?.tab??projects.find(r=>r.tab==='GradeA')?.tab??projects[0]?.tab??'GradeA')
-      setRows(projects)
-    }).catch(()=>{if (alive) setError('无法读取全部项目，请刷新重试。')})
-    return ()=>{alive=false}
-  },[year,quarter,target,reload])
-  React.useEffect(()=>{
-    if (!target) return
-    const item=document.getElementById('project-'+target)
-    const viewport=item?.parentElement
-    if (!item || !viewport) return
-    // Scroll only the project list. Scrolling its ancestors can hide the fixed workspace header.
-    const box=item.getBoundingClientRect()
-    viewport.scrollTop+=box.top-viewport.getBoundingClientRect().top-(viewport.clientHeight-box.height)/2
-  },[rows,target])
-  const dirty=Object.keys(edits).length
-  React.useEffect(()=>{
+  const config = useSystemConfig()
+  const orders = config.submarket_order
+  const limits = config.anomaly_thresholds
+  const isMobile = React.useSyncExternalStore(subscribeMobile, getIsMobile, () => false)
+
+  const lastYear = quarter === 1 ? year - 1 : year
+  const lastQuarter = quarter === 1 ? 4 : quarter - 1
+
+  const [rows, setRows] = React.useState<Row[]>()
+  const [people, setPeople] = React.useState<{ id: string; name: string }[]>([])
+  const [tab, setTab] = React.useState<Tab>('GradeA')
+  const [query, setQuery] = React.useState('')
+  const [submarketFilter, setSubmarketFilter] = React.useState('')
+  const [ownerFilter, setOwnerFilter] = React.useState('')
+  const [statusFilter, setStatusFilter] = React.useState('')
+  const [anomalyOnly, setAnomalyOnly] = React.useState(false)
+  const [editedOnly, setEditedOnly] = React.useState(false)
+  const [edits, setEdits] = React.useState<Record<string, QuarterlyDraftRow>>({})
+  const [confirm, setConfirm] = React.useState(false)
+  const [reason, setReason] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const [saved, setSaved] = React.useState(0)
+  const [reload, setReload] = React.useState(0)
+  const pending = React.useRef<Map<string, { body: string; key: string }>>(new Map())
+
+  const back =
+    returnTo?.startsWith('/admin?') && new URLSearchParams(returnTo.slice(7)).get('section') === 'submissions'
+      ? returnTo
+      : management
+
+  React.useEffect(() => {
+    let alive = true
+    readScope(year, quarter)
+      .then(({ rows: loadedRows, people: loadedPeople }) => {
+        if (!alive) return
+        const focused = target ? loadedRows.find(r => r.id === target) : undefined
+        if (target && !focused) setError('当前季度找不到该在跟项目，请核对分配范围。')
+        if (!reload) {
+          setTab(focused?.tab ?? loadedRows.find(r => r.tab === 'GradeA')?.tab ?? loadedRows[0]?.tab ?? 'GradeA')
+        }
+        setRows(loadedRows)
+        setPeople(loadedPeople)
+      })
+      .catch(() => {
+        if (alive) setError('无法读取全部项目，请刷新重试。')
+      })
+    return () => { alive = false }
+  }, [year, quarter, target, reload])
+
+  React.useEffect(() => {
+    if (!target || !rows) return
+    const item = document.getElementById('project-' + target)
+    item?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+  }, [rows, target, tab])
+
+  const dirty = Object.keys(edits).length
+  React.useEffect(() => {
     if (!dirty) return
-    const guard=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue=''}
-    window.addEventListener('beforeunload',guard)
-    return ()=>window.removeEventListener('beforeunload',guard)
-  },[dirty])
-  const visible=(rows??[]).filter(r=>r.tab===tab&&[r.name,r.submarket,r.assigned].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-    .sort(baselineComparator(orders))
-  const changed=(rows??[]).filter(r=>edits[r.key])
-  const label='仅提交已修改的 '+dirty+' 栋'
-  const payload=(r:Row,draft:QuarterlyDraftRow)=>buildQuarterlySubmissionPayload(draft,{userId:null,userName:'',year,quarter,totalArea:r.total_area})
-  function patch(r:Row) {
-    const edited=payload(r,edits[r.key])
-    const original=payload(r,r.baseline)
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', guard)
+    return () => window.removeEventListener('beforeunload', guard)
+  }, [dirty])
+
+  const evaluateRow = React.useCallback(
+    (r: Row) => {
+      const draft = edits[r.key] ?? r.baseline
+      const presentation = quarterlyPresentation(draft, r.total_area, r.priorMetric, r.future)
+      const issues = getQuarterlyRowIssues(draft, r.total_area)
+      const hardErrors = issues.filter(i => i.severity === 'error')
+
+      const currFace = parseNum(draft.qFace)
+      const currFree = parseNum(draft.qFree)
+      const currNet = currFace !== null && currFace >= 0 && currFree !== null && currFree >= 0 && currFree <= 36
+        ? (currFace * (36 - currFree)) / 36
+        : null
+      const currVacArea = parseNum(draft.qVacArea)
+      const currVacPct =
+        currVacArea !== null && currVacArea >= 0 && r.total_area > 0 && currVacArea <= r.total_area
+          ? (currVacArea / r.total_area) * 100
+          : null
+
+      const prevNet = r.future ? null : parseNum(r.priorMetric?.net_effective_rent)
+      const prevVacPct = r.future ? null : vacancyRatioToPercent(r.priorMetric?.vacancy_rate)
+      const rentPctDelta = currNet !== null && prevNet !== null && prevNet > 0 ? ((currNet - prevNet) / prevNet) * 100 : null
+      const vacPpDelta = currVacPct !== null && prevVacPct !== null ? currVacPct - prevVacPct : null
+
+      const anomalies = r.future
+        ? { rent: false, vacancy: false }
+        : quarterlyAnomalies(rentPctDelta, vacPpDelta, limits)
+      const anomalyLabels: string[] = []
+      if (anomalies.rent && rentPctDelta !== null) {
+        anomalyLabels.push(`租金环比 ${rentPctDelta > 0 ? '+' : ''}${rentPctDelta.toFixed(1)}%`)
+      }
+      if (anomalies.vacancy && vacPpDelta !== null) {
+        anomalyLabels.push(`空置率变化 ${vacPpDelta > 0 ? '+' : ''}${vacPpDelta.toFixed(1)} pp`)
+      }
+
+      const vacPpText =
+        vacPpDelta === null
+          ? '—'
+          : `${vacPpDelta > 0 ? '+' : ''}${Math.abs(vacPpDelta) < 0.05 ? '0.0' : vacPpDelta.toFixed(1)} pp`
+
+      return {
+        draft,
+        presentation,
+        hardErrors,
+        anomalyLabels,
+        hasError: hardErrors.length > 0,
+        hasWarning: anomalyLabels.length > 0,
+        hasAnomaly: hardErrors.length > 0 || anomalyLabels.length > 0,
+        rentPctDelta,
+        vacPpDelta,
+        vacPpText,
+      }
+    },
+    [edits, limits],
+  )
+
+  const tabRows = React.useMemo(() => {
+    const comparator = baselineComparator(orders)
+    const list = (rows ?? []).filter(r => r.tab === tab)
+    const stock = list.filter(r => !r.future).sort(comparator)
+    const future = list.filter(r => r.future).sort(comparator)
+    // User requirement: future supply stays mixed in GradeA/GradeB/BP, placed at the bottom of each tab
+    return [...stock, ...future]
+  }, [rows, tab, orders])
+
+  const submarkets = React.useMemo(
+    () => [...new Set(tabRows.map(r => r.submarket?.trim() || '未分类'))],
+    [tabRows],
+  )
+
+  const tabMetrics = React.useMemo(() => {
+    const map: Record<Tab, { total: number; edited: number; submitted: number }> = {
+      GradeA: { total: 0, edited: 0, submitted: 0 },
+      GradeB: { total: 0, edited: 0, submitted: 0 },
+      BP: { total: 0, edited: 0, submitted: 0 },
+    }
+    for (const r of rows ?? []) {
+      map[r.tab].total++
+      if (edits[r.key]) map[r.tab].edited++
+      if (r.status === 'submitted') map[r.tab].submitted++
+    }
+    return map
+  }, [rows, edits])
+
+  const evaluatedTabRows = React.useMemo(
+    () => tabRows.map(row => ({ row, evalInfo: evaluateRow(row) })),
+    [tabRows, evaluateRow],
+  )
+
+  const tabAnomalyCount = React.useMemo(
+    () => evaluatedTabRows.filter(item => item.evalInfo.hasAnomaly).length,
+    [evaluatedTabRows],
+  )
+
+  const visible = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return evaluatedTabRows.filter(({ row, evalInfo }) => {
+      if (q && ![row.name, row.submarket, row.assigned, row.owner, row.property_management].join(' ').toLowerCase().includes(q)) {
+        return false
+      }
+      if (submarketFilter && (row.submarket?.trim() || '未分类') !== submarketFilter) return false
+      if (ownerFilter) {
+        if (ownerFilter === 'none') {
+          if (row.assignedIds.length > 0) return false
+        } else if (!row.assignedIds.includes(ownerFilter)) {
+          return false
+        }
+      }
+      if (statusFilter && row.status !== statusFilter) return false
+      if (anomalyOnly && !evalInfo.hasAnomaly) return false
+      if (editedOnly && !edits[row.key]) return false
+      return true
+    })
+  }, [evaluatedTabRows, query, submarketFilter, ownerFilter, statusFilter, anomalyOnly, editedOnly, edits])
+
+  const visibleStock = visible.filter(item => !item.row.future)
+  const visibleFuture = visible.filter(item => item.row.future)
+
+  const changed = React.useMemo(() => (rows ?? []).filter(r => Boolean(edits[r.key])), [rows, edits])
+  const hasFilters = Boolean(query.trim() || submarketFilter || ownerFilter || statusFilter || anomalyOnly || editedOnly)
+  const resetFilters = () => {
+    setQuery('')
+    setSubmarketFilter('')
+    setOwnerFilter('')
+    setStatusFilter('')
+    setAnomalyOnly(false)
+    setEditedOnly(false)
+  }
+
+  const label = '仅提交已修改的 ' + dirty + ' 栋'
+  const payload = (r: Row, draft: QuarterlyDraftRow) =>
+    buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea: r.total_area })
+
+  function patch(r: Row) {
+    const edited = payload(r, edits[r.key])
+    const original = payload(r, r.baseline)
     // Compare with the stored submission before applying project defaults.
     // Preserve existing rent and vacancy on unrelated note-only changes.
-    const fields=Object.entries(edited).filter(([field,value])=>{
-      if (['user_id','user_name','record_year','record_quarter'].includes(field)) return false
-      if (!r.prior || value!==original[field as keyof typeof original]) return true
+    const fields = Object.entries(edited).filter(([field, value]) => {
+      if (['user_id', 'user_name', 'record_year', 'record_quarter'].includes(field)) return false
+      if (!r.prior || value !== original[field as keyof typeof original]) return true
       if (value == null) return false
-      if (field==='total_area') return Number(r.prior.total_area)!==value
-      if (field==='vacancy_rate' && !(Number(r.prior.total_area)>0)) return true
-      return r.prior[field] == null && ['vacancy_rate','net_effective_rent'].includes(field)
+      if (field === 'total_area') return Number(r.prior.total_area) !== value
+      if (field === 'vacancy_rate' && !(Number(r.prior.total_area) > 0)) return true
+      return r.prior[field] == null && ['vacancy_rate', 'net_effective_rent'].includes(field)
     })
-    return {...Object.fromEntries(fields),[r.future?'future_supply_id':'building_id']:r.id,expected_id:r.expected}
+    return { ...Object.fromEntries(fields), [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
   }
-  function edit(r:Row,field:string,value:string) {
-    setSaved(0);setError('')
-    setEdits(prev=>{
-      const next={...prev,[r.key]:{...(prev[r.key]??r.baseline),[field]:value}}
-      if (JSON.stringify(payload(r,next[r.key]))===JSON.stringify(payload(r,r.baseline))) delete next[r.key]
+
+  function edit(r: Row, field: string, value: string) {
+    setSaved(0)
+    setError('')
+    setEdits(prev => {
+      const next = { ...prev, [r.key]: { ...(prev[r.key] ?? r.baseline), [field]: value } }
+      if (JSON.stringify(payload(r, next[r.key])) === JSON.stringify(payload(r, r.baseline))) delete next[r.key]
       return next
     })
   }
+
+  function handleCellKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Enter') return
+    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('[data-admin-entry-cell]'))
+    const idx = inputs.indexOf(event.currentTarget)
+    const next = idx >= 0 ? inputs[idx + 1] : undefined
+    if (next) {
+      event.preventDefault()
+      next.focus()
+      next.select()
+    }
+  }
+
   function review() {
     for (const r of changed) {
-      const issue=getQuarterlyRowIssues(edits[r.key],r.total_area).find(i=>i.severity==='error')
-      if (issue) {setError(r.name+' · '+issue.message);return}
+      const issue = getQuarterlyRowIssues(edits[r.key], r.total_area).find(i => i.severity === 'error')
+      if (issue) {
+        setError(r.name + ' · ' + issue.message)
+        return
+      }
     }
-    setError('');setConfirm(true)
+    setError('')
+    setConfirm(true)
   }
+
   async function submit() {
-    if (!dirty||busy) return
-    setBusy(true);setError('')
+    if (!dirty || busy) return
+    setBusy(true)
+    setError('')
     try {
-      const group=(future:boolean)=>changed.filter(r=>r.future===future).map(patch)
-      const args={p_regular_rows:group(false),p_future_rows:group(true),p_year:year,p_quarter:quarter,p_tab:tab,p_reason:reason.trim()||null}
-      const body=JSON.stringify(args)
-      if (pending.current?.body!==body) pending.current={body,key:crypto.randomUUID()}
-      const receipt=await adminSubmission<SubmissionReceipt>('update/admin-override',{...args,p_request_id:pending.current.key},actorId)
-      if (receipt.regular_count!==args.p_regular_rows.length||receipt.future_count!==args.p_future_rows.length) throw new Error('提交数量未确认，请核对后重试。')
-      setSaved(dirty);setEdits({});setRows(undefined);setReload(n=>n+1);setConfirm(false);setReason('');pending.current=null
-    } catch (cause) {setError(cause instanceof Error?cause.message:'未确认提交结果，请重试。')}
-    finally {setBusy(false)}
+      // Group changed rows by tab so cross-tab edits obey the RPC's per-tab check cleanly.
+      const tabsToSubmit = TAB_KEYS.filter(t => changed.some(r => r.tab === t))
+      let totalSubmitted = 0
+      const succeededKeys = new Set<string>()
+      for (const targetTab of tabsToSubmit) {
+        const subset = changed.filter(r => r.tab === targetTab)
+        const regularRows = subset.filter(r => !r.future).map(patch)
+        const futureRows = subset.filter(r => r.future).map(patch)
+        const args = {
+          p_regular_rows: regularRows,
+          p_future_rows: futureRows,
+          p_year: year,
+          p_quarter: quarter,
+          p_tab: targetTab,
+          p_reason: reason.trim() || null,
+        }
+        const body = JSON.stringify(args)
+        const existing = pending.current.get(targetTab)
+        const requestId = existing?.body === body ? existing.key : crypto.randomUUID()
+        pending.current.set(targetTab, { body, key: requestId })
+        const receipt = await adminSubmission<SubmissionReceipt>(
+          'update/admin-override',
+          { ...args, p_request_id: requestId },
+          actorId,
+        )
+        if (receipt.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
+          throw new Error('提交数量未确认，请核对后重试。')
+        }
+        pending.current.delete(targetTab)
+        subset.forEach(r => succeededKeys.add(r.key))
+        totalSubmitted += subset.length
+      }
+      setSaved(totalSubmitted)
+      setEdits(prev => {
+        const remaining = { ...prev }
+        for (const k of succeededKeys) delete remaining[k]
+        return remaining
+      })
+      setRows(undefined)
+      setReload(n => n + 1)
+      setConfirm(false)
+      setReason('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '未确认提交结果，请重试。')
+    } finally {
+      setBusy(false)
+    }
   }
-  return <main className="flex h-dvh min-w-0 flex-col bg-slate-50 text-sm text-slate-800">
-    <header className="shrink-0 bg-white"><AppHeader title={'季度数据填报 · '+year+' Q'+quarter} homeHref="/"/><AdminScope all/></header>
-    {lag&&<p className="bg-amber-50 px-4 py-2 text-amber-900">填报季度待切换　<a href={management} className="underline">进入填报管理 →</a></p>}
-    <div className="flex flex-wrap items-center gap-2 border-y border-slate-200 px-3 py-2 sm:px-5">
-      {(Object.keys(tabs) as Tab[]).map(t=><button key={t} aria-pressed={t===tab} disabled={!!dirty&&t!==tab} onClick={()=>{setTab(t);setQuery('')}} className="min-h-10 rounded-md px-3 aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#003e7e] disabled:opacity-50">{tabs[t]}</button>)}
-      <input type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="项目、商圈或负责人" aria-label="搜索全部楼宇" className="min-h-10 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 max-sm:order-3 max-sm:basis-40 sm:max-w-md"/>
-      <span className="ml-auto">{visible.length} 栋</span>
-      <Button className="max-sm:order-4" disabled={!dirty||busy} onClick={review}>{label}</Button>
-    </div>
-    {saved>0&&<div role="status" className="flex flex-wrap items-center gap-4 bg-emerald-50 px-4 py-3 text-emerald-900">已提交 {saved} 栋<a href={back} className="rounded-md bg-[#003e7e] px-4 py-2 font-medium text-white">返回填报管理</a></div>}
-    {error&&!confirm&&<p role="alert" className="p-3 text-red-800">{error}</p>}
-    <section className="min-h-0 flex-1 overflow-auto px-3 sm:px-5" aria-label="全部楼宇填报">
-      {!rows&&!error&&<LoadingState label="正在读取全部楼宇" rows={5}/>}
-      {rows&&!visible.length&&<p className="p-5">当前分类没有匹配的项目。</p>}
-      <div className="sticky top-0 z-10 hidden grid-cols-[1.5fr_repeat(5,1fr)_1.5fr] gap-3 border-b border-slate-300 bg-slate-100 py-3 font-medium xl:grid">
-        <span>项目 · 负责人</span><span>报价</span><span>物业费</span><span>表面租金</span><span>免租期（月）</span><span>空置面积（㎡）</span><span>备注</span>
+
+  const renderDesktopRow = (item: { row: Row; evalInfo: ReturnType<typeof evaluateRow> }, idx: number) => {
+    const { row: r, evalInfo } = item
+    const { draft, presentation, hardErrors, anomalyLabels, hasError, hasWarning, rentPctDelta, vacPpDelta, vacPpText } = evalInfo
+    const isModified = Boolean(edits[r.key])
+    const isFocused = target === r.id
+    const statusBadge = STATUS_META[r.status]
+    const issueFor = (field: string) => hardErrors.find(i => i.field === field)?.message
+
+    const rowBg = isFocused
+      ? 'bg-amber-50/90'
+      : isModified
+        ? 'bg-sky-50/75'
+        : r.future
+          ? 'bg-amber-50/30 hover:bg-amber-50/55'
+          : 'bg-white hover:bg-slate-50/80'
+
+    const stickyBg = isFocused
+      ? 'bg-amber-50'
+      : isModified
+        ? 'bg-sky-50'
+        : r.future
+          ? 'bg-[#fffaf0]'
+          : 'bg-white'
+
+    const deltaTone = (val: number | null) =>
+      val === null || Math.abs(val) < 0.05 ? 'text-slate-500' : val > 0 ? 'text-[#b4232c] font-semibold' : 'text-[#003e7e] font-semibold'
+
+    return (
+      <tr
+        id={'project-' + r.id}
+        key={r.key}
+        className={`border-b border-slate-200 transition-colors ${rowBg} ${isFocused ? 'ring-2 ring-inset ring-amber-500' : ''}`}
+      >
+        <td className="px-2 py-2 text-center text-xs tabular-nums text-slate-400">{idx + 1}</td>
+        <td className={`sticky left-0 z-10 min-w-[230px] max-w-[280px] border-r border-slate-200 px-2.5 py-2 align-top ${stickyBg}`}>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <strong className="break-words text-[13.5px] font-semibold text-[#0f2947]">{r.name}</strong>
+            {r.future ? (
+              <span className="inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                未来供应
+              </span>
+            ) : null}
+            {isModified ? (
+              <span className="inline-flex rounded bg-[#003e7e] px-1.5 py-0.5 text-[11px] font-medium text-white">
+                已改
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+            <span>{r.submarket || '未分类'}</span>
+            <span>·</span>
+            <span>{r.assigned}</span>
+            <span className={`inline-flex rounded border px-1.5 py-0 text-[11px] font-medium ${statusBadge.className}`}>
+              {statusBadge.label}
+            </span>
+          </div>
+          {hasError ? (
+            <p className="mt-1 flex items-center gap-1 text-xs font-medium text-rose-700">
+              <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
+              {hardErrors.map(e => e.message).join('；')}
+            </p>
+          ) : null}
+          {hasWarning ? (
+            <p className="mt-1 flex items-center gap-1 text-xs font-medium text-amber-800">
+              <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+              {anomalyLabels.join(' · ')}
+            </p>
+          ) : null}
+          <details className="mt-1 text-xs text-slate-600">
+            <summary className="cursor-pointer font-medium text-[#003e7e] hover:underline">业主与物业</summary>
+            <div className="mt-1.5 space-y-1.5 rounded border border-slate-200 bg-white p-2">
+              {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+                <label key={field} className="block">
+                  <span className="text-xs text-slate-500">{fieldLabel}</span>
+                  <input
+                    aria-label={r.name + ' ' + fieldLabel}
+                    className="mt-0.5 block min-h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-[#003e7e] focus:outline-none"
+                    value={draft[field] ?? ''}
+                    onChange={e => edit(r, field, e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+          </details>
+        </td>
+        <td className="border-r border-slate-200 px-2 py-2 text-right tabular-nums text-slate-700">
+          {r.total_area > 0 ? Math.round(r.total_area).toLocaleString('zh-CN') : '—'}
+        </td>
+
+        {/* Previous quarter 7 columns */}
+        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.asking_rent}</td>
+        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.management_fee}</td>
+        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.face_rent}</td>
+        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.rent_free_period}</td>
+        <td className="bg-slate-50/70 px-2 py-2 text-right font-medium tabular-nums text-slate-600">{presentation.historical.net_effective_rent}</td>
+        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.vacant_area}</td>
+        <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-right font-medium tabular-nums text-slate-600">
+          {presentation.historical.vacancy_rate}
+        </td>
+
+        {/* Current quarter 5 editable numeric fields */}
+        {BATCH_COLUMNS.slice(0, 5).map(({ field, label: fieldLabel }) => {
+          const fieldErr = issueFor(field)
+          return (
+            <td key={field} className="px-1 py-1.5">
+              <input
+                aria-label={r.name + ' ' + fieldLabel}
+                data-admin-entry-cell=""
+                type="number"
+                step="any"
+                value={draft[field] ?? ''}
+                title={fieldErr}
+                aria-invalid={Boolean(fieldErr)}
+                onKeyDown={handleCellKeyDown}
+                onChange={e => edit(r, field, e.target.value)}
+                className={`block min-h-9 w-[86px] rounded border px-1.5 text-right text-[13px] tabular-nums outline-none transition focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20 ${
+                  fieldErr ? 'border-rose-400 bg-rose-50/60 text-rose-900' : 'border-slate-300 bg-white text-slate-900'
+                }`}
+              />
+            </td>
+          )
+        })}
+
+        {/* Live derived metrics & QoQ deltas */}
+        <td className="border-l border-slate-200 bg-[#f6f9fc] px-2 py-2 text-right font-semibold tabular-nums text-[#0b3a6e]">
+          {presentation.current.net}
+        </td>
+        <td className={`bg-[#f6f9fc] px-2 py-2 text-right tabular-nums ${deltaTone(rentPctDelta)}`}>
+          {presentation.current.rentDelta}
+        </td>
+        <td className="bg-[#f6f9fc] px-2 py-2 text-right tabular-nums text-slate-700">
+          {presentation.current.areaDelta}
+        </td>
+        <td className="bg-[#f6f9fc] px-2 py-2 text-right font-semibold tabular-nums text-[#003e7e]">
+          {presentation.current.vacancy}
+        </td>
+        <td className={`border-r border-slate-200 bg-[#f6f9fc] px-2 py-2 text-right tabular-nums ${deltaTone(vacPpDelta)}`}>
+          {vacPpText}
+        </td>
+
+        {/* Remark & latest submission attribution */}
+        <td className="px-1.5 py-1.5">
+          <input
+            aria-label={r.name + ' 备注'}
+            data-admin-entry-cell=""
+            type="text"
+            value={draft.qRemark ?? ''}
+            onKeyDown={handleCellKeyDown}
+            onChange={e => edit(r, 'qRemark', e.target.value)}
+            className="block min-h-9 w-[160px] rounded border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
+          />
+        </td>
+        <td className="min-w-[140px] px-2 py-2 text-xs text-slate-600">
+          {r.lastOperator || r.lastSubmittedAt ? (
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1 font-medium text-slate-800">
+                <span>{r.lastOperator || '—'}</span>
+                {r.isAdminOverride ? (
+                  <span className="rounded bg-blue-50 px-1 py-0 text-[11px] text-[#003e7e]">代改</span>
+                ) : null}
+              </div>
+              {r.lastSubmittedAt ? (
+                <div className="tabular-nums text-slate-500">{formatShanghaiDateTime(r.lastSubmittedAt)}</div>
+              ) : null}
+            </div>
+          ) : (
+            <span className="text-slate-400">暂无提交</span>
+          )}
+        </td>
+      </tr>
+    )
+  }
+
+  const renderMobileCard = (item: { row: Row; evalInfo: ReturnType<typeof evaluateRow> }) => {
+    const { row: r, evalInfo } = item
+    const { draft, presentation, hardErrors, anomalyLabels, hasError, hasWarning, vacPpText } = evalInfo
+    const isModified = Boolean(edits[r.key])
+    const isFocused = target === r.id
+    const statusBadge = STATUS_META[r.status]
+
+    return (
+      <article
+        id={'project-' + r.id}
+        key={r.key}
+        className={`rounded-xl border p-3.5 shadow-xs ${
+          isFocused
+            ? 'border-amber-400 bg-amber-50/80 ring-2 ring-amber-400/50'
+            : isModified
+              ? 'border-[#003e7e]/40 bg-sky-50/50'
+              : r.future
+                ? 'border-amber-200 bg-amber-50/30'
+                : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <strong className="break-words text-sm font-semibold text-[#0f2947]">{r.name}</strong>
+              {r.future ? (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">未来供应</span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              {r.submarket || '未分类'} · {r.assigned} · 总面积 {r.total_area > 0 ? `${Math.round(r.total_area).toLocaleString('zh-CN')} ㎡` : '未知'}
+            </p>
+          </div>
+          <span className={`shrink-0 rounded border px-2 py-0.5 text-xs font-medium ${statusBadge.className}`}>
+            {statusBadge.label}
+          </span>
+        </div>
+
+        {hasError ? (
+          <p className="mt-2 rounded bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700">
+            {hardErrors.map(e => e.message).join('；')}
+          </p>
+        ) : null}
+        {hasWarning ? (
+          <p className="mt-2 rounded bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
+            {anomalyLabels.join(' · ')}
+          </p>
+        ) : null}
+
+        <div className="mt-3 grid grid-cols-2 gap-2.5">
+          {BATCH_COLUMNS.slice(0, 5).map(({ field, label: fieldLabel }) => {
+            const histKey =
+              field === 'qQuote'
+                ? 'asking_rent'
+                : field === 'qProp'
+                  ? 'management_fee'
+                  : field === 'qFace'
+                    ? 'face_rent'
+                    : field === 'qFree'
+                      ? 'rent_free_period'
+                      : 'vacant_area'
+            return (
+              <label key={field} className="block text-xs text-slate-700">
+                <span className="flex items-center justify-between gap-1 font-medium">
+                  <span>{fieldLabel}</span>
+                  <span className="font-normal text-slate-400">上季 {presentation.historical[histKey]}</span>
+                </span>
+                <input
+                  aria-label={r.name + ' ' + fieldLabel}
+                  type="number"
+                  step="any"
+                  value={draft[field] ?? ''}
+                  onChange={e => edit(r, field, e.target.value)}
+                  className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2.5 text-right text-sm tabular-nums focus:border-[#003e7e] focus:outline-none"
+                />
+              </label>
+            )
+          })}
+          <label className="col-span-2 block text-xs text-slate-700">
+            <span className="font-medium">备注</span>
+            <input
+              aria-label={r.name + ' 备注'}
+              type="text"
+              value={draft.qRemark ?? ''}
+              onChange={e => edit(r, 'qRemark', e.target.value)}
+              className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2.5 text-sm focus:border-[#003e7e] focus:outline-none"
+            />
+          </label>
+        </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs tabular-nums">
+          <div>
+            <span className="text-slate-500">净有效租金：</span>
+            <strong className="text-[#003e7e]">{presentation.current.net}</strong>
+            <span className="ml-1.5 text-slate-500">({presentation.current.rentDelta})</span>
+          </div>
+          <div>
+            <span className="text-slate-500">空置率：</span>
+            <strong className="text-[#003e7e]">{presentation.current.vacancy}</strong>
+            <span className="ml-1.5 text-slate-500">({vacPpText})</span>
+          </div>
+        </div>
+
+        <details className="mt-2 text-xs text-slate-600">
+          <summary className="cursor-pointer py-1 font-medium text-[#003e7e]">业主与物业</summary>
+          <div className="mt-1 grid grid-cols-2 gap-2">
+            {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+              <label key={field} className="block">
+                <span>{fieldLabel}</span>
+                <input
+                  aria-label={r.name + ' ' + fieldLabel}
+                  className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                  value={draft[field] ?? ''}
+                  onChange={e => edit(r, field, e.target.value)}
+                />
+              </label>
+            ))}
+          </div>
+        </details>
+      </article>
+    )
+  }
+
+  return (
+    <main className="flex h-dvh min-w-0 flex-col bg-[#f4f6f9] text-sm text-slate-800">
+      <header className="shrink-0 bg-white shadow-[0_1px_0_rgba(15,23,42,0.06)]">
+        <AppHeader title={`季度数据填报 · ${year} Q${quarter}`} homeHref="/" />
+        <AdminScope all year={year} quarter={quarter} />
+      </header>
+
+      {lag ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+          <span>当前填报季度待切换，请在后台确认最新开放季度。</span>
+          <a href={management} className="underline">
+            进入填报管理 →
+          </a>
+        </div>
+      ) : null}
+
+      {/* Unified Category + Filter + Submit Toolbar */}
+      <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+            {TAB_KEYS.map(t => {
+              const info = tabMetrics[t]
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={t === tab}
+                  onClick={() => {
+                    setTab(t)
+                    setSubmarketFilter('')
+                  }}
+                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-medium text-slate-600 transition aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#003e7e] aria-pressed:shadow-xs"
+                >
+                  <span>{tabs[t]}</span>
+                  {rows ? <span className="text-xs tabular-nums text-slate-400">{info.total}</span> : null}
+                  {info.edited > 0 ? (
+                    <span className="rounded-full bg-[#003e7e] px-1.5 py-0 text-[11px] font-semibold text-white">
+                      改 {info.edited}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+
+          <input
+            type="search"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="搜索项目、子市场、负责人或业主"
+            aria-label="搜索全部楼宇"
+            className="min-h-9 min-w-[180px] flex-1 rounded-md border border-slate-300 bg-white px-3 text-[13.5px] outline-none focus:border-[#003e7e] focus:ring-2 focus:ring-[#003e7e]/10 sm:max-w-xs"
+          />
+
+          <select
+            aria-label="子市场"
+            value={submarketFilter}
+            onChange={e => setSubmarketFilter(e.target.value)}
+            className="min-h-9 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-700 outline-none focus:border-[#003e7e]"
+          >
+            <option value="">全部子市场</option>
+            {submarkets.map(m => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="负责人"
+            value={ownerFilter}
+            onChange={e => setOwnerFilter(e.target.value)}
+            className="min-h-9 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-700 outline-none focus:border-[#003e7e]"
+          >
+            <option value="">全部负责人</option>
+            <option value="none">未分配</option>
+            {people.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="提交状态"
+            value={statusFilter}
+            onChange={e => setStatusFilter(e.target.value)}
+            className="min-h-9 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-700 outline-none focus:border-[#003e7e]"
+          >
+            <option value="">全部状态</option>
+            <option value="submitted">已提交</option>
+            <option value="draft">有草稿</option>
+            <option value="untouched">未填</option>
+          </select>
+
+          <button
+            type="button"
+            aria-pressed={anomalyOnly}
+            onClick={() => setAnomalyOnly(v => !v)}
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition ${
+              anomalyOnly
+                ? 'border-amber-400 bg-amber-50 text-amber-900'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <AlertTriangle size={13} aria-hidden="true" />
+            仅看异常 {tabAnomalyCount > 0 ? tabAnomalyCount : ''}
+          </button>
+
+          {dirty > 0 ? (
+            <button
+              type="button"
+              aria-pressed={editedOnly}
+              onClick={() => setEditedOnly(v => !v)}
+              className={`inline-flex min-h-9 items-center rounded-md border px-2.5 text-[13px] font-medium transition ${
+                editedOnly
+                  ? 'border-[#003e7e] bg-[#003e7e]/10 text-[#003e7e]'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              仅看已改 {dirty}
+            </button>
+          ) : null}
+
+          {hasFilters ? (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="min-h-9 px-2 text-[13px] font-medium text-[#003e7e] hover:underline"
+            >
+              重置
+            </button>
+          ) : null}
+
+          <div className="ml-auto flex items-center gap-3">
+            <span className="whitespace-nowrap text-xs tabular-nums text-slate-500">
+              共 {visible.length} 栋
+              {visibleFuture.length > 0 ? `（含未来供应 ${visibleFuture.length}）` : ''}
+            </span>
+            <Button disabled={!dirty || busy} onClick={review}>
+              {label}
+            </Button>
+          </div>
+        </div>
       </div>
-      {visible.map(r=>{
-        const draft=edits[r.key]??r.baseline
-        const {current}=quarterlyPresentation(draft,r.total_area,null,r.future)
-        return <article id={'project-'+r.id} key={r.key} className={'grid grid-cols-2 items-start gap-3 border-b border-slate-200 py-3 md:grid-cols-4 xl:grid-cols-[1.5fr_repeat(5,1fr)_1.5fr] '+(target===r.id?'bg-amber-50 ring-2 ring-inset ring-amber-500 max-xl:px-3':edits[r.key]?'bg-blue-50':'')}>
-        <div className="col-span-2 min-w-0 break-words xl:col-span-1 xl:pl-2"><strong>{r.name}</strong>{r.future?' · 未来供应':''}<p className="mt-1 text-slate-600">{r.submarket} · {r.assigned}</p>
-          <details className="mt-1 text-slate-700"><summary className="cursor-pointer text-[#003e7e]">业主与物业</summary>
-            {draftFields.slice(-2).map(({field,label})=><label key={field}>{label}<input aria-label={r.name+' '+label} className="mb-2 block min-h-10 w-full rounded-md border bg-white px-2" value={draft[field]??''} onChange={e=>edit(r,field,e.target.value)}/></label>)}
-          </details></div>
-        {BATCH_COLUMNS.map(({label,field})=><label key={field} className="min-w-0 text-slate-700"><span className="xl:sr-only">{label}{field==='qFree'?'（月）':field==='qVacArea'?'（㎡）':''}</span>
-          <input aria-label={r.name+' '+label} type={field==='qRemark'?'text':'number'} step="any" value={draft[field]??''} onChange={e=>edit(r,field,e.target.value)} className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-base tabular-nums focus:border-blue-800"/>
-          {field==='qVacArea'&&current.vacancy!=='—'&&<span className="text-xs">空置率 {current.vacancy}</span>}
-          {field==='qFace'&&current.net!=='—'&&<span className="text-xs">净有效 {current.net}</span>}
-        </label>)}
-      </article>})}
-    </section>
-    <Dialog open={confirm} onOpenChange={v=>{if(!busy)setConfirm(v)}} title={label} footer={<><Button variant="secondary" disabled={busy} onClick={()=>setConfirm(false)}>取消</Button><Button disabled={busy} onClick={submit}>{busy?'正在提交':'确认提交'}</Button></>}>
-      {changed.map(r=><div key={r.key} className="mb-3 text-sm"><strong>{r.name} · {r.assigned}</strong>
-        {draftFields.filter(c=>r.baseline[c.field]!==edits[r.key][c.field]).map(c=><p key={c.field} className="break-words">{c.label}　{r.baseline[c.field]||'—'} → {edits[r.key][c.field]||'—'}</p>)}</div>)}
-      <label>修改原因（选填）<textarea value={reason} maxLength={2000} disabled={busy} onChange={e=>setReason(e.target.value)} className="mt-1 w-full rounded-md border p-2"/></label>
-      {error&&<p role="alert" className="text-red-800">{error}</p>}
-    </Dialog>
-  </main>
+
+      {saved > 0 ? (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-3 border-b border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900"
+        >
+          <CheckCircle2 size={16} aria-hidden="true" className="shrink-0" />
+          <span>已成功提交 {saved} 栋楼宇的修改记录</span>
+          <a
+            href={back}
+            className="ml-auto rounded-md bg-[#003e7e] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#003266]"
+          >
+            返回填报管理
+          </a>
+        </div>
+      ) : null}
+
+      {error && !confirm ? (
+        <p role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">
+          {error}
+        </p>
+      ) : null}
+
+      <section className="min-h-0 flex-1 overflow-auto p-2 sm:p-3" aria-label="全部楼宇填报">
+        {!rows && !error ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-6">
+            <LoadingState label="正在读取全部楼宇与上季对照" rows={6} />
+          </div>
+        ) : null}
+
+        {rows && !visible.length ? (
+          <div className="rounded-lg border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+            当前筛选条件下没有匹配的项目。
+          </div>
+        ) : null}
+
+        {rows && visible.length > 0 && !isMobile ? (
+          <div className="h-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+            <table className="w-full min-w-[2050px] border-collapse text-[13px]">
+              <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_#cbd5e1]">
+                <tr className="border-b border-slate-200 text-xs font-semibold">
+                  <th colSpan={3} className="border-r border-slate-200 bg-slate-100 px-2.5 py-1.5 text-left text-slate-700">
+                    楼宇与状态
+                  </th>
+                  <th colSpan={7} className="border-r border-slate-200 bg-slate-50 px-2.5 py-1.5 text-center text-slate-600">
+                    上季度参考 · {lastYear} Q{lastQuarter}
+                  </th>
+                  <th colSpan={5} className="border-r border-slate-200 bg-[#eef5fc] px-2.5 py-1.5 text-center text-[#003e7e]">
+                    本季度编辑 · {year} Q{quarter}
+                  </th>
+                  <th colSpan={5} className="border-r border-slate-200 bg-[#f6f9fc] px-2.5 py-1.5 text-center text-[#0b3a6e]">
+                    实时算值与环比变化
+                  </th>
+                  <th colSpan={2} className="bg-slate-50 px-2.5 py-1.5 text-left text-slate-600">
+                    备注与留痕
+                  </th>
+                </tr>
+                <tr className="border-b border-slate-200 bg-white text-xs font-semibold text-slate-600">
+                  <th className="w-10 px-2 py-2 text-center">#</th>
+                  <th className="sticky left-0 z-30 min-w-[230px] border-r border-slate-200 bg-white px-2.5 py-2 text-left">
+                    项目 · 子市场 · 负责人
+                  </th>
+                  <th className="whitespace-nowrap border-r border-slate-200 px-2 py-2 text-right">总面积(㎡)</th>
+                  {/* Prev 7 */}
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">报价</th>
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">物业费</th>
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">表面租金</th>
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">免租期</th>
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">净有效</th>
+                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">空置面积</th>
+                  <th className="whitespace-nowrap border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-right">空置率</th>
+                  {/* Curr 5 inputs */}
+                  <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">报价</th>
+                  <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">物业费</th>
+                  <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">表面租金</th>
+                  <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">免租期(月)</th>
+                  <th className="whitespace-nowrap border-r border-slate-200 bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">
+                    空置面积(㎡)
+                  </th>
+                  {/* Live calc & deltas */}
+                  <th className="whitespace-nowrap bg-[#f6f9fc] px-2 py-2 text-right">净有效租金</th>
+                  <th className="whitespace-nowrap bg-[#f6f9fc] px-2 py-2 text-right">租金环比</th>
+                  <th className="whitespace-nowrap bg-[#f6f9fc] px-2 py-2 text-right">面积变化</th>
+                  <th className="whitespace-nowrap bg-[#f6f9fc] px-2 py-2 text-right">空置率</th>
+                  <th className="whitespace-nowrap border-r border-slate-200 bg-[#f6f9fc] px-2 py-2 text-right">空置率变化</th>
+                  {/* Notes & meta */}
+                  <th className="whitespace-nowrap px-2 py-2 text-left">备注</th>
+                  <th className="whitespace-nowrap px-2 py-2 text-left">最新提交</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleStock.map((item, i) => renderDesktopRow(item, i))}
+                {visibleFuture.length > 0 ? (
+                  <tr className="border-y border-amber-200 bg-amber-50/70">
+                    <td colSpan={22} className="px-3 py-1.5 text-xs font-semibold text-amber-900">
+                      <span className="sticky left-3 inline-block">
+                        {tabs[tab]} · 未来供应项目（{visibleFuture.length} 栋）
+                      </span>
+                    </td>
+                  </tr>
+                ) : null}
+                {visibleFuture.map((item, i) => renderDesktopRow(item, visibleStock.length + i))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+
+        {rows && visible.length > 0 && isMobile ? (
+          <div className="space-y-3">
+            {visibleStock.map(renderMobileCard)}
+            {visibleFuture.length > 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">
+                {tabs[tab]} · 未来供应项目（{visibleFuture.length} 栋）
+              </div>
+            ) : null}
+            {visibleFuture.map(renderMobileCard)}
+          </div>
+        ) : null}
+      </section>
+
+      <Dialog
+        open={confirm}
+        onOpenChange={v => {
+          if (!busy) setConfirm(v)
+        }}
+        title={label}
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" disabled={busy} onClick={() => setConfirm(false)}>
+              取消
+            </Button>
+            <Button disabled={busy} onClick={() => void submit()}>
+              {busy ? '正在提交…' : '确认提交'}
+            </Button>
+          </>
+        }
+      >
+        <div className="max-h-72 space-y-3 overflow-y-auto pr-1 text-sm">
+          {changed.map(r => (
+            <div key={r.key} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900">
+                <span>{r.name}</span>
+                <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-xs font-medium text-slate-700">
+                  {tabs[r.tab]}
+                </span>
+                {r.future ? (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">未来供应</span>
+                ) : null}
+                <span className="ml-auto text-xs font-normal text-slate-500">负责人：{r.assigned}</span>
+              </div>
+              <div className="mt-1.5 space-y-1 text-xs text-slate-700">
+                {draftFields
+                  .filter(c => String(r.baseline[c.field] ?? '') !== String(edits[r.key][c.field] ?? ''))
+                  .map(c => (
+                    <p key={c.field} className="break-words tabular-nums">
+                      <span className="font-medium text-slate-600">{c.label}：</span>
+                      <span className="text-slate-500">{String(r.baseline[c.field] ?? '') || '—'}</span>
+                      <span className="mx-1.5 text-slate-400">→</span>
+                      <strong className="text-[#003e7e]">{String(edits[r.key][c.field] ?? '') || '—'}</strong>
+                    </p>
+                  ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <label className="mt-3 block text-sm font-medium text-slate-700">
+          修改原因（选填）
+          <textarea
+            rows={2}
+            value={reason}
+            maxLength={2000}
+            disabled={busy}
+            placeholder="例如：核对业主最新销控表后修正"
+            onChange={e => setReason(e.target.value)}
+            className="mt-1 w-full rounded-md border border-slate-300 p-2 text-sm font-normal focus:border-[#003e7e] focus:outline-none"
+          />
+        </label>
+        {error ? (
+          <p role="alert" className="mt-2 text-sm text-rose-700">
+            {error}
+          </p>
+        ) : null}
+      </Dialog>
+    </main>
+  )
 }

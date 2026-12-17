@@ -29,19 +29,46 @@ export interface MetricRow {
   notes?: string | null;
 }
 export interface Building {
-  id: string; name: string; grade: string | null; submarket: string | null; sort_order?: number | null;
+  id: string;
+  name: string;
+  grade: string | null;
+  submarket: string | null;
+  sort_order?: number | null;
+  district?: string | null;
+  completion_year?: string | null;
+  leasable_area?: number | string | null;
+  owner?: string | null;
+  property_management?: string | null;
+  is_active?: boolean | null;
+  project_type?: string | null;
+  tracking_scope?: string | null;
+  quarterly_reporting_enabled?: boolean | null;
+}
+export interface BuildingAssignmentInput {
+  building_id: string;
+  user_id: string;
 }
 export interface User { user_id: string; chinese_name?: string | null; full_name?: string | null }
 export type Grade = 'A' | 'B' | 'BP';
 export const GRADES: { key: Grade; label: string }[] = [
   { key: 'A', label: '甲级写字楼' }, { key: 'B', label: '乙级写字楼' }, { key: 'BP', label: '产业园' },
 ];
+const RAW_GRADE_LABELS: Record<string, string> = {
+  P: '超甲级',
+  A: '甲级',
+  B: '乙级',
+  BP: '产业园',
+};
 
-export const METHOD_NOTE = '本季按最新提交统计，不补齐未填楼宇；环比对比上季全部数据。租金按总面积加权，空置率＝空置面积合计÷对应总面积；缺失或无效值不计入对应指标。';
+export const METHOD_NOTE = '本季按最新提交统计，未提交存量楼宇本季留空不补齐；环比对比上季全部数据，同比对比去年同期。租金按有效面积加权，空置率＝有效空置面积合计÷对应总面积，净吸纳量＝上季空置面积−本季空置面积（按双季均有空置数据的楼宇汇总）。';
 
 export function previousPeriod(p: Period): Period {
   if (!Number.isInteger(p.year) || !Number.isInteger(p.quarter) || p.quarter < 1 || p.quarter > 4) throw new Error('季度无效');
   return p.quarter === 1 ? { year: p.year - 1, quarter: 4 } : { year: p.year, quarter: p.quarter - 1 };
+}
+export function yoyPeriod(p: Period): Period {
+  if (!Number.isInteger(p.year) || !Number.isInteger(p.quarter) || p.quarter < 1 || p.quarter > 4) throw new Error('季度无效');
+  return { year: p.year - 1, quarter: p.quarter };
 }
 export function periodLabel(p: Period) { return `${p.year} Q${p.quarter}`; }
 export function finite(value: unknown): number | null {
@@ -52,6 +79,12 @@ export function finite(value: unknown): number | null {
 }
 export function gradeOf(value: string | null | undefined): Grade | null {
   return baselineGrade(value);
+}
+export function rawGradeLabel(value: string | null | undefined): string {
+  const normalized = String(value ?? '').trim().toUpperCase();
+  if (RAW_GRADE_LABELS[normalized]) return RAW_GRADE_LABELS[normalized];
+  const g = baselineGrade(value);
+  return g ? RAW_GRADE_LABELS[g] : '未分类';
 }
 // PostgreSQL timestamps can differ within a millisecond. Do not truncate that ordering.
 function timestamp(value: string): [number, string] {
@@ -117,28 +150,83 @@ export function difference(current: number | null, previous: number | null): num
   return current !== null && previous !== null ? current - previous : null;
 }
 export interface Detail {
-  source: MetricRow; name: string; grade: Grade | null; category: string; submarket: string; submitter: string; operator: string; order: number;
+  source: MetricRow; name: string; grade: Grade | null; gradeRaw: string; category: string; submarket: string; submitter: string; operator: string; order: number;
   values: Evaluation; previous?: MetricRow; previousValues: Evaluation; checks: string[]; warnings: string[];
+}
+export interface StockSummaryRow {
+  buildingId: string;
+  name: string;
+  grade: Grade | null;
+  gradeRaw: string;
+  category: string;
+  submarket: string;
+  district: string;
+  completionYear: string;
+  totalArea: number | null;
+  owner: string;
+  propertyManagement: string;
+  responsible: string;
+  order: number;
+  submitted: boolean;
+  latest?: Detail;
+  previous?: MetricRow;
+  previousValues: Evaluation;
+  checks: string[];
+  warnings: string[];
 }
 export interface Aggregate {
   count: number; rentCount: number; vacancyCount: number;
   rent: number | null; vacancy: number | null;
 }
-export interface MarketRow { name: string; current: Aggregate; previous: Aggregate; rentChange: number | null; vacancyChange: number | null; total: boolean }
+export interface MarketRow {
+  name: string;
+  current: Aggregate;
+  previous: Aggregate;
+  yoy: Aggregate;
+  trackedCount: number;
+  stockArea: number | null;
+  netAbsorption: number | null;
+  rentChange: number | null;
+  vacancyChange: number | null;
+  rentYoyChange: number | null;
+  vacancyYoyChange: number | null;
+  total: boolean;
+}
 export interface MarketGroup { key: Grade; label: string; rows: MarketRow[] }
 export interface Report {
-  period: Period; previous: Period; capturedAt: string;
-  raw: Detail[]; latest: Detail[]; prior: Detail[]; markets: MarketGroup[]; city: MarketRow;
-  currentIssueCount: number; previousIssueCount: number; unclassifiedCount: number;
+  period: Period;
+  previous: Period;
+  yoyPeriod: Period;
+  capturedAt: string;
+  raw: Detail[];
+  latest: Detail[];
+  stockSummary: StockSummaryRow[];
+  prior: Detail[];
+  yoy: Detail[];
+  markets: MarketGroup[];
+  city: MarketRow;
+  currentIssueCount: number;
+  previousIssueCount: number;
+  unclassifiedCount: number;
 }
 export interface ReportInput {
-  period: Period; submissions: MetricRow[]; previousMetrics: MetricRow[];
-  buildings: Building[]; users: User[]; capturedAt: string;
+  period: Period;
+  submissions: MetricRow[];
+  previousMetrics: MetricRow[];
+  yoyMetrics?: MetricRow[];
+  buildings: Building[];
+  assignments?: BuildingAssignmentInput[];
+  users: User[];
+  capturedAt: string;
 }
 function sortDetails(a: Detail, b: Detail, orders: typeof DEFAULT_SYSTEM_CONFIG.submarket_order) {
   const row = (detail: Detail) => ({ ...detail, id: detail.source.building_id, sort_order: detail.order });
   return baselineComparator(orders)(row(a), row(b))
     || compareTime(b.source.created_at, a.source.created_at) || compareId(b.source.id, a.source.id);
+}
+function sortSummary(a: StockSummaryRow, b: StockSummaryRow, orders: typeof DEFAULT_SYSTEM_CONFIG.submarket_order) {
+  const row = (item: StockSummaryRow) => ({ id: item.buildingId, name: item.name, grade: item.grade, submarket: item.submarket, sort_order: item.order });
+  return baselineComparator(orders)(row(a), row(b));
 }
 function aggregate(rows: Detail[]): Aggregate {
   let rentArea = 0, weightedRent = 0, vacantArea = 0, vacancyArea = 0, rentCount = 0, vacancyCount = 0;
@@ -148,15 +236,55 @@ function aggregate(rows: Detail[]): Aggregate {
   }
   return { count: rows.length, rentCount, vacancyCount, rent: rentArea > 0 ? weightedRent / rentArea : null, vacancy: vacancyArea > 0 ? vacantArea / vacancyArea : null };
 }
+function isTrackedStockBuilding(b: Building): boolean {
+  if (b.is_active === false) return false;
+  if (b.project_type != null && b.project_type !== 'stock') return false;
+  if (b.tracking_scope != null && b.tracking_scope !== 'tracked') return false;
+  if (b.quarterly_reporting_enabled === false) return false;
+  return true;
+}
+function summarizeStock(rows: StockSummaryRow[]) {
+  let stockArea = 0;
+  let hasArea = false;
+  let absorption = 0;
+  let absorptionCount = 0;
+  for (const row of rows) {
+    if (row.totalArea !== null && row.totalArea > 0) {
+      stockArea += row.totalArea;
+      hasArea = true;
+    }
+    const currVac = row.latest?.values.vacant ?? null;
+    const prevVac = row.previousValues.vacant;
+    if (currVac !== null && prevVac !== null) {
+      absorption += prevVac - currVac;
+      absorptionCount++;
+    }
+  }
+  return {
+    trackedCount: rows.length,
+    stockArea: hasArea ? stockArea : null,
+    netAbsorption: absorptionCount > 0 ? absorption : null,
+  };
+}
 export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG): Report {
   const { submarket_order: orders, anomaly_thresholds: limits } = config;
   const previous = previousPeriod(input.period);
+  const yoyTarget = yoyPeriod(input.period);
   const inPeriod = (r: MetricRow, p: Period) => r.record_year === p.year && r.record_quarter === p.quarter;
   const submissions = input.submissions.filter(r => inPeriod(r, input.period));
   const prior = latestRows(input.previousMetrics.filter(r => inPeriod(r, previous)), true);
+  const yoyRaw = latestRows((input.yoyMetrics ?? []).filter(r => inPeriod(r, yoyTarget)), true);
   const previousByBuilding = new Map(prior.map(r => [r.building_id, r]));
   const buildingById = new Map(input.buildings.map(b => [b.id, b]));
   const userById = new Map(input.users.map(u => [u.user_id, u.chinese_name || u.full_name || u.user_id]));
+  const assignedNamesByBuilding = new Map<string, string[]>();
+  for (const a of input.assignments ?? []) {
+    if (!a.building_id || !a.user_id) continue;
+    const name = userById.get(a.user_id) || a.user_id;
+    const list = assignedNamesByBuilding.get(a.building_id) ?? [];
+    if (!list.includes(name)) list.push(name);
+    assignedNamesByBuilding.set(a.building_id, list);
+  }
   const detail = (source: MetricRow, compare: boolean, vacancyUnit: 'percent' | 'ratio' = 'percent'): Detail => {
     const b = buildingById.get(source.building_id), grade = gradeOf(b?.grade);
     const values = evaluate(source, vacancyUnit, limits), previousRow = compare ? previousByBuilding.get(source.building_id) : undefined;
@@ -174,7 +302,8 @@ export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG):
     if (!b) checks.push('楼宇资料缺失');
     else if (!grade) checks.push('楼宇类型未分类');
     if (!b?.submarket?.trim()) checks.push('子市场未分类');
-    return { source, name: b?.name || source.building_id, grade, category: GRADES.find(g => g.key === grade)?.label ?? '未分类',
+    return { source, name: b?.name || source.building_id, grade, gradeRaw: rawGradeLabel(b?.grade),
+      category: GRADES.find(g => g.key === grade)?.label ?? '未分类',
       submarket: b?.submarket?.trim() || '未分类', submitter: source.owner_user_name || userById.get(source.owner_user_id ?? '') ||
         (source.submission_source === 'admin_override' ? '未分配' : userById.get(source.user_id ?? '') || source.user_name || ''),
       operator: source.actual_operator_name || userById.get(source.actual_operator_id ?? '') || source.user_name || userById.get(source.user_id ?? '') || '',
@@ -184,26 +313,97 @@ export function buildReport(input: ReportInput, config = DEFAULT_SYSTEM_CONFIG):
   const latest = latestRows(submissions).map(r => detail(r, true)).sort((a, b) => sortDetails(a, b, orders));
   const raw = submissions.map(r => detail(r, false)).sort((a, b) => sortDetails(a, b, orders));
   const previousDetails = prior.map(r => detail(r, false, 'ratio')).sort((a, b) => sortDetails(a, b, orders));
-  const cityCurrent = aggregate(latest), cityPrevious = aggregate(previousDetails);
-  const city: MarketRow = { name: '北京整体', total: true, current: cityCurrent, previous: cityPrevious,
-    rentChange: rateChange(cityCurrent.rent, cityPrevious.rent), vacancyChange: difference(cityCurrent.vacancy, cityPrevious.vacancy) };
+  const yoyDetails = yoyRaw.map(r => detail(r, false, 'ratio')).sort((a, b) => sortDetails(a, b, orders));
+
+  const latestByBuilding = new Map(latest.map(d => [d.source.building_id, d]));
+  const summaryIds = new Set<string>();
+  for (const b of input.buildings) {
+    if (isTrackedStockBuilding(b)) summaryIds.add(b.id);
+  }
+  for (const d of latest) summaryIds.add(d.source.building_id);
+
+  const stockSummary: StockSummaryRow[] = [...summaryIds].map(buildingId => {
+    const b = buildingById.get(buildingId);
+    const currentDetail = latestByBuilding.get(buildingId);
+    const prevRow = previousByBuilding.get(buildingId);
+    const prevEval = currentDetail ? currentDetail.previousValues : evaluate(prevRow, 'ratio', limits);
+    const grade = currentDetail?.grade ?? gradeOf(b?.grade);
+    const areaCandidates = [
+      finite(currentDetail?.source.total_area),
+      finite(prevRow?.total_area),
+      finite(b?.leasable_area),
+    ];
+    const totalArea = areaCandidates.find((n): n is number => n !== null && n > 0) ?? null;
+    const assignedList = assignedNamesByBuilding.get(buildingId);
+    const responsible = assignedList?.length
+      ? assignedList.join('、')
+      : (currentDetail?.submitter || '未分配');
+    return {
+      buildingId,
+      name: currentDetail?.name || b?.name || buildingId,
+      grade,
+      gradeRaw: currentDetail?.gradeRaw || rawGradeLabel(b?.grade),
+      category: GRADES.find(g => g.key === grade)?.label ?? '未分类',
+      submarket: currentDetail?.submarket || b?.submarket?.trim() || '未分类',
+      district: b?.district?.trim() || '',
+      completionYear: b?.completion_year?.trim() || '',
+      totalArea,
+      owner: currentDetail?.source.owner || b?.owner || prevRow?.owner || '',
+      propertyManagement: currentDetail?.source.property_management || b?.property_management || '',
+      responsible,
+      order: b?.sort_order ?? 0,
+      submitted: Boolean(currentDetail),
+      latest: currentDetail,
+      previous: prevRow,
+      previousValues: prevEval,
+      checks: currentDetail ? currentDetail.checks : ['本季未提交'],
+      warnings: currentDetail?.warnings ?? [],
+    };
+  }).sort((a, b) => sortSummary(a, b, orders));
+
+  const cityCurrent = aggregate(latest), cityPrevious = aggregate(previousDetails), cityYoy = aggregate(yoyDetails);
+  const cityStock = summarizeStock(stockSummary);
+  const city: MarketRow = {
+    name: '北京整体', total: true,
+    current: cityCurrent, previous: cityPrevious, yoy: cityYoy,
+    ...cityStock,
+    rentChange: rateChange(cityCurrent.rent, cityPrevious.rent),
+    vacancyChange: difference(cityCurrent.vacancy, cityPrevious.vacancy),
+    rentYoyChange: rateChange(cityCurrent.rent, cityYoy.rent),
+    vacancyYoyChange: difference(cityCurrent.vacancy, cityYoy.vacancy),
+  };
   const markets = GRADES.map(g => {
-    const currentRows = latest.filter(r => r.grade === g.key), previousRows = previousDetails.filter(r => r.grade === g.key);
-    const names = [...new Set([...currentRows, ...previousRows].map(r => r.submarket))]
+    const currentRows = latest.filter(r => r.grade === g.key);
+    const previousRows = previousDetails.filter(r => r.grade === g.key);
+    const yoyRows = yoyDetails.filter(r => r.grade === g.key);
+    const summaryRows = stockSummary.filter(r => r.grade === g.key);
+    const names = [...new Set([...summaryRows, ...currentRows, ...previousRows].map(r => r.submarket))]
       .sort((a, b) => submarketRank(g.key, a, orders) - submarketRank(g.key, b, orders) || a.localeCompare(b, 'zh-CN'));
     const row = (name: string, total = false): MarketRow => {
       const current = aggregate(total ? currentRows : currentRows.filter(r => r.submarket === name));
       const baseline = aggregate(total ? previousRows : previousRows.filter(r => r.submarket === name));
-      return { name, current, previous: baseline, rentChange: rateChange(current.rent, baseline.rent),
-        vacancyChange: difference(current.vacancy, baseline.vacancy), total };
+      const yoyAgg = aggregate(total ? yoyRows : yoyRows.filter(r => r.submarket === name));
+      const stockInfo = summarizeStock(total ? summaryRows : summaryRows.filter(r => r.submarket === name));
+      return {
+        name, current, previous: baseline, yoy: yoyAgg,
+        ...stockInfo,
+        rentChange: rateChange(current.rent, baseline.rent),
+        vacancyChange: difference(current.vacancy, baseline.vacancy),
+        rentYoyChange: rateChange(current.rent, yoyAgg.rent),
+        vacancyYoyChange: difference(current.vacancy, yoyAgg.vacancy),
+        total,
+      };
     };
     // The baseline deliberately includes ALL previous-quarter buildings, not a matched panel.
     return { ...g, rows: [row('整体', true), ...names.map(n => row(n))] };
   });
-  return { period: input.period, previous, capturedAt: input.capturedAt, raw, latest, prior: previousDetails, markets, city,
+  return {
+    period: input.period, previous, yoyPeriod: yoyTarget, capturedAt: input.capturedAt,
+    raw, latest, stockSummary, prior: previousDetails, yoy: yoyDetails, markets, city,
     currentIssueCount: latest.filter(r => r.checks.length).length,
     previousIssueCount: previousDetails.filter(r => r.checks.length).length,
-    unclassifiedCount: [...latest, ...previousDetails].filter(r => r.grade === null).length };
+    unclassifiedCount: [...latest, ...previousDetails].filter(r => r.grade === null).length,
+  };
 }
 export function snapshotLabel(iso: string): string {
   return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(iso));
@@ -216,8 +416,14 @@ export function formatRate(n: number | null, signed = false, pp = false): string
 }
 
 export interface SupplyProject extends Building {
-  launch_year?: string | null; launch_quarter?: string | null; total_area?: MetricRow['total_area'];
-  owner?: string | null; is_entered_market?: boolean | null; quarterly_reporting_enabled?: boolean | null;
+  launch_year?: string | number | null;
+  launch_quarter?: string | null;
+  total_area?: MetricRow['total_area'];
+  owner?: string | null;
+  property_management?: string | null;
+  is_entered_market?: boolean | null;
+  notes?: string | null;
+  quarterly_reporting_enabled?: boolean | null;
 }
 export interface SupplyAssignment { future_supply_id: string; user_name?: string | null; user_id: string }
 export type SupplySubmission = Omit<MetricRow,'building_id'> & { future_supply_id: string };
@@ -231,7 +437,7 @@ export function futureRows(period: Period, projects: SupplyProject[], submission
   const people = new Map(users.map(u => [u.user_id, u.chinese_name || u.full_name]));
   const assigned = new Map(assignments.map(a => [a.future_supply_id, people.get(a.user_id) || a.user_name]));
   return projects.filter(p => (p.quarterly_reporting_enabled !== false || latest.has(p.id)) && (!p.is_entered_market || latest.has(p.id) ||
-    (Number(p.launch_year) === period.year && Number(p.launch_quarter?.replace(/^Q/i,'')) === period.quarter)))
+    (Number(p.launch_year) === period.year && Number(String(p.launch_quarter ?? '').replace(/^Q/i,'')) === period.quarter)))
     .map(p => {
       const submission = latest.get(p.id);
       return { ...p, submission, responsible: submission?.owner_user_name || assigned.get(p.id) ||

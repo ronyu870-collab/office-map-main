@@ -1,31 +1,54 @@
 import type { SystemConfig } from '@/src/lib/system-config/schema';
+import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import { supabase } from '@/src/services/supabaseClient';
 import { fetchAllSubmissionPages } from '../submissionReliability';
-import { futureRows, type SupplyProject, type SupplySubmission, type SupplyAssignment, buildReport, previousPeriod, type Building, type MetricRow, type Period, type User } from './model';
+import {
+  buildReport,
+  futureRows,
+  previousPeriod,
+  yoyPeriod,
+  type Building,
+  type BuildingAssignmentInput,
+  type MetricRow,
+  type Period,
+  type SupplyAssignment,
+  type SupplyProject,
+  type SupplySubmission,
+  type User,
+} from './model';
 
 export async function loadReport(period: Period, config?: SystemConfig) {
   const previous = previousPeriod(period);
+  const yoy = yoyPeriod(period);
   const capturedAt = new Date().toISOString();
   // Fix the upper submission timestamp before pagination. A later insert cannot shift these pages.
-  const [submissions, previousMetrics, buildings, users] = await Promise.all([
+  const [submissions, previousMetrics, yoyMetrics, buildings, assignments, users] = await Promise.all([
     fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('quarterly_submissions').select('*')
       .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
       .order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to)),
     fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('building_metrics')
-      .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,net_effective_rent,vacant_area,vacancy_rate')
+      .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacant_area,vacancy_rate')
       .eq('record_year', previous.year).eq('record_quarter', previous.quarter).order('id').range(from, to)),
-    fetchAllSubmissionPages<Building>((from, to) => supabase.from('buildings').select('id,name,grade,submarket,sort_order').order('id').range(from, to)),
-    fetchAllSubmissionPages<User>((from, to) => supabase.from('user_roles').select('user_id,chinese_name,full_name').order('user_id').range(from, to)),
+    fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('building_metrics')
+      .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,net_effective_rent,vacant_area,vacancy_rate')
+      .eq('record_year', yoy.year).eq('record_quarter', yoy.quarter).order('id').range(from, to)),
+    fetchAllSubmissionPages<Building>((from, to) => supabase.from('buildings')
+      .select('id,name,grade,submarket,district,completion_year,leasable_area,owner,property_management,sort_order,is_active,project_type,tracking_scope,quarterly_reporting_enabled')
+      .order('id').range(from, to)),
+    fetchAllSubmissionPages<BuildingAssignmentInput>((from, to) => supabase.from('building_assignments')
+      .select('building_id,user_id').order('id').range(from, to)),
+    fetchAllSubmissionPages<User>((from, to) => supabase.from('user_roles')
+      .select('user_id,chinese_name,full_name').order('user_id').range(from, to)),
   ]);
   // No user/assignment filter, current-activity filter, draft fallback or cross-quarter carry-forward.
-  return buildReport({ period, submissions, previousMetrics, buildings, users, capturedAt }, config);
+  return buildReport({ period, submissions, previousMetrics, yoyMetrics, buildings, assignments, users, capturedAt }, config);
 }
 
-export async function loadFutureSupply(period: Period, config: SystemConfig) {
+export async function loadFutureSupply(period: Period, config: SystemConfig = DEFAULT_SYSTEM_CONFIG) {
   const capturedAt = new Date().toISOString();
   const [projects, submissions, assignments, users] = await Promise.all([
     fetchAllSubmissionPages<SupplyProject>((from,to) => supabase.from('future_supplies')
-      .select('id,name,grade,submarket,launch_year,launch_quarter,total_area,owner,is_entered_market,quarterly_reporting_enabled').order('id').range(from,to)),
+      .select('id,name,grade,submarket,district,launch_year,launch_quarter,total_area,owner,property_management,is_entered_market,notes,quarterly_reporting_enabled').order('id').range(from,to)),
     fetchAllSubmissionPages<SupplySubmission>((from,to) => supabase.from('future_supply_submissions').select('*')
       .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
       .order('created_at').order('id').range(from,to)),

@@ -94,16 +94,16 @@ describe('quarterly review workflow',()=>{
     await screen.findByText('2026 Q4 未发布');
     expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',reason:'核对原值'});
   });
-  it('exports current and tracked future projects with a separate delivery authorization',async()=>{
+  it('exports unified stock and future projects in one workbook with delivery authorization',async()=>{
     const rows=futureRows(period,[...buildings,{...buildings[0],id:'two',is_entered_market:true,launch_year:'2026',launch_quarter:'Q4'},
       {...buildings[0],id:'three',is_entered_market:true,launch_year:'2025'}],[],[],[]);
     expect(rows.map(p=>p.id)).toEqual(['one','two']);
     vi.mocked(loadFutureSupply).mockResolvedValue({period,capturedAt:stamp,rows,submissions:[]});
     show();
     await screen.findByText('甲级写字楼');
-    fireEvent.click(screen.getByRole('button',{name:/导出未来供应表/}));
+    fireEvent.click(screen.getByRole('button',{name:/导出季度总表/}));
     await waitFor(()=>expect(saveAs).toHaveBeenCalledTimes(1),{timeout:4000});
-    expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','future_supply_submissions',2);
-    expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('未来供应表_2026Q4.xlsx');
+    expect(authorizeCriticalExport).toHaveBeenCalledWith('EXPORT_DATA','quarterly_submissions',3);
+    expect(vi.mocked(saveAs).mock.calls[0][1]).toBe('季度总表_2026Q4.xlsx');
   });
 });
