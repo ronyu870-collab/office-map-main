@@ -120,8 +120,8 @@ export async function adminOverride({query, value, login, actor, owner, viewer, 
   const syncMigration = await read('20261217202000')
   await query(syncMigration)
   await query(syncMigration)
-  await login(owner)
   const latestAdminRowId = await value("select id::text from quarterly_submissions where building_id=$1 and record_year=2026 and record_quarter=4 order by created_at desc,id desc limit 1", [a])
+  await login(owner)
   await query("select * from submit_quarterly_batch_v2($1,$2,'原同事',2026,4,'GradeA',$3)", [
     randomUUID(), owner,
     JSON.stringify([{ building_id: a, asking_rent: 76, owner: '同事新业主', property_management: '同事新物业', seen_override_id: latestAdminRowId }]),
