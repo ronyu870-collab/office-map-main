@@ -259,7 +259,7 @@ it('retries failed assignment counts without rereading the directory or discardi
       : path.endsWith('view=assignments') ? counts() : directory()));
   render(<UserManager />);
 
-  expect(await screen.findByText('已停用')).toBeVisible();
+  expect(await screen.findByText('已离职', { selector: 'td span' })).toBeVisible();
   expect(await screen.findByText('任务统计加载失败')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重试统计' }));
   await waitFor(() => expect(counts).toHaveBeenCalledTimes(2));

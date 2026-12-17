@@ -36,10 +36,12 @@ export function userDisplayName(row: Pick<DirectoryUserRow, 'chinese_name' | 'fu
   return row.chinese_name || row.full_name || row.email || '未命名用户'
 }
 
+export function isUserDeparted(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>): boolean {
+  return Boolean(row.is_offboarded || row.disabled)
+}
+
 export function statusTier(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>): number {
-  if (row.is_offboarded) return 2
-  if (row.disabled) return 1
-  return 0
+  return isUserDeparted(row) ? 1 : 0
 }
 
 export function assignmentTotal(countsByUser: Map<string, AssignmentCountRecord> | null, userId: string): number {
@@ -57,12 +59,12 @@ export function sortUsers(
   const dir = direction === 'asc' ? 1 : -1
 
   list.sort((a, b) => {
-    // 始终保持：在职 -> 已停用 -> 已离职（离职永远沉底）
+    // 始终保持：在职 -> 已离职（离职永远沉底）
     const tierDiff = statusTier(a) - statusTier(b)
     if (tierDiff !== 0) return tierDiff
 
     if (field === 'smart') {
-      // 已停用分组内：仍挂楼宇的排前面，方便优先交接
+      // 已离职分组内：如仍有遗留楼宇则排前面，方便优先交接
       if (statusTier(a) === 1) {
         const assignDiff = assignmentTotal(countsByUser, b.user_id) - assignmentTotal(countsByUser, a.user_id)
         if (assignDiff !== 0) return assignDiff
@@ -122,7 +124,8 @@ export function buildUserRosterCsv(
   const lines = [headers.map(csvCell).join(',')]
   for (const row of rows) {
     const counts = countsByUser?.get(row.user_id)
-    const statusText = row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'
+    const departed = isUserDeparted(row)
+    const statusText = departed ? '已离职' : '正常'
     lines.push([
       row.chinese_name ?? '',
       row.full_name ?? '',
@@ -130,7 +133,7 @@ export function buildUserRosterCsv(
       row.internal_number ?? '',
       getUserRoleLabel(row.role),
       statusText,
-      row.must_change_password && !row.disabled && !row.is_offboarded ? '是' : '否',
+      row.must_change_password && !departed ? '是' : '否',
       row.email ?? '',
       row.phone ?? '',
       counts?.stock_assignment_count ?? 0,

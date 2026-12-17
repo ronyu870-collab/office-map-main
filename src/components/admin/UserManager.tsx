@@ -23,7 +23,6 @@ import {
   ScanEye,
   Search,
   ShieldCheck,
-  UserCheck,
   UserX,
   Users,
   X,
@@ -37,6 +36,7 @@ import {
   assignmentTotal,
   buildUserRosterCsv,
   formatCompactDateTime,
+  isUserDeparted,
   sortUsers,
   userDisplayName,
   type AssignmentCountRecord,
@@ -55,7 +55,7 @@ import { getUserRoleLabel } from '@/src/types/auth'
 
 type UserRole = 'admin' | 'editor' | 'viewer'
 type DirectoryTab = 'directory' | 'permissions'
-type StatusFilter = 'all' | 'active' | 'disabled' | 'offboarded' | 'handover' | 'dormant' | 'pending_password'
+type StatusFilter = 'all' | 'active' | 'offboarded' | 'dormant' | 'pending_password'
 type RoleFilter = 'all' | UserRole
 
 type UserRow = DirectoryUserRow
@@ -311,7 +311,6 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const [sortField, setSortField] = React.useState<SortField>('smart')
   const [sortDirection, setSortDirection] = React.useState<SortDirection>('desc')
   const [offboardedExpanded, setOffboardedExpanded] = React.useState(false)
-  const [disabledExpanded, setDisabledExpanded] = React.useState(true)
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set())
   const [rowMenu, setRowMenu] = React.useState<{ user: UserRow; top: number; right: number } | null>(null)
   const [copiedCell, setCopiedCell] = React.useState<string>('')
@@ -438,16 +437,13 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     let activeAdmin = 0
     let activeEditor = 0
     let activeViewer = 0
-    let disabled = 0
     let offboarded = 0
     let dormant = 0
     let pendingPassword = 0
     let handoverNeeded = 0
     for (const row of rows) {
-      if (row.is_offboarded) {
+      if (isUserDeparted(row)) {
         offboarded++
-      } else if (row.disabled) {
-        disabled++
         if (assignmentTotal(countsByUser, row.user_id) > 0) handoverNeeded++
       } else {
         active++
@@ -455,21 +451,20 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         else if (row.role === 'editor') activeEditor++
         else activeViewer++
       }
-      if (row.isDormant) dormant++
-      if (row.must_change_password && !row.disabled && !row.is_offboarded) pendingPassword++
+      if (row.isDormant && !isUserDeparted(row)) dormant++
+      if (row.must_change_password && !isUserDeparted(row)) pendingPassword++
     }
-    return { total: rows.length, active, activeAdmin, activeEditor, activeViewer, disabled, offboarded, dormant, pendingPassword, handoverNeeded }
+    return { total: rows.length, active, activeAdmin, activeEditor, activeViewer, offboarded, dormant, pendingPassword, handoverNeeded }
   }, [rows, countsByUser])
 
   const visibleRows = React.useMemo(() => {
     const keyword = search.trim().toLowerCase()
     const filtered = rows.filter(row => {
-      if (statusFilter === 'active' && (row.disabled || row.is_offboarded)) return false
-      if (statusFilter === 'disabled' && (!row.disabled || row.is_offboarded)) return false
-      if (statusFilter === 'offboarded' && !row.is_offboarded) return false
-      if (statusFilter === 'handover' && (!row.disabled || row.is_offboarded || assignmentTotal(countsByUser, row.user_id) === 0)) return false
-      if (statusFilter === 'dormant' && !row.isDormant) return false
-      if (statusFilter === 'pending_password' && (!row.must_change_password || row.disabled || row.is_offboarded)) return false
+      const departed = isUserDeparted(row)
+      if (statusFilter === 'active' && departed) return false
+      if (statusFilter === 'offboarded' && !departed) return false
+      if (statusFilter === 'dormant' && (!row.isDormant || departed)) return false
+      if (statusFilter === 'pending_password' && (!row.must_change_password || departed)) return false
       if (roleFilter !== 'all' && row.role !== roleFilter) return false
       if (!keyword) return true
       return [
@@ -481,7 +476,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         getUserRoleLabel(row.role),
         row.title,
         row.internal_number,
-        row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常',
+        departed ? '已离职' : '正常',
         row.must_change_password ? '待改密' : '',
       ].some(value => value?.toLowerCase().includes(keyword))
     })
@@ -490,22 +485,19 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
 
   const groupedVisible = React.useMemo(() => {
     const active: UserRow[] = []
-    const disabled: UserRow[] = []
     const offboarded: UserRow[] = []
     for (const row of visibleRows) {
-      if (row.is_offboarded) offboarded.push(row)
-      else if (row.disabled) disabled.push(row)
+      if (isUserDeparted(row)) offboarded.push(row)
       else active.push(row)
     }
-    return { active, disabled, offboarded }
+    return { active, offboarded }
   }, [visibleRows])
 
   const showTierDividers = statusFilter === 'all' && !search.trim()
-  const showOffboardedRows = !showTierDividers || offboardedExpanded
-  const showDisabledRows = !showTierDividers || disabledExpanded
+  const showOffboardedRows = !showTierDividers || offboardedExpanded || groupedVisible.active.length === 0
 
   const selectableRows = React.useMemo(
-    () => visibleRows.filter(row => !row.is_offboarded && row.user_id !== operator?.userId),
+    () => visibleRows.filter(row => !isUserDeparted(row) && row.user_id !== operator?.userId),
     [visibleRows, operator?.userId],
   )
   const selectedRows = React.useMemo(
@@ -665,36 +657,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
-  const toggleStatusFor = async (target: UserRow) => {
-    const nextDisabled = !target.disabled
-    const actionText = nextDisabled ? '停用' : '启用'
-    if (!window.confirm(
-      nextDisabled
-        ? `确认停用「${userDisplayName(target)}」？\n\n该用户将无法再次登录，历史填报和任务记录不会删除。`
-        : `确认重新启用「${userDisplayName(target)}」？`,
-    )) return
-    setBusy('status')
-    try {
-      const result = await authFetch('/api/admin/users', {
-        method: 'PATCH',
-        body: JSON.stringify({ action: 'set_status', userId: target.user_id, disabled: nextDisabled }),
-      })
-      showNotice(result.message, true)
-      setAuditRevision(value => value + 1)
-      const refreshedUsers = await fetchUsers()
-      if (selected?.user_id === target.user_id) {
-        const savedUser = refreshedUsers.find(row => row.user_id === target.user_id)
-        setSelected(savedUser ?? { ...target, disabled: nextDisabled })
-      }
-    } catch (statusError) {
-      showNotice(statusError instanceof Error ? statusError.message : `${actionText}失败`, false)
-    } finally {
-      setBusy('')
-    }
-  }
-
   const forceLogoutFor = async (target: UserRow) => {
-    if (target.user_id === operator?.userId || target.is_offboarded) return
+    if (target.user_id === operator?.userId || isUserDeparted(target)) return
     if (!window.confirm(`确认强制「${userDisplayName(target)}」下线？\n\n当前登录会话将立即失效，对方下次操作需重新输入凭据登录。`)) return
     setBusy('logout')
     try {
@@ -742,14 +706,13 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
-  const runBatchAction = async (kind: 'role_editor' | 'role_viewer' | 'disable' | 'enable' | 'force_logout') => {
-    const targets = selectedRows.filter(row => !row.is_offboarded && row.user_id !== operator?.userId)
+  const runBatchAction = async (kind: 'role_editor' | 'role_viewer' | 'offboard' | 'force_logout') => {
+    const targets = selectedRows.filter(row => !isUserDeparted(row) && row.user_id !== operator?.userId)
     if (!targets.length) return
     const labelMap = {
       role_editor: `将选中的 ${targets.length} 人批量设为「编辑用户」`,
       role_viewer: `将选中的 ${targets.length} 人批量设为「查看用户」`,
-      disable: `批量停用选中的 ${targets.length} 个账号`,
-      enable: `批量重新启用选中的 ${targets.length} 个账号`,
+      offboard: `将选中的 ${targets.length} 个账号批量标记为已离职（不可恢复，将停用登录并释放其名下全部楼宇与未来供应）`,
       force_logout: `批量强制下线选中的 ${targets.length} 个账号`,
     }
     if (!window.confirm(`确认${labelMap[kind]}？`)) return
@@ -779,10 +742,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 role: nextRole,
               }),
             })
-          } else if (kind === 'disable' || kind === 'enable') {
+          } else if (kind === 'offboard') {
             await authFetch('/api/admin/users', {
               method: 'PATCH',
-              body: JSON.stringify({ action: 'set_status', userId: user.user_id, disabled: kind === 'disable' }),
+              body: JSON.stringify({ action: 'offboard', userId: user.user_id }),
             })
           } else {
             await authFetch('/api/admin/users', {
@@ -807,20 +770,22 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
-  const offboard = async () => {
-    if (!selected || busy || selected.is_offboarded || selected.user_id === operator?.userId) return
-    if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并继续？')) return
+  const offboardUser = async (target: UserRow) => {
+    if (busy || target.is_offboarded || target.user_id === operator?.userId) return
+    if (selected?.user_id === target.user_id && profileDirty && !window.confirm('用户资料尚未保存，放弃修改并继续？')) return
     setBusy('offboard')
     try {
       const { assignments } = await authFetch('/api/admin/users?view=assignments')
       if (!Array.isArray(assignments)) throw new Error('无法确认释放数量，请刷新重试')
-      const counts = assignments.find((row: AssignmentCounts) => row.user_id === selected.user_id)
-      if (!window.confirm(`确认将「${userDisplayName(selected)}」标记为已离职？\n将立即停用登录，释放存量楼宇 ${counts?.stock_assignment_count ?? 0} 栋、当季及未来供应 ${counts?.future_assignment_count ?? 0} 项。全部历史记录保留。`)) return
+      const counts = assignments.find((row: AssignmentCounts) => row.user_id === target.user_id)
+      if (!window.confirm(`确认将「${userDisplayName(target)}」标记为已离职？\n将立即停用登录，释放存量楼宇 ${counts?.stock_assignment_count ?? 0} 栋、当季及未来供应 ${counts?.future_assignment_count ?? 0} 项。全部历史记录保留。`)) return
       const result = await authFetch('/api/admin/users', {
-        method: 'PATCH', body: JSON.stringify({ action: 'offboard', userId: selected.user_id }),
+        method: 'PATCH', body: JSON.stringify({ action: 'offboard', userId: target.user_id }),
       })
-      setSelected({ ...selected, is_offboarded: true, disabled: true, has_active_session: false })
-      setEditForm(toForm(selected))
+      if (selected?.user_id === target.user_id) {
+        setSelected({ ...target, is_offboarded: true, disabled: true, has_active_session: false })
+        setEditForm(toForm(target))
+      }
       setAuditRevision(value => value + 1)
       showNotice(result.message, true)
       await fetchUsers()
@@ -858,9 +823,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const statusTabs: Array<{ id: StatusFilter; label: string; count: number; show?: boolean; warn?: boolean }> = [
     { id: 'all', label: '全部', count: summary.total },
     { id: 'active', label: '在职', count: summary.active },
-    { id: 'disabled', label: '已停用', count: summary.disabled },
     { id: 'offboarded', label: '已离职', count: summary.offboarded },
-    { id: 'handover', label: '停用仍挂楼', count: summary.handoverNeeded, show: summary.handoverNeeded > 0 || statusFilter === 'handover', warn: true },
     { id: 'dormant', label: statusFilter === 'dormant' ? '超180天未登录 · 取消筛选' : '超180天', count: summary.dormant },
     { id: 'pending_password', label: '待改密', count: summary.pendingPassword, show: summary.pendingPassword > 0 || statusFilter === 'pending_password' },
   ]
@@ -875,16 +838,16 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     const stockCount = counts?.stock_assignment_count ?? 0
     const futureCount = counts?.future_assignment_count ?? 0
     const totalCount = stockCount + futureCount
-    const muted = row.disabled || row.is_offboarded
-    const needsHandover = row.disabled && !row.is_offboarded && totalCount > 0
+    const departed = isUserDeparted(row)
+    const muted = departed
+    const needsHandover = departed && totalCount > 0
     const relativeLogin = formatRelativeDays(row.last_sign_in_at)
-    const canSelect = !row.is_offboarded && row.user_id !== operator?.userId
+    const canSelect = !departed && row.user_id !== operator?.userId
     const checked = selectedIds.has(row.user_id)
     const canQuickSimulate = Boolean(
       operator?.userId
       && operator.userId !== row.user_id
-      && !row.disabled
-      && !row.is_offboarded
+      && !departed
       && row.role
       && !isImpersonating,
     )
@@ -946,27 +909,25 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
 
         <td className="row-start-2 md:whitespace-nowrap md:px-1.5 md:py-2">
           <div className="inline-flex flex-wrap items-center gap-1 md:flex-nowrap">
-            <span className={`inline-flex items-center gap-1.5 text-[12.5px] ${row.is_offboarded ? 'text-[#9ca3af]' : row.disabled ? 'text-[#6b7280]' : 'text-[#374151]'}`}>
+            <span className={`inline-flex items-center gap-1.5 text-[12.5px] ${departed ? 'text-[#9ca3af]' : 'text-[#374151]'}`}>
               <span
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  row.is_offboarded ? 'bg-rose-400' : row.disabled ? 'bg-slate-300' : 'bg-emerald-500'
-                }`}
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${departed ? 'bg-rose-400' : 'bg-emerald-500'}`}
               />
-              {row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'}
+              {departed ? '已离职' : '正常'}
             </span>
             {needsHandover && (
-              <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700" title="停用账号仍分配有楼宇，建议交接">
+              <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700" title="离职账号仍分配有楼宇，建议释放交接">
                 仍挂楼
               </span>
             )}
-            {row.must_change_password && !muted && (
-              <span className="inline-block rounded-full bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700">
+            {row.must_change_password && !departed && (
+              <span className="inline-block rounded-full bg-sky-50 px-1.5 py-0.5 text-xs font-medium text-sky-700">
                 待改密
               </span>
             )}
-            {row.isDormant && (
-              <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+            {row.isDormant && !departed && (
+              <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700">
                 超180天未登录
               </span>
             )}
@@ -1059,7 +1020,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             >
               管理
             </button>
-            {!row.is_offboarded && (
+            {!departed && (
               <button
                 type="button"
                 aria-label={`更多操作 ${userDisplayName(row)}`}
@@ -1248,7 +1209,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 rounded-full ${
-                        active ? 'bg-[#003e7e]' : row.is_offboarded ? 'bg-rose-400' : row.disabled ? 'bg-slate-300' : 'bg-emerald-500'
+                        active ? 'bg-[#003e7e]' : isUserDeparted(row) ? 'bg-rose-400' : 'bg-emerald-500'
                       }`}
                     />
                     {userDisplayName(row)}
@@ -1363,7 +1324,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                           </span>
                           <span className="text-slate-300">|</span>
                           <span>
-                            状态：<strong className="font-medium text-slate-900">{selected.disabled ? '已停用' : '正常'}</strong>
+                            状态：<strong className="font-medium text-slate-900">{isUserDeparted(selected) ? '已离职' : '正常'}</strong>
                           </span>
                         </div>
 
@@ -1379,7 +1340,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                             </Button>
                           </div>
 
-                          {selected.user_id !== operator?.userId && !selected.disabled && (
+                          {selected.user_id !== operator?.userId && !isUserDeparted(selected) && (
                             <div className="flex items-center justify-between gap-3 py-2.5">
                               <div className="min-w-0">
                                 <div className="text-sm font-medium text-slate-900">强制下线</div>
@@ -1393,46 +1354,21 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                           )}
 
                           {selected.user_id !== operator?.userId && (
-                            <>
-                              <div className="flex items-center justify-between gap-3 py-2.5">
-                                <div className="min-w-0">
-                                  <div className="text-sm font-medium text-slate-900">
-                                    {selected.disabled ? '重新启用账号' : '暂时停用账号'}
-                                  </div>
-                                  <p className="text-xs text-slate-500">
-                                    {selected.disabled ? '恢复登录权限。' : '暂停登录，保留历史数据与楼宇分配，可随时恢复。'}
-                                  </p>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => void toggleStatusFor(selected)}
-                                  disabled={Boolean(busy)}
-                                  className={`inline-flex h-8 shrink-0 items-center justify-center rounded-lg border px-3 text-[12.5px] font-medium transition disabled:opacity-40 ${
-                                    selected.disabled
-                                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/80'
-                                      : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100/80'
-                                  }`}
-                                >
-                                  {busy === 'status' ? '处理中…' : selected.disabled ? '重新启用账号' : '停用账号'}
-                                </button>
+                            <div className="flex items-center justify-between gap-3 py-2.5 last:pb-0">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-red-700">标记已离职</div>
+                                <p className="text-xs text-slate-500">停用登录并释放全部楼宇与未来供应分配（不可恢复，历史记录保留）。</p>
                               </div>
-
-                              <div className="flex items-center justify-between gap-3 py-2.5 last:pb-0">
-                                <div className="min-w-0">
-                                  <div className="text-sm font-medium text-red-700">标记已离职</div>
-                                  <p className="text-xs text-slate-500">不可恢复。停用登录并释放全部楼宇与未来供应分配。</p>
-                                </div>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="danger"
-                                  onClick={() => void offboard()}
-                                  disabled={Boolean(busy)}
-                                >
-                                  {busy === 'offboard' ? '处理中…' : '标记已离职'}
-                                </Button>
-                              </div>
-                            </>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="danger"
+                                onClick={() => void offboardUser(selected)}
+                                disabled={Boolean(busy)}
+                              >
+                                {busy === 'offboard' ? '处理中…' : '标记已离职'}
+                              </Button>
+                            </div>
                           )}
                         </div>
                       </div>
@@ -1456,14 +1392,11 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('role_viewer')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
                   设为查看
                 </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('disable')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-red-700 disabled:opacity-40">
-                  批量停用
-                </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('enable')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-emerald-700 disabled:opacity-40">
-                  批量启用
-                </button>
                 <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('force_logout')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
                   批量下线
+                </button>
+                <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('offboard')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-red-700 shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:bg-red-50 disabled:opacity-40">
+                  批量标记离职
                 </button>
                 <button type="button" onClick={() => handleExportCsv(selectedRows)} className="inline-flex h-7 items-center gap-1 rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#003e7e]">
                   <Download size={12} aria-hidden="true" />
@@ -1601,27 +1534,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 <tbody className="block divide-y divide-[#f2f4f8] md:table-row-group">
                   {groupedVisible.active.map(renderUserRow)}
 
-                  {showTierDividers && groupedVisible.disabled.length > 0 && (
-                    <tr className="block bg-[#f8fafc] md:table-row">
-                      <td colSpan={10} className="block px-3.5 py-1.5 text-[12px] md:table-cell">
-                        <button
-                          type="button"
-                          onClick={() => setDisabledExpanded(v => !v)}
-                          className="inline-flex items-center gap-1.5 font-medium text-[#6b7280] transition hover:text-[#111827]"
-                        >
-                          <ChevronDown size={13} className={`transition-transform ${disabledExpanded ? '' : '-rotate-90'}`} aria-hidden="true" />
-                          <span>已停用账号（{groupedVisible.disabled.length} 人）</span>
-                          {summary.handoverNeeded > 0 && (
-                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11.5px] font-medium text-amber-700">{summary.handoverNeeded} 人仍挂楼宇</span>
-                          )}
-                          <span className="text-[#9ca3af]">{disabledExpanded ? '收起' : '展开'}</span>
-                        </button>
-                      </td>
-                    </tr>
-                  )}
-                  {showDisabledRows && groupedVisible.disabled.map(renderUserRow)}
-
-                  {showTierDividers && groupedVisible.offboarded.length > 0 && (
+                  {showTierDividers && groupedVisible.offboarded.length > 0 && groupedVisible.active.length > 0 && (
                     <tr className="block bg-[#f8fafc] md:table-row">
                       <td colSpan={10} className="block px-3.5 py-1.5 text-[12px] md:table-cell">
                         <button
@@ -1631,6 +1544,9 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                         >
                           <ChevronDown size={13} className={`transition-transform ${offboardedExpanded ? '' : '-rotate-90'}`} aria-hidden="true" />
                           <span>已离职人员（{groupedVisible.offboarded.length} 人，自动沉底收起）</span>
+                          {summary.handoverNeeded > 0 && (
+                            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">{summary.handoverNeeded} 人仍挂楼宇</span>
+                          )}
                           <span className="text-[#003e7e]">{offboardedExpanded ? '收起' : '点击展开'}</span>
                         </button>
                       </td>
@@ -1646,9 +1562,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#eff2f6] bg-[#fafbfc] px-4 py-2 text-[12px] text-[#6b7280] tabular-nums">
               <span>
                 在职 <strong className="font-medium text-[#111827]">{summary.active}</strong>（管理员 {summary.activeAdmin} · 编辑 {summary.activeEditor} · 查看 {summary.activeViewer}）
-                {' · '}停用 {summary.disabled}
-                {summary.handoverNeeded > 0 ? `（${summary.handoverNeeded} 人待交接楼宇）` : ''}
-                {' · '}离职 {summary.offboarded}
+                {' · '}已离职 {summary.offboarded}
+                {summary.handoverNeeded > 0 ? `（${summary.handoverNeeded} 人待释放楼宇）` : ''}
               </span>
               <span className="text-[#9ca3af]">当前显示 {visibleRows.length} / {rows.length} 人 · 在职优先、离职沉底</span>
             </div>
@@ -1673,7 +1588,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <KeyRound size={13} aria-hidden="true" className="text-slate-500" />
             生成临时密码
           </button>
-          {rowMenu.user.user_id !== operator?.userId && !rowMenu.user.disabled && (
+          {rowMenu.user.user_id !== operator?.userId && !isUserDeparted(rowMenu.user) && (
             <button
               type="button"
               role="menuitem"
@@ -1684,15 +1599,15 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
               强制下线
             </button>
           )}
-          {rowMenu.user.user_id !== operator?.userId && (
+          {rowMenu.user.user_id !== operator?.userId && !rowMenu.user.is_offboarded && (
             <button
               type="button"
               role="menuitem"
-              onClick={() => { const u = rowMenu.user; setRowMenu(null); void toggleStatusFor(u) }}
-              className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left ${rowMenu.user.disabled ? 'text-emerald-700 hover:bg-emerald-50' : 'text-red-700 hover:bg-red-50'}`}
+              onClick={() => { const u = rowMenu.user; setRowMenu(null); void offboardUser(u) }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-red-700 hover:bg-red-50"
             >
-              {rowMenu.user.disabled ? <UserCheck size={13} aria-hidden="true" /> : <UserX size={13} aria-hidden="true" />}
-              {rowMenu.user.disabled ? '重新启用账号' : '停用账号'}
+              <UserX size={13} aria-hidden="true" />
+              标记已离职
             </button>
           )}
           <div className="my-1 border-t border-slate-100" />

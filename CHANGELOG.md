@@ -1,3 +1,8 @@
+# 未发布 — 12 月 17 日合并停用与离职状态、优化「全部楼宇」入口及紧缩表格行高
+
+- [用户管理工作区](src/components/admin/UserManager.tsx)、[目录工具](src/components/admin/userDirectoryHelpers.ts)与[单人页眉](src/components/admin/UserProfileHeader.tsx)将原先并存的「已停用」与「已离职」合并为单一「已离职」状态，移除单独的停用/启用入口与筛选标签，单人操作、行内菜单与批量操作统一为「标记已离职 / 批量标记离职」（停用登录并释放楼宇分配），避免两种口径混淆。
+- [管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)重做顶部「我的楼宇 / 全部楼宇」分段切换器并修复选中态丢失问题，将「甲级 / 乙级 / 产业园」分类切换移至同一行消除顶部大片空白浪费；同时将列表行收紧为紧凑双行，移除每行占空间的原始 HTML 三角「业主与物业」折叠块，改为行内紧凑「业主/物业」按钮按需展开整行编辑条。
+
 # 未发布 — 12 月 17 日 Colliers AI 楼宇硬件模型可读放开、防超时并行优化与折叠抽屉修复
 
 - [业务查询核心](src/lib/business-core/queries/index.ts)与[商圈及供应工具](src/features/colliers-ai/server/tools/project.ts)将楼宇基础硬件档案（`query_building_dossier`）、已发布商圈画像与未来供应由 `confidential` 调整为 `internal`（叠楼图、空置单元、单笔成交、租约到期等租户/单元级敏感数据继续严格保持 `restricted` 与禁止发给模型），使 AI 在选址推荐与多楼对比中可直接读取地铁、标准层面积、建成年份、交付标准、物业与绿建等事实参数，同时消除“盲查打转”引发的多轮超时。

@@ -115,7 +115,7 @@ try {
         assert.equal(await first.count(), 0, 'baseline directory waits for the assignment counts');
       } else {
         await first.waitFor();
-        await page.getByText('已停用', { exact: true }).waitFor();
+        await page.getByText('已离职', { exact: true }).waitFor();
         assert.equal(await page.getByText('0 个存量', { exact: true }).count(), 0);
         const row = page.getByRole('row').filter({ hasText: 'Alpha 用户' });
         if (width === 390) {
@@ -146,7 +146,7 @@ try {
         await page.getByText('3 个存量', { exact: true }).waitFor();
         await page.getByText('· 4 个未来', { exact: true }).waitFor();
       }
-      await page.getByText('已停用', { exact: true }).waitFor();
+      await page.getByText('已离职', { exact: true }).waitFor();
       await page.getByRole('button', { name: '管理', exact: true }).click();
       if (baseline) await page.getByRole('dialog').waitFor();
       else await page.getByRole('article', { name: 'Alpha 用户' }).waitFor();

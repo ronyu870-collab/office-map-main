@@ -124,6 +124,9 @@ it('confirms the named account in read-only mode, blocks duplicate submissions a
 
 it.each(['林管理员', '王瑜'])('suppresses simulation for %s', async name => {
   mount()
+  await screen.findByText('周青')
+  const offboardFold = screen.queryByRole('button', { name: /已离职人员/ })
+  if (offboardFold && name === '王瑜') fireEvent.click(offboardFold)
   const profile = await select(name)
   expect(profile.queryByRole('button', { name: '模拟该用户视角' })).toBeNull()
   expect(mocks.start).not.toHaveBeenCalled()
@@ -175,10 +178,10 @@ it('keeps saving and disabling usable when permission and audit reads fail', asy
   expect(await screen.findByText('用户资料和角色已更新')).toBeVisible()
   profile = within(screen.getByRole('article', { name: '周青新名' }))
   fireEvent.click(profile.getByText('账号安全'))
-  fireEvent.click(profile.getByRole('button', { name: '停用账号' }))
-  await profile.findByRole('button', { name: '重新启用账号' })
+  fireEvent.click(profile.getByRole('button', { name: '标记已离职' }))
+  await profile.findByText('已离职')
   expect(profile.queryByRole('button', { name: '模拟该用户视角' })).toBeNull()
-  expect(mocks.patch.mock.calls.map(([body]) => [body.userId, body.action])).toEqual([[ids.alpha, 'update_profile'], [ids.alpha, 'set_status']])
+  expect(mocks.patch.mock.calls.map(([body]) => [body.userId, body.action])).toEqual([[ids.alpha, 'update_profile'], [ids.alpha, 'offboard']])
 })
 
 it('creates an account without password entry or assignment and offers one-click copy after creation and reset', async () => {
@@ -236,7 +239,7 @@ it('filters by status and role, displays assigned buildings, normalizes gender s
   await screen.findByText('周青')
 
   const statusGroup = within(screen.getByRole('group', { name: '按账号状态筛选' }))
-  fireEvent.click(statusGroup.getByRole('button', { name: /^已停用/ }))
+  fireEvent.click(statusGroup.getByRole('button', { name: /^已离职/ }))
   expect(screen.getByText('王瑜')).toBeVisible()
   expect(screen.queryByText('周青')).toBeNull()
 
@@ -277,10 +280,12 @@ it('sorts active before disabled, folds offboarded users at the bottom until exp
 
   mount()
   await screen.findByText('周青')
-  // Offboarded users are sunk to the bottom and collapsed by default
+  // Offboarded & disabled users are merged and sunk to the bottom and collapsed by default
   expect(screen.queryByText('离职同事')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: /已离职人员（1 人/ }))
+  expect(screen.queryByText('王瑜')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /已离职人员（2 人/ }))
   expect(screen.getByText('离职同事')).toBeVisible()
+  expect(screen.getByText('王瑜')).toBeVisible()
 
   // Batch select two active users and batch force logout
   fireEvent.click(screen.getByLabelText('选择 周青'))
