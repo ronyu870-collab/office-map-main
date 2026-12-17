@@ -4,9 +4,21 @@
 - [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[统一导出入口](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)将原「存量季度总表」与「未来供应表」合并为单一工作簿导出：Sheet 1「全部楼宇最新汇总」按纯明细行与双层分组表头展示全部在跟存量楼宇（含未提交留空标注），Sheet 2「市场汇总」通过实时公式联动计算全城与各等级子市场租金/空置率/净吸纳量及环比、同比，Sheet 3「未来供应」汇总与明细一体，Sheet 4「原始提交记录」保留存量与未来供应全量审计流水。
 - [后台填报管理](src/components/admin/SubmissionManager.tsx)与[核查与发布面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)按「收数与催收 / 核查与发布 / 项目分配」三主标签重构，将「切换开放季度」收进独立确认弹窗防误触，将「楼宇排序」移至右上角设置弹窗，顶部常驻统一导出与直达代改入口，并在「收数与催收」新增一键复制待交催收名单，在「核查与发布」把存量/未来供应原始记录与操作日志整合为「提交流水与修改痕迹」二级视图。
 
+# 未发布 — 12 月 17 日「楼宇与资料」板块架构与视觉全面重构
+
+- 重构[楼宇与资料工作台](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)的「楼宇档案」布局：以全宽可扫描资产目录替代原“极窄 22% 滚动侧栏 + 默认全展巨型表单”，顶部新增一键状态筛选带（全部在跟 / 缺坐标 / 缺面积 / 未分配负责人 / 免填报及实时计数），支持大类/商圈/负责人多维筛选、排序、分页（25/50/100 栋每页）及「表格列表 / 按商圈分组」双视图切换，解决 600+ 栋海量楼宇难以浏览与排查的问题。
+- 新增[右侧滑出楼宇档案抽屉](src/components/admin/buildings/BuildingDetailDrawer.tsx)，点击任意楼宇按需展开，内部拆分为「基础信息」「地址与硬件」「照片与附件」三段并保留跨分段编辑状态与底部固定保存条；高德地图改为切换至位置分段时按需初始化，避免隐藏容器初始化问题。
+- 同步重构[准入市清单](src/components/admin/buildings/PipelineDirectory.tsx)与[资料与知识库台账](src/components/admin/buildings/KnowledgeLedger.tsx)为统一状态筛选带 + 清晰表格式布局（含分页与独立发布操作列），并将[季报发布管理样式](src/components/admin/quarterly-report/publicationPanel.module.css)全面统一至全站 `--cd-*` 设计令牌；通过 2560 / 1920 / 1440 / 390 四档真实渲染验证。
+
+# 未发布 — 12 月 17 日 DeepSeek Pro 深度档与 Flash 视觉识图默认就绪及后台开关
+
+- [环境模型配置](src/lib/shared-intelligence/models/environment.ts)调整深度档解析规则：当全局仅配置 `deepseek-flash`／`deepseek-v4-flash` 且未显式覆盖 `DEEPSEEK_CHAT_MODEL_DEEP` 时，深度模式自动启用 `deepseek-v4-pro`（不再被全局常规档覆盖）；`deepseek-flash`／`deepseek-v4-flash` 默认启用视觉识图能力，仅在显式配置 `DEEPSEEK_VISION_ATTESTED=false` 时关闭。
+- [管理端环境模型投影](src/lib/intelligence/control/environment.ts)统一复用上述环境模型逻辑，在「AI 管理 → 模型管理」中同步暴露 `deepseek-v4-pro` 与带视觉能力的 `deepseek-flash`。
+- [模型目录管理](src/components/admin/ai-management/ModelCatalog.tsx)新增「视觉识图」能力展示与勾选开关，并配套[模型目录视觉字段迁移](supabase/migrations/20261217133000_ai_model_catalog_vision.sql)允许 `private.ai_control_admin` 保存布尔类型 `vision` 字段。
+
 # 未发布 — 12 月 17 日地图背景地铁路网、筛选退淡联动与点击地铁站查周边
 
-- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至楼宇层级自动按可视区渲染低饱和线路色与干净地铁站标）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
+- [地图控制器](src/services/MapController.ts)与[地铁叠加模型](src/app/map/model/subwayOverlay.ts)基于本地 17 条北京地铁数据默认叠加极淡背景地铁路网（全城浅灰蓝细线、放大至子市场层级切换低饱和线路色，放大至街区精细层级 `zoom >= 15.6` 才按可视区显示干净地铁站标，避免中焦距与楼宇名称重叠）；当侧边栏「地铁通勤辐射圈」选中线路或站点时，背景线路自动淡退让位、焦点线路与辐射圈高亮呈现，清空筛选自动恢复。
 - [地图工作台](src/app/map/components/MapWorkbenchView.tsx)与[地图入口](src/app/map/MapClient.tsx)在现有「图例」下拉菜单新增「地铁路网与站点」开关（默认开启，与「底图地点标注」并排）；点击地图任意地铁站标签可弹出快捷查周边卡片（500m / 1000m / 1500m），一键联动侧边栏筛选、楼宇统计与辐射圈绘制。
 
 # 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）

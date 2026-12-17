@@ -175,7 +175,9 @@ it.each([
 
 it.each(['unconfigured', 'unverified', 'disabled'])('falls back to low-thinking Flash when Pro is %s', async availability => {
   const db = fixture(), actor = identity();
-  if (availability !== 'unconfigured') {
+  if (availability === 'unconfigured') {
+    vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-flash');
+  } else {
     vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', 'deepseek-v4-pro');
     publishModels(db, availability === 'unverified' ? { verification: 'unverified' } : {});
     if (availability === 'disabled') Object.assign(db.control, { disabledModels: ['approved-pro'] });
@@ -422,12 +424,27 @@ it('pins vision to a live Flash registration with reasoning off and one attempt'
     .destination.modelId).toBe('deepseek-v4-flash');
 });
 
+it('enables DeepSeek Pro for deep tasks and Flash vision by default even when global chat model is deepseek-flash', async () => {
+  const db = fixture(), actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const args = { client: db.client, identity: actor, requestId, control, signal, classification: 'internal' as const,
+    checkAuthority: async () => undefined };
+  expect(controlledSdkModel({ ...args, complexity: routeComplexity('你好') }).destination.modelId).toBe('deepseek-flash');
+  expect(controlledSdkModel({ ...args, complexity: routeComplexity('写一份企业选址提案') }).destination)
+    .toMatchObject({ modelId: 'deepseek-v4-pro', rates: { inputUsdPerMillion: 1.32, outputUsdPerMillion: 3.96 } });
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(true);
+  expect(controlledSdkModel({ ...args, visionOnly: true }).destination)
+    .toMatchObject({ role: 'vision.document', modelId: 'deepseek-flash', capabilities: { supportsVision: true } });
+});
+
 it('denies unconfigured, Pro-only, disabled and paused vision routes', async () => {
   const db = fixture(), actor = identity();
   const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
     checkAuthority: async () => undefined, visionOnly: true };
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
   const legacy = await readModelControl(db.client, actor, signal);
   expect(() => controlledSdkModel({ ...args, control: legacy })).toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
+  vi.stubEnv('DEEPSEEK_VISION_ATTESTED', undefined);
   publishModels(db);
   const control = await readModelControl(db.client, actor, signal);
   const [flash, pro] = control.models!;
@@ -491,12 +508,13 @@ it('shares the published vision capability and registration gates between status
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('permits environment Flash vision only when explicitly attested', async () => {
+it('enables environment Flash vision by default and honors explicit opt-out', async () => {
   const db = fixture(), actor = identity();
   const control = await readModelControl(db.client, actor, signal);
   const args = { client: db.client, identity: actor, requestId, signal, classification: 'internal' as const,
     checkAuthority: async () => undefined, visionOnly: true, control };
   vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-v4-flash');
+  expect(briefImageModelAvailable(control, actor.actorId)).toBe(true);
   vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
   expect(briefImageModelAvailable(control, actor.actorId)).toBe(false);
   expect(() => controlledSdkModel(args)).toThrow(expect.objectContaining({ code: 'SERVICE_UNAVAILABLE' }));
