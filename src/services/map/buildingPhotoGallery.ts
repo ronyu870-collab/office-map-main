@@ -1,6 +1,7 @@
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { buildingReadingContext } from '@/src/utils/readingAuditContext';
 import { getBuildingMediaPilot,type PilotPhoto } from '@/src/lib/sales-materials/building-media-pilot';
+import { resolvePhotoCredit, type CompactPhotoCredit } from '@/src/lib/building-photos/attribution';
 import { publicPhotoUrl, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
 
 export type GalleryPhoto = BuildingPhotoSummary | (PilotPhoto & { pilotIndex?: number });
@@ -33,14 +34,13 @@ export function buildPhotoGallery(galleryId: string, name: string, photos: reado
     </div>
     <figcaption>
       <div class="building-photo-caption-row">
-      <span class="building-photo-description"><span data-building-photo-caption></span><a data-building-photo-source hidden target="_blank" rel="noopener noreferrer">图片来源</a></span>
+      <span class="building-photo-description"><span data-building-photo-caption></span><span class="building-photo-attribution" data-building-photo-attribution hidden><a data-building-photo-source hidden target="_blank" rel="noopener noreferrer"></a><span class="building-photo-attribution-sep" data-building-photo-sep hidden aria-hidden="true">·</span><a data-building-photo-license hidden target="_blank" rel="noopener noreferrer"></a></span></span>
       ${photos.length > 1 ? `<nav aria-label="项目图片">
         <button type="button" class="building-pilot-photo-control" data-building-photo-prev aria-label="上一张" aria-disabled="true">${arrow('m15 18-6-6 6-6')}</button>
         <span data-building-photo-counter aria-live="polite"></span>
         <button type="button" class="building-pilot-photo-control" data-building-photo-next aria-label="下一张">${arrow('m9 18 6-6-6-6')}</button>
       </nav>` : ''}
       </div>
-      <span class="building-photo-attribution"><span data-building-photo-attribution></span><a data-building-photo-license hidden target="_blank" rel="noopener noreferrer">许可</a></span>
     </figcaption>
     </figure>
     <dialog id="${galleryId}-viewer" class="building-photo-viewer" aria-labelledby="${galleryId}-viewer-title">
@@ -81,6 +81,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   const counter = gallery?.querySelector<HTMLElement>('[data-building-photo-counter]');
   const source = gallery?.querySelector<HTMLAnchorElement>('[data-building-photo-source]');
   const attribution = gallery?.querySelector<HTMLElement>('[data-building-photo-attribution]');
+  const attributionSep = gallery?.querySelector<HTMLElement>('[data-building-photo-sep]');
   const license = gallery?.querySelector<HTMLAnchorElement>('[data-building-photo-license]');
   if (!trigger || !gallery || !figure || !stage || !enlarge || !viewer || !viewerContent || !viewerClose
     || !downloadButton || !downloadLabel || !originalLink || !downloadStatus
@@ -103,21 +104,34 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     downloadLabel.textContent = '下载原图';
     downloadStatus.textContent = '';
   };
-  const sources = new Map<number, { url: string; name: string; attribution: string; license: string }>();
+  const sources = new Map<number, CompactPhotoCredit>();
   const showSource = (selected: number) => {
-    if (!source) return;
-    const provenance = sources.get(selected);
-    source.hidden = !provenance;
-    if (provenance) {
-      source.href = provenance.url;
-      source.textContent = provenance.name ? `来源：${provenance.name}` : '图片来源';
-    } else source.removeAttribute('href');
-    if (attribution) attribution.textContent = provenance?.attribution || '';
-    if (license) {
-      license.hidden = !provenance?.license;
-      if (provenance?.license) license.href = provenance.license;
-      else license.removeAttribute('href');
+    if (!source || !attribution) return;
+    const credit = sources.get(selected);
+    const hasAuthor = Boolean(credit?.author && credit.authorUrl);
+    const hasLicense = Boolean(credit?.licenseLabel && credit.licenseUrl);
+    attribution.hidden = !hasAuthor && !hasLicense;
+    source.hidden = !hasAuthor;
+    if (hasAuthor && credit?.authorUrl) {
+      source.href = credit.authorUrl;
+      source.textContent = credit.author;
+      source.title = credit.author;
+    } else {
+      source.textContent = '';
+      source.removeAttribute('href');
+      source.removeAttribute('title');
     }
+    if (license) {
+      license.hidden = !hasLicense;
+      if (hasLicense && credit?.licenseUrl && credit.licenseLabel) {
+        license.href = credit.licenseUrl;
+        license.textContent = credit.licenseLabel;
+      } else {
+        license.textContent = '';
+        license.removeAttribute('href');
+      }
+    }
+    if (attributionSep) attributionSep.hidden = !(hasAuthor && hasLicense);
   };
   let index = Math.max(0, Math.min(images.length - 1, reading?.initial?.index ?? 0));
   const remember = () => reading?.onChange({ open: !gallery.hidden, index });
@@ -202,13 +216,9 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
         if (!isCurrent()) return;
         const access = await loadStoredBuildingPhoto(buildingId, photo.id, controller.signal, 'preview',context);
         if (!isCurrent()) return;
-        const sourceUrl = publicPhotoUrl(access.source_url, true);
-        const licenseUrl = publicPhotoUrl(access.license_url);
-        // Keep attribution visible for licensed photos; other photos show the caption alone.
-        if (sourceUrl && licenseUrl) sources.set(selected, {
-          url: sourceUrl, name: access.source_name, attribution: access.attribution_text || '',
-          license: licenseUrl,
-        });
+        const credit = resolvePhotoCredit(access);
+        // Keep compact hyperlinked attribution visible for licensed photos; other photos show the caption alone.
+        if (credit && credit.authorUrl && credit.licenseUrl) sources.set(selected, credit);
         if (access.can_download === false) {
           const originalUrl = publicPhotoUrl(access.url);
           if (originalUrl) externalPhotos.set(selected, originalUrl);

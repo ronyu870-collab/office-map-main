@@ -6,6 +6,8 @@ import { useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import { z } from 'zod';
 import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
+import { PhotoCreditLine } from '@/src/components/ui/PhotoCreditLine';
+import { resolvePhotoCredit, type CompactPhotoCredit } from '@/src/lib/building-photos/attribution';
 import { photoSummaries, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
 import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
 import { Check, ChevronDown, ChevronRight, Download, Search, SlidersHorizontal, X } from 'lucide-react';
@@ -141,7 +143,7 @@ function suggestCompetitors(rows: Row[], target?: Row) {
 }
 
 function CompareBuildingPhoto({ row, photo }: { row: Row; photo: BuildingPhotoSummary }) {
-  const [picture, setPicture] = useState<{ url: string; source?: string | null; credit?: string | null; license?: string | null }>();
+  const [picture, setPicture] = useState<{ url: string; credit: CompactPhotoCredit | null }>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -150,8 +152,7 @@ function CompareBuildingPhoto({ row, photo }: { row: Row; photo: BuildingPhotoSu
       if (controller.signal.aborted) return;
       if (access.previewBlob) objectUrl = URL.createObjectURL(access.previewBlob);
       const url = objectUrl ?? access.url;
-      if (url) setPicture({ url, source: access.source_url, credit: access.attribution_text || access.source_name,
-        license: access.license_url });
+      if (url) setPicture({ url, credit: resolvePhotoCredit(access, { includeUnattributedSource: true }) });
       else setFailed(true);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => {
@@ -164,10 +165,9 @@ function CompareBuildingPhoto({ row, photo }: { row: Row; photo: BuildingPhotoSu
   return <figure className="mt-2">
     <Image src={picture.url} alt={photo.caption} width={320} height={180} unoptimized loading="lazy"
       className="aspect-video w-full rounded-md object-cover" onError={() => setFailed(true)} />
-    <figcaption className="mt-1 flex flex-wrap gap-x-2 text-xs font-normal">
+    <figcaption className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs font-normal text-[var(--cd-color-text-secondary)]">
       <span>{photo.caption}</span>
-      {picture.source ? <a href={picture.source} target="_blank" rel="noopener noreferrer">{picture.credit || '照片来源'}</a> : picture.credit}
-      {picture.license && <a href={picture.license} target="_blank" rel="noopener noreferrer">许可</a>}
+      {picture.credit && <PhotoCreditLine credit={picture.credit} />}
     </figcaption>
   </figure>;
 }

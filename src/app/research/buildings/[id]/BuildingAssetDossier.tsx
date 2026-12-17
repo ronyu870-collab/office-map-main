@@ -5,6 +5,8 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { loadStoredBuildingPhoto } from '@/src/services/buildingPhotosClient';
+import { PhotoCreditLine } from '@/src/components/ui/PhotoCreditLine';
+import { resolvePhotoCredit, type CompactPhotoCredit } from '@/src/lib/building-photos/attribution';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
 import {
@@ -48,7 +50,7 @@ type Photo = BuildingAssetDossierPayload['photos'][number];
 function PhotoReader({ buildingId, photo }: { buildingId: string; photo: Photo }) {
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<'preview' | 'original'>('preview');
-  const [picture, setPicture] = useState<{ url: string; preview: boolean; credit: string | null; source: string | null; license: string | null } | null>(null);
+  const [picture, setPicture] = useState<{ url: string; preview: boolean; credit: CompactPhotoCredit | null } | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
@@ -58,7 +60,7 @@ function PhotoReader({ buildingId, photo }: { buildingId: string; photo: Photo }
       if (access.previewBlob) objectUrl = URL.createObjectURL(access.previewBlob);
       const url = objectUrl || access.url;
       if (!url) throw new Error('照片暂不可读');
-      setPicture({ url, preview: access.is_preview, credit: access.attribution_text || access.source_name, source: access.source_url, license: access.license_url ?? null });
+      setPicture({ url, preview: access.is_preview, credit: resolvePhotoCredit(access, { includeUnattributedSource: true }) });
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [buildingId, photo.id, mode, attempt]);
@@ -66,8 +68,7 @@ function PhotoReader({ buildingId, photo }: { buildingId: string; photo: Photo }
     {failed ? <p role="status">照片暂时无法显示。 <button type="button" onClick={() => { setFailed(false); setPicture(null); setAttempt(n => n + 1); }}>重试</button></p>
       : picture ? <Image src={picture.url} alt={photo.caption} width={900} height={560} unoptimized onError={() => setFailed(true)} />
       : <p role="status">正在载入照片…</p>}
-    <figcaption>{photo.caption}{picture?.credit && <small>{picture.source ? <a href={picture.source} target="_blank" rel="noreferrer">{picture.credit}</a> : picture.credit}</small>}
-      {picture?.license && <a href={picture.license} target="_blank" rel="noreferrer">许可说明</a>}
+    <figcaption>{photo.caption}{picture?.credit && <PhotoCreditLine credit={picture.credit} className={styles.photoCredit} />}
       {picture && !failed && (picture.preview
         ? <button type="button" onClick={() => { setPicture(null); setMode('original'); }}>查看原图</button>
         : <a href={picture.url} target="_blank" rel="noreferrer">打开原图 ↗</a>)}</figcaption>
