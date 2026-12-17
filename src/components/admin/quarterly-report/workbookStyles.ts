@@ -3,61 +3,85 @@ import type { Cell, Worksheet } from '@/src/lib/excel';
 export const FONT_FAMILY = 'Microsoft YaHei';
 
 /**
- * Institutional research spreadsheet palette:
- * Soft paper neutrals, high-contrast charcoal ink, restrained single navy accent,
- * and muted semantic indicators (all >= 4.5:1 contrast).
+ * Evolved from the team's battle-tested quarterly working workbook:
+ * Preserves the multi-color functional zoning (Sage Green = Prior Quarter,
+ * Warm Amber/Butter = Current Quarter Inputs, Ice Blue = Formula/Benchmark,
+ * Terracotta = Owner/Remark, Steel Blue + Honey Gold + Forest Green Total in Market Summary,
+ * Ocean Blue in Future Supply), while replacing harsh neon defaults with
+ * harmonious, high-contrast, eye-friendly tones.
  */
 export const PALETTE = {
-  // Ink hierarchy
-  inkPrimary: 'FF111827',
-  inkSecondary: 'FF334155',
-  inkMuted: 'FF5A6577',
-  inkHistorical: 'FF64748B',
-  inkAccent: 'FF1B365D',
+  // Typography ink
+  inkPrimary: 'FF1F2937',
+  inkSecondary: 'FF374151',
+  inkMuted: 'FF5B6778',
+  inkWhite: 'FFFFFFFF',
+  inkNavy: 'FF163A5F',
+  inkGreen: 'FF1D4A30',
+  inkAmber: 'FF5E3C00',
+  inkTerracotta: 'FF5C2E11',
+  inkTeal: 'FF134E66',
+
+  // Semantic deltas & statuses
   inkPositive: 'FFB4232C',
-  inkNegative: 'FF1B4D7E',
-
-  // Status & diagnostic ink / tints
-  statusDoneInk: 'FF166534',
-  statusDoneFill: 'FFEFF8F3',
-  statusPendingInk: 'FF8A5300',
-  statusPendingFill: 'FFFEF7EC',
+  inkNegative: 'FF155799',
+  statusDoneInk: 'FF185C37',
+  statusDoneFill: 'FFDFF3E4',
+  statusPendingInk: 'FF8A4F00',
+  statusPendingFill: 'FFFDECC8',
   alertInk: 'FF9F1D26',
-  alertFill: 'FFFDF2F2',
+  alertFill: 'FFFDECEC',
 
-  // Surfaces
+  // Base surfaces
   white: 'FFFFFFFF',
-  zebra: 'FFFAFBFD',
-  histOdd: 'FFF8F9FB',
-  histEven: 'FFF3F5F8',
-  kpiOdd: 'FFF3F7FC',
-  kpiEven: 'FFECF3FA',
-  headerBg: 'FFF8FAFC',
-  sectionBg: 'FFF4F6F9',
-  totalBg: 'FFEDF2F7',
+  zebra: 'FFF8FAFC',
 
-  // Group header tints (unified cool-neutral family, differentiated by crisp top accent)
-  groupBaseBg: 'FFF1F4F8',
-  groupBaseTop: 'FF64748B',
-  groupPrevBg: 'FFF4F5F7',
-  groupPrevTop: 'FF94A3B8',
-  groupCurrBg: 'FFEDF3FA',
-  groupCurrTop: 'FF1B365D',
-  groupDeltaBg: 'FFF6F5F1',
-  groupDeltaTop: 'FF8C7A5B',
-  groupMetaBg: 'FFF4F5F7',
-  groupMetaTop: 'FF94A3B8',
+  // Sheet 1: Stock Summary functional zones (evolved from GradeA+Prime A)
+  baseBanner: 'FF33475B',
+  baseHeader: 'FFE8EEF5',
+
+  prevBanner: 'FF3B7A57', // Evolved from #92D050
+  prevHeader: 'FFD8ECD8',
+  prevBody: 'FFEEF7EE',
+  prevBodyCalc: 'FFE2F0E2',
+
+  currBanner: 'FFC4841D', // Evolved from #FFFF00
+  currHeader: 'FFFDEBB8',
+  currInput: 'FFFFF9E2', // Editable input columns stay unmistakably warm cream-yellow
+  currFormulaHeader: 'FFDCEAF8',
+  currFormulaBody: 'FFEBF3FB', // Calculated KPI columns contrast cleanly in soft ice blue
+
+  deltaBanner: 'FF2B547E',
+  deltaHeader: 'FFDCE8F6',
+  deltaBody: 'FFFFFFFF',
+
+  metaBanner: 'FFA65E32', // Evolved from #B25E25
+  metaHeader: 'FFF6E2D3',
+  metaBody: 'FFFDF7F2',
+
+  // Sheet 2: Market Summary zones (evolved from Sum_A)
+  sumSectionBg: 'FF1F3A5F',
+  sumCoreHeader: 'FF2F5D8C', // Evolved from #4472C4
+  sumDeltaHeader: 'FFF6DC92', // Evolved from #FFE699
+  sumDeltaBody: 'FFFFFDF4',
+  sumRefHeader: 'FFD9E6F5', // Evolved from #DAE3F3
+  sumRefBody: 'FFEEF4FB',
+  sumTotalBg: 'FF386E47', // Evolved from #548235
+
+  // Sheet 3: Future Supply zones (evolved from future supply)
+  futureBanner: 'FF1F7A9C', // Evolved from #00B0F0
+  futureHeader: 'FFD7EEF5',
+  futureBody: 'FFF4FAFC',
 
   // Borders
-  borderLight: 'FFE6EBF2',
-  borderGroup: 'FFCBD5E1',
-  borderHeader: 'FF94A3B8',
-  borderAccent: 'FF1B365D',
+  borderCell: 'FFD8E0EA',
+  borderGroup: 'FF94A3B8',
+  borderDark: 'FF33475B',
 } as const;
 
 export const SIZES = {
   title: 14,
-  section: 10.5,
+  banner: 11,
   header: 10,
   body: 10,
   note: 9,
@@ -76,40 +100,45 @@ export function fontSpec(options: { size?: number; bold?: boolean; color?: strin
   };
 }
 
+export function enableGridLines(sheet: Worksheet) {
+  if (sheet.views && sheet.views.length > 0) {
+    sheet.views = sheet.views.map(v => ({ ...v, showGridLines: true }));
+  }
+}
+
 export function styleTitleBlock(
   sheet: Worksheet,
   visibleCols: number,
-  options: { hasMethodNote?: boolean } = {},
+  options: { hasMethodNote?: boolean; accentColor?: string } = {},
 ) {
   sheet.mergeCells(1, 1, 1, visibleCols);
   sheet.mergeCells(2, 1, 2, visibleCols);
   if (options.hasMethodNote) sheet.mergeCells(3, 1, 3, visibleCols);
+  const accent = options.accentColor ?? PALETTE.sumSectionBg;
 
   const titleRow = sheet.getRow(1);
-  titleRow.height = 34;
+  titleRow.height = 32;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = titleRow.getCell(c);
     cell.fill = solidFill(PALETTE.white);
-    cell.font = fontSpec({ size: SIZES.title, bold: true, color: PALETTE.inkPrimary });
-    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 0 };
-    cell.border = {
-      bottom: { style: 'medium', color: { argb: PALETTE.borderAccent } },
-    };
+    cell.font = fontSpec({ size: SIZES.title, bold: true, color: accent });
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.border = { bottom: { style: 'medium', color: { argb: accent } } };
   }
 
   const subRow = sheet.getRow(2);
-  subRow.height = 24;
+  subRow.height = 22;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = subRow.getCell(c);
     cell.fill = solidFill(PALETTE.white);
     cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkMuted });
-    cell.alignment = { vertical: 'top', horizontal: 'left' };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
     cell.border = {};
   }
 
   if (options.hasMethodNote) {
     const noteRow = sheet.getRow(3);
-    noteRow.height = 22;
+    noteRow.height = 24;
     for (let c = 1; c <= visibleCols; c++) {
       const cell = noteRow.getCell(c);
       cell.fill = solidFill(PALETTE.white);
@@ -120,104 +149,84 @@ export function styleTitleBlock(
   }
 }
 
-export function styleGroupBand(
+export function styleGroupBanner(
   sheet: Worksheet,
   rowNumber: number,
   startCol: number,
   endCol: number,
   label: string,
-  tone: { bg: string; top: string; ink: string },
-  options: { rightDivider?: boolean } = {},
+  bgArgb: string,
+  options: { ink?: string; rightDivider?: boolean } = {},
 ) {
   sheet.mergeCells(rowNumber, startCol, rowNumber, endCol);
-  sheet.getRow(rowNumber).height = 25;
+  sheet.getRow(rowNumber).height = 26;
   for (let c = startCol; c <= endCol; c++) {
     const cell = sheet.getCell(rowNumber, c);
-    cell.fill = solidFill(tone.bg);
-    cell.font = fontSpec({ size: SIZES.header, bold: true, color: tone.ink });
-    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true };
+    cell.fill = solidFill(bgArgb);
+    cell.font = fontSpec({ size: SIZES.banner, bold: true, color: options.ink ?? PALETTE.inkWhite });
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
-      top: { style: 'medium', color: { argb: tone.top } },
-      bottom: { style: 'thin', color: { argb: PALETTE.borderGroup } },
+      top: { style: 'thin', color: { argb: bgArgb } },
+      bottom: { style: 'thin', color: { argb: PALETTE.white } },
       ...(c === endCol && options.rightDivider
-        ? { right: { style: 'thin', color: { argb: PALETTE.borderGroup } } }
+        ? { right: { style: 'medium', color: { argb: PALETTE.white } } }
         : {}),
     };
   }
   sheet.getCell(rowNumber, startCol).value = label;
 }
 
-export function styleHeaderRow(
-  sheet: Worksheet,
-  rowNumber: number,
-  visibleCols: number,
+export function styleColumnHeaderCell(
+  cell: Cell,
   options: {
-    numericCols?: ReadonlySet<number>;
-    centerCols?: ReadonlySet<number>;
-    accentCols?: ReadonlySet<number>;
-    historicalCols?: ReadonlySet<number>;
-    groupEndCols?: ReadonlySet<number>;
-    height?: number;
-  } = {},
+    bg: string;
+    ink: string;
+    align?: 'left' | 'center' | 'right';
+    groupEnd?: boolean;
+  },
 ) {
-  const row = sheet.getRow(rowNumber);
-  row.height = options.height ?? 30;
-  for (let c = 1; c <= visibleCols; c++) {
-    const cell = row.getCell(c);
-    const isAccent = options.accentCols?.has(c);
-    const isHist = options.historicalCols?.has(c);
-    const horizontal = options.centerCols?.has(c)
-      ? 'center'
-      : options.numericCols?.has(c)
-        ? 'right'
-        : 'left';
-    cell.fill = solidFill(isAccent ? PALETTE.groupCurrBg : PALETTE.headerBg);
-    cell.font = fontSpec({
-      size: SIZES.header,
-      bold: true,
-      color: isAccent ? PALETTE.inkAccent : isHist ? PALETTE.inkHistorical : PALETTE.inkSecondary,
-    });
-    cell.alignment = { vertical: 'middle', horizontal, wrapText: true };
-    cell.border = {
-      top: { style: 'thin', color: { argb: PALETTE.borderGroup } },
-      bottom: { style: 'medium', color: { argb: PALETTE.borderHeader } },
-      ...(options.groupEndCols?.has(c)
-        ? { right: { style: 'thin', color: { argb: PALETTE.borderGroup } } }
-        : {}),
-    };
-  }
+  cell.fill = solidFill(options.bg);
+  cell.font = fontSpec({ size: SIZES.header, bold: true, color: options.ink });
+  cell.alignment = { vertical: 'middle', horizontal: options.align ?? 'center', wrapText: true };
+  cell.border = {
+    top: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    bottom: { style: 'medium', color: { argb: PALETTE.borderGroup } },
+    left: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    right: {
+      style: options.groupEnd ? 'medium' : 'thin',
+      color: { argb: options.groupEnd ? PALETTE.borderGroup : PALETTE.borderCell },
+    },
+  };
 }
 
-export function styleSectionHeader(sheet: Worksheet, rowNumber: number, visibleCols: number) {
+export function styleSectionBar(sheet: Worksheet, rowNumber: number, visibleCols: number, bgArgb: string = PALETTE.sumSectionBg) {
   sheet.mergeCells(rowNumber, 1, rowNumber, visibleCols);
   const row = sheet.getRow(rowNumber);
   row.height = 26;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
-    cell.fill = solidFill(PALETTE.sectionBg);
-    cell.font = fontSpec({ size: SIZES.section, bold: true, color: PALETTE.inkAccent });
-    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    cell.fill = solidFill(bgArgb);
+    cell.font = fontSpec({ size: SIZES.banner, bold: true, color: PALETTE.inkWhite });
+    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     cell.border = {
-      bottom: { style: 'thin', color: { argb: PALETTE.borderAccent } },
+      top: { style: 'thin', color: { argb: bgArgb } },
+      bottom: { style: 'thin', color: { argb: bgArgb } },
     };
   }
 }
 
-export function styleBodyCell(
+export function styleGridCell(
   cell: Cell,
   options: {
-    even: boolean;
-    numeric?: boolean;
-    center?: boolean;
-    bold?: boolean;
+    fill: string;
     ink?: string;
-    fill?: string;
+    bold?: boolean;
+    align?: 'left' | 'center' | 'right';
     groupEnd?: boolean;
     wrap?: boolean;
   },
 ) {
-  const defaultFill = options.even ? PALETTE.zebra : PALETTE.white;
-  cell.fill = solidFill(options.fill ?? defaultFill);
+  cell.fill = solidFill(options.fill);
   cell.font = fontSpec({
     size: SIZES.body,
     bold: options.bold ?? false,
@@ -225,70 +234,72 @@ export function styleBodyCell(
   });
   cell.alignment = {
     vertical: 'middle',
-    horizontal: options.center ? 'center' : options.numeric ? 'right' : 'left',
-    wrapText: options.wrap ?? (!options.numeric && !options.center),
+    horizontal: options.align ?? 'left',
+    wrapText: options.wrap ?? false,
   };
   cell.border = {
-    bottom: { style: 'thin', color: { argb: PALETTE.borderLight } },
-    ...(options.groupEnd ? { right: { style: 'thin', color: { argb: PALETTE.borderGroup } } } : {}),
+    bottom: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    left: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    right: {
+      style: options.groupEnd ? 'medium' : 'thin',
+      color: { argb: options.groupEnd ? PALETTE.borderGroup : PALETTE.borderCell },
+    },
   };
 }
 
-export function styleTotalRow(
+export function styleGreenTotalRow(
   sheet: Worksheet,
   rowNumber: number,
   visibleCols: number,
   options: {
     numericCols?: ReadonlySet<number>;
-    deltaCols?: ReadonlySet<number>;
-    historicalCols?: ReadonlySet<number>;
+    refCols?: ReadonlySet<number>;
     groupEndCols?: ReadonlySet<number>;
-    deltaValues?: Map<number, number | null>;
   } = {},
 ) {
   const row = sheet.getRow(rowNumber);
-  row.height = 24;
+  row.height = 25;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
-    let ink: string = PALETTE.inkPrimary;
-    if (options.deltaCols?.has(c)) {
-      ink = deltaInk(options.deltaValues?.get(c) ?? null);
-    } else if (options.historicalCols?.has(c)) {
-      ink = PALETTE.inkHistorical;
-    } else if (c === 1) {
-      ink = PALETTE.inkAccent;
-    }
-    cell.fill = solidFill(PALETTE.totalBg);
-    cell.font = fontSpec({ size: SIZES.body, bold: true, color: ink });
+    const isRef = options.refCols?.has(c);
+    cell.fill = solidFill(isRef ? PALETTE.sumRefHeader : PALETTE.sumTotalBg);
+    cell.font = fontSpec({
+      size: SIZES.banner,
+      bold: true,
+      color: isRef ? PALETTE.inkNavy : PALETTE.inkWhite,
+    });
     cell.alignment = {
       vertical: 'middle',
       horizontal: options.numericCols?.has(c) ? 'right' : 'left',
       wrapText: false,
     };
     cell.border = {
-      top: { style: 'thin', color: { argb: PALETTE.borderHeader } },
-      bottom: { style: 'double', color: { argb: PALETTE.borderAccent } },
-      ...(options.groupEndCols?.has(c)
-        ? { right: { style: 'thin', color: { argb: PALETTE.borderGroup } } }
-        : {}),
+      top: { style: 'thin', color: { argb: PALETTE.sumTotalBg } },
+      bottom: { style: 'medium', color: { argb: PALETTE.borderDark } },
+      left: { style: 'thin', color: { argb: isRef ? PALETTE.borderCell : 'FF4A835A' } },
+      right: {
+        style: options.groupEndCols?.has(c) ? 'medium' : 'thin',
+        color: { argb: options.groupEndCols?.has(c) ? PALETTE.borderGroup : (isRef ? PALETTE.borderCell : 'FF4A835A') },
+      },
     };
   }
 }
 
 export function deltaInk(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value) || Math.abs(value) < 1e-9) {
-    return PALETTE.inkHistorical;
+    return PALETTE.inkMuted;
   }
   return value > 0 ? PALETTE.inkPositive : PALETTE.inkNegative;
 }
 
 export function configurePrintSheet(sheet: Worksheet) {
+  enableGridLines(sheet);
   sheet.pageSetup = {
     orientation: 'landscape',
     fitToPage: true,
     fitToWidth: 1,
     fitToHeight: 0,
-    paperSize: 9, // A4
+    paperSize: 9,
     margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.25, footer: 0.25 },
   };
 }
