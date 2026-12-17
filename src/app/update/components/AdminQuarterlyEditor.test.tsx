@@ -165,5 +165,11 @@ describe('AdminQuarterlyEditor workbench', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /仅导出甲级/ }));
     await waitFor(() => expect(mockState.exportMock).toHaveBeenCalledTimes(2));
     expect(mockState.exportMock.mock.calls[1][0]).toMatchObject({ period: { year: 2026, quarter: 4 }, scope: 'grade_a' });
+
+    // Compact row expands owner/property editor on demand without raw <details>
+    expect(screen.queryByLabelText('国贸一期 业主')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '国贸一期 业主与物业' }));
+    expect(screen.getByLabelText('国贸一期 业主')).toBeVisible();
+    expect(screen.getByLabelText('国贸一期 物业公司')).toBeVisible();
   });
 });

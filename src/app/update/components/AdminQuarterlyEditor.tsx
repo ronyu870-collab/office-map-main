@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { AlertCircle, AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, User } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { adminSubmission } from '@/src/services/adminSubmission'
@@ -54,12 +54,14 @@ export function AdminScope({
   quarter,
   actorId,
   onImported,
+  children,
 }: {
   all?: boolean
   year?: number
   quarter?: number
   actorId?: string
   onImported?: (savedCount: number) => void
+  children?: React.ReactNode
 }) {
   const config = useSystemConfig()
   const [exporting, setExporting] = React.useState(false)
@@ -91,23 +93,41 @@ export function AdminScope({
   }
 
   return (
-    <div className="border-t border-slate-200 bg-white">
-      <nav aria-label="填报范围" className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 text-sm sm:px-5">
-        <a
-          href="/update?mode=mine"
-          aria-current={!all ? 'page' : undefined}
-          className="border-b-2 border-transparent py-2.5 text-slate-600 transition-colors hover:text-[#003e7e] aria-current:border-[#003e7e] aria-current:font-semibold aria-current:text-[#003e7e]"
-        >
-          我的楼宇
-        </a>
-        <a
-          href="/update?mode=all"
-          aria-current={all ? 'page' : undefined}
-          className="border-b-2 border-transparent py-2.5 text-slate-600 transition-colors hover:text-[#003e7e] aria-current:border-[#003e7e] aria-current:font-semibold aria-current:text-[#003e7e]"
-        >
-          全部楼宇
-        </a>
-        <div className="ml-auto flex flex-wrap items-center gap-2.5 py-1.5">
+    <div className="border-t border-slate-200/90 bg-[#f8fafc]">
+      <nav aria-label="填报范围" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 text-sm sm:px-5">
+        <div className="inline-flex items-center rounded-[10px] border border-[#cfdbe8] bg-[#e9eff6] p-[3px]">
+          <a
+            href="/update?mode=mine"
+            aria-current={!all ? 'page' : undefined}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] transition ${
+              !all
+                ? 'bg-white font-semibold text-[#003e7e] shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
+                : 'font-medium text-[#334155] hover:bg-white/75 hover:text-[#003e7e]'
+            }`}
+          >
+            <User size={14} aria-hidden="true" className={!all ? 'text-[#003e7e]' : 'text-[#64748b]'} />
+            我的楼宇
+          </a>
+          <a
+            href="/update?mode=all"
+            aria-current={all ? 'page' : undefined}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] transition ${
+              all
+                ? 'bg-white font-semibold text-[#003e7e] shadow-[0_1px_2px_rgba(15,23,42,0.08)] ring-1 ring-slate-900/5'
+                : 'font-medium text-[#334155] hover:bg-white/75 hover:text-[#003e7e]'
+            }`}
+          >
+            <Building2 size={14} aria-hidden="true" className={all ? 'text-[#003e7e]' : 'text-[#64748b]'} />
+            全部楼宇
+          </a>
+        </div>
+        {children ? (
+          <>
+            <span aria-hidden="true" className="hidden h-5 w-px bg-slate-200 sm:inline-block" />
+            {children}
+          </>
+        ) : null}
+        <div className="ml-auto flex flex-wrap items-center gap-2.5">
           {year && quarter ? (
             <>
               <QuarterlyExcelActions
@@ -443,6 +463,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [ownerFilter, setOwnerFilter] = React.useState('')
   const [statusFilter, setStatusFilter] = React.useState('')
   const [anomalyOnly, setAnomalyOnly] = React.useState(false)
+  const [expandedMetaKey, setExpandedMetaKey] = React.useState<string | null>(null)
   const [editedOnly, setEditedOnly] = React.useState(false)
   const [edits, setEdits] = React.useState<Record<string, QuarterlyDraftRow>>({})
   const [confirm, setConfirm] = React.useState(false)
@@ -757,149 +778,196 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     const deltaTone = (val: number | null) =>
       val === null || Math.abs(val) < 0.05 ? 'text-slate-500' : val > 0 ? 'text-[#b4232c] font-semibold' : 'text-[#003e7e] font-semibold'
 
+    const isMetaOpen = expandedMetaKey === r.key
+    const isOwnerOrPropEdited = Boolean(
+      edits[r.key]
+      && ((draft.qOwner ?? '') !== (r.baseline.qOwner ?? '') || (draft.qPropMan ?? '') !== (r.baseline.qPropMan ?? '')),
+    )
+    const ownerText = String(draft.qOwner ?? '').trim()
+    const propText = String(draft.qPropMan ?? '').trim()
+    const metaTooltip = [
+      ownerText ? `业主：${ownerText}` : '',
+      propText ? `物业：${propText}` : '',
+    ].filter(Boolean).join(' ｜ ') || '点击编辑业主与物业公司'
+
     return (
-      <tr
-        id={'project-' + r.id}
-        key={r.key}
-        className={`border-b border-slate-200 transition-colors ${rowBg} ${isFocused ? 'ring-2 ring-inset ring-amber-500' : ''}`}
-      >
-        <td className="px-2 py-2 text-center text-xs tabular-nums text-slate-400">{idx + 1}</td>
-        <td className={`sticky left-0 z-10 min-w-[230px] max-w-[280px] border-r border-slate-200 px-2.5 py-2 align-top ${stickyBg}`}>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <strong className="break-words text-[13.5px] font-semibold text-[#0f2947]">{r.name}</strong>
-            {r.future ? (
-              <span className="inline-flex rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
-                未来供应
-              </span>
-            ) : null}
-            {isModified ? (
-              <span className="inline-flex rounded bg-[#003e7e] px-1.5 py-0.5 text-[11px] font-medium text-white">
-                已改
-              </span>
-            ) : null}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-            <span>{r.submarket || '未分类'}</span>
-            <span>·</span>
-            <span>{r.assigned}</span>
-            <span className={`inline-flex rounded border px-1.5 py-0 text-[11px] font-medium ${statusBadge.className}`}>
-              {statusBadge.label}
-            </span>
-          </div>
-          {hasError ? (
-            <p className="mt-1 flex items-center gap-1 text-xs font-medium text-rose-700">
-              <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
-              {hardErrors.map(e => e.message).join('；')}
-            </p>
-          ) : null}
-          {hasWarning ? (
-            <p className="mt-1 flex items-center gap-1 text-xs font-medium text-amber-800">
-              <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
-              {anomalyLabels.join(' · ')}
-            </p>
-          ) : null}
-          <details className="mt-1 text-xs text-slate-600">
-            <summary className="cursor-pointer font-medium text-[#003e7e] hover:underline">业主与物业</summary>
-            <div className="mt-1.5 space-y-1.5 rounded border border-slate-200 bg-white p-2">
-              {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
-                <label key={field} className="block">
-                  <span className="text-xs text-slate-500">{fieldLabel}</span>
-                  <input
-                    aria-label={r.name + ' ' + fieldLabel}
-                    className="mt-0.5 block min-h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-800 focus:border-[#003e7e] focus:outline-none"
-                    value={draft[field] ?? ''}
-                    onChange={e => edit(r, field, e.target.value)}
-                  />
-                </label>
-              ))}
-            </div>
-          </details>
-        </td>
-        <td className="border-r border-slate-200 px-2 py-2 text-right tabular-nums text-slate-700">
-          {r.total_area > 0 ? Math.round(r.total_area).toLocaleString('zh-CN') : '—'}
-        </td>
-
-        {/* Previous quarter 7 columns */}
-        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.asking_rent}</td>
-        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.management_fee}</td>
-        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.face_rent}</td>
-        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.rent_free_period}</td>
-        <td className="bg-slate-50/70 px-2 py-2 text-right font-medium tabular-nums text-slate-600">{presentation.historical.net_effective_rent}</td>
-        <td className="bg-slate-50/70 px-2 py-2 text-right tabular-nums text-slate-500">{presentation.historical.vacant_area}</td>
-        <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-right font-medium tabular-nums text-slate-600">
-          {presentation.historical.vacancy_rate}
-        </td>
-
-        {/* Current quarter 5 editable numeric fields */}
-        {BATCH_COLUMNS.slice(0, 5).map(({ field, label: fieldLabel }) => {
-          const fieldErr = issueFor(field)
-          return (
-            <td key={field} className="px-1 py-1.5">
-              <input
-                aria-label={r.name + ' ' + fieldLabel}
-                data-admin-entry-cell=""
-                type="number"
-                step="any"
-                value={draft[field] ?? ''}
-                title={fieldErr}
-                aria-invalid={Boolean(fieldErr)}
-                onKeyDown={handleCellKeyDown}
-                onChange={e => edit(r, field, e.target.value)}
-                className={`block min-h-9 w-[86px] rounded border px-1.5 text-right text-[13px] tabular-nums outline-none transition focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20 ${
-                  fieldErr ? 'border-rose-400 bg-rose-50/60 text-rose-900' : 'border-slate-300 bg-white text-slate-900'
-                }`}
-              />
-            </td>
-          )
-        })}
-
-        {/* Live derived metrics & QoQ deltas */}
-        <td className="border-l border-slate-200 bg-[#f6f9fc] px-2 py-2 text-right font-semibold tabular-nums text-[#0b3a6e]">
-          {presentation.current.net}
-        </td>
-        <td className={`bg-[#f6f9fc] px-2 py-2 text-right tabular-nums ${deltaTone(rentPctDelta)}`}>
-          {presentation.current.rentDelta}
-        </td>
-        <td className="bg-[#f6f9fc] px-2 py-2 text-right tabular-nums text-slate-700">
-          {presentation.current.areaDelta}
-        </td>
-        <td className="bg-[#f6f9fc] px-2 py-2 text-right font-semibold tabular-nums text-[#003e7e]">
-          {presentation.current.vacancy}
-        </td>
-        <td className={`border-r border-slate-200 bg-[#f6f9fc] px-2 py-2 text-right tabular-nums ${deltaTone(vacPpDelta)}`}>
-          {vacPpText}
-        </td>
-
-        {/* Remark & latest submission attribution */}
-        <td className="px-1.5 py-1.5">
-          <input
-            aria-label={r.name + ' 备注'}
-            data-admin-entry-cell=""
-            type="text"
-            value={draft.qRemark ?? ''}
-            onKeyDown={handleCellKeyDown}
-            onChange={e => edit(r, 'qRemark', e.target.value)}
-            className="block min-h-9 w-[160px] rounded border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
-          />
-        </td>
-        <td className="min-w-[140px] px-2 py-2 text-xs text-slate-600">
-          {r.lastOperator || r.lastSubmittedAt ? (
-            <div className="space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1 font-medium text-slate-800">
-                <span>{r.lastOperator || '—'}</span>
-                {r.isAdminOverride ? (
-                  <span className="rounded bg-blue-50 px-1 py-0 text-[11px] text-[#003e7e]">代改</span>
+      <React.Fragment key={r.key}>
+        <tr
+          id={'project-' + r.id}
+          className={`border-b border-slate-200 transition-colors ${rowBg} ${isFocused ? 'ring-2 ring-inset ring-amber-500' : ''}`}
+        >
+          <td className="px-2 py-1.5 text-center text-xs tabular-nums text-slate-400">{idx + 1}</td>
+          <td className={`sticky left-0 z-10 min-w-[248px] max-w-[300px] border-r border-slate-200 px-2.5 py-1.5 align-middle ${stickyBg}`}>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <strong className="truncate text-[13.5px] font-semibold text-[#0f2947]" title={r.name}>
+                  {r.name}
+                </strong>
+                {r.future ? (
+                  <span className="inline-flex shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900">
+                    未来供应
+                  </span>
+                ) : null}
+                {isModified ? (
+                  <span className="inline-flex shrink-0 rounded bg-[#003e7e] px-1.5 py-0.5 text-xs font-medium text-white">
+                    已改
+                  </span>
                 ) : null}
               </div>
-              {r.lastSubmittedAt ? (
-                <div className="tabular-nums text-slate-500">{formatShanghaiDateTime(r.lastSubmittedAt)}</div>
-              ) : null}
+              <span className={`inline-flex shrink-0 rounded border px-1.5 py-0 text-xs font-medium ${statusBadge.className}`}>
+                {statusBadge.label}
+              </span>
             </div>
-          ) : (
-            <span className="text-slate-400">暂无提交</span>
-          )}
-        </td>
-      </tr>
+            <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500">
+              <span className="truncate" title={`${r.submarket || '未分类'} · ${r.assigned}`}>
+                {r.submarket || '未分类'} · {r.assigned}
+              </span>
+              <button
+                type="button"
+                aria-expanded={isMetaOpen}
+                aria-label={`${r.name} 业主与物业`}
+                title={metaTooltip}
+                onClick={() => setExpandedMetaKey(prev => (prev === r.key ? null : r.key))}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/30 ${
+                  isMetaOpen
+                    ? 'bg-[#e8f1fb] text-[#003e7e]'
+                    : isOwnerOrPropEdited
+                      ? 'bg-sky-50 text-[#003e7e]'
+                      : 'text-[#4a6482] hover:bg-slate-100 hover:text-[#003e7e]'
+                }`}
+              >
+                <span>业主/物业</span>
+                <ChevronDown size={12} aria-hidden="true" className={`transition-transform duration-150 ${isMetaOpen ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+            {hasError ? (
+              <p className="mt-1 flex items-center gap-1 text-xs font-medium text-rose-700">
+                <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
+                {hardErrors.map(e => e.message).join('；')}
+              </p>
+            ) : null}
+            {hasWarning ? (
+              <p className="mt-1 flex items-center gap-1 text-xs font-medium text-amber-800">
+                <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+                {anomalyLabels.join(' · ')}
+              </p>
+            ) : null}
+          </td>
+          <td className="border-r border-slate-200 px-2 py-1.5 text-right tabular-nums text-slate-700">
+            {r.total_area > 0 ? Math.round(r.total_area).toLocaleString('zh-CN') : '—'}
+          </td>
+
+          {/* Previous quarter 7 columns */}
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.asking_rent}</td>
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.management_fee}</td>
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.face_rent}</td>
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.rent_free_period}</td>
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">{presentation.historical.net_effective_rent}</td>
+          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.vacant_area}</td>
+          <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">
+            {presentation.historical.vacancy_rate}
+          </td>
+
+          {/* Current quarter 5 editable numeric fields */}
+          {BATCH_COLUMNS.slice(0, 5).map(({ field, label: fieldLabel }) => {
+            const fieldErr = issueFor(field)
+            return (
+              <td key={field} className="px-1 py-1">
+                <input
+                  aria-label={r.name + ' ' + fieldLabel}
+                  data-admin-entry-cell=""
+                  type="number"
+                  step="any"
+                  value={draft[field] ?? ''}
+                  title={fieldErr}
+                  aria-invalid={Boolean(fieldErr)}
+                  onKeyDown={handleCellKeyDown}
+                  onChange={e => edit(r, field, e.target.value)}
+                  className={`block h-8 w-[86px] rounded border px-1.5 text-right text-[13px] tabular-nums outline-none transition focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20 ${
+                    fieldErr ? 'border-rose-400 bg-rose-50/60 text-rose-900' : 'border-slate-300 bg-white text-slate-900'
+                  }`}
+                />
+              </td>
+            )
+          })}
+
+          {/* Live derived metrics & QoQ deltas */}
+          <td className="border-l border-slate-200 bg-[#f6f9fc] px-2 py-1.5 text-right font-semibold tabular-nums text-[#0b3a6e]">
+            {presentation.current.net}
+          </td>
+          <td className={`bg-[#f6f9fc] px-2 py-1.5 text-right tabular-nums ${deltaTone(rentPctDelta)}`}>
+            {presentation.current.rentDelta}
+          </td>
+          <td className="bg-[#f6f9fc] px-2 py-1.5 text-right tabular-nums text-slate-700">
+            {presentation.current.areaDelta}
+          </td>
+          <td className="bg-[#f6f9fc] px-2 py-1.5 text-right font-semibold tabular-nums text-[#003e7e]">
+            {presentation.current.vacancy}
+          </td>
+          <td className={`border-r border-slate-200 bg-[#f6f9fc] px-2 py-1.5 text-right tabular-nums ${deltaTone(vacPpDelta)}`}>
+            {vacPpText}
+          </td>
+
+          {/* Remark & latest submission attribution */}
+          <td className="px-1.5 py-1">
+            <input
+              aria-label={r.name + ' 备注'}
+              data-admin-entry-cell=""
+              type="text"
+              value={draft.qRemark ?? ''}
+              onKeyDown={handleCellKeyDown}
+              onChange={e => edit(r, 'qRemark', e.target.value)}
+              className="block h-8 w-[160px] rounded border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
+            />
+          </td>
+          <td className="min-w-[140px] px-2 py-1.5 text-xs text-slate-600">
+            {r.lastOperator || r.lastSubmittedAt ? (
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1 font-medium text-slate-800">
+                  <span>{r.lastOperator || '—'}</span>
+                  {r.isAdminOverride ? (
+                    <span className="rounded bg-blue-50 px-1 py-0 text-xs text-[#003e7e]">代改</span>
+                  ) : null}
+                </div>
+                {r.lastSubmittedAt ? (
+                  <div className="tabular-nums text-slate-500">{formatShanghaiDateTime(r.lastSubmittedAt)}</div>
+                ) : null}
+              </div>
+            ) : (
+              <span className="text-slate-400">暂无提交</span>
+            )}
+          </td>
+        </tr>
+        {isMetaOpen ? (
+          <tr className="border-b border-slate-200 bg-[#f5f9ff]">
+            <td colSpan={22} className="px-3 py-2">
+              <div className="sticky left-3 inline-flex flex-wrap items-center gap-3">
+                <span className="text-xs font-semibold text-[#003e7e]">
+                  {r.name} · 业主与物业
+                </span>
+                {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+                  <label key={field} className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                    <span className="shrink-0 font-medium">{fieldLabel}</span>
+                    <input
+                      aria-label={r.name + ' ' + fieldLabel}
+                      className="h-8 w-64 rounded-md border border-slate-300 bg-white px-2.5 text-[13px] text-slate-900 outline-none focus:border-[#003e7e] focus:ring-1 focus:ring-[#003e7e]/20"
+                      value={draft[field] ?? ''}
+                      onChange={e => edit(r, field, e.target.value)}
+                    />
+                  </label>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setExpandedMetaKey(null)}
+                  className="rounded-md px-2 py-1 text-xs font-medium text-[#003e7e] hover:bg-[#e8f1fb]"
+                >
+                  收起
+                </button>
+              </div>
+            </td>
+          </tr>
+        ) : null}
+      </React.Fragment>
     )
   }
 
@@ -1006,22 +1074,32 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           </div>
         </div>
 
-        <details className="mt-2 text-xs text-slate-600">
-          <summary className="cursor-pointer py-1 font-medium text-[#003e7e]">业主与物业</summary>
-          <div className="mt-1 grid grid-cols-2 gap-2">
-            {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
-              <label key={field} className="block">
-                <span>{fieldLabel}</span>
-                <input
-                  aria-label={r.name + ' ' + fieldLabel}
-                  className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
-                  value={draft[field] ?? ''}
-                  onChange={e => edit(r, field, e.target.value)}
-                />
-              </label>
-            ))}
-          </div>
-        </details>
+        <div className="mt-2 text-xs text-slate-600">
+          <button
+            type="button"
+            aria-expanded={expandedMetaKey === r.key}
+            onClick={() => setExpandedMetaKey(prev => (prev === r.key ? null : r.key))}
+            className="inline-flex items-center gap-1 py-1 font-medium text-[#003e7e]"
+          >
+            <span>业主与物业</span>
+            <ChevronDown size={13} aria-hidden="true" className={`transition-transform duration-150 ${expandedMetaKey === r.key ? 'rotate-180' : ''}`} />
+          </button>
+          {expandedMetaKey === r.key ? (
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              {draftFields.slice(-2).map(({ field, label: fieldLabel }) => (
+                <label key={field} className="block">
+                  <span>{fieldLabel}</span>
+                  <input
+                    aria-label={r.name + ' ' + fieldLabel}
+                    className="mt-1 block min-h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                    value={draft[field] ?? ''}
+                    onChange={e => edit(r, field, e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </article>
     )
   }
@@ -1039,7 +1117,39 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             setSaved(count)
             setReload(n => n + 1)
           }}
-        />
+        >
+          <div className="inline-flex items-center rounded-[10px] border border-[#dce4ee] bg-white p-[3px]">
+            {TAB_KEYS.map(t => {
+              const info = tabMetrics[t]
+              const active = t === tab
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setTab(t)
+                    setSubmarketFilter('')
+                    setExpandedMetaKey(null)
+                  }}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-[13px] transition ${
+                    active
+                      ? 'bg-[#eef4fb] font-semibold text-[#003e7e]'
+                      : 'font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{tabs[t]}</span>
+                  {rows ? <span className={`text-xs tabular-nums ${active ? 'text-[#003e7e]/75' : 'text-slate-400'}`}>{info.total}</span> : null}
+                  {info.edited > 0 ? (
+                    <span className="rounded-full bg-[#003e7e] px-1.5 py-0 text-xs font-semibold text-white">
+                      改 {info.edited}
+                    </span>
+                  ) : null}
+                </button>
+              )
+            })}
+          </div>
+        </AdminScope>
       </header>
 
       {lag ? (
@@ -1051,34 +1161,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </div>
       ) : null}
 
-      {/* Unified Category + Filter + Submit Toolbar */}
-      <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
+      {/* Filter + Submit Toolbar */}
+      <div className="shrink-0 border-b border-slate-200 bg-white px-3 py-2 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
-            {TAB_KEYS.map(t => {
-              const info = tabMetrics[t]
-              return (
-                <button
-                  key={t}
-                  type="button"
-                  aria-pressed={t === tab}
-                  onClick={() => {
-                    setTab(t)
-                    setSubmarketFilter('')
-                  }}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-medium text-slate-600 transition aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#003e7e] aria-pressed:shadow-xs"
-                >
-                  <span>{tabs[t]}</span>
-                  {rows ? <span className="text-xs tabular-nums text-slate-400">{info.total}</span> : null}
-                  {info.edited > 0 ? (
-                    <span className="rounded-full bg-[#003e7e] px-1.5 py-0 text-[11px] font-semibold text-white">
-                      改 {info.edited}
-                    </span>
-                  ) : null}
-                </button>
-              )
-            })}
-          </div>
 
           <input
             type="search"

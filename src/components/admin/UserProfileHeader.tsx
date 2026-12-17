@@ -57,7 +57,8 @@ export function UserProfileHeader({
   const { simulate, entering, error, isImpersonating } = useStartUserSimulation(operatorId)
   const { requestNavigation } = useAdminEditProtection()
   const [copiedContact, setCopiedContact] = React.useState(false)
-  const canSimulate = operatorId && operatorId !== id && !disabled && !offboarded && !!role && !isImpersonating
+  const departed = Boolean(offboarded || disabled)
+  const canSimulate = operatorId && operatorId !== id && !departed && !!role && !isImpersonating
 
   const copyContact = async () => {
     const text = [name, englishName && englishName !== name ? englishName : null, title, email, phone].filter(Boolean).join(' · ')
@@ -75,7 +76,7 @@ export function UserProfileHeader({
           <div
             aria-hidden="true"
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold tracking-tight ${
-              offboarded || disabled
+              departed
                 ? 'bg-slate-100 text-slate-400'
                 : role === 'admin'
                   ? 'bg-[#eaf1fb] text-[#003e7e]'
@@ -103,21 +104,21 @@ export function UserProfileHeader({
                 {getUserRoleLabel(role)}
               </span>
               <span className="inline-flex items-center gap-1.5 text-[12.5px] text-[#4b5563]">
-                <span className={`h-1.5 w-1.5 rounded-full ${offboarded ? 'bg-rose-400' : disabled ? 'bg-slate-300' : 'bg-emerald-500'}`} />
-                {offboarded ? '已离职' : disabled ? '已停用' : '正常'}
+                <span className={`h-1.5 w-1.5 rounded-full ${departed ? 'bg-rose-400' : 'bg-emerald-500'}`} />
+                {departed ? '已离职' : '正常'}
               </span>
-              {mustChangePassword && !disabled && !offboarded && (
+              {mustChangePassword && !departed && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[12px] font-medium text-sky-700">
                   <KeyRound size={11} aria-hidden="true" />
                   待改密
                 </span>
               )}
-              {isDormant && !disabled && !offboarded && (
+              {isDormant && !departed && (
                 <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[12px] font-medium text-amber-700">
                   超180天未登录
                 </span>
               )}
-              {hasActiveSession && !disabled && !offboarded && (
+              {hasActiveSession && !departed && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[12px] font-medium text-emerald-700">
                   在线
                 </span>
