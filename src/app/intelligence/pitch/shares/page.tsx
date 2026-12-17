@@ -1,8 +1,12 @@
 import type { Metadata } from 'next';
 import { ShareAndBookingManager } from '@/src/components/pitch-v2/ShareAndBookingManager';
 import { AppHeader } from '@/src/components/ui/AppHeader';
+import { formatTitleSegment } from '@/src/lib/pageTitle';
 
-export const metadata: Metadata = { title: '分享与看房预约' };
+export const metadata: Metadata = {
+  title: formatTitleSegment('分享与预约', 'PPT'),
+  robots: { index: false, follow: false },
+};
 
 export default async function PitchSharesPage({ searchParams }: { searchParams: Promise<{ requestId?: string | string[] }> }) {
   const { requestId } = await searchParams;

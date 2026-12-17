@@ -3,7 +3,7 @@ import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoff
 import { AiWebReportPage } from './AiWebReportPage';
 
 export const metadata: Metadata = {
-  title: '专题研究报告｜高力国际',
+  title: '专题研究',
   robots: { index: false, follow: false },
 };
 

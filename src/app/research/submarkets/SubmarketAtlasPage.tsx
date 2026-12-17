@@ -21,6 +21,8 @@ import {
   type ReportDocumentDescriptor,
 } from '@/src/lib/research-studio/contract';
 import { useActiveReportScene } from '@/src/lib/research-studio/useActiveReportScene';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import type {
   BeijingSubmarketAtlasPayload,
   SubmarketAtlasEntry,
@@ -84,6 +86,7 @@ function AtlasReader({ initialParam, canReadQuarterly }: { initialParam: string 
   const productFilter = selection.filter;
   const [metric, setMetric] = useState<AtlasMetric>('rent');
   const selectedSubmarket = selection.name;
+  useDocumentTitle(selectedSubmarket ? [truncateTitleSegment(selectedSubmarket, 10), '市场图鉴'] : ['16 区市场图鉴']);
   const [buildingSort, setBuildingSort] = useState<'area' | 'rent' | 'vacancy'>('area');
   const [activeScene, setActiveScene] = useState<string>('atlas-overview');
   const [drawerOpen, setDrawerOpen] = useState(false);

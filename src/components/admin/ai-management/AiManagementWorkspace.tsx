@@ -17,6 +17,8 @@ import { ControlConfiguration } from './ControlConfiguration';
 import { ModelCatalog } from './ModelCatalog';
 import { DiagnosticsPanel, EvaluationPanel } from './DiagnosticsAndEvaluations';
 import { labels,number,time,usd, type ControlAction } from './common';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
 import './control-center.css';
 const filterOptions:Record<string,string[]>={provider:['deepseek','openai'],mode:['quick','professional','deep'],route:['direct_response','deterministic_query','single_interpretation','bounded_agent','deep_research'],taskType:['social','query','artifact','analysis','research'],state:['received','running','completed','partial','incomplete','clarification','denied','cancelled','failed','unknown'],purpose:['agent','semantic_intent','synthesis'],errorCategory:['budget','configuration','security','cancelled','provider','tool','data','agent','unknown'],order:['newest','oldest']};
 const primaryTabs=['运行总览','模型与路由','用量与预算','任务监控','追踪与差评复盘'] as const;
@@ -71,6 +73,7 @@ export function ManagementConsole({scope}:{scope:ManagementScope}){
  const [readinessRevision, refreshReadiness] = React.useReducer(value => value + 1, 0);
  const [evaluations,setEvaluations]=React.useState<Evaluations|null>(null),[tab,setTab]=React.useState<Tab>('运行总览'),[read,setRead]=React.useState<Read|null>(null),[overview,setOverview]=React.useState<OperationsOverview|null>(null),[registry,setRegistry]=React.useState<Registry|null>(null),[budget,setBudget]=React.useState<z.infer<typeof budgetReadSchema>|null>(null),[diagnostics,setDiagnostics]=React.useState<z.infer<typeof diagnosticsSchema>|null>(null),[history,setHistory]=React.useState<z.infer<typeof historySchema>|null>(null),[tasks,setTasks]=React.useState<z.infer<typeof operationsTaskPageSchema>|null>(null),[detail,setDetail]=React.useState<z.infer<typeof operationDetailSchema>|null>(null);
  const [modelTab,setModelTab]=React.useState<ModelTab>('模型管理');
+ useDocumentTitle(resolveAdminTitleSegments({ section: 'ai-management', aiTab: tab }));
  const [advancedOpen,setAdvancedOpen]=React.useState(false);
  const advancedId=React.useId();
  const inAdvanced=advancedTabs.some(name=>name===tab);

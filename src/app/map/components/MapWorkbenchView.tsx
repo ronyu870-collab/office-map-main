@@ -13,6 +13,8 @@ import { MaskedText } from '@/src/components/demo';
 import { futureSupplyDate, isPendingFutureSupply } from '@/src/lib/future-supply-status';
 import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
 import type { WorkspaceView } from '../workspace/workspaceState';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import { MapWorkspaceLayout } from './MapWorkspaceLayout';
 import { WorkspacePanelHeader } from './WorkspacePanelHeader';
 import { MapDisclosure } from './MapDisclosure';
@@ -738,6 +740,16 @@ export function MapWorkbenchView({
       </div>
   );
   const effectiveKind = rightKind ?? (isSupplyOpen ? 'supply' : isListVisible ? 'list' : submarketDetailPanel ? 'submarket' : null);
+  const focusedBuildingName = rightView?.kind === 'building' ? truncateTitleSegment(rightView.building.name, 12) : null;
+  useDocumentTitle(
+    focusedBuildingName
+      ? [focusedBuildingName, '地图']
+      : effectiveKind === 'list'
+        ? ['楼宇列表', '地图']
+        : effectiveKind === 'supply'
+          ? ['未来供应', '地图']
+          : ['市场地图'],
+  );
   const panelKind = (searchChoicesVisible ? 'search' : effectiveKind ?? 'list') as WorkspaceKind;
   const preferredWidth = panelKind === 'submarket' ? rightWidths?.submarket
     : rightWidths ? rightWidths[panelKind] ?? contentPanelWidth(panelKind, panelKind === 'search' ? searchChoices.matchedCount : panelKind === 'supply' ? futureSupplies.length : combinedBuildingList.length, rightView?.kind === 'building' ? rightView.building.name ?? '' : '') : rightWidth;
