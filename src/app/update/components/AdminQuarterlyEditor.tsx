@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { AlertCircle, AlertTriangle, CheckCircle2, Download, RotateCcw } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { adminSubmission } from '@/src/services/adminSubmission'
@@ -10,7 +10,8 @@ import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
 import { baselineComparator } from '@/src/lib/buildings/baselineSort'
 import { draftEntries } from '@/src/components/admin/submissionReliability'
 import { exportUnifiedQuarterlyWorkbook } from '@/src/components/admin/quarterly-report/exportQuarterlyWorkbook'
-import { QuarterlyImportControl } from '@/src/components/admin/quarterly-report/QuarterlyImportDialog'
+import { QuarterlyExcelActions } from '@/src/components/admin/quarterly-report/QuarterlyExcelActions'
+import type { QuarterlyExportScope } from '@/src/components/admin/quarterly-report/workbook'
 import { createUserNameResolver, type User as ReportUser } from '@/src/components/admin/quarterly-report/model'
 import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
@@ -69,13 +70,14 @@ export function AdminScope({
     return () => { mounted.current = false }
   }, [])
 
-  async function handleExport() {
+  async function handleExport(scope: QuarterlyExportScope = 'all') {
     if (!year || !quarter || exporting) return
     setExporting(true)
     setExportError('')
     try {
       await exportUnifiedQuarterlyWorkbook({
         period: { year, quarter },
+        scope,
         config,
         isCurrent: () => mounted.current,
       })
@@ -105,27 +107,20 @@ export function AdminScope({
         >
           全部楼宇
         </a>
-        <div className="ml-auto flex flex-wrap items-center gap-2 py-1.5">
+        <div className="ml-auto flex flex-wrap items-center gap-2.5 py-1.5">
           {year && quarter ? (
             <>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={exporting}
-                onClick={() => void handleExport()}
-                className="gap-1.5"
-              >
-                {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-                {exporting ? '正在导出…' : '导出季度总表'}
-              </Button>
-              <QuarterlyImportControl
+              <QuarterlyExcelActions
+                onExport={handleExport}
+                exporting={exporting}
                 openPeriod={{ year, quarter }}
                 actorId={actorId}
-                onCommitted={onImported}
+                onImported={onImported}
               />
+              <span aria-hidden="true" className="hidden h-4 w-px bg-slate-200 sm:inline-block" />
             </>
           ) : null}
-          <a href={management} className="py-1 font-medium text-[#003e7e] hover:underline">
+          <a href={management} className="inline-flex items-center py-1 text-[13.5px] font-medium text-[#003e7e] hover:underline">
             进入填报管理 →
           </a>
         </div>

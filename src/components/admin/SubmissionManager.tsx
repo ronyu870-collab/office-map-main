@@ -8,7 +8,7 @@ import { useSystemConfig } from '@/src/lib/system-config/client';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 
 import * as React from "react";
-import { ArrowUpDown, CalendarCog, Check, Copy, Download, ExternalLink, RotateCcw } from 'lucide-react';
+import { ArrowUpDown, CalendarCog, Check, Copy, ExternalLink } from 'lucide-react';
 import { supabase } from "@/src/services/supabaseClient";
 import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
@@ -16,7 +16,8 @@ import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
 import { formatUserDisplayName, type SupplySubmission } from './quarterly-report/model';
 import { exportUnifiedQuarterlyWorkbook } from './quarterly-report/exportQuarterlyWorkbook';
-import { QuarterlyImportControl } from './quarterly-report/QuarterlyImportDialog';
+import { QuarterlyExcelActions } from './quarterly-report/QuarterlyExcelActions';
+import type { QuarterlyExportScope } from './quarterly-report/workbook';
 import styles from './submission.module.css';
 import type { DictBundle } from "./types";
 import type { ColDef as AgColDef } from 'ag-grid-community';
@@ -165,7 +166,7 @@ function QuarterBar({
     }
   }
 
-  async function handleUnifiedExport() {
+  async function handleUnifiedExport(scope: QuarterlyExportScope = 'all') {
     if (exporting || !period.ready || configured.loading) return;
     const req = ++exportGen.current;
     setExporting(true);
@@ -173,6 +174,7 @@ function QuarterBar({
     try {
       await exportUnifiedQuarterlyWorkbook({
         period: { year, quarter },
+        scope,
         config,
         isCurrent: () => exportGen.current === req,
       });
@@ -243,20 +245,13 @@ function QuarterBar({
 
         {/* 右侧常驻高频动作 + 右上角楼宇排序设置 */}
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={exporting || !period.ready || configured.loading}
-            onClick={() => void handleUnifiedExport()}
-            className="gap-1.5"
-          >
-            {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-            {exporting ? '正在导出…' : '导出季度总表'}
-          </Button>
-          <QuarterlyImportControl
+          <QuarterlyExcelActions
+            onExport={handleUnifiedExport}
+            exporting={exporting}
+            exportDisabled={!period.ready || configured.loading}
             openPeriod={configured.data ? { year: configured.data.year, quarter: configured.data.quarter } : null}
-            disabled={!period.ready || configured.loading}
-            onCommitted={() => onImported?.()}
+            importDisabled={!period.ready || configured.loading}
+            onImported={() => onImported?.()}
           />
           <a
             href="/update?mode=all"

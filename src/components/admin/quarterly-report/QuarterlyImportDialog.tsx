@@ -17,9 +17,16 @@ interface Props {
   disabled?: boolean;
   actorId?: string;
   onCommitted?: (savedCount: number) => void;
+  triggerVariant?: 'capsule' | 'button';
 }
 
-export function QuarterlyImportControl({ openPeriod, disabled, actorId, onCommitted }: Props) {
+export function QuarterlyImportControl({
+  openPeriod,
+  disabled,
+  actorId,
+  onCommitted,
+  triggerVariant = 'button',
+}: Props) {
   const config = useSystemConfig();
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -105,20 +112,38 @@ export function QuarterlyImportControl({ openPeriod, disabled, actorId, onCommit
         aria-label="选择要导入的季度总表 Excel 文件"
         onChange={e => void handleFileChange(e)}
       />
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={disabled || parsing || !openPeriod}
-        onClick={() => {
-          setParseError('');
-          setNotice('');
-          fileInputRef.current?.click();
-        }}
-        className="gap-1.5"
-      >
-        {parsing ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
-        {parsing ? '正在识别…' : '导入 Excel 更新'}
-      </Button>
+      {triggerVariant === 'capsule' ? (
+        <button
+          type="button"
+          disabled={disabled || parsing || !openPeriod}
+          title="上传在 Excel 中改好的总表（自动识别全部总表或仅甲级总表）"
+          onClick={() => {
+            setParseError('');
+            setNotice('');
+            fileInputRef.current?.click();
+          }}
+          className="inline-flex h-8 items-center gap-1.5 rounded-[7px] px-2.5 text-[13px] font-medium text-[#003e7e] transition hover:bg-white hover:shadow-[0_1px_2px_rgba(15,23,42,0.06)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/30 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          {parsing ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+          <span>{parsing ? '正在识别…' : '回传修改表'}</span>
+        </button>
+      ) : (
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={disabled || parsing || !openPeriod}
+          title="上传在 Excel 中改好的总表（自动识别全部总表或仅甲级总表）"
+          onClick={() => {
+            setParseError('');
+            setNotice('');
+            fileInputRef.current?.click();
+          }}
+          className="gap-1.5"
+        >
+          {parsing ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+          {parsing ? '正在识别…' : '回传修改表'}
+        </Button>
+      )}
 
       {parseError ? (
         <Dialog open onOpenChange={open => { if (!open) setParseError(''); }} title="无法导入这份 Excel" size="sm">
@@ -153,13 +178,22 @@ export function QuarterlyImportControl({ openPeriod, disabled, actorId, onCommit
           <div className="space-y-4 text-sm">
             {/* Summary strip */}
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-                <FileSpreadsheet size={14} className="text-[#003e7e]" aria-hidden="true" />
-                识别到 {analysis.candidates.length} 个项目有改动
+              <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
+                analysis.scope === 'grade_a'
+                  ? 'bg-[#e8f1fb] text-[#003e7e]'
+                  : 'bg-[#e8f4ed] text-[#1d6f42]'
+              }`}>
+                <FileSpreadsheet size={13} aria-hidden="true" />
+                {analysis.scope === 'grade_a' ? '已识别：仅甲级总表' : '已识别：完整季度总表'}
+              </span>
+              <span className="font-semibold text-slate-900">
+                共 {analysis.candidates.length} 个项目有改动
               </span>
               <span className="text-slate-400">·</span>
               <span>存量楼宇 {stockCandidates.length} 栋</span>
-              <span>未来供应 {futureCandidates.length} 个</span>
+              {analysis.scope === 'all' || futureCandidates.length > 0 ? (
+                <span>未来供应 {futureCandidates.length} 个</span>
+              ) : null}
               {conflictCount > 0 ? (
                 <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900">
                   {conflictCount} 项导出后线上有新提交（默认跳过）
@@ -209,17 +243,17 @@ export function QuarterlyImportControl({ openPeriod, disabled, actorId, onCommit
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-slate-900">{row.name}</span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
                                 {row.kind === 'future' ? '未来供应' : '存量楼宇'} · {row.submarket}
                               </span>
-                              <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${
                                 row.isNewSubmission ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'
                               }`}>
                                 {row.isNewSubmission ? '补填未提交项目' : '修订已有填报'}
                               </span>
                               {row.conflict ? (
-                                <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
-                                  <AlertTriangle size={11} aria-hidden="true" />
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
+                                  <AlertTriangle size={12} aria-hidden="true" />
                                   导出后线上有新提交（勾选即覆盖）
                                 </span>
                               ) : null}
