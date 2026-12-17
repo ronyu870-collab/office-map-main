@@ -1,113 +1,506 @@
 'use client'
 
-import { useState } from 'react'
-import Link from 'next/link'
-import { Plus, Search } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { FolderKanban, List, Plus, RotateCcw, Search } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
 import { evaluatePermission } from '@/src/lib/permissions'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { baselineGrade, gradeGroups, gradeLabels } from '@/src/lib/buildings/baselineSort'
 import { useAdminEditProtection } from './AdminEditProtection'
-import { BuildingForm } from './buildings/BuildingForm'
-import { BuildingMedia } from './buildings/BuildingMedia'
+import { BuildingDetailDrawer } from './buildings/BuildingDetailDrawer'
+import { BuildingDirectoryTable, type DirectoryViewMode } from './buildings/BuildingDirectoryTable'
+import { BuildingForm, type BuildingFormSection } from './buildings/BuildingForm'
 import { KnowledgeLedger } from './buildings/KnowledgeLedger'
+import { PipelineDirectory } from './buildings/PipelineDirectory'
 import { QuarterlyReportPublishPanel } from './quarterly-report/QuarterlyReportPublishPanel'
-import { type Building, type Directory, grades, ledgerHref, root, useRead } from './buildings/model'
+import {
+  type Building,
+  type Directory,
+  hasMissingArea,
+  hasValidCoords,
+  isQuarterlyExempt,
+  isUnassignedReporting,
+  matchesBuildingGap,
+  root,
+  useRead,
+} from './buildings/model'
 import s from './buildings/workspace.module.css'
 
 export function matchesGap(b: Building, gap: string) {
-  if(gap==='missing_coords') return !b.location_lng || !b.location_lat || Math.abs(b.location_lng)>180 ||
-    Math.abs(b.location_lat)>90 || Math.abs(b.location_lng)<.000001 || Math.abs(b.location_lat)<.000001
-  if(gap==='missing_area') return !(Number(b.leasable_area)>0) || (b.quarterly_reporting_enabled!==false && !(Number(b.total_area)>0))
-  return true
+  return matchesBuildingGap(b, gap)
 }
 
 type DirectoryTab = 'buildings' | 'pipeline' | 'library'
+type SortOption = 'default' | 'area_desc' | 'name_asc' | 'gaps_first'
+type PipelineStageFilter = '' | 'future' | 'entering'
 
-export function BuildingsAndMaterialsWorkspace({ tab, filter, quarter, ledgerBuildingId }: {
-  tab: DirectoryTab | 'quarterly-reports'; filter: string | null; quarter?: string | null; ledgerBuildingId?: string | null
-}) {
-  return tab === 'quarterly-reports' ? <QuarterlyReportPublishPanel initialQuarter={quarter} />
-    : <BuildingDirectoryWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId} />
+function gapScore(b: Building): number {
+  return (hasValidCoords(b) ? 0 : 2) + (hasMissingArea(b) ? 2 : 0) + (isUnassignedReporting(b) ? 1 : 0)
 }
 
-function BuildingDirectoryWorkspace({ tab, filter, ledgerBuildingId }: { tab: DirectoryTab; filter: string | null; ledgerBuildingId?: string | null }) {
-  const pipeline = tab==='pipeline'
+export function BuildingsAndMaterialsWorkspace({
+  tab,
+  filter,
+  quarter,
+  ledgerBuildingId,
+}: {
+  tab: DirectoryTab | 'quarterly-reports'
+  filter: string | null
+  quarter?: string | null
+  ledgerBuildingId?: string | null
+}) {
+  return tab === 'quarterly-reports' ? (
+    <QuarterlyReportPublishPanel initialQuarter={quarter} />
+  ) : (
+    <BuildingDirectoryWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId} />
+  )
+}
+
+function BuildingDirectoryWorkspace({
+  tab,
+  filter,
+  ledgerBuildingId,
+}: {
+  tab: DirectoryTab
+  filter: string | null
+  ledgerBuildingId?: string | null
+}) {
+  const pipeline = tab === 'pipeline'
   const permissions = usePermissionContext()
   const allowed = evaluatePermission(permissions, 'manage')
-  const read=useRead<Directory>(root+(pipeline?'/pipeline':''))
-  const [search,setSearch]=useState('')
-  const [grade,setGrade]=useState('')
-  const [market,setMarket]=useState('')
-  const [gap,setGap]=useState(filter==='area'?'missing_area':filter==='coordinates'?'missing_coords':filter ?? '')
-  const [selected,setSelected]=useState('')
-  const [modal,setModal]=useState<Building | 'new'>()
-  const [dirty,setDirty]=useState(false)
-  const [message,setMessage]=useState('')
+  const read = useRead<Directory>(root + (pipeline ? '/pipeline' : ''))
+
+  const [search, setSearch] = useState('')
+  const [grade, setGrade] = useState('')
+  const [market, setMarket] = useState('')
+  const [assignee, setAssignee] = useState('')
+  const [gap, setGap] = useState(
+    filter === 'area' ? 'missing_area' : filter === 'coordinates' ? 'missing_coords' : filter ?? '',
+  )
+  const [pipelineStage, setPipelineStage] = useState<PipelineStageFilter>('')
+  const [sortBy, setSortBy] = useState<SortOption>('default')
+  const [viewMode, setViewMode] = useState<DirectoryViewMode>('table')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(25)
+
+  const [activeId, setActiveId] = useState('')
+  const [drawerInitialSection, setDrawerInitialSection] = useState<BuildingFormSection>('basic')
+  const [modal, setModal] = useState<Building | 'new'>()
+  const [dirty, setDirty] = useState(false)
+  const [message, setMessage] = useState('')
+
   const { requestNavigation } = useAdminEditProtection()
-  const data=read.data
-  const projects=data?.buildings ?? []
-  const markets=Array.from(new Set(projects.map(b=>b.submarket).filter(Boolean)))
-  const rows=projects.filter(b=>(!grade || baselineGrade(b.grade)===grade) && (!market || market===b.submarket) &&
-    matchesGap(b,gap) && [b.name,b.address,...(Array.isArray(b.former_names)?b.former_names:[])].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
-  const current=rows.find(b=>b.id===selected) ?? rows[0]
-  function navigate(fn:()=>void) { void requestNavigation(()=>{ setMessage(''); fn() }) }
-  async function saved(id:string) {
+  const data = read.data
+  const projects = useMemo(() => data?.buildings ?? [], [data?.buildings])
+
+  const marketCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const b of projects) {
+      if (!b.submarket) continue
+      counts.set(b.submarket, (counts.get(b.submarket) ?? 0) + 1)
+    }
+    return Array.from(counts.entries())
+  }, [projects])
+
+  const assigneeOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const b of projects) {
+      if (!b.assignee) continue
+      for (const part of b.assignee.split('、')) {
+        const trimmed = part.trim()
+        if (trimmed) names.add(trimmed)
+      }
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }, [projects])
+
+  const summary = useMemo(() => {
+    if (pipeline) {
+      return {
+        total: projects.length,
+        future: projects.filter(b => b.project_type === 'future').length,
+        entering: projects.filter(b => b.project_type !== 'future').length,
+        missingCoords: 0,
+        missingArea: 0,
+        unassigned: 0,
+        exempt: 0,
+      }
+    }
+    return {
+      total: projects.length,
+      future: 0,
+      entering: 0,
+      missingCoords: projects.filter(b => !hasValidCoords(b)).length,
+      missingArea: projects.filter(b => hasMissingArea(b)).length,
+      unassigned: projects.filter(b => isUnassignedReporting(b)).length,
+      exempt: projects.filter(b => isQuarterlyExempt(b)).length,
+    }
+  }, [projects, pipeline])
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const filtered = projects.filter(b => {
+      if (grade && baselineGrade(b.grade) !== grade) return false
+      if (market && market !== b.submarket) return false
+      if (!pipeline) {
+        if (!matchesGap(b, gap)) return false
+        if (assignee && !(b.assignee ?? '').split('、').map(s => s.trim()).includes(assignee)) return false
+      } else if (pipelineStage) {
+        if (pipelineStage === 'future' && b.project_type !== 'future') return false
+        if (pipelineStage === 'entering' && b.project_type === 'future') return false
+      }
+      if (!q) return true
+      return [b.name, b.address, b.submarket, b.assignee, ...(Array.isArray(b.former_names) ? b.former_names : [])]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    })
+
+    if (sortBy === 'default') return filtered
+    const copy = [...filtered]
+    if (sortBy === 'area_desc') {
+      copy.sort((a, b) => (Number(b.leasable_area) || 0) - (Number(a.leasable_area) || 0))
+    } else if (sortBy === 'name_asc') {
+      copy.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    } else if (sortBy === 'gaps_first') {
+      copy.sort((a, b) => gapScore(b) - gapScore(a))
+    }
+    return copy
+  }, [projects, grade, market, gap, assignee, pipeline, pipelineStage, search, sortBy])
+
+  const activeBuilding = activeId ? projects.find(b => b.id === activeId) : undefined
+  const hasActiveFilter = Boolean(search.trim() || grade || market || assignee || gap || pipelineStage || sortBy !== 'default')
+
+  function navigate(fn: () => void) {
+    void requestNavigation(() => {
+      setMessage('')
+      fn()
+    })
+  }
+
+  function resetFilters() {
+    navigate(() => {
+      setSearch('')
+      setGrade('')
+      setMarket('')
+      setAssignee('')
+      setGap('')
+      setPipelineStage('')
+      setSortBy('default')
+      setPage(1)
+    })
+  }
+
+  function openBuilding(building: Building) {
+    navigate(() => {
+      setDrawerInitialSection(gap === 'missing_coords' ? 'location' : 'basic')
+      setActiveId(building.id)
+      setDirty(false)
+    })
+  }
+
+  function closeDrawer() {
+    if (!dirty || window.confirm('放弃尚未保存的修改？')) {
+      setActiveId('')
+      setDirty(false)
+    }
+  }
+
+  async function saved(id: string) {
     await read.mutate()
-    if(modal==='new'){setGrade('');setMarket('');setGap('');setSearch('')}
-    setSelected(id);setModal(undefined);setDirty(false)
+    if (modal === 'new') {
+      setGrade('')
+      setMarket('')
+      setAssignee('')
+      setGap('')
+      setSearch('')
+      setPage(1)
+      setActiveId(id)
+    }
+    setModal(undefined)
+    setDirty(false)
     setMessage(pipeline ? '已转为存量楼宇，可在填报管理中查看' : '档案已保存')
   }
-  if(tab==='library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId}/>
-  return <div className={s.workspace}>
-    <div className={s.toolbar}>
-      <div className={s.search}><Search size={17}/><input type="search" aria-label="检索楼宇" placeholder="楼宇、曾用名或地址"
-        value={search} onChange={e=>{const v=e.target.value;navigate(()=>setSearch(v))}}/></div>
-      <select aria-label="按大类筛选" value={grade} onChange={e=>{const v=e.target.value;navigate(()=>setGrade(v))}}>
-        <option value="">全部大类</option>{gradeGroups.map(g=><option key={g} value={g}>{gradeLabels[g]}</option>)}
-      </select>
-      <select aria-label="按商圈筛选" value={market} onChange={e=>{const v=e.target.value;navigate(()=>setMarket(v))}}>
-        <option value="">全部商圈</option>{markets.map(m=><option key={m}>{m}</option>)}
-      </select>
-      {!pipeline && <>
-        <select aria-label="缺失项筛选" value={gap} onChange={e=>{const v=e.target.value;navigate(()=>setGap(v))}}>
-          <option value="">全部档案</option><option value="missing_coords">缺坐标</option><option value="missing_area">缺面积</option>
-        </select>
-        <button className={s.primary} onClick={()=>navigate(()=>{setModal('new');setDirty(false)})}><Plus size={16}/>新增在跟楼宇</button>
-      </>}
-    </div>
-    {message && <p role="status">{message}</p>}
-    {permissions.configError ? <p role="alert">管理权限校验失败，请稍后重试 <button type="button" className="underline" onClick={()=>permissions.reloadConfig?.()}>重试</button></p> :
-      !allowed && !permissions.configLoading ? <p role="status">当前账号暂无管理权限</p> :
-      read.error ? <p role="alert">楼宇读取失败，<button onClick={()=>void read.mutate()}>重试</button></p> :
-      !data ? <p>正在读取楼宇…</p> : !current ? <p>没有符合条件的楼宇</p> :
-      pipeline ? <section className={s.panel}><h3>准入市项目 · {rows.length} 栋</h3>{rows.map(row=>
-        <div className={s.pipeline} key={row.id}>
-          <strong>{row.name}</strong><span>{grades[row.grade]} · {row.submarket || '商圈待定'}</span>
-          <span className={row.project_type==='future'?s.good:s.warn}>{row.project_type==='future'?'未来供应':'待加入存量'}</span>
-          <button className={s.secondary} onClick={()=>setModal(row)}>转正为存量楼宇</button>
-        </div>)}</section> :
-        <div className={s.layout}>
-          <aside className={s.list}>
-            <strong>在跟楼宇 · {rows.length} 栋</strong>
-            <select aria-label="选择楼宇" value={current.id} onChange={e=>{const v=e.target.value;navigate(()=>setSelected(v))}}>
-              {rows.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
+
+  if (tab === 'library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId} />
+
+  const statusFilters: { id: string; label: string; count: number; warn?: boolean }[] = pipeline
+    ? [
+        { id: '', label: '全部准入市', count: summary.total },
+        { id: 'future', label: '未来供应', count: summary.future },
+        { id: 'entering', label: '待加入存量', count: summary.entering, warn: summary.entering > 0 },
+      ]
+    : [
+        { id: '', label: '全部在跟', count: summary.total },
+        { id: 'missing_coords', label: '缺坐标', count: summary.missingCoords, warn: summary.missingCoords > 0 },
+        { id: 'missing_area', label: '缺面积', count: summary.missingArea, warn: summary.missingArea > 0 },
+        { id: 'unassigned', label: '未分配负责人', count: summary.unassigned, warn: summary.unassigned > 0 },
+        { id: 'exempt', label: '免填报', count: summary.exempt },
+      ]
+
+  const currentStatusId = pipeline ? pipelineStage : gap
+
+  return (
+    <div className={s.workspace}>
+      <div className={s.container}>
+        <div className={s.summaryBar}>
+          <div className={s.statusStrip} role="group" aria-label={pipeline ? '准入市阶段筛选' : '档案状态筛选'}>
+            {statusFilters.map(item => (
+              <button
+                key={item.id || 'all'}
+                type="button"
+                aria-pressed={currentStatusId === item.id}
+                className={currentStatusId === item.id ? s.filterChipActive : s.filterChip}
+                onClick={() =>
+                  navigate(() => {
+                    if (pipeline) setPipelineStage(item.id as PipelineStageFilter)
+                    else setGap(item.id)
+                    setPage(1)
+                  })
+                }
+              >
+                {item.warn && <span className={s.warnDot} aria-hidden="true" />}
+                <span>{item.label}</span>
+                <span className={s.chipCount}>{item.count}</span>
+              </button>
+            ))}
+          </div>
+
+          {!pipeline && (
+            <div className={s.summaryActions}>
+              <button
+                type="button"
+                className={s.primaryBtn}
+                onClick={() =>
+                  navigate(() => {
+                    setModal('new')
+                    setDirty(false)
+                  })
+                }
+              >
+                <Plus size={15} aria-hidden="true" />
+                新增在跟楼宇
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className={s.filterBar}>
+          <div className={s.searchBox}>
+            <Search size={16} aria-hidden="true" className={s.searchIcon} />
+            <input
+              type="search"
+              aria-label="检索楼宇"
+              placeholder={pipeline ? '检索准入市项目名称、商圈或地址' : '楼宇名称、曾用名、地址或负责人'}
+              value={search}
+              onChange={e => {
+                const v = e.target.value
+                navigate(() => {
+                  setSearch(v)
+                  setPage(1)
+                })
+              }}
+            />
+          </div>
+
+          <div className={s.filterControls}>
+            <select
+              aria-label="按大类筛选"
+              value={grade}
+              onChange={e => {
+                const v = e.target.value
+                navigate(() => {
+                  setGrade(v)
+                  setPage(1)
+                })
+              }}
+            >
+              <option value="">全部大类</option>
+              {gradeGroups.map(g => (
+                <option key={g} value={g}>
+                  {gradeLabels[g]}
+                </option>
+              ))}
             </select>
-            <div>{rows.map(row=><button key={row.id} aria-current={row.id===current.id} onClick={()=>navigate(()=>setSelected(row.id))}>
-              <strong>{row.name}</strong><span>{row.submarket || '商圈待定'} · {grades[row.grade] || '大类待定'}</span>
-            </button>)}</div>
-          </aside>
-          <article className={s.panel}>
-            <div className={s.between}><h2>{current.name}</h2><span>{current.quarterly_reporting_enabled === false ? '不参与季度填报' : current.assignee ? '填报负责人　'+current.assignee : '尚未分配负责人'}</span></div>
-            <Link className={s.ledgerLink} href={ledgerHref(current.id)}>查看本楼资料与招商附件台账 →</Link>
-            {gap==='missing_area' && current.quarterly_reporting_enabled !== false && !(Number(current.total_area)>0) && <p className={s.warn}>最近一期总面积缺失，请到填报管理核对季度数据。</p>}
-            <BuildingForm key={current.id+current.revision} row={current} people={data.people} onSave={saved} onDirty={setDirty}/>
-            <BuildingMedia key={current.id} id={current.id}/>
-          </article>
-        </div>}
-    {modal && data && <Dialog open soft size="lg" title={modal==='new'?'新增在跟楼宇':'转正为存量楼宇 · '+modal.name}
-      onOpenChange={open=>{if(!open && (!dirty || window.confirm('放弃尚未保存的修改？'))){setModal(undefined);setDirty(false)}}}>
-      <BuildingForm row={modal==='new'?undefined:modal} promote={pipeline} people={data.people} onSave={saved} onDirty={setDirty}/>
-    </Dialog>}
-  </div>
+
+            <select
+              aria-label="按商圈筛选"
+              value={market}
+              onChange={e => {
+                const v = e.target.value
+                navigate(() => {
+                  setMarket(v)
+                  setPage(1)
+                })
+              }}
+            >
+              <option value="">全部商圈（{marketCounts.length}）</option>
+              {marketCounts.map(([m, count]) => (
+                <option key={m} value={m}>
+                  {m}（{count}）
+                </option>
+              ))}
+            </select>
+
+            {!pipeline && (
+              <>
+                <select
+                  aria-label="按负责人筛选"
+                  value={assignee}
+                  onChange={e => {
+                    const v = e.target.value
+                    navigate(() => {
+                      setAssignee(v)
+                      setPage(1)
+                    })
+                  }}
+                >
+                  <option value="">全部负责人</option>
+                  {assigneeOptions.map(name => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="排序方式"
+                  value={sortBy}
+                  onChange={e => {
+                    const v = e.target.value as SortOption
+                    setSortBy(v)
+                    setPage(1)
+                  }}
+                >
+                  <option value="default">默认排序</option>
+                  <option value="gaps_first">待补全优先</option>
+                  <option value="area_desc">面积从大到小</option>
+                  <option value="name_asc">名称 A–Z</option>
+                </select>
+
+                <div className={s.viewToggle} role="group" aria-label="视图切换">
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'table'}
+                    className={viewMode === 'table' ? s.viewToggleBtnActive : s.viewToggleBtn}
+                    onClick={() => setViewMode('table')}
+                    title="表格列表"
+                  >
+                    <List size={15} aria-hidden="true" />
+                    <span>列表</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={viewMode === 'grouped'}
+                    className={viewMode === 'grouped' ? s.viewToggleBtnActive : s.viewToggleBtn}
+                    onClick={() => setViewMode('grouped')}
+                    title="按商圈分组"
+                  >
+                    <FolderKanban size={15} aria-hidden="true" />
+                    <span>按商圈</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {hasActiveFilter && (
+              <button type="button" className={s.ghostBtn} onClick={resetFilters}>
+                <RotateCcw size={14} aria-hidden="true" />
+                重置
+              </button>
+            )}
+          </div>
+        </div>
+
+        {message && (
+          <p className={s.statusBanner} role="status">
+            {message}
+          </p>
+        )}
+
+        {permissions.configError ? (
+          <p className={s.alertBanner} role="alert">
+            管理权限校验失败，请稍后重试{' '}
+            <button type="button" className={s.inlineLinkBtn} onClick={() => permissions.reloadConfig?.()}>
+              重试
+            </button>
+          </p>
+        ) : !allowed && !permissions.configLoading ? (
+          <p className={s.statusBanner} role="status">
+            当前账号暂无管理权限
+          </p>
+        ) : read.error ? (
+          <p className={s.alertBanner} role="alert">
+            楼宇读取失败，
+            <button type="button" className={s.inlineLinkBtn} onClick={() => void read.mutate()}>
+              重试
+            </button>
+          </p>
+        ) : !data ? (
+          <div className={s.loadingBox}>正在读取楼宇…</div>
+        ) : rows.length === 0 ? (
+          <div className={s.emptyBox}>
+            <p>没有符合条件的楼宇</p>
+            {hasActiveFilter && (
+              <button type="button" className={s.secondaryBtn} onClick={resetFilters}>
+                清空筛选条件
+              </button>
+            )}
+          </div>
+        ) : pipeline ? (
+          <PipelineDirectory rows={rows} onPromote={row => setModal(row)} />
+        ) : (
+          <BuildingDirectoryTable
+            rows={rows}
+            selectedId={activeBuilding?.id ?? ''}
+            viewMode={viewMode}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={size => {
+              setPageSize(size)
+              setPage(1)
+            }}
+            onSelect={openBuilding}
+          />
+        )}
+      </div>
+
+      {!pipeline && activeBuilding && data && (
+        <BuildingDetailDrawer
+          key={activeBuilding.id}
+          building={activeBuilding}
+          people={data.people}
+          gap={gap}
+          initialSection={drawerInitialSection}
+          onClose={closeDrawer}
+          onSave={saved}
+          onDirtyChange={setDirty}
+        />
+      )}
+
+      {modal && data && (
+        <Dialog
+          open
+          soft
+          size="lg"
+          title={modal === 'new' ? '新增在跟楼宇' : '转正为存量楼宇 · ' + modal.name}
+          onOpenChange={open => {
+            if (!open && (!dirty || window.confirm('放弃尚未保存的修改？'))) {
+              setModal(undefined)
+              setDirty(false)
+            }
+          }}
+        >
+          <BuildingForm
+            row={modal === 'new' ? undefined : modal}
+            promote={pipeline}
+            people={data.people}
+            onSave={saved}
+            onDirty={setDirty}
+          />
+        </Dialog>
+      )}
+    </div>
+  )
 }

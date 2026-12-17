@@ -5,83 +5,182 @@ import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
 import { AdminEditProtection } from './AdminEditProtection'
 import { BuildingsAndMaterialsWorkspace } from './BuildingsAndMaterialsWorkspace'
 
-const mock = vi.hoisted(()=>({fetch:vi.fn()}))
-vi.mock('./adminRequest',()=>({authFetch:mock.fetch}))
-vi.mock('next/navigation',()=>({useRouter:()=>({push:vi.fn()})}))
-vi.mock('@/src/lib/system-config/client', async()=>{
-  const {DEFAULT_SYSTEM_CONFIG}=await import('@/src/lib/system-config/defaults')
-  const {adminPermissions}=await import('@/src/lib/permissions/testing')
-  return {useSystemConfig:()=>DEFAULT_SYSTEM_CONFIG,usePermissionContext:()=>adminPermissions}
+const mock = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock('./adminRequest', () => ({ authFetch: mock.fetch }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+vi.mock('@/src/lib/system-config/client', async () => {
+  const { DEFAULT_SYSTEM_CONFIG } = await import('@/src/lib/system-config/defaults')
+  const { adminPermissions } = await import('@/src/lib/permissions/testing')
+  return { useSystemConfig: () => DEFAULT_SYSTEM_CONFIG, usePermissionContext: () => adminPermissions }
 })
-const row={id:'stock',revision:'10',name:'中环大厦',grade:'A',submarket:'CBD',leasable_area:1200,total_area:1200,location_lng:null,location_lat:null}
-const material={id:'doc',revision:'21',original_name:'招商手册.pdf',building_id:'stock',building_name:'中环大厦',mime_type:'application/pdf',
-  original_location:'cloud',markdown_filename:'招商手册.md',status:'ready',linked:true,ai_visibility:'admin_only',
-  ai_enabled:true,ai_index_status:'not_indexed',markdown_inline_content:'原文'}
-function workspace(tab:'buildings'|'library'|'pipeline',filter:string|null=null,ledgerBuildingId?:string|null){
-  return render(<SWRConfig value={{provider:()=>new Map()}}><AdminOperatorContext.Provider value={{userId:'admin',sessionId:'session',email:'admin@example.test'}}>
-    <AdminEditProtection><BuildingsAndMaterialsWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId}/></AdminEditProtection>
-  </AdminOperatorContext.Provider></SWRConfig>)
+
+const row = {
+  id: 'stock',
+  revision: '10',
+  name: '中环大厦',
+  grade: 'A',
+  submarket: 'CBD',
+  leasable_area: 1200,
+  total_area: 1200,
+  location_lng: null,
+  location_lat: null,
 }
-beforeEach(()=>{
-  mock.fetch.mockReset().mockImplementation(async(path:string,options?:RequestInit)=>{
-    if(options?.body)return {id:'stock'}
-    if(path.includes('photos'))return {photos:[]}
-    if(path.includes('knowledge-ledger'))return path.includes('?id=')?material:{items:[material]}
-    return {buildings:[row,{...row,id:'second',name:'中心楼',location_lng:116,location_lat:39,total_area:null}],people:[{name:'张经理',id:'owner'}]}
+const material = {
+  id: 'doc',
+  revision: '21',
+  original_name: '招商手册.pdf',
+  building_id: 'stock',
+  building_name: '中环大厦',
+  mime_type: 'application/pdf',
+  original_location: 'cloud',
+  markdown_filename: '招商手册.md',
+  status: 'ready',
+  linked: true,
+  ai_visibility: 'admin_only',
+  ai_enabled: true,
+  ai_index_status: 'not_indexed',
+  markdown_inline_content: '原文',
+}
+
+function workspace(tab: 'buildings' | 'library' | 'pipeline', filter: string | null = null, ledgerBuildingId?: string | null) {
+  return render(
+    <SWRConfig value={{ provider: () => new Map() }}>
+      <AdminOperatorContext.Provider value={{ userId: 'admin', sessionId: 'session', email: 'admin@example.test' }}>
+        <AdminEditProtection>
+          <BuildingsAndMaterialsWorkspace tab={tab} filter={filter} ledgerBuildingId={ledgerBuildingId} />
+        </AdminEditProtection>
+      </AdminOperatorContext.Provider>
+    </SWRConfig>,
+  )
+}
+
+beforeEach(() => {
+  mock.fetch.mockReset().mockImplementation(async (path: string, options?: RequestInit) => {
+    if (options?.body) return { id: 'stock' }
+    if (path.includes('photos')) return { photos: [] }
+    if (path.includes('knowledge-ledger')) return path.includes('?id=') ? material : { items: [material] }
+    return {
+      buildings: [row, { ...row, id: 'second', name: '中心楼', location_lng: 116, location_lat: 39, total_area: null }],
+      people: [{ name: '张经理', id: 'owner' }],
+    }
   })
 })
-it('drills into the health gaps and saves the geocoded fields from the create wizard',async()=>{
-  workspace('buildings','missing_area')
-  expect(await screen.findByRole('heading',{name:'中心楼'})).toBeInTheDocument()
-  fireEvent.change(screen.getByLabelText('缺失项筛选'),{target:{value:'missing_coords'}})
-  expect(await screen.findByRole('heading',{name:'中环大厦'})).toBeInTheDocument()
-  fireEvent.click(screen.getByText('新增在跟楼宇'))
-  const modal=within(await screen.findByRole('dialog'))
-  fireEvent.change(modal.getByLabelText('楼宇名称'),{target:{value:'测试一号楼'}})
-  fireEvent.change(modal.getByLabelText('曾用名或简称'),{target:{value:'原名、简称'}})
-  fireEvent.change(modal.getByLabelText('商圈'),{target:{value:'CBD'}})
-  fireEvent.change(modal.getByLabelText('填报负责人'),{target:{value:'owner'}})
-  fireEvent.change(modal.getByLabelText('经度'),{target:{value:'116.4'}})
-  fireEvent.change(modal.getByLabelText('纬度'),{target:{value:'39.9'}})
-  fireEvent.click(modal.getByText('保存并进入档案'))
-  await waitFor(()=>expect(mock.fetch).toHaveBeenCalledWith('/api/admin/buildings',expect.objectContaining({method:'POST'})))
-  const request=mock.fetch.mock.calls.find(([,init])=>init?.body)?.[1]
-  expect(JSON.parse(request.body)).toMatchObject({name:'测试一号楼',former_names:['原名','简称'],location_lng:116.4,location_lat:39.9,assignee_id:'owner'})
+
+it('drills into the health gaps via status filter strip and saves the geocoded fields from the create wizard', async () => {
+  workspace('buildings', 'missing_area')
+  expect(await screen.findByRole('button', { name: /中心楼/ })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /中环大厦/ })).toBeNull()
+
+  const statusGroup = screen.getByRole('group', { name: '档案状态筛选' })
+  fireEvent.click(within(statusGroup).getByRole('button', { name: /缺坐标/ }))
+  expect(await screen.findByRole('button', { name: /中环大厦/ })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /中心楼/ })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /新增在跟楼宇/ }))
+  const modal = within(await screen.findByRole('dialog'))
+  fireEvent.change(modal.getByLabelText('楼宇名称'), { target: { value: '测试一号楼' } })
+  fireEvent.change(modal.getByLabelText('曾用名或简称'), { target: { value: '原名、简称' } })
+  fireEvent.change(modal.getByLabelText('商圈'), { target: { value: 'CBD' } })
+  fireEvent.change(modal.getByLabelText('填报负责人'), { target: { value: 'owner' } })
+  fireEvent.change(modal.getByLabelText('经度'), { target: { value: '116.4' } })
+  fireEvent.change(modal.getByLabelText('纬度'), { target: { value: '39.9' } })
+  fireEvent.click(modal.getByRole('button', { name: '保存并进入档案' }))
+  await waitFor(() => expect(mock.fetch).toHaveBeenCalledWith('/api/admin/buildings', expect.objectContaining({ method: 'POST' })))
+  const request = mock.fetch.mock.calls.find(([, init]) => init?.body)?.[1]
+  expect(JSON.parse(request.body)).toMatchObject({
+    name: '测试一号楼',
+    former_names: ['原名', '简称'],
+    location_lng: 116.4,
+    location_lat: 39.9,
+    assignee_id: 'owner',
+  })
 })
-it('retains PDF identity when editing the linked Markdown and switching scope',async()=>{
+
+it('opens the building detail drawer on demand and preserves edits across drawer section switches', async () => {
+  workspace('buildings')
+  expect(await screen.findByRole('button', { name: /中环大厦/ })).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /中环大厦/ }))
+  const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.getByRole('heading', { name: '中环大厦' })).toBeVisible()
+
+  fireEvent.change(drawer.getByLabelText('业主'), { target: { value: '测试业主集团' } })
+  fireEvent.click(drawer.getByRole('button', { name: /地址与硬件/ }))
+  expect(drawer.getByLabelText('详细地址')).toBeVisible()
+  fireEvent.click(drawer.getByRole('button', { name: '保存档案' }))
+
+  await waitFor(() => expect(mock.fetch).toHaveBeenCalledWith('/api/admin/buildings', expect.objectContaining({ method: 'PATCH' })))
+  const request = mock.fetch.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1]
+  expect(JSON.parse(request.body)).toMatchObject({ id: 'stock', owner: '测试业主集团' })
+})
+
+it('paginates large directories and supports grouping by submarket', async () => {
+  mock.fetch.mockImplementation(async (path: string) => {
+    if (path.includes('photos')) return { photos: [] }
+    if (path.includes('knowledge-ledger')) return { items: [] }
+    const buildings = Array.from({ length: 30 }, (_, index) => ({
+      ...row,
+      id: `b-${index + 1}`,
+      name: `测试写字楼 ${index + 1} 号`,
+      submarket: index < 15 ? 'CBD' : '金融街',
+      location_lng: 116.4,
+      location_lat: 39.9,
+    }))
+    return { buildings, people: [] }
+  })
+
+  workspace('buildings')
+  expect(await screen.findByRole('button', { name: /测试写字楼 1 号/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /测试写字楼 26 号/ })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /下一页/ }))
+  expect(await screen.findByRole('button', { name: /测试写字楼 26 号/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /测试写字楼 1 号/ })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /按商圈/ }))
+  expect(screen.getByRole('button', { name: /CBD.*15 栋/ })).toBeVisible()
+  expect(screen.getByRole('button', { name: /金融街.*15 栋/ })).toBeVisible()
+})
+
+it('retains PDF identity when editing the linked Markdown and switching scope', async () => {
   workspace('library')
   fireEvent.click(await screen.findByText('查看与编辑'))
-  const modal=within(await screen.findByRole('dialog'))
-  fireEvent.change(modal.getByDisplayValue('原文'),{target:{value:'更新正文'}})
+  const modal = within(await screen.findByRole('dialog'))
+  fireEvent.change(modal.getByDisplayValue('原文'), { target: { value: '更新正文' } })
   fireEvent.click(modal.getByText('保存 Markdown'))
-  await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
-  fireEvent.change(screen.getByLabelText('招商手册.pdf可见范围'),{target:{value:'all'}})
-  await waitFor(()=>expect(mock.fetch.mock.calls.filter(([,init])=>init?.body)).toHaveLength(2))
-  expect(mock.fetch.mock.calls.filter(([,init])=>init?.body).map(([,init])=>JSON.parse(init.body))).toEqual([
-    {action:'markdown',id:'doc',revision:'21',filename:'招商手册.md',content:'更新正文'},
-    {action:'access',id:'doc',revision:'21',ai_visibility:'all'},
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  fireEvent.change(screen.getByLabelText('招商手册.pdf可见范围'), { target: { value: 'all' } })
+  await waitFor(() => expect(mock.fetch.mock.calls.filter(([, init]) => init?.body)).toHaveLength(2))
+  expect(mock.fetch.mock.calls.filter(([, init]) => init?.body).map(([, init]) => JSON.parse(init.body))).toEqual([
+    { action: 'markdown', id: 'doc', revision: '21', filename: '招商手册.md', content: '更新正文' },
+    { action: 'access', id: 'doc', revision: '21', ai_visibility: 'all' },
   ])
 })
 
 it('opens the material ledger with the exact building ID and a clearable filter', async () => {
   const archive = workspace('buildings')
-  const link = await screen.findByRole('link', { name: '查看本楼资料与招商附件台账 →' })
+  fireEvent.click(await screen.findByRole('button', { name: /中环大厦/ }))
+  const link = await screen.findByRole('link', { name: /查看本楼资料与招商附件台账 →/ })
   expect(link).toHaveAttribute('href', '/admin?section=buildings-materials&tab=library&building_id=stock')
   const scope = new URL(link.getAttribute('href')!, window.location.origin).searchParams.get('building_id')
   archive.unmount()
+
   const read = mock.fetch.getMockImplementation()!
-  mock.fetch.mockImplementation((url, init) => url.startsWith('/api/admin/knowledge-ledger?building_id=')
-    ? Promise.resolve({ items: [material, { ...material, id: 'other', building_id: 'second', original_name: '同名楼的招商文件.pdf' }] })
-    : read(url, init))
+  mock.fetch.mockImplementation((url, init) =>
+    url.startsWith('/api/admin/knowledge-ledger?building_id=')
+      ? Promise.resolve({ items: [material, { ...material, id: 'other', building_id: 'second', original_name: '同名楼的招商文件.pdf' }] })
+      : read(url, init),
+  )
   workspace('library', null, scope)
   expect(await screen.findByText('招商手册.pdf')).toBeVisible()
   expect(mock.fetch).toHaveBeenCalledWith('/api/admin/knowledge-ledger?building_id=stock')
   expect(screen.getByText('当前楼宇 · 中环大厦')).toBeVisible()
   expect(screen.queryByText('同名楼的招商文件.pdf')).toBeNull()
-  expect(screen.getByRole('link', { name: '清除楼宇筛选' })).toHaveAttribute('href', '/admin?section=buildings-materials&tab=library')
+  expect(screen.getByRole('link', { name: /清除楼宇筛选/ })).toHaveAttribute('href', '/admin?section=buildings-materials&tab=library')
 })
 
-it('separates original viewing from publication changes and confirms unpublishing',async()=>{
+it('separates original viewing from publication changes and confirms unpublishing', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
   try {
     workspace('library')
@@ -93,19 +192,25 @@ it('separates original viewing from publication changes and confirms unpublishin
     expect(publication.queryByRole('button', { name: '下载' })).toBeNull()
     const unpublish = publication.getByRole('button', { name: '下架' })
     fireEvent.click(unpublish)
-    expect(mock.fetch.mock.calls.some(([,init])=>init?.body)).toBe(false)
+    expect(mock.fetch.mock.calls.some(([, init]) => init?.body)).toBe(false)
     fireEvent.click(unpublish)
-    await waitFor(()=>expect(mock.fetch.mock.calls.filter(([,init])=>init?.body).map(([,init])=>JSON.parse(init.body))).toEqual([
-      {action:'publish',id:'doc',revision:'21',published:false},
-    ]))
-  } finally { confirm.mockRestore() }
+    await waitFor(() =>
+      expect(mock.fetch.mock.calls.filter(([, init]) => init?.body).map(([, init]) => JSON.parse(init.body))).toEqual([
+        { action: 'publish', id: 'doc', revision: '21', published: false },
+      ]),
+    )
+  } finally {
+    confirm.mockRestore()
+  }
 })
 
 function deferRead(path: string) {
   let finish!: (data: unknown) => void
-  const pending = new Promise(resolve => { finish = resolve })
+  const pending = new Promise(resolve => {
+    finish = resolve
+  })
   const read = mock.fetch.getMockImplementation()!
-  mock.fetch.mockImplementation((url: string, init?: RequestInit) => url === path ? pending : read(url, init))
+  mock.fetch.mockImplementation((url: string, init?: RequestInit) => (url === path ? pending : read(url, init)))
   return finish
 }
 
@@ -124,12 +229,14 @@ it('preserves building search focus and caret as the directory loads and matches
   typeSearch(input, '环大', 1)
   expect(screen.getByText('正在读取楼宇…')).toBeVisible()
 
-  await act(async () => finish({
-    buildings: [row, { ...row, id: 'second', name: '中心楼' }],
-    people: [],
-  }))
-  expect(await screen.findByRole('heading', { name: '中环大厦' })).toBeVisible()
-  expect(screen.queryByText('中心楼')).toBeNull()
+  await act(async () =>
+    finish({
+      buildings: [row, { ...row, id: 'second', name: '中心楼' }],
+      people: [],
+    }),
+  )
+  expect(await screen.findByRole('button', { name: /中环大厦/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /中心楼/ })).toBeNull()
   expect(screen.getByRole('searchbox', { name: '检索楼宇' })).toBe(input)
   expect(input).toHaveFocus()
   expect(input.selectionStart).toBe(1)
@@ -137,7 +244,7 @@ it('preserves building search focus and caret as the directory loads and matches
   typeSearch(input, '环在大', 2)
   expect(screen.getByText('没有符合条件的楼宇')).toBeVisible()
   typeSearch(input, '环大', 1)
-  expect(screen.getByRole('heading', { name: '中环大厦' })).toBeVisible()
+  expect(screen.getByRole('button', { name: /中环大厦/ })).toBeVisible()
 })
 
 it('preserves material search focus and caret as the ledger loads and matches change', async () => {
@@ -148,9 +255,11 @@ it('preserves material search focus and caret as the ledger loads and matches ch
   typeSearch(input, '手册', 1)
   expect(screen.getByText('正在读取资料…')).toBeVisible()
 
-  await act(async () => finish({
-    items: [material, { ...material, id: 'doc-2', original_name: '租赁指南.pdf', markdown_filename: '租赁指南.md' }],
-  }))
+  await act(async () =>
+    finish({
+      items: [material, { ...material, id: 'doc-2', original_name: '租赁指南.pdf', markdown_filename: '租赁指南.md' }],
+    }),
+  )
   expect(await screen.findByText('招商手册.pdf')).toBeVisible()
   expect(screen.queryByText('租赁指南.pdf')).toBeNull()
   expect(screen.getByRole('searchbox', { name: '查找资料' })).toBe(input)
@@ -170,18 +279,40 @@ it('treats quarterly-exempt buildings as non-reporting without flagging missing 
     if (path.includes('knowledge-ledger')) return { items: [] }
     return {
       buildings: [
-        { ...row, id: 'exempt-1', name: '四季慧谷数字产业园', grade: 'BP', submarket: '四季青', leasable_area: 2400, total_area: null, location_lng: 116.27, location_lat: 39.94, quarterly_reporting_enabled: false },
-        { ...row, id: 'normal-missing', name: '待补面积楼', location_lng: 116.4, location_lat: 39.9, total_area: null, quarterly_reporting_enabled: true },
+        {
+          ...row,
+          id: 'exempt-1',
+          name: '四季慧谷数字产业园',
+          grade: 'BP',
+          submarket: '四季青',
+          leasable_area: 2400,
+          total_area: null,
+          location_lng: 116.27,
+          location_lat: 39.94,
+          quarterly_reporting_enabled: false,
+        },
+        {
+          ...row,
+          id: 'normal-missing',
+          name: '待补面积楼',
+          location_lng: 116.4,
+          location_lat: 39.9,
+          total_area: null,
+          quarterly_reporting_enabled: true,
+        },
       ],
       people: [{ name: '张经理', id: 'owner' }],
     }
   })
-  workspace('buildings', 'missing_area')
-  expect(await screen.findByRole('heading', { name: '待补面积楼' })).toBeVisible()
-  expect(screen.queryByText('四季慧谷数字产业园')).toBeNull()
 
-  fireEvent.change(screen.getByLabelText('缺失项筛选'), { target: { value: '' } })
+  workspace('buildings', 'missing_area')
+  expect(await screen.findByRole('button', { name: /待补面积楼/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /四季慧谷数字产业园/ })).toBeNull()
+
+  const statusGroup = screen.getByRole('group', { name: '档案状态筛选' })
+  fireEvent.click(within(statusGroup).getByRole('button', { name: /全部在跟/ }))
   fireEvent.click(await screen.findByRole('button', { name: /四季慧谷数字产业园/ }))
-  expect(screen.getByText('不参与季度填报')).toBeVisible()
-  expect(screen.getByLabelText('填报负责人')).toBeDisabled()
+  const drawer = within(await screen.findByRole('dialog'))
+  expect(drawer.getByText('不参与季度填报')).toBeVisible()
+  expect(drawer.getByLabelText('填报负责人')).toBeDisabled()
 })
