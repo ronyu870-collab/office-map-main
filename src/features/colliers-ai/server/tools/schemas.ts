@@ -159,17 +159,17 @@ export const businessSchemas = {
   find_buildings_and_vacancies: z.strictObject({
     ...toolSchemas.search_buildings.omit({ includeQuarter: true }).shape,
     ...toolSchemas.search_vacant_units.shape, buildingNames, floors: z.boolean().optional(),
-    focus: z.enum(['all', 'units', 'buildings']).optional().describe('默认查楼宇和销控。仅需单元时用 units'),
+    focus: z.enum(['all', 'units', 'buildings']).optional().describe('默认查楼宇和核心交付；仅当需要逐套空置单元时用 units，全查用 all'),
   }),
   building_profile_and_compare: z.strictObject({
     ...toolSchemas.rank_buildings.shape, ...comparisonShape, buildingNames,
-    assets: z.boolean().optional(), rank: z.boolean().optional(),
+    assets: z.boolean().optional().describe('单楼档案默认附查实景资料；多楼对比仅在需要图片/资料时传 true'), rank: z.boolean().optional(),
   }).refine(validComparisonWindow, comparisonError),
   calculate_lease_economics: toolSchemas.calculate_lease_economics,
   market_trends_and_supply: z.strictObject({
     ...toolSchemas.query_market_metrics.shape, start: quarterSchema.optional(), end: quarterSchema.optional(),
     mode: toolSchemas.query_market_trend.shape.mode, source: toolSchemas.query_future_supply.shape.source,
-    focus: z.enum(['all', 'metrics', 'trend', 'supply', 'profile']).optional(),
+    focus: z.enum(['all', 'metrics', 'trend', 'supply', 'profile']).optional().describe('单季指标用 metrics，区间走势用 trend，未来供应查 supply，商圈画像查 profile；仅明确要租空四象限与未来供应全套时才用 all'),
     building_id: z.uuid().optional(), byGrade: z.boolean().optional(),
   }).refine(p => Boolean(p.start) === Boolean(p.end), '请同时提供起止季度'),
   lease_deals_and_expiry: z.strictObject({

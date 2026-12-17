@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
-const {request, readiness}=vi.hoisted(()=>({request:vi.fn(), readiness:vi.fn()}));
-vi.mock('@/src/services/aiManagementClient',async original=>({...await original<typeof import('@/src/services/aiManagementClient')>(),requestAiManagement:request,requestAiReadiness:readiness}));
+const {request, readiness, deepSeekUsage}=vi.hoisted(()=>({request:vi.fn(), readiness:vi.fn(), deepSeekUsage:vi.fn()}));
+vi.mock('@/src/services/aiManagementClient',async original=>({...await original<typeof import('@/src/services/aiManagementClient')>(),requestAiManagement:request,requestAiReadiness:readiness,requestDeepSeekUsage:deepSeekUsage}));
 vi.mock('@/src/components/SessionProvider',()=>({useAppSession:()=>({session:null,status:'unauthenticated'})}));
 vi.mock('@/src/contexts/ImpersonationContext',()=>({useImpersonation:()=>({isImpersonating:false,targetUserId:null})}));
 import { ManagementConsole } from './AiManagementWorkspace';
@@ -24,7 +24,100 @@ const ready = {
     photoPreview: 'inline',
   },
 };
-beforeEach(()=>{readiness.mockResolvedValue(ready);Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
+const sampleUsage = () => ({
+  asOf: now,
+  from: now,
+  to: now,
+  bucket: 'hour' as const,
+  usageSource: 'ledger' as const,
+  balance: {
+    status: 'connected' as const,
+    isAvailable: true,
+    balances: [{ currency: 'CNY', totalBalance: 168.5, toppedUpBalance: 150, grantedBalance: 18.5 }],
+    fetchedAt: now,
+    latencyMs: 120,
+  },
+  summary: {
+    rangeUsd: 0.45,
+    rangeCalls: 14,
+    rangeDeepseekUsd: 0.45,
+    rangeDeepseekCalls: 14,
+    rangeInputTokens: 28000,
+    rangeOutputTokens: 9000,
+    rangeCachedTokens: 4000,
+    rangeReasoningTokens: 0,
+    todayUsd: 0.15,
+    todayCalls: 5,
+    monthUsd: 2.4,
+    monthCalls: 80,
+    last7dUsd: 1.2,
+    last30dUsd: 2.4,
+    activeUsers: 2,
+    unsettledAttempts: 0,
+  },
+  budget: {
+    kind: 'soft' as const,
+    dailyUsd: 5,
+    monthlyUsd: 50,
+    warningPercent: [85],
+    deepseekDailyUsd: null,
+    deepseekMonthlyUsd: null,
+    todayGlobalUsd: 0.15,
+    monthGlobalUsd: 2.4,
+    todayDeepseekUsd: 0.15,
+    monthDeepseekUsd: 2.4,
+  },
+  users: [
+    {
+      userId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      displayName: '林悦',
+      email: 'lin.yue@colliers.example',
+      role: 'editor',
+      isOffboarded: false,
+      rangeUsd: 0.32,
+      rangeCalls: 10,
+      rangeDeepseekUsd: 0.32,
+      rangeDeepseekCalls: 10,
+      rangeInputTokens: 20000,
+      rangeOutputTokens: 6000,
+      todayUsd: 0.10,
+      todayCalls: 3,
+      monthUsd: 1.60,
+      monthCalls: 50,
+      qaRuns: 6,
+      pptRuns: 2,
+      lastUsedAt: now,
+      models: [{ provider: 'deepseek', model: 'deepseek-v4-pro', calls: 10, usd: 0.32, inputTokens: 20000, outputTokens: 6000 }],
+    },
+    {
+      userId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      displayName: '陈晨',
+      email: 'chen.chen@colliers.example',
+      role: 'admin',
+      isOffboarded: false,
+      rangeUsd: 0.13,
+      rangeCalls: 4,
+      rangeDeepseekUsd: 0.13,
+      rangeDeepseekCalls: 4,
+      rangeInputTokens: 8000,
+      rangeOutputTokens: 3000,
+      todayUsd: 0.05,
+      todayCalls: 2,
+      monthUsd: 0.80,
+      monthCalls: 30,
+      qaRuns: 4,
+      pptRuns: 0,
+      lastUsedAt: now,
+      models: [{ provider: 'deepseek', model: 'deepseek-flash', calls: 4, usd: 0.13, inputTokens: 8000, outputTokens: 3000 }],
+    },
+  ],
+  models: [
+    { provider: 'deepseek', model: 'deepseek-v4-pro', calls: 10, estimatedUsd: 0.32, inputTokens: 20000, outputTokens: 6000 },
+    { provider: 'deepseek', model: 'deepseek-flash', calls: 4, estimatedUsd: 0.13, inputTokens: 8000, outputTokens: 3000 },
+  ],
+  trend: [{ at: now, calls: 14, deepseekCalls: 14, estimatedUsd: 0.45, inputTokens: 28000, outputTokens: 9000, activeUsers: 2 }],
+});
+beforeEach(()=>{readiness.mockResolvedValue(ready);deepSeekUsage.mockResolvedValue(sampleUsage());Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});request.mockImplementation(async(_scope,input)=>input.action==='read'?read():input.action==='overview'?overview():{allowed:true,asOf:now,totals:[],unsettledAttempts:0});});
 afterEach(()=>{cleanup();vi.useRealTimers();vi.clearAllMocks();Object.defineProperty(navigator,'locks',{value:undefined,configurable:true});});
 describe('AI management workspace lifecycle and safe states',()=>{
  it('shows five primary views and a separate more control, shows unknown usage without fake model health, and reads operations only after authority',async()=>{
@@ -133,6 +226,50 @@ it('keeps both model tools and all three advanced tools reachable without adding
   await waitFor(()=>expect(request.mock.calls.some(([,input])=>input.action===action)).toBe(true));
   await waitFor(()=>expect(screen.getByRole('button',{name:'刷新'})).toBeEnabled());
  }
+});
+
+it('renders live DeepSeek account balance and per-user quota breakdown with search and drill-down', async () => {
+ render(<ManagementConsole scope={scope}/>);
+ expect(await screen.findByText('¥168.50')).toBeVisible();
+ expect(screen.getByText('已实时直连 · 账户可用')).toBeVisible();
+ expect(screen.getByText('林悦')).toBeVisible();
+ expect(screen.getByText('陈晨')).toBeVisible();
+
+ fireEvent.click(screen.getByRole('button', { name: /查看全部成员与趋势/ }));
+ const search = await screen.findByLabelText('按成员姓名或邮箱筛选');
+ fireEvent.change(search, { target: { value: '林悦' } });
+ expect(screen.getByText('林悦')).toBeVisible();
+ expect(screen.queryByText('陈晨')).toBeNull();
+
+ fireEvent.click(screen.getByRole('button', { name: '展开 林悦 的模型消耗明细' }));
+ expect(screen.getByText('林悦 的模型使用拆解')).toBeVisible();
+ expect(screen.getAllByText('DeepSeek Pro').length).toBeGreaterThan(0);
+});
+
+it('preserves member quota search focus, caret and Chinese composition across filtering and empty matches', async () => {
+ render(<ManagementConsole scope={scope} />);
+ await screen.findByText('¥168.50');
+ fireEvent.click(screen.getByRole('button', { name: /查看全部成员与趋势/ }));
+ const search = (await screen.findByLabelText('按成员姓名或邮箱筛选')) as HTMLInputElement;
+ search.focus();
+ fireEvent.change(search, { target: { value: '林' } });
+ search.setSelectionRange(1, 1);
+ expect(search).toHaveFocus();
+ expect(search.selectionStart).toBe(1);
+ expect(screen.getByText('林悦')).toBeVisible();
+ expect(screen.queryByText('陈晨')).toBeNull();
+
+ fireEvent.compositionStart(search);
+ fireEvent.change(search, { target: { value: '林不存在' } });
+ search.setSelectionRange(4, 4);
+ expect(search).toHaveFocus();
+ expect(search.selectionStart).toBe(4);
+ expect(screen.getByText('没有找到匹配的成员记录。')).toBeVisible();
+
+ fireEvent.compositionEnd(search);
+ fireEvent.change(search, { target: { value: '' } });
+ expect(search).toHaveFocus();
+ expect(screen.getByText('陈晨')).toBeVisible();
 });
 
 it('shows and submits vision capability in the model catalog', async () => {

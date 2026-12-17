@@ -4,6 +4,24 @@
 - **用户管理精细化改版**：[管理用户接口](src/app/api/admin/users/route.ts)补充返回待首次改密与会话在线状态，新增单用户负责楼宇/未来供应明细视图（`view=user_assignments`）及强制下线操作（`action=force_logout`）；[用户管理工作区](src/components/admin/UserManager.tsx)重构为「人员目录 / 角色权限矩阵」双标签结构，目录升级为单行高密表格，默认按「在职（管理→编辑→查看、负责楼宇降序）→ 已停用（仍挂楼宇优先并标预警）→ 已离职沉底折叠」智能排序，支持列头排序、停用仍挂楼筛选、多选批量改角色/停用/启用/下线、行内快捷菜单、一键复制邮箱手机与花名册 CSV 导出；单人详情取消双侧栏，改用顶部单行快切条与双栏工作台，整合[单人页眉](src/components/admin/UserProfileHeader.tsx)、[子市场分组负责项目](src/components/admin/UserAssignmentsSection.tsx)、[八项权限与近期操作](src/components/admin/UserActivityOverview.tsx)及账号安全生命周期，性别改为分段选择，新增用户弹窗补齐职位、性别与分机号。
 - **全站字体与管理后台质感升级**：[全局样式](src/app/globals.css)与各业务工作区样式将网页默认字体栈从 `Arial` 优先升级为现代系统无衬线字体栈（`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`）并启用字体抗锯齿，同时清理用户管理表格与详情页过度框线堆叠，明确可恢复停用与不可恢复离职的危险按钮层级；同步更新[系统设计语言](docs/standards/01_系统设计语言.md)。
 
+# 未发布 — 12 月 17 日 Colliers AI 问答可读性、查数工作流与交付体验全面重构
+
+- [工具编排](src/features/colliers-ai/server/tools/groups.ts)与[模型输出投影](src/features/colliers-ai/server/tools/index.ts)收窄默认取数范围：`market_trends_and_supply` 无区间默认仅查单季指标、有区间默认仅查走势（不再无故打包 7～10 张无关附表与未来供应），`find_buildings_and_vacancies` 按需查询空置单元，`building_profile_and_compare` 多楼对比默认不拉取空图册；同时过滤模型输入中的工程覆盖列与 0 样本空壳子市场行，显著降低上下文体积并消除复杂走势问答超时崩溃。
+- [顾问系统提示](src/features/colliers-ai/server/prompt.ts)与[对客正文切分](src/features/colliers-ai/answerText.ts)重构写作规范：直给确切结论与完整分析、移除正文中的防御性统计口径免责与虚构称呼、统一租赁成本测算口径；当正文已含完整对比表与测算时，「复制发客户」保留完整客户版正文而不被末尾微信段截断。
+- [回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)与[折线图配置](src/features/colliers-ai/chartOptions.ts)重排阅读主轴：正文完整连贯置顶、主图表紧凑预览、其余支撑底表统一收进「查看支撑数据与明细表」折叠区并隐藏内部编号/工程列/0 样本空行及多余「暂无匹配记录」提示；底部「导出精美 PDF 简报」「导出商业 Excel」「带入 PPT Studio」按业务优先级自动绑定主结果，不再被末尾副表灰掉。
+
+# 未发布 — 12 月 17 日「楼宇与资料」数据建设看板、18 项核心参数矩阵与字段级来源标注
+
+- 新增[字段级来源与待核验队列迁移](supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql)：建立 `building_field_provenance` 表与 `admin_building_enrichment_stage_v1` / `admin_building_enrichment_review_v1` 两个管理员事务审计 RPC，自动将 2026-11-24 历史 `AI_FIELD_FILL` 批次记录幂等回标为 `ai_legacy`（历史 AI · 待复核），并扩展 `admin_buildings_read_v1` 与 `admin_save_building_v1` 覆盖 18 项核心参数与媒体计数。
+- 新增[AI 补齐与核验接口](src/app/api/admin/buildings/enrichment/route.ts)与[参数清洗模块](src/lib/buildings/enrichmentAi.ts)：严格遵守“先入待核验队列，采纳再生效”原则，优先提取本楼已关联 Markdown 楼书正文，再补充公开权威信息，强制携带出处与依据摘要；核验支持单条微调采纳、整栋一键采纳、驳回、标记“无此项”及历史 AI 复核确认。
+- 在「楼宇与资料」新增[数据建设看板](src/components/admin/buildings/DataEnrichmentDashboard.tsx)（浏览器标签页名「数据建设 · 管理平台」）：顶部展示综合与 4 大分组覆盖率，主体提供 18 项核心参数缺口矩阵、AI 待核验队列与历史 AI 待复核三个视图，并与右侧楼宇档案抽屉实时联动展示字段来源徽章与内联核验卡片。
+
+# 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
+
+- 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。
+- 新增数据库迁移 [20261217140000_ai_user_usage_and_tokens.sql](supabase/migrations/20261217140000_ai_user_usage_and_tokens.sql) 与修复迁移 [20261217151500_fix_ai_usage_summary_trace_schema.sql](supabase/migrations/20261217151500_fix_ai_usage_summary_trace_schema.sql)，在模型预算账本落库每次调用的输入/输出 Token，修复 `admin_ai_usage_summary_v1` 对 `private.ai_trace_runs` 的 schema 引用，并通过 [deepseekUsage.ts](src/lib/intelligence/control/deepseekUsage.ts) 在明细统计 RPC 异常时优雅降级以始终保留 DeepSeek 实时余额展示。
+- 全面重构 [AI 管理控制台](src/components/admin/ai-management/AiManagementWorkspace.tsx)、[DeepSeek 实时看板](src/components/admin/ai-management/DeepSeekLiveSection.tsx)、[趋势图表](src/components/admin/ai-management/AiUsageTrendChart.tsx)与样式系统 [control-center.css](src/components/admin/ai-management/control-center.css)，以清爽白底细线账本风格、预算水位进度条、ECharts 交互式消耗/请求趋势图和可搜索排序的成员额度排行榜替代旧版纯文本堆砌看板，并修复同页切换标签误报多标签锁冲突的问题。
+
 # 未发布 — 12 月 17 日首页入口行序锁定（第二行固定双填报、第三行起每行最多四个）
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)与[主页样式](src/components/home/HomeWorkspace.module.css)长期锁定首页一级模块行序：第一行保留「北京办公楼市场地图」通栏；第二行紧贴地图下方默认锁死且仅保留「租赁成交填报」（第 1 位）与「季度数据填报」（第 2 位）两项；其余获准模块（PPT Studio、研究报告中心、研究资料库及后续新增入口）统一排入第三行，每行默认最多 4 个，超出 4 个时自动顺延至第四行及后续行。

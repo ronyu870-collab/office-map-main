@@ -10,6 +10,7 @@ import { useAdminEditProtection } from './AdminEditProtection'
 import { BuildingDetailDrawer } from './buildings/BuildingDetailDrawer'
 import { BuildingDirectoryTable, type DirectoryViewMode } from './buildings/BuildingDirectoryTable'
 import { BuildingForm, type BuildingFormSection } from './buildings/BuildingForm'
+import { DataEnrichmentDashboard } from './buildings/DataEnrichmentDashboard'
 import { KnowledgeLedger } from './buildings/KnowledgeLedger'
 import { PipelineDirectory } from './buildings/PipelineDirectory'
 import { QuarterlyReportPublishPanel } from './quarterly-report/QuarterlyReportPublishPanel'
@@ -30,7 +31,7 @@ export function matchesGap(b: Building, gap: string) {
   return matchesBuildingGap(b, gap)
 }
 
-type DirectoryTab = 'buildings' | 'pipeline' | 'library'
+type DirectoryTab = 'buildings' | 'data-enrichment' | 'pipeline' | 'library'
 type SortOption = 'default' | 'area_desc' | 'name_asc' | 'gaps_first'
 type PipelineStageFilter = '' | 'future' | 'entering'
 
@@ -223,6 +224,61 @@ function BuildingDirectoryWorkspace({
   }
 
   if (tab === 'library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId} />
+  if (tab === 'data-enrichment') {
+    if (permissions.configError) {
+      return (
+        <div className={s.workspace}>
+          <div className={s.container}>
+            <p className={s.alertBanner} role="alert">
+              管理权限校验失败，请稍后重试{' '}
+              <button type="button" className={s.inlineLinkBtn} onClick={() => permissions.reloadConfig?.()}>
+                重试
+              </button>
+            </p>
+          </div>
+        </div>
+      )
+    }
+    if (!allowed && !permissions.configLoading) {
+      return (
+        <div className={s.workspace}>
+          <div className={s.container}>
+            <p className={s.statusBanner} role="status">当前账号暂无管理权限</p>
+          </div>
+        </div>
+      )
+    }
+    if (read.error) {
+      return (
+        <div className={s.workspace}>
+          <div className={s.container}>
+            <p className={s.alertBanner} role="alert">
+              楼宇读取失败，
+              <button type="button" className={s.inlineLinkBtn} onClick={() => void read.mutate()}>
+                重试
+              </button>
+            </p>
+          </div>
+        </div>
+      )
+    }
+    if (!data) {
+      return (
+        <div className={s.workspace}>
+          <div className={s.container}>
+            <div className={s.loadingBox}>正在读取楼宇与参数完整度…</div>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <DataEnrichmentDashboard
+        buildings={projects}
+        people={data.people}
+        onMutate={() => read.mutate()}
+      />
+    )
+  }
 
   const statusFilters: { id: string; label: string; count: number; warn?: boolean }[] = pipeline
     ? [
@@ -475,6 +531,9 @@ function BuildingDirectoryWorkspace({
           initialSection={drawerInitialSection}
           onClose={closeDrawer}
           onSave={saved}
+          onRefresh={async () => {
+            await read.mutate()
+          }}
           onDirtyChange={setDirty}
         />
       )}

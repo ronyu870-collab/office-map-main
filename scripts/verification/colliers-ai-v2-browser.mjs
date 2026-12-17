@@ -253,6 +253,8 @@ try {
       assert.doesNotMatch(await question.inputValue(), /客户底价/);
 
       const resultTabs = page.getByRole('tablist', { name: '本轮数据视图' });
+      assert.equal(await resultTabs.isVisible(), false);
+      await page.getByText('查看支撑数据与明细表（3 项）', { exact: true }).click();
       assert.equal(await resultTabs.getByRole('tab').count(), 3);
       const matrixTab = resultTabs.getByRole('tab', { name: /楼书条款对比/ });
       assert.equal(await matrixTab.getAttribute('aria-selected'), 'true');

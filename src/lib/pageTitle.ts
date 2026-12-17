@@ -19,6 +19,7 @@ export const ADMIN_TAB_SHORT_LABELS: Readonly<Record<string, string>> = {
   plans: '开发计划',
   roadmap: '项目总览',
   buildings: '楼宇档案',
+  'data-enrichment': '数据建设',
   pipeline: '准入市',
   library: '资料库',
   'quarterly-reports': '季报发布',

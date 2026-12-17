@@ -42,6 +42,15 @@ export function splitAnswer(raw: string) {
     }
     return safe.join('\n').replace(/〔[^〔〕\n]+〕/g, '').trim();
   };
-  return { lead: body.join('\n').trim(), tail: tail.join('\n').trim(), notes: notes.join('\n').trim(),
-    client: clean(message) || clean([...body, ...tail]), brief: clean([...body, ...tail]) };
+  const cleanedBody = clean(body);
+  const cleanedFull = clean([...body, ...tail]);
+  const cleanedMessage = clean(message);
+  const hasSubstantiveBody = body.some(line => line.includes('|')) || cleanedBody.length >= 180;
+  return {
+    lead: body.join('\n').trim(),
+    tail: tail.join('\n').trim(),
+    notes: notes.join('\n').trim(),
+    client: cleanedMessage && !hasSubstantiveBody ? cleanedMessage : cleanedFull,
+    brief: cleanedFull,
+  };
 }
