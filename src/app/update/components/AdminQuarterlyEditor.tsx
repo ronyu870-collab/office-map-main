@@ -10,6 +10,8 @@ import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
 import { baselineComparator } from '@/src/lib/buildings/baselineSort'
 import { draftEntries } from '@/src/components/admin/submissionReliability'
 import { exportUnifiedQuarterlyWorkbook } from '@/src/components/admin/quarterly-report/exportQuarterlyWorkbook'
+import { QuarterlyImportControl } from '@/src/components/admin/quarterly-report/QuarterlyImportDialog'
+import { createUserNameResolver, type User as ReportUser } from '@/src/components/admin/quarterly-report/model'
 import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
@@ -45,7 +47,19 @@ export function formalDraft(row: Record<string, unknown>): QuarterlyDraftRow {
   return draft
 }
 
-export function AdminScope({ all = false, year, quarter }: { all?: boolean; year?: number; quarter?: number }) {
+export function AdminScope({
+  all = false,
+  year,
+  quarter,
+  actorId,
+  onImported,
+}: {
+  all?: boolean
+  year?: number
+  quarter?: number
+  actorId?: string
+  onImported?: (savedCount: number) => void
+}) {
   const config = useSystemConfig()
   const [exporting, setExporting] = React.useState(false)
   const [exportError, setExportError] = React.useState('')
@@ -91,18 +105,25 @@ export function AdminScope({ all = false, year, quarter }: { all?: boolean; year
         >
           全部楼宇
         </a>
-        <div className="ml-auto flex flex-wrap items-center gap-3 py-1.5">
+        <div className="ml-auto flex flex-wrap items-center gap-2 py-1.5">
           {year && quarter ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={exporting}
-              onClick={() => void handleExport()}
-              className="gap-1.5"
-            >
-              {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-              {exporting ? '正在导出…' : '导出季度总表 (.xlsx)'}
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={exporting}
+                onClick={() => void handleExport()}
+                className="gap-1.5"
+              >
+                {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
+                {exporting ? '正在导出…' : '导出季度总表'}
+              </Button>
+              <QuarterlyImportControl
+                openPeriod={{ year, quarter }}
+                actorId={actorId}
+                onCommitted={onImported}
+              />
+            </>
           ) : null}
           <a href={management} className="py-1 font-medium text-[#003e7e] hover:underline">
             进入填报管理 →
@@ -209,6 +230,9 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     futureScope,
     priorMetricsResult,
     draftRowsResult,
+    rawUsersResult,
+    rawStockAssignments,
+    rawFutureAssignments,
   ] = await Promise.all([
     readQuarterlyPages<Project>((from, to) =>
       supabase
@@ -271,6 +295,30 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         .order('id')
         .range(from, to),
     ).catch(() => [] as { user_id: string; draft_data: unknown }[]),
+    readQuarterlyPages<ReportUser>((from, to) =>
+      supabase
+        .from('user_roles')
+        .select('user_id,chinese_name,full_name,is_offboarded')
+        .order('user_id')
+        .range(from, to),
+    ).catch(() => [] as ReportUser[]),
+    readQuarterlyPages<{ building_id: string; user_id: string }>((from, to) =>
+      supabase
+        .from('building_assignments')
+        .select('building_id,user_id')
+        .neq('user_id', '')
+        .order('id')
+        .range(from, to),
+    ).catch(() => [] as { building_id: string; user_id: string }[]),
+    readQuarterlyPages<{ future_supply_id: string; user_id: string }>((from, to) =>
+      supabase
+        .from('future_supply_assignments')
+        .select('future_supply_id,user_id')
+        .eq('record_year', year)
+        .eq('record_quarter', quarter)
+        .order('id')
+        .range(from, to),
+    ).catch(() => [] as { future_supply_id: string; user_id: string }[]),
   ])
 
   if (stockScope.error || !stockScope.data || futureScope.error || !futureScope.data) {
@@ -279,9 +327,27 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
 
   const stockSnap = stockScope.data as Snapshot
   const futureSnap = futureScope.data as Snapshot
+  const userResolver = createUserNameResolver(rawUsersResult)
   const peopleMap = new Map<string, string>()
   for (const p of [...(stockSnap.people ?? []), ...(futureSnap.people ?? [])]) {
     if (p.id && p.name) peopleMap.set(p.id, p.name)
+  }
+
+  const offboardedStockMap = new Map<string, string[]>()
+  for (const a of rawStockAssignments) {
+    if (!a.building_id || !userResolver.isOffboarded(a.user_id)) continue
+    const label = userResolver.resolve(a.user_id)
+    const list = offboardedStockMap.get(a.building_id) ?? []
+    if (label && !list.includes(label)) list.push(label)
+    offboardedStockMap.set(a.building_id, list)
+  }
+  const offboardedFutureMap = new Map<string, string[]>()
+  for (const a of rawFutureAssignments) {
+    if (!a.future_supply_id || !userResolver.isOffboarded(a.user_id)) continue
+    const label = userResolver.resolve(a.user_id)
+    const list = offboardedFutureMap.get(a.future_supply_id) ?? []
+    if (label && !list.includes(label)) list.push(label)
+    offboardedFutureMap.set(a.future_supply_id, list)
   }
 
   const priorMetricMap = new Map<string, PriorMetric>()
@@ -298,6 +364,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
 
   const buildRows = (projects: Project[], formal: Formal[], snap: Snapshot, future: boolean): Row[] => {
     const ownersById = new Map<string, string[]>(snap.projects.map(a => [a.id, a.owners]))
+    const offboardedById = future ? offboardedFutureMap : offboardedStockMap
     const last = new Map<string, Formal>()
     for (const r of [...formal].reverse()) {
       const pid = future ? r.future_supply_id : r.building_id
@@ -307,7 +374,13 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
       const prior = last.get(project.id)
       const priorMetric = future ? null : priorMetricMap.get(project.id) ?? null
       const assignedIds = ownersById.get(project.id) ?? []
-      const assigned = assignedIds.map(id => peopleMap.get(id)).filter(Boolean).join('、') || '未分配'
+      const activeNames = assignedIds.map(id => peopleMap.get(id)).filter(Boolean)
+      const offboardedNames = offboardedById.get(project.id) ?? []
+      const assigned = activeNames.length
+        ? activeNames.join('、')
+        : offboardedNames.length
+          ? offboardedNames.join('、')
+          : '未分配'
       const key = (future ? 'future:' : 'stock:') + project.id
       const status: StatusKind = prior ? 'submitted' : draftSet.has(key) ? 'draft' : 'untouched'
       const areaCandidates = [
@@ -316,6 +389,8 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         parseNum(project.total_area),
       ]
       const totalArea = areaCandidates.find((v): v is number => v !== null && v > 0) ?? 0
+      const rawOperatorId = prior ? String(prior.actual_operator_id || prior.user_id || '') : ''
+      const rawOperatorName = prior ? String(prior.actual_operator_name || prior.user_name || '') : ''
       return {
         ...project,
         prior,
@@ -329,7 +404,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         baseline: formalDraft(prior ?? project),
         expected: prior?.id ?? null,
         total_area: totalArea,
-        lastOperator: prior ? String(prior.actual_operator_name || prior.user_name || '') : '',
+        lastOperator: prior ? (userResolver.resolve(rawOperatorId, rawOperatorName) || rawOperatorName) : '',
         lastSubmittedAt: prior?.created_at ? String(prior.created_at) : '',
         isAdminOverride: prior?.submission_source === 'admin_override',
       }
@@ -960,7 +1035,16 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     <main className="flex h-dvh min-w-0 flex-col bg-[#f4f6f9] text-sm text-slate-800">
       <header className="shrink-0 bg-white shadow-[0_1px_0_rgba(15,23,42,0.06)]">
         <AppHeader title={`季度数据填报 · ${year} Q${quarter}`} homeHref="/" />
-        <AdminScope all year={year} quarter={quarter} />
+        <AdminScope
+          all
+          year={year}
+          quarter={quarter}
+          actorId={actorId}
+          onImported={count => {
+            setSaved(count)
+            setReload(n => n + 1)
+          }}
+        />
       </header>
 
       {lag ? (

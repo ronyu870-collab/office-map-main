@@ -265,7 +265,7 @@ export function QuarterlyReportPanel({
               className="gap-1.5"
             >
               {exporting ? <RotateCcw size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
-              {exporting ? '正在导出…' : '导出季度总表 (.xlsx)'}
+              {exporting ? '正在导出…' : '导出季度总表'}
             </Button>
           ) : null}
         </div>

@@ -155,4 +155,34 @@ describe('source-specific historical vacancy units', () => {
     }));
     expect(report.stockSummary.map(r => r.buildingId).sort()).toEqual(['exempt-sub', 'one']);
   });
+
+  it('formats offboarded users as 已离职人员（英文名） and prioritizes active owners over offboarded assignees', () => {
+    const report = buildReport(fixture({
+      users: [
+        { user_id: 'u-off-1', chinese_name: '陆明', full_name: 'Ming Lu', is_offboarded: true },
+        { user_id: 'u-off-2', chinese_name: '高心悦', full_name: null, is_offboarded: true },
+        { user_id: 'u-active', chinese_name: '刘韵清', full_name: 'Yunqing Liu', is_offboarded: false },
+      ],
+      buildings: [
+        { id: 'b-off-only', name: '仅离职楼', grade: 'A', submarket: 'CBD', is_active: true, project_type: 'stock', tracking_scope: 'tracked' },
+        { id: 'b-both', name: '已交接楼', grade: 'A', submarket: 'CBD', is_active: true, project_type: 'stock', tracking_scope: 'tracked' },
+        { id: 'b-cn-only', name: '无英文名离职楼', grade: 'B', submarket: '金融街', is_active: true, project_type: 'stock', tracking_scope: 'tracked' },
+      ],
+      assignments: [
+        { building_id: 'b-off-only', user_id: 'u-off-1' },
+        { building_id: 'b-both', user_id: 'u-off-1' },
+        { building_id: 'b-both', user_id: 'u-active' },
+        { building_id: 'b-cn-only', user_id: 'u-off-2' },
+      ],
+      submissions: [
+        submission({ id: 's-1', building_id: 'b-off-only', user_id: 'u-off-1', user_name: '陆明' }),
+      ],
+      previousMetrics: [],
+    }));
+    const byId = new Map(report.stockSummary.map(r => [r.buildingId, r]));
+    expect(byId.get('b-off-only')?.responsible).toBe('已离职人员（Ming Lu）');
+    expect(byId.get('b-off-only')?.latest?.operator).toBe('已离职人员（Ming Lu）');
+    expect(byId.get('b-both')?.responsible).toBe('刘韵清');
+    expect(byId.get('b-cn-only')?.responsible).toBe('已离职人员（高心悦）');
+  });
 });

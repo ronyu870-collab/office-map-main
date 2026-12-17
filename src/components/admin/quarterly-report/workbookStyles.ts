@@ -3,114 +3,68 @@ import type { Cell, Worksheet } from '@/src/lib/excel';
 export const FONT_FAMILY = 'Microsoft YaHei';
 
 /**
- * Refined multi-color functional design system evolved from the team's working template:
- * - Richer, cleaner jewel/editorial chroma (vivid yet comfortable for long Excel sessions)
- * - Row-locked alternating zebra bands INSIDE every functional color zone so eyes never drift across 33 columns
- * - Tasteful grade pills, executive KPI cards on Market Summary, two-line unit headers, generous row heights & text indents
+ * Senior-friendly, high-legibility editorial design system for commercial real estate Excel workbooks:
+ * - Comfortable 11pt body / 11pt header / 10pt notes (zero tiny 9pt squinting)
+ * - Generous 27pt body row height & 29pt summary row height for effortless visual tracking
+ * - Crisp high-contrast charcoal ink (#111827) with clear horizontal gridlines (#CFD9E5)
+ * - Clean single-line headers (units stated once in the subtitle instead of repeating per column)
+ * - Generous blank spacer rows & narrow blank spacer columns; zero color-block clutter
  */
 export const PALETTE = {
-  // Typography ink
-  inkPrimary: 'FF142132',
-  inkSecondary: 'FF334155',
-  inkMuted: 'FF5A677A',
-  inkWhite: 'FFFFFFFF',
-  inkNavy: 'FF0F3560',
-  inkGreen: 'FF115431',
-  inkAmber: 'FF6B4100',
-  inkTerracotta: 'FF6B2B0E',
-  inkTeal: 'FF0B4E69',
-  inkPurple: 'FF4B3278',
+  // High-contrast, easy-on-the-eyes typography ink
+  inkPrimary: 'FF111827',
+  inkSecondary: 'FF374151',
+  inkMuted: 'FF4B5563',
+  inkNavy: 'FF16324F',
+  inkSage: 'FF164A32',
+  inkAmber: 'FF664607',
+  inkAlert: 'FFB42318',
 
-  // Semantic deltas & statuses
-  inkPositive: 'FFC0232C',
-  inkNegative: 'FF145DA0',
-  statusDoneInk: 'FF116036',
-  statusDoneFill: 'FFD4F1DF',
-  statusPendingInk: 'FF8C4F00',
-  statusPendingFill: 'FFFDE5B4',
-  alertInk: 'FFA81822',
-  alertFill: 'FFFCE4E6',
+  // Semantic deltas & statuses (sharp & readable on clean white)
+  inkPositive: 'FFBE2626',
+  inkNegative: 'FF1A569C',
+  statusDoneInk: 'FF16613A',
+  statusPendingInk: 'FF92530E',
 
-  // Grade pill tints
-  gradePFill: 'FFDDE7FA',
-  gradePInk: 'FF163A70',
-  gradeAFill: 'FFE7F2FE',
-  gradeAInk: 'FF175599',
-  gradeBFill: 'FFE1F4EC',
-  gradeBInk: 'FF136146',
-  gradeBPFill: 'FFECE6FA',
-  gradeBPInk: 'FF4B3278',
+  // Conditional formatting highlight for user-modified cells
+  modifiedFill: 'FFFEE2E2',
+  modifiedInk: 'FFB91C1C',
 
-  // Title & surfaces
+  // Surfaces
   white: 'FFFFFFFF',
-  titleBg: 'FFF3F6FA',
-  subBg: 'FFF8FAFC',
-  zebra: 'FFF4F7FB',
+  titleAccent: 'FF16324F',
+  headerSurface: 'FFF4F7FA',
+  submarketRowBg: 'FFE9EFF6',
 
-  // Sheet 1: Functional Zones (2-step zebra inside each zone)
-  baseBanner: 'FF1E3A5F',
-  baseHeader: 'FFDCE7F3',
+  // Soft functional group banners & gentle body tints
+  neutralBanner: 'FFE7EDF4',
+  prevBanner: 'FFDDECE3',
+  prevTint: 'FFF2F8F4',
+  currBanner: 'FFF7E9BF',
+  currInputTint: 'FFFFFBE8',
 
-  prevBanner: 'FF1E824C', // Rich crisp emerald-jade (evolved from #92D050)
-  prevHeader: 'FFC8E9D5',
-  prevOdd: 'FFECF8F0',
-  prevEven: 'FFE0F3E7',
-  prevCalcOdd: 'FFDDF2E5',
-  prevCalcEven: 'FFD0ECDC',
+  // Sheet 2: Market Summary (composed, comfortable institutional tints)
+  sumCoreHeader: 'FFE3ECF6',
+  sumDeltaHeader: 'FFF7EBCF',
+  sumRefHeader: 'FFEDF2F7',
+  sumTotalBg: 'FFE4EFE9',
+  sumTotalInk: 'FF14422B',
 
-  currBanner: 'FFD98A00', // Rich golden honey amber (evolved from #FFFF00)
-  currHeader: 'FFFDE18E',
-  currInputOdd: 'FFFFF7D4',
-  currInputEven: 'FFFEF0BC',
-  currFormulaHeader: 'FFCBE0FA',
-  currFormulaOdd: 'FFE6F0FD',
-  currFormulaEven: 'FFD9E8FB',
-
-  deltaBanner: 'FF1D5B9B', // Clean royal sapphire
-  deltaHeader: 'FFD0E3F7',
-
-  metaBanner: 'FFC25B28', // Clean warm coral-terracotta (evolved from #B25E25)
-  metaHeader: 'FFF7D6C3',
-  metaOdd: 'FFFEF5EE',
-  metaEven: 'FFFBEBE0',
-
-  // Sheet 2: Market Summary (evolved from Sum_A)
-  sumSectionBg: 'FF16365C',
-  sumSectionSoftBg: 'FFEAF1FA',
-  sumCoreHeader: 'FF235FA4', // Rich Colliers steel blue (evolved from #4472C4)
-  sumDeltaHeader: 'FFF9D36B', // Crisp warm gold (evolved from #FFE699)
-  sumDeltaOdd: 'FFFFFCF0',
-  sumDeltaEven: 'FFFEF6DC',
-  sumRefHeader: 'FFCFE2FA', // Fresh sky ice (evolved from #DAE3F3)
-  sumRefOdd: 'FFEDF4FD',
-  sumRefEven: 'FFE2EEFB',
-  sumTotalBg: 'FF1E7A48', // Rich emerald green total (evolved from #548235)
-  sumTotalBorder: 'FF359460',
-
-  // KPI Card surfaces (Sheet 2 executive strip)
-  kpiCardBg: 'FFF5F8FC',
-  kpiCardBorder: 'FFBCCCE0',
-
-  // Sheet 3: Future Supply (evolved from future supply #00B0F0)
-  futureBanner: 'FF0E7AA3',
-  futureSectionSoftBg: 'FFE3F4FA',
-  futureHeader: 'FFC8E8F4',
-  futureOdd: 'FFF3FAFD',
-  futureEven: 'FFE7F5FA',
-
-  // Borders
-  borderCell: 'FFD2DCE8',
-  borderGroup: 'FF8EA2BA',
-  borderDark: 'FF1E3A5F',
+  // Clear, effortless tracking borders
+  borderCell: 'FFD0DAE6',
+  borderSubmarket: 'FF9FB0C4',
+  borderGroup: 'FFB0BFCE',
+  borderHeaderBottom: 'FF475569',
+  borderTotalTop: 'FF7B8FA6',
 } as const;
 
 export const SIZES = {
-  title: 15,
-  kpiValue: 16,
+  title: 16,
+  sectionTitle: 12,
   banner: 11,
-  header: 10,
-  body: 10,
-  note: 9,
+  header: 11,
+  body: 11,
+  note: 10,
 } as const;
 
 export function solidFill(argb: string) {
@@ -132,12 +86,10 @@ export function enableGridLines(sheet: Worksheet) {
   }
 }
 
-export function gradePillStyle(gradeLabel: string): { fill: string; ink: string; bold: boolean } {
-  if (gradeLabel.includes('超甲')) return { fill: PALETTE.gradePFill, ink: PALETTE.gradePInk, bold: true };
-  if (gradeLabel.includes('甲')) return { fill: PALETTE.gradeAFill, ink: PALETTE.gradeAInk, bold: true };
-  if (gradeLabel.includes('乙')) return { fill: PALETTE.gradeBFill, ink: PALETTE.gradeBInk, bold: false };
-  if (gradeLabel.includes('产业园')) return { fill: PALETTE.gradeBPFill, ink: PALETTE.gradeBPInk, bold: false };
-  return { fill: PALETTE.white, ink: PALETTE.inkMuted, bold: false };
+export function clearSpacerCell(cell: Cell) {
+  cell.value = null;
+  cell.fill = solidFill(PALETTE.white);
+  cell.border = {};
 }
 
 export function styleTitleBlock(
@@ -148,28 +100,27 @@ export function styleTitleBlock(
   sheet.mergeCells(1, 1, 1, visibleCols);
   sheet.mergeCells(2, 1, 2, visibleCols);
   if (options.hasMethodNote) sheet.mergeCells(3, 1, 3, visibleCols);
-  const accent = options.accentColor ?? PALETTE.sumSectionBg;
+  const accent = options.accentColor ?? PALETTE.titleAccent;
 
   const titleRow = sheet.getRow(1);
   titleRow.height = 38;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = titleRow.getCell(c);
-    cell.fill = solidFill(PALETTE.titleBg);
+    cell.fill = solidFill(PALETTE.white);
     cell.font = fontSpec({ size: SIZES.title, bold: true, color: accent });
-    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
     cell.border = {
       top: { style: 'medium', color: { argb: accent } },
-      bottom: { style: 'medium', color: { argb: accent } },
     };
   }
 
   const subRow = sheet.getRow(2);
-  subRow.height = 24;
+  subRow.height = 25;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = subRow.getCell(c);
-    cell.fill = solidFill(PALETTE.subBg);
-    cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkMuted });
-    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    cell.fill = solidFill(PALETTE.white);
+    cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkSecondary });
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
     cell.border = {
       bottom: { style: 'thin', color: { argb: PALETTE.borderCell } },
     };
@@ -177,12 +128,12 @@ export function styleTitleBlock(
 
   if (options.hasMethodNote) {
     const noteRow = sheet.getRow(3);
-    noteRow.height = 26;
+    noteRow.height = 32;
     for (let c = 1; c <= visibleCols; c++) {
       const cell = noteRow.getCell(c);
       cell.fill = solidFill(PALETTE.white);
       cell.font = fontSpec({ size: SIZES.note, color: PALETTE.inkMuted });
-      cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1, wrapText: true };
+      cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
       cell.border = {};
     }
   }
@@ -195,21 +146,20 @@ export function styleGroupBanner(
   endCol: number,
   label: string,
   bgArgb: string,
-  options: { ink?: string; rightDivider?: boolean } = {},
+  options: { ink?: string } = {},
 ) {
   sheet.mergeCells(rowNumber, startCol, rowNumber, endCol);
   sheet.getRow(rowNumber).height = 28;
   for (let c = startCol; c <= endCol; c++) {
     const cell = sheet.getCell(rowNumber, c);
     cell.fill = solidFill(bgArgb);
-    cell.font = fontSpec({ size: SIZES.banner, bold: true, color: options.ink ?? PALETTE.inkWhite });
+    cell.font = fontSpec({ size: SIZES.banner, bold: true, color: options.ink ?? PALETTE.inkPrimary });
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
-      top: { style: 'thin', color: { argb: bgArgb } },
-      bottom: { style: 'thin', color: { argb: PALETTE.white } },
-      ...(c === endCol && options.rightDivider
-        ? { right: { style: 'medium', color: { argb: PALETTE.white } } }
-        : {}),
+      top: { style: 'thin', color: { argb: PALETTE.borderGroup } },
+      bottom: { style: 'thin', color: { argb: PALETTE.borderCell } },
+      ...(c === startCol ? { left: { style: 'thin', color: { argb: PALETTE.borderGroup } } } : {}),
+      ...(c === endCol ? { right: { style: 'thin', color: { argb: PALETTE.borderGroup } } } : {}),
     };
   }
   sheet.getCell(rowNumber, startCol).value = label;
@@ -218,53 +168,87 @@ export function styleGroupBanner(
 export function styleColumnHeaderCell(
   cell: Cell,
   options: {
-    bg: string;
-    ink: string;
+    bg?: string;
+    ink?: string;
     align?: 'left' | 'center' | 'right';
-    groupEnd?: boolean;
-  },
+    blockStart?: boolean;
+    blockEnd?: boolean;
+    wrap?: boolean;
+  } = {},
 ) {
-  cell.fill = solidFill(options.bg);
-  cell.font = fontSpec({ size: SIZES.header, bold: true, color: options.ink });
+  cell.fill = solidFill(options.bg ?? PALETTE.headerSurface);
+  cell.font = fontSpec({ size: SIZES.header, bold: true, color: options.ink ?? PALETTE.inkPrimary });
   cell.alignment = {
     vertical: 'middle',
-    horizontal: options.align ?? 'center',
-    wrapText: true,
-    ...(options.align === 'left' ? { indent: 1 } : {}),
+    horizontal: options.align ?? 'left',
+    wrapText: options.wrap ?? false,
   };
   cell.border = {
     top: { style: 'thin', color: { argb: PALETTE.borderCell } },
-    bottom: { style: 'medium', color: { argb: PALETTE.borderDark } },
-    left: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    bottom: { style: 'medium', color: { argb: PALETTE.borderHeaderBottom } },
+    left: {
+      style: 'thin',
+      color: { argb: options.blockStart ? PALETTE.borderGroup : PALETTE.borderCell },
+    },
     right: {
-      style: options.groupEnd ? 'medium' : 'thin',
-      color: { argb: options.groupEnd ? PALETTE.borderGroup : PALETTE.borderCell },
+      style: 'thin',
+      color: { argb: options.blockEnd ? PALETTE.borderGroup : PALETTE.borderCell },
     },
   };
 }
 
-export function styleSectionBar(
+export function styleSectionHeading(
   sheet: Worksheet,
   rowNumber: number,
   visibleCols: number,
-  accentArgb: string = PALETTE.sumSectionBg,
-  softBgArgb: string = PALETTE.sumSectionSoftBg,
+  accentArgb: string = PALETTE.titleAccent,
 ) {
   sheet.mergeCells(rowNumber, 1, rowNumber, visibleCols);
   const row = sheet.getRow(rowNumber);
-  row.height = 28;
+  row.height = 30;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
-    cell.fill = solidFill(softBgArgb);
-    cell.font = fontSpec({ size: SIZES.banner, bold: true, color: accentArgb });
-    cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    cell.fill = solidFill(PALETTE.white);
+    cell.font = fontSpec({ size: SIZES.sectionTitle, bold: true, color: accentArgb });
+    cell.alignment = { vertical: 'bottom', horizontal: 'left' };
     cell.border = {
-      top: { style: 'thin', color: { argb: PALETTE.borderCell } },
       bottom: { style: 'medium', color: { argb: accentArgb } },
-      ...(c === 1 ? { left: { style: 'thick', color: { argb: accentArgb } } } : {}),
-      ...(c === visibleCols ? { right: { style: 'thin', color: { argb: PALETTE.borderCell } } } : {}),
     };
   }
+}
+
+export function styleSubmarketRowCell(
+  cell: Cell,
+  options: {
+    ink?: string;
+    align?: 'left' | 'center' | 'right';
+    blockStart?: boolean;
+    blockEnd?: boolean;
+  } = {},
+) {
+  cell.fill = solidFill(PALETTE.submarketRowBg);
+  cell.font = fontSpec({
+    size: SIZES.banner,
+    bold: true,
+    color: options.ink ?? PALETTE.inkPrimary,
+  });
+  cell.alignment = {
+    vertical: 'middle',
+    horizontal: options.align ?? 'left',
+    wrapText: false,
+  };
+  cell.border = {
+    top: { style: 'thin', color: { argb: PALETTE.borderSubmarket } },
+    bottom: { style: 'thin', color: { argb: PALETTE.borderSubmarket } },
+    left: {
+      style: 'thin',
+      color: { argb: options.blockStart ? PALETTE.borderSubmarket : PALETTE.borderCell },
+    },
+    right: {
+      style: 'thin',
+      color: { argb: options.blockEnd ? PALETTE.borderSubmarket : PALETTE.borderCell },
+    },
+  };
 }
 
 export function styleGridCell(
@@ -274,8 +258,8 @@ export function styleGridCell(
     ink?: string;
     bold?: boolean;
     align?: 'left' | 'center' | 'right';
-    indent?: number;
-    groupEnd?: boolean;
+    blockStart?: boolean;
+    blockEnd?: boolean;
     lastRow?: boolean;
     wrap?: boolean;
   },
@@ -290,96 +274,96 @@ export function styleGridCell(
     vertical: 'middle',
     horizontal: options.align ?? 'left',
     wrapText: options.wrap ?? false,
-    ...(options.indent ? { indent: options.indent } : {}),
   };
   cell.border = {
     bottom: {
-      style: options.lastRow ? 'medium' : 'thin',
-      color: { argb: options.lastRow ? PALETTE.borderDark : PALETTE.borderCell },
+      style: 'thin',
+      color: { argb: options.lastRow ? PALETTE.borderSubmarket : PALETTE.borderCell },
     },
-    left: { style: 'thin', color: { argb: PALETTE.borderCell } },
+    left: {
+      style: 'thin',
+      color: { argb: options.blockStart ? PALETTE.borderGroup : PALETTE.borderCell },
+    },
     right: {
-      style: options.groupEnd ? 'medium' : 'thin',
-      color: { argb: options.groupEnd ? PALETTE.borderGroup : PALETTE.borderCell },
+      style: 'thin',
+      color: { argb: options.blockEnd ? PALETTE.borderGroup : PALETTE.borderCell },
     },
   };
 }
 
-export function styleGreenTotalRow(
+export function styleSummaryTotalRow(
   sheet: Worksheet,
   rowNumber: number,
   visibleCols: number,
   options: {
     numericCols?: ReadonlySet<number>;
-    refCols?: ReadonlySet<number>;
-    groupEndCols?: ReadonlySet<number>;
+    spacerCols?: ReadonlySet<number>;
+    blockStartCols?: ReadonlySet<number>;
+    blockEndCols?: ReadonlySet<number>;
+    deltaInks?: ReadonlyMap<number, string>;
   } = {},
 ) {
   const row = sheet.getRow(rowNumber);
-  row.height = 27;
+  row.height = 29;
   for (let c = 1; c <= visibleCols; c++) {
     const cell = row.getCell(c);
-    const isRef = options.refCols?.has(c);
-    cell.fill = solidFill(isRef ? PALETTE.sumRefHeader : PALETTE.sumTotalBg);
+    if (options.spacerCols?.has(c)) {
+      clearSpacerCell(cell);
+      continue;
+    }
+    cell.fill = solidFill(PALETTE.sumTotalBg);
     cell.font = fontSpec({
       size: SIZES.banner,
       bold: true,
-      color: isRef ? PALETTE.inkNavy : PALETTE.inkWhite,
+      color: options.deltaInks?.get(c) ?? PALETTE.sumTotalInk,
     });
     cell.alignment = {
       vertical: 'middle',
       horizontal: options.numericCols?.has(c) ? 'right' : 'left',
-      ...(c === 1 ? { indent: 1 } : {}),
       wrapText: false,
     };
     cell.border = {
-      top: { style: 'thin', color: { argb: PALETTE.sumTotalBg } },
-      bottom: { style: 'medium', color: { argb: PALETTE.borderDark } },
-      left: { style: 'thin', color: { argb: isRef ? PALETTE.borderCell : PALETTE.sumTotalBorder } },
+      top: { style: 'thin', color: { argb: PALETTE.borderTotalTop } },
+      bottom: { style: 'medium', color: { argb: PALETTE.borderHeaderBottom } },
+      left: {
+        style: 'thin',
+        color: { argb: options.blockStartCols?.has(c) ? PALETTE.borderGroup : PALETTE.borderCell },
+      },
       right: {
-        style: options.groupEndCols?.has(c) ? 'medium' : 'thin',
-        color: { argb: options.groupEndCols?.has(c) ? PALETTE.borderGroup : (isRef ? PALETTE.borderCell : PALETTE.sumTotalBorder) },
+        style: 'thin',
+        color: { argb: options.blockEndCols?.has(c) ? PALETTE.borderGroup : PALETTE.borderCell },
       },
     };
   }
 }
 
-export function styleKpiCard(
+export function addModifiedCellRule(
   sheet: Worksheet,
-  labelRow: number,
-  valueRow: number,
-  startCol: number,
-  endCol: number,
-  label: string,
-  accentArgb: string,
+  ref: string,
+  formula: string,
 ) {
-  sheet.mergeCells(labelRow, startCol, labelRow, endCol);
-  sheet.mergeCells(valueRow, startCol, valueRow, endCol);
-  sheet.getRow(labelRow).height = 22;
-  sheet.getRow(valueRow).height = 34;
-
-  for (let c = startCol; c <= endCol; c++) {
-    const topCell = sheet.getCell(labelRow, c);
-    topCell.fill = solidFill(PALETTE.kpiCardBg);
-    topCell.font = fontSpec({ size: SIZES.note, bold: true, color: PALETTE.inkMuted });
-    topCell.alignment = { vertical: 'bottom', horizontal: 'left', indent: 1 };
-    topCell.border = {
-      top: { style: 'medium', color: { argb: accentArgb } },
-      ...(c === startCol ? { left: { style: 'thin', color: { argb: PALETTE.kpiCardBorder } } } : {}),
-      ...(c === endCol ? { right: { style: 'thin', color: { argb: PALETTE.kpiCardBorder } } } : {}),
-    };
-
-    const valCell = sheet.getCell(valueRow, c);
-    valCell.fill = solidFill(PALETTE.kpiCardBg);
-    valCell.font = fontSpec({ size: SIZES.kpiValue, bold: true, color: accentArgb });
-    valCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
-    valCell.border = {
-      bottom: { style: 'thin', color: { argb: PALETTE.kpiCardBorder } },
-      ...(c === startCol ? { left: { style: 'thin', color: { argb: PALETTE.kpiCardBorder } } } : {}),
-      ...(c === endCol ? { right: { style: 'thin', color: { argb: PALETTE.kpiCardBorder } } } : {}),
-    };
-  }
-  sheet.getCell(labelRow, startCol).value = label;
+  sheet.addConditionalFormatting({
+    ref,
+    rules: [
+      {
+        type: 'expression',
+        priority: 1,
+        formulae: [formula],
+        style: {
+          fill: {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: PALETTE.modifiedFill },
+            bgColor: { argb: PALETTE.modifiedFill },
+          },
+          font: {
+            bold: true,
+            color: { argb: PALETTE.modifiedInk },
+          },
+        },
+      },
+    ],
+  });
 }
 
 export function deltaInk(value: number | null | undefined): string {
