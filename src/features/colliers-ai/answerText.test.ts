@@ -22,4 +22,22 @@ describe('客户交付内容', () => {
     expect(result.client).toContain('|乙|225|');
     expect(result.tail).toContain('预约带看。');
   });
+
+  it('正文已包含完整对比表与测算时，复制发客户保留完整内容而不被末尾微信段截断', () => {
+    const result = splitAnswer([
+      '## 核心结论',
+      '财富金融中心 3 年总成本比国贸大厦 A 座低约 582 万元。',
+      '',
+      '| 楼宇 | 净有效租金 | 3 年总成本 |',
+      '| --- | --- | --- |',
+      '| 国贸大厦 A 座 | 351 元/㎡/月 | 1,739 万元 |',
+      '| 财富金融中心 | 234 元/㎡/月 | 1,157 万元 |',
+      '',
+      '## 客户微信',
+      '您好，两栋楼对比已整理好。',
+    ].join('\n'));
+    expect(result.client).toContain('财富金融中心 3 年总成本比国贸大厦 A 座低约 582 万元');
+    expect(result.client).toContain('| 国贸大厦 A 座 | 351 元/㎡/月 | 1,739 万元 |');
+    expect(result.client).toContain('您好，两栋楼对比已整理好。');
+  });
 });

@@ -62,6 +62,59 @@ type CitationAccess = {
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 };
 
+const PRIMARY_TOOL_PRIORITY: Readonly<Record<string, number>> = {
+  compare_buildings: 100,
+  calculate_lease_economics: 95,
+  compare_brochure_clauses: 90,
+  rank_buildings: 88,
+  search_buildings: 85,
+  query_market_trend: 80,
+  query_market_metrics: 75,
+  query_transaction_summary: 65,
+  query_lease_expiry_leads: 60,
+  query_building_distribution: 40,
+  query_rent_vacancy_relationship: 35,
+  query_submarket_profile: 25,
+  building_delivery: 20,
+  query_future_supply: 15,
+};
+
+function resultPriorityScore(item: Result): number {
+  const base = PRIMARY_TOOL_PRIORITY[item.name] ?? 50;
+  const exportable = item.output.status === 'ok' && Boolean(toolExportReference(item.output)) ? 10 : 0;
+  const clientOk = item.output.status === 'ok' && canExportToolForClient(item.name, item.output) ? 5 : 0;
+  const hasChart = item.output.status === 'ok' && (Boolean(item.output.chart) || Boolean(item.output.charts?.length)) ? 3 : 0;
+  return base + exportable + clientOk + hasChart;
+}
+
+function isDirectDeliveryResult({ name, output }: Result): boolean {
+  if (INTERNAL_ONLY_EXPORT_TOOLS.has(name)) return true;
+  if (output.status === 'clarification' || output.status === 'error') return true;
+  if (output.status === 'ok' && output.modelAllowed === false) return true;
+  if ((output.status === 'ok' || output.status === 'no_data') && (
+    Boolean(output.leaseExpirySummary)
+    || Boolean(output.citations?.length)
+    || Boolean(output.unavailableCitationCount)
+    || Boolean(output.unindexedAuthorizedCount)
+  )) return true;
+  return false;
+}
+
+function isHiddenEngineeringColumn(tableId: string, key: string): boolean {
+  return key === 'linkedBuilding'
+    || key === 'coverage' || key.endsWith('_coverage')
+    || key === 'denominator' || key.endsWith('_denominator')
+    || key === 'usedCount' || key.endsWith('_usedCount')
+    || (tableId === 'query_future_supply' && key === 'status');
+}
+
+function isZeroSampleGhostRow(table: ToolTablePayload, row: ToolTablePayload['rows'][number], visibleColumns: ToolTablePayload['columns']): boolean {
+  const usedCell = row.cells.usedCount ?? Object.entries(row.cells).find(([key]) => key.endsWith('_usedCount'))?.[1];
+  if (usedCell?.kind !== 'number' || usedCell.value.numeric !== 0) return false;
+  const metricKeys = visibleColumns.filter(column => column.unit && column.unit !== 'building_count').map(column => column.key);
+  return metricKeys.length > 0 && metricKeys.every(key => row.cells[key]?.kind === 'unknown');
+}
+
 export function MessageContent({ message, suggestions, conversationId, streaming, confirmed, unconfirmed, onAskFollowUp, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
   suggestions?: ReactNode;
   message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean; unconfirmed?: boolean;
@@ -70,6 +123,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const [edition, setEdition] = useState<'client' | 'internal'>('client');
   const answerText = useRef<HTMLDivElement>(null);
   const [selectedResultTab, setSelectedResultTab] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
   if (message.role === 'user') return <article className={styles.question} aria-label="你的提问">{text}</article>;
   if (message.role !== 'assistant') return null;
@@ -83,6 +137,12 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     if (output) results.push({ id: part.toolCallId, name: getToolName(part), label, input: part.input, output });
     else failed.push(label);
   }
+  const hasAnyOkResult = results.some(({ output }) => output.status === 'ok');
+  const displayableResults = results.filter(item => {
+    if (item.output.status !== 'no_data') return true;
+    if (item.output.unavailableCitationCount || item.output.unindexedAuthorizedCount) return true;
+    return !hasAnyOkResult;
+  });
   const hasRevokedCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId)));
   const hasUnavailableCitation = results.some(({ output }) => (output.status === 'ok' || output.status === 'no_data')
@@ -118,64 +178,118 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     const heading = [...new Set([label, metric || output.chart?.yLabel || coverageMetric, scope].filter(Boolean))].join(' · ');
     return [{ id, heading, lines: [...lines] }];
   });
-  const visualResults = results.filter(({ output }) => output.status === 'ok'
+  const visualResults = displayableResults.filter(({ output }) => output.status === 'ok'
     && (!!output.table?.rows.length || !!output.matrix || !!output.chart || !!output.charts?.length));
-  const visualIds = new Set(visualResults.map(item => item.id));
   const hasDirectDelivery = visualResults.some(({ name, output }) =>
     INTERNAL_ONLY_EXPORT_TOOLS.has(name) || (output.status === 'ok' && output.modelAllowed === false));
-  const useResultTabs = visualResults.length >= 3 && !hasDirectDelivery;
-  const defaultResultId = (() => {
-    const preferred = visualResults.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
-    if (preferred) return preferred.id;
-    const charted = visualResults.findLast(({ output }) => output.status === 'ok' && (!!output.chart || !!output.charts?.length));
-    if (charted) return charted.id;
-    return visualResults.at(-1)?.id;
-  })();
-  const activeResultId = selectedResultTab && visualIds.has(selectedResultTab) ? selectedResultTab : defaultResultId;
+  const directResults = displayableResults.filter(isDirectDeliveryResult);
+  const directIds = new Set(directResults.map(item => item.id));
+  const supportingVisuals = visualResults.filter(item => !directIds.has(item.id));
+  const supportingIds = new Set(supportingVisuals.map(item => item.id));
+  const rankedVisuals = [...visualResults].sort((a, b) => resultPriorityScore(b) - resultPriorityScore(a));
+  const rankedSupporting = [...supportingVisuals].sort((a, b) => resultPriorityScore(b) - resultPriorityScore(a));
+  const preferredTab = supportingVisuals.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
+  const defaultResultId = (preferredTab ?? rankedSupporting[0] ?? rankedVisuals[0])?.id;
+  const activeResultId = selectedResultTab && supportingIds.has(selectedResultTab) ? selectedResultTab : defaultResultId;
 
   const prose = splitAnswer(text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments));
+  const fullProse = [prose.lead, prose.tail].filter(Boolean).join('\n\n');
   const usable = !streaming && !hasRevokedCitation && !hasUnavailableCitation;
-  const primary = visualResults.find(item => item.id === activeResultId);
-  const reference = usable && !unconfirmed && primary ? toolExportReference(primary.output) : undefined;
-  const pitchSource = usable && !unconfirmed && [primary, ...visualResults].flatMap(item => {
+  const primary = visualResults.find(item => item.id === activeResultId) ?? rankedVisuals[0];
+  const exportTarget = (() => {
+    if (primary && toolExportReference(primary.output) && (edition === 'internal' || canExportToolForClient(primary.name, primary.output))) {
+      return primary;
+    }
+    if (edition === 'client') {
+      const bestClient = rankedVisuals.find(item => toolExportReference(item.output) && canExportToolForClient(item.name, item.output));
+      if (bestClient) return bestClient;
+    }
+    return rankedVisuals.find(item => toolExportReference(item.output)) ?? primary;
+  })();
+  const reference = usable && !unconfirmed && exportTarget ? toolExportReference(exportTarget.output) : undefined;
+  const pitchSource = usable && !unconfirmed && [exportTarget, primary, ...rankedVisuals].flatMap(item => {
     if (!item || !pitchEvidenceDomain(item.name)) return [];
     const ref = toolExportReference(item.output);
     return ref ? [{ kind: 'ai-evidence' as const, conversationId, turnId: message.id, ...ref }] : [];
   })[0];
-  const clientAllowed = !!primary && canExportToolForClient(primary.name, primary.output);
+  const clientAllowed = !!exportTarget && canExportToolForClient(exportTarget.name, exportTarget.output);
   const blocked = !reference || (edition === 'client' && !clientAllowed);
   const hasSources = suggestions || methodology.length || prose.notes || bundleArtifacts >= 2 || confirmed && text.trim()
     || results.some(({ output }) => output.status !== 'clarification' && output.evidence.length);
+  const collapseSupporting = Boolean(fullProse) && supportingVisuals.length > 0 && !hasDirectDelivery;
+  const useSupportingTabs = supportingVisuals.length >= 2 && !hasDirectDelivery;
+  const featuredChartItem = collapseSupporting
+    ? rankedSupporting.find(({ output }) => output.status === 'ok' && (Boolean(output.chart) || Boolean(output.charts?.length)))
+    : undefined;
+  const featuredChartRef = featuredChartItem && !streaming && !unconfirmed && !hasRevokedCitation
+    ? toolExportReference(featuredChartItem.output) : undefined;
+  const featuredChartDownload = featuredChartRef && featuredChartItem?.output.status === 'ok'
+    ? async (chartIndex: number, signal: AbortSignal) => {
+        try {
+          await downloadEvidenceChartPng(conversationId, featuredChartRef, chartIndex, signal);
+        } catch (error) {
+          if (signal.aborted || onAccessError(error)) return;
+          throw new Error(evidenceExportError(error));
+        }
+      }
+    : undefined;
   function markdown(content: string) {
     return <ReactMarkdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
       table: ({ children }) => <div className={styles.tableScroll} role="region" aria-label="回答中的表格" tabIndex={0}><table>{children}</table></div>,
     }}>{content}</ReactMarkdown>;
   }
-  return <article className={styles.answer} aria-label="Colliers AI 回答">
-    {prose.lead && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(prose.lead)}</div>}
-    {useResultTabs && <div className={styles.resultTabs} role="tablist" aria-label="本轮数据视图">
-      {visualResults.map((item, index) => {
+  const supportingContent = <>
+    {useSupportingTabs && <div className={styles.resultTabs} role="tablist" aria-label="本轮数据视图">
+      {supportingVisuals.map((item, index) => {
         const count = item.output.status === 'ok' ? item.output.table?.rows.length ?? item.output.matrix?.buildings.length : undefined;
         const tabLabel = count ? `${item.label}（${count}）` : item.label;
         const selected = item.id === activeResultId;
         return <button key={item.id} type="button" role="tab" aria-selected={selected}
           className={selected ? styles.resultTabActive : styles.resultTab}
           onClick={() => { setSelectedResultTab(item.id); setEdition('client'); }}>
-          {visualResults.filter(r => r.label === item.label).length > 1 ? `${tabLabel} #${index + 1}` : tabLabel}
+          {supportingVisuals.filter(r => r.label === item.label).length > 1 ? `${tabLabel} #${index + 1}` : tabLabel}
         </button>;
       })}
     </div>}
-    {results.map(item => {
-      const tabbed = useResultTabs && visualIds.has(item.id);
-      const visible = !tabbed || item.id === activeResultId;
+    {supportingVisuals.map(item => {
+      const visible = !useSupportingTabs || item.id === activeResultId;
       const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
-        streaming={streaming} unconfirmed={unconfirmed} visible={visible} revokedDocuments={revokedDocuments}
-        revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
-      return tabbed ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
+        streaming={streaming} unconfirmed={unconfirmed} visible={visible && (!collapseSupporting || drawerOpen)}
+        revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
+      return useSupportingTabs ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
     })}
+  </>;
+  return <article className={styles.answer} aria-label="Colliers AI 回答">
+    {fullProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(fullProse)}</div>}
+    {!drawerOpen && featuredChartItem && featuredChartItem.output.status === 'ok' && (featuredChartItem.output.chart || featuredChartItem.output.charts?.[0]) && !hasRevokedCitation && (
+      <div className={styles.featuredChart}>
+        <ColliersAiChart
+          chart={(featuredChartItem.output.chart ?? featuredChartItem.output.charts![0])!}
+          charts={featuredChartItem.output.charts}
+          onDownloadPng={featuredChartDownload}
+          visible
+          english={featuredChartItem.output.chartLanguage === 'en'}
+        />
+      </div>
+    )}
+    {directResults.map(item => (
+      <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+        streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
+        revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
+    ))}
+    {supportingVisuals.length > 0 && (collapseSupporting ? (
+      <details className={styles.dataDrawer} open={drawerOpen} onToggle={event => setDrawerOpen(event.currentTarget.open)}>
+        <summary>查看支撑数据与明细表（{supportingVisuals.length} 项）</summary>
+        <div className={styles.dataDrawerContent}>{supportingContent}</div>
+      </details>
+    ) : supportingContent)}
+    {!hasAnyOkResult && displayableResults.filter(item => !directIds.has(item.id) && !supportingIds.has(item.id)).map(item => (
+      <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+        streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
+        revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
+    ))}
     {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
     {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
-    {prose.tail && !hasRevokedCitation && <div className={styles.markdown}>{markdown(prose.tail)}</div>}
     {!!hasSources && !hasRevokedCitation && <details className={styles.methodology}>
       <summary>口径与数据来源</summary>
       <section className={styles.methodologyContent} aria-label="统计口径">
@@ -193,12 +307,12 @@ export function MessageContent({ message, suggestions, conversationId, streaming
         {usable && text.trim() && confirmed && <TurnFeedback conversationId={conversationId} messageId={message.id} />}
       </section>
     </details>}
-    {usable && (prose.client || primary) && <>
+    {usable && (prose.client || exportTarget) && <>
       <div className={styles.answerActions} role="group" aria-label="交付回答">
         {reference && <select aria-label="导出版本" value={edition} onChange={e => setEdition(e.target.value === 'internal' ? 'internal' : 'client')}>
           <option value="client">客户版</option><option value="internal">内部版</option>
         </select>}
-        <CopyAnswer content={answerText} client={prose.client} rich={prose.lead === prose.client && !prose.tail} />
+        <CopyAnswer content={answerText} client={prose.client} rich={fullProse === prose.client} />
         <FileAction format="pdf" disabled={blocked}
           onAccessError={onAccessError} run={signal => downloadBriefPdf(conversationId, reference!, message.id, signal, edition)} />
         <FileAction format="xlsx" disabled={blocked} onAccessError={onAccessError}
@@ -544,14 +658,18 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
   const [showAll, setShowAll] = useState(false);
   const costTable = table.id === 'calculate_lease_economics';
   const summaryKeys = ['name', 'totalTermCost', 'faceMonthlyRent', 'managementFee', 'rentFreeMonths'];
-  const columns = costTable && !showAll ? summaryKeys.flatMap(key => table.columns.filter(c => c.key === key)) : table.columns;
+  const cleanedColumns = table.columns.filter(column => !isHiddenEngineeringColumn(table.id, column.key));
+  const baseColumns = cleanedColumns.length > 0 ? cleanedColumns : table.columns;
+  const columns = costTable && !showAll ? summaryKeys.flatMap(key => baseColumns.filter(c => c.key === key)) : baseColumns;
+  const activeRows = table.rows.filter(row => !isZeroSampleGhostRow(table, row, baseColumns));
+  const visibleRows = activeRows.length > 0 ? activeRows : table.rows;
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
   const [filter, setFilter] = useState('');
-  const numericColumns = new Set(table.columns.filter(column =>
-    table.rows.some(row => row.cells[column.key]?.kind === 'number')).map(column => column.key));
+  const numericColumns = new Set(columns.filter(column =>
+    visibleRows.some(row => row.cells[column.key]?.kind === 'number')).map(column => column.key));
   const buildingSet = new Set(buildingIds.map(id => id.toLowerCase()));
   const rowBuildingId = (row: ToolTablePayload['rows'][number]) => (row.buildingId ?? row.entityId).toLowerCase();
-  const selectableBuildings = new Set(table.rows.map(rowBuildingId).filter(id => buildingSet.has(id)));
+  const selectableBuildings = new Set(visibleRows.map(rowBuildingId).filter(id => buildingSet.has(id)));
   const showCheckboxes = !!onSelectedIdsChange && selectableBuildings.size >= 2;
   const stickyFirst = showCheckboxes || columns.length >= 4;
   const scrollClasses = [styles.tableScroll, stickyFirst && styles.matrixScroll, showCheckboxes && styles.withSelection]
@@ -560,8 +678,8 @@ export function ResultTable({ table, title, buildingIds = [], selectedIds = [], 
   const query = filter.trim().toLowerCase();
 
   const filteredRows = query
-    ? table.rows.filter(row => table.columns.some(column => formatToolCell(row.cells[column.key], column.unit).toLowerCase().includes(query)))
-    : table.rows;
+    ? visibleRows.filter(row => columns.some(column => formatToolCell(row.cells[column.key], column.unit).toLowerCase().includes(query)))
+    : visibleRows;
 
   const sortedRows = sort ? [...filteredRows].sort((left, right) => {
     const a = left.cells[sort.key];

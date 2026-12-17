@@ -292,7 +292,9 @@ function scatterOptions(chart: ResultChart, width: number, textStyle: ChartText,
 }
 
 function trendOptions(chart: ResultChart, textStyle: ChartText, token: ChartToken, english: boolean): EChartsOption {
-  const groups = chart.facets ?? chart.series ?? [{ key: 'trend', label: chart.yLabel, points: chart.points }];
+  const rawGroups = chart.facets ?? chart.series ?? [{ key: 'trend', label: chart.yLabel, points: chart.points }];
+  const nonEmptyGroups = rawGroups.filter(group => group.points.some(point => point.state === 'valid' && point.y !== null));
+  const groups = nonEmptyGroups.length > 0 ? nonEmptyGroups : rawGroups;
   const labelTotals = new Map<string, number>();
   for (const group of groups) labelTotals.set(group.label, (labelTotals.get(group.label) ?? 0) + 1);
   const labelSeen = new Map<string, number>();

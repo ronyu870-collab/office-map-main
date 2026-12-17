@@ -40,13 +40,13 @@ const questions: [BusinessName, string, Record<string, unknown>, string[]][] = [
     grade: 'a', submarkets: ['金融街'], maxRent: 250, minUnitArea: 100, metro: '2号线', certification: 'LEED', floors: true,
   }, ['search_buildings', 'search_vacant_units', 'building_delivery', 'query_floor_info']],
   ['building_profile_and_compare', '比较合成旧名和合成 CBD 楼宇的净高、租金和实景资料', {
-    buildingNames: ['合成旧名', '合成 CBD 楼宇'],
+    buildingNames: ['合成旧名', '合成 CBD 楼宇'], assets: true,
   }, ['compare_buildings', 'get_building_assets']],
   ['calculate_lease_economics', '日租8元，租1000平，比较36个月免租和装修期后的成本', {
     areaSqm: 1000, termMonths: 36, options: [{ label: '甲', dailyRentPerSqm: 8, fitoutMonths: 1, rentFreeMonths: 2 }],
   }, ['calculate_lease_economics']],
   ['market_trends_and_supply', '北京甲级租金空置率同比、环比、租空关系及供应如何？', {
-    start: { year: 2025, quarter: 2 }, end: { year: 2026, quarter: 2 }, grade: 'a',
+    start: { year: 2025, quarter: 2 }, end: { year: 2026, quarter: 2 }, grade: 'a', focus: 'all',
   }, ['query_market_metrics', 'query_market_trend', 'query_building_distribution', 'query_rent_vacancy_relationship',
     'query_submarket_profile', 'query_future_supply']],
   ['lease_deals_and_expiry', '上半年写字楼租赁成交大单和未来六个月到期线索', {
@@ -157,6 +157,33 @@ it('编辑只查 live 汇总，不读取租户或历史记录', async () => {
   expect(text).not.toMatch(/合成租户|entityId|fingerprint/);
   expect(client.from).not.toHaveBeenCalledWith('lease_transactions_read_v1');
   expect((await run('lease_deals_and_expiry', { ...dates, source: 'history' })).output.status).toBe('error');
+});
+
+it('market_trends_and_supply 默认按需取数：无区间仅查单季指标，有区间仅查走势，不附带无关供应和四象限', async () => {
+  const single = setup();
+  const metricsOnly = await single.run('market_trends_and_supply', { submarkets: ['CBD'], grade: 'a' });
+  expect(metricsOnly.output.status).toBe('ok');
+  expect(single.receipts.map(r => r.name)).toEqual(['query_market_metrics']);
+
+  const range = setup();
+  const trendOnly = await range.run('market_trends_and_supply', {
+    start: { year: 2025, quarter: 2 }, end: { year: 2026, quarter: 2 }, grade: 'a',
+  });
+  expect(trendOnly.output.status).toBe('ok');
+  expect(new Set(range.receipts.map(r => r.name))).toEqual(new Set(['query_market_metrics', 'query_market_trend']));
+  expect(range.receipts.some(r => r.name === 'query_future_supply' || r.name === 'query_submarket_profile')).toBe(false);
+});
+
+it('find_buildings_and_vacancies 默认不查逐套空置单元，多楼对比默认不拉取空图册', async () => {
+  const search = setup();
+  const found = await search.run('find_buildings_and_vacancies', { submarkets: ['CBD'], maxRent: 300 });
+  expect(found.output.status).toBe('ok');
+  expect(search.receipts.some(r => r.name === 'search_vacant_units')).toBe(false);
+
+  const cmp = setup();
+  const compared = await cmp.run('building_profile_and_compare', { buildingNames: ['合成旧名', '合成 CBD 楼宇'] });
+  expect(compared.output.status).toBe('ok');
+  expect(cmp.receipts.some(r => r.name === 'get_building_assets')).toBe(false);
 });
 
 it('租金范围不混合当期与历史，不暴露小组及原始标识', () => {
