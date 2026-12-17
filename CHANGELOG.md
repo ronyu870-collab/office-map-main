@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
+
+- 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。
+- 新增数据库迁移 [20261217140000_ai_user_usage_and_tokens.sql](supabase/migrations/20261217140000_ai_user_usage_and_tokens.sql)，在模型预算账本落库每次调用的输入/输出 Token，并通过 `admin_ai_usage_summary_v1` 汇总全站（Colliers AI 对话与 PPT Studio）按成员拆分的今日、本月、所选时段消耗金额、占比、Token、调用次数与模型明细（兼容未迁移环境的优雅降级）。
+- 全面重构 [AI 管理控制台](src/components/admin/ai-management/AiManagementWorkspace.tsx)、[DeepSeek 实时看板](src/components/admin/ai-management/DeepSeekLiveSection.tsx)、[趋势图表](src/components/admin/ai-management/AiUsageTrendChart.tsx)与样式系统 [control-center.css](src/components/admin/ai-management/control-center.css)，以清爽白底细线账本风格、预算水位进度条、ECharts 交互式消耗/请求趋势图和可搜索排序的成员额度排行榜替代旧版纯文本堆砌看板，并修复同页切换标签误报多标签锁冲突的问题。
+
 # 未发布 — 12 月 17 日首页入口行序锁定（第二行固定双填报、第三行起每行最多四个）
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)与[主页样式](src/components/home/HomeWorkspace.module.css)长期锁定首页一级模块行序：第一行保留「北京办公楼市场地图」通栏；第二行紧贴地图下方默认锁死且仅保留「租赁成交填报」（第 1 位）与「季度数据填报」（第 2 位）两项；其余获准模块（PPT Studio、研究报告中心、研究资料库及后续新增入口）统一排入第三行，每行默认最多 4 个，超出 4 个时自动顺延至第四行及后续行。

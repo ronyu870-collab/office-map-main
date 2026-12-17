@@ -292,8 +292,12 @@ export function controlledSdkModel(input: {
     async settle(usage?: ModelUsage) {
       if (!pending) return;
       const cost = !pending.sent ? { tokens: 0, estimatedUsd: 0 } : usage ? estimateModelCharge(usage, sdk.route.rates) : pending.reserved;
-      await rpc('settle', { attempt: pending.attempt, usageStatus: !pending.sent ? 'not_sent' : usage ? 'provider_reported' : 'unknown_reserved',
-        estimateUsd: cost.estimatedUsd }, AbortSignal.timeout(5000));
+      await rpc('settle', {
+        attempt: pending.attempt,
+        usageStatus: !pending.sent ? 'not_sent' : usage ? 'provider_reported' : 'unknown_reserved',
+        estimateUsd: cost.estimatedUsd,
+        ...(pending.sent && usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : {}),
+      }, AbortSignal.timeout(5000));
       taskUsed = { tokens: taskUsed.tokens + cost.tokens, estimatedUsd: taskUsed.estimatedUsd + cost.estimatedUsd };
       pending = undefined;
     },
