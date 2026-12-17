@@ -100,10 +100,10 @@ it('draws transit and district overlays in the quieter palette using their actua
     expect.objectContaining({ path, strokeWeight: 1.5, strokeOpacity: .45, fillOpacity: .03, strokeStyle: 'dashed' }) }));
   expect(await controller.fetchAndDrawSubwayLine('地铁1号线')).toEqual([station]);
   expect(overlays).toHaveBeenLastCalledWith(expect.objectContaining({ options:
-    expect.objectContaining({ path, strokeColor: '#6b728e', strokeWeight: 2.5, strokeOpacity: .65 }) }));
+    expect.objectContaining({ path, strokeColor: '#003e7e', strokeWeight: 3.5, strokeOpacity: .88 }) }));
   controller.drawSubwayRadius(station, 3000);
   expect(overlays).toHaveBeenLastCalledWith([
-    expect.objectContaining({ options: expect.objectContaining({ position: center, content: expect.stringContaining('#6b728e') }) }),
-    expect.objectContaining({ options: expect.objectContaining({ center, radius: 3000, strokeColor: '#6b728e', strokeWeight: 1.5, strokeOpacity: .35, fillOpacity: .06 }) }),
+    expect.objectContaining({ options: expect.objectContaining({ position: center, content: expect.stringContaining('map-focus-subway-station') }) }),
+    expect.objectContaining({ options: expect.objectContaining({ center, radius: 3000, strokeColor: '#003e7e', strokeWeight: 1.8, strokeOpacity: .48, fillOpacity: .06 }) }),
   ]);
 });

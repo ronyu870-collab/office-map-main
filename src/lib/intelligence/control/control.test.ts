@@ -267,4 +267,16 @@ describe('Pitch and ordinary control-plane integration', () => {
     expect(env.tools).toContain('query_lease_expiry_leads');
     expect(GOVERNABLE_TOOL_NAMES.has('compare_brochure_clauses')).toBe(true);
   });
+
+  it('exposes both DeepSeek Pro and vision-enabled Flash from environmentControl under global Flash chat config', async () => {
+    const { environmentControl } = await import('./environment');
+    vi.stubEnv('DEEPSEEK_CHAT_MODEL', 'deepseek-flash');
+    vi.stubEnv('DEEPSEEK_CHAT_MODEL_DEEP', undefined);
+    vi.stubEnv('DEEPSEEK_VISION_ATTESTED', undefined);
+    const env = environmentControl();
+    expect(env.models.find(m => m.model === 'deepseek-v4-pro')).toMatchObject({ reasoning: true, continuation: true });
+    expect(env.models.find(m => m.model === 'deepseek-flash')).toMatchObject({ vision: true });
+    vi.stubEnv('DEEPSEEK_VISION_ATTESTED', 'false');
+    expect(environmentControl().models.find(m => m.model === 'deepseek-flash')?.vision).toBeUndefined();
+  });
 });

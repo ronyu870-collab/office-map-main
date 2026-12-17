@@ -56,6 +56,7 @@ import { searchViewportTargets } from './model/mapSearchCandidates';
 import { MapWorkbenchView } from './components/MapWorkbenchView';
 import { MapLoadingShell } from './components/MapLoadingShell';
 import type { IntelligenceMapRouteState } from './model/intelligenceMapHandoff';
+import type { AmbientSubwayStation } from './model/subwayOverlay';
 
 const SubmarketDetailPanel = dynamic(
   () => import('./components/SubmarketDetailPanel').then(module => module.SubmarketDetailPanel),
@@ -88,6 +89,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   });
   const [readingStore] = React.useState(() => returnState?.reading ?? {});
   const [baseMapPointsVisible, setBaseMapPointsVisible] = React.useState(readingStore.baseMapPointsVisible === true);
+  const [ambientSubwayVisible, setAmbientSubwayVisible] = React.useState(readingStore.ambientSubwayVisible !== false);
+  const [selectedAmbientStation, setSelectedAmbientStation] = React.useState<AmbientSubwayStation | null>(null);
   const restoreCamera = React.useRef<Camera | null>(returnState?.camera ?? null);
   const restoredReturn = React.useRef(false);
   const [restoredReturnFocusReady, setRestoredReturnFocusReady] = React.useState(false);
@@ -393,8 +396,14 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
     onReady: async (controller, isCancelled) => {
       controller.showCandidateMarkers = Boolean(candidateIds);
       controller.setBaseMapPointsVisible(readingStore.baseMapPointsVisible === true);
+      controller.setAmbientSubwayVisible?.(readingStore.ambientSubwayVisible !== false);
+      controller.setAmbientSubwayStationClickHandler?.(station => {
+        if (isCancelled()) return;
+        setSelectedAmbientStation(station);
+      });
       controller.setWorkspaceDetailHandler(detail => {
         if (isCancelled()) return;
+        setSelectedAmbientStation(null);
         cancelPendingBuildingNavigation();
         if (window.innerWidth < 1000) dispatchWorkspace({ type: 'left', open: false });
         setBuildingDetail(detail);
@@ -545,6 +554,9 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   React.useEffect(() => {
     if (mapReady) controllerRef.current?.setBaseMapPointsVisible(baseMapPointsVisible);
   }, [baseMapPointsVisible, controllerRef, mapReady]);
+  React.useEffect(() => {
+    if (mapReady) controllerRef.current?.setAmbientSubwayVisible?.(ambientSubwayVisible);
+  }, [ambientSubwayVisible, controllerRef, mapReady]);
   const showAreaPlaceholders = !keyword && activeCompareGroups.length === 0
     && !initialIntelligenceHandoff && (filterState === null || isDefaultStockFilterState(overviewFilters ?? filterState));
   const selectStock = React.useCallback((filters: SidebarFilterState, controller: MapController) => mapDataStoreRef.current.filter({
@@ -649,8 +661,12 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       if (activeFilterState.subwayStation && activeFilterState.subwayDistance) {
          if (!competitorModeRef.current) ctrl.drawSubwayRadius(activeFilterState.subwayStation, activeFilterState.subwayDistance);
       } else {
-         if (ctrl.radiusCircle) { ctrl.map.remove(ctrl.radiusCircle); ctrl.radiusCircle = null; }
-         if (ctrl.stationMarker) { ctrl.map.remove(ctrl.stationMarker); ctrl.stationMarker = null; }
+         if (typeof ctrl.clearSubwayRadiusOnly === 'function') {
+           ctrl.clearSubwayRadiusOnly();
+         } else {
+           if (ctrl.radiusCircle) { ctrl.map.remove(ctrl.radiusCircle); ctrl.radiusCircle = null; }
+           if (ctrl.stationMarker) { ctrl.map.remove(ctrl.stationMarker); ctrl.stationMarker = null; }
+         }
       }
     } else {
       lastFetchedLine.current = null;
@@ -1080,8 +1096,34 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
         filterState={filterState}
         renderMode={renderMode}
         baseMapPointsVisible={baseMapPointsVisible}
+        ambientSubwayVisible={ambientSubwayVisible}
         futureMarkersEnabled={futureSupplyEnabled && competitorBuildings === null}
         onBaseMapPointsChange={visible => { readingStore.baseMapPointsVisible = visible; setBaseMapPointsVisible(visible); }}
+        onAmbientSubwayChange={visible => {
+          readingStore.ambientSubwayVisible = visible;
+          setAmbientSubwayVisible(visible);
+          if (!visible) setSelectedAmbientStation(null);
+        }}
+        selectedAmbientStation={selectedAmbientStation}
+        onCloseAmbientStation={() => setSelectedAmbientStation(null)}
+        onApplyAmbientStationRadius={(station, distance) => {
+          setUserHasInteracted(true);
+          if (competitorModeRef.current) {
+            competitorModeRef.current = false;
+            setCompetitorBuildings(null);
+            controllerRef.current?.clearCompetitorElements?.();
+          }
+          issueFilterCommand('patch', {
+            subwayLine: station.primaryLine,
+            subwayStation: { id: station.id, name: station.name, center: station.center },
+            subwayDistance: distance,
+          });
+          setSelectedAmbientStation(null);
+        }}
+        onClearAmbientStationRadius={() => {
+          issueFilterCommand('patch', { subwayLine: null, subwayStation: null, subwayDistance: 1000 });
+          setSelectedAmbientStation(null);
+        }}
         compareGroups={activeCompareGroups}
         filterCompareGroups={compareGroups}
         isFilterPanelOpen={isFilterPanelOpen}

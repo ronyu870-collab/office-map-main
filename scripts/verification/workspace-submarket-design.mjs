@@ -575,10 +575,10 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
       await filters.getByRole('combobox', { name: '地铁站点' }).selectOption({ label: '建国门站' });
       await filters.getByRole('button', { name: '3km', exact: true }).click();
       for (const [tag, color, weight, stroke, fill] of [
-        ['polyline', '#6b728e', '2.5', '0.65'], ['ellipse', '#6b728e', '1.5', '0.35', '0.06'],
+        ['polyline', '#003e7e', '3.5', '0.88'], ['ellipse', '#003e7e', '1.8', '0.48', '0.06'],
         ['polygon', '#003e7e', '1.5', '0.45', '0.03'],
       ]) {
-        const overlay = page.locator(`[data-fixture-geometry="${tag}"]`);
+        const overlay = page.locator(`[data-fixture-geometry="${tag}"][stroke="${color}"]`).last();
         await overlay.waitFor();
         assert.equal(await overlay.getAttribute('stroke'), color);
         assert.equal(await overlay.getAttribute('stroke-width'), weight);
@@ -594,7 +594,7 @@ export async function verifySubmarketDesign(context, { base, width, stock, futur
         if (!container || container.matches('.map-marker-swapping,.map-marker-rendering,.map-is-zooming')) return false;
         return [
           '[data-fixture-marker="design-4"] img', '[data-fixture-name="design-4"]',
-          'polygon[data-fixture-geometry]', 'polyline[data-fixture-geometry]', 'ellipse[data-fixture-geometry]',
+          'polygon[data-fixture-geometry]', 'polyline[data-fixture-geometry][stroke="#003e7e"]', 'ellipse[data-fixture-geometry]',
         ].every(selector => {
           const element = container.querySelector(selector);
           if (!element) return false;
