@@ -55,19 +55,99 @@ export const scenarioInsightGuidance: Partial<Record<PitchScenario, Record<strin
   },
 };
 
+export const scenarioKindInsightGuidance: Partial<Record<PitchScenario, Partial<Record<string, Record<string, string>>>>> = {
+  'general-business': {
+    cover: { summary: businessInsightGuidance['opening.summary'] },
+    'executive-summary': { subtitle: businessInsightGuidance['summary.subtitle'] },
+  },
+  'site-selection': {
+    cover: { summary: scenarioInsightGuidance['site-selection']!['opening.summary'] },
+    comparison: { subtitle: scenarioInsightGuidance['site-selection']!['compare.subtitle'] },
+    'chart-insight': { action: scenarioInsightGuidance['site-selection']!['market.action'] },
+    spotlight: { action: scenarioInsightGuidance['landlord-leasing']!['spotlight.action'] },
+    'cost-model': { subtitle: scenarioInsightGuidance['site-selection']!['cost.subtitle'] },
+    'cost-waterfall': { subtitle: scenarioInsightGuidance['site-selection']!['cost.subtitle'] },
+    timeline: { 2: scenarioInsightGuidance['site-selection']!['next.2'] },
+  },
+  'landlord-leasing': {
+    cover: { summary: scenarioInsightGuidance['landlord-leasing']!['opening.summary'] },
+    comparison: { subtitle: scenarioInsightGuidance['landlord-leasing']!['peer-compare.subtitle'] },
+    'chart-insight': { action: scenarioInsightGuidance['landlord-leasing']!['submarket-trend.action'] },
+    spotlight: { action: scenarioInsightGuidance['landlord-leasing']!['project-positioning.action'] },
+    'cost-model': { subtitle: scenarioInsightGuidance['landlord-leasing']!['cost.subtitle'] },
+    'cost-waterfall': { subtitle: scenarioInsightGuidance['landlord-leasing']!['cost.subtitle'] },
+  },
+  'quarterly-brief': {
+    cover: { summary: scenarioInsightGuidance['quarterly-brief']!['opening.summary'] },
+    'chart-insight': { action: scenarioInsightGuidance['quarterly-brief']!['rent-trend.action'] },
+  },
+};
+
+export function resolveScenarioInsightSlots(
+  scenario: PitchScenario | undefined,
+  slides: PitchOutlinePlan['slides'],
+  onlySlideId?: string,
+): [string, string][] {
+  if (!scenario) return [];
+  const guidance = scenarioInsightGuidance[scenario];
+  const byKind = scenarioKindInsightGuidance[scenario];
+  if (!guidance && !byKind) return [];
+  const targetSlides = slides.filter(slide => (!onlySlideId || slide.id === onlySlideId)
+    && !slide.aiEvidence && !slide.handoffEvidence && !outlineEvidenceTopic(slide));
+  const entries = new Map<string, string>();
+  if (guidance) {
+    for (const [key, instruction] of Object.entries(guidance)) {
+      if (targetSlides.some(slide => key.startsWith(`${slide.id}.`))) entries.set(key, instruction);
+    }
+  }
+  if (byKind) {
+    for (const slide of targetSlides) {
+      const kindSlots = byKind[slide.kind];
+      if (!kindSlots) continue;
+      for (const [suffix, rawInstruction] of Object.entries(kindSlots)) {
+        const key = `${slide.id}.${suffix}`;
+        if (entries.has(key)) continue;
+        const instruction = scenario === 'quarterly-brief' && slide.kind === 'chart-insight' && suffix === 'action'
+          && (slide.marketMetric === 'vacancy' || /空置/.test(slide.title))
+          ? scenarioInsightGuidance['quarterly-brief']!['vacancy-trend.action']
+          : rawInstruction;
+        entries.set(key, instruction);
+      }
+    }
+  }
+  return [...entries];
+}
+
+export function isAllowedScenarioInsightSlot(scenario: PitchScenario | undefined, slot: string, instruction: unknown): boolean {
+  if (!scenario || typeof instruction !== 'string') return false;
+  const guidance = scenarioInsightGuidance[scenario];
+  if (guidance && Object.hasOwn(guidance, slot) && guidance[slot] === instruction) return true;
+  const dot = slot.lastIndexOf('.');
+  if (dot <= 0) return false;
+  const suffix = slot.slice(dot + 1);
+  const byKind = scenarioKindInsightGuidance[scenario];
+  if (!byKind) return false;
+  const allowedInstructions = new Set<string>(Object.values(byKind).flatMap(group =>
+    group && Object.hasOwn(group, suffix) ? [group[suffix]] : []));
+  if (scenario === 'quarterly-brief' && suffix === 'action') {
+    allowedInstructions.add(scenarioInsightGuidance['quarterly-brief']!['vacancy-trend.action']);
+  }
+  return allowedInstructions.has(instruction);
+}
+
 export async function writeScenarioInsights(
   write: PitchWritingPort,
   scenario: PitchScenario,
   plan: PitchOutlinePlan,
   buildings: PitchBuilding[],
   factLedger = buildVerifiedFactLedger({ plan, buildings }),
+  onlySlideId?: string,
 ) {
   const nonOffice = isNonOfficePitchScenario(scenario);
-  const guidance = scenarioInsightGuidance[scenario];
-  if (!guidance) return;
-  const slots = Object.entries(guidance).filter(([key]) =>
-    plan.slides.some(slide => key.startsWith(`${slide.id}.`) && !slide.aiEvidence && !slide.handoffEvidence && !outlineEvidenceTopic(slide)));
-  const topics = plan.slides.flatMap(slide => slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? []);
+  const slots = resolveScenarioInsightSlots(scenario, plan.slides, onlySlideId);
+  const topics = onlySlideId
+    ? plan.slides.flatMap(slide => slide.id !== onlySlideId || slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? [])
+    : plan.slides.flatMap(slide => slide.handoffEvidence || slide.aiEvidence || outlineEvidenceTopic(slide) ? [] : slide.customTopic ?? []);
   if (!slots.length && !topics.length) return;
   // Market observations are written separately from the exact chart series.
   const candidates = buildings.flatMap(({ name, submarket, grade, effectiveRent, vacancyRate, vacantArea, quarterLabel }) =>

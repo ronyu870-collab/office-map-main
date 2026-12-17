@@ -154,14 +154,21 @@ export function extractBriefMaterial(text: string): BriefMaterial {
   const clean = segment.text.normalize('NFKC');
   const review: NonNullable<BriefMaterial['review']> = segment.review ? ['private-boundary'] : [];
   const areaContext = withoutPerPersonArea(clean);
-  const area = new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext)
+  const targetArea = new RegExp(`(?:目标|需求|扩租(?:至|到)?|新租|新签|拟租|计划租(?:用)?|寻找|筛选)(?:办公)?(?:面积|空间)?[^\\d\\n]{0,12}${number}\\s*(万)?(?:\\s*[-–—~～至到]\\s*${number}\\s*(万)?)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext);
+  const area = targetArea
+    ?? new RegExp(`(?:面积|办公|需求|约)[^\\d\\n]{0,12}${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext)
     ?? new RegExp(`${number}\\s*(万)?\\s*(?:平方米|平米|m2|sqm|平)(?![/\\d])`, 'i').exec(areaContext);
   const term = /(?:(?<!免)租(?:赁)?期|\blease term)\s*[:=：为]?\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(个?月|年|months?|years?)/i.exec(clean);
   const termDigit = '零一二三四五六七八九'.indexOf(term?.[1] === '两' ? '二' : term?.[1] ?? ' ');
   const months = term ? (termDigit > 0 ? termDigit : term[1] === '十' ? 10 : Number(term[1])) * (/年|year/i.test(term[2]) ? 12 : 1) : undefined;
-  const budget = new RegExp(`(?:((?:每月|月度|月|每年|年度|年|全年|全期|合同期|租期内|总))?预算(?:上限)?|预算(每月|每年|全期)|(?:全期|租赁|租期|项目)?总包(?:预算|金额|价)?)\\s*(?:[:=：为约]|不超过|不能超过|控制在)*\\s*${number}\\s*(万)?\\s*(?:元|人民币)?\\s*(?:[/每]\\s*)?(?:(平米|平方米|m2|平)\\s*[/每]?\\s*)?(月度|年度|月|天|日|年|全期|合同期)?`, 'i').exec(clean);
-  const amount = readNumber(budget?.[3]);
-  const periodText = budget?.[6] ?? budget?.[2] ?? budget?.[1];
+  const budget = new RegExp(`(?:((?:每月|月度|月|每年|年度|年|全年|全期|合同期|租期内|总))?预算(?:上限)?|预算(每月|每年|全期)|(?:全期|租赁|租期|项目)?总包(?:预算|金额|价)?)\\s*(?:[:=：为约]|不超过|不能超过|控制在)*\\s*${number}\\s*(万)?(?:\\s*[-–—~～至到]\\s*${number}\\s*(万)?)?\\s*(?:元|人民币)?\\s*(?:[/每]\\s*)?(?:(平米|平方米|m2|平)\\s*[/每]?\\s*)?(月度|年度|月|天|日|年|全期|合同期)?`, 'i').exec(clean);
+  const lowAmount = readNumber(budget?.[3]);
+  const highAmount = readNumber(budget?.[5]);
+  const hasHighAmount = highAmount !== undefined;
+  const amount = hasHighAmount ? highAmount : lowAmount;
+  const amountWan = hasHighAmount ? Boolean(budget?.[6]) : Boolean(budget?.[4]);
+  const unitArea = budget?.[7];
+  const periodText = budget?.[8] ?? budget?.[2] ?? budget?.[1];
   const period = /月/.test(periodText ?? '') ? 'month' : /年/.test(periodText ?? '') ? 'year'
     : /总|全期|合同期|租期内/.test(periodText ?? '') || /总包/.test(budget?.[0] ?? '') ? 'term' : 'unknown';
   const quotes: Quote[] = [];
@@ -185,16 +192,16 @@ export function extractBriefMaterial(text: string): BriefMaterial {
     quotes.push(extractQuoteTerms(name, terms, review));
   }
   const areaSqm = readNumber(area?.[1]);
-  const parsedBudget = amount === undefined ? undefined : amount * (budget?.[4] ? 10_000 : 1);
-  const areaBudgetPeriod = budget?.[6];
+  const parsedBudget = amount === undefined ? undefined : amount * (amountWan ? 10_000 : 1);
+  const areaBudgetPeriod = budget?.[8];
   const unitBudget = parsedBudget && areaBudgetPeriod && /月|日|天/.test(areaBudgetPeriod)
-    ? parsedBudget * (areaBudgetPeriod === '月' ? 1 : DAYS_PER_RENT_MONTH) : undefined;
-  if (budget?.[5] && unitBudget === undefined) review.push('budget-period');
+    ? parsedBudget * (/月/.test(areaBudgetPeriod) ? 1 : DAYS_PER_RENT_MONTH) : undefined;
+  if (unitArea && unitBudget === undefined) review.push('budget-period');
   return mergeBriefMaterials([{
     ...(areaSqm && areaSqm * (area?.[2] ? 10000 : 1) <= 1000000 && { areaSqm: areaSqm * (area?.[2] ? 10000 : 1) }),
     ...(months && months <= 240 && { termMonths: months }),
-    ...(unitBudget !== undefined && unitBudget <= 1000000 && budget?.[5] && { rentBudget: unitBudget }),
-    ...(parsedBudget && parsedBudget <= 1000000000 && !budget?.[5] && { budgetInput: { amount: parsedBudget, period } }),
+    ...(unitBudget !== undefined && unitBudget <= 1000000 && unitArea && { rentBudget: unitBudget }),
+    ...(parsedBudget && parsedBudget <= 1000000000 && !unitArea && { budgetInput: { amount: parsedBudget, period } }),
     review: [...new Set(review)],
     markets: markets.filter(([, pattern]) => pattern.test(clean)).map(([name]) => name).slice(0, 8),
     quotes: quotes.slice(0, 120).flatMap(quote => { const parsed = quoteSchema.safeParse(quote); return parsed.success ? [parsed.data] : []; }),
