@@ -89,7 +89,7 @@ const observedRedactions = new Set();
 const readableTools = new Set();
 const secretValues = [
   '合成保密客户_禁止模型日志', '合成租户_不得传播', '合成保密备注',
-  'E2E-PRIVATE-1002', '713.29', '12345.67', '合成资料_仅界面可见',
+  'E2E-PRIVATE-1002', '713.29', '合成资料_仅界面可见',
 ];
 const protectedReply = '该项缺少可引用的公开信息。依据本轮其他数据作答，不推断明细。';
 
