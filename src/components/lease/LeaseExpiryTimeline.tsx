@@ -15,14 +15,18 @@ type TimelineProps = { initialAssignee?: string; source?: SourceKind };
 
 export function LeaseExpiryTimeline({ initialAssignee = '', source = 'live' }: TimelineProps = {}) {
   const router = useRouter();
-  const { permitted, session, status } = useLeaseExpiryAccess();
+  const { permitted, simulatedPreview, session, status } = useLeaseExpiryAccess();
   React.useEffect(() => {
     if (status === 'unauthenticated') router.replace('/login');
   }, [router, status]);
 
   if (status === 'loading') return <LoadingState label="正在校验账号" rows={0} />;
   if (status !== 'authenticated' || !session) return null;
-  const accessMessage = !permitted ? '当前账号无法查看租约到期记录，请核对权限或退出用户模拟。' : null;
+  const accessMessage = !permitted
+    ? '当前账号无法查看租约到期记录，请核对权限或退出用户模拟。'
+    : simulatedPreview
+      ? '当前处于用户模拟只读预览：目标角色具备该入口权限，模拟态不拉取或修改真实租约到期线索。'
+      : null;
   return <div className={styles.workspace}>
     <header className={styles.header}><AppHeader title={source === 'history' ? '历史租约到期' : '租约到期'} homeHref="/lease-submission" homeLabel="返回租赁成交" /></header>
     <main className={styles.main}>

@@ -1,7 +1,7 @@
 .board {
   container-type: inline-size;
   color: #203b46;
-  font: 400 14px/1.65 Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 400 14px/1.65 var(--font-geist-sans);
   font-variant-numeric: tabular-nums;
   background: #f6f8f8;
   border-radius: 18px;

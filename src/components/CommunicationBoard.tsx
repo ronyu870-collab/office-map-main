@@ -5,6 +5,7 @@ import { Maximize2, Minimize2 } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
 import { CommunicationComposer } from '@/src/components/CommunicationComposer';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { normalizeMarketSegments, segmentText, type MarketSegment } from '@/src/lib/communication/segments';
 import { MaskedText } from '@/src/components/demo';
 
@@ -65,6 +66,7 @@ function formatMessageTime(value: string) {
 }
 
 export function CommunicationBoard({ headerExtra, userEmail, messageId }: CommunicationBoardProps) {
+  const { isImpersonating } = useImpersonation();
   const [messages, setMessages] = useState<Message[]>([]);
   const [linkedMessage, setLinkedMessage] = useState<Message | null>(null);
   const [targetId, setTargetId] = useState<number | null>(null);
@@ -143,6 +145,10 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   }, [scheduleFrame, scrollToBottom]);
 
   const refreshMentions = useCallback(async () => {
+    if (isImpersonating) {
+      if (mountedRef.current) setUnreadMentions(0);
+      return;
+    }
     const { data, error } = await supabase
       .from('message_notifications')
       .select('message_id')
@@ -150,7 +156,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
       .order('created_at', { ascending: false })
       .limit(100);
     if (!error && mountedRef.current) setUnreadMentions((data ?? []).length);
-  }, []);
+  }, [isImpersonating]);
 
   useEffect(() => {
     void loadMessages();
@@ -448,14 +454,16 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
                     </span>
                   )) : msg.content}
                 </p>
-                <button type="button" onClick={() => {
-                  setReplyToId(msg.id);
-                  // Replies need their context and optional rich tools in the full editor.
-                  if (!fullscreenRef.current) openFullscreen();
-                }}
-                  className="mt-1 inline-flex min-h-8 items-center rounded-[var(--cd-radius-sm)] px-1 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25">
-                  回复
-                </button>
+                {!isImpersonating && (
+                  <button type="button" onClick={() => {
+                    setReplyToId(msg.id);
+                    // Replies need their context and optional rich tools in the full editor.
+                    if (!fullscreenRef.current) openFullscreen();
+                  }}
+                    className="mt-1 inline-flex min-h-8 items-center rounded-[var(--cd-radius-sm)] px-1 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25">
+                    回复
+                  </button>
+                )}
               </div>
             );
           })}
@@ -475,18 +483,24 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
       <div className={fullscreen
         ? "shrink-0 border-t border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
         : "shrink-0 bg-[var(--cd-color-surface)] px-1"}>
-        <CommunicationComposer
-          onSend={handleSendMessage}
-          draftRef={draftSegmentsRef}
-          compact={!fullscreen}
-          sending={sending}
-          sendError={sendError}
-          reply={replyToId === null ? null : (() => {
-            const message = messages.find(item => item.id === replyToId);
-            return message ? { id: message.id, name: message.user_name || '同事', content: message.content } : null;
-          })()}
-          onClearReply={() => setReplyToId(null)}
-        />
+        {isImpersonating ? (
+          <p role="status" className="rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-3 py-2 text-xs text-[var(--cd-color-text-secondary)]">
+            模拟视角为只读模式，不能代发市场交流消息。
+          </p>
+        ) : (
+          <CommunicationComposer
+            onSend={handleSendMessage}
+            draftRef={draftSegmentsRef}
+            compact={!fullscreen}
+            sending={sending}
+            sendError={sendError}
+            reply={replyToId === null ? null : (() => {
+              const message = messages.find(item => item.id === replyToId);
+              return message ? { id: message.id, name: message.user_name || '同事', content: message.content } : null;
+            })()}
+            onClearReply={() => setReplyToId(null)}
+          />
+        )}
       </div>
     </>
   );

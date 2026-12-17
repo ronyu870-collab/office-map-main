@@ -1,0 +1,143 @@
+import { getUserRoleLabel } from '@/src/types/auth'
+
+export type DirectoryUserRow = {
+  user_id: string
+  role: string | null
+  chinese_name: string | null
+  full_name: string | null
+  email: string | null
+  phone: string | null
+  gender: string | null
+  title: string | null
+  internal_number: string | null
+  created_at: string | null
+  is_offboarded: boolean
+  offboarded_at?: string | null
+  disabled: boolean
+  isDormant?: boolean
+  must_change_password?: boolean
+  has_active_session?: boolean
+  banned_until: string | null
+  last_sign_in_at: string | null
+}
+
+export type AssignmentCountRecord = {
+  user_id: string
+  stock_assignment_count: number
+  future_assignment_count: number
+}
+
+export type SortField = 'smart' | 'name' | 'role' | 'buildings' | 'last_login'
+export type SortDirection = 'asc' | 'desc'
+
+const ROLE_WEIGHT: Record<string, number> = { admin: 0, editor: 1, viewer: 2 }
+
+export function userDisplayName(row: Pick<DirectoryUserRow, 'chinese_name' | 'full_name' | 'email'>) {
+  return row.chinese_name || row.full_name || row.email || '未命名用户'
+}
+
+export function statusTier(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>): number {
+  if (row.is_offboarded) return 2
+  if (row.disabled) return 1
+  return 0
+}
+
+export function assignmentTotal(countsByUser: Map<string, AssignmentCountRecord> | null, userId: string): number {
+  const rec = countsByUser?.get(userId)
+  return (rec?.stock_assignment_count ?? 0) + (rec?.future_assignment_count ?? 0)
+}
+
+export function sortUsers(
+  rows: DirectoryUserRow[],
+  field: SortField,
+  direction: SortDirection,
+  countsByUser: Map<string, AssignmentCountRecord> | null,
+): DirectoryUserRow[] {
+  const list = [...rows]
+  const dir = direction === 'asc' ? 1 : -1
+
+  list.sort((a, b) => {
+    // 始终保持：在职 -> 已停用 -> 已离职（离职永远沉底）
+    const tierDiff = statusTier(a) - statusTier(b)
+    if (tierDiff !== 0) return tierDiff
+
+    if (field === 'smart') {
+      // 已停用分组内：仍挂楼宇的排前面，方便优先交接
+      if (statusTier(a) === 1) {
+        const assignDiff = assignmentTotal(countsByUser, b.user_id) - assignmentTotal(countsByUser, a.user_id)
+        if (assignDiff !== 0) return assignDiff
+      }
+      const roleDiff = (ROLE_WEIGHT[a.role ?? ''] ?? 9) - (ROLE_WEIGHT[b.role ?? ''] ?? 9)
+      if (roleDiff !== 0) return roleDiff
+      const assignDiff = assignmentTotal(countsByUser, b.user_id) - assignmentTotal(countsByUser, a.user_id)
+      if (assignDiff !== 0) return assignDiff
+      return userDisplayName(a).localeCompare(userDisplayName(b), 'zh-CN')
+    }
+
+    if (field === 'name') {
+      return dir * userDisplayName(a).localeCompare(userDisplayName(b), 'zh-CN')
+    }
+    if (field === 'role') {
+      const diff = (ROLE_WEIGHT[a.role ?? ''] ?? 9) - (ROLE_WEIGHT[b.role ?? ''] ?? 9)
+      return diff !== 0 ? dir * diff : userDisplayName(a).localeCompare(userDisplayName(b), 'zh-CN')
+    }
+    if (field === 'buildings') {
+      const diff = assignmentTotal(countsByUser, a.user_id) - assignmentTotal(countsByUser, b.user_id)
+      return diff !== 0 ? dir * diff : userDisplayName(a).localeCompare(userDisplayName(b), 'zh-CN')
+    }
+    // last_login
+    const at = a.last_sign_in_at ? Date.parse(a.last_sign_in_at) : (direction === 'desc' ? -1 : Number.MAX_SAFE_INTEGER)
+    const bt = b.last_sign_in_at ? Date.parse(b.last_sign_in_at) : (direction === 'desc' ? -1 : Number.MAX_SAFE_INTEGER)
+    if (at !== bt) return dir * (at - bt)
+    return userDisplayName(a).localeCompare(userDisplayName(b), 'zh-CN')
+  })
+  return list
+}
+
+export function formatCompactDateTime(value: string | null): string {
+  if (!value) return '从未登录'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const nowYear = new Intl.DateTimeFormat('en-CA', { year: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date())
+  const dateYear = new Intl.DateTimeFormat('en-CA', { year: 'numeric', timeZone: 'Asia/Shanghai' }).format(date)
+  return new Intl.DateTimeFormat('zh-CN', {
+    ...(dateYear !== nowYear ? { year: 'numeric' as const } : {}),
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Shanghai',
+  }).format(date)
+}
+
+function csvCell(value: unknown): string {
+  const str = String(value ?? '')
+  return /[",\r\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+}
+
+export function buildUserRosterCsv(
+  rows: DirectoryUserRow[],
+  countsByUser: Map<string, AssignmentCountRecord> | null,
+  formatFullDate: (value: string | null) => string,
+): string {
+  const headers = ['中文名', '英文名', '职位', '分机号', '角色', '状态', '待改密', '邮箱', '手机号', '负责存量楼宇', '未来供应项', '最近登录', '建号时间']
+  const lines = [headers.map(csvCell).join(',')]
+  for (const row of rows) {
+    const counts = countsByUser?.get(row.user_id)
+    const statusText = row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'
+    lines.push([
+      row.chinese_name ?? '',
+      row.full_name ?? '',
+      row.title ?? '',
+      row.internal_number ?? '',
+      getUserRoleLabel(row.role),
+      statusText,
+      row.must_change_password && !row.disabled && !row.is_offboarded ? '是' : '否',
+      row.email ?? '',
+      row.phone ?? '',
+      counts?.stock_assignment_count ?? 0,
+      counts?.future_assignment_count ?? 0,
+      formatFullDate(row.last_sign_in_at),
+      row.created_at ? formatFullDate(row.created_at) : '',
+    ].map(csvCell).join(','))
+  }
+  return '\uFEFF' + lines.join('\r\n')
+}

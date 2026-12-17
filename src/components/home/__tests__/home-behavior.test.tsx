@@ -95,7 +95,7 @@ describe('Home workspace behavior', () => {
 
   afterEach(() => cleanup());
 
-  it.each(['admin', 'editor', 'viewer'] as const)('matches the Pitch entry gate for %s and hides it during simulation', role => {
+  it.each(['admin', 'editor', 'viewer'] as const)('matches the Pitch entry gate for %s including read-only role preview during simulation', role => {
     setSession(role);
     const { rerender } = render(<HomeWorkspace />);
     expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
@@ -106,7 +106,9 @@ describe('Home workspace behavior', () => {
     expect(screen.queryByText('内部试点')).not.toBeInTheDocument();
     state.impersonating = true;
     rerender(<HomeWorkspace pitchStudioVisible />);
-    expect(screen.queryByRole('link', { name: /PPT Studio/ })).not.toBeInTheDocument();
+    const simulatedPitchLink = screen.queryByRole('link', { name: /PPT Studio/ });
+    if (role === 'admin') expect(simulatedPitchLink).toHaveAttribute('href', '/intelligence/pitch');
+    else expect(simulatedPitchLink).not.toBeInTheDocument();
   });
 
   it('does not request a personal grant for editors during the trial', () => {

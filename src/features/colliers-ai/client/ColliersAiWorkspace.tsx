@@ -7,6 +7,9 @@ import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { explainPermission } from '@/src/lib/permissions';
+import { usePermissionContext } from '@/src/lib/system-config/client';
+import { getUserRoleLabel } from '@/src/types/auth';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { runAbortable } from '@/src/lib/requestTimeout';
 import { visionReadinessMessage, type VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
@@ -51,7 +54,8 @@ const serverIsWide = () => false;
 
 export function ColliersAiWorkspace() {
   const { status, session } = useAppSession();
-  const { isImpersonating, isStopping, targetUserId } = useImpersonation();
+  const { isImpersonating, isStopping, targetUserId, targetDisplayName } = useImpersonation();
+  const permissions = usePermissionContext(session?.role);
   const loginId = session && (getSessionIdFromAccessToken(session.session.access_token) ?? session.sessionId);
   const draftScope = status === 'authenticated' && session && loginId
     ? JSON.stringify([session.session.user.id, session.user.id, loginId]) : null;
@@ -61,7 +65,24 @@ export function ColliersAiWorkspace() {
   const identity = useMemo(() => status === 'authenticated' && actorId && effectiveId
     ? { actorId, effectiveId } : null, [status, actorId, effectiveId]);
   if (status === 'loading' || isStopping) return <WorkspaceState title="正在检查访问权限" loading />;
-  if (isImpersonating) return <WorkspaceState title="当前处于身份模拟模式" description="退出模拟后，可使用自己的账号访问 Colliers AI。" />;
+  if (isImpersonating) {
+    const roleLabel = getUserRoleLabel(session?.role);
+    const check = explainPermission(permissions, 'ai_chat');
+    if (check.allowed) {
+      return (
+        <WorkspaceState
+          title="模拟只读预览 · 已开通 Colliers AI"
+          description={`${targetDisplayName || '该用户'}（${roleLabel}）已具备 Colliers AI 使用权限。为保护个人对话与模型额度，模拟期间不读取历史记录、不可发起提问；退出模拟后可使用自己的账号访问。`}
+        />
+      );
+    }
+    return (
+      <WorkspaceState
+        title="当前模拟用户暂未开通 Colliers AI"
+        description={`${targetDisplayName || '该用户'}（${roleLabel}）当前不可使用 Colliers AI（${check.reason}）。退出模拟后可在管理后台调整角色规则。`}
+      />
+    );
+  }
   return <AccessGate key={scope} draftScope={draftScope} identity={identity} />;
 }
 

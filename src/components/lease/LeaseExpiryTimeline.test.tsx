@@ -99,13 +99,20 @@ describe('read-only expiry under leasing', () => {
     expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
-  it('hides the entry and explains the permission requirement while impersonating', () => {
+  it('hides the entry and explains the permission requirement while impersonating a role without access, and previews safely when permitted', () => {
     state.impersonating = true;
-    render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
+    state.role = 'viewer';
+    const view = render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
     expect(screen.queryByRole('link', { name: '租约到期' })).toBeNull();
     expect(screen.getByRole('heading', { name: '租约到期' })).toBeVisible();
     expect(screen.getByRole('alert')).toHaveTextContent('当前账号无法查看租约到期记录');
     expect(state.replace).not.toHaveBeenCalled();
+    expect(state.list).not.toHaveBeenCalled();
+
+    state.role = 'admin';
+    view.rerender(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
+    expect(screen.getByRole('link', { name: '租约到期' })).toHaveAttribute('href', '/lease-submission/expiry');
+    expect(screen.getByRole('alert')).toHaveTextContent('当前处于用户模拟只读预览');
     expect(state.list).not.toHaveBeenCalled();
   });
   it('keeps the feature hidden while checking the session and sends signed-out users to login', () => {

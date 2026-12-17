@@ -2,7 +2,8 @@
 
 import * as React from 'react';
 import { usePermissionContext } from '@/src/lib/system-config/client';
-import { evaluatePermission } from '@/src/lib/permissions';
+import { evaluatePermission, explainPermission } from '@/src/lib/permissions';
+import { getUserRoleLabel } from '@/src/types/auth';
 import Link from 'next/link';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
@@ -26,10 +27,27 @@ export function LeaseExpiryWorkspace() {
   const { isImpersonating } = useImpersonation();
   const permissions = usePermissionContext(session?.role);
   const permitted = status === 'authenticated' && !isImpersonating && evaluatePermission(permissions, 'lease_expiry');
+  const simulatedCheck = isImpersonating ? explainPermission(permissions, 'lease_expiry') : null;
   return <WorkspaceShell className="h-[100dvh]" header={<AppHeader title="预计到期线索" homeHref="/lease-submission" homeLabel="返回租赁成交" />}>
     <div className="h-full overflow-y-auto overscroll-contain">
     {permitted && session ? <LeaseExpiryReviewPanel key={session.user.id} token={session.session.access_token} /> :
-      <div className="mx-auto max-w-7xl p-4 text-sm"><p>{status === 'loading' ? '正在校验账号…' : '当前账号无权查看到期线索。'}</p><Link className="mt-4 inline-flex min-h-11 items-center underline" href="/">返回首页</Link></div>}
+      <div className="mx-auto max-w-3xl p-6 text-sm text-[var(--cd-color-text-secondary)]">
+        <p className="text-base font-medium text-[var(--cd-color-text-primary)]">
+          {status === 'loading'
+            ? '正在校验账号…'
+            : isImpersonating && simulatedCheck?.allowed
+              ? `模拟只读预览 · ${getUserRoleLabel(session?.role)}已开通预计到期线索`
+              : isImpersonating
+                ? `当前模拟用户无权查看到期线索（${simulatedCheck?.reason ?? '权限未开放'}）`
+                : '当前账号无权查看到期线索。'}
+        </p>
+        {isImpersonating && simulatedCheck?.allowed && (
+          <p className="mt-2 leading-relaxed">
+            被模拟用户的角色具备「预计到期线索」查看权限。为避免修改核实草稿或触发分配，模拟期间保持只读拦截；退出模拟后可使用本人账号操作。
+          </p>
+        )}
+        <Link className="mt-4 inline-flex min-h-11 items-center text-[var(--cd-color-brand)] underline underline-offset-4" href="/">返回首页</Link>
+      </div>}
     </div>
   </WorkspaceShell>;
 }
