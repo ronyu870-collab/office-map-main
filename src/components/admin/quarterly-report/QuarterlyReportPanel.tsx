@@ -227,7 +227,7 @@ export function QuarterlyReportPanel({
   }
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
         <div className="flex flex-wrap items-center rounded-[9px] bg-[#e4ecf4] p-0.5" role="tablist" aria-label="核查数据视图">
           <button
@@ -322,7 +322,7 @@ export function QuarterlyReportPanel({
             ) : null}
             <p className="text-xs text-zinc-500">筛选仅影响下方流水，导出季度总表始终包含所选季度全部存量与未来供应数据。</p>
           </div>
-          <div className="min-h-0 flex-1">
+          <div className="flex min-h-0 flex-1 flex-col">
             {auditKind === 'future' && future ? future : history}
           </div>
         </div>

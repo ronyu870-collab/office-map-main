@@ -7,7 +7,7 @@ vi.mock('@/src/utils/criticalExport', () => ({ authorizeCriticalExport: vi.fn().
 import * as React from 'react';
 import { act, fireEvent, render, screen, waitFor, within, cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-type QueryFilter = [field: string, value: unknown, operator?: 'lte'];
+type QueryFilter = [field: string, value: unknown, operator?: 'lte' | 'or'];
 type QueryState = {
   table: string;
   args?: Record<string, unknown>;
@@ -23,6 +23,7 @@ interface MockQuery extends PromiseLike<QueryResponse> {
   abortSignal(signal: AbortSignal): MockQuery;
   order(): MockQuery;
   eq(field: string, value: unknown): MockQuery;
+  or(expression: string): MockQuery;
   lte(field: string, value: unknown): MockQuery;
   neq(): MockQuery;
   not(): MockQuery;
@@ -48,6 +49,7 @@ vi.mock('@/src/services/supabaseClient', () => {
       abortSignal(signal) { state.signal = signal; return q; },
       order: () => q,
       eq(field, value) { state.filters.push([field, value]); return q; },
+      or(expression) { state.filters.push(['or', expression, 'or']); return q; },
       lte(field, value) { state.filters.push([field, value, 'lte']); return q; },
       neq: () => q,
       not: () => q,
@@ -533,6 +535,85 @@ it('filters the actual record query by admin source and resets it when unchecked
     .toContainEqual(['action_type', 'ADMIN_QUARTERLY_OVERRIDE']));
   fireEvent.click(toggle);
   await waitFor(() => expect(last()).not.toContainEqual(['submission_source', 'admin_override']));
+});
+
+it('matches admin override operator in user filter and filters audit rows by building search', async () => {
+  mock.read.mockImplementation(state => {
+    if (state.table === 'buildings') {
+      return {
+        data: state.from ? [] : [
+          { id: 'b-nci', name: '新华保险大厦（NCI）', grade: 'A', submarket: 'CBD' },
+          { id: 'b-cwtc', name: '国贸大厦A座', grade: 'P', submarket: 'CBD' },
+        ],
+        error: null,
+      };
+    }
+    if (state.table === 'user_roles') {
+      return {
+        data: state.from ? [] : [
+          { user_id: 'admin-yu', chinese_name: '余航' },
+          { user_id: 'owner-liu', chinese_name: '刘韵清' },
+        ],
+        error: null,
+      };
+    }
+    if (state.table === 'quarterly_submissions') {
+      return {
+        data: state.from ? [] : [
+          {
+            id: 'sub-nci',
+            building_id: 'b-nci',
+            user_id: 'owner-liu',
+            owner_user_id: 'owner-liu',
+            owner_user_name: '刘韵清',
+            actual_operator_id: 'admin-yu',
+            actual_operator_name: '余航',
+            submission_source: 'admin_override',
+            record_year: 2026,
+            record_quarter: 3,
+            created_at: '2026-12-17T12:45:00Z',
+            notes: '不对外租赁了，集团自用',
+          },
+          {
+            id: 'sub-cwtc',
+            building_id: 'b-cwtc',
+            user_id: 'owner-liu',
+            owner_user_id: 'owner-liu',
+            owner_user_name: '刘韵清',
+            actual_operator_id: 'owner-liu',
+            actual_operator_name: '刘韵清',
+            submission_source: 'self',
+            record_year: 2026,
+            record_quarter: 3,
+            created_at: '2026-12-16T08:00:00Z',
+            notes: '',
+          },
+        ],
+        error: null,
+      };
+    }
+    return base(state);
+  });
+  render(<SubmissionManager />);
+  fireEvent.click(screen.getByRole('tab', { name: '核查与发布' }));
+  fireEvent.click(screen.getByRole('tab', { name: '提交流水与修改痕迹' }));
+  await screen.findByText('2 条记录');
+
+  const userSelect = (await screen.findByRole('option', { name: '余航' })).closest('select')!;
+  fireEvent.change(userSelect, { target: { value: 'admin-yu' } });
+  await waitFor(() => {
+    const query = mock.queries.filter(q => q.table === 'quarterly_submissions').at(-1);
+    expect(query?.filters).toContainEqual([
+      'or',
+      'user_id.eq.admin-yu,owner_user_id.eq.admin-yu,actual_operator_id.eq.admin-yu',
+      'or',
+    ]);
+  });
+
+  fireEvent.change(screen.getByRole('searchbox', { name: '搜索存量提交记录' }), { target: { value: '新华' } });
+  expect(screen.getByText('1 / 2 条记录')).toBeVisible();
+  expect(screen.getByTestId('grid').textContent).toContain('sub-nci');
+  expect(screen.getByTestId('grid').textContent).not.toContain('sub-cwtc');
 });
 
 it('attributes future supply overrides to the assigned owner and filters by market, grade and owner', async () => {

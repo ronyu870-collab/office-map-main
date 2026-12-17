@@ -6,6 +6,13 @@ import type { ColDef as AgColDef, GridApi } from 'ag-grid-community'
 
 ModuleRegistry.registerModules([AllCommunityModule])
 
+const GRID_CONTAINER_STYLE: React.CSSProperties = {
+  flex: '1 1 auto',
+  width: '100%',
+  height: '100%',
+  minHeight: '420px',
+}
+
 const submissionTheme = themeQuartz.withParams({
   backgroundColor: 'var(--submission-reading-surface, var(--cd-color-surface))',
   foregroundColor: 'var(--cd-color-text-primary)',
@@ -87,10 +94,15 @@ export function SubmissionGrid({
   }, [enableSelection])
 
   return (
-    <div className={`w-full h-full min-h-[200px] tabular-nums ${className}`}>
+    <div className={`flex h-full min-h-[420px] w-full flex-1 flex-col tabular-nums ${className}`}>
       <AgGridReact
         ref={gridRef}
         theme={submissionTheme}
+        // AG Grid 35.3 defaults `.ag-root-wrapper.ag-layout-normal` to `content-visibility: auto`,
+        // which can leave tab-switched grids painted as an empty bordered box with no header or rows.
+        suppressContentVisibilityAuto={true}
+        containerStyle={GRID_CONTAINER_STYLE}
+        loading={loading}
         rowData={data}
         columnDefs={columns}
         defaultColDef={defaultColDef}
@@ -101,7 +113,8 @@ export function SubmissionGrid({
         onSelectionChanged={onSelectionChanged ? () => {
           if (gridApi) onSelectionChanged(gridApi.getSelectedRows())
         } : undefined}
-        getRowId={(params: any) => params.data?.id ?? `_${Math.random().toString(36).slice(2, 9)}`}
+        getRowId={(params: any) => String(params.data?.id ?? `_${Math.random().toString(36).slice(2, 9)}`)}
+        overlayLoadingTemplate='<span style="color: #64748b; font-size: 13px;">正在加载记录…</span>'
         overlayNoRowsTemplate={`<span style="color: #9ca3af; font-size: 14px;">${emptyMessage}</span>`}
       />
     </div>
