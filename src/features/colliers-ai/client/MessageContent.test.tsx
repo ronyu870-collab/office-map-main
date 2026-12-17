@@ -158,8 +158,11 @@ it('正文完整连贯在前、底表默认折叠、过滤工程列与空行、�
   expect(actions.getByRole('button', { name: '导出商业 Excel' })).toBeEnabled();
   expect(actions.getByRole('button', { name: '导出精美 PDF 简报' })).toBeEnabled();
 
-  // Opening the drawer reveals clean business columns without engineering noise or 0-sample ghost rows
-  fireEvent.click(screen.getByText('查看支撑数据与明细表（2 项）'));
+  // Opening the pill drawer reveals clean business columns without engineering noise or 0-sample ghost rows
+  const dataPill = screen.getByRole('button', { name: /支撑数据\s*2/ });
+  expect(dataPill).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(dataPill);
+  expect(dataPill).toHaveAttribute('aria-expanded', 'true');
   const marketRegion = screen.getByRole('region', { name: '季度行情数据表' });
   expect(within(marketRegion).getByText('CBD')).toBeVisible();
   expect(within(marketRegion).queryByText('三元桥')).not.toBeInTheDocument();
@@ -190,7 +193,7 @@ it('隐藏多余的实体识别废表，且受控附表不会破坏正文优先�
     id: 'reply-hide-entities',
     role: 'assistant',
     parts: [
-      { type: 'text', text: '## 核心结论\n优先推荐浦项中心、诺金写字楼和首开广场。' },
+      { type: 'text', text: '## 核心结论\n优先推荐浦项中心、诺金写字楼和首开广场 〔楼宇目录与季度指标〕。' },
       { type: 'dynamic-tool', toolName: 'search_buildings', toolCallId: 'search', state: 'output-available', input: {},
         output: { status: 'ok', modelAllowed: true, clientExportable: true, evidence: [ev], exportableRows: ids, table } },
       { type: 'dynamic-tool', toolName: 'building_delivery', toolCallId: 'delivery', state: 'output-available', input: {},
@@ -205,12 +208,15 @@ it('隐藏多余的实体识别废表，且受控附表不会破坏正文优先�
   </PitchHandoffProvider>);
 
   expect(screen.getByText('优先推荐浦项中心、诺金写字楼和首开广场。')).toBeVisible();
-  // Drawer stays collapsed with only 2 supporting tables (search + delivery), hiding resolve_entities
-  const summary = screen.getByText('查看支撑数据与明细表（2 项）');
-  expect(summary).toBeVisible();
-  expect(summary.closest('details')).not.toHaveAttribute('open');
-  fireEvent.click(summary);
+  expect(screen.queryByText(/〔楼宇目录与季度指标〕/)).not.toBeInTheDocument();
+  // Pill drawer stays collapsed with only 2 supporting tables (search + delivery), hiding resolve_entities
+  const dataPill = screen.getByRole('button', { name: /支撑数据\s*2/ });
+  expect(dataPill).toBeVisible();
+  expect(dataPill).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(dataPill);
   expect(screen.queryByRole('tab', { name: /实体识别/ })).not.toBeInTheDocument();
   expect(screen.getByRole('tab', { name: /楼宇筛选/ })).toBeVisible();
   expect(screen.getByRole('tab', { name: /交付条件/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '收起' }));
+  expect(dataPill).toHaveAttribute('aria-expanded', 'false');
 });
