@@ -77,7 +77,12 @@ export function Checklist({ report }: { report: Report }) {
               key={d.source.building_id}
               className="grid grid-cols-1 items-center gap-x-4 gap-y-1.5 py-3 text-[13.5px] sm:grid-cols-[minmax(140px,190px)_minmax(0,1fr)_auto]"
             >
-              <strong className="break-words font-semibold text-[#12243a]">{d.name}</strong>
+              <div className="min-w-0">
+                <strong className="break-words font-semibold text-[#12243a]">{d.name}</strong>
+                <span className="mt-0.5 block text-xs text-[#4a607a]">
+                  {[d.submarket, d.submitter || '未分配'].filter(Boolean).join(' · ')}
+                </span>
+              </div>
               {hard ? (
                 <span className="text-[13px] text-[#9f1d26]">{d.values.issues.join('、')}</span>
               ) : (
@@ -85,6 +90,9 @@ export function Checklist({ report }: { report: Report }) {
                   {d.warnings.map((w, idx) => (
                     <WarningBadge key={idx} text={w} />
                   ))}
+                  <span className="text-xs tabular-nums text-[#5b6f86]">
+                    租金 {formatNumber(d.previousValues.rent)} → {formatNumber(d.values.rent)} · 空置率 {formatRate(d.previousValues.vacancy)} → {formatRate(d.values.vacancy)}
+                  </span>
                 </span>
               )}
               <EditLink id={d.source.building_id} period={report.period} />
