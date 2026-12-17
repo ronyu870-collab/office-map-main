@@ -19,7 +19,7 @@ import SalesMaterialTiming from './SalesMaterialTiming';
 import styles from './SalesMaterials.module.css';
 
 const EMPTY:SalesMaterial[]=[];
-const tabs = [{key:'availability',label:'房源'}, {key:'commission',label:'佣金政策'}, {key:'brochure',label:'项目资料'}] as const;
+const allTabs = [{key:'availability',label:'房源'}, {key:'commission',label:'佣金政策'}, {key:'brochure',label:'项目资料'}] as const;
 type Entry = {material:SalesMaterial;access:MaterialAccess};
 function dateLabel(entry:Entry) {
   if (entry.material.historical_context) {
@@ -49,13 +49,13 @@ function SharedTiming({entry, availability, onViewOriginal}:{entry:Entry;availab
   </div>) : <SalesMaterialTiming material={entry.material} provenance={entry.access.provenance} onViewOriginal={onViewOriginal}/>}</>;
 }
 
-export default function SalesMaterialsPanel({ buildingId, buildingName, initialCategory, onClose, onCategoryChange, reader = salesMaterialReader }: {
-  buildingId:string;buildingName:string;initialCategory?:MaterialCategory;onClose:()=>void;onCategoryChange?:(category:MaterialCategory)=>void;reader?:SalesMaterialReader;
+export default function SalesMaterialsPanel({ buildingId, buildingName, initialCategory, onClose, onCategoryChange, reader = salesMaterialReader, includeCommission = false }: {
+  buildingId:string;buildingName:string;initialCategory?:MaterialCategory;onClose:()=>void;onCategoryChange?:(category:MaterialCategory)=>void;reader?:SalesMaterialReader;includeCommission?:boolean;
 }) {
   const context=useMemo(()=>buildingReadingContext(buildingId),[buildingId]);
   const [reload,setReload]=useState(0);
   const [catalog,setCatalog]=useState<{key:string;records:SalesMaterial[];error:string}|null>(null);
-  const [requested,setRequested]=useState<MaterialCategory|null>(initialCategory ?? null);
+  const [requested,setRequested]=useState<MaterialCategory|null>(initialCategory === 'commission' && !includeCommission ? 'availability' : initialCategory ?? null);
   const [historyId,setHistoryId]=useState('');
   const [original,setOriginal]=useState<{id:string;page?:number}|null>(null);
   const [timingOpen,setTimingOpen]=useState(false);
@@ -64,7 +64,9 @@ export default function SalesMaterialsPanel({ buildingId, buildingName, initialC
   const [refresh,setRefresh]=useState(0);
   const [resource,setResource]=useState<{key:string;entries:Entry[];error:string}|null>(null);
   const listKey=`${buildingId}:${reload}`;
-  const records=catalog?.key===listKey ? catalog.records : EMPTY;
+  const rawRecords=catalog?.key===listKey ? catalog.records : EMPTY;
+  const tabs=useMemo(()=>includeCommission ? allTabs : allTabs.filter(tab=>tab.key!=='commission'),[includeCommission]);
+  const records=useMemo(()=>includeCommission ? rawRecords : rawRecords.filter(record=>materialCategories(record).some(kind=>kind!=='commission')),[includeCommission,rawRecords]);
   const category=requested || tabs.find(tab=>records.some(record=>materialCategories(record).includes(tab.key)))?.key || 'availability';
   const targets=useMemo(()=>{
     const selected=original?.id || historyId;
@@ -132,7 +134,7 @@ export default function SalesMaterialsPanel({ buildingId, buildingName, initialC
   const showOriginal=(material:SalesMaterial,page?:number)=>{setTimingOpen(false);setOriginal({id:material.id,page});};
   const originalPage=first && category==='commission' ? Number(first.access.commission_policies?.[0]?.source_ref.match(/PDF第(\d+)页/)?.[1]) || undefined : undefined;
   const categoryRecords=records.filter(record=>materialCategories(record).includes(category));
-  const manyTypes=records.some(record=>materialCategories(record).some(kind=>kind!=='availability'));
+  const manyTypes=tabs.filter(tab=>tab.key===category||records.some(record=>materialCategories(record).includes(tab.key))).length>1;
   const backLabel=category==='commission'?'返回佣金政策':category==='brochure'?'返回项目资料':'返回房源';
   const headerDate=first && entries.every(entry=>dateLabel(entry)===dateLabel(first))?dateLabel(first):'数据日期见各份资料';
   const historicalCommission=category==='commission' ? entries.filter(entry=>entry.material.historical_context) : [];
