@@ -80,7 +80,12 @@ try {
     const businessOrder = await nav.getByRole('link').evaluateAll(links => links.map(link => link.getAttribute('href')));
     if (variant === 'after') {
       const pitch = role === 'admin' && businessOrder.includes('/intelligence/pitch') ? ['/intelligence/pitch'] : [];
-      assert.deepEqual(businessOrder, ['/map', ...pitch, '/research', '/oss', '/lease-submission', '/update']);
+      assert.deepEqual(businessOrder, ['/map', '/lease-submission', '/update', ...pitch, '/research', '/oss']);
+      const row2Order = await nav.locator('[data-home-row="2"] a').evaluateAll(links => links.map(link => link.getAttribute('href')));
+      assert.deepEqual(row2Order, ['/lease-submission', '/update']);
+      const row3Order = await nav.locator('[data-home-row="3"] a').evaluateAll(links => links.map(link => link.getAttribute('href')));
+      assert.ok(row3Order.length <= 4, 'row 3 must contain at most 4 cards');
+      assert.deepEqual(row3Order, [...pitch, '/research', '/oss']);
       await nav.getByRole('link', { name: '研究报告中心', exact: true }).waitFor({ state: 'visible' });
       assert.equal(await nav.getByRole('link', { name: 'AI 选址', exact: true }).count(), 0, 'AI 选址');
       for (const removedName of ['楼宇对比', '租约到期', '北京写字楼季度研究', '企业选址洞察报告']) {

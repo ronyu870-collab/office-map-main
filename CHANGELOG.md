@@ -4,6 +4,11 @@
 - **用户管理精细化改版**：[管理用户接口](src/app/api/admin/users/route.ts)补充返回待首次改密与会话在线状态，新增单用户负责楼宇/未来供应明细视图（`view=user_assignments`）及强制下线操作（`action=force_logout`）；[用户管理工作区](src/components/admin/UserManager.tsx)重构为「人员目录 / 角色权限矩阵」双标签结构，目录升级为单行高密表格，默认按「在职（管理→编辑→查看、负责楼宇降序）→ 已停用（仍挂楼宇优先并标预警）→ 已离职沉底折叠」智能排序，支持列头排序、停用仍挂楼筛选、多选批量改角色/停用/启用/下线、行内快捷菜单、一键复制邮箱手机与花名册 CSV 导出；单人详情取消双侧栏，改用顶部单行快切条与双栏工作台，整合[单人页眉](src/components/admin/UserProfileHeader.tsx)、[子市场分组负责项目](src/components/admin/UserAssignmentsSection.tsx)、[八项权限与近期操作](src/components/admin/UserActivityOverview.tsx)及账号安全生命周期，性别改为分段选择，新增用户弹窗补齐职位、性别与分机号。
 - **全站字体与管理后台质感升级**：[全局样式](src/app/globals.css)与各业务工作区样式将网页默认字体栈从 `Arial` 优先升级为现代系统无衬线字体栈（`-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif`）并启用字体抗锯齿，同时清理用户管理表格与详情页过度框线堆叠，明确可恢复停用与不可恢复离职的危险按钮层级；同步更新[系统设计语言](docs/standards/01_系统设计语言.md)。
 
+# 未发布 — 12 月 17 日首页入口行序锁定（第二行固定双填报、第三行起每行最多四个）
+
+- [主页工作台](src/components/home/HomeWorkspace.tsx)与[主页样式](src/components/home/HomeWorkspace.module.css)长期锁定首页一级模块行序：第一行保留「北京办公楼市场地图」通栏；第二行紧贴地图下方默认锁死且仅保留「租赁成交填报」（第 1 位）与「季度数据填报」（第 2 位）两项；其余获准模块（PPT Studio、研究报告中心、研究资料库及后续新增入口）统一排入第三行，每行默认最多 4 个，超出 4 个时自动顺延至第四行及后续行。
+- 同步更新[模块规范](docs/standards/03_模块规范.md#2-首页)、[决策记录](docs/standards/06_规范维护与决策记录.md#2026-12-17--首页入口行序锁定规则)、[首页行为单测](src/components/home/__tests__/home-behavior.test.tsx)与[首页浏览器回归](scripts/verification/home-entry-browser.mjs)，固化行序约束防止后续回归误改。
+
 # 未发布 — 12 月 17 日季度填报、统一总表导出与后台填报管理重构
 
 - [前台季度数据填报](src/app/update/components/QuarterlyUpdateWorkspace.tsx)与[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)调整管理员默认落点为「我的楼宇」（名下无楼时不再自动跳转），重做管理员「全部楼宇」大表以同屏呈现楼宇基础信息、上季度 7 项对照、本季度编辑与净有效租金/空置率/环比实时算值；未来供应按大类归入甲/乙/产业园底部并以标签区分，支持多维筛选、跨分类直接代改弹窗核对提交，并在页内顶部直接提供统一 Excel 导出入口。

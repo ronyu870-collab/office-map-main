@@ -66,7 +66,12 @@ vi.mock('@/src/utils/audit', () => ({
   logActionImmediate: state.logActionImmediate,
 }));
 
-import { HomeWorkspace } from '@/src/components/home/HomeWorkspace';
+import {
+  chunkSecondaryWorkspaceRows,
+  HomeWorkspace,
+  LOCKED_SECOND_ROW_WORKSPACES,
+  SECONDARY_ROW_MAX_ITEMS,
+} from '@/src/components/home/HomeWorkspace';
 
 function setSession(role: 'viewer' | 'editor' | 'admin', email = `${role}@colliers.com`) {
   state.session = {
@@ -215,17 +220,31 @@ describe('Home workspace behavior', () => {
 
     const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/research', '/oss', '/lease-submission', '/update',
+      '/map', '/lease-submission', '/update', '/research', '/oss',
     ]);
   });
 
-  it('leads with the map and keeps the shared business entries in order for admins', () => {
+  it('leads with the map, locks row 2 to lease and quarterly reporting, and places remaining modules on row 3 for admins', () => {
     render(<HomeWorkspace />);
 
-    const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
+    const navEl = screen.getByRole('navigation', { name: '业务入口' });
+    const navigation = within(navEl);
     expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-      '/map', '/research', '/oss', '/lease-submission', '/update',
+      '/map', '/lease-submission', '/update', '/research', '/oss',
     ]);
+
+    const row2 = navEl.querySelector('[data-home-row="2"]');
+    const row3 = navEl.querySelector('[data-home-row="3"]');
+    expect(row2).not.toBeNull();
+    expect(row3).not.toBeNull();
+    expect(within(row2 as HTMLElement).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      '/lease-submission', '/update',
+    ]);
+    expect(within(row3 as HTMLElement).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      '/research', '/oss',
+    ]);
+    expect(row3).toHaveAttribute('data-columns', '2');
+
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
     expect(navigation.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
@@ -235,19 +254,34 @@ describe('Home workspace behavior', () => {
     setSession(role);
     render(<HomeWorkspace pitchStudioVisible />);
 
-    const navigation = within(screen.getByRole('navigation', { name: '业务入口' }));
+    const navEl = screen.getByRole('navigation', { name: '业务入口' });
+    const navigation = within(navEl);
     const pitchLink = navigation.queryByRole('link', { name: 'PPT Studio' });
+    const row2 = navEl.querySelector('[data-home-row="2"]') as HTMLElement;
+    const row3 = navEl.querySelector('[data-home-row="3"]') as HTMLElement;
+    expect(within(row2).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      '/lease-submission', '/update',
+    ]);
+
     if (role === 'admin') {
       expect(pitchLink).toHaveAttribute('href', '/intelligence/pitch');
       expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-        '/map', '/intelligence/pitch', '/research', '/oss', '/lease-submission', '/update',
+        '/map', '/lease-submission', '/update', '/intelligence/pitch', '/research', '/oss',
       ]);
+      expect(within(row3).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+        '/intelligence/pitch', '/research', '/oss',
+      ]);
+      expect(row3).toHaveAttribute('data-columns', '3');
     }
     else {
       expect(pitchLink).not.toBeInTheDocument();
       expect(navigation.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
-        '/map', '/research', '/oss', '/lease-submission', '/update',
+        '/map', '/lease-submission', '/update', '/research', '/oss',
       ]);
+      expect(within(row3).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+        '/research', '/oss',
+      ]);
+      expect(row3).toHaveAttribute('data-columns', '2');
     }
     expect(navigation.getByRole('link', { name: '研究报告中心' })).toHaveAttribute('href', '/research');
     expect(navigation.queryByRole('link', { name: /北京写字楼季度研究|企业选址洞察报告/ })).not.toBeInTheDocument();
@@ -260,6 +294,33 @@ describe('Home workspace behavior', () => {
       expect(icons[0]).toHaveAttribute('stroke', 'currentColor');
       expect(icons[0]).toHaveAttribute('fill', 'none');
     }
+  });
+
+  it('locks row 2 to strictly two reporting entries and caps row 3 at four before overflowing to row 4', () => {
+    expect(Object.isFrozen(LOCKED_SECOND_ROW_WORKSPACES)).toBe(true);
+    expect(LOCKED_SECOND_ROW_WORKSPACES.map(item => [item.href, item.title])).toEqual([
+      ['/lease-submission', '租赁成交填报'],
+      ['/update', '季度数据填报'],
+    ]);
+    expect(SECONDARY_ROW_MAX_ITEMS).toBe(4);
+
+    expect(chunkSecondaryWorkspaceRows([])).toEqual([]);
+    expect(chunkSecondaryWorkspaceRows(['a', 'b'])).toEqual([['a', 'b']]);
+    expect(chunkSecondaryWorkspaceRows(['a', 'b', 'c', 'd'])).toEqual([['a', 'b', 'c', 'd']]);
+    expect(chunkSecondaryWorkspaceRows(['a', 'b', 'c', 'd', 'e'])).toEqual([
+      ['a', 'b', 'c', 'd'],
+      ['e'],
+    ]);
+    expect(chunkSecondaryWorkspaceRows(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'])).toEqual([
+      ['a', 'b', 'c', 'd'],
+      ['e', 'f', 'g', 'h'],
+      ['i'],
+    ]);
+    // Even if a caller passes a larger limit, row 3+ never exceeds 4 items per row.
+    expect(chunkSecondaryWorkspaceRows(['a', 'b', 'c', 'd', 'e'], 6)).toEqual([
+      ['a', 'b', 'c', 'd'],
+      ['e'],
+    ]);
   });
 
   it('connects the feedback dialog, search and administration to their real entries without duplicating admin in the top bar', async () => {
