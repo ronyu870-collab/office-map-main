@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
+
+- 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。
+- 新增数据库迁移 [20261217140000_ai_user_usage_and_tokens.sql](supabase/migrations/20261217140000_ai_user_usage_and_tokens.sql)，在模型预算账本落库每次调用的输入/输出 Token，并通过 `admin_ai_usage_summary_v1` 汇总全站（Colliers AI 对话与 PPT Studio）按成员拆分的今日、本月、所选时段消耗金额、占比、Token、调用次数与模型明细（兼容未迁移环境的优雅降级）。
+- 全面重构 [AI 管理控制台](src/components/admin/ai-management/AiManagementWorkspace.tsx)、[DeepSeek 实时看板](src/components/admin/ai-management/DeepSeekLiveSection.tsx)、[趋势图表](src/components/admin/ai-management/AiUsageTrendChart.tsx)与样式系统 [control-center.css](src/components/admin/ai-management/control-center.css)，以现代卡片分层、预算水位进度条、ECharts 交互式消耗/请求趋势图和可搜索排序的成员额度排行榜替代旧版纯文本堆砌看板，并修复同页切换标签误报多标签锁冲突的问题。
+
 # 未发布 — 12 月 17 日季度数据填报范围解耦（四季青与玉渊潭免填）
 
 - [季度填报范围迁移](supabase/migrations/20261217120000_quarterly_reporting_scope.sql)在 `buildings` 与 `future_supplies` 新增 `quarterly_reporting_enabled` 开关，将地图展示与季度填报彻底解耦；默认将四季青、玉渊潭未分配且未填报过的 27 栋存量楼与 3 栋未来供应设为免填，同时保留已分配填报中的「益园文化创意产业基地」与「裕阜商务中心」继续参与季度填报。

@@ -80,7 +80,11 @@ export async function bindRuntimeControl(client: SupabaseClient, identity: Verif
     // grants another send. A lost settlement keeps the full reservation occupied.
     try{
       const settled=await client.rpc('ai_model_budget',{p_actor:identity.actorId,p_session:identity.sessionId,p_request_id:requestId,p_action:'settle',
-        p_input:{attempt:attempt.attempt,usageStatus:attempt.usageStatus,estimateUsd:attempt.estimateUsd}}).abortSignal(AbortSignal.timeout(4500));
+        p_input:{
+          attempt:attempt.attempt,usageStatus:attempt.usageStatus,estimateUsd:attempt.estimateUsd,
+          ...(attempt.usageStatus==='provider_reported'&&attempt.inputTokens!=null&&attempt.outputTokens!=null
+            ?{inputTokens:attempt.inputTokens,outputTokens:attempt.outputTokens}:{}),
+        }}).abortSignal(AbortSignal.timeout(4500));
       if(settled.error||settled.data?.allowed!==true)settlementFailed=true;
     }catch{settlementFailed=true;}
   } };
