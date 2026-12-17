@@ -121,8 +121,10 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
             const list = await run('search_buildings', { ...args, includeQuarter: true, limit: Math.min(Number(args.limit ?? 20), 20) });
             if (list.status !== 'ok' || !list.buildings?.length) break;
             const buildingIds = list.buildings.map(b => b.buildingId);
-            if (canReadStacking && args.focus !== 'buildings') await run('search_vacant_units', { ...args, buildingIds, inherit: false, maxRent: undefined }, true);
-            await run('building_delivery', { buildingIds }, true);
+            const wantsUnits = args.focus === 'units' || args.focus === 'all'
+              || args.minUnitArea !== undefined || args.maxUnitArea !== undefined || args.minFloorVacantArea !== undefined;
+            if (canReadStacking && wantsUnits) await run('search_vacant_units', { ...args, buildingIds, inherit: false, maxRent: undefined }, true);
+            if (args.focus !== 'buildings') await run('building_delivery', { buildingIds: buildingIds.slice(0, 10) }, true);
             if (canReadStacking && args.floors) for (const building_id of buildingIds) await run('query_floor_info', { building_id }, true);
             break;
           }
@@ -130,14 +132,17 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
             if (args.field || args.rank || !ids.length) { await run('rank_buildings'); break; }
             if (ids.length > 10) return finish('请将对比范围缩小至十栋以内。');
             await run('compare_buildings', { ...args, building_ids: ids, fullProfile: ids.length === 1 });
-            if (args.assets !== false) for (const building_id of ids) await run('get_building_assets', { building_id }, true);
+            if (args.assets === true || (ids.length === 1 && args.assets !== false)) {
+              for (const building_id of ids) await run('get_building_assets', { building_id }, true);
+            }
             break;
           }
           case 'market_trends_and_supply': {
-            const all = !args.focus || args.focus === 'all';
+            const explicitAll = args.focus === 'all';
+            const inferredFocus = args.focus ?? (args.start || args.end ? 'trend' : 'metrics');
             const metrics = Array.isArray(args.metrics) ? [...new Set(args.metrics)] : args.metric ? [args.metric] : ['rent', 'vacancy'];
-            const single = args.focus === 'metrics';
-            if (single || all || args.focus === 'trend') {
+            const single = inferredFocus === 'metrics';
+            if (single || explicitAll || inferredFocus === 'trend') {
               const current = await run('query_market_metrics', { ...args, period: args.end ?? args.period,
                 metrics: single || args.metric || args.inherit ? args.metrics : metrics });
               const period = quarterSchema.safeParse(current.status === 'ok' && current.evidence[0]?.period);
@@ -148,17 +153,17 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
                 for (const grade of scopes) {
                   await Promise.all(metrics.map(metric => run('query_market_trend', { ...args, grade, metric, start, end }, true)));
                 }
-                if (all) await Promise.all([
+                if (explicitAll) await Promise.all([
                   run('query_rent_vacancy_relationship', { ...args, period: end }, true),
                   ...metrics.filter(metric => metric !== 'totalArea').map(metric =>
                     run('query_building_distribution', { ...args, metric, period: end }, true)),
                 ]);
               }
             }
-            if (all || args.focus === 'profile') await run('query_submarket_profile', args, all);
-            if (all || args.focus === 'supply') await run('query_future_supply', {
+            if (explicitAll || inferredFocus === 'profile') await run('query_submarket_profile', args, explicitAll);
+            if (explicitAll || inferredFocus === 'supply') await run('query_future_supply', {
               ...args, period: args.source === 'submitted_quarter' ? args.period ?? args.end : undefined,
-            }, all);
+            }, explicitAll);
             break;
           }
           case 'lease_deals_and_expiry': {

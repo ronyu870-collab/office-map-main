@@ -1811,7 +1811,8 @@ describe('/ai', () => {
     fireEvent.click(await screen.findByRole('button', { name: '会话历史' }));
     fireEvent.click(await within(screen.getByRole('dialog', { name: '会话历史' })).findByRole('button', { name: emptyHistoryLabel }));
 
-    // 1. Multi-tool result tabs default to compare_buildings, and can switch to distribution
+    // 1. Supporting tables live in the collapsible data drawer; opening it defaults to compare_buildings
+    fireEvent.click(await screen.findByText('查看支撑数据与明细表（3 项）'));
     const viewTabs = await screen.findByRole('tablist', { name: '本轮数据视图' });
     expect(within(viewTabs).getByRole('tab', { name: /多楼行情对比/ })).toHaveAttribute('aria-selected', 'true');
 

@@ -77,3 +77,99 @@ it('导出版本与四个动作同组，切换版本继续遵循可导出范围'
   expect(excel).toBeEnabled();
   expect(pdf).toBeEnabled();
 });
+
+it('正文完整连贯在前、底表默认折叠、过滤工程列与空行、隐藏多余空记录且导出自动绑定主结果', () => {
+  const ev = { evidenceId: 'ev1-' + 'a'.repeat(64), digest: 'b'.repeat(64), sourceVersion: 'fixture', period: null, quality: {} };
+  const marketTable: ToolTablePayload = {
+    id: 'query_market_metrics',
+    columns: [
+      { key: 'name', label: '子市场', unit: null },
+      { key: 'rent', label: '净有效租金', unit: 'CNY/m2/month' },
+      { key: 'usedCount', label: '实际参与', unit: 'building_count' },
+      { key: 'denominator', label: '有效面积分母', unit: 'm2' },
+      { key: 'coverage', label: '候选覆盖', unit: null },
+    ],
+    rows: [
+      {
+        entityId: 'cbd',
+        cells: {
+          name: { kind: 'text', value: 'CBD', sourceIds: [] },
+          rent: { kind: 'number', value: { numeric: 239.1, exact: { numerator: '2391', denominator: '10' } }, sourceIds: [] },
+          usedCount: { kind: 'number', value: { numeric: 23, exact: { numerator: '23', denominator: '1' } }, sourceIds: [] },
+          denominator: { kind: 'number', value: { numeric: 2050500, exact: { numerator: '2050500', denominator: '1' } }, sourceIds: [] },
+          coverage: { kind: 'text', value: '候选 48; 缺失 25', sourceIds: [] },
+        },
+      },
+      {
+        entityId: 'sanyuanqiao',
+        cells: {
+          name: { kind: 'text', value: '三元桥', sourceIds: [] },
+          rent: { kind: 'unknown', state: 'missing', reason: 'no_valid_sample', sourceIds: [] },
+          usedCount: { kind: 'number', value: { numeric: 0, exact: { numerator: '0', denominator: '1' } }, sourceIds: [] },
+          denominator: { kind: 'number', value: { numeric: 0, exact: { numerator: '0', denominator: '1' } }, sourceIds: [] },
+          coverage: { kind: 'text', value: '候选 0; 缺失 0', sourceIds: [] },
+        },
+      },
+    ],
+  };
+  const supplyTable: ToolTablePayload = {
+    id: 'query_future_supply',
+    columns: [
+      { key: 'name', label: '供应项目', unit: null },
+      { key: 'status', label: '目录状态', unit: null },
+      { key: 'linkedBuilding', label: '已关联楼宇编号', unit: null },
+    ],
+    rows: [
+      {
+        entityId: 'proj-1',
+        cells: {
+          name: { kind: 'text', value: 'Z7地块', sourceIds: [] },
+          status: { kind: 'text', value: 'future', sourceIds: [] },
+          linkedBuilding: { kind: 'text', value: 'd0c12894-f9b4-4000-8000-000000000001', sourceIds: [] },
+        },
+      },
+    ],
+  };
+  const message: UIMessage = {
+    id: 'reply-clean',
+    role: 'assistant',
+    parts: [
+      { type: 'text', text: '## 核心结论\nCBD 甲级写字楼净有效租金约 239.1 元/㎡/月。\n\n## 下一步建议\n建议优先核对目标楼宇实盘报价。' },
+      { type: 'dynamic-tool', toolName: 'query_market_metrics', toolCallId: 'metrics', state: 'output-available', input: {},
+        output: { status: 'ok', modelAllowed: true, clientExportable: true, evidence: [ev], exportableRows: ['cbd'], table: marketTable } },
+      { type: 'dynamic-tool', toolName: 'query_future_supply', toolCallId: 'supply', state: 'output-available', input: {},
+        output: { status: 'ok', modelAllowed: true, clientExportable: false, evidence: [ev], exportableRows: ['proj-1'], table: supplyTable } },
+      { type: 'dynamic-tool', toolName: 'get_building_assets', toolCallId: 'assets-empty', state: 'output-available', input: {},
+        output: { status: 'no_data', modelAllowed: true, evidence: [] } },
+    ],
+  };
+  render(<PitchHandoffProvider>
+    <MessageContent message={message} conversationId={ids[0]} streaming={false}
+      onAccessError={() => false} revokedDocuments={new Set()} revokeDocument={vi.fn()} />
+  </PitchHandoffProvider>);
+
+  // Complete prose is rendered continuously before the collapsed data drawer
+  expect(screen.getByText('CBD 甲级写字楼净有效租金约 239.1 元/㎡/月。')).toBeVisible();
+  expect(screen.getByText('建议优先核对目标楼宇实盘报价。')).toBeVisible();
+  expect(screen.queryByText('暂无匹配记录。')).not.toBeInTheDocument();
+
+  // Bottom export buttons stay enabled in client edition (bound to market metrics, not trailing non-exportable supply)
+  const actions = within(screen.getByRole('group', { name: '交付回答' }));
+  expect(actions.getByRole('button', { name: '导出商业 Excel' })).toBeEnabled();
+  expect(actions.getByRole('button', { name: '导出精美 PDF 简报' })).toBeEnabled();
+
+  // Opening the drawer reveals clean business columns without engineering noise or 0-sample ghost rows
+  fireEvent.click(screen.getByText('查看支撑数据与明细表（2 项）'));
+  const marketRegion = screen.getByRole('region', { name: '季度行情数据表' });
+  expect(within(marketRegion).getByText('CBD')).toBeVisible();
+  expect(within(marketRegion).queryByText('三元桥')).not.toBeInTheDocument();
+  expect(within(marketRegion).queryByText('候选覆盖')).not.toBeInTheDocument();
+  expect(within(marketRegion).queryByText('有效面积分母')).not.toBeInTheDocument();
+
+  // Switching to future supply tab hides UUID linkedBuilding and raw status columns
+  fireEvent.click(screen.getByRole('tab', { name: /未来办公供应/ }));
+  const supplyRegion = screen.getByRole('region', { name: '未来办公供应数据表' });
+  expect(within(supplyRegion).getByText('Z7地块')).toBeVisible();
+  expect(within(supplyRegion).queryByText('已关联楼宇编号')).not.toBeInTheDocument();
+  expect(within(supplyRegion).queryByText('目录状态')).not.toBeInTheDocument();
+});
