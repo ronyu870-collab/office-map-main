@@ -1,3 +1,4 @@
+import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { feedbackReasons, type FeedbackRating, type FeedbackReason } from '../feedback';
 import { saveTurnFeedback } from './api';
@@ -58,8 +59,14 @@ export function TurnFeedback({ conversationId, messageId }: { conversationId: st
         <button type="button" disabled={!!pending} onClick={close}>取消</button>
       </div>
     </form> : <div className={styles.feedbackChoices}>
-      <button type="button" onClick={() => void submit({ rating: 'helpful' })}>有用</button>
-      <button type="button" onClick={() => { setFailed(false); setOpen(true); }}>有误</button>
+      <button type="button" className={styles.quickIconBtn} aria-label="有用" title="有帮助"
+        onClick={() => void submit({ rating: 'helpful' })}>
+        <ThumbsUp aria-hidden />
+      </button>
+      <button type="button" className={styles.quickIconBtn} aria-label="有误" title="需要改进"
+        onClick={() => { setFailed(false); setOpen(true); }}>
+        <ThumbsDown aria-hidden />
+      </button>
     </div>}
     {failed && <span className={styles.feedbackError} role="alert">反馈未提交，请重试。</span>}
   </div>;

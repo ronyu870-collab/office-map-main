@@ -1,28 +1,40 @@
 import 'server-only';
 import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import type { QueryResult } from '@/src/lib/business-core';
 import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 import { sanitizeForClientEdition } from '@/src/lib/shared-intelligence/delivery';
 import { isStandaloneRestrictedAmount, removeReferencedQuoteAntecedents } from '@/src/lib/shared-intelligence/delivery/desensitization';
 import { configuredPdfAdapter, wysiwygPdf } from '@/src/lib/pdf/wysiwygPdf';
-import { briefCell, briefInsights } from './briefInsights';
+import { briefCell, briefInsights, briefKpis, type BriefKpi } from './briefInsights';
 import { commercialColumnLabel, commercialReportTitle, commercialUnitLabel } from './commercialLocale';
 import { cleanEnglishAnswer } from './deliveryConsistency';
 import { splitAnswer } from '../answerText';
 import { renderChartPng } from './chartExport';
 import { clientText, commercialData, commercialNotes, deliverable, type Edition } from './commercialExcel';
 
+let cachedLogoBytes: Promise<Uint8Array | null> | undefined;
+function loadColliersLogo() {
+  cachedLogoBytes ??= readFile(path.join(process.cwd(), 'public/colliers-logo.png'))
+    .then(buf => new Uint8Array(buf))
+    .catch(() => null);
+  return cachedLogoBytes;
+}
+
 const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const plain = (s: string) => s.replace(/^#{1,6}\s+|[*\x60]/gm, '').trim();
 const paragraph = (s: string) => escape(plain(s)).replaceAll('\n', '<br>');
 const css = [
-  '@page{size:A4;margin:15mm}html{background:#ffffff;color:#1b2c38}body{margin:0;font:14.5px/1.68 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",Calibri,sans-serif;overflow-wrap:anywhere}',
-  'header{display:flex;justify-content:space-between;align-items:baseline;color:#1b5275;font-weight:600;font-size:13px;padding-top:8px;padding-bottom:10px;border-top:3px solid #163a54;border-bottom:1px solid #cbd8e0}header span{font-weight:400;color:#556d7d;font-size:12px}h1{font-size:23px;line-height:1.3;color:#132939;margin:18px 0 12px}',
-  '.lead{background:#eff5f8;border:1px solid #d5e3ea;border-radius:8px;padding:12px 15px;margin:0 0 16px;color:#1f313e}',
-  'table{border-collapse:collapse;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;font-size:13px;margin:14px 0}',
-  'td,th{padding:8px 8px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}th{background:#e5eff4;color:#143247;font-weight:600;border-bottom:1.5px solid #3f5f73;text-wrap:balance}tbody tr:nth-child(even) td{background:#f8fbfc}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
-  'thead { display: table-header-group; } tr,figure,.short{break-inside: avoid}figure{margin:16px 0;padding:10px;border:1px solid #dce6ec;border-radius:8px;background:#fff}img{width:100%;max-height:380px;object-fit:contain;display:block}',
-  'p{orphans:3;widows:3}section{background:#eef5f1;border:1px solid #cfe0d7;border-radius:8px;padding:12px 15px;margin:16px 0;color:#1c3d31}footer{margin-top:20px;border-top:1px solid #cbd8e0;padding-top:10px;color:#526977;font-size:12px;line-height:1.55}',
+  '@page{size:A4;margin:13mm 14mm}html{background:#ffffff;color:#1b2c38}body{margin:0;font:13.5px/1.62 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",Calibri,sans-serif;overflow-wrap:anywhere}',
+  '.brandbar{height:4px;background:linear-gradient(90deg,#1b3f8b 0%,#1b3f8b 78%,#f6c400 78%,#f6c400 86%,#1ca7e1 86%,#1ca7e1 93%,#e52528 93%,#e52528 100%);margin-bottom:10px}',
+  'header{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #d4e0e7;margin-bottom:14px}.brand{display:flex;align-items:center;gap:10px}.brand img{height:24px;width:auto;display:block;border-radius:3px}.brand-sub{font-size:12px;color:#4d6272;border-left:1px solid #d3dfe6;padding-left:10px;font-weight:500}.meta{font-size:11.5px;color:#5d7282;text-align:right}',
+  'h1{font-size:21px;line-height:1.28;color:#12293b;margin:0 0 12px}',
+  '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:0 0 12px}.kpi{background:#f5f8fa;border:1px solid #dfe8ee;border-radius:7px;padding:8px 10px}.kpi-l{font-size:10.5px;color:#5a7080}.kpi-v{font-size:14.5px;font-weight:700;color:#143651;margin:2px 0}.kpi-s{font-size:10px;color:#667d8e}',
+  '.lead{background:#f2f6f9;border:1px solid #d6e3ec;border-radius:8px;padding:11px 14px;margin:0 0 14px;color:#1f313e}',
+  'table{border-collapse:collapse;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;font-size:12.5px;margin:12px 0}',
+  'td,th{padding:7px 7px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}table.compact{font-size:11.5px;margin:8px 0}table.compact td,table.compact th{padding:4.5px 6px}th{background:#ebf2f6;color:#143247;font-weight:600;border-bottom:1.5px solid #446478;text-wrap:balance}tbody tr:nth-child(even) td{background:#f9fcfd}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
+  'thead { display: table-header-group; } tr,figure,.short,.kpis{break-inside: avoid}figure{margin:14px 0;padding:10px;border:1px solid #dce6ec;border-radius:8px;background:#fff}figure img{width:100%;max-height:340px;object-fit:contain;display:block}',
+  'p{orphans:3;widows:3}section{background:#eef5f1;border:1px solid #cfe0d7;border-radius:8px;padding:11px 14px;margin:14px 0;color:#1c3d31}footer{margin-top:16px;border-top:1px solid #cbd8e0;padding-top:9px;color:#526977;font-size:11.5px;line-height:1.5}',
 ].join('');
 
 export function publicNarrative(raw: string) {
@@ -79,25 +91,53 @@ function isSetext(line?: string) {
 
 // Rebuild from the approved table after dropping all fields and rows outside the client edition.
 export function clientComparisonChart({ columns, rows }: ReturnType<typeof commercialData>, english: boolean, preferredField?: string): ResultChart | undefined {
-  if (rows.length < 2 || rows.length > 12) return;
+  if (rows.length < 2) return;
   const name = columns.findIndex((_, i) => rows.every(row => typeof row[i] === 'string'));
   const metric = columns.findIndex((c, i) => (!preferredField || c.key === preferredField) && !!c.unit &&
     rows.filter(row => typeof row[i] === 'number').length >= 2);
   if (name < 0 || metric < 0 || new Set(rows.map(row => row[name])).size !== rows.length) return;
   const column = columns[metric];
   const unit = column.unit!;
-  const points: ResultChart['points'] = rows.flatMap((row, i) => {
+  const gradeCol = columns.findIndex(c => c.key === 'grade');
+  const gradeRank = (row: (typeof rows)[number]) => {
+    if (gradeCol < 0) return 1;
+    const g = String(row[gradeCol] ?? '').trim().toUpperCase();
+    if (g === 'A' || g === '甲级' || g === 'GRADE A') return 0;
+    if (g === 'B' || g === '乙级' || g === 'GRADE B') return 1;
+    return 2;
+  };
+  const chosenRows = rows.length > 10
+    ? [...rows]
+        .filter(row => typeof row[metric] === 'number')
+        .sort((a, b) => gradeRank(a) - gradeRank(b) || Number(b[metric]) - Number(a[metric]))
+        .slice(0, 10)
+    : rows;
+  const gradeShort = (raw: unknown) => {
+    const g = String(raw ?? '').trim().toUpperCase();
+    if (g === 'A' || g === '甲级' || g === 'GRADE A') return english ? 'Grade A' : '甲级';
+    if (g === 'B' || g === '乙级' || g === 'GRADE B') return english ? 'Grade B' : '乙级';
+    if (g === 'BP' || g === '产业园' || g === 'BUSINESS PARK') return english ? 'BP' : '产业园';
+    return '';
+  };
+  const points: ResultChart['points'] = chosenRows.flatMap((row, i) => {
     const value = row[metric];
     if (typeof value !== 'number') return [];
-    const label = briefCell(row[name], columns[name], english, i);
+    const baseName = briefCell(row[name], columns[name], english, i);
+    const gradeTag = rows.length > 10 && gradeCol >= 0 ? gradeShort(row[gradeCol]) : '';
+    const label = gradeTag ? `${baseName}（${gradeTag}）` : baseName;
     return [{ label, x: label, xText: label, y: value * (unit === 'ratio' ? 100 : 1),
       yText: value.toLocaleString('en-US', { style: unit === 'ratio' ? 'percent' : 'decimal', maximumFractionDigits: 2 }),
       xCell: null, yCell: { entityId: String(i), key: column.key, sourceIds: [] }, state: 'valid' as const }];
   });
+  const baseLabel = commercialColumnLabel(column, english);
+  const title = rows.length > 10
+    ? (english ? `${baseLabel} (Top ${points.length} Highlighted)` : `重点候选${baseLabel}对照（前 ${points.length} 栋）`)
+    : baseLabel;
   return { version: 'result-chart/1', resultId: 'brief', tableId: 'comparison', request: { kind: 'bar', field: column.key },
-    kind: 'bar', title: commercialColumnLabel(column, english), xLabel: commercialColumnLabel(columns[name], english),
-    xUnit: null, yLabel: commercialColumnLabel(column, english), yUnit: unit,
-    points, summary: [], limitations: [], renderedCount: points.length, unknownCount: rows.length - points.length,
+    kind: 'bar', ...(rows.length > 6 && { orientation: 'horizontal' as const }),
+    title, xLabel: commercialColumnLabel(columns[name], english),
+    xUnit: null, yLabel: baseLabel, yUnit: unit,
+    points, summary: [], limitations: [], renderedCount: points.length, unknownCount: chosenRows.length - points.length,
     connectNulls: false, zeroBaseline: true };
 }
 
@@ -133,9 +173,13 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
   const safeHeading = client ? clientText(heading) : heading;
   const title = safeHeading && !(english && han.test(safeHeading)) ? safeHeading : commercialReportTitle(result, english);
   const insight = briefInsights(data, result.table.id, english);
+  const kpis = briefKpis(data, result.table.id, english);
   const lead = prose.lead.replace(/^\s*\|.*\|\s*$/gm, '').trim() || insight.lead;
   const tail = prose.tail || insight.tail;
-  const foot = [...new Set([...commercialNotes(data, english), ...(!client && prose.notes ? [plain(prose.notes).replace(/\n+/g, ' ')] : [])])];
+  const rawFoot = [...new Set([...commercialNotes(data, english), ...(!client && prose.notes ? [plain(prose.notes).replace(/\n+/g, ' ')] : [])])];
+  const isShortScopeTag = (s: string) => /^\d{4}Q[1-4]$/.test(s) || (s.length <= 16 && !/[：:。；;.]/.test(s));
+  const scopeTags = rawFoot.filter(isShortScopeTag);
+  const detailFoot = rawFoot.filter(item => !isShortScopeTag(item));
   const prioritize = insight.keys?.flatMap(key => columns.filter(c => c.key === key)) ?? [];
   const selected = [...new Set([...prioritize, ...columns])].slice(0, 5);
   const indexes = selected.map(c => columns.indexOf(c));
@@ -150,33 +194,79 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
       ? escape(s).replace(/ (\([^()]+\))$/, ' <span>$1</span>') : escape(s);
     return '<' + tag + (numeric[j] ? ' class="n"' : '') + '>' + value + '</' + tag + '>';
   }).join('') + '</tr>';
+  const colWeights = header.map((head, idx) => {
+    if (idx === 0) return header.length <= 3 ? 2.2 : 3.2;
+    if (numeric[idx]) return Math.max(1.45, Math.min(1.9, head.length / 7.5));
+    const sampleLen = Math.max(head.length, ...body.slice(0, 8).map(r => (r[idx] ?? '').length));
+    if (sampleLen <= 3) return 0.62;
+    return Math.min(1.6, Math.max(1.15, sampleLen / 5.2));
+  });
+  const colWeightSum = colWeights.reduce((a, b) => a + b, 0);
   const widths = result.table.id === 'compare_brochure_clauses' && selected.length === 3
-    ? '<colgroup><col style="width:21%"><col style="width:39%"><col style="width:40%"></colgroup>' : '';
+    ? '<colgroup><col style="width:21%"><col style="width:39%"><col style="width:40%"></colgroup>'
+    : '<colgroup>' + colWeights.map(w => '<col style="width:' + (w * 100 / colWeightSum).toFixed(1) + '%">').join('') + '</colgroup>';
   const supplied = chart && chart.renderedCount <= 12 ? client ? clientDeliveryChart(result, chart, english) : chart : undefined;
   const visibleChart = supplied ?? clientComparisonChart(data, english, insight.chartKey);
-  const image = visibleChart ? await renderChartPng(visibleChart, { english }) : null;
+  const [image, logoBytes] = await Promise.all([
+    visibleChart ? renderChartPng(visibleChart, { english }) : Promise.resolve(null),
+    loadColliersLogo(),
+  ]);
   const brand = english ? 'Colliers   /   Beijing' : 'Colliers   /   高力国际北京';
+  const brandSub = english ? 'Colliers   /   Beijing · Advisory Brief' : '高力国际北京 · 商办顾问简报';
   const dateStamp = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const editionLabel = english ? (client ? 'Client Brief' : 'Internal Brief') : (client ? '客户版简报' : '内部版简报');
-  const html = '<meta charset="utf-8"><style>' + css + '</style><header><div>' + brand + '</div><span>' + dateStamp + ' · ' + editionLabel + '</span></header><h1>' + escape(title)
-    + '</h1><p class="lead">' + paragraph(lead) + '</p><table class="' + (rows.length <= 6 ? 'short' : '') + '">' + widths + '<thead>'
-    + cells('th', header) + '</thead><tbody>' + body.map(row => cells('td', row)).join('') + '</tbody></table>'
-    + (image ? '<figure><img alt="" src="data:image/png;base64,' + Buffer.from(image.bytes).toString('base64') + '"></figure>' : '')
-    + '<section>' + paragraph(tail) + '</section>' + (foot.length ? '<footer>' + foot.map(line => '<div>' + paragraph(line) + '</div>').join('') + '</footer>' : '');
+  const editionLabel = english ? (client ? 'Client Brief' : 'Internal Brief') : (client ? '客户简报' : '内部简报');
+  const metaRight = [dateStamp, ...scopeTags.slice(0, 2), editionLabel].filter(Boolean).join(' · ');
+  const logoImgHtml = logoBytes
+    ? '<img alt="Colliers" src="data:image/png;base64,' + Buffer.from(logoBytes).toString('base64') + '">'
+    : '<strong style="color:#1b3f8b;font-size:15px">Colliers</strong>';
+  const kpiHtml = kpis.length
+    ? '<div class="kpis">' + kpis.map(k => '<div class="kpi"><div class="kpi-l">' + escape(k.label) + '</div><div class="kpi-v">' + escape(k.value) + '</div>' + (k.sub ? '<div class="kpi-s">' + escape(k.sub) + '</div>' : '') + '</div>').join('') + '</div>'
+    : '';
+  const htmlFootBrand = english
+    ? `Colliers Beijing Advisory${scopeTags.length ? ' · ' + scopeTags.join(' · ') : ''} · Figures subject to landlord written confirmation`
+    : `Colliers Beijing · 高力国际北京商办顾问${scopeTags.length ? ' · ' + scopeTags.join(' · ') : ''} · 具体实盘以业主书面确认为准`;
+  const longLayout = rows.length > 8 && Boolean(image);
+  const chartHtml = image ? '<figure><img alt="" src="data:image/png;base64,' + Buffer.from(image.bytes).toString('base64') + '"></figure>' : '';
+  const tableClass = rows.length <= 6 ? 'short' : rows.length > 10 ? 'compact' : '';
+  const tableHtml = '<table class="' + tableClass + '">' + widths + '<thead>'
+    + cells('th', header) + '</thead><tbody>' + body.map(row => cells('td', row)).join('') + '</tbody></table>';
+  const sectionHead = (text: string, pageBreak = false) =>
+    '<div style="' + (pageBreak ? 'break-before:page;page-break-before:always;' : '') + 'display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:13.5px;font-weight:700;color:#12293b"><span style="width:3.5px;height:13px;background:#1b3f8b;display:inline-block;border-radius:1px"></span>' + escape(text) + '</div>';
+  const footerLines = [htmlFootBrand, ...detailFoot];
+  const html = '<meta charset="utf-8"><style>' + css + '</style><div class="brandbar"></div>'
+    + '<header><div class="brand">' + logoImgHtml + '<span class="brand-sub">' + escape(brandSub) + '</span></div><div class="meta">' + escape(metaRight) + '</div></header>'
+    + '<h1>' + escape(title) + '</h1>' + kpiHtml
+    + '<p class="lead">' + paragraph(lead) + '</p>'
+    + (longLayout
+      ? sectionHead(english ? 'Highlighted Market Comparison' : '重点标的横向对照')
+        + chartHtml
+        + '<section>' + paragraph(tail) + '</section>'
+        + sectionHead(english ? `Complete Candidate Schedule (${rows.length})` : `完整候选楼宇明细（共 ${rows.length} 栋）`, true)
+        + tableHtml
+      : tableHtml + chartHtml + '<section>' + paragraph(tail) + '</section>')
+    + '<footer>' + footerLines.map(line => '<div>' + paragraph(line) + '</div>').join('') + '</footer>';
   if (client && english && han.test(html)) throw new Error('BRIEF_LANGUAGE_MISMATCH');
   return {
     html,
-    text: [brand, title, lead, ...[header, ...body].map(r => r.join('    ')), tail, ...foot],
-    layout: { brand, dateStamp, editionLabel, title, lead: plain(lead), header, body, numeric, tail: plain(tail), foot: foot.map(plain), chartBytes: image?.bytes, english },
+    text: [brand, title, lead, ...[header, ...body].map(r => r.join('    ')), tail, ...rawFoot],
+    layout: {
+      brand, brandSub, dateStamp, metaRight, scopeTags, title, kpis, lead: plain(lead),
+      header, body, numeric, tail: plain(tail), foot: detailFoot.map(plain),
+      chartBytes: image?.bytes, logoBytes, english,
+    },
   };
 }
 
-type BriefPdfLayout = Awaited<ReturnType<typeof briefPdfHtml>>['layout'];
+type BriefPdfLayout = {
+  brand: string; brandSub: string; dateStamp: string; metaRight: string; scopeTags: string[];
+  title: string; kpis: BriefKpi[]; lead: string; header: string[]; body: string[][];
+  numeric: boolean[]; tail: string; foot: string[];
+  chartBytes?: Uint8Array; logoBytes: Uint8Array | null; english: boolean;
+};
 
 async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
   const { PDFDocument, rgb } = await import('pdf-lib');
   const { randomInt } = await import('node:crypto');
-  const { readFile } = await import('node:fs/promises');
   const rawFontkit = (await import('@pdf-lib/fontkit')).default;
   const paddedFontkit = {
     create(bytes: Uint8Array, postscriptName?: string) {
@@ -211,27 +301,33 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
   const prefix = Array.from({ length: 6 }, () => String.fromCharCode(65 + randomInt(26))).join('');
   const fontBytes = await readFile(path.join(process.cwd(), 'private/chart-fonts/NotoSansSC-PdfRegular.ttf'));
   const font = await doc.embedFont(fontBytes, { subset: true, customName: `${prefix}+NotoSansSC-Regular` });
+  const logoImage = layout.logoBytes ? await doc.embedPng(layout.logoBytes).catch(() => null) : null;
 
   const pageWidth = 595.28;
   const pageHeight = 841.89;
-  const marginX = 40;
-  const marginTop = 44;
-  const footerHeight = 46;
+  const marginX = 38;
+  const marginTop = 34;
+  const footerHeight = 42;
   const contentWidth = pageWidth - marginX * 2;
   const minY = footerHeight + 12;
 
-  const cNavy = rgb(22 / 255, 58 / 255, 84 / 255);
+  const cColliersBlue = rgb(27 / 255, 63 / 255, 139 / 255);
+  const cRibbonGold = rgb(246 / 255, 196 / 255, 0);
+  const cRibbonCyan = rgb(28 / 255, 167 / 255, 225 / 255);
+  const cRibbonRed = rgb(229 / 255, 37 / 255, 40 / 255);
+  const cNavy = rgb(18 / 255, 41 / 255, 59 / 255);
   const cBrand = rgb(27 / 255, 82 / 255, 117 / 255);
   const cInk = rgb(27 / 255, 44 / 255, 56 / 255);
-  const cMuted = rgb(85 / 255, 109 / 255, 125 / 255);
-  const cLine = rgb(208 / 255, 220 / 255, 227 / 255);
-  const cHeaderRule = rgb(63 / 255, 95 / 255, 115 / 255);
-  const cLeadBg = rgb(239 / 255, 245 / 255, 248 / 255);
-  const cThBg = rgb(229 / 255, 239 / 255, 244 / 255);
-  const cRowAlt = rgb(248 / 255, 251 / 255, 252 / 255);
+  const cMuted = rgb(88 / 255, 110 / 255, 126 / 255);
+  const cLine = rgb(210 / 255, 222 / 255, 230 / 255);
+  const cHeaderRule = rgb(68 / 255, 100 / 255, 120 / 255);
+  const cKpiBg = rgb(245 / 255, 248 / 255, 250 / 255);
+  const cLeadBg = rgb(241 / 255, 246 / 255, 249 / 255);
+  const cThBg = rgb(235 / 255, 242 / 255, 246 / 255);
+  const cRowAlt = rgb(249 / 255, 252 / 255, 253 / 255);
   const cTailBg = rgb(238 / 255, 245 / 255, 241 / 255);
-  const cTailBorder = rgb(207 / 255, 224 / 255, 215 / 255);
-  const cTailInk = rgb(28 / 255, 61 / 255, 49 / 255);
+  const cTailBorder = rgb(204 / 255, 222 / 255, 213 / 255);
+  const cTailInk = rgb(26 / 255, 62 / 255, 49 / 255);
   const cWhite = rgb(1, 1, 1);
 
   const measure = (text: string, size: number) => {
@@ -239,6 +335,7 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     catch { return text.length * size * 0.6; }
   };
   const safeText = (text: string) => text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\t/g, '  ');
+  const noLineStart = /^[\])）】》」』、，。；：！？.,;:!?%]$/;
   const wrap = (raw: string, maxWidth: number, size: number) => {
     const out: string[] = [];
     for (const para of safeText(raw).split('\n')) {
@@ -247,8 +344,14 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
       let line = '';
       for (const ch of trimmed) {
         if (line && measure(line + ch, size) > maxWidth) {
-          out.push(line);
-          line = ch;
+          if (noLineStart.test(ch) && line.length > 1) {
+            const carry = line.slice(-1);
+            out.push(line.slice(0, -1));
+            line = carry + ch;
+          } else {
+            out.push(line);
+            line = ch;
+          }
         } else {
           line += ch;
         }
@@ -266,62 +369,79 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     page = doc.addPage([pageWidth, pageHeight]);
     pages.push(page);
     y = pageHeight - marginTop;
-    // Top navy accent bar
-    page.drawRectangle({ x: marginX, y: y + 10, width: contentWidth, height: 2.5, color: cNavy });
-    // Brand header row
-    page.drawText(safeText(layout.brand), { x: marginX, y: y - 4, size: 9.5, font, color: cBrand });
-    const metaRight = safeText(`${layout.dateStamp} · ${layout.editionLabel}`);
-    const metaWidth = measure(metaRight, 8.5);
-    page.drawText(metaRight, { x: pageWidth - marginX - metaWidth, y: y - 4, size: 8.5, font, color: cMuted });
-    page.drawLine({ start: { x: marginX, y: y - 12 }, end: { x: pageWidth - marginX, y: y - 12 }, thickness: 0.75, color: cLine });
-    y -= first ? 30 : 24;
+    // Signature Colliers 4-color top accent stripe across full width
+    const stripeY = pageHeight - 4;
+    page.drawRectangle({ x: 0, y: stripeY, width: pageWidth * 0.78, height: 4, color: cColliersBlue });
+    page.drawRectangle({ x: pageWidth * 0.78, y: stripeY, width: pageWidth * 0.08, height: 4, color: cRibbonGold });
+    page.drawRectangle({ x: pageWidth * 0.86, y: stripeY, width: pageWidth * 0.07, height: 4, color: cRibbonCyan });
+    page.drawRectangle({ x: pageWidth * 0.93, y: stripeY, width: pageWidth * 0.07, height: 4, color: cRibbonRed });
+
+    // Brand header row with authentic Colliers PNG logo
+    const logoH = first ? 22 : 18;
+    let textX = marginX;
+    if (logoImage) {
+      const logoW = (logoImage.width / logoImage.height) * logoH;
+      page.drawImage(logoImage, { x: marginX, y: y - logoH + 6, width: logoW, height: logoH });
+      textX = marginX + logoW + 10;
+      page.drawLine({ start: { x: textX - 5, y: y - logoH + 9 }, end: { x: textX - 5, y: y + 3 }, thickness: 0.75, color: cLine });
+      page.drawText(safeText(layout.brandSub), { x: textX, y: y - logoH + 12, size: 8.8, font, color: cMuted });
+    } else {
+      page.drawText(safeText(layout.brand), { x: marginX, y: y - 8, size: 9.5, font, color: cBrand });
+    }
+    const metaRight = safeText(layout.metaRight);
+    const metaWidth = measure(metaRight, 8.2);
+    page.drawText(metaRight, { x: pageWidth - marginX - metaWidth, y: y - logoH + 12, size: 8.2, font, color: cMuted });
+    const ruleY = y - logoH - 2;
+    page.drawLine({ start: { x: marginX, y: ruleY }, end: { x: pageWidth - marginX, y: ruleY }, thickness: 0.75, color: cLine });
+    y = ruleY - (first ? 20 : 16);
   };
 
   const ensureSpace = (needed: number) => {
     if (y - needed < minY) startPage(false);
   };
 
-  startPage(true);
-
-  // Report title
-  const titleLines = wrap(layout.title, contentWidth, 16.5);
-  for (const line of titleLines) {
+  const drawSectionHeading = (label: string) => {
     ensureSpace(24);
-    page.drawText(line, { x: marginX, y: y - 15, size: 16.5, font, color: cNavy });
-    y -= 23;
-  }
-  y -= 6;
+    page.drawRectangle({ x: marginX, y: y - 9, width: 3.5, height: 10, color: cColliersBlue });
+    page.drawText(safeText(label), { x: marginX + 9, y: y - 8.5, size: 10.5, font, color: cNavy });
+    y -= 18;
+  };
 
-  // Executive lead callout
-  if (layout.lead) {
-    const leadLines = wrap(layout.lead, contentWidth - 28, 10);
-    const boxHeight = leadLines.length * 15.5 + 20;
-    ensureSpace(boxHeight + 8);
-    page.drawRectangle({ x: marginX, y: y - boxHeight, width: contentWidth, height: boxHeight, color: cLeadBg, borderColor: cLine, borderWidth: 0.75 });
-    let ty = y - 19;
-    for (const line of leadLines) {
-      if (line) page.drawText(line, { x: marginX + 14, y: ty, size: 10, font, color: cInk });
-      ty -= 15.5;
+  const drawChartBlock = async (maxChartH: number) => {
+    if (!layout.chartBytes || layout.chartBytes.length === 0) return;
+    try {
+      const png = await doc.embedPng(layout.chartBytes);
+      const maxChartW = contentWidth - 16;
+      const scale = Math.min(maxChartW / png.width, maxChartH / png.height, 1);
+      const drawW = png.width * scale;
+      const drawH = png.height * scale;
+      const frameH = drawH + 16;
+      ensureSpace(frameH + 10);
+      page.drawRectangle({ x: marginX, y: y - frameH, width: contentWidth, height: frameH, color: cWhite, borderColor: cLine, borderWidth: 0.75 });
+      page.drawImage(png, { x: marginX + (contentWidth - drawW) / 2, y: y - frameH + 8, width: drawW, height: drawH });
+      y -= frameH + 14;
+    } catch {
+      // Skip malformed image bytes while keeping the rest of the brief intact.
     }
-    y -= boxHeight + 14;
-  }
+  };
 
-  // Commercial table with proportional widths and multi-page header repeat
-  if (layout.header.length && layout.body.length) {
+  const drawTableBlock = () => {
+    if (!layout.header.length || !layout.body.length) return;
     const colCount = layout.header.length;
     const weights = layout.header.map((head, idx) => {
-      if (idx === 0) return colCount <= 3 ? 2.1 : 2.4;
-      if (layout.numeric[idx]) return 1.15;
+      if (idx === 0) return colCount <= 3 ? 2.2 : 2.9;
+      if (layout.numeric[idx]) return Math.max(1.35, Math.min(1.85, head.length / 8));
       const sampleLen = Math.max(head.length, ...layout.body.slice(0, 8).map(r => (r[idx] ?? '').length));
-      return Math.min(2.2, Math.max(1.0, sampleLen / 10));
+      return Math.min(1.6, Math.max(0.85, sampleLen / 7.5));
     });
     const weightSum = weights.reduce((a, b) => a + b, 0);
     const colWidths = weights.map(w => (contentWidth * w) / weightSum);
-    const cellPadX = 6;
-    const cellPadY = 6;
-    const thSize = 8.5;
-    const tdSize = 8.8;
-    const lineH = 12.8;
+    const compact = layout.body.length > 10;
+    const cellPadX = 5.5;
+    const cellPadY = compact ? 4.8 : 6;
+    const thSize = 8.3;
+    const tdSize = compact ? 8.3 : 8.8;
+    const lineH = compact ? 11.8 : 12.8;
 
     const measureRow = (cells: string[], size: number) => {
       const wrapped = cells.map((cell, i) => wrap(cell || '—', Math.max(24, colWidths[i] - cellPadX * 2), size));
@@ -335,7 +455,7 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
       page.drawRectangle({ x: marginX, y: y - headerMeasured.height, width: contentWidth, height: headerMeasured.height, color: cThBg });
       let x = marginX;
       headerMeasured.wrapped.forEach((lines, i) => {
-        let ty = y - cellPadY - thSize - 1;
+        let ty = y - cellPadY - thSize - 0.5;
         for (const line of lines) {
           const w = measure(line, thSize);
           const tx = layout.numeric[i] ? x + colWidths[i] - cellPadX - w : x + cellPadX;
@@ -359,7 +479,7 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
       page.drawRectangle({ x: marginX, y: y - measured.height, width: contentWidth, height: measured.height, color: rowIdx % 2 === 1 ? cRowAlt : cWhite });
       let x = marginX;
       measured.wrapped.forEach((lines, i) => {
-        let ty = y - cellPadY - tdSize - 1;
+        let ty = y - cellPadY - tdSize - 0.5;
         for (const line of lines) {
           const w = measure(line, tdSize);
           const tx = layout.numeric[i] ? x + colWidths[i] - cellPadX - w : x + cellPadX;
@@ -368,67 +488,107 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
         }
         x += colWidths[i];
       });
-      page.drawLine({ start: { x: marginX, y: y - measured.height }, end: { x: pageWidth - marginX, y: y - measured.height }, thickness: 0.5, color: cLine });
+      page.drawLine({ start: { x: marginX, y: y - measured.height }, end: { x: pageWidth - marginX, y: y - measured.height }, thickness: 0.45, color: cLine });
       y -= measured.height;
     });
-    y -= 14;
-  }
+    y -= 12;
+  };
 
-  // Embedded commercial chart PNG (rendered via resvg, no Chrome needed)
-  if (layout.chartBytes && layout.chartBytes.length > 0) {
-    try {
-      const png = await doc.embedPng(layout.chartBytes);
-      const maxChartW = contentWidth - 16;
-      const maxChartH = 240;
-      const scale = Math.min(maxChartW / png.width, maxChartH / png.height, 1);
-      const drawW = png.width * scale;
-      const drawH = png.height * scale;
-      const frameH = drawH + 16;
-      ensureSpace(frameH + 10);
-      page.drawRectangle({ x: marginX, y: y - frameH, width: contentWidth, height: frameH, color: cWhite, borderColor: cLine, borderWidth: 0.75 });
-      page.drawImage(png, { x: marginX + (contentWidth - drawW) / 2, y: y - frameH + 8, width: drawW, height: drawH });
-      y -= frameH + 14;
-    } catch {
-      // Skip malformed image bytes while keeping the rest of the brief intact.
-    }
-  }
-
-  // Advisory takeaway callout
-  if (layout.tail) {
-    const tailLines = wrap(layout.tail, contentWidth - 28, 9.5);
-    const boxH = tailLines.length * 14.8 + 20;
-    ensureSpace(boxH + 10);
+  const drawTakeaway = () => {
+    if (!layout.tail) return;
+    const tailLines = wrap(layout.tail, contentWidth - 28, 9.2);
+    const boxH = tailLines.length * 14.2 + 18;
+    ensureSpace(boxH + 8);
     page.drawRectangle({ x: marginX, y: y - boxH, width: contentWidth, height: boxH, color: cTailBg, borderColor: cTailBorder, borderWidth: 0.75 });
-    let ty = y - 18.5;
+    let ty = y - 17;
     for (const line of tailLines) {
-      if (line) page.drawText(line, { x: marginX + 14, y: ty, size: 9.5, font, color: cTailInk });
+      if (line) page.drawText(line, { x: marginX + 14, y: ty, size: 9.2, font, color: cTailInk });
+      ty -= 14.2;
+    }
+    y -= boxH + 10;
+  };
+
+  startPage(true);
+
+  // Report title
+  const titleLines = wrap(layout.title, contentWidth, 16.5);
+  for (const line of titleLines) {
+    ensureSpace(24);
+    page.drawText(line, { x: marginX, y: y - 14, size: 16.5, font, color: cNavy });
+    y -= 22;
+  }
+  y -= 4;
+
+  // Executive KPI Strip (up to 4 institutional summary cards)
+  if (layout.kpis.length >= 2) {
+    const gap = 8;
+    const cardW = (contentWidth - gap * (layout.kpis.length - 1)) / layout.kpis.length;
+    const cardH = 52;
+    ensureSpace(cardH + 10);
+    layout.kpis.forEach((kpi, idx) => {
+      const cx = marginX + idx * (cardW + gap);
+      page.drawRectangle({ x: cx, y: y - cardH, width: cardW, height: cardH, color: cKpiBg, borderColor: cLine, borderWidth: 0.75 });
+      page.drawText(safeText(kpi.label), { x: cx + 9, y: y - 14, size: 7.8, font, color: cMuted });
+      page.drawText(safeText(kpi.value), { x: cx + 9, y: y - 31, size: 12, font, color: cNavy });
+      if (kpi.sub) {
+        const subText = wrap(kpi.sub, cardW - 16, 7.2)[0] ?? '';
+        page.drawText(subText, { x: cx + 9, y: y - 44, size: 7.2, font, color: cMuted });
+      }
+    });
+    y -= cardH + 12;
+  }
+
+  // Executive lead callout
+  if (layout.lead) {
+    const leadLines = wrap(layout.lead, contentWidth - 28, 9.6);
+    const boxHeight = leadLines.length * 14.8 + 18;
+    ensureSpace(boxHeight + 8);
+    page.drawRectangle({ x: marginX, y: y - boxHeight, width: contentWidth, height: boxHeight, color: cLeadBg, borderColor: cLine, borderWidth: 0.75 });
+    let ty = y - 17.5;
+    for (const line of leadLines) {
+      if (line) page.drawText(line, { x: marginX + 14, y: ty, size: 9.6, font, color: cInk });
       ty -= 14.8;
     }
-    y -= boxH + 12;
+    y -= boxHeight + 14;
   }
 
-  // Footnotes section
+  // Long shortlist (> 8 rows): Page 1 = Executive Overview + Chart + Takeaway; Page 2 = Full Schedule Table
+  if (layout.body.length > 8 && layout.chartBytes && layout.chartBytes.length > 0) {
+    drawSectionHeading(layout.english ? 'Highlighted Market Comparison' : '重点标的横向对照');
+    await drawChartBlock(290);
+    drawTakeaway();
+    startPage(false);
+    drawSectionHeading(layout.english ? `Complete Candidate Schedule (${layout.body.length})` : `完整候选楼宇明细（共 ${layout.body.length} 栋）`);
+    drawTableBlock();
+  } else {
+    drawTableBlock();
+    await drawChartBlock(215);
+    drawTakeaway();
+  }
+
+  // Remaining detailed footnotes (only when non-empty; short period/scope tags already live in header & footer)
   if (layout.foot.length) {
-    const footLines = layout.foot.flatMap(item => wrap(item, contentWidth, 8.2));
-    const needed = footLines.length * 12 + 8;
+    const footLines = layout.foot.flatMap(item => wrap(item, contentWidth, 8));
+    const needed = footLines.length * 11.5 + 6;
     ensureSpace(needed);
     for (const line of footLines) {
-      if (line) page.drawText(line, { x: marginX, y: y - 9, size: 8.2, font, color: cMuted });
-      y -= 12;
+      if (line) page.drawText(line, { x: marginX, y: y - 8.5, size: 8, font, color: cMuted });
+      y -= 11.5;
     }
   }
 
-  // Footer with page numbers across all pages
+  // Footer with scope metadata & page numbers across all pages
   const totalPages = pages.length;
+  const scopeText = layout.scopeTags.length ? layout.scopeTags.join(' · ') + ' · ' : '';
   const footLeft = safeText(layout.english
-    ? 'Colliers Beijing Advisory · Figures subject to landlord written confirmation'
-    : '高力国际北京商办顾问 · 数据口径供参考，具体实盘以业主书面确认为准');
+    ? `Colliers Beijing Advisory · ${scopeText}Figures subject to landlord written confirmation`
+    : `Colliers Beijing · 高力国际北京商办顾问 · ${scopeText}具体实盘以业主书面确认为准`);
   pages.forEach((p, idx) => {
     p.drawLine({ start: { x: marginX, y: footerHeight }, end: { x: pageWidth - marginX, y: footerHeight }, thickness: 0.6, color: cLine });
-    p.drawText(footLeft, { x: marginX, y: footerHeight - 14, size: 8, font, color: cMuted });
+    p.drawText(footLeft, { x: marginX, y: footerHeight - 13, size: 7.8, font, color: cMuted });
     const pageLabel = layout.english ? `Page ${idx + 1} / ${totalPages}` : `第 ${idx + 1} / ${totalPages} 页`;
-    const lw = measure(pageLabel, 8);
-    p.drawText(pageLabel, { x: pageWidth - marginX - lw, y: footerHeight - 14, size: 8, font, color: cMuted });
+    const lw = measure(pageLabel, 7.8);
+    p.drawText(pageLabel, { x: pageWidth - marginX - lw, y: footerHeight - 13, size: 7.8, font, color: cMuted });
   });
 
   return doc.save();
