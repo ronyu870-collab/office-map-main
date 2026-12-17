@@ -1,11 +1,11 @@
 'use client'
 
 import * as React from 'react'
-import { KeyRound, LogOut, Plus, RefreshCw, ScanEye, Search, ShieldAlert, ShieldCheck, Users, X } from 'lucide-react'
+import { ArrowLeft, KeyRound, LogOut, Plus, RefreshCw, ScanEye, Search, ShieldCheck, Users, X } from 'lucide-react'
 
 import { useAdminEditProtection } from './AdminEditProtection'
 import { UserProfileHeader } from './UserProfileHeader'
-import { ProfileSection, UserActivityOverview } from './UserActivityOverview'
+import { ProfileSection, UserPermissionsCard, UserRecentActivityCard } from './UserActivityOverview'
 import { UserAssignmentsSection } from './UserAssignmentsSection'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Badge, Button, Dialog, EmptyState, ErrorState, Input, LoadingState } from '@/src/components/ui'
@@ -152,9 +152,9 @@ function formatRelativeDays(value: string | null) {
   const days = Math.floor((Date.now() - ms) / 86_400_000)
   if (days <= 0) return '今天'
   if (days === 1) return '昨天'
-  if (days < 30) return `${days} 天前`
-  if (days < 365) return `${Math.floor(days / 30)} 个月前`
-  return `${Math.floor(days / 365)} 年前`
+  if (days < 30) return `${days}天前`
+  if (days < 365) return `${Math.floor(days / 30)}个月前`
+  return `${Math.floor(days / 365)}年前`
 }
 
 async function createUser(form: UserForm): Promise<CreateUserResult> {
@@ -190,7 +190,7 @@ function Field({
 }) {
   const isPhone = field === 'phone'
   return (
-    <label className="block text-sm font-medium text-slate-700">
+    <label className="block text-xs font-medium text-slate-700">
       {label}
       <Input
         required={required}
@@ -201,7 +201,7 @@ function Field({
         maxLength={isPhone ? 11 : undefined}
         value={form[field]}
         onChange={(event) => setForm((current) => ({ ...current, [field]: event.target.value }))}
-        className="mt-1.5 bg-white"
+        className="mt-1 h-9 bg-white text-sm"
       />
     </label>
   )
@@ -215,12 +215,12 @@ function RoleField({
   setForm: React.Dispatch<React.SetStateAction<UserForm>>
 }) {
   return (
-    <label className="block text-sm font-medium text-slate-700">
+    <label className="block text-xs font-medium text-slate-700">
       角色
       <select
         value={form.role}
         onChange={(event) => setForm((current) => ({ ...current, role: event.target.value as UserRole }))}
-        className="mt-1.5 h-10 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-3 text-sm text-slate-900 outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+        className="mt-1 h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-2.5 text-sm text-slate-900 outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
       >
         <option value="viewer">查看用户</option>
         <option value="editor">编辑用户</option>
@@ -240,8 +240,8 @@ function GenderField({
   const current = normalizeGenderValue(form.gender)
   return (
     <fieldset className="block">
-      <legend className="text-sm font-medium text-slate-700">性别</legend>
-      <div className="mt-1.5 grid h-10 grid-cols-3 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-slate-50 p-0.5">
+      <legend className="text-xs font-medium text-slate-700">性别</legend>
+      <div className="mt-1 grid h-9 grid-cols-3 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-slate-50 p-0.5">
         {GENDER_OPTIONS.map(option => {
           const active = current === option.value
           return (
@@ -250,7 +250,7 @@ function GenderField({
               type="button"
               aria-pressed={active}
               onClick={() => setForm(state => ({ ...state, gender: option.value }))}
-              className={`rounded-[calc(var(--cd-radius-md)-2px)] text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
+              className={`rounded-[calc(var(--cd-radius-md)-2px)] text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
                 active
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -658,35 +658,33 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
 
   const statusTabs: Array<{ id: StatusFilter; label: string; count: number; show?: boolean }> = [
     { id: 'all', label: '全部', count: summary.total },
-    { id: 'active', label: '正常在职', count: summary.active },
+    { id: 'active', label: '在职', count: summary.active },
     { id: 'disabled', label: '已停用', count: summary.disabled },
     { id: 'offboarded', label: '已离职', count: summary.offboarded },
-    { id: 'dormant', label: statusFilter === 'dormant' ? '超180天未登录 · 取消筛选' : '超180天未登录', count: summary.dormant },
-    { id: 'pending_password', label: '待首次改密', count: summary.pendingPassword, show: summary.pendingPassword > 0 || statusFilter === 'pending_password' },
+    { id: 'dormant', label: statusFilter === 'dormant' ? '超180天未登录 · 取消筛选' : '超180天', count: summary.dormant },
+    { id: 'pending_password', label: '待改密', count: summary.pendingPassword, show: summary.pendingPassword > 0 || statusFilter === 'pending_password' },
   ]
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col gap-3.5 p-4 sm:p-5">
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 p-3.5 sm:px-5 sm:py-4">
       {!selected && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl border border-[var(--cd-color-border)] bg-slate-100/80 p-1" role="tablist" aria-label="用户与权限视图">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--cd-color-border)] bg-slate-100/80 p-0.5" role="tablist" aria-label="用户与权限视图">
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'directory'}
               onClick={() => setActiveTab('directory')}
-              className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium transition ${
                 activeTab === 'directory'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Users size={15} aria-hidden="true" />
+              <Users size={14} aria-hidden="true" />
               人员目录
               {!loading && !error && (
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700 tabular-nums">
-                  {rows.length}
-                </span>
+                <span className="text-xs font-normal text-slate-500 tabular-nums">{rows.length}</span>
               )}
             </button>
             {canManage && (
@@ -695,15 +693,15 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                 role="tab"
                 aria-selected={activeTab === 'permissions'}
                 onClick={() => setActiveTab('permissions')}
-                className={`inline-flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition ${
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm font-medium transition ${
                   activeTab === 'permissions'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <ShieldCheck size={15} aria-hidden="true" />
+                <ShieldCheck size={14} aria-hidden="true" />
                 角色权限规则
-                <span className="hidden rounded-full bg-[#003e7e]/8 px-2 py-0.5 text-xs font-normal text-[#003e7e] sm:inline">
+                <span className="hidden rounded bg-[#003e7e]/8 px-1.5 py-0.5 text-xs font-normal text-[#003e7e] sm:inline">
                   {aiSummaryLabel}
                 </span>
               </button>
@@ -711,13 +709,13 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
           </div>
 
           {activeTab === 'directory' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant="secondary" onClick={() => void fetchUsers()} disabled={loading || Boolean(busy)}>
-                <RefreshCw size={14} aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => void fetchUsers()} disabled={loading || Boolean(busy)}>
+                <RefreshCw size={13} aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
                 {loading ? '加载中…' : '刷新'}
               </Button>
-              <Button type="button" disabled={Boolean(busy)} onClick={openCreate}>
-                <Plus size={15} aria-hidden="true" />
+              <Button type="button" size="sm" disabled={Boolean(busy)} onClick={openCreate}>
+                <Plus size={14} aria-hidden="true" />
                 新增用户
               </Button>
             </div>
@@ -728,7 +726,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       {notice && (
         <div
           role="status"
-          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm ${
+          className={`flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2 text-sm ${
             notice.success
               ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800'
               : 'border-red-200 bg-red-50/90 text-red-800'
@@ -739,7 +737,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
             type="button"
             aria-label="关闭提示"
             onClick={() => setNotice(null)}
-            className="rounded p-1 opacity-70 transition hover:opacity-100"
+            className="rounded p-0.5 opacity-70 transition hover:opacity-100"
           >
             <X size={14} aria-hidden="true" />
           </button>
@@ -747,339 +745,95 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
       )}
 
       {!selected && activeTab === 'permissions' ? (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+        <div className="min-h-0 flex-1 overflow-y-auto pb-2">
           <RolePermissionPanel />
         </div>
-      ) : (
-        <>
-          {!selected && (
-            <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] p-3.5">
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按账号状态筛选">
-                {statusTabs.filter(item => item.show !== false).map(item => {
-                  const active = statusFilter === item.id
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setStatusFilter(current => item.id === 'dormant' && current === 'dormant' ? 'all' : item.id)}
-                      className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-3 py-1 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
-                        active
-                          ? 'border-[#003e7e] bg-[#003e7e] text-white'
-                          : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-slate-300 hover:bg-slate-100/70'
-                      }`}
-                    >
-                      <span>{item.label}</span>
-                      {!loading && !error && (
-                        <span className={`tabular-nums text-xs ${active ? 'text-white/85' : 'text-slate-500'}`}>
-                          {item.count}
-                        </span>
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
-
-              <div className="flex flex-col gap-2.5 border-t border-slate-100 pt-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2.5">
-                  <label ref={directorySearch} className="relative w-full min-w-0 sm:w-auto sm:min-w-[240px] sm:max-w-sm sm:flex-1">
-                    <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                    <Input
-                      value={search}
-                      onChange={(event) => changeSearch(event.target.value)}
-                      placeholder="搜索姓名、邮箱、电话、职位或角色"
-                      className="bg-slate-50/70 pl-9 focus:bg-white"
-                    />
-                  </label>
-
-                  <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:gap-2.5">
-                    <select
-                      aria-label="按角色筛选"
-                      value={roleFilter}
-                      onChange={event => setRoleFilter(event.target.value as RoleFilter)}
-                      className="h-9 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-3 pr-7 text-sm text-slate-700 outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
-                    >
-                      <option value="all">全部角色</option>
-                      <option value="admin">管理员</option>
-                      <option value="editor">编辑用户</option>
-                      <option value="viewer">查看用户</option>
-                    </select>
-
-                    <select
-                      aria-label="排序方式"
-                      value={sortBy}
-                      onChange={event => setSortBy(event.target.value as SortKey)}
-                      className="h-9 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white pl-3 pr-7 text-sm text-slate-700 outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
-                    >
-                      <option value="default">默认排序</option>
-                      <option value="last_login_desc">最近登录（新到旧）</option>
-                      <option value="last_login_asc">最近登录（旧到新）</option>
-                      <option value="buildings_desc">负责楼宇（多到少）</option>
-                      <option value="name_asc">按姓名排序</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 text-xs text-slate-600">
-                  {!loading && !error && (
-                    <span className="tabular-nums">
-                      显示 <strong className="font-semibold text-slate-900">{visibleRows.length}</strong> / {rows.length} 名用户
-                    </span>
-                  )}
-                  {hasActiveFilters && (
-                    <button
-                      type="button"
-                      onClick={resetAllFilters}
-                      className="rounded-md px-2 py-1 text-xs font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)]"
-                    >
-                      重置筛选
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {!loading && !error && assignmentState.status === 'failed' && (
-            <div className="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-sm text-amber-900" role="status">
-              <span>负责楼宇统计暂时加载失败</span>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void fetchAssignmentCounts()}>重试统计</Button>
-            </div>
-          )}
-
-          <div className="flex min-h-0 min-w-0 flex-1 gap-4">
-            <div
-              className={`min-h-0 overflow-hidden rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] ${
-                selected ? 'flex w-64 shrink-0 flex-col max-md:hidden lg:w-72' : 'flex w-full flex-col'
-              }`}
+      ) : selected ? (
+        <article
+          ref={profile}
+          tabIndex={-1}
+          aria-labelledby="selected-user-name"
+          onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) closeManager() }}
+          className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 outline-none"
+        >
+          {/* 单行紧凑顶栏：返回列表 + 快速切换同事（彻底去掉双侧边栏套娃） */}
+          <div className="flex shrink-0 items-center gap-2 rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2">
+            <button
+              type="button"
+              onClick={closeManager}
+              disabled={Boolean(busy)}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--cd-color-brand)] transition hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]"
             >
-              {selected && (
-                <div className="shrink-0 border-b border-slate-100 p-3">
-                  <label className="relative block">
-                    <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                    <Input
-                      value={search}
-                      onChange={event => changeSearch(event.target.value)}
-                      placeholder="快速切换用户…"
-                      aria-label="快速切换用户"
-                      className="bg-slate-50/80 pl-8 text-sm focus:bg-white"
+              <ArrowLeft size={14} aria-hidden="true" />
+              返回用户列表
+            </button>
+            <span className="h-4 w-px shrink-0 bg-slate-200 max-sm:hidden" aria-hidden="true" />
+            <label className="relative hidden w-36 shrink-0 sm:block">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                value={search}
+                onChange={event => changeSearch(event.target.value)}
+                placeholder="快速切人…"
+                aria-label="快速切换用户"
+                className="h-8 w-full rounded-md border border-slate-200 bg-slate-50/70 pl-7 pr-2 text-xs text-slate-800 outline-none focus:border-[var(--cd-color-brand)] focus:bg-white"
+              />
+            </label>
+            <div className="hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 sm:flex" role="navigation" aria-label="切换用户">
+              {visibleRows.map(row => {
+                const active = row.user_id === selectedId
+                return (
+                  <button
+                    key={row.user_id}
+                    type="button"
+                    aria-current={active || undefined}
+                    disabled={Boolean(busy)}
+                    onClick={() => openManager(row)}
+                    className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
+                      active
+                        ? 'bg-[#003e7e] text-white'
+                        : row.disabled || row.is_offboarded
+                          ? 'bg-slate-100/80 text-slate-500 hover:bg-slate-200/70'
+                          : 'bg-slate-100/70 text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        active ? 'bg-white' : row.is_offboarded ? 'bg-rose-400' : row.disabled ? 'bg-slate-400' : 'bg-emerald-500'
+                      }`}
                     />
-                  </label>
-                  <p className="mt-2 text-xs tabular-nums text-slate-500">共 {visibleRows.length} 名用户</p>
-                </div>
-              )}
-
-              <div className="min-h-0 flex-1 overflow-auto">
-                {loading ? (
-                  <div className="p-6"><LoadingState label="正在加载用户列表" /></div>
-                ) : error ? (
-                  <div className="p-6"><ErrorState title="用户列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void fetchUsers()}>重试</Button>} /></div>
-                ) : visibleRows.length === 0 ? (
-                  <div className="p-6">
-                    <EmptyState
-                      title="没有找到匹配的用户"
-                      action={hasActiveFilters ? <Button variant="secondary" size="sm" onClick={resetAllFilters}>重置筛选条件</Button> : undefined}
-                    />
-                  </div>
-                ) : selected ? (
-                  <ul aria-label="切换用户" className="divide-y divide-slate-100">
-                    {visibleRows.map(row => {
-                      const active = row.user_id === selectedId
-                      const muted = row.disabled || row.is_offboarded
-                      return (
-                        <li key={row.user_id}>
-                          <button
-                            type="button"
-                            aria-current={active || undefined}
-                            disabled={Boolean(busy)}
-                            onClick={() => openManager(row)}
-                            className={`flex min-h-14 w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--cd-color-brand)] ${
-                              active
-                                ? 'bg-[#003e7e]/[0.08] text-[#003e7e]'
-                                : muted
-                                  ? 'bg-slate-50/50 text-slate-500 hover:bg-slate-100/70'
-                                  : 'text-slate-900 hover:bg-slate-50'
-                            }`}
-                          >
-                            <span className="min-w-0 flex-1">
-                              <span className={`block truncate font-semibold ${active ? 'text-[#003e7e]' : muted ? 'text-slate-600' : 'text-slate-900'}`}>
-                                {displayName(row)}
-                              </span>
-                              <span className="mt-0.5 block truncate text-xs text-slate-600">
-                                {getUserRoleLabel(row.role)}
-                                {row.is_offboarded ? ' · 已离职' : row.disabled ? ' · 已停用' : ''}
-                              </span>
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className={`h-2 w-2 shrink-0 rounded-full ${
-                                row.is_offboarded ? 'bg-rose-400' : row.disabled ? 'bg-slate-300' : 'bg-emerald-500'
-                              }`}
-                            />
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                ) : (
-                  <table className="block w-full border-collapse text-left text-sm md:table md:min-w-[980px]">
-                    <thead className="sticky top-0 z-10 hidden bg-slate-50/95 text-xs font-semibold text-slate-600 backdrop-blur-xs md:table-header-group">
-                      <tr>
-                        <th className="border-b border-slate-200 px-5 py-3">姓名与职位</th>
-                        <th className="border-b border-slate-200 px-4 py-3">状态</th>
-                        <th className="border-b border-slate-200 px-4 py-3">角色</th>
-                        <th className="border-b border-slate-200 px-4 py-3">联系方式</th>
-                        <th className="border-b border-slate-200 px-4 py-3">负责楼宇</th>
-                        <th className="border-b border-slate-200 px-4 py-3">最近登录</th>
-                        <th className="border-b border-slate-200 px-5 py-3 text-right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="block divide-y divide-slate-100 md:table-row-group">
-                      {visibleRows.map((row) => {
-                        const counts = assignmentState.status === 'ready' ? assignmentState.byUser.get(row.user_id) : undefined
-                        const stockCount = counts?.stock_assignment_count ?? 0
-                        const futureCount = counts?.future_assignment_count ?? 0
-                        const muted = row.disabled || row.is_offboarded
-                        const relativeLogin = formatRelativeDays(row.last_sign_in_at)
-                        const canQuickSimulate = Boolean(
-                          operator?.userId
-                          && operator.userId !== row.user_id
-                          && !row.disabled
-                          && !row.is_offboarded
-                          && row.role
-                          && !isImpersonating,
-                        )
-                        return (
-                          <tr
-                            key={row.user_id}
-                            className={`grid grid-cols-[auto_1fr_auto] items-center gap-x-2 px-3 py-2.5 transition md:table-row ${
-                              muted ? 'bg-slate-50/55 hover:bg-slate-100/60' : 'bg-white hover:bg-slate-50/80'
-                            }`}
-                          >
-                            <td className="col-span-2 min-w-0 break-words md:px-5 md:py-3.5">
-                              <div className={`font-medium ${muted ? 'text-slate-600' : 'text-slate-900'}`}>
-                                {displayName(row)}
-                              </div>
-                              {(row.full_name && row.chinese_name) || row.title ? (
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600">
-                                  {row.full_name && row.chinese_name && (
-                                    <span data-user-english-name>{row.full_name}</span>
-                                  )}
-                                  {row.title && (
-                                    <span className="text-slate-500">{row.full_name && row.chinese_name ? `· ${row.title}` : row.title}</span>
-                                  )}
-                                </div>
-                              ) : null}
-                              <details className="mt-1 text-sm text-slate-600 md:hidden">
-                                <summary className="min-h-11 cursor-pointer rounded-md py-3 font-medium text-[#003e7e] focus-visible:outline-2">详情</summary>
-                                <div className="space-y-1 pb-2 text-xs text-slate-600">
-                                  <p>{row.email || '—'}{row.phone ? ` · ${row.phone}` : ''}</p>
-                                  <p>负责楼宇 · {assignmentState.status === 'ready' ? `${stockCount} 栋存量 · ${futureCount} 项未来` : assignmentState.status === 'loading' ? '统计加载中…' : '—'}</p>
-                                  <p>最近登录 · {formatDateTime(row.last_sign_in_at)}</p>
-                                </div>
-                              </details>
-                            </td>
-                            <td className="row-start-2 md:px-4 md:py-3.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <Badge tone={row.is_offboarded ? 'danger' : row.disabled ? 'neutral' : 'success'}>
-                                  {row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'}
-                                </Badge>
-                                {row.must_change_password && !muted && (
-                                  <span className="inline-block rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-800">
-                                    待改密
-                                  </span>
-                                )}
-                                {row.isDormant && (
-                                  <span className="inline-block rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-950">
-                                    超180天未登录
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="row-start-2 md:px-4 md:py-3.5">
-                              <Badge tone={row.role === 'admin' ? 'brand' : 'neutral'}>
-                                {getUserRoleLabel(row.role)}
-                              </Badge>
-                            </td>
-                            <td className="hidden px-4 py-3.5 md:table-cell">
-                              <div className="text-sm text-slate-700">{row.email || '—'}</div>
-                              {row.phone && <div className="mt-0.5 text-xs tabular-nums text-slate-500">{row.phone}</div>}
-                            </td>
-                            <td className="hidden px-4 py-3.5 tabular-nums md:table-cell">
-                              {assignmentState.status === 'loading' ? (
-                                <span className="text-xs text-slate-500">统计加载中…</span>
-                              ) : assignmentState.status === 'failed' ? (
-                                <span className="text-slate-400">—</span>
-                              ) : stockCount === 0 && futureCount === 0 ? (
-                                <span className="text-xs text-slate-500">未分配</span>
-                              ) : (
-                                <div className="text-sm text-slate-700">
-                                  <span>{stockCount} 栋存量</span>
-                                  {futureCount > 0 && <span className="ml-1.5 text-xs text-slate-500">· {futureCount} 项未来</span>}
-                                </div>
-                              )}
-                            </td>
-                            <td className="hidden px-4 py-3.5 tabular-nums md:table-cell">
-                              <div className="text-sm text-slate-700">{formatDateTime(row.last_sign_in_at)}</div>
-                              {relativeLogin && <div className="mt-0.5 text-xs text-slate-500">{relativeLogin}</div>}
-                            </td>
-                            <td className="col-start-3 row-start-1 row-span-2 text-right md:px-5 md:py-3.5">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                {canQuickSimulate && (
-                                  <button
-                                    type="button"
-                                    title={`模拟 ${displayName(row)} 的视角`}
-                                    aria-label={`模拟 ${displayName(row)}`}
-                                    disabled={Boolean(busy) || Boolean(simulatingId)}
-                                    onClick={() => void simulate({ id: row.user_id, name: displayName(row), disabled: row.disabled })}
-                                    className="hidden h-8 w-8 items-center justify-center rounded-lg border border-transparent text-slate-500 transition hover:border-slate-200 hover:bg-slate-100 hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] disabled:opacity-50 md:inline-flex"
-                                  >
-                                    <ScanEye size={15} aria-hidden="true" />
-                                  </button>
-                                )}
-                                <Button type="button" variant="secondary" size="sm" className="min-h-11 md:min-h-8" onClick={() => openManager(row)}>
-                                  管理
-                                </Button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
+                    {displayName(row)}
+                  </button>
+                )
+              })}
             </div>
+          </div>
 
-            {selected && (
-              <article
-                ref={profile}
-                tabIndex={-1}
-                aria-labelledby="selected-user-name"
-                onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) closeManager() }}
-                className="min-w-0 flex-1 overflow-y-auto outline-none"
-              >
-                <div className="mx-auto max-w-[78rem] space-y-4 pb-6" key={selected.user_id}>
-                  <UserProfileHeader
-                    id={selected.user_id}
-                    name={displayName(selected)}
-                    englishName={selected.full_name}
-                    title={selected.title}
-                    email={selected.email}
-                    phone={selected.phone}
-                    role={selected.role}
-                    offboarded={selected.is_offboarded}
-                    disabled={selected.disabled}
-                    isDormant={selected.isDormant}
-                    mustChangePassword={selected.must_change_password}
-                    hasActiveSession={selected.has_active_session}
-                    lastLogin={formatDateTime(selected.last_sign_in_at)}
-                    createdAt={formatShortDate(selected.created_at)}
-                    operatorId={operator?.userId}
-                    busy={Boolean(busy)}
-                    onClose={closeManager}
-                  />
+          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" key={selected.user_id}>
+            <div className="space-y-3 pb-4">
+              <UserProfileHeader
+                id={selected.user_id}
+                name={displayName(selected)}
+                englishName={selected.full_name}
+                title={selected.title}
+                internalNumber={selected.internal_number}
+                email={selected.email}
+                phone={selected.phone}
+                role={selected.role}
+                offboarded={selected.is_offboarded}
+                disabled={selected.disabled}
+                isDormant={selected.isDormant}
+                mustChangePassword={selected.must_change_password}
+                hasActiveSession={selected.has_active_session}
+                lastLogin={formatDateTime(selected.last_sign_in_at)}
+                createdAt={formatShortDate(selected.created_at)}
+                operatorId={operator?.userId}
+                busy={Boolean(busy)}
+              />
 
+              {/* 主次清晰的双栏工作台：左栏管「资料 / 负责楼宇 / 近期操作」，右栏管「权限 / 账号安全」 */}
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-12 xl:items-start">
+                <div className="space-y-3 xl:col-span-7">
                   {!selected.is_offboarded && (
                     <ProfileSection
                       title="基本资料与角色"
@@ -1087,24 +841,24 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                       initialOpen={expandProfileOnOpen}
                     >
                       <form onSubmit={(event) => void saveProfile(event)}>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                          <Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} />
-                          <Field label="英文名" field="full_name" form={editForm} setForm={setEditForm} />
-                          <Field label="邮箱 *" field="email" form={editForm} setForm={setEditForm} required type="email" />
-                          <Field label="手机号 *" field="phone" form={editForm} setForm={setEditForm} required type="tel" />
-                          <GenderField form={editForm} setForm={setEditForm} />
-                          <Field label="职位" field="title" form={editForm} setForm={setEditForm} />
-                          <Field label="分机号" field="internal_number" form={editForm} setForm={setEditForm} />
-                          <RoleField form={editForm} setForm={setEditForm} />
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="lg:col-span-2"><Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} /></div>
+                          <div className="lg:col-span-3"><Field label="英文名" field="full_name" form={editForm} setForm={setEditForm} /></div>
+                          <div className="lg:col-span-4"><Field label="邮箱 *" field="email" form={editForm} setForm={setEditForm} required type="email" /></div>
+                          <div className="lg:col-span-3"><Field label="手机号 *" field="phone" form={editForm} setForm={setEditForm} required type="tel" /></div>
+                          <div className="lg:col-span-3"><GenderField form={editForm} setForm={setEditForm} /></div>
+                          <div className="lg:col-span-4"><Field label="职位" field="title" form={editForm} setForm={setEditForm} /></div>
+                          <div className="lg:col-span-2"><Field label="分机号" field="internal_number" form={editForm} setForm={setEditForm} /></div>
+                          <div className="lg:col-span-3"><RoleField form={editForm} setForm={setEditForm} /></div>
                         </div>
 
-                        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-                          <p className="text-xs text-slate-600">
+                        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                          <p className="text-xs text-slate-500">
                             {selected.role !== editForm.role
-                              ? `角色将从「${getUserRoleLabel(selected.role)}」变更为「${getUserRoleLabel(editForm.role)}」，下方权限一览已实时预览。`
-                              : '手机号作为登录校验凭据之一，请与本人常用号码保持一致。'}
+                              ? `角色将改为「${getUserRoleLabel(editForm.role)}」，右侧权限清单已实时预览。`
+                              : '手机号用于登录核验，修改后立即生效。'}
                           </p>
-                          <Button type="submit" disabled={Boolean(busy)}>
+                          <Button type="submit" size="sm" disabled={Boolean(busy)}>
                             {busy === 'profile'
                               ? '保存中…'
                               : selected.role !== editForm.role
@@ -1119,70 +873,73 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                   <UserAssignmentsSection userId={selected.user_id} revision={auditRevision} />
 
                   {operator && (
-                    <UserActivityOverview
+                    <UserRecentActivityCard
                       userId={selected.user_id}
+                      email={selected.email}
+                      revision={auditRevision}
+                    />
+                  )}
+                </div>
+
+                <div className="space-y-3 xl:col-span-5">
+                  {operator && (
+                    <UserPermissionsCard
                       role={selected.role}
                       previewRole={!selected.is_offboarded ? editForm.role : selected.role}
-                      email={selected.email}
-                      operatorId={operator.userId}
-                      sessionId={operator.sessionId}
-                      revision={auditRevision}
                     />
                   )}
 
                   {!selected.is_offboarded && (
                     <ProfileSection title="账号安全" initialOpen>
-                      <div className="space-y-4">
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                            <div className="text-xs text-slate-500">密码状态</div>
-                            <div className="mt-1 text-sm font-medium text-slate-900">
-                              {selected.must_change_password ? '待首次改密（临时密码）' : '已设置正式密码'}
-                            </div>
-                          </div>
-                          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                            <div className="text-xs text-slate-500">单设备会话</div>
-                            <div className="mt-1 text-sm font-medium text-slate-900">
-                              {selected.has_active_session ? '当前已登录' : '未登录或已下线'}
-                            </div>
-                          </div>
-                          <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5">
-                            <div className="text-xs text-slate-500">账号状态</div>
-                            <div className="mt-1 text-sm font-medium text-slate-900">
-                              {selected.disabled ? '已停用（可重新启用）' : '正常使用中'}
-                            </div>
-                          </div>
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                          <span>
+                            密码：<strong className="font-medium text-slate-900">{selected.must_change_password ? '待首次改密' : '正式密码'}</strong>
+                          </span>
+                          <span className="text-slate-300">|</span>
+                          <span>
+                            会话：<strong className="font-medium text-slate-900">{selected.has_active_session ? '当前在线' : '未登录'}</strong>
+                          </span>
+                          <span className="text-slate-300">|</span>
+                          <span>
+                            状态：<strong className="font-medium text-slate-900">{selected.disabled ? '已停用' : '正常'}</strong>
+                          </span>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <Button type="button" variant="secondary" onClick={() => void handleResetPassword()} disabled={Boolean(busy)}>
-                            <KeyRound size={15} aria-hidden="true" />
-                            {busy === 'password' ? '生成中…' : '生成临时密码'}
-                          </Button>
-                          {selected.user_id !== operator?.userId && !selected.disabled && (
-                            <Button type="button" variant="secondary" onClick={() => void handleForceLogout()} disabled={Boolean(busy)}>
-                              <LogOut size={15} aria-hidden="true" />
-                              {busy === 'logout' ? '处理中…' : '强制下线'}
+                        <div className="divide-y divide-slate-100">
+                          <div className="flex items-center justify-between gap-3 py-2.5 first:pt-0">
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium text-slate-900">重置登录密码</div>
+                              <p className="text-xs text-slate-500">生成一次性临时密码，对方下次登录须修改。</p>
+                            </div>
+                            <Button type="button" variant="secondary" size="sm" onClick={() => void handleResetPassword()} disabled={Boolean(busy)}>
+                              <KeyRound size={13} aria-hidden="true" />
+                              {busy === 'password' ? '生成中…' : '生成临时密码'}
                             </Button>
-                          )}
-                        </div>
+                          </div>
 
-                        {selected.user_id !== operator?.userId && (
-                          <div className="rounded-xl border border-red-200/70 bg-red-50/40 p-4">
-                            <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-red-900">
-                              <ShieldAlert size={14} aria-hidden="true" />
-                              账号停用与离职处理
+                          {selected.user_id !== operator?.userId && !selected.disabled && (
+                            <div className="flex items-center justify-between gap-3 py-2.5">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900">强制下线</div>
+                                <p className="text-xs text-slate-500">立即失效当前单设备会话，须重新登录。</p>
+                              </div>
+                              <Button type="button" variant="secondary" size="sm" onClick={() => void handleForceLogout()} disabled={Boolean(busy)}>
+                                <LogOut size={13} aria-hidden="true" />
+                                {busy === 'logout' ? '处理中…' : '强制下线'}
+                              </Button>
                             </div>
-                            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200/80 bg-white px-3.5 py-3">
-                                <div className="min-w-0 flex-1">
+                          )}
+
+                          {selected.user_id !== operator?.userId && (
+                            <>
+                              <div className="flex items-center justify-between gap-3 py-2.5">
+                                <div className="min-w-0">
                                   <div className="text-sm font-medium text-slate-900">
                                     {selected.disabled ? '重新启用账号' : '暂时停用账号'}
                                   </div>
-                                  <p className="mt-0.5 text-xs text-slate-600">
-                                    {selected.disabled
-                                      ? '恢复该账号的登录与业务访问权限。'
-                                      : '禁止登录，保留历史填报与名下楼宇分配，可随时恢复。'}
+                                  <p className="text-xs text-slate-500">
+                                    {selected.disabled ? '恢复登录权限。' : '暂停登录，保留历史数据与楼宇分配，可随时恢复。'}
                                   </p>
                                 </div>
                                 <Button
@@ -1196,12 +953,10 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                                 </Button>
                               </div>
 
-                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200/80 bg-white px-3.5 py-3">
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-sm font-medium text-red-900">标记已离职</div>
-                                  <p className="mt-0.5 text-xs text-slate-600">
-                                    不可恢复。立即停用登录并释放全部名下存量楼宇与未来供应分配。
-                                  </p>
+                              <div className="flex items-center justify-between gap-3 py-2.5 last:pb-0">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-red-700">标记已离职</div>
+                                  <p className="text-xs text-slate-500">不可恢复。停用登录并释放全部楼宇与未来供应分配。</p>
                                 </div>
                                 <Button
                                   type="button"
@@ -1213,17 +968,246 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
                                   {busy === 'offboard' ? '处理中…' : '标记已离职'}
                                 </Button>
                               </div>
-                            </div>
-                          </div>
-                        )}
+                            </>
+                          )}
+                        </div>
                       </div>
                     </ProfileSection>
                   )}
                 </div>
-              </article>
+              </div>
+            </div>
+          </div>
+        </article>
+      ) : (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+          {/* 表格一体式紧凑工具栏：左状态快筛 + 右搜索/角色/排序 */}
+          <div className="flex shrink-0 flex-col gap-2 border-b border-slate-200/80 bg-slate-50/60 px-3.5 py-2.5 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按账号状态筛选">
+              {statusTabs.filter(item => item.show !== false).map(item => {
+                const active = statusFilter === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setStatusFilter(current => item.id === 'dormant' && current === 'dormant' ? 'all' : item.id)}
+                    className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
+                      active
+                        ? 'bg-[#003e7e] text-white'
+                        : 'text-slate-700 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {!loading && !error && (
+                      <span className={`tabular-nums ${active ? 'text-white/80' : 'text-slate-500'}`}>
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              <label ref={directorySearch} className="relative w-full min-w-0 sm:w-56 lg:w-64">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Input
+                  value={search}
+                  onChange={(event) => changeSearch(event.target.value)}
+                  placeholder="搜索姓名、邮箱、电话、职位"
+                  className="h-8 bg-white pl-8 text-xs"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-1.5 sm:flex sm:items-center">
+                <select
+                  aria-label="按角色筛选"
+                  value={roleFilter}
+                  onChange={event => setRoleFilter(event.target.value as RoleFilter)}
+                  className="h-8 rounded-md border border-[var(--cd-color-border)] bg-white pl-2.5 pr-6 text-xs text-slate-700 outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                >
+                  <option value="all">全部角色</option>
+                  <option value="admin">管理员</option>
+                  <option value="editor">编辑用户</option>
+                  <option value="viewer">查看用户</option>
+                </select>
+
+                <select
+                  aria-label="排序方式"
+                  value={sortBy}
+                  onChange={event => setSortBy(event.target.value as SortKey)}
+                  className="h-8 rounded-md border border-[var(--cd-color-border)] bg-white pl-2.5 pr-6 text-xs text-slate-700 outline-none focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                >
+                  <option value="default">默认排序</option>
+                  <option value="last_login_desc">最近登录（新→旧）</option>
+                  <option value="last_login_asc">最近登录（旧→新）</option>
+                  <option value="buildings_desc">负责楼宇（多→少）</option>
+                  <option value="name_asc">姓名排序</option>
+                </select>
+              </div>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="h-8 self-start rounded-md px-2 text-xs font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] sm:self-auto"
+                >
+                  重置筛选
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!loading && !error && assignmentState.status === 'failed' && (
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/80 px-4 py-1.5 text-xs text-amber-900" role="status">
+              <span>负责楼宇统计暂时加载失败</span>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void fetchAssignmentCounts()}>重试统计</Button>
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 overflow-auto">
+            {loading ? (
+              <div className="p-6"><LoadingState label="正在加载用户列表" /></div>
+            ) : error ? (
+              <div className="p-6"><ErrorState title="用户列表加载失败" description={error} action={<Button variant="secondary" onClick={() => void fetchUsers()}>重试</Button>} /></div>
+            ) : visibleRows.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  title="没有找到匹配的用户"
+                  action={hasActiveFilters ? <Button variant="secondary" size="sm" onClick={resetAllFilters}>重置筛选条件</Button> : undefined}
+                />
+              </div>
+            ) : (
+              <table className="block w-full border-collapse text-left text-sm md:table md:min-w-[1020px]">
+                <thead className="sticky top-0 z-10 hidden bg-slate-50/95 text-xs font-semibold text-slate-600 backdrop-blur-xs md:table-header-group">
+                  <tr>
+                    <th className="border-b border-slate-200 px-4 py-2.5">姓名</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">职位 / 分机</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">状态</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">角色</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">邮箱 / 手机</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">负责楼宇</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">最近登录</th>
+                    <th className="border-b border-slate-200 px-4 py-2.5 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="block divide-y divide-slate-100 md:table-row-group">
+                  {visibleRows.map((row) => {
+                    const counts = assignmentState.status === 'ready' ? assignmentState.byUser.get(row.user_id) : undefined
+                    const stockCount = counts?.stock_assignment_count ?? 0
+                    const futureCount = counts?.future_assignment_count ?? 0
+                    const muted = row.disabled || row.is_offboarded
+                    const relativeLogin = formatRelativeDays(row.last_sign_in_at)
+                    const canQuickSimulate = Boolean(
+                      operator?.userId
+                      && operator.userId !== row.user_id
+                      && !row.disabled
+                      && !row.is_offboarded
+                      && row.role
+                      && !isImpersonating,
+                    )
+                    return (
+                      <tr
+                        key={row.user_id}
+                        className={`grid grid-cols-[auto_1fr_auto] items-center gap-x-2 px-3 py-2 transition md:table-row ${
+                          muted ? 'bg-slate-50/55 hover:bg-slate-100/60' : 'bg-white hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <td className="col-span-2 min-w-0 break-words md:px-4 md:py-2.5">
+                          <div className={`font-medium leading-snug ${muted ? 'text-slate-600' : 'text-slate-900'}`}>
+                            {displayName(row)}
+                          </div>
+                          {row.full_name && row.chinese_name && (
+                            <div data-user-english-name className="text-xs leading-snug text-slate-500">
+                              {row.full_name}
+                            </div>
+                          )}
+                          <details className="mt-0.5 text-sm text-slate-600 md:hidden">
+                            <summary className="min-h-11 cursor-pointer rounded-md py-2.5 text-xs font-medium text-[#003e7e] focus-visible:outline-2">详情</summary>
+                            <div className="space-y-0.5 pb-1.5 text-xs text-slate-600">
+                              {row.title && <p>{row.title}{row.internal_number ? ` · ${row.internal_number}` : ''}</p>}
+                              <p>{row.email || '—'}{row.phone ? ` · ${row.phone}` : ''}</p>
+                              <p>负责楼宇 · {assignmentState.status === 'ready' ? `${stockCount} 存量 · ${futureCount} 未来` : assignmentState.status === 'loading' ? '统计加载中…' : '—'}</p>
+                              <p>最近登录 · {formatDateTime(row.last_sign_in_at)}</p>
+                            </div>
+                          </details>
+                        </td>
+                        <td className="hidden px-3 py-2.5 md:table-cell">
+                          <div className="text-xs font-medium text-slate-700">{row.title || '—'}</div>
+                          {row.internal_number && <div className="text-xs tabular-nums text-slate-500">{row.internal_number}</div>}
+                        </td>
+                        <td className="row-start-2 md:px-3 md:py-2.5">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge tone={row.is_offboarded ? 'danger' : row.disabled ? 'neutral' : 'success'}>
+                              {row.is_offboarded ? '已离职' : row.disabled ? '已停用' : '正常'}
+                            </Badge>
+                            {row.must_change_password && !muted && (
+                              <span className="inline-block rounded bg-sky-50 px-1.5 py-0.5 text-xs font-medium text-sky-800">
+                                待改密
+                              </span>
+                            )}
+                            {row.isDormant && (
+                              <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-950">
+                                超180天未登录
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="row-start-2 md:px-3 md:py-2.5">
+                          <Badge tone={row.role === 'admin' ? 'brand' : 'neutral'}>
+                            {getUserRoleLabel(row.role)}
+                          </Badge>
+                        </td>
+                        <td className="hidden px-3 py-2.5 md:table-cell">
+                          <div className="text-xs text-slate-700">{row.email || '—'}</div>
+                          {row.phone && <div className="text-xs tabular-nums text-slate-500">{row.phone}</div>}
+                        </td>
+                        <td className="hidden px-3 py-2.5 tabular-nums md:table-cell">
+                          {assignmentState.status === 'loading' ? (
+                            <span className="text-xs text-slate-400">加载中…</span>
+                          ) : assignmentState.status === 'failed' ? (
+                            <span className="text-slate-400">—</span>
+                          ) : stockCount === 0 && futureCount === 0 ? (
+                            <span className="text-xs text-slate-400">—</span>
+                          ) : (
+                            <div className="text-xs text-slate-700">
+                              <span className="font-medium text-slate-900">{stockCount}</span> 存量
+                              {futureCount > 0 && <span className="ml-1.5 text-slate-500">· {futureCount} 未来</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td className="hidden px-3 py-2.5 tabular-nums md:table-cell">
+                          <div className="text-xs text-slate-700">{formatDateTime(row.last_sign_in_at)}</div>
+                          {relativeLogin && <div className="text-xs text-slate-500">{relativeLogin}</div>}
+                        </td>
+                        <td className="col-start-3 row-start-1 row-span-2 text-right md:px-4 md:py-2.5">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {canQuickSimulate && (
+                              <button
+                                type="button"
+                                title={`模拟 ${displayName(row)} 的视角`}
+                                aria-label={`模拟 ${displayName(row)}`}
+                                disabled={Boolean(busy) || Boolean(simulatingId)}
+                                onClick={() => void simulate({ id: row.user_id, name: displayName(row), disabled: row.disabled })}
+                                className="hidden h-7 w-7 items-center justify-center rounded-md border border-transparent text-slate-500 transition hover:border-slate-200 hover:bg-slate-100 hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] disabled:opacity-50 md:inline-flex"
+                              >
+                                <ScanEye size={14} aria-hidden="true" />
+                              </button>
+                            )}
+                            <Button type="button" variant="secondary" size="sm" className="min-h-11 md:min-h-7 md:h-7 md:px-2.5 md:text-xs" onClick={() => openManager(row)}>
+                              管理
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
             )}
           </div>
-        </>
+        </div>
       )}
 
       <Dialog
@@ -1241,7 +1225,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
         )}
       >
         {notice && !notice.success && <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{notice.text}</p>}
-        <form id="create-user-form" onSubmit={(event) => void handleCreate(event)} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <form id="create-user-form" onSubmit={(event) => void handleCreate(event)} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <Field label="中文名" field="chinese_name" form={createForm} setForm={setCreateForm} placeholder="例如：张明" />
           <Field label="英文名" field="full_name" form={createForm} setForm={setCreateForm} placeholder="例如：Ming Zhang" />
           <Field label="邮箱 *" field="email" form={createForm} setForm={setCreateForm} required type="email" placeholder="name@colliers.com" />
@@ -1270,18 +1254,18 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
           )}
         >
           {copyStatus && <p role="status" className="mb-2 text-sm text-emerald-700">{copyStatus}</p>}
-          <div className="space-y-3 rounded-xl border border-[var(--cd-color-border)] bg-slate-50 p-4">
+          <div className="space-y-2.5 rounded-xl border border-[var(--cd-color-border)] bg-slate-50 p-3.5">
             <div>
               <div className="text-xs text-slate-500">邮箱</div>
-              <div className="mt-1 break-all text-sm font-medium text-slate-900">{oneTimeCredential.email || '—'}</div>
+              <div className="mt-0.5 break-all text-sm font-medium text-slate-900">{oneTimeCredential.email || '—'}</div>
             </div>
             <div>
               <div className="text-xs text-slate-500">手机号</div>
-              <div className="mt-1 text-sm font-medium tabular-nums text-slate-900">{oneTimeCredential.phone || '—'}</div>
+              <div className="mt-0.5 text-sm font-medium tabular-nums text-slate-900">{oneTimeCredential.phone || '—'}</div>
             </div>
             <div>
               <div className="text-xs text-slate-500">临时密码</div>
-              <div className="mt-1 break-all font-mono text-base font-semibold text-slate-900">{oneTimeCredential.password}</div>
+              <div className="mt-0.5 break-all font-mono text-base font-semibold text-slate-900">{oneTimeCredential.password}</div>
             </div>
           </div>
         </Dialog>

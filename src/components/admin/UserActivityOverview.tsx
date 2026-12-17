@@ -12,7 +12,7 @@ import { parseAuditLog } from '@/src/utils/auditTranslator'
 import { AUDIT_MODULE_NAMES } from './AuditLogRecord'
 import { getUserRoleLabel } from '@/src/types/auth'
 
-export const profileActionClass = 'inline-flex min-h-11 items-center rounded-md px-2 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]'
+export const profileActionClass = 'inline-flex min-h-9 items-center rounded-md px-2 text-xs font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]'
 
 export function profileAuditHref(userId: string) {
   return `/admin?section=logs&userId=${encodeURIComponent(userId)}`
@@ -33,19 +33,19 @@ export function ProfileSection({
 }) {
   return (
     <details
-      className="group rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] [&_label:has(input[type=checkbox])]:min-h-11"
+      className="group rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"
       open={initialOpen}
     >
-      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
-        <span className="flex min-w-0 flex-wrap items-center gap-2.5">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
           <span>{title}</span>
           {badge && (
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
+            <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-normal text-slate-600 tabular-nums">
               {badge}
             </span>
           )}
         </span>
-        <span className="flex shrink-0 items-center gap-2">
+        <span className="flex shrink-0 items-center gap-1.5">
           {headerAction && (
             <span onClick={event => event.stopPropagation()}>
               {headerAction}
@@ -53,12 +53,12 @@ export function ProfileSection({
           )}
           <ChevronDown
             className="shrink-0 text-slate-400 transition-transform duration-150 group-open:rotate-180"
-            size={17}
+            size={15}
             aria-hidden="true"
           />
         </span>
       </summary>
-      <div className="border-t border-slate-100 px-5 py-4">{children}</div>
+      <div className="border-t border-slate-100 px-4 py-3.5">{children}</div>
     </details>
   )
 }
@@ -126,6 +126,116 @@ async function readRecent(userId: string, email: string | null, signal: AbortSig
   return { state: 'ready', rows, incomplete: available.length !== results.length }
 }
 
+export function UserPermissionsCard({
+  role,
+  previewRole,
+}: {
+  role: string | null
+  previewRole?: string | null
+}) {
+  const effectiveRole = previewRole ?? role
+  const isRolePreview = Boolean(previewRole && previewRole !== role)
+  const permissions = { ...usePermissionContext(effectiveRole), role: effectiveRole }
+  const openCount = CAPABILITY_ITEMS.filter(([key]) => explainPermission(permissions, key).allowed).length
+
+  return (
+    <ProfileSection
+      title="功能权限一览"
+      badge={`${getUserRoleLabel(effectiveRole)} · ${openCount}/${CAPABILITY_ITEMS.length}${isRolePreview ? '（未保存预览）' : ''}`}
+      initialOpen
+    >
+      <div className="divide-y divide-slate-100">
+        {CAPABILITY_ITEMS.map(([key, label]) => {
+          const state = explainPermission(permissions, key)
+          return (
+            <div key={key} className="flex items-center justify-between gap-3 py-1.5 text-sm first:pt-0 last:pb-0">
+              <span className="font-medium text-slate-800">{label}</span>
+              {state.allowed ? (
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700">
+                  <Check size={13} strokeWidth={2.2} aria-hidden="true" />
+                  已开放
+                </span>
+              ) : (
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-500">
+                  <Lock size={11} aria-hidden="true" className="text-slate-400" />
+                  {state.reason}
+                </span>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </ProfileSection>
+  )
+}
+
+export function UserRecentActivityCard({
+  userId,
+  email,
+  revision,
+}: {
+  userId: string
+  email: string | null
+  revision: number
+}) {
+  const [recent, setRecent] = useState<Recent>({ state: 'loading' })
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const signal = controller.signal
+    void readRecent(userId, email, AbortSignal.any([signal, AbortSignal.timeout(12_000)])).then(result => { if (!signal.aborted) setRecent(result) })
+    return () => controller.abort()
+  }, [email, userId, revision])
+
+  return (
+    <ProfileSection
+      title="近期关键操作"
+      badge={recent.state === 'ready' ? `${recent.rows.length} 条` : undefined}
+      initialOpen
+      headerAction={(
+        <Link href={profileAuditHref(userId)} prefetch={false} className={profileActionClass}>
+          在审计中心查看完整轨迹 →
+        </Link>
+      )}
+    >
+      {recent.state === 'loading' && <p role="status" className="text-xs text-slate-600">正在读取近期操作…</p>}
+      {recent.state === 'failed' && <p role="status" className="text-xs text-slate-600">暂时无法读取近期操作。</p>}
+      {recent.state === 'ready' && (
+        <>
+          {recent.incomplete && <p role="status" className="mb-1.5 text-xs text-slate-600">部分记录暂时无法读取。</p>}
+          {recent.rows.length === 0 && !recent.incomplete && <p className="text-xs text-slate-600">没有近期关键操作。</p>}
+          {recent.rows.length > 0 && (
+            <ol className="divide-y divide-slate-100">
+              {recent.rows.map(row => (
+                <li
+                  key={row.id}
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-2 text-sm sm:grid-cols-[minmax(0,1fr)_6.5rem_9.25rem_3.75rem]"
+                >
+                  <strong className="truncate font-medium text-slate-800" title={row.summary}>{row.summary}</strong>
+                  <span
+                    className={`col-start-2 row-start-1 text-right text-xs font-medium sm:col-start-4 ${
+                      row.outcome === '失败' || row.outcome === '拒绝' ? 'text-red-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {row.outcome}
+                  </span>
+                  <span className="text-xs text-slate-500 sm:col-start-2 sm:row-start-1">{row.module}</span>
+                  <time
+                    className="text-right text-xs tabular-nums text-slate-500 sm:col-start-3 sm:row-start-1 sm:text-left"
+                    dateTime={row.at}
+                  >
+                    {Number.isFinite(Date.parse(row.at)) ? activityTime.format(new Date(row.at)) : '—'}
+                  </time>
+                </li>
+              ))}
+            </ol>
+          )}
+        </>
+      )}
+    </ProfileSection>
+  )
+}
+
 export function UserActivityOverview({
   userId,
   role,
@@ -141,105 +251,10 @@ export function UserActivityOverview({
   sessionId: string | null
   revision: number
 }) {
-  const effectiveRole = previewRole ?? role
-  const isRolePreview = Boolean(previewRole && previewRole !== role)
-  const permissions = { ...usePermissionContext(effectiveRole), role: effectiveRole }
-  const [recent, setRecent] = useState<Recent>({ state: 'loading' })
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const signal = controller.signal
-    void readRecent(userId, email, AbortSignal.any([signal, AbortSignal.timeout(12_000)])).then(result => { if (!signal.aborted) setRecent(result) })
-    return () => controller.abort()
-  }, [email, userId, revision])
-
-  const openCount = CAPABILITY_ITEMS.filter(([key]) => explainPermission(permissions, key).allowed).length
-
   return (
     <>
-      <ProfileSection
-        title="功能权限一览"
-        badge={`${getUserRoleLabel(effectiveRole)} · ${openCount}/${CAPABILITY_ITEMS.length} 项开放${isRolePreview ? '（未保存预览）' : ''}`}
-        initialOpen
-      >
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          {CAPABILITY_ITEMS.map(([key, label]) => {
-            const state = explainPermission(permissions, key)
-            return (
-              <div
-                key={key}
-                className={`rounded-lg border px-3.5 py-2.5 ${
-                  state.allowed
-                    ? 'border-emerald-200/70 bg-emerald-50/40'
-                    : 'border-slate-200/80 bg-slate-50/70'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-slate-800">{label}</span>
-                  {state.allowed ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700">
-                      <Check size={13} strokeWidth={2.2} aria-hidden="true" />
-                      开放
-                    </span>
-                  ) : (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-500">
-                      <Lock size={12} aria-hidden="true" />
-                      未开放
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs text-slate-600">{state.allowed ? '按当前角色规则可用' : state.reason}</p>
-              </div>
-            )
-          })}
-        </div>
-      </ProfileSection>
-
-      <ProfileSection
-        title="近期关键操作"
-        badge={recent.state === 'ready' ? `${recent.rows.length} 条` : undefined}
-        initialOpen
-      >
-        {recent.state === 'loading' && <p role="status" className="text-sm text-slate-600">正在读取近期操作…</p>}
-        {recent.state === 'failed' && <p role="status" className="text-sm text-slate-600">暂时无法读取近期操作。</p>}
-        {recent.state === 'ready' && (
-          <>
-            {recent.incomplete && <p role="status" className="mb-2 text-sm text-slate-600">部分记录暂时无法读取。</p>}
-            {recent.rows.length === 0 && !recent.incomplete && <p className="text-sm text-slate-600">没有近期关键操作。</p>}
-            {recent.rows.length > 0 && (
-              <ol className="divide-y divide-slate-100">
-                {recent.rows.map(row => (
-                  <li
-                    key={row.id}
-                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 text-sm xl:grid-cols-[minmax(0,1fr)_8.5rem_10rem_4.5rem]"
-                  >
-                    <strong className="break-words font-medium text-slate-900">{row.summary}</strong>
-                    <span
-                      className={`col-start-2 row-start-1 text-right text-xs font-medium xl:col-start-4 ${
-                        row.outcome === '失败' || row.outcome === '拒绝' ? 'text-red-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {row.outcome}
-                    </span>
-                    <span className="text-xs text-slate-600 xl:col-start-2 xl:row-start-1">{row.module}</span>
-                    <time
-                      className="text-right text-xs tabular-nums text-slate-600 xl:col-start-3 xl:row-start-1 xl:text-left"
-                      dateTime={row.at}
-                    >
-                      {Number.isFinite(Date.parse(row.at)) ? activityTime.format(new Date(row.at)) : '—'}
-                    </time>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </>
-        )}
-        <div className="mt-3 border-t border-slate-100 pt-2">
-          <Link href={profileAuditHref(userId)} prefetch={false} className={`-ml-2 ${profileActionClass}`}>
-            在审计中心查看完整轨迹 →
-          </Link>
-        </div>
-      </ProfileSection>
+      <UserPermissionsCard role={role} previewRole={previewRole} />
+      <UserRecentActivityCard userId={userId} email={email} revision={revision} />
     </>
   )
 }
