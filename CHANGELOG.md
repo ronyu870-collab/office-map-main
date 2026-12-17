@@ -3,6 +3,12 @@
 - [用户管理工作区](src/components/admin/UserManager.tsx)、[目录工具](src/components/admin/userDirectoryHelpers.ts)与[单人页眉](src/components/admin/UserProfileHeader.tsx)将原先并存的「已停用」与「已离职」合并为单一「已离职」状态，移除单独的停用/启用入口与筛选标签，单人操作、行内菜单与批量操作统一为「标记已离职 / 批量标记离职」（停用登录并释放楼宇分配），避免两种口径混淆。
 - [管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)重做顶部「我的楼宇 / 全部楼宇」分段切换器并修复选中态丢失问题，将「甲级 / 乙级 / 产业园」分类切换移至同一行消除顶部大片空白浪费；同时将列表行收紧为紧凑双行，移除每行占空间的原始 HTML 三角「业主与物业」折叠块，改为行内紧凑「业主/物业」按钮按需展开整行编辑条。
 
+# 未发布 — 12 月 17 日 Colliers AI 楼宇硬件模型可读放开、防超时并行优化与折叠抽屉修复
+
+- [业务查询核心](src/lib/business-core/queries/index.ts)与[商圈及供应工具](src/features/colliers-ai/server/tools/project.ts)将楼宇基础硬件档案（`query_building_dossier`）、已发布商圈画像与未来供应由 `confidential` 调整为 `internal`（叠楼图、空置单元、单笔成交、租约到期等租户/单元级敏感数据继续严格保持 `restricted` 与禁止发给模型），使 AI 在选址推荐与多楼对比中可直接读取地铁、标准层面积、建成年份、交付标准、物业与绿建等事实参数，同时消除“盲查打转”引发的多轮超时。
+- [楼宇交付查询](src/features/colliers-ai/server/tools/read.ts)、[目录实体解析](src/lib/business-core/queries/catalog.ts)、[工具编排](src/features/colliers-ai/server/tools/groups.ts)与[顾问系统提示](src/features/colliers-ai/server/prompt.ts)在首轮找楼的 `building_delivery` 中补齐建成年份、标准层面积与物业服务字段，将多栋楼名消歧改为共享缓存的并发查询，并引导模型首轮取数后直接收口或复用 `buildingIds` 精选对比。
+- [回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)修复非内部受控附表触发连坐展开导致整页表格全部铺开的缺陷，并在存在正式业务结果时自动隐藏 `resolve_entities`（「实体识别」）中间匹配卡片。
+
 # 未发布 — 12 月 17 日季度总表「仅导出甲级」模式、大类空 3 行留白与导出/回传工作组视觉升级
 
 - [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[导出服务](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)新增 `scope: 'grade_a'` 仅甲级模式：Sheet 1「甲级楼宇最新汇总」仅含甲级（含超甲）楼宇、Sheet 2「市场汇总」仅含甲级板块、省略「未来供应」表、「原始提交记录」仅保留甲级提交；同时将 Sheet 1 与 Sheet 2 各大类（甲级 / 乙级 / 产业园 / 北京整体）之间的留白统一加大至空 3 行。

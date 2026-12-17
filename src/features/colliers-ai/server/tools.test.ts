@@ -359,7 +359,7 @@ describe('native tools use authoritative reads and sign delivered results', () =
     const { call, receipts, tools } = toolsFixture();
     const output = await call(name, input);
     const transaction = name === 'query_transaction_records' || name === 'query_transaction_summary';
-    const controlled = ['get_building_profile', 'get_building_assets', 'query_inventory'].includes(name);
+    const controlled = ['get_building_assets', 'query_inventory'].includes(name);
     expect(output).toMatchObject({ status: 'ok', modelAllowed: !transaction && !controlled && name !== 'query_floor_info' });
     expect(await tools[name]!.toModelOutput!({ input, output, toolCallId: name })).toMatchObject({
       type: controlled ? 'text' : 'json', value: transaction ? { summary: { count: 11, areaSqm: 10450 } }
@@ -680,7 +680,7 @@ describe('site research tools', () => {
     expect(receipt.evidence.every(item => verifyEvidence(item))).toBe(true);
     expect(calls.filter(read => read.name === 'ai_query_snapshot_read')).toHaveLength(1);
     expect(await tools.compare_buildings.toModelOutput!({ input: { fields: ['height'] }, output, toolCallId: 'compare' }))
-      .toMatchObject({ type: 'text', value: expect.stringContaining('不推断明细') });
+      .toMatchObject({ type: 'json', value: { status: 'ok', table: { rows: expect.arrayContaining([expect.objectContaining({ entityId: cbdBuildingId })]) } } });
     await expect(refreshReceipt({ actor: identity(), client, request: requestFor('/export') }, receipt, true))
       .resolves.toMatchObject({ result: { table } });
   });
@@ -945,18 +945,25 @@ describe('site research tools', () => {
     expect(client.from).not.toHaveBeenCalled();
   });
 
-  it('retains the full authorized profile table while withholding confidential text from the model', async () => {
+  it('retains the full authorized profile table and clips long cells in model projection', async () => {
     const { call, tools, submarketProfiles } = toolsFixture();
     const markets = ['CBD', '金融街', '丽泽', '燕莎', '望京-酒仙桥'];
     const overview = '概'.repeat(450);
     submarketProfiles.push(...markets.map(submarket => ({ submarket, is_published: true,
       headline: '商务办公', overview, industries: '专业服务', transport: '地铁' })));
-    for (const [input, total] of [[{ submarkets: markets.slice(0, 4) }, 4], [{}, 5]] as const) {
+    for (const [input, total, limit] of [[{ submarkets: markets.slice(0, 4) }, 4, 400], [{}, 5, 160]] as const) {
       const output = await call('query_submarket_profile', input);
+      expect(output.status).toBe('ok');
+      expect(output.modelAllowed).toBe(true);
       expect(output.table?.rows).toHaveLength(total);
       expect(output.table?.rows[0].cells.features).toMatchObject({ value: `${overview}\n专业服务` });
       const projected = await tools.query_submarket_profile.toModelOutput!({ input, output, toolCallId: 'query_submarket_profile' });
-      expect(projected).toMatchObject({ type: 'text', value: expect.stringContaining('不推断明细') });
+      expect(projected).toMatchObject({
+        type: 'json',
+        value: { status: 'ok', table: { total, rows: expect.arrayContaining([expect.objectContaining({
+          cells: expect.objectContaining({ features: overview.slice(0, limit) }),
+        })]) } },
+      });
     }
   });
 
