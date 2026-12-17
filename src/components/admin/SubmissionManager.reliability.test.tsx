@@ -465,7 +465,7 @@ it('warns admins when configured quarter lags behind the calendar window and ope
   }
 });
 
-it('has three main workflow tabs, puts building sort in top-right settings dialog, and follows URL history', async () => {
+it('has one quarter bar, four direct tabs and follows URL history', async () => {
   window.history.replaceState(null, '', '/admin?section=submissions&tab=sort');
   render(<SubmissionManager />);
   // Legacy ?tab=sort opens the building sort dialog automatically
