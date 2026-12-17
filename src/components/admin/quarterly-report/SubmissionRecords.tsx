@@ -6,7 +6,8 @@ import { EditLink } from './ReviewWorkspace';
 import { snapshotLabel, type MetricRow, type SupplySubmission } from './model';
 
 type RecordRow = MetricRow | SupplySubmission;
-function identities(row: RecordRow, dicts: DictBundle) {
+function identities(row: RecordRow | undefined, dicts: DictBundle) {
+  if (!row) return { responsible: '—', operator: '—', source: '—' };
   const admin = row.submission_source === 'admin_override';
   return {
     responsible:row.owner_user_name || dicts.user_roles?.[row.owner_user_id ?? ''] ||
