@@ -561,6 +561,16 @@
     ]
   },
   {
+    "id": "ai-management-member-quota-search",
+    "roots": [
+      "src/components/admin/ai-management/DeepSeekLiveSection.tsx"
+    ],
+    "file": "src/components/admin/ai-management/AiManagementWorkspace.test.tsx",
+    "cases": [
+      "preserves member quota search focus, caret and Chinese composition across filtering and empty matches"
+    ]
+  },
+  {
     "id": "login-credential-focus",
     "roots": [
       "src/app/login/page.tsx"

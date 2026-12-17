@@ -1,4 +1,5 @@
 import { readinessSchema } from '@/src/lib/intelligence/control/readinessView';
+import { deepSeekUsageResponseSchema, type DeepSeekUsageResponse } from '@/src/lib/intelligence/control/deepseekUsageView';
 import { managementInputSchema, type ManagementInput } from '@/src/lib/intelligence/control/managementView';
 import { z } from 'zod';
 export type ManagementScope={actorId:string;sessionId:string};
@@ -50,6 +51,27 @@ export async function requestAiReadiness(scope: ManagementScope, signal: AbortSi
   if (response.status === 401 || response.status === 403) throw new ManagementError('denied');
   if (!response.ok) throw new ManagementError('unavailable');
   const result = readinessSchema.parse(await response.json());
+  await sessionFor(scope, signal);
+  bounded.throwIfAborted();
+  return result;
+}
+
+export async function requestDeepSeekUsage(
+  scope: ManagementScope,
+  range: { from: string; to: string },
+  signal: AbortSignal,
+): Promise<DeepSeekUsageResponse> {
+  const session = await sessionFor(scope, signal);
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(14_000)]);
+  const params = new URLSearchParams({ from: range.from, to: range.to });
+  const response = await fetch(`/api/intelligence/management/deepseek-usage?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${session.session.access_token}` },
+    cache: 'no-store',
+    signal: bounded,
+  });
+  if (response.status === 401 || response.status === 403) throw new ManagementError('denied');
+  if (!response.ok) throw new ManagementError('unavailable');
+  const result = deepSeekUsageResponseSchema.parse(await response.json());
   await sessionFor(scope, signal);
   bounded.throwIfAborted();
   return result;
