@@ -20,9 +20,10 @@ export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园
 export type Building = {
   id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
+  quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
   brochure_revision: string | null; address: string | null; city: string | null
-} & Record<string, string | number | string[] | null>
+} & Record<string, string | number | boolean | string[] | null | undefined>
 export type Directory = { buildings: Building[]; people: { id: string; name: string }[] }
 export type Material = {
   id: string; revision: string; original_name: string; building_id: string; building_name: string; mime_type: string
