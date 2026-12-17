@@ -141,10 +141,10 @@ export function UserAssignmentsSection({
                     {items.map(item => (
                       <span
                         key={item.id}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 text-xs text-slate-800"
+                        className="inline-flex items-center gap-1 rounded-md bg-[#f5f7fa] px-2 py-0.5 text-[12.5px] text-[#1f2937]"
                       >
                         <span>{item.name}</span>
-                        {item.grade && <span className="text-slate-500">{item.grade}</span>}
+                        {item.grade && <span className="text-[#9ca3af]">{item.grade}</span>}
                       </span>
                     ))}
                   </div>

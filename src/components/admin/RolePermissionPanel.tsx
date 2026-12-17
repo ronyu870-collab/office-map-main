@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { Check, Lock, SlidersHorizontal } from 'lucide-react'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission, explainPermission, type Capability } from '@/src/lib/permissions'
-import { Badge, Button } from '@/src/components/ui'
+import { Button } from '@/src/components/ui'
 import { useSettingsSave } from './useSettingsSave'
 
 type EditorEditableKey =
@@ -36,15 +36,15 @@ const MATRIX_ROWS: ReadonlyArray<{
 function ReadOnlyCell({ allowed, reason }: { allowed: boolean; reason: string }) {
   if (allowed) {
     return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-700">
         <Check size={13} strokeWidth={2.2} aria-hidden="true" />
         已开放
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-      <Lock size={12} aria-hidden="true" className="shrink-0 text-slate-400" />
+    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-[#9ca3af]">
+      <Lock size={11} aria-hidden="true" className="shrink-0" />
       {reason}
     </span>
   )
@@ -59,32 +59,33 @@ export function RolePermissionPanel() {
   const open = flags.ai_entry === 'role_based' && policy.editor.ai_chat
 
   return (
-    <section className="overflow-hidden rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/70 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-          <span className="text-sm font-semibold text-slate-900">角色权限矩阵</span>
-          <Badge tone={open ? 'success' : 'neutral'}>
+    <section className="overflow-hidden rounded-xl border border-[#e8ecf2] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eff2f6] bg-white px-5 py-3.5">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-[#6b7280]">
+          <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#111827]">角色权限矩阵</span>
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${open ? 'bg-emerald-50 text-emerald-700' : 'bg-[#f3f5f8] text-[#4b5563]'}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${open ? 'bg-emerald-500' : 'bg-slate-400'}`} />
             {flags.ai_entry === 'off' ? 'AI 入口已关闭' : open ? 'AI 已向全体编辑开放' : 'AI 仅管理员可用'}
-          </Badge>
+          </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className={`h-2 w-2 rounded-full ${context.aiPaused ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+            <span className={`h-1.5 w-1.5 rounded-full ${context.aiPaused ? 'bg-amber-500' : 'bg-emerald-500'}`} />
             {context.aiPaused ? '全局急停已开启' : '急停未开启'}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className={`h-2 w-2 rounded-full ${context.budgetExhausted ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+            <span className={`h-1.5 w-1.5 rounded-full ${context.budgetExhausted ? 'bg-rose-500' : 'bg-emerald-500'}`} />
             {context.budgetExhausted ? 'AI 预算已用尽' : '预算可用'}
           </span>
-          {message && <span role="status" className="font-medium text-[var(--cd-color-brand)]">{message}</span>}
+          {message && <span role="status" className="font-medium text-[#003e7e]">{message}</span>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" disabled={busy || flags.ai_entry === 'off'} onClick={() => void save({ editorAi: !open })}>
+          <Button size="sm" className="h-8 rounded-lg px-3 text-[12.5px]" disabled={busy || flags.ai_entry === 'off'} onClick={() => void save({ editorAi: !open })}>
             {open ? '将 AI 限为管理员可用' : '向全体编辑开放 AI'}
           </Button>
           <Link
             href="/admin?section=settings"
             prefetch={false}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--cd-color-border)] bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[#4b5563] transition hover:bg-[#f3f5f8] hover:text-[#111827]"
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
             全站总开关
@@ -93,16 +94,16 @@ export function RolePermissionPanel() {
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[680px] border-collapse text-left text-sm">
-          <thead className="bg-slate-50/90 text-xs font-semibold text-slate-600">
+        <table className="w-full min-w-[680px] border-collapse text-left">
+          <thead className="bg-[#fafbfc] text-[12px] font-medium text-[#6b7280]">
             <tr>
-              <th className="w-[34%] border-b border-slate-200 px-4 py-2.5">功能模块</th>
-              <th className="w-[22%] border-b border-slate-200 px-4 py-2.5">查看用户（只读）</th>
-              <th className="w-[26%] border-b border-slate-200 px-4 py-2.5">编辑用户（可勾选调整）</th>
-              <th className="w-[18%] border-b border-slate-200 px-4 py-2.5">管理员</th>
+              <th className="w-[36%] border-b border-[#eff2f6] px-5 py-2.5">功能模块</th>
+              <th className="w-[21%] border-b border-[#eff2f6] px-4 py-2.5">查看用户</th>
+              <th className="w-[26%] border-b border-[#eff2f6] px-4 py-2.5">编辑用户（可勾选调整）</th>
+              <th className="w-[17%] border-b border-[#eff2f6] px-5 py-2.5">管理员</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-[#f2f4f8]">
             {MATRIX_ROWS.map(row => {
               const viewerState = explainPermission({ ...context, role: 'viewer' }, row.key)
               const editorState = explainPermission({ ...context, role: 'editor' }, row.key)
@@ -110,10 +111,10 @@ export function RolePermissionPanel() {
               const editKey = row.editorEditable
 
               return (
-                <tr key={row.key} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-2.5">
-                    <span className="font-medium text-slate-900">{row.label}</span>
-                    <span className="ml-2 text-xs text-slate-500">{row.description}</span>
+                <tr key={row.key} className="transition hover:bg-[#f8fafd]">
+                  <td className="px-5 py-2.5">
+                    <span className="text-[13.5px] font-medium text-[#111827]">{row.label}</span>
+                    <span className="ml-2.5 text-[12.5px] text-[#6b7280]">{row.description}</span>
                   </td>
                   <td className="px-4 py-2.5">
                     <ReadOnlyCell {...viewerState} />
@@ -126,7 +127,7 @@ export function RolePermissionPanel() {
                         : editKey === 'knowledge' && !open
                       const checked = policy.editor[editKey] && (page ? flags[editKey] === 'role_based' : !restricted)
                       return (
-                        <label className={`inline-flex items-center gap-2 text-xs ${restricted ? 'cursor-not-allowed text-slate-500' : 'cursor-pointer text-slate-800'}`}>
+                        <label className={`inline-flex items-center gap-2 text-[12.5px] ${restricted ? 'cursor-not-allowed text-[#9ca3af]' : 'cursor-pointer text-[#374151]'}`}>
                           <input
                             type="checkbox"
                             disabled={busy || restricted}
@@ -134,23 +135,23 @@ export function RolePermissionPanel() {
                             onChange={event => void save(page
                               ? { editorPage: editKey, enabled: event.target.checked }
                               : { key: 'role_ai_policy', value: { ...policy, editor: { ...policy.editor, [editKey]: event.target.checked } } })}
-                            className="h-4 w-4 rounded border-slate-300 accent-[#003e7e]"
+                            className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                           />
-                          <span className={checked ? 'font-medium text-emerald-700' : 'text-slate-600'}>
+                          <span className={checked ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
                             {checked ? '已向编辑开放' : restricted ? editorState.reason : '未向编辑开放'}
                           </span>
                         </label>
                       )
                     })() : row.key === 'ai_chat' ? (
-                      <label className={`inline-flex items-center gap-2 text-xs ${flags.ai_entry === 'off' ? 'cursor-not-allowed text-slate-500' : 'cursor-pointer text-slate-800'}`}>
+                      <label className={`inline-flex items-center gap-2 text-[12.5px] ${flags.ai_entry === 'off' ? 'cursor-not-allowed text-[#9ca3af]' : 'cursor-pointer text-[#374151]'}`}>
                         <input
                           type="checkbox"
                           disabled={busy || flags.ai_entry === 'off'}
                           checked={open}
                           onChange={() => void save({ editorAi: !open })}
-                          className="h-4 w-4 rounded border-slate-300 accent-[#003e7e]"
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                         />
-                        <span className={open ? 'font-medium text-emerald-700' : 'text-slate-600'}>
+                        <span className={open ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
                           {open ? '已向编辑开放' : flags.ai_entry === 'off' ? '全站入口已关闭' : '仅管理员可用'}
                         </span>
                       </label>
@@ -158,7 +159,7 @@ export function RolePermissionPanel() {
                       <ReadOnlyCell {...editorState} />
                     )}
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td className="px-5 py-2.5">
                     <ReadOnlyCell {...adminState} />
                   </td>
                 </tr>

@@ -104,9 +104,6 @@ export function formatCompactDateTime(value: string | null): string {
     ...(dateYear !== nowYear ? { year: 'numeric' as const } : {}),
     month: '2-digit',
     day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
     timeZone: 'Asia/Shanghai',
   }).format(date)
 }

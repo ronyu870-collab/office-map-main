@@ -33,14 +33,14 @@ export function ProfileSection({
 }) {
   return (
     <details
-      className="group rounded-xl border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]"
+      className="group rounded-xl border border-[#e8ecf2] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
       open={initialOpen}
     >
-      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-[13.5px] font-semibold tracking-[-0.01em] text-[#111827] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] [&::-webkit-details-marker]:hidden">
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <span>{title}</span>
           {badge && (
-            <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-normal text-slate-600 tabular-nums">
+            <span className="rounded-full bg-[#f3f5f8] px-2 py-0.5 text-[12px] font-normal text-[#6b7280] tabular-nums">
               {badge}
             </span>
           )}
@@ -52,13 +52,13 @@ export function ProfileSection({
             </span>
           )}
           <ChevronDown
-            className="shrink-0 text-slate-400 transition-transform duration-150 group-open:rotate-180"
+            className="shrink-0 text-[#9ca3af] transition-transform duration-150 group-open:rotate-180"
             size={15}
             aria-hidden="true"
           />
         </span>
       </summary>
-      <div className="border-t border-slate-100 px-4 py-3.5">{children}</div>
+      <div className="border-t border-[#f2f4f8] px-4 py-3.5">{children}</div>
     </details>
   )
 }
@@ -144,20 +144,20 @@ export function UserPermissionsCard({
       badge={`${getUserRoleLabel(effectiveRole)} · ${openCount}/${CAPABILITY_ITEMS.length}${isRolePreview ? '（未保存预览）' : ''}`}
       initialOpen
     >
-      <div className="divide-y divide-slate-100">
+      <div className="divide-y divide-[#f2f4f8]">
         {CAPABILITY_ITEMS.map(([key, label]) => {
           const state = explainPermission(permissions, key)
           return (
-            <div key={key} className="flex items-center justify-between gap-3 py-1.5 text-sm first:pt-0 last:pb-0">
-              <span className="font-medium text-slate-800">{label}</span>
+            <div key={key} className="flex items-center justify-between gap-3 py-2 text-[13px] first:pt-0 last:pb-0">
+              <span className="font-medium text-[#1f2937]">{label}</span>
               {state.allowed ? (
-                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-700">
+                <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-emerald-700">
                   <Check size={13} strokeWidth={2.2} aria-hidden="true" />
                   已开放
                 </span>
               ) : (
-                <span className="inline-flex shrink-0 items-center gap-1 text-xs text-slate-500">
-                  <Lock size={11} aria-hidden="true" className="text-slate-400" />
+                <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-[#9ca3af]">
+                  <Lock size={11} aria-hidden="true" />
                   {state.reason}
                 </span>
               )}
