@@ -42,6 +42,7 @@ export interface Building {
   is_active?: boolean | null;
   project_type?: string | null;
   tracking_scope?: string | null;
+  quarterly_reporting_enabled?: boolean | null;
 }
 export interface BuildingAssignmentInput {
   building_id: string;
@@ -239,6 +240,7 @@ function isTrackedStockBuilding(b: Building): boolean {
   if (b.is_active === false) return false;
   if (b.project_type != null && b.project_type !== 'stock') return false;
   if (b.tracking_scope != null && b.tracking_scope !== 'tracked') return false;
+  if (b.quarterly_reporting_enabled === false) return false;
   return true;
 }
 function summarizeStock(rows: StockSummaryRow[]) {
@@ -421,6 +423,7 @@ export interface SupplyProject extends Building {
   property_management?: string | null;
   is_entered_market?: boolean | null;
   notes?: string | null;
+  quarterly_reporting_enabled?: boolean | null;
 }
 export interface SupplyAssignment { future_supply_id: string; user_name?: string | null; user_id: string }
 export type SupplySubmission = Omit<MetricRow,'building_id'> & { future_supply_id: string };
@@ -433,8 +436,8 @@ export function futureRows(period: Period, projects: SupplyProject[], submission
   const latest = new Map(current.map(s => [s.building_id, s]));
   const people = new Map(users.map(u => [u.user_id, u.chinese_name || u.full_name]));
   const assigned = new Map(assignments.map(a => [a.future_supply_id, people.get(a.user_id) || a.user_name]));
-  return projects.filter(p => !p.is_entered_market || latest.has(p.id) ||
-    (Number(p.launch_year) === period.year && Number(String(p.launch_quarter ?? '').replace(/^Q/i,'')) === period.quarter))
+  return projects.filter(p => (p.quarterly_reporting_enabled !== false || latest.has(p.id)) && (!p.is_entered_market || latest.has(p.id) ||
+    (Number(p.launch_year) === period.year && Number(String(p.launch_quarter ?? '').replace(/^Q/i,'')) === period.quarter)))
     .map(p => {
       const submission = latest.get(p.id);
       return { ...p, submission, responsible: submission?.owner_user_name || assigned.get(p.id) ||

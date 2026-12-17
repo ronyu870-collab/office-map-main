@@ -3,6 +3,8 @@
 import { NotificationBell } from '@/src/components/notifications/NotificationBell';
 import { BrokerSearchLink } from '@/src/components/BrokerSearchLink';
 import { useLanguage } from '@/src/i18n/useLanguage';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { BRAND_TITLE } from '@/src/lib/pageTitle';
 import * as React from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -395,6 +397,7 @@ function DeferredHomeActivity(props: HomeTeamActivityProps) {
 
 export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisible?: boolean }) {
   const { t } = useLanguage();
+  useDocumentTitle(['主页', BRAND_TITLE]);
   const router = useRouter();
   const { session: ctx, status } = useAppSession();
   const { isImpersonating, targetUserId } = useImpersonation();

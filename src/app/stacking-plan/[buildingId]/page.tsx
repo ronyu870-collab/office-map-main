@@ -1,6 +1,12 @@
+import type { Metadata } from 'next';
 import { StackingPlanWorkspace } from '@/src/components/stacking-plan/StackingPlanWorkspace';
 import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { brokerReturn } from '@/src/lib/broker/links';
+
+export const metadata: Metadata = {
+  title: 'Stacking Sheet',
+  robots: { index: false, follow: false },
+};
 
 export default async function StackingPlanPage({
   params,

@@ -41,7 +41,7 @@ export const AUDIT_EVENT_REGISTRY: Readonly<Record<string, AuditDefinition>> = {
   CHANGELOG_DELETE: critical('删除更新记录'), DELETE_NOTICE: critical('删除公告'),
   OSS_CREATE_FOLDER: critical('创建资料目录'), OSS_FILE_DOWNLOAD: critical('下载研究资料'),
   CREATE_USER: critical('创建账号'), UPDATE_USER: critical('修改账号权限'), DELETE_USER: critical('删除账号'),
-  CHANGE_PASSWORD: critical('修改账号安全设置'), CONFIG_CHANGE: critical('修改配置'),
+  CHANGE_PASSWORD: critical('修改账号安全设置'), PASSWORD_RESET_REQUEST: critical('申请重置密码'), CONFIG_CHANGE: critical('修改配置'),
   IMPERSONATE_START: critical('开始身份模拟'), IMPERSONATE_END: critical('结束身份模拟'),
   DATA_DELETE: critical('删除业务数据'), DELETE_PROJECT: critical('删除楼宇'),
   SYSTEM_CONFIG_UPDATE: critical('修改系统设置与业务字典', 'transaction'),

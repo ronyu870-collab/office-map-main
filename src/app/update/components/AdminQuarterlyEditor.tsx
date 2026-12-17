@@ -16,6 +16,7 @@ import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyD
 import { quarterlyPresentation } from '../quarterlyPresentation'
 import { formatShanghaiDateTime } from '../quarterlyPeriodStatus'
 import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
 
 const management = '/admin?section=submissions'
 const tabs = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' } as const
@@ -216,6 +217,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
+        .eq('quarterly_reporting_enabled', true)
         .order('id')
         .range(from, to),
     ),
@@ -224,6 +226,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         .from('future_supplies')
         .select('id,name,grade,submarket,total_area,owner,property_management,launch_year,launch_quarter')
         .not('is_entered_market', 'is', true)
+        .eq('quarterly_reporting_enabled', true)
         .order('id')
         .range(from, to),
     ),
@@ -353,6 +356,7 @@ interface Props {
 }
 
 export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo, lag }: Props) {
+  useDocumentTitle(`${year} Q${quarter} 全量填报`)
   const config = useSystemConfig()
   const orders = config.submarket_order
   const limits = config.anomaly_thresholds

@@ -33,7 +33,7 @@ export async function loadReport(period: Period, config?: SystemConfig) {
       .select('id,building_id,record_year,record_quarter,created_at,updated_at,total_area,net_effective_rent,vacant_area,vacancy_rate')
       .eq('record_year', yoy.year).eq('record_quarter', yoy.quarter).order('id').range(from, to)),
     fetchAllSubmissionPages<Building>((from, to) => supabase.from('buildings')
-      .select('id,name,grade,submarket,district,completion_year,leasable_area,owner,property_management,sort_order,is_active,project_type,tracking_scope')
+      .select('id,name,grade,submarket,district,completion_year,leasable_area,owner,property_management,sort_order,is_active,project_type,tracking_scope,quarterly_reporting_enabled')
       .order('id').range(from, to)),
     fetchAllSubmissionPages<BuildingAssignmentInput>((from, to) => supabase.from('building_assignments')
       .select('building_id,user_id').order('id').range(from, to)),
@@ -48,7 +48,7 @@ export async function loadFutureSupply(period: Period, config: SystemConfig = DE
   const capturedAt = new Date().toISOString();
   const [projects, submissions, assignments, users] = await Promise.all([
     fetchAllSubmissionPages<SupplyProject>((from,to) => supabase.from('future_supplies')
-      .select('id,name,grade,submarket,district,launch_year,launch_quarter,total_area,owner,property_management,is_entered_market,notes').order('id').range(from,to)),
+      .select('id,name,grade,submarket,district,launch_year,launch_quarter,total_area,owner,property_management,is_entered_market,notes,quarterly_reporting_enabled').order('id').range(from,to)),
     fetchAllSubmissionPages<SupplySubmission>((from,to) => supabase.from('future_supply_submissions').select('*')
       .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
       .order('created_at').order('id').range(from,to)),

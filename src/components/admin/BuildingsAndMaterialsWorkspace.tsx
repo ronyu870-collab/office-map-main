@@ -18,7 +18,7 @@ import s from './buildings/workspace.module.css'
 export function matchesGap(b: Building, gap: string) {
   if(gap==='missing_coords') return !b.location_lng || !b.location_lat || Math.abs(b.location_lng)>180 ||
     Math.abs(b.location_lat)>90 || Math.abs(b.location_lng)<.000001 || Math.abs(b.location_lat)<.000001
-  if(gap==='missing_area') return !(Number(b.leasable_area)>0) || !(Number(b.total_area)>0)
+  if(gap==='missing_area') return !(Number(b.leasable_area)>0) || (b.quarterly_reporting_enabled!==false && !(Number(b.total_area)>0))
   return true
 }
 
@@ -98,9 +98,9 @@ function BuildingDirectoryWorkspace({ tab, filter, ledgerBuildingId }: { tab: Di
             </button>)}</div>
           </aside>
           <article className={s.panel}>
-            <div className={s.between}><h2>{current.name}</h2><span>{current.assignee ? '填报负责人　'+current.assignee : '尚未分配负责人'}</span></div>
+            <div className={s.between}><h2>{current.name}</h2><span>{current.quarterly_reporting_enabled === false ? '不参与季度填报' : current.assignee ? '填报负责人　'+current.assignee : '尚未分配负责人'}</span></div>
             <Link className={s.ledgerLink} href={ledgerHref(current.id)}>查看本楼资料与招商附件台账 →</Link>
-            {gap==='missing_area' && !(Number(current.total_area)>0) && <p className={s.warn}>最近一期总面积缺失，请到填报管理核对季度数据。</p>}
+            {gap==='missing_area' && current.quarterly_reporting_enabled !== false && !(Number(current.total_area)>0) && <p className={s.warn}>最近一期总面积缺失，请到填报管理核对季度数据。</p>}
             <BuildingForm key={current.id+current.revision} row={current} people={data.people} onSave={saved} onDirty={setDirty}/>
             <BuildingMedia key={current.id} id={current.id}/>
           </article>

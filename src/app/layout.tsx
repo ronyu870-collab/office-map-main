@@ -13,9 +13,11 @@ import { PageViewTracker } from "@/src/components/PageViewTracker";
 import { PerformanceReporter } from "@/src/components/PerformanceReporter";
 import { HtmlLanguage } from "@/src/i18n/useLanguage";
 
+import { BRAND_TITLE } from "@/src/lib/pageTitle";
+
 export const metadata: Metadata = {
-  title: "北京办公楼市场数据平台",
-  description: "高力国际内部数据看板",
+  title: BRAND_TITLE,
+  description: "Colliers Beijing 办公楼市场数据与研究平台",
 };
 
 export const viewport: Viewport = {

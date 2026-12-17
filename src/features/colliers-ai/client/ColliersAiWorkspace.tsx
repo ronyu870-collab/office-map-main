@@ -10,6 +10,8 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { runAbortable } from '@/src/lib/requestTimeout';
 import { visionReadinessMessage, type VisionReadiness } from '@/src/lib/intelligence/control/visionReadiness';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { truncateTitleSegment } from '@/src/lib/pageTitle';
 import {
   ColliersAiClientError, createConversation, createConversationChat, deleteConversationById, errorCode,
   fetchAiStatus, fetchMapSelection, fetchConversationDetail, fetchConversations, friendlyError, parseBriefImage, renameConversationById, retryMessageIdFromConflict,
@@ -124,6 +126,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
   const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [listAttempt, setListAttempt] = useState(0);
   const [active, setActive] = useState<ActiveConversation | null>(null);
+  useDocumentTitle(active?.reference.title ? [truncateTitleSegment(active.reference.title, 14), 'AI'] : ['Colliers AI']);
   const [entry] = useState(() => {
     const { search } = window.location;
     const initialDrafts = openWorkspaceDrafts(draftScope, search);

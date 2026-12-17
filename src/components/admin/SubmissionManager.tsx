@@ -25,6 +25,8 @@ import { useSubmissionRead, useSubmissionPeriod } from './useSubmissionRead';
 import { logAction } from '@/src/utils/audit';
 import { QuarterlyReportPanel } from './quarterly-report/QuarterlyReportPanel';
 import { assessSubmissionPeriodLag } from '@/src/app/update/quarterlyPeriodStatus';
+import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
+import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
 
 const compactSelectClassName = 'max-sm:min-h-11 h-[var(--cd-control-height-sm)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-xs outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]';
 
@@ -469,11 +471,12 @@ function SubmissionProgressSection({
   async function fetchData(signal: AbortSignal) {
     const [stock, future, assigned, formal, futureAssigned, futureFormal, directory] = await Promise.all([
       fetchAllSubmissionPages<{ id: string }>((from, to) => supabase.from('buildings').select('id').eq('is_active', true)
-        .eq('tracking_scope', 'tracked').eq('project_type', 'stock').order('id').range(from, to).abortSignal(signal), signal),
+        .eq('tracking_scope', 'tracked').eq('project_type', 'stock').eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
       fetchAllSubmissionPages<BaselineBuilding>((from, to) => supabase.from('future_supplies').select('id,name,grade,submarket')
-        .not('is_entered_market', 'is', true).order('id').range(from, to).abortSignal(signal), signal),
+        .not('is_entered_market', 'is', true).eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
       submissionPageResult((from, to) => supabase.from('building_assignments').select('user_id, building_id').neq('user_id', '')
         .order('id').range(from, to).abortSignal(signal), signal),
+      // The summary RPC groups stock by COALESCE(owner_user_id, user_id).
       submissionPageResult<{ user_id: string; building_id: string }>((from, to) => supabase.rpc('get_quarterly_submission_summary', { p_year: year, p_quarter: quarter })
         .order('building_id').order('user_id').range(from, to).abortSignal(signal), signal),
       submissionPageResult((from, to) => supabase.from('future_supply_assignments').select('future_supply_id,user_id')
@@ -1077,6 +1080,7 @@ function subscribeTab(listener: () => void) {
 export function SubmissionManager() {
   const period = useSubmissionPeriod();
   const subTab = React.useSyncExternalStore(subscribeTab, currentTab, () => 'overview' as const);
+  useDocumentTitle(resolveAdminTitleSegments({ section: 'submissions', submissionTab: subTab }));
   const [sortOpen, setSortOpen] = React.useState(() => (typeof window !== 'undefined' ? readLocationTab().openSort : false));
   const [unassignedCount, setUnassignedCount] = React.useState(0);
 

@@ -5,13 +5,34 @@ import { pitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
 import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 import { ShareUnlock } from '@/src/components/pitch-v2/ShareUnlock';
 
+import { BRAND_TITLE, formatTitleSegment, truncateTitleSegment } from '@/src/lib/pageTitle';
+
 export const dynamic = 'force-dynamic';
 
-export const metadata: Metadata = {
-  title: '共享演示',
-  robots: { index: false, follow: false },
-  referrer: 'no-referrer',
-};
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ shareId: string }>;
+}): Promise<Metadata> {
+  const { shareId } = await params;
+  const fallback = formatTitleSegment('客户演示', BRAND_TITLE);
+  let title = fallback;
+  if (pitchSharePath(shareId)) {
+    try {
+      const snapshot = await readV2ClientShare(shareId.toLowerCase());
+      if (snapshot?.status === 'ready') {
+        title = truncateTitleSegment(snapshot.deck.title, 18) ?? fallback;
+      }
+    } catch {
+      // Keep neutral fallback when share lookup is unavailable.
+    }
+  }
+  return {
+    title,
+    robots: { index: false, follow: false },
+    referrer: 'no-referrer',
+  };
+}
 
 export default async function SharedPitchPage({ params }: { params: Promise<{ shareId: string }> }) {
   const { shareId } = await params;
