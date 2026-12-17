@@ -29,11 +29,14 @@ import {
 import {
   configurePrintSheet,
   deltaInk,
+  gradePillStyle,
   PALETTE,
+  solidFill,
   styleColumnHeaderCell,
   styleGreenTotalRow,
   styleGridCell,
   styleGroupBanner,
+  styleKpiCard,
   styleSectionBar,
   styleTitleBlock,
 } from './workbookStyles';
@@ -175,17 +178,18 @@ function buildStockSummarySheet(
 ) {
   const summaryRows = report.stockSummary;
   const numbers = sequence(summaryRows);
+  // Two-line crisp column headers with units neatly stacked on line 2
   const visibleHeaders = [
     // 基础信息 (1..10)
-    '组内编号', '项目名称', '等级', '子市场', '行政区', '入市时间', '可租赁面积(㎡)', '业主', '物业公司', '归属负责人',
-    // 上季度 (11..17) - Sage Green zone
-    '报价租金', '物业费', '表面租金', '免租期(月)', '净有效租金', '空置面积(㎡)', '空置率',
-    // 本季度 (18..24) - Warm Amber/Yellow input zone + Soft Blue formula KPIs
-    '报价租金', '物业费', '表面租金', '免租期(月)', '净有效租金', '空置面积(㎡)', '空置率',
-    // 环比与核查 (25..28) - Indigo/Steel zone
-    '租金变化率', '空置面积变化(㎡)', '空置率变化(pp)', '数据检查',
-    // 填报与留痕 (29..33) - Terracotta/Sand zone
-    '提交状态', '备注', '实际填写/修改人', '提交来源', '提交时间（北京时间）',
+    '编号', '项目名称', '等级', '子市场', '行政区', '入市\n时间', '可租赁面积\n(㎡)', '业主', '物业公司', '归属负责人',
+    // 上季度 (11..17)
+    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    // 本季度 (18..24)
+    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    // 环比与核查 (25..28)
+    '租金\n变化率', '空置面积\n变化(㎡)', '空置率\n变化(pp)', '数据检查',
+    // 填报与留痕 (29..33)
+    '提交\n状态', '备注', '实际填写/\n修改人', '提交\n来源', '提交时间\n(北京时间)',
   ];
   const hiddenHeaders = ['大类代码', '本季租金计入面积', '本季租金加权分子', '本季空置计入面积', '本季有效空置面积'];
   const allHeaders = [...visibleHeaders, ...hiddenHeaders];
@@ -245,11 +249,11 @@ function buildStockSummarySheet(
   });
 
   const widths = [
-    9, 24, 9, 14, 11, 11, 15, 20, 20, 13,
-    11, 9, 11, 11, 12, 13, 10,
-    11, 9, 11, 11, 12, 13, 10,
-    12, 15, 13, 28,
-    10, 30, 14, 12, 23,
+    7, 25, 9, 13, 10, 10, 14, 19, 19, 13,
+    12, 11, 12, 9, 13, 12, 10,
+    12, 11, 12, 9, 13, 12, 10,
+    11, 13, 12, 34,
+    10, 30, 13, 11, 24,
     10, 14, 16, 14, 14,
   ];
   const sheetFormats: Record<number, string> = {
@@ -278,20 +282,22 @@ function buildStockSummarySheet(
     38: formats.integer,
   };
 
+  // Layout: Row 1 Title | Row 2 Subtitle | Row 3 Spacer | Row 4 Group Banners | Row 5 Column Headers | Row 6+ Data
   const sheet = addSheet(
     workbook,
     '全部楼宇最新汇总',
     [
-      [`${currentLabel} · 北京办公楼存量最新汇总（租金：元/㎡/月，面积：㎡）`],
-      [`${subtitle} ｜ 每栋在跟存量楼宇取本季最新一条，未提交楼宇保留本季留空 ｜ 绿区=上季对照，黄区=本季填报输入，浅蓝=公式算值`],
+      [`COLLIERS 高力国际  ｜  ${currentLabel} 北京办公楼存量最新汇总`],
+      [`${subtitle}   ·   在跟存量 ${summaryRows.length} 栋（已提交 ${report.latest.length} 栋）   ·   绿色=上季对照，黄色=本季输入，浅蓝=公式算值`],
+      [],
       Array(allHeaders.length).fill(null),
       allHeaders,
       ...dataRows,
     ],
     {
-      roles: { 1: 'title', 2: 'note', 3: 'group', 4: 'header' },
-      headerRow: 4,
-      freezeRows: 4,
+      roles: { 1: 'title', 2: 'note', 4: 'group', 5: 'header' },
+      headerRow: 5,
+      freezeRows: 5,
       freezeColumns: 2,
       autoFilter: false,
       widths,
@@ -302,23 +308,24 @@ function buildStockSummarySheet(
   const visibleCols = 33;
   const groupEndCols = new Set([10, 17, 24, 28]);
   const numericCols = new Set([7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
-  const centerCols = new Set([1, 3, 6, 29, 32]);
+  const centerCols = new Set([1, 3, 6, 29, 32, 33]);
   const currInputCols = new Set([18, 19, 20, 21, 23]);
   const currCalcCols = new Set([22, 24]);
 
-  // 1. Title & subtitle
+  // 1. Executive title block + clean breathing spacer
   styleTitleBlock(sheet, visibleCols, { accentColor: PALETTE.baseBanner });
+  sheet.getRow(3).height = 10;
 
-  // 2. Row 3: Distinct functional group banners (direct evolution of reference sheet)
-  styleGroupBanner(sheet, 3, 1, 10, '基础信息', PALETTE.baseBanner, { rightDivider: true });
-  styleGroupBanner(sheet, 3, 11, 17, `上季度（${previousLabel}）`, PALETTE.prevBanner, { rightDivider: true });
-  styleGroupBanner(sheet, 3, 18, 24, `本季度（${currentLabel}）`, PALETTE.currBanner, { rightDivider: true });
-  styleGroupBanner(sheet, 3, 25, 28, '环比变化与核查', PALETTE.deltaBanner, { rightDivider: true });
-  styleGroupBanner(sheet, 3, 29, 33, '填报与留痕', PALETTE.metaBanner);
+  // 2. Row 4: Vibrant, clean functional group banners
+  styleGroupBanner(sheet, 4, 1, 10, '基础信息', PALETTE.baseBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 11, 17, `上季度对照（${previousLabel}）`, PALETTE.prevBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 18, 24, `本季度数据（${currentLabel}）`, PALETTE.currBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 25, 28, '环比变化与核查', PALETTE.deltaBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 29, 33, '填报与留痕', PALETTE.metaBanner);
 
-  // 3. Row 4: Zone-harmonized column headers
-  const headerRow = sheet.getRow(4);
-  headerRow.height = 30;
+  // 3. Row 5: Two-line column headers
+  const headerRow = sheet.getRow(5);
+  headerRow.height = 36;
   for (let col = 1; col <= visibleCols; col++) {
     let bg: string = PALETTE.baseHeader;
     let ink: string = PALETTE.inkPrimary;
@@ -344,18 +351,20 @@ function buildStockSummarySheet(
 
   if (summaryRows.length > 0) {
     sheet.autoFilter = {
-      from: { row: 4, column: 1 },
-      to: { row: 4 + summaryRows.length, column: visibleCols },
+      from: { row: 5, column: 1 },
+      to: { row: 5 + summaryRows.length, column: visibleCols },
     };
   }
   for (let col = 34; col <= 38; col++) sheet.getColumn(col).hidden = true;
 
-  // 4. Populate live formulas & zone-colored data rows
+  // 4. Populate formulas & row-locked zebra zone styling (rows 6..)
   summaryRows.forEach((item, idx) => {
-    const r = idx + 5;
+    const r = idx + 6;
     const even = idx % 2 === 1;
+    const lastRow = idx === summaryRows.length - 1;
     const row = sheet.getRow(r);
-    row.height = 22;
+    const checkLen = (item.submitted ? item.latest?.checks.join('；') ?? '' : '本季未提交').length;
+    row.height = checkLen > 24 ? 36 : 26;
 
     const p = item.previous;
     const c = item.latest?.source;
@@ -442,29 +451,41 @@ function buildStockSummarySheet(
     writeFormulaCell(sheet.getCell(`AK${r}`), guard(`AND(${positive('G' + r)},ISNUMBER(W${r}),W${r}>=0,W${r}<=G${r})`, `G${r}`), vacWeight, formats.integer);
     writeFormulaCell(sheet.getCell(`AL${r}`), guard(`ISNUMBER(AK${r})`, `W${r}`), effVac, formats.integer);
 
-    // Style every cell with unmistakable functional color zones
+    // Apply zone-colored zebra styling + grade pills + crisp text indents
     const hasHardOrWarnCheck = item.submitted && (item.latest?.checks.length ?? 0) > 0;
+    const pill = gradePillStyle(item.gradeRaw);
+
     for (let col = 1; col <= visibleCols; col++) {
       let fill: string = even ? PALETTE.zebra : PALETTE.white;
       let ink: string = PALETTE.inkPrimary;
       let bold = false;
+      let indent = 0;
 
       if (col === 2) {
         bold = true;
+        indent = 1;
+      } else if (col === 3) {
+        fill = pill.fill;
+        ink = pill.ink;
+        bold = pill.bold;
+      } else if (col === 4 || col === 8 || col === 9 || col === 10) {
+        indent = 1;
+        ink = PALETTE.inkSecondary;
       } else if (col === 1 || col === 5 || col === 6) {
         ink = PALETTE.inkMuted;
+        if (col === 5) indent = 1;
       } else if (col >= 11 && col <= 17) {
-        // Prior quarter: Sage Green wash
-        fill = col === 15 || col === 17 ? PALETTE.prevBodyCalc : PALETTE.prevBody;
+        const isPrevCalc = col === 15 || col === 17;
+        fill = isPrevCalc
+          ? (even ? PALETTE.prevCalcEven : PALETTE.prevCalcOdd)
+          : (even ? PALETTE.prevEven : PALETTE.prevOdd);
         ink = PALETTE.inkGreen;
-        bold = col === 15 || col === 17;
+        bold = isPrevCalc;
       } else if (currInputCols.has(col)) {
-        // Current quarter input fields: Warm Cream-Yellow wash
-        fill = PALETTE.currInput;
+        fill = even ? PALETTE.currInputEven : PALETTE.currInputOdd;
         ink = PALETTE.inkPrimary;
       } else if (currCalcCols.has(col)) {
-        // Current quarter formula outputs: Soft Ice Blue with Navy Bold
-        fill = PALETTE.currFormulaBody;
+        fill = even ? PALETTE.currFormulaEven : PALETTE.currFormulaOdd;
         ink = PALETTE.inkNavy;
         bold = true;
       } else if (col === 25) {
@@ -476,9 +497,11 @@ function buildStockSummarySheet(
         ink = deltaInk(vacRateChgPp);
         bold = vacRateChgPp !== null && Math.abs(vacRateChgPp) > 1e-9;
       } else if (col === 28) {
+        indent = 1;
         if (hasHardOrWarnCheck) {
           fill = PALETTE.alertFill;
           ink = PALETTE.alertInk;
+          bold = true;
         } else if (!item.submitted) {
           ink = PALETTE.statusPendingInk;
         } else {
@@ -489,9 +512,9 @@ function buildStockSummarySheet(
         fill = item.submitted ? PALETTE.statusDoneFill : PALETTE.statusPendingFill;
         ink = item.submitted ? PALETTE.statusDoneInk : PALETTE.statusPendingInk;
       } else if (col >= 30) {
-        // Remark & metadata: Soft Warm Sand
-        fill = PALETTE.metaBody;
+        fill = even ? PALETTE.metaEven : PALETTE.metaOdd;
         ink = col === 30 ? PALETTE.inkSecondary : PALETTE.inkMuted;
+        if (col === 30 || col === 31) indent = 1;
       }
 
       const align = centerCols.has(col) ? 'center' : numericCols.has(col) ? 'right' : 'left';
@@ -500,7 +523,9 @@ function buildStockSummarySheet(
         ink,
         bold,
         align,
+        indent,
         groupEnd: groupEndCols.has(col),
+        lastRow,
         wrap: col === 28 || col === 30,
       });
     }
@@ -522,25 +547,33 @@ function buildMarketSummarySheet(
 ) {
   const headers = [
     '商圈',
-    '本季已交栋数',
-    '在跟总栋数',
-    '当前存量面积(㎡)',
-    '净吸纳量(㎡)',
-    `${currentLabel}空置率`,
-    '空置率环比(pp)',
-    '空置率同比(pp)',
-    `${currentLabel}净有效租金`,
-    '租金环比',
-    '租金同比',
-    `${previousLabel}空置率`,
-    `${yoyLabel}空置率`,
-    `${previousLabel}租金`,
-    `${yoyLabel}租金`,
+    '本季已交\n栋数',
+    '在跟\n总栋数',
+    '当前存量面积\n(㎡)',
+    '净吸纳量\n(㎡)',
+    `${currentLabel}\n空置率`,
+    '空置率环比\n(pp)',
+    '空置率同比\n(pp)',
+    `${currentLabel}\n净有效租金`,
+    '租金\n环比',
+    '租金\n同比',
+    `${previousLabel}\n空置率`,
+    `${yoyLabel}\n空置率`,
+    `${previousLabel}\n租金`,
+    `${yoyLabel}\n租金`,
   ];
+  // Rows 1..3: Title + Subtitle + Method Note
+  // Row 4: Spacer
+  // Rows 5..6: Executive KPI Strip (4 visual KPI cards for Beijing Overall!)
+  // Row 7: Spacer
+  // Row 8+: Sections
   const rows: ExcelRow[] = [
-    [`${currentLabel} · 北京办公楼市场汇总`],
-    [`净有效租金：元/㎡/月 ｜ 面积：㎡ ｜ ${subtitle}`],
+    [`COLLIERS 高力国际  ｜  ${currentLabel} 北京办公楼市场汇总`],
+    [`净有效租金：元/㎡/月   ·   面积：㎡   ·   ${subtitle}`],
     [METHOD_NOTE],
+    [],
+    Array(headers.length).fill(null),
+    Array(headers.length).fill(null),
     [],
   ];
   const roles: Record<number, RowRole> = { 1: 'title', 2: 'note', 3: 'note' };
@@ -549,6 +582,7 @@ function buildMarketSummarySheet(
   const bindings: {
     rowNum: number;
     rowIdxInSection: number;
+    isLastInSection: boolean;
     gradeKey: string | null;
     submarket: string | null;
     marketRow: Report['city'];
@@ -580,6 +614,7 @@ function buildMarketSummarySheet(
       bindings.push({
         rowNum: n,
         rowIdxInSection,
+        isLastInSection: rowIdxInSection === section.rows.length - 1,
         gradeKey: section.key,
         submarket: row.total ? null : row.name,
         marketRow: row,
@@ -626,7 +661,7 @@ function buildMarketSummarySheet(
     roles,
     freezeRows: 3,
     freezeColumns: 1,
-    widths: [17, 13, 12, 17, 15, 13, 13, 13, 15, 12, 12, 13, 13, 13, 13],
+    widths: [17, 11, 10, 16, 14, 12, 12, 12, 14, 11, 11, 12, 12, 12, 12],
     formats: sheetFormats,
   });
 
@@ -638,13 +673,36 @@ function buildMarketSummarySheet(
 
   styleTitleBlock(sheet, visibleCols, { hasMethodNote: true, accentColor: PALETTE.sumSectionBg });
   sheet.getRow(4).height = 10;
+  sheet.getRow(7).height = 12;
 
-  for (const r of sectionHeaderRows) styleSectionBar(sheet, r, visibleCols, PALETTE.sumSectionBg);
+  // Executive KPI Strip (Rows 5..6) linked directly to Row 10 (北京整体)
+  const cityRowNum = bindings[0].rowNum;
+  styleKpiCard(sheet, 5, 6, 1, 3, `${currentLabel} 北京净有效租金（元/㎡/月）`, PALETTE.sumCoreHeader);
+  writeFormulaCell(sheet.getCell('A6'), `IFERROR(IF(ISNUMBER(I${cityRowNum}),I${cityRowNum},""),"")`, report.city.current.rent, formats.decimal);
 
-  // Sum_A signature 3-color header: Steel Blue core metrics + Warm Honey Gold QoQ/YoY + Soft Ice Blue reference benchmarks
+  styleKpiCard(sheet, 5, 6, 5, 7, `${currentLabel} 北京整体空置率`, PALETTE.sumTotalBg);
+  writeFormulaCell(sheet.getCell('E6'), `IFERROR(IF(ISNUMBER(F${cityRowNum}),F${cityRowNum},""),"")`, report.city.current.vacancy, formats.percent);
+
+  styleKpiCard(sheet, 5, 6, 9, 11, '本季净吸纳量（㎡）', PALETTE.currBanner);
+  writeFormulaCell(sheet.getCell('I6'), `IFERROR(IF(ISNUMBER(E${cityRowNum}),E${cityRowNum},""),"")`, report.city.netAbsorption, SIGNED_INT);
+
+  styleKpiCard(sheet, 5, 6, 13, 15, '北京当前存量面积（㎡）', PALETTE.baseBanner);
+  writeFormulaCell(sheet.getCell('M6'), `IFERROR(IF(ISNUMBER(D${cityRowNum}),D${cityRowNum},""),"")`, report.city.stockArea, formats.integer);
+
+  for (const spacerCol of [4, 8, 12]) {
+    for (const r of [5, 6]) {
+      const c = sheet.getCell(r, spacerCol);
+      c.fill = solidFill(PALETTE.white);
+      c.border = {};
+    }
+  }
+
+  for (const r of sectionHeaderRows) styleSectionBar(sheet, r, visibleCols, PALETTE.sumSectionBg, PALETTE.sumSectionSoftBg);
+
+  // Sum_A signature 3-color headers: Rich Steel Blue + Crisp Warm Gold + Fresh Sky Ice
   for (const r of tableHeaderRows) {
     const hdr = sheet.getRow(r);
-    hdr.height = 28;
+    hdr.height = 34;
     for (let col = 1; col <= visibleCols; col++) {
       let bg: string = PALETTE.sumCoreHeader;
       let ink: string = PALETTE.inkWhite;
@@ -666,28 +724,29 @@ function buildMarketSummarySheet(
 
   const s1Name = '全部楼宇最新汇总';
   const refName = '基准期参考';
-  const s1End = 4 + summaryRowCount;
+  const s1Start = 6;
+  const s1End = 5 + summaryRowCount;
   const refEnd = 1 + baselineRowCount;
 
-  for (const { rowNum: r, rowIdxInSection, gradeKey, submarket, marketRow } of bindings) {
+  for (const { rowNum: r, rowIdxInSection, isLastInSection, gradeKey, submarket, marketRow } of bindings) {
     const s1Criteria: [string, string][] = [];
     if (gradeKey) s1Criteria.push(['AH', quoteLiteral(gradeKey)]);
     if (submarket) s1Criteria.push(['D', quoteLiteral(submarket)]);
 
     if (summaryRowCount > 0) {
-      const stockSum = sumifsExpr(s1Name, 'G', 5, s1End, s1Criteria);
+      const stockSum = sumifsExpr(s1Name, 'G', s1Start, s1End, s1Criteria);
       writeFormulaCell(sheet.getCell(`D${r}`), guard(`${stockSum}>0`, stockSum), marketRow.stockArea, formats.integer);
 
-      const chgCount = countNumericExpr(s1Name, 'Z', 5, s1End, s1Criteria);
-      const chgSum = sumifsExpr(s1Name, 'Z', 5, s1End, s1Criteria);
+      const chgCount = countNumericExpr(s1Name, 'Z', s1Start, s1End, s1Criteria);
+      const chgSum = sumifsExpr(s1Name, 'Z', s1Start, s1End, s1Criteria);
       writeFormulaCell(sheet.getCell(`E${r}`), guard(`${chgCount}>0`, `-(${chgSum})`), marketRow.netAbsorption, SIGNED_INT);
 
-      const effVacSum = sumifsExpr(s1Name, 'AL', 5, s1End, s1Criteria);
-      const vacWeightSum = sumifsExpr(s1Name, 'AK', 5, s1End, s1Criteria);
+      const effVacSum = sumifsExpr(s1Name, 'AL', s1Start, s1End, s1Criteria);
+      const vacWeightSum = sumifsExpr(s1Name, 'AK', s1Start, s1End, s1Criteria);
       writeFormulaCell(sheet.getCell(`F${r}`), safeDivideFormula(effVacSum, vacWeightSum), marketRow.current.vacancy, formats.percent);
 
-      const rentNumSum = sumifsExpr(s1Name, 'AJ', 5, s1End, s1Criteria);
-      const rentWeightSum = sumifsExpr(s1Name, 'AI', 5, s1End, s1Criteria);
+      const rentNumSum = sumifsExpr(s1Name, 'AJ', s1Start, s1End, s1Criteria);
+      const rentWeightSum = sumifsExpr(s1Name, 'AI', s1Start, s1End, s1Criteria);
       writeFormulaCell(sheet.getCell(`I${r}`), safeDivideFormula(rentNumSum, rentWeightSum), marketRow.current.rent, formats.decimal);
     }
 
@@ -739,16 +798,11 @@ function buildMarketSummarySheet(
     ]);
 
     if (marketRow.total) {
-      // Evolved from Sum_A green Total bar (#548235 -> #386E47 with crisp white bold text)
-      styleGreenTotalRow(sheet, r, visibleCols, {
-        numericCols,
-        refCols,
-        groupEndCols,
-      });
+      styleGreenTotalRow(sheet, r, visibleCols, { numericCols, refCols, groupEndCols });
     } else {
       const even = rowIdxInSection % 2 === 0;
       const row = sheet.getRow(r);
-      row.height = 22;
+      row.height = 25;
       for (let col = 1; col <= visibleCols; col++) {
         let fill: string = even ? PALETTE.zebra : PALETTE.white;
         let ink: string = PALETTE.inkPrimary;
@@ -756,16 +810,16 @@ function buildMarketSummarySheet(
         if (col === 1) {
           bold = true;
         } else if (col === 6 || col === 9) {
-          fill = PALETTE.currFormulaBody;
+          fill = even ? PALETTE.currFormulaEven : PALETTE.currFormulaOdd;
           ink = PALETTE.inkNavy;
           bold = true;
         } else if (deltaCols.has(col)) {
-          fill = PALETTE.sumDeltaBody;
+          fill = even ? PALETTE.sumDeltaEven : PALETTE.sumDeltaOdd;
           const val = deltaMap.get(col) ?? null;
           ink = deltaInk(val);
           bold = val !== null && Math.abs(val) > 1e-9;
         } else if (refCols.has(col)) {
-          fill = PALETTE.sumRefBody;
+          fill = even ? PALETTE.sumRefEven : PALETTE.sumRefOdd;
           ink = PALETTE.inkSecondary;
         }
         styleGridCell(row.getCell(col), {
@@ -773,7 +827,9 @@ function buildMarketSummarySheet(
           ink,
           bold,
           align: numericCols.has(col) ? 'right' : 'left',
+          indent: col === 1 ? 1 : 0,
           groupEnd: groupEndCols.has(col),
+          lastRow: isLastInSection,
         });
       }
     }
@@ -795,10 +851,10 @@ function buildFutureSupplySheet(
   const summaryGroups = [null, ...gradeGroups] as const;
 
   const detailHeaders = [
-    // 基础规划信息 (1..11) - Ocean Teal-Blue (evolved from future supply #00B0F0)
-    '序号', '项目名称', '等级', '子市场', '行政区', '预计入市年份', '预计入市时间', '体量(㎡)', '业主', '物业公司', '归属负责人',
-    // 本季填报 (12..21) - Warm Amber/Yellow (consistent with Sheet 1)
-    '报价租金', '物业费', '表面租金', '免租期(月)', '净有效租金', '空置面积(㎡)', '提交状态', '备注', '实际修改人', '提交时间（北京时间）',
+    // 基础规划信息 (1..11)
+    '序号', '项目名称', '等级', '子市场', '行政区', '预计入市\n年份', '预计入市\n时间', '体量\n(㎡)', '业主', '物业公司', '归属负责人',
+    // 本季填报 (12..21)
+    '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '提交\n状态', '备注', '实际\n修改人', '提交时间\n(北京时间)',
     // 隐藏辅助列 (22..26)
     '大类代码', '报价计入面积', '报价加权分子', '租金计入面积', '租金加权分子',
   ];
@@ -861,6 +917,7 @@ function buildFutureSupplySheet(
     }
     return [
       g ? gradeLabels[g] : '北京合计',
+      null,
       matching.length,
       hasArea ? areaSum : null,
       askDen > 0 ? askNum / askDen : null,
@@ -870,11 +927,11 @@ function buildFutureSupplySheet(
   });
 
   const sheetRows: ExcelRow[] = [
-    [`${currentLabel} · 北京办公楼未来供应汇总与明细`],
-    [`面积：㎡ ｜ 租金：元/㎡/月 ｜ ${subtitle}`],
+    [`COLLIERS 高力国际  ｜  ${currentLabel} 北京办公楼未来供应汇总与明细`],
+    [`面积：㎡   ·   租金：元/㎡/月   ·   ${subtitle}`],
     [],
     ['未来供应按等级汇总'],
-    ['类型', '项目数', '合计体量(㎡)', '加权报价(元/㎡/月)', '加权净有效租金(元/㎡/月)', '已提交数'],
+    ['类型', null, '项目数', '合计体量\n(㎡)', '加权报价\n(元/㎡/月)', '加权净有效\n(元/㎡/月)', '已提交数'],
     ...summaryRows,
     [],
     Array(detailHeaders.length).fill(null),
@@ -898,8 +955,8 @@ function buildFutureSupplySheet(
     freezeRows: 12,
     freezeColumns: 2,
     widths: [
-      9, 24, 10, 14, 11, 12, 13, 15, 20, 20, 13,
-      11, 9, 11, 11, 12, 13, 10, 28, 14, 23,
+      7, 25, 10, 14, 13, 13, 13, 14, 19, 19, 13,
+      12, 11, 12, 9, 13, 12, 10, 28, 13, 24,
       10, 14, 16, 14, 16,
     ],
     formats: {
@@ -922,23 +979,24 @@ function buildFutureSupplySheet(
   const visibleCols = 21;
   styleTitleBlock(sheet, visibleCols, { accentColor: PALETTE.futureBanner });
   sheet.getRow(3).height = 10;
-  sheet.getRow(10).height = 12;
+  sheet.getRow(10).height = 14;
 
-  // Top summary block (evolved ocean-blue header + green total bar)
-  styleSectionBar(sheet, 4, 6, PALETTE.futureBanner);
+  // Top summary block (A:B merged for label, C..G for metrics so nothing ever clips)
+  styleSectionBar(sheet, 4, 7, PALETTE.futureBanner, PALETTE.futureSectionSoftBg);
+  sheet.mergeCells(5, 1, 5, 2);
   const sumHdr = sheet.getRow(5);
-  sumHdr.height = 26;
-  for (let col = 1; col <= 6; col++) {
+  sumHdr.height = 34;
+  for (let col = 1; col <= 7; col++) {
     styleColumnHeaderCell(sumHdr.getCell(col), {
-      bg: col === 4 || col === 5 ? PALETTE.sumDeltaHeader : PALETTE.futureHeader,
-      ink: col === 4 || col === 5 ? PALETTE.inkAmber : PALETTE.inkTeal,
-      align: col === 1 ? 'left' : 'right',
+      bg: col === 5 || col === 6 ? PALETTE.sumDeltaHeader : PALETTE.futureHeader,
+      ink: col === 5 || col === 6 ? PALETTE.inkAmber : PALETTE.inkTeal,
+      align: col <= 2 ? 'left' : 'right',
     });
   }
 
   // Detail dual-row header
   const detailNumeric = new Set([8, 12, 13, 14, 15, 16, 17]);
-  const detailCenter = new Set([1, 3, 6, 7, 18]);
+  const detailCenter = new Set([1, 3, 6, 7, 18, 21]);
   const detailInput = new Set([12, 13, 14, 15, 17]);
   const detailGroupEnd = new Set([11, 17]);
 
@@ -947,7 +1005,7 @@ function buildFutureSupplySheet(
   styleGroupBanner(sheet, 11, 18, 21, '状态与留痕', PALETTE.metaBanner);
 
   const detHdr = sheet.getRow(12);
-  detHdr.height = 30;
+  detHdr.height = 36;
   for (let col = 1; col <= visibleCols; col++) {
     let bg: string = PALETTE.futureHeader;
     let ink: string = PALETTE.inkTeal;
@@ -977,8 +1035,9 @@ function buildFutureSupplySheet(
   supplyRows.forEach((p, idx) => {
     const r = idx + 13;
     const even = idx % 2 === 1;
+    const lastRow = idx === supplyRows.length - 1;
     const row = sheet.getRow(r);
-    row.height = 22;
+    row.height = 25;
 
     const s = p.submission;
     const area = finite(s?.total_area) ?? finite(p.total_area);
@@ -1010,18 +1069,29 @@ function buildFutureSupplySheet(
     writeFormulaCell(sheet.getCell(`Y${r}`), guard(`AND(${positive('H' + r)},${positive('P' + r)})`, `H${r}`), netArea, formats.integer);
     writeFormulaCell(sheet.getCell(`Z${r}`), guard(`ISNUMBER(Y${r})`, `P${r}*Y${r}`), netNum, formats.decimal);
 
+    const pill = gradePillStyle(rawGradeLabel(p.grade));
     for (let col = 1; col <= visibleCols; col++) {
-      let fill: string = even ? PALETTE.futureBody : PALETTE.white;
+      let fill: string = even ? PALETTE.futureEven : PALETTE.futureOdd;
       let ink: string = PALETTE.inkPrimary;
       let bold = false;
+      let indent = 0;
+
       if (col === 2) {
         bold = true;
-      } else if (col === 1 || col === 5 || col === 6 || col === 7) {
+        indent = 1;
+      } else if (col === 3) {
+        fill = pill.fill;
+        ink = pill.ink;
+        bold = pill.bold;
+      } else if (col === 4 || col === 5 || col === 9 || col === 10 || col === 11) {
+        indent = 1;
+        ink = col === 5 ? PALETTE.inkMuted : PALETTE.inkSecondary;
+      } else if (col === 1 || col === 6 || col === 7) {
         ink = PALETTE.inkMuted;
       } else if (detailInput.has(col)) {
-        fill = PALETTE.currInput;
+        fill = even ? PALETTE.currInputEven : PALETTE.currInputOdd;
       } else if (col === 16) {
-        fill = PALETTE.currFormulaBody;
+        fill = even ? PALETTE.currFormulaEven : PALETTE.currFormulaOdd;
         ink = PALETTE.inkNavy;
         bold = true;
       } else if (col === 18) {
@@ -1029,31 +1099,36 @@ function buildFutureSupplySheet(
         fill = s ? PALETTE.statusDoneFill : PALETTE.statusPendingFill;
         ink = s ? PALETTE.statusDoneInk : PALETTE.statusPendingInk;
       } else if (col >= 19) {
-        fill = PALETTE.metaBody;
+        fill = even ? PALETTE.metaEven : PALETTE.metaOdd;
         ink = col === 19 ? PALETTE.inkSecondary : PALETTE.inkMuted;
+        if (col !== 21) indent = 1;
       }
+
       const align = detailCenter.has(col) ? 'center' : detailNumeric.has(col) ? 'right' : 'left';
       styleGridCell(row.getCell(col), {
         fill,
         ink,
         bold,
         align,
+        indent,
         groupEnd: detailGroupEnd.has(col),
+        lastRow,
         wrap: col === 19,
       });
     }
   });
 
-  // Top summary block formulas & styling (rows 6..9)
+  // Top summary block formulas & styling (rows 6..9, A:B merged for label, C..G for metrics)
   const detailEnd = 12 + supplyRows.length;
   summaryGroups.forEach((g, idx) => {
     const r = idx + 6;
     const cached = summaryRows[idx];
-    sheet.getCell(`B${r}`).numFmt = formats.integer;
+    sheet.mergeCells(r, 1, r, 2);
     sheet.getCell(`C${r}`).numFmt = formats.integer;
-    sheet.getCell(`D${r}`).numFmt = formats.decimal;
+    sheet.getCell(`D${r}`).numFmt = formats.integer;
     sheet.getCell(`E${r}`).numFmt = formats.decimal;
-    sheet.getCell(`F${r}`).numFmt = formats.integer;
+    sheet.getCell(`F${r}`).numFmt = formats.decimal;
+    sheet.getCell(`G${r}`).numFmt = formats.integer;
 
     if (supplyRows.length > 0) {
       const crit: [string, string][] = g ? [['V', quoteLiteral(g)]] : [];
@@ -1064,35 +1139,38 @@ function buildFutureSupplySheet(
       const submittedExpr = g
         ? `COUNTIFS(${gradeRng},${quoteLiteral(g)},${statusRng},"已提交")`
         : `COUNTIF(${statusRng},"已提交")`;
-      writeFormulaCell(sheet.getCell(`B${r}`), `IFERROR(${countExpr},0)`, finite(cached[1]) ?? 0, formats.integer);
-      writeFormulaCell(sheet.getCell(`F${r}`), `IFERROR(${submittedExpr},0)`, finite(cached[5]) ?? 0, formats.integer);
+      writeFormulaCell(sheet.getCell(`C${r}`), `IFERROR(${countExpr},0)`, finite(cached[2]) ?? 0, formats.integer);
+      writeFormulaCell(sheet.getCell(`G${r}`), `IFERROR(${submittedExpr},0)`, finite(cached[6]) ?? 0, formats.integer);
       const areaSumExpr = sumifsExpr('未来供应', 'H', 13, detailEnd, crit);
-      writeFormulaCell(sheet.getCell(`C${r}`), guard(`${areaSumExpr}>0`, areaSumExpr), finite(cached[2]), formats.integer);
+      writeFormulaCell(sheet.getCell(`D${r}`), guard(`${areaSumExpr}>0`, areaSumExpr), finite(cached[3]), formats.integer);
       writeFormulaCell(
-        sheet.getCell(`D${r}`),
+        sheet.getCell(`E${r}`),
         safeDivideFormula(sumifsExpr('未来供应', 'X', 13, detailEnd, crit), sumifsExpr('未来供应', 'W', 13, detailEnd, crit)),
-        finite(cached[3]),
+        finite(cached[4]),
         formats.decimal,
       );
       writeFormulaCell(
-        sheet.getCell(`E${r}`),
+        sheet.getCell(`F${r}`),
         safeDivideFormula(sumifsExpr('未来供应', 'Z', 13, detailEnd, crit), sumifsExpr('未来供应', 'Y', 13, detailEnd, crit)),
-        finite(cached[4]),
+        finite(cached[5]),
         formats.decimal,
       );
     }
 
     if (idx === 0) {
-      styleGreenTotalRow(sheet, r, 6, { numericCols: new Set([2, 3, 4, 5, 6]) });
+      styleGreenTotalRow(sheet, r, 7, { numericCols: new Set([3, 4, 5, 6, 7]) });
     } else {
       const even = idx % 2 === 0;
-      sheet.getRow(r).height = 22;
-      for (let col = 1; col <= 6; col++) {
+      const lastSummary = idx === summaryGroups.length - 1;
+      sheet.getRow(r).height = 25;
+      for (let col = 1; col <= 7; col++) {
         styleGridCell(sheet.getCell(r, col), {
-          fill: col === 5 ? PALETTE.currFormulaBody : (even ? PALETTE.futureBody : PALETTE.white),
-          ink: col === 5 ? PALETTE.inkNavy : PALETTE.inkPrimary,
-          bold: col === 1 || col === 5,
-          align: col >= 2 ? 'right' : 'left',
+          fill: col === 6 ? (even ? PALETTE.currFormulaEven : PALETTE.currFormulaOdd) : (even ? PALETTE.futureEven : PALETTE.futureOdd),
+          ink: col === 6 ? PALETTE.inkNavy : PALETTE.inkPrimary,
+          bold: col <= 2 || col === 6,
+          align: col >= 3 ? 'right' : 'left',
+          indent: col === 1 ? 1 : 0,
+          lastRow: lastSummary,
         });
       }
     }
@@ -1110,9 +1188,9 @@ function buildRawAuditSheet(
   subtitle: string,
 ) {
   const headers = [
-    '项目类型', '项目名称', '等级', '子市场',
-    '总面积(㎡)', '报价租金', '物业费', '表面租金', '免租期(月)', '净有效租金', '空置面积(㎡)', '空置率',
-    '归属负责人', '实际修改人', '提交来源', '提交时间（北京时间）', '业主', '物业公司', '备注',
+    '项目\n类型', '项目名称', '等级', '子市场',
+    '总面积\n(㎡)', '报价租金\n(元/㎡/月)', '物业费\n(元/㎡/月)', '表面租金\n(元/㎡/月)', '免租期\n(月)', '净有效租金\n(元/㎡/月)', '空置面积\n(㎡)', '空置率',
+    '归属负责人', '实际修改人', '提交\n来源', '提交时间\n(北京时间)', '业主', '物业公司', '备注',
   ];
   const stockRawRows: ExcelRow[] = report.raw.map(d => {
     const s = d.source;
@@ -1177,19 +1255,20 @@ function buildRawAuditSheet(
     workbook,
     '原始提交记录',
     [
-      [`${currentLabel} · 全部原始提交记录（存量 + 未来供应）`],
-      [`${subtitle} ｜ 保留全部历史提交版本用于审计留痕`],
+      [`COLLIERS 高力国际  ｜  ${currentLabel} 全部原始提交记录（存量 + 未来供应）`],
+      [`${subtitle}   ·   共 ${allRows.length} 条历史提交版本（用于审计与溯源留痕）`],
       [],
+      Array(headers.length).fill(null),
       headers,
       ...allRows,
     ],
     {
-      roles: { 1: 'title', 2: 'note' },
-      headerRow: 4,
-      freezeRows: 4,
+      roles: { 1: 'title', 2: 'note', 4: 'group', 5: 'header' },
+      headerRow: 5,
+      freezeRows: 5,
       freezeColumns: 2,
       autoFilter: true,
-      widths: [11, 24, 9, 14, 14, 11, 9, 11, 11, 12, 13, 10, 13, 13, 12, 23, 20, 20, 32],
+      widths: [11, 25, 9, 13, 13, 12, 11, 12, 9, 13, 12, 10, 13, 13, 11, 24, 19, 19, 30],
       formats: {
         5: formats.integer,
         6: formats.integer,
@@ -1205,20 +1284,25 @@ function buildRawAuditSheet(
 
   const visibleCols = headers.length;
   const numericCols = new Set([5, 6, 7, 8, 9, 10, 11, 12]);
-  const centerCols = new Set([1, 3, 15]);
+  const centerCols = new Set([1, 3, 15, 16]);
   const groupEndCols = new Set([4, 12]);
 
   styleTitleBlock(sheet, visibleCols, { accentColor: PALETTE.baseBanner });
   sheet.getRow(3).height = 10;
 
-  const hdr = sheet.getRow(4);
-  hdr.height = 28;
+  // Dual-row functional header matching Sheet 1 & Sheet 3
+  styleGroupBanner(sheet, 4, 1, 4, '项目基础', PALETTE.baseBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 5, 12, `填报指标（${currentLabel}）`, PALETTE.currBanner, { rightDivider: true });
+  styleGroupBanner(sheet, 4, 13, 19, '填报留痕与业主物业', PALETTE.metaBanner);
+
+  const hdr = sheet.getRow(5);
+  hdr.height = 34;
   for (let col = 1; col <= visibleCols; col++) {
-    let bg: string = PALETTE.baseBanner;
-    let ink: string = PALETTE.inkWhite;
+    let bg: string = PALETTE.baseHeader;
+    let ink: string = PALETTE.inkPrimary;
     if (col >= 5 && col <= 12) {
-      bg = col === 10 || col === 12 ? PALETTE.sumCoreHeader : PALETTE.currHeader;
-      ink = col === 10 || col === 12 ? PALETTE.inkWhite : PALETTE.inkAmber;
+      bg = col === 10 || col === 12 ? PALETTE.currFormulaHeader : PALETTE.currHeader;
+      ink = col === 10 || col === 12 ? PALETTE.inkNavy : PALETTE.inkAmber;
     } else if (col >= 13) {
       bg = PALETTE.metaHeader;
       ink = PALETTE.inkTerracotta;
@@ -1228,36 +1312,54 @@ function buildRawAuditSheet(
   }
 
   allRows.forEach((rawRow, idx) => {
-    const r = idx + 5;
+    const r = idx + 6;
     const even = idx % 2 === 1;
+    const lastRow = idx === allRows.length - 1;
     const row = sheet.getRow(r);
-    row.height = 22;
+    row.height = 25;
     const isFuture = rawRow[0] === '未来供应';
+    const pill = gradePillStyle(String(rawRow[2] ?? ''));
     for (let col = 1; col <= visibleCols; col++) {
       let fill: string = even ? PALETTE.zebra : PALETTE.white;
       let ink: string = PALETTE.inkPrimary;
       let bold = false;
+      let indent = 0;
+
       if (col === 1) {
         bold = true;
         fill = isFuture ? PALETTE.futureHeader : PALETTE.baseHeader;
         ink = isFuture ? PALETTE.inkTeal : PALETTE.inkPrimary;
       } else if (col === 2) {
         bold = true;
+        indent = 1;
+      } else if (col === 3) {
+        fill = pill.fill;
+        ink = pill.ink;
+        bold = pill.bold;
+      } else if (col === 4) {
+        indent = 1;
+        ink = PALETTE.inkSecondary;
+      } else if (col >= 5 && col <= 12 && col !== 10 && col !== 12) {
+        fill = even ? PALETTE.currInputEven : PALETTE.currInputOdd;
       } else if (col === 10 || col === 12) {
-        fill = PALETTE.currFormulaBody;
+        fill = even ? PALETTE.currFormulaEven : PALETTE.currFormulaOdd;
         ink = PALETTE.inkNavy;
         bold = true;
       } else if (col >= 13) {
-        fill = PALETTE.metaBody;
+        fill = even ? PALETTE.metaEven : PALETTE.metaOdd;
         ink = col === 15 || col === 16 ? PALETTE.inkMuted : PALETTE.inkSecondary;
+        if (col !== 15 && col !== 16) indent = 1;
       }
+
       const align = centerCols.has(col) ? 'center' : numericCols.has(col) ? 'right' : 'left';
       styleGridCell(row.getCell(col), {
         fill,
         ink,
         bold,
         align,
+        indent,
         groupEnd: groupEndCols.has(col),
+        lastRow,
         wrap: col === 19,
       });
     }
