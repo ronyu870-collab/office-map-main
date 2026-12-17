@@ -383,7 +383,18 @@
 .workspace .followUps button:hover { background: var(--cd-color-control-active); }
 .clipboardBuffer { position: fixed; inset: 0 auto auto 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
-.evidence, .methodology { min-width: 0; }
+.evidence, .methodology, .dataDrawer { min-width: 0; }
+.featuredChart { min-width: 0; }
+.dataDrawer {
+  border-top: 1px solid var(--cd-color-border);
+  padding-top: var(--cd-space-2);
+}
+.dataDrawerContent {
+  display: grid;
+  gap: var(--cd-space-3);
+  padding-top: var(--cd-space-2);
+  min-width: 0;
+}
 .methodologyContent { display: grid; gap: var(--cd-space-2); color: var(--cd-color-text-secondary); }
 .methodologyContent h3 { font-size: inherit; color: var(--cd-color-text-primary); }
 .evidence > .actions { margin-inline-start: -.5rem; }

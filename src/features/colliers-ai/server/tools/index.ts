@@ -399,19 +399,42 @@ export function createBusinessReaders(input: {
           return controlledReply;
         }
         const textLimit = name === 'query_submarket_profile' && (output.table?.rows.length ?? 0) > 4 ? 160 : 400;
+        const hideEngineeringColumns = name !== 'check_period_coverage';
+        const isEngineeringColumn = (key: string) =>
+          key === 'linkedBuilding'
+          || key === 'coverage' || key.endsWith('_coverage')
+          || key === 'denominator' || key.endsWith('_denominator')
+          || key === 'usedCount' || key.endsWith('_usedCount')
+          || (name === 'query_future_supply' && key === 'status');
+        const visibleColumns = output.table
+          ? (hideEngineeringColumns ? output.table.columns.filter(column => !isEngineeringColumn(column.key)) : output.table.columns)
+          : [];
+        const isEmptyMarketRow = (row: NonNullable<typeof output.table>['rows'][number]) => {
+          if (name !== 'query_market_metrics' && name !== 'query_market_trend') return false;
+          const used = row.cells.usedCount ?? Object.entries(row.cells).find(([k]) => k.endsWith('_usedCount'))?.[1];
+          const zeroUsed = used?.kind === 'number' && used.value.numeric === 0;
+          const metricKeys = visibleColumns.filter(c => c.unit && c.unit !== 'building_count').map(c => c.key);
+          return zeroUsed && metricKeys.length > 0 && metricKeys.every(k => row.cells[k]?.kind === 'unknown');
+        };
+        const rawRows = output.table?.rows ?? [];
+        const activeRows = rawRows.filter(row => !isEmptyMarketRow(row));
+        const projectedRows = (activeRows.length > 0 ? activeRows : rawRows).slice(0, 50);
         const table = output.table && {
-          columns: output.table.columns,
-          rows: output.table.rows.slice(0, 50).map(row => ({ entityId: row.entityId, cells: Object.fromEntries(
-            Object.entries(row.cells).map(([key, cell]) => [key, cell.kind === 'unknown' ? { state: cell.state, reason: cell.reason }
-              : cell.kind === 'text' ? cell.value.slice(0, textLimit) : cell.value]),
+          columns: visibleColumns,
+          rows: projectedRows.map(row => ({ entityId: row.entityId, cells: Object.fromEntries(
+            Object.entries(row.cells)
+              .filter(([key]) => !hideEngineeringColumns || !isEngineeringColumn(key))
+              .map(([key, cell]) => [key, cell.kind === 'unknown' ? { state: cell.state, reason: cell.reason }
+                : cell.kind === 'text' ? cell.value.slice(0, textLimit) : cell.value]),
           ) })),
-          total: output.table.rows.length,
+          total: activeRows.length > 0 ? activeRows.length : rawRows.length,
         };
         const sourceName = businessSourceName(name, english);
         const conflicting = table?.rows.some(row => Object.values(row.cells).some(cell =>
           !!cell && typeof cell === 'object' && 'state' in cell && cell.state === 'conflict'));
         input.onModelEvidence?.({ sources: sourceName ? [sourceName] : [], conflicting });
-        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, changes: output.changes, period: output.evidence[0]?.period, coverage: output.coverage,
+        return { type: 'json', value: JSON.parse(JSON.stringify({ status: output.status, sourceName, table, changes: output.changes, period: output.evidence[0]?.period,
+          ...(name === 'check_period_coverage' ? { coverage: output.coverage } : {}),
           limitations: output.limitations, chartUnavailable: output.chartUnavailable })) as EvidenceValue };
       },
     });

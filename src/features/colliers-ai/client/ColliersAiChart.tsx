@@ -149,6 +149,18 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true, 
   const distUnit = active.distribution?.unit ?? active.xUnit;
   const download = downloading ? english ? 'Preparing image…' : '正在生成图片…' : english ? 'Download chart' : '下载图片';
   const statistic = (value: number) => formatAxisValue(value * (distUnit === 'ratio' ? 100 : 1), distUnit, english);
+  const displayedUnknownCount = (() => {
+    if (active.kind === 'line' || active.kind === 'faceted_line') {
+      const rawGroups = active.facets ?? active.series;
+      if (rawGroups?.length) {
+        const nonEmpty = rawGroups.filter(group => group.points.some(point => point.state === 'valid' && point.y !== null));
+        if (nonEmpty.length > 0) {
+          return nonEmpty.reduce((count, group) => count + group.points.filter(point => point.state !== 'valid' || point.y === null).length, 0);
+        }
+      }
+    }
+    return active.unknownCount;
+  })();
   return (
     <figure className={styles.result} aria-label={active.title}>
       <div className={styles.chartHeader}>
@@ -177,8 +189,8 @@ export function ColliersAiChart({ chart, charts, onDownloadPng, visible = true, 
       {supported && !failed
         ? <div key={selectedIndex} ref={container} className={styles.chart} style={height ? { height } : undefined} role="img" aria-label={chartAriaLabel(active, english)} />
         : <p className={styles.muted}>{english ? 'Chart unavailable.' : '图表暂时无法显示。'}</p>}
-      {active.unknownCount > 0 && <p className={styles.muted}>
-        {english ? `Missing observations: ${active.unknownCount}` : `${active.unknownCount} 个样本点缺失，图中留空。`}
+      {displayedUnknownCount > 0 && <p className={styles.muted}>
+        {english ? `Missing observations: ${displayedUnknownCount}` : `${displayedUnknownCount} 个样本点缺失，图中留空。`}
       </p>}
     </figure>
   );

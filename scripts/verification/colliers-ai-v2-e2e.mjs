@@ -752,6 +752,13 @@ const composerButton = (page, name) => page.getByRole('form', { name: '提问' }
 const answers = page => page.getByRole('article', { name: 'Colliers AI 回答' });
 const question = (page, text) => page.getByRole('article', { name: '你的提问' }).filter({ hasText: text });
 const table = (answer, name) => answer.getByRole('region', { name: name + '数据表' });
+async function openDataDrawer(answer) {
+  const summary = answer.getByText(/^查看支撑数据与明细表（\d+ 项）$/);
+  if (await summary.count()) {
+    const open = await summary.first().evaluate(node => Boolean(node.closest('details')?.open));
+    if (!open) await summary.first().click();
+  }
+}
 const cell = (region, name) => region.getByRole('cell', { name, exact: true }).first();
 const historyToggle = page => page.getByRole('button', { name: '会话历史', exact: true });
 
@@ -1045,6 +1052,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.equal(result.modelAllowed, true);
     assert.deepEqual(ranked.table.rows.map(row => row.entityId), result.table.rows.map(row => row.entityId));
     readableTools.add('rank_buildings');
+    await openDataDrawer(rank.answer);
     await cell(table(rank.answer, '楼宇排名'), 'C座').waitFor();
     assert.match(await rank.answer.innerText(), /净有效租金/);
     const client = await workbookDownload(page, rank.answer.getByRole('button', { name: '导出商业 Excel', exact: true }),
@@ -1075,6 +1083,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.equal(coverage.reference.buildings, 1);
     const cost = toolOutput(detail, 'calculate_lease_economics');
     assert.equal(cost.table.rows[0].cells.totalTermCost.value.numeric, 10800000);
+    await openDataDrawer(trend.answer);
     const tabs = trend.answer.getByRole('tablist', { name: '本轮数据视图' });
     await tabs.getByRole('tab', { name: '全租期成本（1）', exact: true }).click();
     await cell(table(trend.answer, '全租期成本'), '方案甲').waitFor();
@@ -1186,6 +1195,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await selectHistory(page, original.conversation);
     await question(page, prompts.rank[0]).waitFor();
     const restoredRank = answers(page).first();
+    await openDataDrawer(restoredRank);
     await cell(table(restoredRank, '楼宇排名'), 'C座').waitFor();
     assert.ok(storageCalls.slice(start).some(event => event.method === 'GET' && event.path.endsWith('/' + id + '/turn-00.json')));
     const follow = await ask(page, prompts.followup);
@@ -1194,6 +1204,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.deepEqual(changed.businessState.input.period, q(1));
     assert.deepEqual(changed.businessState.input.submarkets, ['CBD']);
     assert.equal(changed.businessState.input.field, 'netEffectiveRent');
+    await openDataDrawer(follow.answer);
     await cell(table(follow.answer, '楼宇排名'), 'C座').waitFor();
 
     const historyPath = '/conversations/' + id;
