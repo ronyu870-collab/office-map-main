@@ -121,10 +121,10 @@ export function groupedBusinessTools(config: Config, createReaders: typeof creat
             const list = await run('search_buildings', { ...args, includeQuarter: true, limit: Math.min(Number(args.limit ?? 20), 20) });
             if (list.status !== 'ok' || !list.buildings?.length) break;
             const buildingIds = list.buildings.map(b => b.buildingId);
-            const wantsUnits = args.focus === 'units' || args.focus === 'all'
+            const wantsUnits = args.focus === 'units' || args.focus === 'all' || args.floors === true
               || args.minUnitArea !== undefined || args.maxUnitArea !== undefined || args.minFloorVacantArea !== undefined;
             if (canReadStacking && wantsUnits) await run('search_vacant_units', { ...args, buildingIds, inherit: false, maxRent: undefined }, true);
-            if (args.focus !== 'buildings') await run('building_delivery', { buildingIds: buildingIds.slice(0, 10) }, true);
+            await run('building_delivery', { buildingIds: buildingIds.slice(0, 10) }, true);
             if (canReadStacking && args.floors) for (const building_id of buildingIds) await run('query_floor_info', { building_id }, true);
             break;
           }

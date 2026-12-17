@@ -66,10 +66,10 @@ const PRIMARY_TOOL_PRIORITY: Readonly<Record<string, number>> = {
   compare_buildings: 100,
   calculate_lease_economics: 95,
   compare_brochure_clauses: 90,
+  rank_buildings: 88,
   search_buildings: 85,
   query_market_trend: 80,
   query_market_metrics: 75,
-  rank_buildings: 70,
   query_transaction_summary: 65,
   query_lease_expiry_leads: 60,
   query_building_distribution: 40,
@@ -92,8 +92,7 @@ function isDirectDeliveryResult({ name, output }: Result): boolean {
   if (output.status === 'clarification' || output.status === 'error') return true;
   if (output.status === 'ok' && output.modelAllowed === false) return true;
   if ((output.status === 'ok' || output.status === 'no_data') && (
-    Boolean(output.matrix && output.matrix.buildings.length > 0 && output.matrix.topics.length > 0)
-    || Boolean(output.leaseExpirySummary)
+    Boolean(output.leaseExpirySummary)
     || Boolean(output.citations?.length)
     || Boolean(output.unavailableCitationCount)
     || Boolean(output.unindexedAuthorizedCount)
@@ -189,7 +188,8 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const supportingIds = new Set(supportingVisuals.map(item => item.id));
   const rankedVisuals = [...visualResults].sort((a, b) => resultPriorityScore(b) - resultPriorityScore(a));
   const rankedSupporting = [...supportingVisuals].sort((a, b) => resultPriorityScore(b) - resultPriorityScore(a));
-  const defaultResultId = (rankedSupporting[0] ?? rankedVisuals[0])?.id;
+  const preferredTab = supportingVisuals.findLast(({ name }) => name === 'compare_brochure_clauses' || name === 'compare_buildings');
+  const defaultResultId = (preferredTab ?? rankedSupporting[0] ?? rankedVisuals[0])?.id;
   const activeResultId = selectedResultTab && supportingIds.has(selectedResultTab) ? selectedResultTab : defaultResultId;
 
   const prose = splitAnswer(text.replaceAll('部分获权资料尚未完成知识库索引同步。', preparingDocuments));
