@@ -2,7 +2,7 @@
   --sp-ink:var(--cd-color-text-primary); --sp-muted:var(--cd-color-text-secondary); --sp-border:var(--cd-color-border);
   --sp-blue:var(--cd-color-brand); --sp-paper:var(--cd-color-surface); --sp-surface:var(--cd-color-surface-alt);
   min-height:100dvh; background:var(--cd-color-workspace); color:var(--sp-ink);
-  font-family:Arial,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  font-family:var(--font-geist-sans);
 }
 .page button,.page input,.page select,.page textarea {font:inherit}
 .page button {cursor:pointer}

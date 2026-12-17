@@ -1,4 +1,4 @@
-.workspace { min-height:100dvh; background:var(--cd-color-workspace); color:var(--cd-color-text-primary); font:400 .875rem/1.65 Arial,"PingFang SC","Microsoft YaHei",sans-serif; }
+.workspace { min-height:100dvh; background:var(--cd-color-workspace); color:var(--cd-color-text-primary); font:400 .875rem/1.65 var(--font-geist-sans); }
 .header, .body { width:min(100%, 1200px); margin-inline:auto; padding:24px; }
 .header { display:flex; align-items:center; justify-content:space-between; gap:24px; padding-top:32px; border-bottom:1px solid var(--cd-color-border); }
 .header nav { display:flex; flex-wrap:wrap; gap:8px; }

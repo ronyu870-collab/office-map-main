@@ -1,7 +1,7 @@
 .root, .streaming {
   --ink: #213936; --tone: #49605e; --accent: #216557; --mist: #dfede7; --paper: #fafbf8;
   --brand: var(--accent); --selected:var(--mist);
-  min-height:100dvh; color:var(--ink); background:#f1f4f1; font:14px/1.55 Arial,"PingFang SC","Microsoft YaHei",sans-serif;
+  min-height:100dvh; color:var(--ink); background:#f1f4f1; font:14px/1.55 var(--font-geist-sans);
   padding:0 clamp(20px,2.4vw,50px) 30px; font-variant-numeric:tabular-nums;
 }
 .root :where(button,summary,select), .nav button { cursor:pointer; }

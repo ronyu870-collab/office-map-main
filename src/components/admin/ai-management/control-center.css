@@ -1,4 +1,4 @@
-.ai-control-center {height:100%;overflow:auto;padding:24px;max-width:1480px;margin:auto;color:var(--cd-color-text-primary);font:400 14px/1.6 Arial,"PingFang SC","Microsoft YaHei",sans-serif;}
+.ai-control-center {height:100%;overflow:auto;padding:24px;max-width:1480px;margin:auto;color:var(--cd-color-text-primary);font:400 14px/1.6 var(--font-geist-sans);}
 .ai-control-center :is(h1,h2,p){margin:0;}
 .ai-control-center h1{font-size:20px;font-weight:600;}
 .ai-control-center :is(h2,legend,strong,th){font-size:inherit;font-weight:600;}

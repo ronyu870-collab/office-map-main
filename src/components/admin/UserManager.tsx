@@ -1075,13 +1075,7 @@ export function UserManager({ initialDormant = false }: { initialDormant?: boole
   }
 
   return (
-    <div
-      className="flex h-full min-h-0 w-full flex-col gap-3 px-4 py-3.5 sm:px-6 sm:py-4"
-      style={{
-        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
-        WebkitFontSmoothing: 'antialiased',
-      }}
-    >
+    <div className="flex h-full min-h-0 w-full flex-col gap-3 px-4 py-3.5 sm:px-6 sm:py-4">
       {!selected && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e8ecf2] pb-2.5">
           <div className="flex items-center gap-5" role="tablist" aria-label="用户与权限视图">
