@@ -16,7 +16,7 @@ export function ledgerHref(buildingId?: string) {
 export function ledgerReadPath(buildingId?: string | null) {
   return buildingId ? ledger + '?' + new URLSearchParams({ building_id: buildingId }) : ledger
 }
-export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' }
+export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' } as const
 export type Building = {
   id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
@@ -24,6 +24,45 @@ export type Building = {
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
   brochure_revision: string | null; address: string | null; city: string | null
 } & Record<string, string | number | boolean | string[] | null | undefined>
+
+export function hasValidCoords(b: Building): boolean {
+  return Boolean(
+    b.location_lng &&
+    b.location_lat &&
+    Math.abs(b.location_lng) <= 180 &&
+    Math.abs(b.location_lat) <= 90 &&
+    Math.abs(b.location_lng) >= 0.000001 &&
+    Math.abs(b.location_lat) >= 0.000001,
+  )
+}
+
+export function hasMissingArea(b: Building): boolean {
+  return !(Number(b.leasable_area) > 0) || (b.quarterly_reporting_enabled !== false && !(Number(b.total_area) > 0))
+}
+
+export function isQuarterlyExempt(b: Building): boolean {
+  return b.quarterly_reporting_enabled === false
+}
+
+export function isUnassignedReporting(b: Building): boolean {
+  return b.quarterly_reporting_enabled !== false && !b.assignee?.trim()
+}
+
+export function matchesBuildingGap(b: Building, gap: string): boolean {
+  if (gap === 'missing_coords') return !hasValidCoords(b)
+  if (gap === 'missing_area') return hasMissingArea(b)
+  if (gap === 'unassigned') return isUnassignedReporting(b)
+  if (gap === 'exempt') return isQuarterlyExempt(b)
+  return true
+}
+
+const areaFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
+
+export function formatArea(value: number | null | undefined): string {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) return '—'
+  return `${areaFormatter.format(num)} ㎡`
+}
 export type Directory = { buildings: Building[]; people: { id: string; name: string }[] }
 export type Material = {
   id: string; revision: string; original_name: string; building_id: string; building_name: string; mime_type: string

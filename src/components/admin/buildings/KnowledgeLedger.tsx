@@ -1,137 +1,531 @@
-import { useRef, useState } from 'react'
+'use client'
+
+import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { FileText, Upload, Search } from 'lucide-react'
+import { ArrowUpRight, ChevronLeft, ChevronRight, FileText, Search, Upload, X } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
 import { authFetch } from '../adminRequest'
-import { type Material, type Building, bound, ledger, ledgerHref, ledgerReadPath, send, useGuard, useOperation, useRead } from './model'
+import {
+  type Material,
+  type Building,
+  bound,
+  ledger,
+  ledgerHref,
+  ledgerReadPath,
+  send,
+  useGuard,
+  useOperation,
+  useRead,
+} from './model'
 import s from './workspace.module.css'
 
-const labels = { indexed:'已生效', indexing:'索引中', not_indexed:'未加入', failed:'入库失败' }
-const sources = { markdown_direct:'Markdown 直入', offline_converted_markdown:'离线转 Markdown', raw_document:'原件提取' }
-type Edit = { item?: Material; filename:string; content:string; building_id:string; dirty:boolean }
+const labels = { indexed: '已生效', indexing: '索引中', not_indexed: '未加入', failed: '入库失败' } as const
+const sources = {
+  markdown_direct: 'Markdown 直入',
+  offline_converted_markdown: '离线转 Markdown',
+  raw_document: '原件提取',
+} as const
+
+type LedgerStatusFilter = 'all' | 'indexed' | 'pending_index' | 'unlinked' | 'archived'
+type Edit = { item?: Material; filename: string; content: string; building_id: string; dirty: boolean }
+
+const PAGE_SIZE = 25
+
 export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building[]; buildingId?: string | null }) {
-  const {data,error,mutate}=useRead<{items:Material[]}>(ledgerReadPath(buildingId))
-  const [term,setTerm]=useState('')
-  const [edit,setEdit]=useState<Edit>()
-  const [indexing,setIndexing]=useState('')
-  const {run,error:warning,busy}=useOperation()
-  const upload=useRef<HTMLInputElement>(null)
-  const target=useRef<Material | undefined>(undefined)
+  const { data, error, mutate } = useRead<{ items: Material[] }>(ledgerReadPath(buildingId))
+  const [term, setTerm] = useState('')
+  const [statusFilter, setStatusFilter] = useState<LedgerStatusFilter>('all')
+  const [page, setPage] = useState(1)
+  const [edit, setEdit] = useState<Edit>()
+  const [indexing, setIndexing] = useState('')
+  const { run, error: warning, busy } = useOperation()
+  const upload = useRef<HTMLInputElement>(null)
+  const target = useRef<Material | undefined>(undefined)
+
   const matchingBuilding = buildingId ? buildings.find(building => building.id === buildingId) : undefined
-  const buildingLabel = matchingBuilding?.name ?? data?.items.find(item => item.building_id === buildingId)?.building_name ?? '指定楼宇'
-  const rows=data?.items.filter(item=>(!buildingId || item.building_id === buildingId) &&
-    [item.building_name,item.original_name,item.markdown_filename].join(' ').toLowerCase().includes(term.trim().toLowerCase()))
-  useGuard(!!edit?.dirty,busy)
-  function choose(item?:Material) { target.current=item; upload.current?.click() }
-  function update(item:Material, action:string, changes:object={}) {
-    void run(async()=>{
-      if(action==='index') setIndexing(item.id)
-      try { await send(ledger,{action,...bound(item),...changes}) }
-      finally { setIndexing(''); await mutate() }
+  const buildingLabel =
+    matchingBuilding?.name ?? data?.items.find(item => item.building_id === buildingId)?.building_name ?? '指定楼宇'
+
+  const rawItems = data?.items
+  const scopedItems = useMemo(() => {
+    if (!rawItems) return undefined
+    return rawItems.filter(item => !buildingId || item.building_id === buildingId)
+  }, [rawItems, buildingId])
+
+  const counts = useMemo(() => {
+    const items = scopedItems ?? []
+    return {
+      all: items.length,
+      indexed: items.filter(i => i.ai_index_status === 'indexed').length,
+      pending_index: items.filter(i => i.ai_index_status !== 'indexed' && i.status === 'ready').length,
+      unlinked: items.filter(i => !i.linked).length,
+      archived: items.filter(i => i.status === 'archived').length,
+    }
+  }, [scopedItems])
+
+  const rows = useMemo(() => {
+    if (!scopedItems) return undefined
+    const q = term.trim().toLowerCase()
+    return scopedItems.filter(item => {
+      if (statusFilter === 'indexed' && item.ai_index_status !== 'indexed') return false
+      if (statusFilter === 'pending_index' && !(item.ai_index_status !== 'indexed' && item.status === 'ready')) return false
+      if (statusFilter === 'unlinked' && item.linked) return false
+      if (statusFilter === 'archived' && item.status !== 'archived') return false
+      if (!q) return true
+      return [item.building_name, item.original_name, item.markdown_filename]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    })
+  }, [scopedItems, statusFilter, term])
+
+  useGuard(!!edit?.dirty, busy)
+
+  function choose(item?: Material) {
+    target.current = item
+    upload.current?.click()
+  }
+
+  function update(item: Material, action: string, changes: object = {}) {
+    void run(async () => {
+      if (action === 'index') setIndexing(item.id)
+      try {
+        await send(ledger, { action, ...bound(item), ...changes })
+      } finally {
+        setIndexing('')
+        await mutate()
+      }
     })
   }
-  function open(item:Material,mode:string) {
-    void run(async()=>{
-      const original=await authFetch(ledger+'?id='+item.id+'&original='+mode)
-      const link=document.createElement('a')
-      link.href=original.url;link.target='_blank';link.rel='noopener noreferrer';link.click()
+
+  function open(item: Material, mode: string) {
+    void run(async () => {
+      const original = await authFetch(ledger + '?id=' + item.id + '&original=' + mode)
+      const link = document.createElement('a')
+      link.href = original.url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.click()
     })
   }
-  return <section className={s.workspace}>
-    <header className={s.between}>
-      <h2>资料库与 AI 知识库台账</h2>
-      <Link href="/oss">研究资料库</Link>
-      <div className={s.search}><Search size={17}/><input aria-label="查找资料" type="search" placeholder="楼宇或文件名" value={term} onChange={e=>setTerm(e.target.value)}/></div>
-      <button className={s.primary} disabled={busy} onClick={()=>choose()}><Upload size={16}/>上传独立 Markdown 文档</button>
-      <input type="file" ref={upload} hidden accept=".md,text/markdown" onChange={e=>{
-        const file=e.target.files?.[0]
-        const item=target.current
-        e.target.value=''
-        if(!file) return
-        void run(async()=>{
-          if(!/\.md$/i.test(file.name) || file.size>3000000 || !file.size) throw Error('请选择 3 MB 以内的 .md 文档')
-          let content:string
-          try {content=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())}
-          catch {throw Error('请将文档另存为 UTF-8 后重传')}
-          setEdit({item,filename:file.name,building_id:matchingBuilding?.id ?? '',content,dirty:true})
-        })
-      }}/>
-    </header>
-    {buildingId && <div className={s.ledgerScope}>
-      <span className={s.neutral}>当前楼宇 · {buildingLabel}</span>
-      <Link href={ledgerHref()}>清除楼宇筛选</Link>
-    </div>}
-    {error ? <p role="alert">台账读取失败，<button onClick={()=>void mutate()}>重试</button></p> :
-      !rows ? <p>正在读取资料…</p> : !rows.length ? <p>没有符合条件的资料</p> : <>
-        {warning && !edit && <p role="alert">{warning}</p>}
-        <div className={s.ledger}>
-          <div className={s.columns}><strong>原始文件 · {rows.length} 份</strong><strong>Markdown 关联</strong><strong>AI 知识库</strong><strong>AI 读取与范围</strong></div>
-          {rows.map(item=>{
-            const standalone=item.mime_type==='text/markdown'
-            const online=item.original_location==='cloud'
-            const status=indexing===item.id?'indexing':item.ai_index_status
-            const available=online && item.status==='ready' && item.linked && item.ai_enabled
-            return <article key={item.id} className={s.record}>
-              <div>
-                <strong><FileText size={16}/>{item.original_name}</strong>
-                <span>{item.building_name}{!standalone && ' · '+(item.status==='ready'?'已上架':item.status==='pending'?'待审核':'已下架')}</span>
-                <div role="group" aria-label="查看原件" className={s.actions}>
-                  {online ? <>{item.mime_type==='application/pdf' && <button disabled={busy} onClick={()=>open(item,'preview')}>预览</button>}
-                    <button disabled={busy} onClick={()=>open(item,'download')}>下载</button></> : '本地归档'}
-                </div>
-              </div>
-              <div>
-                <strong className={item.linked?s.good:s.warn}>{standalone?'独立 Markdown':item.linked?'已关联 Markdown':'未关联'}</strong>
-                {item.markdown_filename && !standalone && <span>{item.markdown_filename}</span>}
-                <div className={s.actions}>
-                  {item.linked && <button disabled={busy} onClick={()=>void run(async()=>{
-                    const detail=await authFetch(ledger+'?id='+item.id)
-                    setEdit({item:detail,content:detail.markdown_inline_content,filename:detail.markdown_filename || '资料.md',building_id:'',dirty:false})
-                  })}>查看与编辑</button>}
-                  {(item.linked || item.mime_type==='application/pdf') && <button disabled={busy} onClick={()=>choose(item)}>{item.linked?'替换':'关联 .md'}</button>}
-                </div>
-              </div>
-              <div>
-                <strong className={status==='indexed'?s.good:status==='failed'?s.warn:s.neutral}>{labels[status]}</strong>
-                {item.ai_index_source && <span>{sources[item.ai_index_source]} · <b className={s.count}>{item.ai_chunk_count} 个切片</b></span>}
-                {item.ai_last_synced_at && <span>同步于 {new Date(item.ai_last_synced_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short'})}</span>}
-                {item.ai_last_error && <span>{item.ai_last_error}</span>}
-                {available && status!=='indexing' && <button disabled={busy} onClick={()=>update(item,'index')}>{status==='indexed'?'重新入库':'加入知识库'}</button>}
-                {status==='indexing' && <button disabled={busy} onClick={()=>void mutate()}>刷新进度</button>}
-              </div>
-              <div>
-                <button className={s.toggle} type="button" role="switch" aria-checked={item.ai_enabled} disabled={busy}
-                  onClick={()=>update(item,'access',{ai_enabled:!item.ai_enabled})}>AI 读取{item.ai_enabled?'已开启':'已关闭'}</button>
-                <select disabled={busy} aria-label={item.original_name+'可见范围'} value={item.ai_visibility} onChange={e=>update(item,'access',{ai_visibility:e.target.value})}>
-                  <option value="admin_only">仅管理员</option><option value="all">全员可读</option>
-                </select>
-              </div>
-              {!standalone && item.status!=='pending' && <div role="group" aria-label="资料发布管理" className={s.publicationActions}>
-                {item.status==='ready' ? <button type="button" className={s.unpublish} disabled={busy} onClick={()=>{
-                  if (window.confirm(`确认下架「${item.original_name}」？`)) update(item,'publish',{published:false})
-                }}>下架</button> : <button type="button" disabled={busy} onClick={()=>update(item,'publish',{published:true})}>上架</button>}
-              </div>}
-            </article>
-          })}
+
+  const totalPages = rows ? Math.max(1, Math.ceil(rows.length / PAGE_SIZE)) : 1
+  const safePage = Math.min(page, totalPages)
+  const pagedRows = rows ? rows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE) : undefined
+
+  const filters: { id: LedgerStatusFilter; label: string; count: number; warn?: boolean }[] = [
+    { id: 'all', label: '全部资料', count: counts.all },
+    { id: 'indexed', label: 'AI 已生效', count: counts.indexed },
+    { id: 'pending_index', label: '待入库', count: counts.pending_index, warn: counts.pending_index > 0 },
+    { id: 'unlinked', label: '未关联 Markdown', count: counts.unlinked, warn: counts.unlinked > 0 },
+    { id: 'archived', label: '已下架', count: counts.archived },
+  ]
+
+  return (
+    <section className={s.workspace}>
+      <div className={s.container}>
+        <div className={s.summaryBar}>
+          <div className={s.statusStrip} role="group" aria-label="资料状态快速筛选">
+            {filters.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={statusFilter === item.id}
+                className={statusFilter === item.id ? s.filterChipActive : s.filterChip}
+                onClick={() => {
+                  setStatusFilter(item.id)
+                  setPage(1)
+                }}
+              >
+                {item.warn && <span className={s.warnDot} aria-hidden="true" />}
+                <span>{item.label}</span>
+                <span className={s.chipCount}>{item.count}</span>
+              </button>
+            ))}
+          </div>
+          <div className={s.summaryActions}>
+            <Link href="/oss" className={s.secondaryLinkBtn}>
+              研究资料库
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </Link>
+            <button type="button" className={s.primaryBtn} disabled={busy} onClick={() => choose()}>
+              <Upload size={15} aria-hidden="true" />
+              上传独立 Markdown 文档
+            </button>
+          </div>
+          <input
+            type="file"
+            ref={upload}
+            hidden
+            accept=".md,text/markdown"
+            onChange={e => {
+              const file = e.target.files?.[0]
+              const item = target.current
+              e.target.value = ''
+              if (!file) return
+              void run(async () => {
+                if (!/\.md$/i.test(file.name) || file.size > 3000000 || !file.size) {
+                  throw Error('请选择 3 MB 以内的 .md 文档')
+                }
+                let content: string
+                try {
+                  content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+                } catch {
+                  throw Error('请将文档另存为 UTF-8 后重传')
+                }
+                setEdit({ item, filename: file.name, building_id: matchingBuilding?.id ?? '', content, dirty: true })
+              })
+            }}
+          />
         </div>
-      </>}
-    {edit && <Dialog open soft size="lg" title={edit.item?'查看与编辑 Markdown':'上传独立 Markdown 文档'}
-      dismissible={!busy} onOpenChange={open=>{if(!open && (!edit.dirty || window.confirm('放弃尚未保存的修改？'))) setEdit(undefined)}}>
-      <form className={s.form} onSubmit={e=>{
-        e.preventDefault()
-        void run(async()=>{
-          const action=edit.item ? {action:'markdown',...bound(edit.item)} : {action:'standalone',building_id:edit.building_id}
-          await send(ledger,{...action,filename:edit.filename,content:edit.content},edit.item?'PATCH':'POST')
-          setEdit(undefined);await mutate()
-        })
-      }}>
-        {edit.item ? <strong>{edit.item.original_name}</strong> : <label>所属楼宇<select required value={edit.building_id} onChange={e=>setEdit({...edit,building_id:e.target.value})}>
-          <option value="">选择楼宇</option>{buildings.map(row=><option value={row.id} key={row.id}>{row.name}</option>)}</select></label>}
-        <label>{edit.filename}<textarea required rows={14} disabled={busy} value={edit.content} onChange={e=>setEdit({...edit,dirty:true,content:e.target.value})}/></label>
-        {edit.item?.linked && edit.dirty && <p>保存会替换现有正文并移除旧切片，请重新入库。</p>}
-        {warning && <p role="alert">{warning}</p>}
-        <button className={s.primary} disabled={busy || !edit.dirty || !edit.content.trim()}>{busy?'正在保存…':'保存 Markdown'}</button>
-      </form>
-    </Dialog>}
-  </section>
+
+        <div className={s.filterBar}>
+          <div className={s.searchBox}>
+            <Search size={16} aria-hidden="true" className={s.searchIcon} />
+            <input
+              aria-label="查找资料"
+              type="search"
+              placeholder="检索楼宇、原件文件名或 Markdown 文件名"
+              value={term}
+              onChange={e => {
+                setTerm(e.target.value)
+                setPage(1)
+              }}
+            />
+          </div>
+          {buildingId && (
+            <div className={s.scopeBadge}>
+              <span>当前楼宇 · {buildingLabel}</span>
+              <Link href={ledgerHref()} className={s.scopeClearLink}>
+                <X size={13} aria-hidden="true" />
+                清除楼宇筛选
+              </Link>
+            </div>
+          )}
+          {(term || statusFilter !== 'all') && (
+            <button
+              type="button"
+              className={s.ghostBtn}
+              onClick={() => {
+                setTerm('')
+                setStatusFilter('all')
+                setPage(1)
+              }}
+            >
+              重置筛选
+            </button>
+          )}
+        </div>
+
+        {error ? (
+          <p className={s.alertBanner} role="alert">
+            台账读取失败，<button type="button" className={s.inlineLinkBtn} onClick={() => void mutate()}>重试</button>
+          </p>
+        ) : !rows ? (
+          <div className={s.loadingBox}>正在读取资料…</div>
+        ) : !rows.length ? (
+          <div className={s.emptyBox}>
+            <p>没有符合条件的资料</p>
+            {(term || statusFilter !== 'all') && (
+              <button
+                type="button"
+                className={s.secondaryBtn}
+                onClick={() => {
+                  setTerm('')
+                  setStatusFilter('all')
+                  setPage(1)
+                }}
+              >
+                查看全部资料
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            {warning && !edit && <p className={s.alertBanner} role="alert">{warning}</p>}
+            <div className={s.dirCard}>
+              <div className={s.ledgerHead} aria-hidden="true">
+                <span>原始文件 · {rows.length} 份</span>
+                <span>Markdown 关联</span>
+                <span>AI 知识库</span>
+                <span>AI 读取与范围</span>
+                <span className={s.alignRight}>发布管理</span>
+              </div>
+              <div className={s.dirBody}>
+                {pagedRows?.map(item => {
+                  const standalone = item.mime_type === 'text/markdown'
+                  const online = item.original_location === 'cloud'
+                  const status = indexing === item.id ? 'indexing' : item.ai_index_status
+                  const available = online && item.status === 'ready' && item.linked && item.ai_enabled
+                  return (
+                    <article key={item.id} className={s.ledgerRow}>
+                      <div className={s.ledgerCol}>
+                        <div className={s.ledgerFileTitle}>
+                          <FileText size={16} aria-hidden="true" className={s.fileIcon} />
+                          <strong>{item.original_name}</strong>
+                        </div>
+                        <span className={s.ledgerSub}>
+                          {item.building_name}
+                          {!standalone &&
+                            ' · ' + (item.status === 'ready' ? '已上架' : item.status === 'pending' ? '待审核' : '已下架')}
+                        </span>
+                        <div role="group" aria-label="查看原件" className={s.inlineActions}>
+                          {online ? (
+                            <>
+                              {item.mime_type === 'application/pdf' && (
+                                <button
+                                  type="button"
+                                  className={s.inlineActionBtn}
+                                  disabled={busy}
+                                  onClick={() => open(item, 'preview')}
+                                >
+                                  预览
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={s.inlineActionBtn}
+                                disabled={busy}
+                                onClick={() => open(item, 'download')}
+                              >
+                                下载
+                              </button>
+                            </>
+                          ) : (
+                            <span className={s.mutedMeta}>本地归档</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className={s.ledgerCol}>
+                        <span className={item.linked ? s.pillGood : s.pillWarn}>
+                          {standalone ? '独立 Markdown' : item.linked ? '已关联 Markdown' : '未关联'}
+                        </span>
+                        {item.markdown_filename && !standalone && (
+                          <span className={s.ledgerSub}>{item.markdown_filename}</span>
+                        )}
+                        <div className={s.inlineActions}>
+                          {item.linked && (
+                            <button
+                              type="button"
+                              className={s.inlineActionBtn}
+                              disabled={busy}
+                              onClick={() =>
+                                void run(async () => {
+                                  const detail = await authFetch(ledger + '?id=' + item.id)
+                                  setEdit({
+                                    item: detail,
+                                    content: detail.markdown_inline_content,
+                                    filename: detail.markdown_filename || '资料.md',
+                                    building_id: '',
+                                    dirty: false,
+                                  })
+                                })
+                              }
+                            >
+                              查看与编辑
+                            </button>
+                          )}
+                          {(item.linked || item.mime_type === 'application/pdf') && (
+                            <button
+                              type="button"
+                              className={s.inlineActionBtn}
+                              disabled={busy}
+                              onClick={() => choose(item)}
+                            >
+                              {item.linked ? '替换' : '关联 .md'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className={s.ledgerCol}>
+                        <span className={status === 'indexed' ? s.pillGood : status === 'failed' ? s.pillWarn : s.pillNeutral}>
+                          {labels[status]}
+                        </span>
+                        {item.ai_index_source && (
+                          <span className={s.ledgerSub}>
+                            {sources[item.ai_index_source]} · <span className={s.tabularNum}>{item.ai_chunk_count} 个切片</span>
+                          </span>
+                        )}
+                        {item.ai_last_synced_at && (
+                          <span className={s.ledgerSub}>
+                            同步于{' '}
+                            {new Date(item.ai_last_synced_at).toLocaleString('zh-CN', {
+                              timeZone: 'Asia/Shanghai',
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })}
+                          </span>
+                        )}
+                        {item.ai_last_error && <span className={s.errorSub}>{item.ai_last_error}</span>}
+                        {available && status !== 'indexing' && (
+                          <button
+                            type="button"
+                            className={s.inlineActionBtn}
+                            disabled={busy}
+                            onClick={() => update(item, 'index')}
+                          >
+                            {status === 'indexed' ? '重新入库' : '加入知识库'}
+                          </button>
+                        )}
+                        {status === 'indexing' && (
+                          <button type="button" className={s.inlineActionBtn} disabled={busy} onClick={() => void mutate()}>
+                            刷新进度
+                          </button>
+                        )}
+                      </div>
+
+                      <div className={s.ledgerCol}>
+                        <button
+                          className={s.switchBtn}
+                          type="button"
+                          role="switch"
+                          aria-checked={item.ai_enabled}
+                          disabled={busy}
+                          onClick={() => update(item, 'access', { ai_enabled: !item.ai_enabled })}
+                        >
+                          <span className={s.switchTrack} aria-hidden="true" />
+                          <span>AI 读取{item.ai_enabled ? '已开启' : '已关闭'}</span>
+                        </button>
+                        <select
+                          className={s.compactSelect}
+                          disabled={busy}
+                          aria-label={item.original_name + '可见范围'}
+                          value={item.ai_visibility}
+                          onChange={e => update(item, 'access', { ai_visibility: e.target.value })}
+                        >
+                          <option value="admin_only">仅管理员</option>
+                          <option value="all">全员可读</option>
+                        </select>
+                      </div>
+
+                      <div className={s.ledgerColRight}>
+                        {!standalone && item.status !== 'pending' ? (
+                          <div role="group" aria-label="资料发布管理" className={s.inlineActions}>
+                            {item.status === 'ready' ? (
+                              <button
+                                type="button"
+                                className={s.inlineDangerBtn}
+                                disabled={busy}
+                                onClick={() => {
+                                  if (window.confirm(`确认下架「${item.original_name}」？`)) {
+                                    update(item, 'publish', { published: false })
+                                  }
+                                }}
+                              >
+                                下架
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={s.inlineActionBtn}
+                                disabled={busy}
+                                onClick={() => update(item, 'publish', { published: true })}
+                              >
+                                上架
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className={s.mutedMeta}>—</span>
+                        )}
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+
+              {totalPages > 1 && (
+                <footer className={s.paginationBar}>
+                  <div className={s.paginationSummary}>
+                    <span>
+                      第 <strong className={s.tabularNum}>{(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, rows.length)}</strong> 份，共{' '}
+                      <strong className={s.tabularNum}>{rows.length}</strong> 份
+                    </span>
+                  </div>
+                  <nav className={s.paginationControls} aria-label="资料分页导航">
+                    <button type="button" className={s.pageBtn} disabled={safePage <= 1} onClick={() => setPage(safePage - 1)}>
+                      <ChevronLeft size={15} aria-hidden="true" />
+                      上一页
+                    </button>
+                    <span className={s.pageIndicator}>
+                      {safePage} / {totalPages}
+                    </span>
+                    <button type="button" className={s.pageBtn} disabled={safePage >= totalPages} onClick={() => setPage(safePage + 1)}>
+                      下一页
+                      <ChevronRight size={15} aria-hidden="true" />
+                    </button>
+                  </nav>
+                </footer>
+              )}
+            </div>
+          </>
+        )}
+
+        {edit && (
+          <Dialog
+            open
+            soft
+            size="lg"
+            title={edit.item ? '查看与编辑 Markdown' : '上传独立 Markdown 文档'}
+            dismissible={!busy}
+            onOpenChange={open => {
+              if (!open && (!edit.dirty || window.confirm('放弃尚未保存的修改？'))) setEdit(undefined)
+            }}
+          >
+            <form
+              className={s.form}
+              onSubmit={e => {
+                e.preventDefault()
+                void run(async () => {
+                  const action = edit.item
+                    ? { action: 'markdown', ...bound(edit.item) }
+                    : { action: 'standalone', building_id: edit.building_id }
+                  await send(ledger, { ...action, filename: edit.filename, content: edit.content }, edit.item ? 'PATCH' : 'POST')
+                  setEdit(undefined)
+                  await mutate()
+                })
+              }}
+            >
+              {edit.item ? (
+                <strong className={s.dialogSubject}>{edit.item.original_name}</strong>
+              ) : (
+                <label className={s.fieldLabel}>
+                  <span>所属楼宇</span>
+                  <select required value={edit.building_id} onChange={e => setEdit({ ...edit, building_id: e.target.value })}>
+                    <option value="">选择楼宇</option>
+                    {buildings.map(row => (
+                      <option value={row.id} key={row.id}>
+                        {row.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className={s.fieldLabel}>
+                <span>{edit.filename}</span>
+                <textarea
+                  required
+                  rows={14}
+                  disabled={busy}
+                  value={edit.content}
+                  onChange={e => setEdit({ ...edit, dirty: true, content: e.target.value })}
+                />
+              </label>
+              {edit.item?.linked && edit.dirty && (
+                <p className={s.helperNote}>保存会替换现有正文并移除旧切片，请重新入库。</p>
+              )}
+              {warning && <p className={s.alertBanner} role="alert">{warning}</p>}
+              <div className={s.formFooterActions}>
+                <button className={s.primaryBtn} disabled={busy || !edit.dirty || !edit.content.trim()}>
+                  {busy ? '正在保存…' : '保存 Markdown'}
+                </button>
+              </div>
+            </form>
+          </Dialog>
+        )}
+      </div>
+    </section>
+  )
 }
