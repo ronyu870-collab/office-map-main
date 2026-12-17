@@ -96,11 +96,11 @@ function briefScenario(draft: PitchDraftContent) {
   if (draft.selectedScenario) return draft.selectedScenario;
   if (!draft.prompt.trim() && !draft.attachments?.length && !draft.projectId && !draft.handoff) return 'site-selection';
   const materials = attachments.flatMap(file => file.text ? [{ text: file.text, name: file.name }] : []);
-  if (markdownSource(draft.prompt, materials) && (!hasOfficeSource(draft)
-    || pitchIntent(draft.prompt, undefined, undefined, true).scenario === 'general-business')) return 'general-business';
-  if (hasOfficeSource(draft)) return 'site-selection';
-  return pitchIntent([draft.prompt, ...materials.map(file => file.text)].join('\n'), undefined, undefined,
+  const inferred = pitchIntent([draft.prompt, ...materials.map(file => file.text)].join('\n'), undefined, undefined,
     !hasOfficeSource(draft)).scenario;
+  if (markdownSource(draft.prompt, materials) && inferred === 'general-business') return 'general-business';
+  if (hasOfficeSource(draft)) return 'site-selection';
+  return inferred;
 }
 
 function draftScenario(draft: PitchDraftContent) {

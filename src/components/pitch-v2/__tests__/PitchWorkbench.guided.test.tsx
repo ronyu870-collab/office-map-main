@@ -325,3 +325,29 @@ it('只拖入 Word 汇报资料也能进入大纲，并保留经过脱敏的正�
   expect(screen.getByRole('textbox', { name: '方案标题' })).toHaveValue('手工调整的季报大纲');
   expect(calls()).toHaveLength(1);
 });
+
+it('粘贴超过 280 字的多点商办选址需求时不误判为通用原文排版', async () => {
+  api.mockResolvedValueOnce(visual);
+  await renderStudio();
+  const longOfficeBrief = [
+    '客户是一家外资科技咨询公司，目前在北京国贸周边租用约 2,000 ㎡ 办公空间，租约将在 8 个月后到期。',
+    '由于北京团队计划从 180 人扩编至 240 人，同时总部要求今年起新签办公室满足 ESG 绿色建筑认证，客户需要决定是在原商圈升级搬迁，还是争取条件留在原商圈换签。',
+    '请制作一份面向客户中国区总裁与 CFO 的正式选址比选提案，重点解决以下问题：',
+    '1. 结合当前北京甲级写字楼最新季度市场行情，判断现在是不是租户谈判的窗口期；',
+    '2. 围绕 **CBD 核心区为主、望京或燕莎作为高性价比备选**，筛选 3 栋真实可落地的代表楼宇做横向比选（目标面积 2,600–3,000 ㎡，月预算控制在 280–340 元/㎡/月以内）；',
+    '3. 测算 3 年租期的全口径净有效成本；',
+    '4. 给出明确的顾问推荐结论与未来 6 个月推进时间轴。',
+  ].join('\n');
+  setBrief(longOfficeBrief);
+  expect(screen.queryByRole('radio', { name: /保留原文排版/ })).toBeNull();
+  click('生成大纲');
+  await screen.findByLabelText('方案标题');
+  expect(calls()).toEqual(['plan']);
+  const submitted = planRequestSchema.parse(api.mock.calls[0][1]);
+  expect(submitted).toMatchObject({
+    scenario: 'site-selection',
+    commercialSources: true,
+    pageCount: 12,
+  });
+  expect(submitted.documentMode).toBeUndefined();
+});

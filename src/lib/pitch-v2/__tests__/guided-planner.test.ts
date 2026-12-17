@@ -200,4 +200,68 @@ describe('引导式开场与大纲', () => {
     expect(JSON.stringify(plan)).not.toContain('花楹组');
     expect(JSON.stringify(plan)).toContain('已完成验收');
   });
+
+  it('长篇多点商办选址需求准确解析目标面积、预算区间与多商圈主辅均衡选楼，且逐页生成仍调用 AI 洞察', async () => {
+    const round1Prompt = [
+      '客户是一家外资科技咨询公司，目前在北京国贸周边租用约 2,000 ㎡ 办公空间，租约将在 8 个月后到期。',
+      '请制作一份面向客户中国区总裁与 CFO 的正式选址比选提案，重点解决以下问题：',
+      '1. 结合当前北京甲级写字楼最新季度市场行情，判断现在是不是租户谈判的窗口期；',
+      '2. 围绕 **CBD 核心区为主、望京或燕莎作为高性价比备选**，筛选 3 栋真实可落地的代表楼宇做横向比选（目标面积 2,600–3,000 ㎡，月预算控制在 280–340 元/㎡/月以内）；',
+      '3. 测算 3 年租期的全口径净有效成本；',
+      '4. 给出明确的顾问推荐结论与推进时间轴。',
+    ].join('\n');
+    const pool: PitchBuilding[] = [
+      { id: 'cbd-b', name: '安泰大厦', submarket: 'CBD', grade: 'B', effectiveRent: 240, vacantArea: 4000, vacancyRate: 0.2, totalArea: 30000, quarterLabel: '2026-Q3' },
+      { id: 'cbd-a1', name: '国贸中心A座', submarket: 'CBD', grade: 'A', effectiveRent: 320, rentPerSqmDay: 11, managementFee: 36, vacantArea: 3800, vacancyRate: 0.14, totalArea: 95000, quarterLabel: '2026-Q3' },
+      { id: 'cbd-a2', name: '财富金融中心', submarket: 'CBD', grade: 'P', effectiveRent: 330, rentPerSqmDay: 11.5, managementFee: 38, vacantArea: 3200, vacancyRate: 0.16, totalArea: 110000, quarterLabel: '2026-Q3' },
+      { id: 'wj-a1', name: '望京浦项中心', submarket: '望京-酒仙桥', grade: 'A', effectiveRent: 210, rentPerSqmDay: 7.2, managementFee: 32, vacantArea: 5200, vacancyRate: 0.22, totalArea: 82000, quarterLabel: '2026-Q3' },
+    ];
+    const service = ports();
+    service.searchBuildings.mockImplementation(async query => pool.filter(row =>
+      (!query.buildingIds || query.buildingIds.includes(row.id))
+      && (!query.submarkets?.length || query.submarkets.includes(row.submarket))
+      && (query.maxRentPerMonth == null || (row.effectiveRent != null && row.effectiveRent <= query.maxRentPerMonth))
+      && (query.minAreaSqm == null || (row.vacantArea != null && row.vacantArea >= query.minAreaSqm))));
+    service.getMarketTrends.mockResolvedValue({
+      quarterLabel: '2026-Q3',
+      series: [
+        { name: 'CBD', metric: 'rent', categories: ['2026-Q2', '2026-Q3'], values: [338, 325] },
+        { name: 'CBD', metric: 'vacancy', categories: ['2026-Q2', '2026-Q3'], values: [0.15, 0.16] },
+      ],
+      headlineMetrics: [{ label: 'CBD净有效租金', value: '325 元/㎡/月', detail: '2026-Q3' }],
+      sourceNote: '高力国际正式季度统计 · 2026-Q3',
+    });
+
+    const plan = await planPitchOutline({ prompt: round1Prompt, authoring: 'guided', commercialSources: true, pageCount: 12 }, service);
+    expect(plan.scenario).toBe('site-selection');
+    expect(plan.assumptions).toMatchObject({ areaSqm: 2800, termMonths: 36 });
+    expect(plan.briefMaterial?.rentBudget).toBe(340);
+    expect(plan.briefMaterial?.monthlyBudget).toBeUndefined();
+    expect(service.searchBuildings).toHaveBeenCalledWith(expect.objectContaining({
+      submarkets: ['CBD', '望京-酒仙桥', '燕莎'],
+      maxRentPerMonth: 340,
+      minAreaSqm: 2600,
+    }));
+    expect(plan.candidates.map(row => row.id)).toEqual(['cbd-a2', 'cbd-a1', 'wj-a1']);
+    expect(plan.slides.some(slide => slide.kind === 'cost-model')).toBe(true);
+
+    const chartSlide = plan.slides.find(slide => slide.kind === 'chart-insight')!;
+    expect(chartSlide).toBeDefined();
+    const write = vi.fn(async ({ stage, brief }: { stage: string; brief: string }) => {
+      if (stage === 'insights') {
+        const parsed = JSON.parse(brief) as { slots: Record<string, string> };
+        const actionKey = `${chartSlide.id}.action`;
+        expect(parsed.slots).toHaveProperty(actionKey);
+        return { insights: { [actionKey]: 'CBD 净有效租金已回落，优先以同商圈可比条件争取免租与交付让利。' } };
+      }
+      return undefined;
+    });
+    const single = await generateDeckFromOutline(plan, service, { onlySlideId: chartSlide.id, write });
+    expect(single.slides).toHaveLength(1);
+    expect(single.slides[0].kind).toBe('chart-insight');
+    if (single.slides[0].kind === 'chart-insight') {
+      expect(single.slides[0].insights[0].body).toContain('优先以同商圈可比条件争取免租与交付让利');
+    }
+    expect(write).toHaveBeenCalled();
+  });
 });

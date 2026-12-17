@@ -205,14 +205,50 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
           : { provenance: 'unverified' as const }),
       }];
     });
-    const ordered = matches.sort((a, b) => {
+    const cap = Math.max(0, Math.min(query.limit ?? MAX_PITCH_CANDIDATES, MAX_PITCH_CANDIDATES));
+    const gradeRank = (grade?: string) => grade === 'P' ? 3 : grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
+    const completeness = (row: PitchBuilding) =>
+      Number(row.effectiveRent !== null) + Number(row.vacancyRate !== null) + Number(row.vacantArea !== null) + Number(row.totalArea !== null);
+    const ranked = matches.sort((a, b) => {
       if (requestedIds) return [...requestedIds].indexOf(a.id) - [...requestedIds].indexOf(b.id);
       if (keyword) {
         const exact = Number(nameKey(b.name) === keyword) - Number(nameKey(a.name) === keyword);
         if (exact) return exact;
+        return Number(b.effectiveRent !== null) - Number(a.effectiveRent !== null) || a.name.localeCompare(b.name, 'zh-CN');
       }
-      return Number(b.effectiveRent !== null) - Number(a.effectiveRent !== null) || a.name.localeCompare(b.name, 'zh-CN');
-    }).slice(0, Math.max(0, Math.min(query.limit ?? MAX_PITCH_CANDIDATES, MAX_PITCH_CANDIDATES)));
+      return gradeRank(b.grade) - gradeRank(a.grade)
+        || completeness(b) - completeness(a)
+        || (b.totalArea ?? 0) - (a.totalArea ?? 0)
+        || a.name.localeCompare(b.name, 'zh-CN');
+    });
+    const orderedMarkets = pitchMarketScope(query.submarkets);
+    let ordered: PitchBuilding[];
+    if (!requestedIds && !keyword && orderedMarkets.length > 1 && ranked.length > cap) {
+      const picked: PitchBuilding[] = [];
+      const seen = new Set<string>();
+      const primaryQuota = Math.max(1, Math.ceil(cap / 2));
+      const secondaryQuota = Math.max(1, Math.floor((cap - primaryQuota) / (orderedMarkets.length - 1)));
+      for (const [index, market] of orderedMarkets.entries()) {
+        const quota = index === 0 ? primaryQuota : secondaryQuota;
+        let count = 0;
+        for (const row of ranked) {
+          if (count >= quota || picked.length >= cap) break;
+          if (row.submarket !== market || seen.has(row.id)) continue;
+          seen.add(row.id);
+          picked.push(row);
+          count++;
+        }
+      }
+      for (const row of ranked) {
+        if (picked.length >= cap) break;
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        picked.push(row);
+      }
+      ordered = picked;
+    } else {
+      ordered = ranked.slice(0, cap);
+    }
     if (!ordered.length || !latest || !fields.includes('netEffectiveRent')) return ordered;
     const quotes = await readQuotes(ordered.map(row => row.id), latest);
     return ordered.map(row => {

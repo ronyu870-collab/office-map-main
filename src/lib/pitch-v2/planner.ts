@@ -78,7 +78,10 @@ export function pitchIntent(prompt: string, handoffSummary?: string, explicitSce
   const digits = '[0-9]+(?:,[0-9]{3})*(?:\\.[0-9]+)?';
   const count = '[0-9]{1,2}|[一二两三四五六七八九十]';
   const areaInput = withoutPerPersonArea(text);
-  const area = new RegExp(`(${digits})\\s*(万)?(?:\\s*(?:[-–—~～至到])\\s*(${digits})\\s*(万)?)?\\s*(?:平方米|平米|㎡|m2|sqm|sq\\.?\\s*m|平)(?![/\\d])`, 'i').exec(areaInput);
+  const areaUnit = '(?:平方米|平米|㎡|m2|sqm|sq\\.?\\s*m|平)(?![/\\d])';
+  const areaRange = `(${digits})\\s*(万)?(?:\\s*(?:[-–—~～至到])\\s*(${digits})\\s*(万)?)?\\s*${areaUnit}`;
+  const area = new RegExp(`(?:目标|需求|扩租(?:至|到)?|新租|新签|拟租|计划租(?:用)?|寻找|筛选)(?:办公)?(?:面积|空间)?[^\\d\\n]{0,12}${areaRange}`, 'i').exec(areaInput)
+    ?? new RegExp(areaRange, 'i').exec(areaInput);
   const areaMin = numberValue(area?.[1]);
   const areaMax = numberValue(area?.[3]);
   const minAreaSqm = areaMin === undefined ? undefined : areaMin * (area?.[2] || area?.[4] && areaMax && areaMin <= areaMax ? 10_000 : 1);
@@ -96,7 +99,7 @@ export function pitchIntent(prompt: string, handoffSummary?: string, explicitSce
   const pageMatch = new RegExp(`(${count})(?:\\s*[-–—~～至到]\\s*(${count}))?\\s*(?:页|slides?|pages?)`, 'i').exec(original);
   const explicitPages = numberValue(pageMatch?.[2] || pageMatch?.[1]);
   const pageCount = explicitPages && explicitPages <= 30 ? explicitPages : undefined;
-  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)(?:楼宇|楼|写字楼|办公楼)`).exec(original)?.[1]);
+  const candidateCount = numberValue(new RegExp(`(${count})\\s*(?:栋|座)[^，,。；;\\n]{0,12}?(?:楼宇|楼|写字楼|办公楼|项目)`).exec(original)?.[1]);
   const submarkets = markets.map(([name, alias]) => ({ name, index: text.search(alias) }))
     .filter(item => item.index >= 0).sort((a, b) => a.index - b.index).map(item => item.name);
   const move = /(?:搬迁|迁入|入驻|启用|交付|进驻)(?:时间|日期|计划|目标|要求)?[\s为在于:：]*(20\d{2}\s*(?:年\s*)?(?:第?[一二三四1-4]\s*季(?:度)?|Q[1-4]|\d{1,2}\s*月(?:\d{1,2}\s*日)?|年底|年初|年中)?)/i.exec(text)?.[1]
@@ -337,18 +340,41 @@ export async function selectPitchCandidates(input: PlanPitchRequest, ports: Pitc
     }
   }
 
+  const gradeRank = (grade?: string) => grade === 'P' ? 3 : grade === 'A' ? 2 : grade === 'B' ? 1 : 0;
+  const candidateQuality = (row: PitchBuilding) =>
+    Number(row.rentPerSqmDay != null && row.managementFee != null) * 16
+    + gradeRank(row.grade) * 4
+    + Number(row.effectiveRent != null) + Number(row.vacancyRate != null) + Number(row.vacantArea != null) + Number(row.totalArea != null);
   const add = (rows: PitchBuilding[], relax: boolean) => {
-    const ranked = rows.map(row => ({ row, reasons: candidateReasons(row, intent) }))
-      .sort((a, b) => a.reasons.length - b.reasons.length);
-    for (const { row, reasons } of ranked) {
-      if (selected.length >= desired) break;
-      if (alreadySelected(row) || (!relax && reasons.length)) continue;
+    const ranked = rows.map(row => ({ row, reasons: candidateReasons(row, intent), quality: candidateQuality(row) }))
+      .sort((a, b) => a.reasons.length - b.reasons.length || b.quality - a.quality || (b.row.totalArea ?? 0) - (a.row.totalArea ?? 0));
+    const pushRow = (row: PitchBuilding, reasons: string[]) => {
+      if (selected.length >= desired || alreadySelected(row) || (!relax && reasons.length)) return false;
       selected.push({ ...row, matchStatus: reasons.length ? 'relaxed' : 'matched',
         matchReason: reasons.length ? reasons.join('；') + '。' : intent.minAreaSqm
           ? '通过季度数据初筛，连续可租单元待带看确认。' : '符合已填写的筛选条件。' });
+      return true;
+    };
+    if (!relax && intent.submarkets.length >= 2 && desired - selected.length >= 2) {
+      const primary = intent.submarkets[0];
+      const secondary = new Set(intent.submarkets.slice(1));
+      const primaryQuota = Math.max(1, desired - selected.length - 1);
+      let pickedPrimary = 0;
+      for (const { row, reasons } of ranked) {
+        if (pickedPrimary >= primaryQuota) break;
+        if (row.submarket === primary && pushRow(row, reasons)) pickedPrimary++;
+      }
+      for (const { row, reasons } of ranked) {
+        if (selected.length >= desired) break;
+        if (secondary.has(row.submarket) && pushRow(row, reasons)) break;
+      }
+    }
+    for (const { row, reasons } of ranked) {
+      if (selected.length >= desired) break;
+      pushRow(row, reasons);
     }
   };
-  const limit = Math.min(MAX_PITCH_CANDIDATES, Math.max(desired + pinned.length, 8));
+  const limit = Math.min(MAX_PITCH_CANDIDATES, Math.max(desired * 3 + pinned.length, 12));
   const search = (scope: typeof intent.scope) => readPlannerBuildings(ports, { ...scope, limit, ...withPeriod }, [
     ...(intent.scope.minAreaSqm && !scope.minAreaSqm ? ['area' as const] : []),
     ...(intent.scope.maxRentPerMonth && !scope.maxRentPerMonth ? ['rent' as const] : []),
@@ -949,7 +975,7 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
     quarterLabel: marketRequest ? marketSnapshot?.quarterLabel : candidates.flatMap(row => row.quarterLabel ?? []).sort().at(-1) ?? marketSnapshot?.quarterLabel,
     ...(areaFromHeadcount && spec.headcount && { areaEstimate: { headcount: spec.headcount, sqmPerPerson: spec.areaPerPerson } }),
     handoffEconomics: referral?.hasEconomics ? true : undefined,
-    assumptions: { areaSqm: referral?.leaseInputs?.areaSqm ?? (guided ? material?.areaSqm ?? (areaFromHeadcount || 1) : intent.areaForCost),
+    assumptions: { areaSqm: referral?.leaseInputs?.areaSqm ?? (guided ? (intent.minAreaSqm ? intent.areaForCost : material?.areaSqm) ?? (areaFromHeadcount || 1) : intent.areaForCost),
       termMonths: referral?.leaseInputs?.termMonths ?? (guided ? material?.termMonths ?? 1 : intent.termMonths), fitOutPerSqm: 0, depositMonths: guided ? 0 : 3 },
     slides: outline.slides, marketSnapshot, marketRequest, retrievedEvidence: retrieval.references.length ? retrieval.references : undefined, knowledgeHighlights: cleanPitchKnowledgeHighlights(knowledgeHighlights), dataNotes, engineMode: 'structured',
   }, options, { format: formatLabel[scenario], clientRequest: publicRequest,
