@@ -51,6 +51,7 @@ import {
   type SupplyCalendarBucket,
   type SupplyCalendarCategory,
 } from '../model/mapDomain';
+import type { AmbientSubwayStation } from '../model/subwayOverlay';
 
 
 const FloatingBuildingList = dynamic(() => import('./FloatingBuildingList'), {
@@ -94,8 +95,14 @@ type MapWorkbenchViewProps = {
   filterState: SidebarFilterState | null;
   renderMode: RenderMode;
   baseMapPointsVisible?: boolean;
+  ambientSubwayVisible?: boolean;
   futureMarkersEnabled?: boolean;
   onBaseMapPointsChange?: (visible: boolean) => void;
+  onAmbientSubwayChange?: (visible: boolean) => void;
+  selectedAmbientStation?: AmbientSubwayStation | null;
+  onCloseAmbientStation?: () => void;
+  onApplyAmbientStationRadius?: (station: AmbientSubwayStation, distance: number) => void;
+  onClearAmbientStationRadius?: () => void;
   compareGroups: CompareGroup[];
   filterCompareGroups?: CompareGroup[];
   isFilterPanelOpen: boolean;
@@ -202,7 +209,7 @@ type LegendItem = {
   style?: React.CSSProperties;
 };
 
-function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, onPointsChange, mapReady }: { mode: RenderMode; compareGroups: CompareGroup[]; active: boolean; futureVisible: boolean; pointsVisible: boolean; onPointsChange?: (visible: boolean) => void; mapReady: boolean }) {
+function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, onPointsChange, subwayVisible, onSubwayChange, mapReady }: { mode: RenderMode; compareGroups: CompareGroup[]; active: boolean; futureVisible: boolean; pointsVisible: boolean; onPointsChange?: (visible: boolean) => void; subwayVisible: boolean; onSubwayChange?: (visible: boolean) => void; mapReady: boolean }) {
   const [tier, setTier] = React.useState<string>();
   const aggregate = tier === 'submarket';
   const submarketMetrics = aggregate && (mode === 'rent' || mode === 'vacancy');
@@ -322,10 +329,16 @@ function MapLegend({ mode, compareGroups, active, futureVisible, pointsVisible, 
         </div>
         {futureVisible && !showsSupplyMarkers ? <p className="map-legend-note">未来供应点位仅在楼宇层级显示。</p> : null}
       </div>
-      <label className="map-legend-places">
-        <input type="checkbox" checked={pointsVisible} disabled={!mapReady || !onPointsChange} onChange={event => onPointsChange?.(event.target.checked)} />
-        底图地点标注
-      </label>
+      <div className="map-legend-toggles">
+        <label className="map-legend-places">
+          <input type="checkbox" checked={subwayVisible} disabled={!mapReady || !onSubwayChange} onChange={event => onSubwayChange?.(event.target.checked)} />
+          地铁路网与站点
+        </label>
+        <label className="map-legend-places">
+          <input type="checkbox" checked={pointsVisible} disabled={!mapReady || !onPointsChange} onChange={event => onPointsChange?.(event.target.checked)} />
+          底图地点标注
+        </label>
+      </div>
     </MapDisclosure>
   );
 }
@@ -453,7 +466,10 @@ export function MapWorkbenchView({
   keyword,
   filterState,
   renderMode,
-  baseMapPointsVisible = false, onBaseMapPointsChange, futureMarkersEnabled,
+  baseMapPointsVisible = false, onBaseMapPointsChange,
+  ambientSubwayVisible = true, onAmbientSubwayChange,
+  selectedAmbientStation = null, onCloseAmbientStation, onApplyAmbientStationRadius, onClearAmbientStationRadius,
+  futureMarkersEnabled,
   compareGroups,
   filterCompareGroups,
   isFilterPanelOpen,
@@ -658,6 +674,11 @@ export function MapWorkbenchView({
         }
         return;
       }
+      if (selectedAmbientStation) {
+        event.preventDefault();
+        onCloseAmbientStation?.();
+        return;
+      }
       if (listMoreOpen) closeListMore();
       else if (isFilterPanelOpen && event.target instanceof Element && event.target.closest('.map-workspace-left')) onFilterPanelOpenChange(false);
       else if (rightKind || isListVisible || isSupplyOpen) { if (onWorkspaceClose) onWorkspaceClose(); else if (isListVisible) onCloseList(); else onSupplyOpenChange(false); }
@@ -667,7 +688,7 @@ export function MapWorkbenchView({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [closeListMore, listMoreOpen, searchChoicesVisible, rightKind, onWorkspaceClose, isFilterPanelOpen, onFilterPanelOpenChange, isListVisible, isSupplyOpen, onCloseList, onSupplyOpenChange]);
+  }, [closeListMore, listMoreOpen, searchChoicesVisible, selectedAmbientStation, onCloseAmbientStation, rightKind, onWorkspaceClose, isFilterPanelOpen, onFilterPanelOpenChange, isListVisible, isSupplyOpen, onCloseList, onSupplyOpenChange]);
 
   const [dismissedTileWarning, setDismissedTileWarning] = React.useState<string | null>(null);
   const visibleTileWarning = baseTileWarning && baseTileWarning !== dismissedTileWarning ? baseTileWarning : null;
@@ -917,7 +938,7 @@ export function MapWorkbenchView({
           </div>
 
             <select className="map-mode-select" aria-label="地图显示模式" value={renderMode} onChange={event => onRenderModeChange(event.currentTarget.value as RenderMode)}>{MODE_OPTIONS.map(option => <option key={option.mode} value={option.mode}>{option.label}</option>)}</select>
-            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible && !toolsHidden} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} mapReady={mapReady} />
+            <MapLegend mode={renderMode} compareGroups={compareGroups} active={!isFullListVisible && !toolsHidden} futureVisible={futureMarkersEnabled ?? filterState?.showFutureSupply ?? true} pointsVisible={baseMapPointsVisible} onPointsChange={onBaseMapPointsChange} subwayVisible={ambientSubwayVisible} onSubwayChange={onAmbientSubwayChange} mapReady={mapReady} />
           </div>
           {!compactTools && <div className="map-filter-summary-slot">{filterContext}{filterSummary}</div>}
           <div className="map-toolbar-actions">
@@ -949,6 +970,55 @@ export function MapWorkbenchView({
         onWidthChange={value => onWorkspaceWidth?.(value, panelKind)}>
       <main className="relative min-h-0 flex-1 overflow-hidden map-workspace-canvas">
         <div id="map-container" className="absolute inset-0 bg-[#f3f6f8]" aria-label="北京办公楼地理分布" />
+
+        {mapReady && !mapError && selectedAmbientStation ? (
+          <div
+            role="dialog"
+            aria-label={`${selectedAmbientStation.name}站周边楼宇查询`}
+            className="map-station-quick-card"
+            data-map-avoidance
+          >
+            <div className="map-station-quick-head">
+              <div className="min-w-0">
+                <div className="map-station-quick-title">{selectedAmbientStation.name}站</div>
+                <div className="map-station-quick-lines">{selectedAmbientStation.lines.join(' · ')}</div>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭地铁站查询"
+                onClick={() => onCloseAmbientStation?.()}
+                className="map-station-quick-close"
+              >
+                ×
+              </button>
+            </div>
+            <div className="map-station-quick-actions" role="group" aria-label="选择步行辐射半径">
+              {[500, 1000, 1500].map(distance => {
+                const isActive = filterState?.subwayStation?.name === selectedAmbientStation.name && filterState?.subwayDistance === distance;
+                return (
+                  <button
+                    key={distance}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => onApplyAmbientStationRadius?.(selectedAmbientStation, distance)}
+                    className={`map-station-quick-btn ${isActive ? 'is-active' : ''}`}
+                  >
+                    查 {distance}m 周边
+                  </button>
+                );
+              })}
+              {filterState?.subwayStation?.name === selectedAmbientStation.name ? (
+                <button
+                  type="button"
+                  onClick={() => onClearAmbientStationRadius?.()}
+                  className="map-station-quick-clear"
+                >
+                  清除筛选
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
 
         {mapReady && !mapError && visibleTileWarning ? (
           <div
