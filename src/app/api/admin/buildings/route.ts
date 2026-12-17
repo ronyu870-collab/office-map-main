@@ -7,8 +7,10 @@ const length = z.number().nonnegative().max(1e8).nullable()
 const count = z.int().nonnegative().max(100000).nullable()
 const fields = group.extend({
   name: z.string().trim().min(1).max(160), former_names: z.array(z.string().trim().min(1).max(160)).max(80),
-  city: text, district: text, address: text, completion_year: text, owner: text, property_management: text,
-  contact_phone: text, hvac_system: text, leasable_area: z.number().positive().nullable(),
+  city: text, district: text, address: text, completion_year: text, developer: text.optional(),
+  owner: text, property_management: text, contact_phone: text, hvac_system: text,
+  metro_access: text.optional(), leed_certification: text.optional(), delivery_standard: text.optional(),
+  leasable_area: z.number().positive().nullable(), gfa_total: length.optional(),
   building_height: length, building_floors: count, standard_floor_area: length, clear_height: length,
   elevator_passenger: count, parking_total: count,
 })

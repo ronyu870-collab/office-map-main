@@ -3,11 +3,13 @@ import useSWR from 'swr'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission } from '@/src/lib/permissions'
+import type { FieldProvenanceMap } from '@/src/lib/buildings/enrichment'
 import { useAdminEditProtection } from '../AdminEditProtection'
 import { authFetch } from '../adminRequest'
 import { adminHref } from '../adminNavigation'
 
 export const root = '/api/admin/buildings'
+export const enrichmentRoot = '/api/admin/buildings/enrichment'
 export const ledger = '/api/admin/knowledge-ledger'
 export function ledgerHref(buildingId?: string) {
   const href = adminHref('buildings-materials', 'library')
@@ -22,8 +24,17 @@ export type Building = {
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
   quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
+  gfa_total?: number | null
   brochure_revision: string | null; address: string | null; city: string | null
-} & Record<string, string | number | boolean | string[] | null | undefined>
+  developer?: string | null; owner?: string | null; property_management?: string | null
+  completion_year?: string | null; contact_phone?: string | null
+  building_height?: number | null; building_floors?: number | null; standard_floor_area?: number | null
+  clear_height?: number | null; elevator_passenger?: number | null; parking_total?: number | null
+  hvac_system?: string | null; metro_access?: string | null; leed_certification?: string | null
+  delivery_standard?: string | null
+  photo_count?: number; material_count?: number; has_markdown?: boolean
+  field_provenance?: FieldProvenanceMap | null
+} & Record<string, string | number | boolean | string[] | FieldProvenanceMap | null | undefined>
 
 export function hasValidCoords(b: Building): boolean {
   return Boolean(

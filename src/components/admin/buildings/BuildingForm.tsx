@@ -1,18 +1,29 @@
 import { useEffect, useState } from 'react'
+import { Check, ExternalLink, Sparkles, X } from 'lucide-react'
+import {
+  CONFIDENCE_LABELS,
+  ENRICHABLE_FIELD_META,
+  PENDING_SOURCE_LABELS,
+  SOURCE_KIND_LABELS,
+  type EnrichableFieldKey,
+  type FieldProvenanceEntry,
+} from '@/src/lib/buildings/enrichment'
 import { defaultQuarterlyReportingEnabled } from '@/src/lib/buildings/quarterlyScope'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { Coordinates } from './Coordinates'
-import { type Directory, type Building, grades, root, send, useGuard, useOperation } from './model'
+import { type Directory, type Building, enrichmentRoot, grades, root, send, useGuard, useOperation } from './model'
 import s from './workspace.module.css'
 
 const profileFields = [
   ['city', '城市'],
   ['district', '行政区'],
   ['leasable_area', '可租面积（㎡）'],
-  ['completion_year', '竣工年份'],
+  ['gfa_total', '总建筑面积（㎡）'],
+  ['completion_year', '入市 / 竣工年份'],
 ] as const
 
 const managementFields = [
+  ['developer', '开发商'],
   ['owner', '业主'],
   ['property_management', '物业公司'],
   ['contact_phone', '联系电话'],
@@ -30,10 +41,142 @@ const hardware = [
   ['hvac_system', '空调系统'],
 ] as const
 
-const numbers = new Set<string>(['leasable_area', 'location_lng', 'location_lat', ...hardware.slice(0, -1).map(([key]) => key)])
+const amenities = [
+  ['metro_access', '地铁交通'],
+  ['leed_certification', 'LEED / 绿建认证'],
+  ['delivery_standard', '交付标准'],
+] as const
+
+const numbers = new Set<string>([
+  'leasable_area',
+  'gfa_total',
+  'location_lng',
+  'location_lat',
+  ...hardware.slice(0, -1).map(([key]) => key),
+])
 const integers = new Set<string>(['building_floors', 'elevator_passenger', 'parking_total'])
 
 export type BuildingFormSection = 'basic' | 'location' | 'media'
+
+function FieldSourceTag({
+  fieldKey,
+  entry,
+  busy,
+  onReview,
+}: {
+  fieldKey: string
+  entry?: FieldProvenanceEntry
+  busy: boolean
+  onReview?: (action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy', key: EnrichableFieldKey) => void
+}) {
+  if (!entry) return null
+  const isEnrichable = Object.hasOwn(ENRICHABLE_FIELD_META, fieldKey)
+  const kind = entry.source_kind
+
+  return (
+    <span className={s.sourceMetaInline}>
+      {kind && kind !== 'manual' && (
+        <span
+          className={
+            kind === 'brochure_extract' || kind === 'ai_verified'
+              ? s.sourceTagGood
+              : kind === 'ai_legacy'
+                ? s.sourceTagLegacy
+                : s.sourceTagMuted
+          }
+          title={entry.source_note || SOURCE_KIND_LABELS[kind]}
+        >
+          {SOURCE_KIND_LABELS[kind]}
+        </span>
+      )}
+      {kind === 'ai_legacy' && isEnrichable && onReview && (
+        <button
+          type="button"
+          className={s.microActionBtn}
+          disabled={busy}
+          onClick={e => {
+            e.preventDefault()
+            onReview('confirm_legacy', fieldKey as EnrichableFieldKey)
+          }}
+        >
+          确认无误
+        </button>
+      )}
+    </span>
+  )
+}
+
+function PendingSuggestionBox({
+  fieldKey,
+  entry,
+  busy,
+  onReview,
+}: {
+  fieldKey: EnrichableFieldKey
+  entry: FieldProvenanceEntry
+  busy: boolean
+  onReview: (action: 'accept' | 'reject', key: EnrichableFieldKey) => void
+}) {
+  if (!entry.pending_value) return null
+  const meta = ENRICHABLE_FIELD_META[fieldKey]
+  const sourceLabel = entry.pending_source_kind ? PENDING_SOURCE_LABELS[entry.pending_source_kind] : 'AI 建议 · 待核验'
+  return (
+    <div className={s.pendingCard}>
+      <div className={s.pendingHead}>
+        <span className={entry.pending_source_kind === 'brochure_extract' ? s.pillGood : s.pillWarn}>
+          <Sparkles size={12} aria-hidden="true" />
+          {sourceLabel}
+        </span>
+        {entry.pending_confidence && (
+          <span className={s.mutedMeta}>{CONFIDENCE_LABELS[entry.pending_confidence]}</span>
+        )}
+      </div>
+      <div className={s.pendingValueRow}>
+        <strong>
+          {entry.pending_value}
+          {meta.unit ? ` ${meta.unit}` : ''}
+        </strong>
+        <div className={s.pendingBtns}>
+          <button
+            type="button"
+            className={s.acceptMiniBtn}
+            disabled={busy}
+            onClick={() => onReview('accept', fieldKey)}
+          >
+            <Check size={13} aria-hidden="true" />采纳
+          </button>
+          <button
+            type="button"
+            className={s.rejectMiniBtn}
+            disabled={busy}
+            onClick={() => onReview('reject', fieldKey)}
+          >
+            <X size={13} aria-hidden="true" />驳回
+          </button>
+        </div>
+      </div>
+      {(entry.pending_source_label || entry.pending_evidence) && (
+        <div className={s.pendingEvidence}>
+          {entry.pending_source_label && (
+            <span>
+              来源：{entry.pending_source_label}
+              {entry.pending_source_url && (
+                <>
+                  {' '}
+                  <a href={entry.pending_source_url} target="_blank" rel="noopener noreferrer" className={s.evidenceLink}>
+                    查看出处
+                    <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                </>
+              )}
+            </span>
+          )}
+          {entry.pending_evidence && <span>依据：{entry.pending_evidence}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function BuildingForm({
   row,
@@ -42,6 +185,7 @@ export function BuildingForm({
   onSave,
   onDirty,
   onBusyChange,
+  onRefresh,
   formId,
   activeSection,
   hideSubmit = false,
@@ -52,6 +196,7 @@ export function BuildingForm({
   onSave: (id: string) => Promise<void>
   onDirty: (state: boolean) => void
   onBusyChange?: (busy: boolean) => void
+  onRefresh?: () => Promise<void>
   formId?: string
   activeSection?: BuildingFormSection
   hideSubmit?: boolean
@@ -81,20 +226,72 @@ export function BuildingForm({
 
   useGuard(changed, busy)
 
+  function handleFieldReview(action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy', key: EnrichableFieldKey) {
+    if (!row) return
+    void run(async () => {
+      await send(enrichmentRoot, { action, building_id: row.id, fields: [key] }, 'PATCH')
+      if (onRefresh) await onRefresh()
+      else await onSave(row.id)
+    })
+  }
+
+  const provenance = row?.field_provenance ?? {}
+
   const renderFields = (entries: readonly (readonly [string, string])[]) =>
-    entries.map(([key, label]) => (
-      <label key={key} className={s.fieldLabel}>
-        <span>{label}</span>
-        <input
-          name={key}
-          defaultValue={String(row?.[key] ?? (key === 'city' ? '北京' : ''))}
-          type={numbers.has(key) ? 'number' : 'text'}
-          maxLength={300}
-          step={integers.has(key) ? 1 : 'any'}
-          min={key === 'leasable_area' ? 0.01 : 0}
-        />
-      </label>
-    ))
+    entries.map(([key, label]) => {
+      const entry = provenance[key]
+      const isEnrichable = Object.hasOwn(ENRICHABLE_FIELD_META, key)
+      const meta = isEnrichable ? ENRICHABLE_FIELD_META[key as EnrichableFieldKey] : undefined
+      const currentVal = row?.[key]
+      const isEmpty = currentVal === null || currentVal === undefined || String(currentVal).trim() === ''
+      const canMarkNA = Boolean(row && !promote && meta?.canMarkNA && isEmpty && entry?.source_kind !== 'not_applicable')
+
+      return (
+        <div key={key} className={s.fieldBlock}>
+          <label className={s.fieldLabel}>
+            <span className={s.fieldLabelRow}>
+              <span>{label}</span>
+              <FieldSourceTag
+                fieldKey={key}
+                entry={entry}
+                busy={busy}
+                onReview={row && !promote ? handleFieldReview : undefined}
+              />
+              {canMarkNA && (
+                <button
+                  type="button"
+                  className={s.microActionBtn}
+                  disabled={busy}
+                  onClick={e => {
+                    e.preventDefault()
+                    handleFieldReview('mark_na', key as EnrichableFieldKey)
+                  }}
+                >
+                  无此项
+                </button>
+              )}
+            </span>
+            <input
+              name={key}
+              defaultValue={String(currentVal ?? (key === 'city' ? '北京' : ''))}
+              type={numbers.has(key) ? 'number' : 'text'}
+              maxLength={300}
+              step={integers.has(key) ? 1 : 'any'}
+              min={key === 'leasable_area' ? 0.01 : 0}
+              placeholder={entry?.source_kind === 'not_applicable' ? '已确认无此项' : undefined}
+            />
+          </label>
+          {row && !promote && isEnrichable && entry?.pending_value && (
+            <PendingSuggestionBox
+              fieldKey={key as EnrichableFieldKey}
+              entry={entry}
+              busy={busy}
+              onReview={(action, fieldKey) => handleFieldReview(action, fieldKey)}
+            />
+          )}
+        </div>
+      )
+    })
 
   const segmented = activeSection !== undefined && Boolean(row) && !promote
   const showBasic = !segmented || activeSection === 'basic'
@@ -128,7 +325,7 @@ export function BuildingForm({
                 .filter(Boolean),
             ),
           )
-          if (!row) for (const [key] of [...basic, ...hardware]) body[key] ??= null
+          if (!row) for (const [key] of [...basic, ...hardware, ...amenities]) body[key] ??= null
         }
         void run(async () => {
           const result = await send(root + (promote ? '/pipeline' : ''), body, row && !promote ? 'PATCH' : 'POST')
@@ -242,14 +439,14 @@ export function BuildingForm({
 
           {!promote && (
             <section className={s.formGroup}>
-              <h3 className={s.groupHeading}>基础概况</h3>
+              <h3 className={s.groupHeading}>基础概况与体量</h3>
               <div className={s.fieldGrid2}>{renderFields(row ? profileFields : profileFields.slice(0, 3))}</div>
             </section>
           )}
 
           {!promote && row && (
             <section className={s.formGroup}>
-              <h3 className={s.groupHeading}>业主与物业</h3>
+              <h3 className={s.groupHeading}>开发商、业主与物业</h3>
               <div className={s.fieldGrid2}>{renderFields(managementFields)}</div>
             </section>
           )}
@@ -260,12 +457,26 @@ export function BuildingForm({
             <section className={s.formGroup}>
               <h3 className={s.groupHeading}>地址与坐标</h3>
               <Coordinates row={row} dirty={mark} visible={showLocation} />
+              {row && provenance.address?.pending_value && (
+                <PendingSuggestionBox
+                  fieldKey="address"
+                  entry={provenance.address}
+                  busy={busy}
+                  onReview={(action, fieldKey) => handleFieldReview(action, fieldKey)}
+                />
+              )}
             </section>
             {row && (
-              <section className={s.formGroup}>
-                <h3 className={s.groupHeading}>楼书硬件参数</h3>
-                <div className={s.fieldGrid2}>{renderFields(hardware)}</div>
-              </section>
+              <>
+                <section className={s.formGroup}>
+                  <h3 className={s.groupHeading}>楼书硬件参数</h3>
+                  <div className={s.fieldGrid2}>{renderFields(hardware)}</div>
+                </section>
+                <section className={s.formGroup}>
+                  <h3 className={s.groupHeading}>交通、绿色认证与交付</h3>
+                  <div className={s.fieldGrid2}>{renderFields(amenities)}</div>
+                </section>
+              </>
             )}
           </div>
         )}

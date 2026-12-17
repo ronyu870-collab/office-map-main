@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日「楼宇与资料」数据建设看板、18 项核心参数矩阵与字段级来源标注
+
+- 新增[字段级来源与待核验队列迁移](supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql)：建立 `building_field_provenance` 表与 `admin_building_enrichment_stage_v1` / `admin_building_enrichment_review_v1` 两个管理员事务审计 RPC，自动将 2026-11-24 历史 `AI_FIELD_FILL` 批次记录幂等回标为 `ai_legacy`（历史 AI · 待复核），并扩展 `admin_buildings_read_v1` 与 `admin_save_building_v1` 覆盖 18 项核心参数与媒体计数。
+- 新增[AI 补齐与核验接口](src/app/api/admin/buildings/enrichment/route.ts)与[参数清洗模块](src/lib/buildings/enrichmentAi.ts)：严格遵守“先入待核验队列，采纳再生效”原则，优先提取本楼已关联 Markdown 楼书正文，再补充公开权威信息，强制携带出处与依据摘要；核验支持单条微调采纳、整栋一键采纳、驳回、标记“无此项”及历史 AI 复核确认。
+- 在「楼宇与资料」新增[数据建设看板](src/components/admin/buildings/DataEnrichmentDashboard.tsx)（浏览器标签页名「数据建设 · 管理平台」）：顶部展示综合与 4 大分组覆盖率，主体提供 18 项核心参数缺口矩阵、AI 待核验队列与历史 AI 待复核三个视图，并与右侧楼宇档案抽屉实时联动展示字段来源徽章与内联核验卡片。
+
 # 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
 
 - 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。
