@@ -42,7 +42,7 @@ const material = {
   markdown_inline_content: '原文',
 }
 
-function workspace(tab: 'buildings' | 'library' | 'pipeline', filter: string | null = null, ledgerBuildingId?: string | null) {
+function workspace(tab: 'buildings' | 'data-enrichment' | 'library' | 'pipeline', filter: string | null = null, ledgerBuildingId?: string | null) {
   return render(
     <SWRConfig value={{ provider: () => new Map() }}>
       <AdminOperatorContext.Provider value={{ userId: 'admin', sessionId: 'session', email: 'admin@example.test' }}>
@@ -315,4 +315,85 @@ it('treats quarterly-exempt buildings as non-reporting without flagging missing 
   const drawer = within(await screen.findByRole('dialog'))
   expect(drawer.getByText('不参与季度填报')).toBeVisible()
   expect(drawer.getByLabelText('填报负责人')).toBeDisabled()
+})
+
+it('renders the data enrichment dashboard, triggers AI staging, and accepts pending candidates', async () => {
+  mock.fetch.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.includes('/enrichment') && options?.method === 'POST') {
+      return { building_id: 'stock', staged_fields: ['building_height'], count: 1 }
+    }
+    if (path.includes('/enrichment') && options?.method === 'PATCH') {
+      return { building_id: 'stock', action: 'accept', fields: ['building_height'], count: 1 }
+    }
+    if (path.includes('photos')) return { photos: [] }
+    if (path.includes('knowledge-ledger')) return { items: [] }
+    return {
+      buildings: [
+        {
+          ...row,
+          building_height: null,
+          photo_count: 1,
+          material_count: 1,
+          field_provenance: {
+            building_height: {
+              source_kind: 'manual',
+              pending_value: '168',
+              pending_source_kind: 'brochure_extract',
+              pending_source_label: '中环大厦楼书.md',
+              pending_evidence: '建筑总高 168 米',
+              pending_confidence: 'high',
+            },
+            parking_total: {
+              source_kind: 'ai_legacy',
+              source_note: '历史 AI 批量补齐',
+            },
+          },
+        },
+      ],
+      people: [{ name: '张经理', id: 'owner' }],
+    }
+  })
+
+  workspace('data-enrichment')
+  expect(await screen.findByText('综合数据完整度')).toBeVisible()
+  expect(screen.getByRole('button', { name: /AI 待核验队列/ })).toBeVisible()
+
+  // Switch to pending review queue and accept the staged candidate
+  fireEvent.click(screen.getByRole('button', { name: /AI 待核验队列/ }))
+  expect(await screen.findByText('中环大厦楼书.md', { exact: false })).toBeVisible()
+  const valueInput = screen.getByLabelText('中环大厦 建筑高度 待采纳值')
+  expect(valueInput).toHaveValue(168)
+  fireEvent.click(screen.getByRole('button', { name: /^采纳$/ }))
+
+  await waitFor(() =>
+    expect(mock.fetch).toHaveBeenCalledWith(
+      '/api/admin/buildings/enrichment',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'accept', building_id: 'stock', fields: ['building_height'] }),
+      }),
+    ),
+  )
+})
+
+it('preserves enrichment dashboard search focus and caret as matches and empty results change', async () => {
+  workspace('data-enrichment')
+  const input = await screen.findByRole<HTMLInputElement>('searchbox', { name: '检索数据建设楼宇' })
+  input.focus()
+  typeSearch(input, '环大', 1)
+  expect(await screen.findByRole('button', { name: /中环大厦.*CBD/ })).toBeVisible()
+  expect(screen.queryByRole('button', { name: /中心楼.*CBD/ })).toBeNull()
+  expect(screen.getByRole('searchbox', { name: '检索数据建设楼宇' })).toBe(input)
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(1)
+
+  typeSearch(input, '环在大', 2)
+  expect(screen.getByText('当前筛选条件下没有楼宇记录')).toBeVisible()
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(2)
+
+  typeSearch(input, '环大', 1)
+  expect(await screen.findByRole('button', { name: /中环大厦.*CBD/ })).toBeVisible()
+  expect(input).toHaveFocus()
+  expect(input.selectionStart).toBe(1)
 })

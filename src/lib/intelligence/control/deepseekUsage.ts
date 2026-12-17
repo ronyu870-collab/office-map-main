@@ -47,10 +47,30 @@ function defaultRange(): { from: string; to: string } {
   };
 }
 
-function isMissingRpc(error: { code?: string; message?: string } | null): boolean {
-  if (!error) return false;
-  return ['PGRST202', '42883'].includes(error.code ?? '')
-    && /admin_ai_usage_summary_v1/.test(error.message ?? '');
+async function respondWithFallback(
+  client: SupabaseClient,
+  actorId: string,
+  sessionId: string,
+  from: string,
+  to: string,
+  config: z.infer<typeof managementReadSchema>['config'],
+  balance: DeepSeekUsageResponse['balance'],
+  signal: AbortSignal,
+) {
+  const degraded = await loadFallbackUsage(
+    client,
+    actorId,
+    sessionId,
+    from,
+    to,
+    config,
+    signal,
+  );
+  return usageJson(deepSeekUsageResponseSchema.parse({
+    ...degraded,
+    usageSource: 'fallback',
+    balance,
+  }));
 }
 
 async function loadFallbackUsage(
@@ -203,32 +223,34 @@ export async function handleDeepSeekUsage(
   }
 
   if (usageRpc.error) {
-    if (isMissingRpc(usageRpc.error)) {
-      const degraded = await loadFallbackUsage(
-        client,
-        identity.actorId,
-        identity.sessionId,
-        from,
-        to,
-        control.data.config,
-        signal,
-      );
-      return usageJson(deepSeekUsageResponseSchema.parse({
-        ...degraded,
-        usageSource: 'fallback',
-        balance,
-      }));
-    }
-    return usageJson({ status: 'unavailable' }, 503);
+    return respondWithFallback(
+      client,
+      identity.actorId,
+      identity.sessionId,
+      from,
+      to,
+      control.data.config,
+      balance,
+      signal,
+    );
   }
 
-  if (usageRpc.data?.allowed !== true) {
+  if (usageRpc.data?.allowed === false) {
     return usageJson({ status: 'denied' }, 403);
   }
 
   const parsedUsage = rpcUsageSchema.safeParse(usageRpc.data);
   if (!parsedUsage.success) {
-    return usageJson({ status: 'unavailable' }, 503);
+    return respondWithFallback(
+      client,
+      identity.actorId,
+      identity.sessionId,
+      from,
+      to,
+      control.data.config,
+      balance,
+      signal,
+    );
   }
 
   const payload = deepSeekUsageResponseSchema.parse({

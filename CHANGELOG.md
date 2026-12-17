@@ -1,13 +1,19 @@
 # 未发布 — 12 月 17 日季度总表视觉降噪、子市场小计、改动自动标红、Excel 双向回传与离职人员口径
 
-- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面视觉降噪（统一深炭黑字色、单色利落字段表头、柔绿上季与柔黄手填功能区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、拉宽业主/物业/负责人列宽），在 Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[样式系统](src/components/admin/quarterly-report/workbookStyles.ts)全面升级：采用 11pt 舒适字号、舒展行高、顶部统一单位说明（去除表头重复单位）与窄空白分隔列/子市场前空行留白，统一深炭黑字色、柔绿上季与柔黄手填区、去除色区斑马纹与多余彩色贴纸、入市年份转数值消除报错角标、基础信息列保持紧凑；Sheet 1 每个子市场开头新增实时公式联动的「子市场小计行」，Sheet 2 按「甲级（含超甲）→ 乙级 → 产业园 → 北京整体」编排且总计置于板块底部，Sheet 3 采用连续编号；为存量与未来供应各 8 个可编辑列挂接原生条件格式（改格自动浅红底红字）并在最右侧新增「本表修改」标记列。
 - 新增[Excel 回传解析与差异核对](src/components/admin/quarterly-report/importQuarterlyWorkbook.ts)及[导入核对弹窗](src/components/admin/quarterly-report/QuarterlyImportDialog.tsx)，在管理员「全部楼宇」和后台「填报管理」顶部紧邻「导出季度总表」（已移除 `(.xlsx)` 后缀）提供「导入 Excel 更新」：按隐藏项目编号精准匹配存量与未来供应改动（支持业主/物业公司同步回写），自动校验当前开放季度、重算净有效租金/空置率、识别导出后线上并发新提交（默认跳过可勾选覆盖），确认后经管理员代改通道留痕入库。
 - 统一[季报数据模型](src/components/admin/quarterly-report/model.ts)、[全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)与[后台填报管理](src/components/admin/SubmissionManager.tsx)的离职人员口径：仅挂接已离职账号的楼宇归属栏直接展示「已离职人员（英文名）」，且在当季收数进度与催收统计中不计入已分配。
+
+# 未发布 — 12 月 17 日「楼宇与资料」数据建设看板、18 项核心参数矩阵与字段级来源标注
+
+- 新增[字段级来源与待核验队列迁移](supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql)：建立 `building_field_provenance` 表与 `admin_building_enrichment_stage_v1` / `admin_building_enrichment_review_v1` 两个管理员事务审计 RPC，自动将 2026-11-24 历史 `AI_FIELD_FILL` 批次记录幂等回标为 `ai_legacy`（历史 AI · 待复核），并扩展 `admin_buildings_read_v1` 与 `admin_save_building_v1` 覆盖 18 项核心参数与媒体计数。
+- 新增[AI 补齐与核验接口](src/app/api/admin/buildings/enrichment/route.ts)与[参数清洗模块](src/lib/buildings/enrichmentAi.ts)：严格遵守“先入待核验队列，采纳再生效”原则，优先提取本楼已关联 Markdown 楼书正文，再补充公开权威信息，强制携带出处与依据摘要；核验支持单条微调采纳、整栋一键采纳、驳回、标记“无此项”及历史 AI 复核确认。
+- 在「楼宇与资料」新增[数据建设看板](src/components/admin/buildings/DataEnrichmentDashboard.tsx)（浏览器标签页名「数据建设 · 管理平台」）：顶部展示综合与 4 大分组覆盖率，主体提供 18 项核心参数缺口矩阵、AI 待核验队列与历史 AI 待复核三个视图，并与右侧楼宇档案抽屉实时联动展示字段来源徽章与内联核验卡片。
 
 # 未发布 — 12 月 17 日管理员后台 AI 管理重构与 DeepSeek 实时消耗/成员额度接口
 
 - 新增管理员实时查询接口 [deepseek-usage](src/app/api/intelligence/management/deepseek-usage/route.ts) 与服务端余额客户端 [deepseekBalance.ts](src/lib/intelligence/control/deepseekBalance.ts)，直连 DeepSeek 官方 `/user/balance` 实时拉取账户可用状态、总余额、充值余额、赠送额度与连接延迟，并按近期日均消耗估算可用续航天数。
-- 新增数据库迁移 [20261217140000_ai_user_usage_and_tokens.sql](supabase/migrations/20261217140000_ai_user_usage_and_tokens.sql)，在模型预算账本落库每次调用的输入/输出 Token，并通过 `admin_ai_usage_summary_v1` 汇总全站（Colliers AI 对话与 PPT Studio）按成员拆分的今日、本月、所选时段消耗金额、占比、Token、调用次数与模型明细（兼容未迁移环境的优雅降级）。
+- 新增数据库迁移 [20261217140000_ai_user_usage_and_tokens.sql](supabase/migrations/20261217140000_ai_user_usage_and_tokens.sql) 与修复迁移 [20261217151500_fix_ai_usage_summary_trace_schema.sql](supabase/migrations/20261217151500_fix_ai_usage_summary_trace_schema.sql)，在模型预算账本落库每次调用的输入/输出 Token，修复 `admin_ai_usage_summary_v1` 对 `private.ai_trace_runs` 的 schema 引用，并通过 [deepseekUsage.ts](src/lib/intelligence/control/deepseekUsage.ts) 在明细统计 RPC 异常时优雅降级以始终保留 DeepSeek 实时余额展示。
 - 全面重构 [AI 管理控制台](src/components/admin/ai-management/AiManagementWorkspace.tsx)、[DeepSeek 实时看板](src/components/admin/ai-management/DeepSeekLiveSection.tsx)、[趋势图表](src/components/admin/ai-management/AiUsageTrendChart.tsx)与样式系统 [control-center.css](src/components/admin/ai-management/control-center.css)，以清爽白底细线账本风格、预算水位进度条、ECharts 交互式消耗/请求趋势图和可搜索排序的成员额度排行榜替代旧版纯文本堆砌看板，并修复同页切换标签误报多标签锁冲突的问题。
 
 # 未发布 — 12 月 17 日首页入口行序锁定（第二行固定双填报、第三行起每行最多四个）

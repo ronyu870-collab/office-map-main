@@ -128,7 +128,7 @@ function AdminPageContent() {
     <div className="flex h-full min-h-0 w-full overflow-hidden">
       <AdminSidebar active={section} />
       <main aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
-        {tab && <AdminSectionTabs title={title} tabs={tabs} activeTab={tab} onSelect={selectTab} fitOnMobile={section === 'buildings-materials'} />}
+        {tab && <AdminSectionTabs title={title} tabs={tabs} activeTab={tab} onSelect={selectTab} fitOnMobile={false} />}
         <div
           className="min-h-0 min-w-0 flex-1 overflow-hidden"
           id={tab ? 'admin-tab-panel' : undefined}
@@ -147,7 +147,7 @@ function AdminPageContent() {
             <AdminHealthCheckCard />
             <div className="min-h-0 flex-1"><SubmissionManager key={searchParams.get('filter')} /></div>
           </div>}
-          {(tab === 'buildings' || tab === 'pipeline' || tab === 'library' || tab === 'quarterly-reports') &&
+          {(tab === 'buildings' || tab === 'data-enrichment' || tab === 'pipeline' || tab === 'library' || tab === 'quarterly-reports') &&
             <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, filter, reportQuarter, ledgerBuildingId])}
               tab={tab} filter={filter} quarter={reportQuarter} ledgerBuildingId={ledgerBuildingId} />}
           {tab === 'schema' && <SchemaMap />}
