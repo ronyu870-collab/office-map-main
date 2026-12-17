@@ -85,3 +85,26 @@ it('keeps character input, focus, selection and IME across pending and result up
   expect(mocks.navigate).not.toHaveBeenCalled();
   fireEvent.compositionEnd(input);
 });
+
+it('links Colliers AI and the empty-state button directly to /ai and switches to submit once text is typed', async () => {
+  render(<HomeAiEntry scope={scope} />);
+  const input = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '输入研究问题' });
+  expect(screen.getByRole('link', { name: '进入 Colliers AI 工作台' })).toHaveAttribute('href', '/ai');
+  expect(screen.getByRole('link', { name: '进入工作台' })).toHaveAttribute('href', '/ai');
+  expect(screen.queryByRole('button', { name: '发送问题' })).not.toBeInTheDocument();
+
+  fireEvent.change(input, { target: { value: 'CBD 租金' } });
+  expect(screen.getByRole('link', { name: '进入 Colliers AI 工作台' })).toHaveAttribute('href', '/ai');
+  expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '发送问题' })).toBeEnabled();
+
+  fireEvent.change(input, { target: { value: '   ' } });
+  expect(screen.getByRole('link', { name: '进入工作台' })).toHaveAttribute('href', '/ai');
+
+  mocks.capabilities.mockRejectedValueOnce(new Error('offline'));
+  fireEvent.focus(window);
+  await waitFor(() => expect(input).toBeDisabled());
+  expect(screen.queryByRole('link', { name: '进入 Colliers AI 工作台' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '进入工作台' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '进入工作台' })).toBeDisabled();
+});

@@ -4,6 +4,17 @@
 - 新增[AI 补齐与核验接口](src/app/api/admin/buildings/enrichment/route.ts)与[参数清洗模块](src/lib/buildings/enrichmentAi.ts)：严格遵守“先入待核验队列，采纳再生效”原则，优先提取本楼已关联 Markdown 楼书正文，再补充公开权威信息，强制携带出处与依据摘要；核验支持单条微调采纳、整栋一键采纳、驳回、标记“无此项”及历史 AI 复核确认。
 - 在「楼宇与资料」新增[数据建设看板](src/components/admin/buildings/DataEnrichmentDashboard.tsx)（浏览器标签页名「数据建设 · 管理平台」）：顶部展示综合与 4 大分组覆盖率，主体提供 18 项核心参数缺口矩阵、AI 待核验队列与历史 AI 待复核三个视图，并与右侧楼宇档案抽屉实时联动展示字段来源徽章与内联核验卡片。
 
+# 未发布 — 12 月 17 日首页入口行序锁定（第二行固定双填报、第三行起每行最多四个）
+
+- [主页工作台](src/components/home/HomeWorkspace.tsx)与[主页样式](src/components/home/HomeWorkspace.module.css)长期锁定首页一级模块行序：第一行保留「北京办公楼市场地图」通栏；第二行紧贴地图下方默认锁死且仅保留「租赁成交填报」（第 1 位）与「季度数据填报」（第 2 位）两项；其余获准模块（PPT Studio、研究报告中心、研究资料库及后续新增入口）统一排入第三行，每行默认最多 4 个，超出 4 个时自动顺延至第四行及后续行。
+- 同步更新[模块规范](docs/standards/03_模块规范.md#2-首页)、[决策记录](docs/standards/06_规范维护与决策记录.md#2026-12-17--首页入口行序锁定规则)、[首页行为单测](src/components/home/__tests__/home-behavior.test.tsx)与[首页浏览器回归](scripts/verification/home-entry-browser.mjs)，固化行序约束防止后续回归误改。
+
+# 未发布 — 12 月 17 日季度填报、统一总表导出与后台填报管理重构
+
+- [前台季度数据填报](src/app/update/components/QuarterlyUpdateWorkspace.tsx)与[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)调整管理员默认落点为「我的楼宇」（名下无楼时不再自动跳转），重做管理员「全部楼宇」大表以同屏呈现楼宇基础信息、上季度 7 项对照、本季度编辑与净有效租金/空置率/环比实时算值；未来供应按大类归入甲/乙/产业园底部并以标签区分，支持多维筛选、跨分类直接代改弹窗核对提交，并在页内顶部直接提供统一 Excel 导出入口。
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[统一导出入口](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)将原「存量季度总表」与「未来供应表」合并为单一工作簿导出：Sheet 1「全部楼宇最新汇总」按纯明细行与双层分组表头展示全部在跟存量楼宇（含未提交留空标注），Sheet 2「市场汇总」通过实时公式联动计算全城与各等级子市场租金/空置率/净吸纳量及环比、同比，Sheet 3「未来供应」汇总与明细一体，Sheet 4「原始提交记录」保留存量与未来供应全量审计流水。
+- [后台填报管理](src/components/admin/SubmissionManager.tsx)与[核查与发布面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)按「收数与催收 / 核查与发布 / 项目分配」三主标签重构，将「切换开放季度」收进独立确认弹窗防误触，将「楼宇排序」移至右上角设置弹窗，顶部常驻统一导出与直达代改入口，并在「收数与催收」新增一键复制待交催收名单，在「核查与发布」把存量/未来供应原始记录与操作日志整合为「提交流水与修改痕迹」二级视图。
+
 # 未发布 — 12 月 17 日「楼宇与资料」板块架构与视觉全面重构
 
 - 重构[楼宇与资料工作台](src/components/admin/BuildingsAndMaterialsWorkspace.tsx)的「楼宇档案」布局：以全宽可扫描资产目录替代原“极窄 22% 滚动侧栏 + 默认全展巨型表单”，顶部新增一键状态筛选带（全部在跟 / 缺坐标 / 缺面积 / 未分配负责人 / 免填报及实时计数），支持大类/商圈/负责人多维筛选、排序、分页（25/50/100 栋每页）及「表格列表 / 按商圈分组」双视图切换，解决 600+ 栋海量楼宇难以浏览与排查的问题。

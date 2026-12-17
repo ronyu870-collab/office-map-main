@@ -80,6 +80,12 @@ describe('Home workspace presentation contract', () => {
     expect(home).not.toContain('UnderDevelopmentModal');
     expect(home).not.toContain('judy.li@colliers.com');
     expect(home).not.toContain('isRestrictedAdmin');
+    expect(home).toContain('LOCKED_SECOND_ROW_WORKSPACES');
+    expect(home).toContain('SECONDARY_ROW_MAX_ITEMS = 4');
+
+    const homeCss = read('src/components/home/HomeWorkspace.module.css');
+    expect(homeCss).toContain('.primaryRow');
+    expect(homeCss).toContain('.secondaryRow[data-columns="4"]');
   });
 
   it('keeps collaboration presentation secondary rather than chat-oriented', () => {
