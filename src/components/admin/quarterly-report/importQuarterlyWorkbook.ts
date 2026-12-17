@@ -221,7 +221,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
       const row = stockSheet.getRow(r);
       const rowType = readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.rowType).value);
       const id = readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.buildingId).value);
-      if (rowType === 'S' || !id) continue;
+      if (rowType === 'S' || rowType === 'E' || !id) continue;
       stockRows.push({
         kind: 'stock',
         id,
@@ -242,7 +242,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
   const futureRows: ParsedEditableRow[] = [];
   const futureSheet = workbook.getWorksheet(SHEET_NAMES.future);
   if (futureSheet) {
-    for (let r = 13; r <= futureSheet.rowCount; r++) {
+    for (let r = 14; r <= futureSheet.rowCount; r++) {
       const row = futureSheet.getRow(r);
       const id = readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.futureSupplyId).value);
       if (!id) continue;

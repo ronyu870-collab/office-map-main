@@ -104,7 +104,7 @@ function sampleFuture(): FutureSupplyReport {
 }
 
 describe('unified quarterly Excel workbook', () => {
-  it('outputs 4 visible business sheets plus hidden baseline sheet, submarket summary headers, and offboarded labels', () => {
+  it('outputs 4 visible business sheets plus hidden baseline sheet, airy spacers, submarket summary headers, and Grade A first on Sheet 2', () => {
     const report = sample();
     const future = sampleFuture();
     const { workbook } = buildUnifiedWorkbook(report, future);
@@ -119,30 +119,37 @@ describe('unified quarterly Excel workbook', () => {
 
     const s1 = workbook.getWorksheet('全部楼宇最新汇总')!;
     expect(s1.getCell('A4').value).toBe('基础信息');
-    expect(s1.getCell('K4').value).toBe('上季度对照（2026 Q2）');
-    expect(s1.getCell('R4').value).toBe('本季度数据（2026 Q3）');
-    expect(s1.getCell('Y4').value).toBe('环比变化与核查');
-    expect(s1.getCell('AC4').value).toBe('填报与留痕');
-    expect(s1.getCell('AH5').value).toBe('本表\n修改');
+    expect(s1.getCell('L4').value).toBe('上季度对照（2026 Q2）');
+    expect(s1.getCell('T4').value).toBe('本季度数据（2026 Q3）');
+    expect(s1.getCell('AB4').value).toBe('环比变化与核查');
+    expect(s1.getCell('AG4').value).toBe('填报与留痕');
+    expect(s1.getCell('AL5').value).toBe('本表\n修改');
 
-    // 3 submarket summary header rows (CBD, 金融街, 上地) + 4 building rows = 7 body rows (rows 6..12)
-    expect(s1.rowCount).toBe(12);
-    expect(s1.getCell('B6').value).toBe('CBD（甲级）');
-    expect(s1.getCell('BB6').value).toBe('S');
-    expect(s1.getCell('G6').result).toBe(300); // 100 + 200
-    expect(s1.getCell('AC6').result).toBe('已交 1/2');
-    expect(s1.getCell('F7').value).toBe(2018); // numeric year (no green error triangle)
-    expect(s1.getCell('J8').value).toBe('已离职人员（Ming Lu）');
-    expect(s1.getCell('AC8').value).toBe('未提交');
+    // 5 header rows + 3 blank spacer rows + 3 submarket summary headers + 4 building rows = 15
+    expect(s1.rowCount).toBe(15);
+    expect(s1.getCell('BF6').value).toBe('E'); // blank spacer row above CBD
+    expect(s1.getCell('B7').value).toBe('CBD（甲级）');
+    expect(s1.getCell('BF7').value).toBe('S');
+    expect(s1.getCell('G7').result).toBe(300); // 100 + 200
+    expect(s1.getCell('AG7').result).toBe('已交 1/2');
+    expect(s1.getCell('F8').value).toBe(2018); // numeric year
+    expect(s1.getCell('J9').value).toBe('已离职人员（Ming Lu）');
+    expect(s1.getCell('AG9').value).toBe('未提交');
 
-    // Sheet 3 uses continuous numbering 1, 2... and formats offboarded owner
+    // Sheet 2 puts Grade A FIRST at top, with Grade A total at bottom of Grade A block, then B, then BP, then Beijing overall at bottom
+    const s2 = workbook.getWorksheet('市场汇总')!;
+    expect(s2.getCell('A5').value).toBe('甲级（含超甲）');
+    expect(s2.getCell('A7').value).toBe('CBD');
+    expect(s2.getCell('A8').value).toBe('甲级合计');
+
+    // Sheet 3 uses continuous numbering 1, 2... starting at row 14 and formats offboarded owner
     const s3 = workbook.getWorksheet('未来供应')!;
-    expect(s3.getCell('A13').value).toBe(1);
-    expect(s3.getCell('A14').value).toBe(2);
-    expect(s3.getCell('K14').value).toBe('已离职人员（Ming Lu）');
-    expect(s3.getCell('V12').value).toBe('本表\n修改');
+    expect(s3.getCell('A9').value).toBe('北京合计'); // summary total at bottom
+    expect(s3.getCell('A14').value).toBe(1);
+    expect(s3.getCell('A15').value).toBe(2);
+    expect(s3.getCell('K15').value).toBe('已离职人员（Ming Lu）');
+    expect(s3.getCell('X13').value).toBe('本表\n修改');
 
-    // Hidden metadata in 基准期参考
     const ref = workbook.getWorksheet('基准期参考')!;
     expect(ref.getCell('P2').value).toBe(WORKBOOK_TEMPLATE_ID);
     expect(ref.getCell('P3').value).toBe(2026);
@@ -166,59 +173,67 @@ describe('unified quarterly Excel workbook', () => {
       if (s1.getCell(`B${r}`).value === '未交楼宇丁') rowD = r;
       if (s1.getCell(`B${r}`).value === '测试楼宇乙') rowB = r;
     }
-    expect(rowA).toBe(7);
-    expect(s1.getCell(`V${rowA}`).result).toBe(240);
-    expect(s1.getCell(`X${rowA}`).result).toBe(0.005);
-    expect(s1.getCell(`X${rowA}`).numFmt).toBe('0.0%');
-    expect(s1.getCell(`Y${rowA}`).result).toBeCloseTo(-0.04, 6);
-    expect(s1.getCell(`Z${rowA}`).result).toBe(-0.5);
-    expect(s1.getCell(`AD${rowA}`).value).toBe('=1+1');
-    expect(s1.getCell(`AD${rowA}`).formula).toBeUndefined();
-    expect(s1.getCell(`AG${rowA}`).value).toContain('09:00:00.123456');
-    expect(s1.getCell(`AH${rowA}`).formula).toContain('已修改');
-    expect(s1.getCell(`AH${rowA}`).result).toBe('');
+    expect(rowA).toBe(8);
+    expect(s1.getCell(`X${rowA}`).result).toBe(240);
+    expect(s1.getCell(`Z${rowA}`).result).toBe(0.005);
+    expect(s1.getCell(`Z${rowA}`).numFmt).toBe('0.0%');
+    expect(s1.getCell(`AB${rowA}`).result).toBeCloseTo(-0.04, 6);
+    expect(s1.getCell(`AC${rowA}`).result).toBe(-0.5);
+    expect(s1.getCell(`AH${rowA}`).value).toBe('=1+1');
+    expect(s1.getCell(`AH${rowA}`).formula).toBeUndefined();
+    expect(s1.getCell(`AK${rowA}`).value).toContain('09:00:00.123456');
+    expect(s1.getCell(`AL${rowA}`).formula).toContain('已修改');
+    expect(s1.getCell(`AL${rowA}`).result).toBe('');
 
-    // Unsubmitted row leaves current values empty (formula cached '') without inventing zeros
-    expect(s1.getCell(`R${rowD}`).value).toBeNull();
-    expect(s1.getCell(`V${rowD}`).result).toBe('');
+    // Unsubmitted row leaves current values empty
+    expect(s1.getCell(`T${rowD}`).value).toBeNull();
     expect(s1.getCell(`X${rowD}`).result).toBe('');
-    expect(s1.getCell(`Y${rowD}`).result).toBe('');
+    expect(s1.getCell(`Z${rowD}`).result).toBe('');
+    expect(s1.getCell(`AB${rowD}`).result).toBe('');
 
     // Zero vacancy retained faithfully
-    expect(s1.getCell(`X${rowB}`).result).toBe(0);
+    expect(s1.getCell(`Z${rowB}`).result).toBe(0);
 
-    // Market summary sheet computes QoQ, YoY and Net Absorption with SUMIFS filtering BB="B" so submarket headers never double-count
+    // Sheet 2 Market Summary: Grade A row 8 (甲级合计), Beijing Overall at bottom
     const s2 = workbook.getWorksheet('市场汇总')!;
-    expect(s2.getCell('A6').result).toBe(240);
-    expect(s2.getCell('B10').value).toBe(3);
-    expect(s2.getCell('C10').value).toBe(4);
-    expect(s2.getCell('D10').result).toBe(500);
-    expect(s2.getCell('D10').formula).toContain('SUMIFS(');
-    expect(s2.getCell('D10').formula).toContain('"B"');
-    expect(s2.getCell('I10').formula).toContain('SUMIFS(');
-    expect(s2.getCell('I14').formula).toContain('SUMIFS(');
-    expect(s2.getCell('K10').formula).toContain('IFERROR');
+    expect(s2.getCell('D8').result).toBe(300);
+    expect(s2.getCell('D8').formula).toContain('SUMIFS(');
+    expect(s2.getCell('D8').formula).toContain('"B"');
+    expect(s2.getCell('K8').result).toBe(240);
+    // Find 北京整体 row
+    let cityRow = -1;
+    for (let r = 6; r <= s2.rowCount; r++) {
+      if (s2.getCell(`A${r}`).value === '北京整体') cityRow = r;
+    }
+    expect(cityRow).toBeGreaterThan(8);
+    expect(s2.getCell(`B${cityRow}`).value).toBe(3);
+    expect(s2.getCell(`C${cityRow}`).value).toBe(4);
+    expect(s2.getCell(`D${cityRow}`).result).toBe(500);
+    expect(s2.getCell(`M${cityRow}`).formula).toContain('IFERROR');
   });
 
   it('handles no current submissions without inventing current values or changes', () => {
     const { workbook } = buildUnifiedWorkbook(sample(true), sampleFuture());
     const s1 = workbook.getWorksheet('全部楼宇最新汇总')!;
-    // 5 header/spacer rows + 3 submarket headers + 4 building rows = 12
-    expect(s1.rowCount).toBe(12);
-    expect(s1.getCell('V6').result).toBe(''); // CBD submarket summary current rent stays blank, never 0 or -100%
-    expect(s1.getCell('Y6').result).toBe('');
-    for (let r = 6; r <= 12; r++) {
-      if (s1.getCell(`BB${r}`).value === 'B') {
-        expect(s1.getCell(`AC${r}`).value).toBe('未提交');
-        expect(s1.getCell(`V${r}`).result).toBe('');
+    expect(s1.rowCount).toBe(15);
+    expect(s1.getCell('X7').result).toBe(''); // CBD submarket summary stays blank, never 0 or -100%
+    expect(s1.getCell('AB7').result).toBe('');
+    for (let r = 6; r <= 15; r++) {
+      if (s1.getCell(`BF${r}`).value === 'B') {
+        expect(s1.getCell(`AG${r}`).value).toBe('未提交');
+        expect(s1.getCell(`X${r}`).result).toBe('');
       }
     }
     const s2 = workbook.getWorksheet('市场汇总')!;
-    expect(s2.getCell('B10').value).toBe(0);
-    expect(s2.getCell('I10').result).toBe('');
+    let cityRow = -1;
+    for (let r = 6; r <= s2.rowCount; r++) {
+      if (s2.getCell(`A${r}`).value === '北京整体') cityRow = r;
+    }
+    expect(s2.getCell(`B${cityRow}`).value).toBe(0);
+    expect(s2.getCell(`K${cityRow}`).result).toBe('');
   });
 
-  it('round-trips independently copied XLSX bytes and validates XML, styles, panes, formulas, and conditional formatting', async () => {
+  it('round-trips independently copied XLSX bytes and validates XML, hidden spacer filter buttons, styles, panes, formulas, and conditional formatting', async () => {
     const bytes = await reportBytes(sample(), sampleFuture());
     const artifactDir = process.env.QUARTERLY_REPORT_ARTIFACT_DIR;
     if (artifactDir) {
@@ -238,8 +253,7 @@ describe('unified quarterly Excel workbook', () => {
     const xfs = styles.querySelector('cellXfs')!;
     expect(xfs.children.length).toBe(Number(xfs.getAttribute('count')));
 
-    // Validate freeze panes, IFERROR + cached values, and conditional formatting on Sheet 1 & Sheet 3
-    const expectedYSplit = ['5', '3', '12', '5', '1'];
+    const expectedYSplit = ['5', '3', '13', '5', '1'];
     for (let i = 1; i <= 5; i++) {
       const doc = await xml(`xl/worksheets/sheet${i}.xml`);
       expect(doc.querySelector('pane')?.getAttribute('state')).toBe('frozen');
@@ -255,8 +269,8 @@ describe('unified quarterly Excel workbook', () => {
         expect(f.parentElement?.querySelector('v')).toBeTruthy();
       }
       if (i === 1 || i === 3) {
-        // 8 editable columns + 1 本表修改 column = 9 conditional formatting blocks
         expect(doc.querySelectorAll('conditionalFormatting').length).toBe(9);
+        expect(doc.querySelectorAll('autoFilter filterColumn[hiddenButton="1"]').length).toBeGreaterThan(0);
       }
     }
     expect((await xml('xl/workbook.xml')).querySelector('workbookView')?.getAttribute('activeTab')).toBe('0');
@@ -268,14 +282,14 @@ describe('unified quarterly Excel workbook', () => {
     for (let r = 6; r <= s1.rowCount; r++) {
       if (s1.getCell(`B${r}`).value === '测试楼宇甲') rowA = r;
     }
-    expect(s1.getCell(`X${rowA}`).result).toBe(0.005);
-    expect(s1.getCell(`X${rowA}`).numFmt).toBe('0.0%');
-    expect(s1.getCell(`AD${rowA}`).value).toBe('=1+1');
-    expect(s1.getCell(`Y${rowA}`).result).toBeCloseTo(-0.04, 6);
+    expect(s1.getCell(`Z${rowA}`).result).toBe(0.005);
+    expect(s1.getCell(`Z${rowA}`).numFmt).toBe('0.0%');
+    expect(s1.getCell(`AH${rowA}`).value).toBe('=1+1');
+    expect(s1.getCell(`AB${rowA}`).result).toBeCloseTo(-0.04, 6);
 
     const s3 = reloaded.getWorksheet('未来供应')!;
-    expect(s3.getCell('C6').result).toBe(2);
-    expect(s3.getCell('G6').result).toBe(1);
-    expect(s3.getCell('P13').result).toBe(280);
+    expect(s3.getCell('C9').result).toBe(2);
+    expect(s3.getCell('G9').result).toBe(1);
+    expect(s3.getCell('Q14').result).toBe(280);
   });
 });

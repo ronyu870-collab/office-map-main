@@ -121,18 +121,18 @@ describe('quarterly workbook round-trip import', () => {
     const wb = createWorkbook();
     await wb.xlsx.load(new Uint8Array(bytes).buffer);
     const s1 = wb.getWorksheet('全部楼宇最新汇总')!;
-    // Row 6 is CBD submarket summary header, Row 7 is 国贸测试座, Row 8 is 未交测试座
-    s1.getCell('H7').value = '新业主集团';
-    s1.getCell('T7').value = 306; // face_rent 270 -> 306 => net = 306*(36-4)/36 = 272
-    s1.getCell('R8').value = 260;
-    s1.getCell('S8').value = 28;
-    s1.getCell('T8').value = 234;
-    s1.getCell('U8').value = 3;
-    s1.getCell('W8').value = 2000;
+    // Row 6 is blank spacer, Row 7 is CBD submarket summary header, Row 8 is 国贸测试座, Row 9 is 未交测试座
+    s1.getCell('H8').value = '新业主集团';
+    s1.getCell('V8').value = 306; // face_rent 270 -> 306 => net = 306*(36-4)/36 = 272
+    s1.getCell('T9').value = 260;
+    s1.getCell('U9').value = 28;
+    s1.getCell('V9').value = 234;
+    s1.getCell('W9').value = 3;
+    s1.getCell('Y9').value = 2000;
 
     const s3 = wb.getWorksheet('未来供应')!;
-    s3.getCell('J13').value = '仲量联行物业';
-    s3.getCell('S13').value = '已预租 30%';
+    s3.getCell('J14').value = '仲量联行物业';
+    s3.getCell('U14').value = '已预租 30%';
 
     const editedBytes = new Uint8Array(await wb.xlsx.writeBuffer());
     const parsed = await parseQuarterlyWorkbook(editedBytes);
@@ -167,8 +167,8 @@ describe('quarterly workbook round-trip import', () => {
     const wb = createWorkbook();
     await wb.xlsx.load(new Uint8Array(bytes).buffer);
     const s1 = wb.getWorksheet('全部楼宇最新汇总')!;
-    s1.getCell('T7').value = 280; // valid edit, but live DB has newer submission ID
-    s1.getCell('W8').value = 999999; // exceeds total_area 20000 -> hard error
+    s1.getCell('V8').value = 280; // valid edit, but live DB has newer submission ID
+    s1.getCell('Y9').value = 999999; // exceeds total_area 20000 -> hard error
 
     const editedBytes = new Uint8Array(await wb.xlsx.writeBuffer());
     const parsed = await parseQuarterlyWorkbook(editedBytes);
