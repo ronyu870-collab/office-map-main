@@ -1510,7 +1510,7 @@ describe('管理员代改与草稿隔离',()=>{
     expect(state.rpc).not.toHaveBeenCalled();
   });
   it('管理员筛选全部楼宇时保留搜索框焦点和光标',async()=>{
-    state.role='admin';state.noTasks=true;
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
     state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
     state.buildings.push({...state.buildings[0],id:'synthetic-search',name:'北辰商务楼'});
     try {
@@ -1550,7 +1550,7 @@ describe('管理员代改与草稿隔离',()=>{
     expect(state.rpc).not.toHaveBeenCalled();
   });
   it('总面积原为空时补齐档案面积和空置率，保留已有净有效租金',async()=>{
-    state.role='admin';state.noTasks=true;
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
     state.formal=[{id:'v1',building_id:'synthetic-a',total_area:null,vacant_area:null,net_effective_rent:237}];
     state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
     state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
@@ -1580,8 +1580,18 @@ describe('管理员代改与草稿隔离',()=>{
     expect(state.rpc.mock.calls[0][1].p_draft_data.__acknowledgedOverrideIds__).toEqual({'synthetic-a':'new','synthetic-b':'b1'});
   });
 
-  it('零任务管理员自动进入全部，修改后还原不计入提交，确认时只写实际改过的楼',async()=>{
+  it('零任务管理员默认留在我的楼宇，不自动跳转全部楼宇，并提供页内导出和切换入口',async()=>{
     state.role='admin';state.noTasks=true;
+    render(<QuarterlyUpdateWorkspace/>);
+    expect(await screen.findByText('当前没有指派给您的楼宇')).toBeVisible();
+    expect(screen.getByRole('link',{name:'我的楼宇'})).toHaveAttribute('aria-current','page');
+    expect(screen.getByRole('button',{name:/导出季度总表/})).toBeVisible();
+    expect(screen.getByRole('link',{name:'全部楼宇'})).toHaveAttribute('href','/update?mode=all');
+    expect(screen.queryByRole('searchbox',{name:'搜索全部楼宇'})).toBeNull();
+  });
+
+  it('管理员进入全部楼宇，修改后还原不计入提交，确认时只写实际改过的楼，且未来供应排在同大类底部',async()=>{
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
     state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
     state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
     const untouched={...state.buildings[0],id:'synthetic-untouched',name:'未改动楼宇'};
@@ -1589,11 +1599,13 @@ describe('管理员代改与草稿隔离',()=>{
     try {
       render(<QuarterlyUpdateWorkspace/>);
       const input=await screen.findByLabelText('Synthetic Tower A 报价');
-      expect(screen.queryByText('暂无填报任务')).toBeNull();
+      expect(screen.getByRole('button',{name:/导出季度总表/})).toBeVisible();
       expect(screen.getByRole('button',{name:'仅提交已修改的 0 栋'})).toBeDisabled();
       fireEvent.change(input,{target:{value:'100'}});
       fireEvent.change(screen.getByLabelText('未改动楼宇 报价'),{target:{value:'220'}});
       expect(screen.getByRole('button',{name:'仅提交已修改的 2 栋'})).toBeEnabled();
+      // Switching tabs remains enabled while edits exist
+      expect(screen.getByRole('button',{name:/乙级/})).toBeEnabled();
       fireEvent.change(screen.getByLabelText('未改动楼宇 报价'),{target:{value:''}});
       fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
       fireEvent.click(screen.getByRole('button',{name:'确认提交'}));

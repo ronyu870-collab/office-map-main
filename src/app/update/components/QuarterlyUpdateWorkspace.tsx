@@ -247,7 +247,7 @@ export function QuarterlyUpdateWorkspace() {
   const admin = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null
     && evaluatePermission(permissions,'manage') && evaluatePermission(permissions,'business_write');
   const noTasks = assignedBuildingIds?.length === 0 && futureSupplyAssignments.length === 0;
-  const allMode = admin && (searchParams.get('mode') === 'all' || (noTasks && searchParams.get('mode') !== 'mine'));
+  const allMode = admin && searchParams.get('mode') === 'all';
   const referencePending = referenceStatus === 'loading';
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
@@ -1159,7 +1159,43 @@ export function QuarterlyUpdateWorkspace() {
   </QuarterlyStateShell>;
   if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
     actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
-  if (admin && noTasks) return <div><AppHeader title="季度数据填报" homeHref="/"/><AdminScope/><p className="p-5 text-sm">当前没有指派给您的楼宇。</p></div>;
+  if (admin && noTasks) {
+    return (
+      <div className="flex min-h-dvh flex-col bg-[#f4f6f9]">
+        <header className="shrink-0 bg-white shadow-[0_1px_0_rgba(15,23,42,0.06)]">
+          <AppHeader
+            title={<span className="flex flex-wrap items-center gap-2"><span>季度数据填报</span><Badge tone="brand">{submitYear} Q{submitQuarter}</Badge></span>}
+            homeHref="/"
+          />
+          <AdminScope year={submitYear} quarter={submitQuarter} />
+        </header>
+        <main className="flex flex-1 items-center justify-center p-4">
+          <div className="w-full max-w-lg">
+            <EmptyState
+              title="当前没有指派给您的楼宇"
+              description="您名下暂未分配本季度需要亲自填报的项目。可点击下方切换至「全部楼宇」核对或代改他人数据，也可直接导出本季总表。"
+              action={(
+                <div className="flex flex-wrap justify-center gap-2">
+                  <a
+                    href="/update?mode=all"
+                    className="inline-flex h-[var(--cd-control-height-md)] items-center rounded-[var(--cd-radius-md)] bg-[#003e7e] px-4 text-sm font-medium text-white transition-colors hover:bg-[#003266]"
+                  >
+                    查看全部楼宇 →
+                  </a>
+                  <a
+                    href="/admin?section=submissions"
+                    className="inline-flex h-[var(--cd-control-height-md)] items-center rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                  >
+                    进入填报管理
+                  </a>
+                </div>
+              )}
+            />
+          </div>
+        </main>
+      </div>
+    );
+  }
   if (noTasks) {
     return (
       <QuarterlyStateShell>
@@ -1185,7 +1221,7 @@ export function QuarterlyUpdateWorkspace() {
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {admin && <AdminScope/>}
+        {admin && <AdminScope year={submitYear} quarter={submitQuarter} />}
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
       <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"

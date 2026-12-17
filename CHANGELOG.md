@@ -1,3 +1,9 @@
+# 未发布 — 12 月 17 日季度填报、统一总表导出与后台填报管理重构
+
+- [前台季度数据填报](src/app/update/components/QuarterlyUpdateWorkspace.tsx)与[管理员全部楼宇工作台](src/app/update/components/AdminQuarterlyEditor.tsx)调整管理员默认落点为「我的楼宇」（名下无楼时不再自动跳转），重做管理员「全部楼宇」大表以同屏呈现楼宇基础信息、上季度 7 项对照、本季度编辑与净有效租金/空置率/环比实时算值；未来供应按大类归入甲/乙/产业园底部并以标签区分，支持多维筛选、跨分类直接代改弹窗核对提交，并在页内顶部直接提供统一 Excel 导出入口。
+- [统一季度总表导出](src/components/admin/quarterly-report/workbook.ts)与[统一导出入口](src/components/admin/quarterly-report/exportQuarterlyWorkbook.ts)将原「存量季度总表」与「未来供应表」合并为单一工作簿导出：Sheet 1「全部楼宇最新汇总」按纯明细行与双层分组表头展示全部在跟存量楼宇（含未提交留空标注），Sheet 2「市场汇总」通过实时公式联动计算全城与各等级子市场租金/空置率/净吸纳量及环比、同比，Sheet 3「未来供应」汇总与明细一体，Sheet 4「原始提交记录」保留存量与未来供应全量审计流水。
+- [后台填报管理](src/components/admin/SubmissionManager.tsx)与[核查与发布面板](src/components/admin/quarterly-report/QuarterlyReportPanel.tsx)按「收数与催收 / 核查与发布 / 项目分配」三主标签重构，将「切换开放季度」收进独立确认弹窗防误触，将「楼宇排序」移至右上角设置弹窗，顶部常驻统一导出与直达代改入口，并在「收数与催收」新增一键复制待交催收名单，在「核查与发布」把存量/未来供应原始记录与操作日志整合为「提交流水与修改痕迹」二级视图。
+
 # 未发布 — 12 月 17 日主页精简、全站左上角返回、团队汇总瘦身、模拟放行与高德底图容错
 
 - [主页工作台](src/components/home/HomeWorkspace.tsx)移除二级入口「楼宇对比」与「租约到期」，一级网格收敛为「PPT Studio / 研究报告中心 / 研究资料库」与「租赁成交填报 / 季度数据填报」两排。
