@@ -25,17 +25,112 @@ const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
 const plain = (s: string) => s.replace(/^#{1,6}\s+|[*\x60]/gm, '').trim();
 const paragraph = (s: string) => escape(plain(s)).replaceAll('\n', '<br>');
 const css = [
-  '@page{size:A4;margin:13mm 14mm}html{background:#ffffff;color:#1b2c38}body{margin:0;font:13.5px/1.62 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",Calibri,sans-serif;overflow-wrap:anywhere}',
+  '@page{size:A4;margin:13mm 14mm}html{background:#ffffff;color:#1b2c38}body{margin:0;font:13px/1.64 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",Calibri,sans-serif;overflow-wrap:anywhere}',
   '.brandbar{height:4px;background:linear-gradient(90deg,#1b3f8b 0%,#1b3f8b 78%,#f6c400 78%,#f6c400 86%,#1ca7e1 86%,#1ca7e1 93%,#e52528 93%,#e52528 100%);margin-bottom:10px}',
   'header{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #d4e0e7;margin-bottom:14px}.brand{display:flex;align-items:center;gap:10px}.brand img{height:24px;width:auto;display:block;border-radius:3px}.brand-sub{font-size:12px;color:#4d6272;border-left:1px solid #d3dfe6;padding-left:10px;font-weight:500}.meta{font-size:11.5px;color:#5d7282;text-align:right}',
-  'h1{font-size:21px;line-height:1.28;color:#12293b;margin:0 0 12px}',
-  '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:0 0 12px}.kpi{background:#f5f8fa;border:1px solid #dfe8ee;border-radius:7px;padding:8px 10px}.kpi-l{font-size:10.5px;color:#5a7080}.kpi-v{font-size:14.5px;font-weight:700;color:#143651;margin:2px 0}.kpi-s{font-size:10px;color:#667d8e}',
-  '.lead{background:#f2f6f9;border:1px solid #d6e3ec;border-radius:8px;padding:11px 14px;margin:0 0 14px;color:#1f313e}',
-  'table{border-collapse:collapse;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;font-size:12.5px;margin:12px 0}',
-  'td,th{padding:7px 7px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}table.compact{font-size:11.5px;margin:8px 0}table.compact td,table.compact th{padding:4.5px 6px}th{background:#ebf2f6;color:#143247;font-weight:600;border-bottom:1.5px solid #446478;text-wrap:balance}tbody tr:nth-child(even) td{background:#f9fcfd}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
-  'thead { display: table-header-group; } tr,figure,.short,.kpis{break-inside: avoid}figure{margin:14px 0;padding:10px;border:1px solid #dce6ec;border-radius:8px;background:#fff}figure img{width:100%;max-height:340px;object-fit:contain;display:block}',
-  'p{orphans:3;widows:3}section{background:#eef5f1;border:1px solid #cfe0d7;border-radius:8px;padding:11px 14px;margin:14px 0;color:#1c3d31}footer{margin-top:16px;border-top:1px solid #cbd8e0;padding-top:9px;color:#526977;font-size:11.5px;line-height:1.5}',
+  'h1{font-size:20px;line-height:1.3;color:#102940;margin:0 0 12px}',
+  '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:0 0 12px}.kpi{background:#f5f8fa;border:1px solid #dfe8ee;border-radius:7px;padding:8px 10px}.kpi-l{font-size:10.5px;color:#5a7080}.kpi-v{font-size:14px;font-weight:700;color:#143651;margin:2px 0}.kpi-s{font-size:10px;color:#667d8e}',
+  '.lead{background:#f2f6fb;border:1px solid #d4e1ee;border-left:3.5px solid #1b3f8b;border-radius:6px;padding:11px 14px;margin:0 0 14px;color:#1b2e3d}',
+  '.advisory-sec{margin:12px 0;break-inside:avoid}.advisory-h{display:flex;align-items:center;gap:8px;margin:0 0 7px;font-size:13.5px;font-weight:700;color:#102940}.advisory-h i{width:3.5px;height:13px;background:#1b3f8b;display:inline-block;border-radius:1px}.advisory-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}.advisory-item{position:relative;padding-left:13px;color:#223442;font-size:12.5px;line-height:1.62}.advisory-item::before{content:"•";position:absolute;left:2px;color:#1b3f8b;font-weight:700}.advisory-p{margin:0 0 6px;color:#223442;font-size:12.5px;line-height:1.62}.advisory-item b,.advisory-p b{color:#102940;font-weight:600}',
+  'table{border-collapse:collapse;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;font-size:12px;margin:10px 0}',
+  'td,th{padding:6.5px 7px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}table.compact{font-size:11.2px;margin:8px 0}table.compact td,table.compact th{padding:4.5px 6px}th{background:#ebf2f6;color:#143247;font-weight:600;border-bottom:1.5px solid #446478;text-wrap:balance}tbody tr:nth-child(even) td{background:#f9fcfd}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
+  'thead { display: table-header-group; } tr,figure,.short,.kpis{break-inside: avoid}figure{margin:12px 0;padding:10px;border:1px solid #dce6ec;border-radius:8px;background:#fff}figure img{width:100%;max-height:300px;object-fit:contain;display:block}.charts-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0;break-inside:avoid}.charts-pair figure{margin:0;padding:8px}.charts-pair figure img{max-height:220px}',
+  'p{orphans:3;widows:3}section{background:#eef6f1;border:1px solid #cde0d5;border-left:3.5px solid #2b6e57;border-radius:6px;padding:11px 14px;margin:12px 0;color:#1b3d30}footer{margin-top:14px;border-top:1px solid #cbd8e0;padding-top:9px;color:#526977;font-size:11px;line-height:1.5}',
 ].join('');
+
+type NarrativeSection = { heading: string; items: { text: string; bullet: boolean }[] };
+
+function isEngineeringPdfColumn(key: string): boolean {
+  return key === 'linkedBuilding'
+    || key === 'usedCount' || key.endsWith('_usedCount')
+    || key === 'validCount' || key.endsWith('_validCount')
+    || key === 'availableCount' || key.endsWith('_availableCount')
+    || key === 'denominator' || key.endsWith('_denominator')
+    || key === 'coverage' || key.endsWith('_coverage');
+}
+
+function parseAdvisorySections(rawMarkdown: string): { lead: string; sections: NarrativeSection[]; tail: string } {
+  const cleaned = rawMarkdown
+    .replace(/\r\n?/g, '\n')
+    .replace(/〔[^〔〕\n]+〕/g, '')
+    .trim();
+  if (!cleaned) return { lead: '', sections: [], tail: '' };
+  const lines = cleaned.split('\n');
+  const filtered: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*\|/.test(lines[i + 1] ?? '')) {
+      while (i + 1 < lines.length && lines[i + 1].includes('|')) i++;
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(line)) continue;
+    if (/^\s*[-*_]{3,}\s*$/.test(line)) continue;
+    if (/^\s*[*_]*※/.test(line) && line.length < 60) continue;
+    filtered.push(line);
+  }
+  const headingRe = /^\s*(?:#{1,4}\s+(.+?)|\*\*([^*\n]{2,40})\*\*[：:]?)\s*$/;
+  const summaryHeadingRe = /^(?:核心结论|结论摘要|执行摘要|Executive\s+Summary|Summary|Key\s+Takeaways?)$/i;
+  const tableHeadingRe = /^(?:精选方案速览|四区走势速览|核心数据速览|数据速览|方案速览|对比速览|Summary\s+Table)/i;
+  const tailHeadingRe = /^(?:下一步|下一步建议|行动建议|落地建议|Next\s+Steps?)/i;
+
+  const blocks: { heading: string; lines: string[] }[] = [{ heading: '', lines: [] }];
+  for (const line of filtered) {
+    const m = line.match(headingRe);
+    if (m) {
+      const title = (m[1] ?? m[2] ?? '').replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim();
+      if (title) {
+        blocks.push({ heading: title, lines: [] });
+        continue;
+      }
+    }
+    blocks[blocks.length - 1].lines.push(line);
+  }
+
+  const nonEmptyBlocks = blocks
+    .map(b => ({ heading: b.heading, lines: b.lines.map(l => l.trim()).filter(Boolean) }))
+    .filter(b => b.lines.length > 0);
+
+  const leadParts: string[] = [];
+  const sections: NarrativeSection[] = [];
+  const tailParts: string[] = [];
+
+  for (const block of nonEmptyBlocks) {
+    if (tableHeadingRe.test(block.heading)) continue;
+    if (tailHeadingRe.test(block.heading)) {
+      tailParts.push(...block.lines.map(l => plain(l)));
+      continue;
+    }
+    if ((!block.heading || summaryHeadingRe.test(block.heading)) && leadParts.length === 0) {
+      leadParts.push(...block.lines.map(l => plain(l)));
+      continue;
+    }
+    const items = block.lines.map(line => {
+      const bulletMatch = line.match(/^(?:[-*+•]\s+|\d+[.、]\s+)(.+)$/);
+      return {
+        text: plain(bulletMatch ? bulletMatch[1] : line),
+        bullet: Boolean(bulletMatch) || block.lines.length >= 2,
+      };
+    }).filter(item => item.text.length > 0);
+    if (items.length) {
+      sections.push({ heading: block.heading || '核心研判', items });
+    }
+  }
+  return {
+    lead: leadParts.join('\n'),
+    sections,
+    tail: tailParts.join('\n'),
+  };
+}
+
+function formatAdvisoryLineHtml(text: string): string {
+  const escaped = escape(text);
+  const split = escaped.match(/^([^：:—–]{2,26}(?:——[^：:—–]{1,16})?[：:])\s*(.+)$/)
+    ?? escaped.match(/^([^：:]{2,18}——[^。；;]{2,16}[。；;]?)\s*(.*)$/);
+  if (split && split[1]) {
+    return `<b>${split[1]}</b>${split[2] ? ' ' + split[2] : ''}`;
+  }
+  return escaped;
+}
 
 export function publicNarrative(raw: string) {
   const lines = removeReferencedQuoteAntecedents(raw.replace(/\r\n?/g, '\n'), text => !deliverable(text, 'client')).split('\n');
@@ -159,36 +254,56 @@ export function clientDeliveryChart(result: QueryResult, chart: ResultChart, eng
   return field && fields.has(field) ? clientComparisonChart(data, english, field) : undefined;
 }
 
+export type BriefPdfOptions = {
+  includeNarrative?: boolean;
+  extraCharts?: ResultChart[];
+};
+
 export async function briefPdfHtml(result: QueryResult, heading: string, narrative: string, chart?: ResultChart,
-  edition: Edition = 'client', requestedEnglish?: boolean, weekendOnly = false) {
+  edition: Edition = 'client', requestedEnglish?: boolean, weekendOnly = false, options?: BriefPdfOptions) {
   const data = commercialData(result, edition, weekendOnly);
   const { columns, rows } = data;
   const client = edition === 'client';
   const han = /\p{Script=Han}/u;
   const english = requestedEnglish ?? !han.test(cleanEnglishAnswer(narrative).trim() || heading);
-  // Explicit client exports must stay structured even if a future caller supplies assistant text.
-  // The legacy local preview also supports separately sanitized copy.
-  const source = !client ? narrative : requestedEnglish === undefined ? publicNarrative(narrative) : '';
+  // Explicit API client exports stay strictly structured unless the caller opts into sanitized advisory narrative.
+  const allowNarrative = !client || requestedEnglish === undefined || options?.includeNarrative === true;
+  const source = !client ? narrative : allowNarrative ? publicNarrative(narrative) : '';
   const prose = splitAnswer(english ? cleanEnglishAnswer(source).split('\n').filter(line => !han.test(line)).join('\n') : source);
   const safeHeading = client ? clientText(heading) : heading;
   const title = safeHeading && !(english && han.test(safeHeading)) ? safeHeading : commercialReportTitle(result, english);
   const insight = briefInsights(data, result.table.id, english);
   const kpis = briefKpis(data, result.table.id, english);
-  const lead = prose.lead.replace(/^\s*\|.*\|\s*$/gm, '').trim() || insight.lead;
-  const tail = prose.tail || insight.tail;
+  const parsedNarrative = parseAdvisorySections(prose.client || [prose.lead, prose.tail].filter(Boolean).join('\n\n'));
+  const hasRichNarrative = parsedNarrative.sections.length > 0;
+  const lead = (hasRichNarrative ? parsedNarrative.lead : prose.lead.replace(/^\s*\|.*\|\s*$/gm, '').trim()) || insight.lead;
+  const advisorySections = hasRichNarrative ? parsedNarrative.sections : [];
+  const tail = (hasRichNarrative ? parsedNarrative.tail : prose.tail) || insight.tail;
   const rawFoot = [...new Set([...commercialNotes(data, english), ...(!client && prose.notes ? [plain(prose.notes).replace(/\n+/g, ' ')] : [])])];
   const isShortScopeTag = (s: string) => /^\d{4}Q[1-4]$/.test(s) || (s.length <= 16 && !/[：:。；;.]/.test(s));
   const scopeTags = rawFoot.filter(isShortScopeTag);
   const detailFoot = rawFoot.filter(item => !isShortScopeTag(item));
-  const prioritize = insight.keys?.flatMap(key => columns.filter(c => c.key === key)) ?? [];
-  const selected = [...new Set([...prioritize, ...columns])].slice(0, 5);
+
+  // Filter out engineering sample-count columns and 0-sample ghost rows for clean executive PDF tables.
+  const businessColumns = columns.filter(c => !isEngineeringPdfColumn(c.key));
+  const usableColumns = businessColumns.length > 0 ? businessColumns : columns;
+  const prioritize = insight.keys?.flatMap(key => usableColumns.filter(c => c.key === key)) ?? [];
+  const selected = [...new Set([...prioritize, ...usableColumns])].slice(0, 5);
   const indexes = selected.map(c => columns.indexOf(c));
-  const numeric = indexes.map(i => rows.some(row => typeof row[i] === 'number'));
+  const metricColIndexes = selected
+    .map((c, j) => (c.unit && c.unit !== 'building_count' ? indexes[j] : -1))
+    .filter(i => i >= 0);
+  const nonGhostRows = metricColIndexes.length > 0
+    ? rows.filter(row => metricColIndexes.some(i => row[i] != null))
+    : rows;
+  const displayRows = nonGhostRows.length > 0 ? nonGhostRows : rows;
+
+  const numeric = indexes.map(i => displayRows.some(row => typeof row[i] === 'number'));
   const header = selected.map(c => {
     const unit = commercialUnitLabel(c.unit, english);
     return commercialColumnLabel(c, english) + (unit ? ' (' + unit + ')' : '');
   });
-  const body = rows.map((row, r) => indexes.map((i, j) => briefCell(row[i], selected[j], english, r, edition)));
+  const body = displayRows.map((row, r) => indexes.map((i, j) => briefCell(row[i], selected[j], english, r, edition)));
   const cells = (tag: string, values: string[]) => '<tr>' + values.map((s, j) => {
     const value = tag === 'th' && selected[j].unit && result.table.id === 'calculate_lease_economics'
       ? escape(s).replace(/ (\([^()]+\))$/, ' <span>$1</span>') : escape(s);
@@ -205,16 +320,31 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
   const widths = result.table.id === 'compare_brochure_clauses' && selected.length === 3
     ? '<colgroup><col style="width:21%"><col style="width:39%"><col style="width:40%"></colgroup>'
     : '<colgroup>' + colWeights.map(w => '<col style="width:' + (w * 100 / colWeightSum).toFixed(1) + '%">').join('') + '</colgroup>';
-  const supplied = chart && chart.renderedCount <= 12 ? client ? clientDeliveryChart(result, chart, english) : chart : undefined;
+
+  const chartFits = (c: ResultChart) => c.kind === 'line' || c.kind === 'faceted_line'
+    ? c.renderedCount <= 80
+    : c.renderedCount <= 12;
+  const supplied = chart && chartFits(chart) ? (client ? clientDeliveryChart(result, chart, english) : chart) : undefined;
   const visibleChart = supplied ?? clientComparisonChart(data, english, insight.chartKey);
-  const [image, logoBytes] = await Promise.all([
-    visibleChart ? renderChartPng(visibleChart, { english }) : Promise.resolve(null),
+  const allCharts: ResultChart[] = [];
+  if (visibleChart) allCharts.push(visibleChart);
+  for (const extra of options?.extraCharts ?? []) {
+    if (allCharts.length >= 2 || !chartFits(extra)) continue;
+    if (allCharts.some(existing => existing.title === extra.title && existing.yLabel === extra.yLabel)) continue;
+    allCharts.push(extra);
+  }
+  const dualCharts = allCharts.length >= 2;
+  const [renderedCharts, logoBytes] = await Promise.all([
+    Promise.all(allCharts.map(c => renderChartPng(c, { english, compact: dualCharts }).catch(() => null))),
     loadColliersLogo(),
   ]);
+  const chartImages = renderedCharts.filter((img): img is NonNullable<typeof img> => Boolean(img)).map(img => img.bytes);
   const brand = english ? 'Colliers   /   Beijing' : 'Colliers   /   高力国际北京';
   const brandSub = english ? 'Colliers   /   Beijing · Advisory Brief' : '高力国际北京 · 商办顾问简报';
   const dateStamp = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const editionLabel = english ? (client ? 'Client Brief' : 'Internal Brief') : (client ? '客户简报' : '内部简报');
+  const editionLabel = english
+    ? (hasRichNarrative ? 'Advisory Brief' : client ? 'Client Brief' : 'Internal Brief')
+    : (hasRichNarrative ? '顾问简报' : client ? '客户简报' : '内部简报');
   const metaRight = [dateStamp, ...scopeTags.slice(0, 2), editionLabel].filter(Boolean).join(' · ');
   const logoImgHtml = logoBytes
     ? '<img alt="Colliers" src="data:image/png;base64,' + Buffer.from(logoBytes).toString('base64') + '">'
@@ -225,9 +355,18 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
   const htmlFootBrand = english
     ? `Colliers Beijing Advisory${scopeTags.length ? ' · ' + scopeTags.join(' · ') : ''} · Figures subject to landlord written confirmation`
     : `Colliers Beijing · 高力国际北京商办顾问${scopeTags.length ? ' · ' + scopeTags.join(' · ') : ''} · 具体实盘以业主书面确认为准`;
-  const longLayout = rows.length > 8 && Boolean(image);
-  const chartHtml = image ? '<figure><img alt="" src="data:image/png;base64,' + Buffer.from(image.bytes).toString('base64') + '"></figure>' : '';
-  const tableClass = rows.length <= 6 ? 'short' : rows.length > 10 ? 'compact' : '';
+  const longLayout = !hasRichNarrative && displayRows.length > 8 && chartImages.length > 0;
+  const chartsHtml = chartImages.length >= 2
+    ? '<div class="charts-pair">' + chartImages.map(bytes => '<figure><img alt="" src="data:image/png;base64,' + Buffer.from(bytes).toString('base64') + '"></figure>').join('') + '</div>'
+    : chartImages.length === 1
+      ? '<figure><img alt="" src="data:image/png;base64,' + Buffer.from(chartImages[0]).toString('base64') + '"></figure>'
+      : '';
+  const advisoryHtml = advisorySections.map(sec => '<div class="advisory-sec"><div class="advisory-h"><i></i>' + escape(sec.heading) + '</div>'
+    + (sec.items.some(i => i.bullet)
+      ? '<ul class="advisory-list">' + sec.items.map(i => '<li class="advisory-item">' + formatAdvisoryLineHtml(i.text) + '</li>').join('') + '</ul>'
+      : sec.items.map(i => '<p class="advisory-p">' + formatAdvisoryLineHtml(i.text) + '</p>').join(''))
+    + '</div>').join('');
+  const tableClass = displayRows.length <= 6 ? 'short' : displayRows.length > 10 ? 'compact' : '';
   const tableHtml = '<table class="' + tableClass + '">' + widths + '<thead>'
     + cells('th', header) + '</thead><tbody>' + body.map(row => cells('td', row)).join('') + '</tbody></table>';
   const sectionHead = (text: string, pageBreak = false) =>
@@ -237,31 +376,37 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
     + '<header><div class="brand">' + logoImgHtml + '<span class="brand-sub">' + escape(brandSub) + '</span></div><div class="meta">' + escape(metaRight) + '</div></header>'
     + '<h1>' + escape(title) + '</h1>' + kpiHtml
     + '<p class="lead">' + paragraph(lead) + '</p>'
-    + (longLayout
-      ? sectionHead(english ? 'Highlighted Market Comparison' : '重点标的横向对照')
-        + chartHtml
-        + '<section>' + paragraph(tail) + '</section>'
-        + sectionHead(english ? `Complete Candidate Schedule (${rows.length})` : `完整候选楼宇明细（共 ${rows.length} 栋）`, true)
+    + (hasRichNarrative
+      ? chartsHtml
+        + advisoryHtml
+        + (tail ? '<section>' + paragraph(tail) + '</section>' : '')
+        + sectionHead(english ? `Supporting Market Data (${displayRows.length})` : `核心数据明细（共 ${displayRows.length} 条）`, displayRows.length > 6)
         + tableHtml
-      : tableHtml + chartHtml + '<section>' + paragraph(tail) + '</section>')
+      : longLayout
+        ? sectionHead(english ? 'Highlighted Market Comparison' : '重点标的横向对照')
+          + chartsHtml
+          + '<section>' + paragraph(tail) + '</section>'
+          + sectionHead(english ? `Complete Candidate Schedule (${displayRows.length})` : `完整候选楼宇明细（共 ${displayRows.length} 栋）`, true)
+          + tableHtml
+        : tableHtml + chartsHtml + '<section>' + paragraph(tail) + '</section>')
     + '<footer>' + footerLines.map(line => '<div>' + paragraph(line) + '</div>').join('') + '</footer>';
   if (client && english && han.test(html)) throw new Error('BRIEF_LANGUAGE_MISMATCH');
   return {
     html,
-    text: [brand, title, lead, ...[header, ...body].map(r => r.join('    ')), tail, ...rawFoot],
+    text: [brand, title, lead, ...advisorySections.flatMap(s => [s.heading, ...s.items.map(i => i.text)]), ...[header, ...body].map(r => r.join('    ')), tail, ...rawFoot],
     layout: {
       brand, brandSub, dateStamp, metaRight, scopeTags, title, kpis, lead: plain(lead),
-      header, body, numeric, tail: plain(tail), foot: detailFoot.map(plain),
-      chartBytes: image?.bytes, logoBytes, english,
+      advisorySections, header, body, numeric, tail: plain(tail), foot: detailFoot.map(plain),
+      chartImages, logoBytes, english,
     },
   };
 }
 
 type BriefPdfLayout = {
   brand: string; brandSub: string; dateStamp: string; metaRight: string; scopeTags: string[];
-  title: string; kpis: BriefKpi[]; lead: string; header: string[]; body: string[][];
-  numeric: boolean[]; tail: string; foot: string[];
-  chartBytes?: Uint8Array; logoBytes: Uint8Array | null; english: boolean;
+  title: string; kpis: BriefKpi[]; lead: string; advisorySections: NarrativeSection[];
+  header: string[]; body: string[][]; numeric: boolean[]; tail: string; foot: string[];
+  chartImages: Uint8Array[]; logoBytes: Uint8Array | null; english: boolean;
 };
 
 async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
@@ -341,22 +486,24 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     for (const para of safeText(raw).split('\n')) {
       const trimmed = para.trim();
       if (!trimmed) { out.push(''); continue; }
+      // Keep ASCII word/number runs (e.g. 2026Q2, 138–140, 356.17, 9.1%, CBD) intact on wrap.
+      const tokens = trimmed.match(/[A-Za-z0-9]+(?:[.,:/–—\-+%][A-Za-z0-9]+)*%?|./gu) ?? [];
       let line = '';
-      for (const ch of trimmed) {
-        if (line && measure(line + ch, size) > maxWidth) {
-          if (noLineStart.test(ch) && line.length > 1) {
+      for (const tok of tokens) {
+        if (line && measure(line + tok, size) > maxWidth) {
+          if (noLineStart.test(tok) && line.length > 1) {
             const carry = line.slice(-1);
-            out.push(line.slice(0, -1));
-            line = carry + ch;
+            out.push(line.slice(0, -1).trimEnd());
+            line = carry + tok;
           } else {
-            out.push(line);
-            line = ch;
+            out.push(line.trimEnd());
+            line = tok.trimStart();
           }
         } else {
-          line += ch;
+          line += tok;
         }
       }
-      if (line) out.push(line);
+      if (line.trim()) out.push(line.trimEnd());
     }
     return out.length ? out : [''];
   };
@@ -407,10 +554,37 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     y -= 18;
   };
 
-  const drawChartBlock = async (maxChartH: number) => {
-    if (!layout.chartBytes || layout.chartBytes.length === 0) return;
+  const drawChartsBlock = async (maxChartH: number) => {
+    if (!layout.chartImages.length) return;
+    if (layout.chartImages.length >= 2) {
+      try {
+        const [pngA, pngB] = await Promise.all([doc.embedPng(layout.chartImages[0]), doc.embedPng(layout.chartImages[1])]);
+        const gap = 10;
+        const boxW = (contentWidth - gap) / 2;
+        const innerW = boxW - 12;
+        const capH = Math.min(maxChartH, 175);
+        const scaleA = Math.min(innerW / pngA.width, capH / pngA.height, 1);
+        const scaleB = Math.min(innerW / pngB.width, capH / pngB.height, 1);
+        const drawH = Math.max(pngA.height * scaleA, pngB.height * scaleB);
+        const frameH = drawH + 14;
+        ensureSpace(frameH + 10);
+        [
+          { png: pngA, scale: scaleA, x: marginX },
+          { png: pngB, scale: scaleB, x: marginX + boxW + gap },
+        ].forEach(({ png, scale, x }) => {
+          const w = png.width * scale;
+          const h = png.height * scale;
+          page.drawRectangle({ x, y: y - frameH, width: boxW, height: frameH, color: cWhite, borderColor: cLine, borderWidth: 0.75 });
+          page.drawImage(png, { x: x + (boxW - w) / 2, y: y - frameH + (frameH - h) / 2, width: w, height: h });
+        });
+        y -= frameH + 12;
+        return;
+      } catch {
+        // Fall through to single-chart drawing if one image fails.
+      }
+    }
     try {
-      const png = await doc.embedPng(layout.chartBytes);
+      const png = await doc.embedPng(layout.chartImages[0]);
       const maxChartW = contentWidth - 16;
       const scale = Math.min(maxChartW / png.width, maxChartH / png.height, 1);
       const drawW = png.width * scale;
@@ -419,9 +593,32 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
       ensureSpace(frameH + 10);
       page.drawRectangle({ x: marginX, y: y - frameH, width: contentWidth, height: frameH, color: cWhite, borderColor: cLine, borderWidth: 0.75 });
       page.drawImage(png, { x: marginX + (contentWidth - drawW) / 2, y: y - frameH + 8, width: drawW, height: drawH });
-      y -= frameH + 14;
+      y -= frameH + 12;
     } catch {
       // Skip malformed image bytes while keeping the rest of the brief intact.
+    }
+  };
+
+  const drawAdvisorySections = () => {
+    for (const sec of layout.advisorySections) {
+      const firstLines = sec.items[0] ? wrap(sec.items[0].text, contentWidth - 14, 9.0) : [];
+      ensureSpace(22 + firstLines.length * 13.8);
+      drawSectionHeading(sec.heading);
+      for (const item of sec.items) {
+        const textMaxW = item.bullet ? contentWidth - 14 : contentWidth;
+        const lines = wrap(item.text, textMaxW, 9.0);
+        const needed = lines.length * 13.6 + 5;
+        ensureSpace(needed);
+        if (item.bullet) {
+          page.drawCircle({ x: marginX + 4, y: y - 5.5, size: 1.8, color: cColliersBlue });
+        }
+        for (const line of lines) {
+          if (line) page.drawText(line, { x: item.bullet ? marginX + 12 : marginX, y: y - 9, size: 9.0, font, color: cInk });
+          y -= 13.6;
+        }
+        y -= 3.5;
+      }
+      y -= 5;
     }
   };
 
@@ -538,31 +735,42 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     y -= cardH + 12;
   }
 
-  // Executive lead callout
+  // Executive lead callout (with signature Colliers navy left accent bar)
   if (layout.lead) {
-    const leadLines = wrap(layout.lead, contentWidth - 28, 9.6);
-    const boxHeight = leadLines.length * 14.8 + 18;
+    const leadLines = wrap(layout.lead, contentWidth - 30, 9.4);
+    const boxHeight = leadLines.length * 14.4 + 18;
     ensureSpace(boxHeight + 8);
     page.drawRectangle({ x: marginX, y: y - boxHeight, width: contentWidth, height: boxHeight, color: cLeadBg, borderColor: cLine, borderWidth: 0.75 });
-    let ty = y - 17.5;
+    page.drawRectangle({ x: marginX, y: y - boxHeight, width: 3.5, height: boxHeight, color: cColliersBlue });
+    let ty = y - 17;
     for (const line of leadLines) {
-      if (line) page.drawText(line, { x: marginX + 14, y: ty, size: 9.6, font, color: cInk });
-      ty -= 14.8;
+      if (line) page.drawText(line, { x: marginX + 15, y: ty, size: 9.4, font, color: cInk });
+      ty -= 14.4;
     }
-    y -= boxHeight + 14;
+    y -= boxHeight + 12;
   }
 
-  // Long shortlist (> 8 rows): Page 1 = Executive Overview + Chart + Takeaway; Page 2 = Full Schedule Table
-  if (layout.body.length > 8 && layout.chartBytes && layout.chartBytes.length > 0) {
+  // Layout strategy:
+  // 1) Rich advisory brief (viewpoints + charts + clean schedule)
+  // 2) Long data-only shortlist (> 8 rows + chart): Page 1 overview + chart + takeaway; Page 2 full table
+  // 3) Compact 1-page comparison brief (<= 8 rows)
+  if (layout.advisorySections.length > 0) {
+    await drawChartsBlock(235);
+    drawAdvisorySections();
+    drawTakeaway();
+    if (layout.body.length > 6 && y < pageHeight * 0.48) startPage(false);
+    drawSectionHeading(layout.english ? `Supporting Market Data (${layout.body.length})` : `核心数据明细（共 ${layout.body.length} 条）`);
+    drawTableBlock();
+  } else if (layout.body.length > 8 && layout.chartImages.length > 0) {
     drawSectionHeading(layout.english ? 'Highlighted Market Comparison' : '重点标的横向对照');
-    await drawChartBlock(290);
+    await drawChartsBlock(285);
     drawTakeaway();
     startPage(false);
     drawSectionHeading(layout.english ? `Complete Candidate Schedule (${layout.body.length})` : `完整候选楼宇明细（共 ${layout.body.length} 栋）`);
     drawTableBlock();
   } else {
     drawTableBlock();
-    await drawChartBlock(215);
+    await drawChartsBlock(215);
     drawTakeaway();
   }
 
@@ -602,11 +810,11 @@ function canFallbackToBuiltInPdf(error: unknown) {
 }
 
 export async function briefPdf(result: QueryResult, heading: string, narrative: string, chart?: ResultChart,
-  edition: Edition = 'client', publicEvidence = false, english?: boolean, weekendOnly = false) {
-  const { html, layout } = await briefPdfHtml(result, heading, narrative, chart, edition, english, weekendOnly);
+  edition: Edition = 'client', publicEvidence = false, english?: boolean, weekendOnly = false, options?: BriefPdfOptions) {
+  const { html, layout } = await briefPdfHtml(result, heading, narrative, chart, edition, english, weekendOnly, options);
   const vendor = process.env.WYSIWYG_PDF_CLOUD_VENDOR;
   // A client-approved file can still be private. Free-form assistant text has no public classification.
-  const cloud = edition === 'client' && publicEvidence && !narrative.trim() && (vendor === 'cloudflare' || vendor === 'browserless')
+  const cloud = edition === 'client' && publicEvidence && !narrative.trim() && !options?.includeNarrative && (vendor === 'cloudflare' || vendor === 'browserless')
     ? { vendor, classification: 'public', redacted: true } as const : undefined;
   try { return await wysiwygPdf(html, { cloud }); }
   catch (error) {

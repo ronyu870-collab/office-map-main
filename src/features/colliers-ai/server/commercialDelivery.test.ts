@@ -529,3 +529,128 @@ it('renders a 20-building shortlist into a branded Colliers 2-page advisory brie
   if (dir) await writeFile(dir + '/wangjing-20-chrome.pdf', chromePdf);
   expect((await PDFDocument.load(chromePdf)).getPageCount()).toBeLessThanOrEqual(2);
 });
+
+it('renders an illustrated multi-submarket trend advisory brief with AI viewpoints, dual charts, KPI cards and clean schedule', async () => {
+  const num = (n: number) => ({ kind: 'number' as const, sourceIds: [], value: { numeric: n, exact: { numerator: String(Math.round(n * 100)), denominator: '100' } } });
+  const miss = { kind: 'unknown' as const, state: 'missing' as const, reason: 'no_valid_sample', sourceIds: [] };
+  const rawSeries: [string, (number | null)[], (number | null)[]][] = [
+    ['金融街', [null, 375.4, 359.8, 356.17, null], [null, 0.113, 0.109, 0.091, null]],
+    ['CBD', [null, 255.09, 243.61, 237.57, 239.12], [null, 0.135, 0.15, 0.138, 0.125]],
+    ['中关村', [null, 215.03, 209.56, 207.71, 206.67], [null, 0.181, 0.174, 0.163, 0.106]],
+    ['丽泽', [null, 139.98, 138.55, 138.08, 146.39], [null, 0.203, 0.212, 0.194, 0.06]],
+  ];
+  const quarters = ['2025-Q3', '2025-Q4', '2026-Q1', '2026-Q2', '2026-Q3'];
+  const trendResult: QueryResult = {
+    ...data,
+    operation: 'group_trend',
+    parameters: { start: { year: 2025, quarter: 3 }, end: { year: 2026, quarter: 3 }, scope: { submarkets: ['CBD', '金融街', '中关村', '丽泽'] } },
+    limitations: [],
+    table: {
+      id: 'query_market_trend',
+      columns: [
+        { key: 'name', label: '子市场', unit: null },
+        { key: 'period', label: '季度', unit: null },
+        { key: 'value', label: '面积加权净有效租金', unit: 'CNY/m2/month' },
+        { key: 'usedCount', label: '实际参与', unit: 'building_count' },
+        { key: 'availableCount', label: '有效样本', unit: 'building_count' },
+      ],
+      rows: rawSeries.flatMap(([sub, rents]) => quarters.map((q, qi) => ({
+        entityId: `${sub}/${q}`,
+        cells: {
+          name: { kind: 'text', value: sub, sourceIds: [] },
+          period: { kind: 'text', value: q, sourceIds: [] },
+          value: rents[qi] == null ? miss : num(rents[qi]!),
+          usedCount: num(rents[qi] == null ? 0 : 20),
+          availableCount: num(rents[qi] == null ? 0 : 20),
+        },
+      }))),
+    },
+  };
+  const makeLineChart = (title: string, yLabel: string, yUnit: string, isRatio: boolean) => ({
+    version: 'result-chart/1' as const,
+    resultId: 'trend-' + yUnit,
+    tableId: 'query_market_trend',
+    request: { kind: 'grouped_time_series' as const, title },
+    kind: 'faceted_line' as const,
+    title,
+    xLabel: '季度',
+    yLabel,
+    xUnit: null,
+    yUnit,
+    points: [],
+    series: rawSeries.map(([sub, rents, vacs]) => ({
+      key: sub,
+      label: sub,
+      points: quarters.map((q, qi) => {
+        const val = isRatio ? (vacs[qi] == null ? null : Number((vacs[qi]! * 100).toFixed(1))) : rents[qi];
+        return {
+          label: q, x: q, xText: q, y: val,
+          yText: val == null ? '—' : isRatio ? `${val}%` : String(val),
+          xCell: null,
+          yCell: { entityId: `${sub}/${q}`, key: 'value', sourceIds: [] },
+          state: val == null ? 'unknown' as const : 'valid' as const,
+        };
+      }),
+    })),
+    summary: [],
+    limitations: [],
+    renderedCount: 15,
+    unknownCount: 5,
+    connectNulls: false as const,
+    zeroBaseline: true as const,
+  });
+  const rentChart = makeLineChart('北京四大核心商圈净有效租金走势', '净有效租金', 'CNY/m2/month', false);
+  const vacancyChart = makeLineChart('北京四大核心商圈甲级空置率走势', '空置率', 'ratio', true);
+  const advisoryMemo = [
+    '# 北京四大核心商圈甲级写字楼走势对比与丽泽招商建议',
+    '',
+    '## 核心结论',
+    '四个片区里，**金融街基本面最稳、最抗跌；丽泽压力最大**。金融街净有效租金虽从 2025Q4 约 375 元/㎡/月回调到 2026Q2 约 356 元（-5.1%），但空置率仅 9.1% 且连续下行，是四区唯一进入个位数的片区。丽泽租金长期垫底在 138–140 元/㎡/月，空置率压在 19%–21%，去化高度依赖低价与补贴。',
+    '',
+    '## 逐片区研判',
+    '- **金融街——最抗跌**：空置率 11.3%→9.1%，累计收窄 2.2 个百分点，总部型租户黏性高，租赁基本面最扎实。',
+    '- **中关村——次稳且改善最快**：租金 215→207 元（-3.4%），跌幅温和；空置率从 18.1% 降至 2026Q3 的 10.6%，改善最实。',
+    '- **CBD——高位承压但有回稳迹象**：租金 255→238 元（-6.9%），空置率 Q1 冲高至 15.0% 后回落至 12.5%。',
+    '- **丽泽——压力最大**：空置率长期 19%–21% 四区最高，叠加存量与增量供应持续释放，去化压力最大。',
+    '',
+    '## 丽泽甲级招商：三条务实建议',
+    '1. **定价锚定同商圈竞品，用“净有效租金”口径守价**：丽泽 138–140 元约为 CBD 的 55%、金融街的 38%，直接贴合同商圈主流净有效区间报价，避免表观高挂导致首轮出局。',
+    '2. **产品分层抓搬迁主力，用楼层价差制造去化梯度**：主攻金融街与西二环外溢的 2,000–5,000㎡ 整层客户，高区守价树形象，中低区给足交付弹性换长租期。',
+    '3. **建立带看—报价反馈闭环，先填满、再提价**：以带看转化率和折让率为触发器按季复核挂牌价，用长租期换稳定出租率后再逐步收窄让价。',
+    '',
+    '## 下一步建议',
+    '先摸清同商圈 12 栋甲级竞品的最新净有效租金、空置面积与交付标准，锁定 3–5 栋直接竞品做挂牌价对表，待下一季度完整样本恢复后再评估是否具备提价窗口。',
+  ].join('\n');
+
+  const { html } = await briefPdfHtml(trendResult, '北京四大核心商圈甲级写字楼走势对比与丽泽招商建议', advisoryMemo, rentChart, 'client', false, false, {
+    includeNarrative: true,
+    extraCharts: [vacancyChart],
+  });
+  expect(html).toContain('金融街基本面最稳');
+  expect(html).toContain('逐片区研判');
+  expect(html).toContain('丽泽甲级招商：三条务实建议');
+  expect(html).toContain('<div class="charts-pair">');
+  expect(html).not.toContain('实际参与');
+  expect(html).not.toContain('2025-Q3');
+
+  const print = vi.spyOn(printer, 'wysiwygPdf').mockRejectedValueOnce(Error('CHROME_NOT_INSTALLED'));
+  try {
+    const builtIn = await briefPdf(trendResult, '北京四大核心商圈甲级写字楼走势对比与丽泽招商建议', advisoryMemo, rentChart, 'client', false, false, false, {
+      includeNarrative: true,
+      extraCharts: [vacancyChart],
+    });
+    if (dir) await writeFile(dir + '/trend-advisory-builtin.pdf', builtIn);
+    const builtInText = await readPdfText(builtIn);
+    expect(builtInText).toContain('金融街基本面最稳');
+    expect(builtInText).toContain('逐片区研判');
+    expect(builtInText).toContain('丽泽甲级招商：三条务实建议');
+    expect(builtInText).not.toContain('实际参与');
+  } finally {
+    print.mockRestore();
+  }
+  const chromePdf = await briefPdf(trendResult, '北京四大核心商圈甲级写字楼走势对比与丽泽招商建议', advisoryMemo, rentChart, 'client', false, false, false, {
+    includeNarrative: true,
+    extraCharts: [vacancyChart],
+  });
+  if (dir) await writeFile(dir + '/trend-advisory-chrome.pdf', chromePdf);
+});

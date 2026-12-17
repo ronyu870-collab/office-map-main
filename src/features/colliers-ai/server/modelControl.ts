@@ -238,7 +238,7 @@ export function controlledSdkModel(input: {
   let taskUsed: ModelCharge = { tokens: 0, estimatedUsd: 0 };
   const rpc = async (action: 'reserve' | 'settle', payload: object, signal: AbortSignal) => {
     const { data, error } = await client.rpc(input.workload === 'pitch-writing' ? 'pitch_model_budget' : 'ai_model_budget', { p_actor: identity.actorId, p_session: identity.sessionId,
-      p_request_id: requestId, p_action: action, p_input: payload }).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(4500)]));
+      p_request_id: requestId, p_action: action, p_input: payload }).abortSignal(AbortSignal.any([signal, AbortSignal.timeout(10000)]));
     if (error || data?.allowed !== true) {
       signal.throwIfAborted();
       throw new ColliersError('BUDGET_EXCEEDED');
@@ -297,7 +297,7 @@ export function controlledSdkModel(input: {
         usageStatus: !pending.sent ? 'not_sent' : usage ? 'provider_reported' : 'unknown_reserved',
         estimateUsd: cost.estimatedUsd,
         ...(pending.sent && usage ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : {}),
-      }, AbortSignal.timeout(5000));
+      }, AbortSignal.timeout(8000));
       taskUsed = { tokens: taskUsed.tokens + cost.tokens, estimatedUsd: taskUsed.estimatedUsd + cost.estimatedUsd };
       pending = undefined;
     },
