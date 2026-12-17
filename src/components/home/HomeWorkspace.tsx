@@ -44,12 +44,14 @@ import {
   isModuleRestricted,
 } from '@/src/utils/accessControl';
 
-type WorkspaceModule = {
+export type WorkspaceModule = {
   href: string;
   module: string;
   title: string;
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; className?: string }>;
 };
+
+export const SECONDARY_ROW_MAX_ITEMS = 4;
 
 const MAP_WORKSPACE: WorkspaceModule = {
   href: '/map',
@@ -57,6 +59,25 @@ const MAP_WORKSPACE: WorkspaceModule = {
   title: '北京办公楼市场地图',
   icon: MapIcon,
 };
+
+/**
+ * 锁定的主页第二行（紧贴地图下方）：仅允许这两个高频填报入口，顺序固定为「租赁成交填报 → 季度数据填报」。
+ * 新增其余业务入口请加入下方第三行及后续行（每行默认最多 4 个，超出顺延至第四行），不得插入或调换本行。
+ */
+export const LOCKED_SECOND_ROW_WORKSPACES: readonly [WorkspaceModule, WorkspaceModule] = Object.freeze([
+  {
+    href: '/lease-submission',
+    module: 'lease-submission',
+    title: '租赁成交填报',
+    icon: Handshake,
+  },
+  {
+    href: '/update',
+    module: 'update',
+    title: '季度数据填报',
+    icon: ClipboardList,
+  },
+]);
 
 const PITCH_WORKSPACE: WorkspaceModule = {
   href: '/intelligence/pitch',
@@ -79,27 +100,24 @@ const LIBRARY_WORKSPACE: WorkspaceModule = {
   icon: FileSearch,
 };
 
-const BUSINESS_WORKSPACES: WorkspaceModule[] = [
-  {
-    href: '/lease-submission',
-    module: 'lease-submission',
-    title: '租赁成交填报',
-    icon: Handshake,
-  },
-  {
-    href: '/update',
-    module: 'update',
-    title: '季度数据填报',
-    icon: ClipboardList,
-  },
-];
-
 const ADMIN_WORKSPACE: WorkspaceModule = {
   href: '/admin',
   module: 'admin',
   title: '系统管理',
   icon: Database,
 };
+
+export function chunkSecondaryWorkspaceRows<T>(
+  workspaces: readonly T[],
+  maxPerRow = SECONDARY_ROW_MAX_ITEMS,
+): T[][] {
+  const safeMax = Math.max(1, Math.min(Math.trunc(maxPerRow), SECONDARY_ROW_MAX_ITEMS));
+  const rows: T[][] = [];
+  for (let index = 0; index < workspaces.length; index += safeMax) {
+    rows.push(workspaces.slice(index, index + safeMax));
+  }
+  return rows;
+}
 
 function HomeHeader({
   displayName,
@@ -327,7 +345,7 @@ function WorkspaceCard({
 }: {
   workspace: WorkspaceModule;
   role: UserRole;
-  tier: 'core' | 'daily';
+  tier: 'primary' | 'secondary';
   onActivate: (event: React.MouseEvent<HTMLAnchorElement>, workspace: WorkspaceModule) => void;
 }) {
   const { t } = useLanguage();
@@ -336,20 +354,20 @@ function WorkspaceCard({
   const accessibilityProps = getAccessibilityProps(workspace.module, t(workspace.title), role);
   if (!canAccess) accessibilityProps['aria-label'] = `${t(workspace.title)} - ${t('当前角色无权访问')}`;
 
-  const isCore = tier === 'core';
+  const isPrimary = tier === 'primary';
   return (
     <HomeIntentLink
       href={workspace.href}
       mayPrefetch={canAccess}
       onClick={(event) => onActivate(event, workspace)}
-      className={`${isCore ? styles.coreTile : styles.dailyTile} ${canAccess ? '' : styles.unavailable}`}
+      className={`${isPrimary ? styles.primaryTile : styles.secondaryTile} ${canAccess ? '' : styles.unavailable}`}
       title={canAccess ? undefined : t('当前账号无访问权限')}
       {...accessibilityProps}
     >
-      <span className={isCore ? styles.coreIcon : styles.dailyIcon} aria-hidden="true">
-        <Icon size={isCore ? 18 : 17} strokeWidth={1.7} />
+      <span className={isPrimary ? styles.primaryIcon : styles.secondaryIcon} aria-hidden="true">
+        <Icon size={isPrimary ? 18 : 17} strokeWidth={1.7} />
       </span>
-      <span className={isCore ? styles.coreTitle : styles.dailyTitle}>{t(workspace.title)}</span>
+      <span className={isPrimary ? styles.primaryTitle : styles.secondaryTitle}>{t(workspace.title)}</span>
       {!canAccess ? <span className={styles.restrictedLabel}>{t('无访问权限')}</span> : null}
     </HomeIntentLink>
   );
@@ -432,7 +450,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
     }
   }, [visibleQueryScope, status, activeSession, isImpersonating, targetUserId]);
   // 楼宇对比（二级页，从地图/搜索进入）与租约到期（二级页，从租赁成交进入）不再占用主页一级网格。
-  const visibleBusinessWorkspaces = BUSINESS_WORKSPACES;
+  // 第二行永久锁定为「租赁成交填报 → 季度数据填报」两项，其余业务入口放入第三行及后续行（每行最多 4 个）。
 
   async function handleLogout() {
     if (!activeSession) return;
@@ -464,9 +482,11 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
 
   const showPitchWorkspace = Boolean(pitchStudioVisible && activeSession && !isImpersonating && !targetUserId
     && evaluatePermission(permissions, 'ppt_studio'));
-  const coreWorkspaces = showPitchWorkspace
+  const secondaryWorkspaces: WorkspaceModule[] = showPitchWorkspace
     ? [PITCH_WORKSPACE, RESEARCH_WORKSPACE, LIBRARY_WORKSPACE]
     : [RESEARCH_WORKSPACE, LIBRARY_WORKSPACE];
+  const secondaryRows = chunkSecondaryWorkspaceRows(secondaryWorkspaces, SECONDARY_ROW_MAX_ITEMS);
+  const secondaryColumns = Math.min(secondaryWorkspaces.length, SECONDARY_ROW_MAX_ITEMS);
   const mapAccessibilityProps = getAccessibilityProps(MAP_WORKSPACE.module, t(MAP_WORKSPACE.title), activeRole);
   const feedbackTrigger = activeSession?.user.email ? (
     <React.Suspense fallback={null}>
@@ -524,32 +544,42 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
             </HomeIntentLink> : <div className={styles.mapSkeleton} aria-hidden="true" />}
 
             {activeSession && (
-              <div className={styles.coreRow} data-count={coreWorkspaces.length}>
-                {coreWorkspaces.map((workspace) => (
+              <div
+                className={styles.primaryRow}
+                data-home-row="2"
+                data-count={LOCKED_SECOND_ROW_WORKSPACES.length}
+              >
+                {LOCKED_SECOND_ROW_WORKSPACES.map((workspace) => (
                   <WorkspaceCard
                     key={workspace.href}
                     workspace={workspace}
                     role={activeRole}
-                    tier="core"
+                    tier="primary"
                     onActivate={handleWorkspaceActivation}
                   />
                 ))}
               </div>
             )}
 
-            {activeSession && (
-              <div className={styles.dailyRow} data-count={visibleBusinessWorkspaces.length}>
-                {visibleBusinessWorkspaces.map((workspace) => (
+            {activeSession && secondaryRows.map((rowWorkspaces, rowIndex) => (
+              <div
+                key={`secondary-row-${rowIndex + 3}`}
+                className={styles.secondaryRow}
+                data-home-row={rowIndex + 3}
+                data-columns={secondaryColumns}
+                data-count={rowWorkspaces.length}
+              >
+                {rowWorkspaces.map((workspace) => (
                   <WorkspaceCard
                     key={workspace.href}
                     workspace={workspace}
                     role={activeRole}
-                    tier="daily"
+                    tier="secondary"
                     onActivate={handleWorkspaceActivation}
                   />
                 ))}
               </div>
-            )}
+            ))}
           </nav>
 
           {activeSession ? <aside className={styles.activity} aria-label={t("团队动态")}>
