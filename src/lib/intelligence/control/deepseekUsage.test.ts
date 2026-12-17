@@ -193,4 +193,64 @@ describe('DeepSeek live usage HTTP handler', () => {
     expect(body.balance.balances[0].totalBalance).toBe(88);
     expect(body.budget.todayGlobalUsd).toBe(0.25);
   });
+
+  it('keeps live DeepSeek balance visible on unexpected RPC errors and preserves Postgres timestamp offsets', async () => {
+    const failingClient = makeClient(name => {
+      if (name === 'ai_control_manage') {
+        return {
+          data: { allowed: true, capabilities: ['operations:read'], state: controlState, config: null, models: [], drafts: [] },
+          error: null,
+        };
+      }
+      if (name === 'admin_ai_usage_summary_v1') {
+        return { data: null, error: { code: '42P01', message: 'relation "public.ai_trace_runs" does not exist' } };
+      }
+      if (name === 'ai_model_budget') {
+        return {
+          data: {
+            allowed: true,
+            asOf: '2026-12-17T07:14:33.375048+00:00',
+            totals: [{ scope: 'provider:deepseek', period: 'month', startsOn: '2026-12-01', occupiedUsd: 1.63 }],
+            unsettledAttempts: 0,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({
+      is_available: true,
+      balance_infos: [{ currency: 'CNY', total_balance: '198.50', topped_up_balance: '198.50', granted_balance: '0.00' }],
+    }), { status: 200 }));
+
+    const degradedRes = await handleDeepSeekUsage(makeRequest(), failingClient, {
+      env: { DEEPSEEK_API_KEY: 'sk-live-test' },
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+    expect(degradedRes.status).toBe(200);
+    const degradedBody = await degradedRes.json();
+    expect(degradedBody.usageSource).toBe('fallback');
+    expect(degradedBody.balance.status).toBe('connected');
+    expect(degradedBody.balance.balances[0].totalBalance).toBe(198.5);
+    expect(degradedBody.budget.monthDeepseekUsd).toBe(1.63);
+
+    const deniedClient = makeClient(name => {
+      if (name === 'ai_control_manage') {
+        return {
+          data: { allowed: true, capabilities: ['operations:read'], state: controlState, config: null, models: [], drafts: [] },
+          error: null,
+        };
+      }
+      if (name === 'admin_ai_usage_summary_v1') {
+        return { data: { allowed: false }, error: null };
+      }
+      return { data: null, error: null };
+    });
+    const deniedRes = await handleDeepSeekUsage(makeRequest(), deniedClient, {
+      env: { DEEPSEEK_API_KEY: 'sk-live-test' },
+      fetcher: fetcher as unknown as typeof fetch,
+    });
+    expect(deniedRes.status).toBe(403);
+  });
 });
