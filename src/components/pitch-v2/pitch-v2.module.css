@@ -2016,10 +2016,10 @@ h2 .inlineText > .canvasBlockTrigger { inset-inline-end: 0; }
   color: var(--slide-muted-dark); font-size: clamp(11px, 1.1cqw, 14px); margin-top: 4px;
 }
 .editableSlot {
-  background: rgba(217, 155, 67, 0.16);
+  background: color-mix(in srgb, var(--slide-accent) 9%, transparent);
   color: inherit;
-  border-radius: 3px;
-  box-shadow: inset 0 -1.5px 0 rgba(196, 126, 38, 0.72);
+  border-radius: 2px;
+  box-shadow: inset 0 -1.5px 0 color-mix(in srgb, var(--slide-accent) 65%, transparent);
 }
 
 .colliersAdvisory {

@@ -1103,16 +1103,16 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         notes(slide.insights, { x: 638, y: 149, w: 274, h: 256 });
       } else {
         const hasInsights = slide.insights.some(item => visiblePitchCopy(item.heading) || visiblePitchCopy(item.body));
-        const insightHeight = 86;
+        const insightHeight = 96;
         const insightTop = contentBottom - insightHeight;
-        const chartBottom = hasInsights ? insightTop - 20 : Math.min(472, contentBottom);
-        chart(slide.chart, { x: margin, y: 122, w: contentWidth, h: chartBottom - 122 });
+        const chartBottom = hasInsights ? insightTop - 18 : Math.min(472, contentBottom);
+        chart(slide.chart, { x: margin, y: 120, w: contentWidth, h: chartBottom - 120 });
         const step = contentWidth / slide.insights.length;
         slide.insights.forEach((item, i) => {
           if (!visiblePitchCopy(item.heading) && !visiblePitchCopy(item.body)) return;
           const x = margin + i * step;
-          rule(x, insightTop - 10, step - 20);
-          note(item, { x, y: insightTop, w: step - 20, h: insightHeight }, false, true, 12);
+          rule(x, insightTop - 10, step - 20, i === 0 ? accent : line, i === 0 ? 1.8 : 0.75);
+          note(item, { x, y: insightTop, w: step - 20, h: insightHeight }, false, true, 13);
         });
       }
       break;
@@ -1197,7 +1197,8 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         }))];
         const highlights = slide.options.flatMap(({ recommended }, index) => recommended ? [index] : []);
         const rows = optionRows.map(([name, ...values], i) => [highlights.includes(i) ? `${name}\n${tr('首选推荐', 'Preferred')}` : name, ...values]);
-        const rowHeight = 55;
+        const tableAvail = (source ? sourceTop - 16 : 464) - contentTop;
+        const rowHeight = rows.length <= 4 ? Math.min(68, Math.max(55, Math.floor(tableAvail / (rows.length + 1)))) : 55;
         table({ x: margin, y: contentTop, w: contentWidth, h: (rows.length + 1) * rowHeight }, columns, rows, rowHeight, true, highlights);
       } else if (slide.variant === 'score-cards') {
         const gap = 14;

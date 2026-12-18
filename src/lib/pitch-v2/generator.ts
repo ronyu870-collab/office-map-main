@@ -205,12 +205,12 @@ function comparison(buildings: PitchBuilding[], language?: PitchDeck['language']
   const baseRent = landlord ? buildings[0]?.effectiveRent : undefined;
   const columns: { key: string; label: string; numeric?: boolean }[] = [
     ...(!sameMarket ? [{ key: 'market', label: '商圈' }] : []),
-    { key: 'rent', label: '净有效租金（元/㎡/月）', numeric: true },
+    { key: 'rent', label: sameMarket ? '净有效租金' : '净有效租金（元/㎡/月）', numeric: true },
     ...(landlord && baseRent != null ? [{ key: 'rentGap', label: '较主推楼宇租金差' }] : []),
     { key: 'vacancy', label: '空置率' },
     ...(hasVacantArea ? [{ key: 'availableArea', label: '空置面积（㎡）', numeric: true }] : []),
-    { key: 'area', label: '季度总面积（㎡）', numeric: true },
-    { key: 'grade', label: '楼宇等级' },
+    { key: 'area', label: '总建面（㎡）', numeric: true },
+    { key: 'grade', label: '等级' },
     ...(!sameQuarter ? [{ key: 'quarter', label: '数据季度' }] : []),
   ];
   const validRents = buildings.filter(row => row.effectiveRent != null);

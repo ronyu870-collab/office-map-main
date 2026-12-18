@@ -28,10 +28,11 @@ function options(chart:PitchChart) {
       name,type:points?'scatter':type==='area'||type==='line'||type==='combo'&&i===series.length-1?'line':'bar',
       encode:{x:points?series.length+1:horizontal?i+1:0,y:horizontal?0:i+1,itemName:0},
       areaStyle:type==='area'?{opacity:.14}:undefined,stack:type==='stacked-bar'?'sum':undefined,
+      lineStyle:type==='line'||type==='area'?{width:2.8}:undefined,
       yAxisIndex:type==='combo'&&i===series.length-1?1:0,barMaxWidth:46,
-      symbolSize:type==='bubble'?(_v:unknown, p:{dataIndex:number})=>Math.max(6,36*Math.sqrt((chart.size?.values[p.dataIndex]??0)/Math.max(1,...chart.size?.values??[]))):9,
-      label:{show:categories.length<=4 && series.length<=2 && !points,position:horizontal?'insideRight':'top',fontSize:14,
-        formatter:(p:{value:(string|number)[]})=> Number(p.value[i+1])===0 && type==='stacked-bar' ? '' : Number(p.value[i+1]).toLocaleString('en-US',{maximumFractionDigits:2})},
+      symbolSize:type==='bubble'?(_v:unknown, p:{dataIndex:number})=>Math.max(6,36*Math.sqrt((chart.size?.values[p.dataIndex]??0)/Math.max(1,...chart.size?.values??[]))):8,
+      label:{show:categories.length<=6 && series.length<=2 && !points,position:horizontal?'insideRight':'top',fontSize:14,fontWeight:600,
+        formatter:(p:{value:(string|number)[]})=> Number(p.value[i+1])===0 && type==='stacked-bar' ? '' : Number(p.value[i+1]).toLocaleString('en-US',{maximumFractionDigits:2}) + (unit.includes('%') ? '%' : '')},
       labelLayout:{hideOverlap:true},
     }))};
 }
