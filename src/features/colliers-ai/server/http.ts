@@ -439,7 +439,8 @@ export const chat = withAiRequest(async data => {
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
         const scopedTools = Object.keys(tools) as (keyof typeof tools)[];
         const elapsedMs = performance.now() - data.startedAt;
-        const mustFinalizeNow = steps.length > 0 && elapsedMs > 155_000;
+        const isFinalAllowedStep = runtime.maxSteps >= 2 && stepNumber >= runtime.maxSteps - 1 && elapsedMs > 5_000;
+        const mustFinalizeNow = steps.length > 0 && (isFinalAllowedStep || elapsedMs > 150_000);
         const activeTools = mustFinalizeNow ? [] : scopedTools?.filter(name => !disabledTools.has(name));
         const deepOptions = runtime.providerOptions?.deepseek;
         // Disable heavy reasoning on Step 0 (pure tool routing) and late wrap-up (>125s) so DeepSeek
