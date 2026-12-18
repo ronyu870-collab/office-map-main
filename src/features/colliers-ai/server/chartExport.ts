@@ -6,7 +6,7 @@ import { buildOption, barLayout } from '../chartOptions';
 import { commercialCellText, commercialColumnLabel, commercialUnitLabel } from './commercialLocale';
 
 const colors: Record<string, string> = {
-  '--cd-color-border': '#d3dfe0', '--cd-color-border-strong': '#91a8b1', '--cd-color-surface-alt': '#f8faf9',
+  '--cd-color-border': '#E5EDF2', '--cd-color-border-strong': '#CBD7E0', '--cd-color-surface-alt': '#FFFFFF',
 };
 
 const han = /\p{Script=Han}/u;
@@ -66,18 +66,19 @@ export function englishChartLabels(chart: ResultChart): ResultChart {
   };
 }
 
-type ChartExportOptions = { footer?: string; english?: boolean };
+type ChartExportOptions = { footer?: string; english?: boolean; compact?: boolean };
 
 // Only re-authorized server results reach this renderer. No browser-provided markup.
 export async function renderChartSvg(original: ResultChart, options?: ChartExportOptions) {
   const { init } = await import('echarts');
   const english = options?.english ?? false;
+  const compact = options?.compact ?? false;
   const chart = english ? englishChartLabels(original) : original;
   const footer = english && options?.footer ? commercialCellText(options.footer, 'source', true, '') : options?.footer;
-  const width = 960;
-  const height = Math.max(410, (chart.kind === 'bar' ? barLayout(chart, width).height ?? 0 : 0) + 108);
+  const width = compact ? 640 : 960;
+  const height = Math.max(compact ? 370 : 410, (chart.kind === 'bar' ? barLayout(chart, width).height ?? 0 : 0) + 108);
   if (height > 6000) throw new Error('CHART_PNG_SIZE_LIMIT');
-  const style = { fontFamily: 'Noto Sans SC', fontSize: 16, color: '#364f5c' };
+  const style = { fontFamily: 'Noto Sans SC', fontSize: compact ? 18 : 16, color: '#364f5c' };
   const instance = init(null, colliersTheme, { renderer: 'svg', ssr: true, width, height });
   try {
     const option = buildOption(chart, width, style, name => colors[name], english);
@@ -91,11 +92,12 @@ export async function renderChartSvg(original: ResultChart, options?: ChartExpor
     }
     instance.setOption({
       ...option,
-      grid: { ...grid, top: Number(grid?.top ?? 0) + 64, bottom: Number(grid?.bottom ?? 0) + (footer ? 44 : 12) },
-      legend: legend ? { ...legend, top: 62 } : undefined,
-      title: [{ left: 16, top: 12, text: chart.title + (unit ? english ? ' (' + unit + ')' : '（' + unit + '）' : ''),
-        textStyle: { ...style, fontSize: 21, width: width - 48, overflow: 'truncate' } },
-      ...(footer ? [{ left: 16, bottom: 8, text: footer, textStyle: { ...style, fontSize: 14 } }] : [])],
+      backgroundColor: '#FFFFFF',
+      grid: { ...grid, top: Number(grid?.top ?? 0) + 64, bottom: Number(grid?.bottom ?? 0) + (footer ? 44 : 16) },
+      legend: legend ? { ...legend, top: 60 } : undefined,
+      title: [{ left: 16, top: 14, text: chart.title + (unit ? english ? ' (' + unit + ')' : '（' + unit + '）' : ''),
+        textStyle: { ...style, color: '#102940', fontWeight: 700, fontSize: compact ? 22 : 20, width: width - 36, overflow: 'truncate' } },
+      ...(footer ? [{ left: 16, bottom: 8, text: footer, textStyle: { ...style, color: '#5A7080', fontSize: 13.5 } }] : [])],
     });
     const svg = instance.renderToSVGString();
     if (Buffer.byteLength(svg) > 16 * 1024 * 1024) throw new Error('CHART_PNG_SOURCE_LIMIT');

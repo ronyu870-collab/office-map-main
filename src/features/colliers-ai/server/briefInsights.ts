@@ -134,13 +134,40 @@ export function briefInsights({ rows, columns }: Projection, tableId: string, en
   if (key) {
     const label = commercialColumnLabel(columns[index(key)], english);
     const points = rows.flatMap((_, i) => typeof cell(i, key) === 'number' ? [i] : []);
-    const first = points[0], last = points.at(-1)!;
-    const subject = ['name', 'grade'].map(k => display(last, k)).filter(v => v !== '—').join(' ');
-    const sameSeries = ['name', 'grade'].every(k => cell(first, k) === cell(last, k));
-    const periods = index('period') >= 0 && sameSeries && first !== last && display(first, 'period') !== display(last, 'period');
-    const before = periods ? display(first, 'period') + ' ' + metric(first, key) : key === 'current' && typeof cell(last, 'base') === 'number' ? metric(last, 'base') : '';
-    lead = [subject, label, before && before + ' →', display(last, 'period') !== '—' ? display(last, 'period') : '', metric(last, key)]
-      .filter(Boolean).join(' ') + t('。', '.');
+    const nameIdx = index('name');
+    const periodIdx = index('period');
+    if (nameIdx >= 0 && periodIdx >= 0) {
+      const byGroup = new Map<string, number[]>();
+      for (const i of points) {
+        const g = display(i, 'name');
+        if (g === '—') continue;
+        byGroup.set(g, [...(byGroup.get(g) ?? []), i]);
+      }
+      if (byGroup.size >= 2) {
+        const summaries = [...byGroup.entries()].slice(0, 4).map(([groupName, idxs]) => {
+          const firstIdx = idxs[0];
+          const lastIdx = idxs[idxs.length - 1];
+          const firstPeriod = display(firstIdx, 'period');
+          const lastPeriod = display(lastIdx, 'period');
+          return firstIdx !== lastIdx && firstPeriod !== lastPeriod
+            ? `${groupName}（${firstPeriod} ${metric(firstIdx, key)} → ${lastPeriod} ${metric(lastIdx, key)}）`
+            : `${groupName}（${lastPeriod} ${metric(lastIdx, key)}）`;
+        });
+        lead = t(
+          `本次对比 ${byGroup.size} 个片区的${label}走势：${summaries.join('、')}。`,
+          `${label} trajectory across ${byGroup.size} submarkets: ${summaries.join('; ')}.`,
+        );
+      }
+    }
+    if (lead === unavailable) {
+      const first = points[0], last = points.at(-1)!;
+      const subject = ['name', 'grade'].map(k => display(last, k)).filter(v => v !== '—').join(' ');
+      const sameSeries = ['name', 'grade'].every(k => cell(first, k) === cell(last, k));
+      const periods = periodIdx >= 0 && sameSeries && first !== last && display(first, 'period') !== display(last, 'period');
+      const before = periods ? display(first, 'period') + ' ' + metric(first, key) : key === 'current' && typeof cell(last, 'base') === 'number' ? metric(last, 'base') : '';
+      lead = [subject, label, before && before + ' →', display(last, 'period') !== '—' ? display(last, 'period') : '', metric(last, key)]
+        .filter(Boolean).join(' ') + t('。', '.');
+    }
   }
   return { lead, chartKey: key, tail: t('核对各期样本覆盖和统计范围，再用同一批楼宇复核变化幅度。缺失值不按零计算。',
     'Check coverage and scope for each period, then compare the same buildings over time. Exclude missing values from the calculation.') };
@@ -198,6 +225,71 @@ export function briefKpis({ rows, columns }: Projection, tableId: string, englis
         label: t('合计空置体量', 'Total Vacancy'),
         value: totalVacant >= 10000 && !english ? `${number(totalVacant / 10000, true)} 万㎡` : `${number(totalVacant)} m²`,
         sub: t(`单楼最高 ${number(maxVacant)} ㎡`, `Max ${number(maxVacant)} m²`),
+      });
+    }
+    return cards.slice(0, 4);
+  }
+  // Multi-period or multi-submarket market trend / metrics KPIs
+  const metricKey = ['value', 'netEffectiveRent', 'rent_value', 'vacancy', 'vacancy_value'].find(k => numVals(k).length > 0);
+  if (metricKey && (idx('period') >= 0 || idx('name') >= 0)) {
+    const mIdx = idx(metricKey);
+    const nIdx = idx('name');
+    const pIdx = idx('period');
+    const unit = columns[mIdx].unit;
+    const isRatio = unit === 'ratio';
+    const isMonthly = unit === 'CNY/m2/month';
+    const validRows = rows.filter(r => typeof r[mIdx] === 'number' && Number.isFinite(r[mIdx] as number));
+    if (!validRows.length) return [];
+    const groups = nIdx >= 0 ? [...new Set(validRows.map(r => String(r[nIdx] ?? '')).filter(Boolean))] : [];
+    const periods = pIdx >= 0 ? [...new Set(validRows.map(r => String(r[pIdx] ?? '')).filter(Boolean))] : [];
+    const fmtVal = (v: number) => isRatio
+      ? `${number(v * 100, false)}%`
+      : english ? `CNY ${number(v, true)}` : `${number(v, true)} ${commercialUnitLabel(unit, false) || ''}`.trim();
+    // Pick latest observation per group for clean comparison
+    const latestByGroup = groups.map(g => {
+      const gRows = validRows.filter(r => String(r[nIdx] ?? '') === g);
+      const last = gRows[gRows.length - 1];
+      return { name: g, value: last[mIdx] as number, period: pIdx >= 0 ? String(last[pIdx] ?? '') : '' };
+    });
+    const sorted = [...(latestByGroup.length ? latestByGroup : validRows.map(r => ({
+      name: nIdx >= 0 ? String(r[nIdx] ?? '') : '',
+      value: r[mIdx] as number,
+      period: pIdx >= 0 ? String(r[pIdx] ?? '') : '',
+    })))].sort((a, b) => a.value - b.value);
+    const low = sorted[0];
+    const high = sorted[sorted.length - 1];
+    const avg = sorted.reduce((s, item) => s + item.value, 0) / sorted.length;
+    const cards: BriefKpi[] = [];
+    if (groups.length >= 2) {
+      cards.push({
+        label: t('对比片区', 'Submarkets'),
+        value: t(`${groups.length} 个`, `${groups.length}`),
+        sub: periods.length >= 2 ? `${periods[0]}–${periods[periods.length - 1]}` : periods[0] || undefined,
+      });
+    } else if (periods.length >= 2) {
+      cards.push({
+        label: t('监测周期', 'Periods'),
+        value: t(`${periods.length} 季`, `${periods.length} Qtrs`),
+        sub: `${periods[0]}–${periods[periods.length - 1]}`,
+      });
+    }
+    cards.push({
+      label: isRatio ? t('最高空置水平', 'Highest Vacancy') : t('最高租金标杆', 'Top Benchmark'),
+      value: fmtVal(high.value),
+      sub: [high.name, high.period].filter(Boolean).join(' · ') || undefined,
+    });
+    if (sorted.length >= 2) {
+      cards.push({
+        label: isRatio ? t('最低空置水平', 'Lowest Vacancy') : t('最低租金基准', 'Lowest Baseline'),
+        value: fmtVal(low.value),
+        sub: [low.name, low.period].filter(Boolean).join(' · ') || undefined,
+      });
+      cards.push({
+        label: isRatio ? t('样本均值', 'Average Rate') : t('样本均价', 'Mean Level'),
+        value: fmtVal(avg),
+        sub: isMonthly
+          ? t(`折合 ${number((avg * 12) / 365, true)} 元/㎡/天`, `~CNY ${number((avg * 12) / 365, true)}/m²/day`)
+          : t(`区间差 ${isRatio ? `${number((high.value - low.value) * 100, false)} pct` : number(high.value - low.value, true)}`, `Spread ${isRatio ? `${number((high.value - low.value) * 100, false)} pp` : number(high.value - low.value, true)}`),
       });
     }
     return cards.slice(0, 4);

@@ -775,7 +775,7 @@ async function openPage(browser, app, gateway, account, mobile = false, path = '
     const labels = new WeakMap();
     window.colliersE2eCanvasText = labels;
     CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (text === '0%' || text === '100%') {
+      if (typeof text === 'string' && /^\d+(?:\.\d+)?%$/.test(text)) {
         const ticks = labels.get(this.canvas) ?? new Set();
         ticks.add(text);
         labels.set(this.canvas, ticks);
@@ -1097,7 +1097,7 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       const canvases = document.querySelectorAll('[role="img"][aria-label*="空置率趋势图"] canvas');
       return [...canvases].some(canvas => {
         const ticks = window.colliersE2eCanvasText.get(canvas);
-        return ticks?.has('0%') && ticks.has('100%') && canvas.width > 0 && canvas.height > 0 &&
+        return ticks?.has('0%') && [...ticks].some(tick => /^[1-9]\d*%$/.test(tick)) && canvas.width > 0 && canvas.height > 0 &&
           canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data
             .some((channel, index) => index % 4 === 3 && channel > 0);
       });

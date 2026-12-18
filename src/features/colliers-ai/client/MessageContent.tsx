@@ -222,15 +222,23 @@ export function MessageContent({ message, suggestions, conversationId, streaming
     || results.some(({ output }) => output.status !== 'clarification' && output.evidence.length);
   const collapseSupporting = Boolean(fullProse.trim()) && supportingVisuals.length > 0;
   const useSupportingTabs = supportingVisuals.length >= 2 && (!hasDirectDelivery || collapseSupporting);
-  const featuredChartItem = collapseSupporting
-    ? rankedSupporting.find(({ output }) => output.status === 'ok' && (Boolean(output.chart) || Boolean(output.charts?.length)))
-    : undefined;
-  const featuredChartRef = featuredChartItem && !streaming && !unconfirmed && !hasRevokedCitation
-    ? toolExportReference(featuredChartItem.output) : undefined;
-  const featuredChartDownload = featuredChartRef && featuredChartItem?.output.status === 'ok'
-    ? async (chartIndex: number, signal: AbortSignal) => {
+  const featuredChartEntries = collapseSupporting
+    ? rankedSupporting.flatMap(item => {
+        const out = item.output;
+        if (out.status !== 'ok') return [];
+        const list = out.charts?.length ? out.charts : out.chart ? [out.chart] : [];
+        const ref = !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(out) : undefined;
+        return list.map((chart, index) => ({ chart, ref, chartIndex: index, english: out.chartLanguage === 'en' }));
+      }).filter((entry, idx, arr) => arr.findIndex(other => other.chart.title === entry.chart.title && other.chart.yLabel === entry.chart.yLabel) === idx)
+        .slice(0, 6)
+    : [];
+  const featuredCharts = featuredChartEntries.map(entry => entry.chart);
+  const featuredChartDownload = featuredChartEntries.some(entry => Boolean(entry.ref))
+    ? async (selectedIndex: number, signal: AbortSignal) => {
+        const target = featuredChartEntries[selectedIndex] ?? featuredChartEntries[0];
+        if (!target?.ref) return;
         try {
-          await downloadEvidenceChartPng(conversationId, featuredChartRef, chartIndex, signal);
+          await downloadEvidenceChartPng(conversationId, target.ref, target.chartIndex, signal);
         } catch (error) {
           if (signal.aborted || onAccessError(error)) return;
           throw new Error(evidenceExportError(error));
@@ -271,14 +279,14 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const showExportActions = usable && Boolean(exportTarget || pitchSource);
   return <article className={styles.answer} aria-label="Colliers AI 回答">
     {displayProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(displayProse)}</div>}
-    {!dataPanelOpen && featuredChartItem && featuredChartItem.output.status === 'ok' && (featuredChartItem.output.chart || featuredChartItem.output.charts?.[0]) && !hasRevokedCitation && (
+    {!dataPanelOpen && featuredCharts.length > 0 && !hasRevokedCitation && (
       <div className={styles.featuredChart}>
         <ColliersAiChart
-          chart={(featuredChartItem.output.chart ?? featuredChartItem.output.charts![0])!}
-          charts={featuredChartItem.output.charts}
+          chart={featuredCharts[0]}
+          charts={featuredCharts.length > 1 ? featuredCharts : undefined}
           onDownloadPng={featuredChartDownload}
           visible
-          english={featuredChartItem.output.chartLanguage === 'en'}
+          english={featuredChartEntries[0]?.english}
         />
       </div>
     )}

@@ -45,7 +45,7 @@ import { InvalidBriefImage, readBriefImage, recognizeBriefImage } from './briefI
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
-const GENERATION_DEADLINE_MS = 105_000;
+const GENERATION_DEADLINE_MS = 195_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
 class ReplayedTurn extends ColliersError {
   constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
@@ -78,6 +78,7 @@ const turnBundleSchema = z.strictObject({
 });
 const pdfSchema = evidenceExportSchema.extend({
   format: z.literal('pdf'), messageId: z.string().min(1).max(128),
+  includeNarrative: z.boolean().optional(),
 });
 const exportSchema = z.union([evidenceExportSchema, turnBundleSchema, pdfSchema]);
 const feedbackSchema = z.strictObject({
@@ -96,7 +97,7 @@ function dependencies() {
   if (!url || !key) throw new ColliersError('SERVICE_UNAVAILABLE');
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store', signal: AbortSignal.any([
-      AbortSignal.timeout(10000), ...(init?.signal ? [init.signal] : []),
+      AbortSignal.timeout(15000), ...(init?.signal ? [init.signal] : []),
     ]) }) } });
   const keyId = process.env.AI_QUERY_AUDIT_KEY_ID;
   const encryption = process.env.AI_QUERY_AUDIT_ENCRYPTION_KEY;
@@ -426,11 +427,18 @@ export const chat = withAiRequest(async data => {
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
         const scopedTools = Object.keys(tools) as (keyof typeof tools)[];
         const activeTools = scopedTools?.filter(name => !disabledTools.has(name));
+        const elapsedMs = performance.now() - data.startedAt;
+        const deepOptions = runtime.providerOptions?.deepseek;
+        const stepProviderOptions = deepOptions?.reasoningEffort === 'high' && (stepNumber === 0 || elapsedMs > 75_000)
+          ? { ...runtime.providerOptions, deepseek: { ...deepOptions, reasoningEffort: 'low' } }
+          : undefined;
         return {
           ...(activeTools && { activeTools }),
+          ...(stepProviderOptions && { providerOptions: stepProviderOptions }),
           system: system
             + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')
-            + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : ''),
+            + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : '')
+            + (stepNumber >= 4 ? '\n本轮已拿到足够数据，请直接基于已有事实收口成稿，不要继续额外查库。' : ''),
         };
       },
       onStepEnd: async ({ usage, finishReason }) => {
@@ -657,11 +665,40 @@ async function exportEvidenceFile(data: RequestContext) {
     }
     if (!result) throw new ColliersError('INVALID_EVIDENCE');
     if (input.format === 'pdf') {
-      // Customer documents derive their content exclusively from the refreshed,
-      // projected result. Assistant prose can also repeat private brief text.
-      const prose = !clientEdition && !isBrochureMatrix
-        ? turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') : '';
-      const chart = fresh?.chart ?? fresh?.charts?.[0];
+      // Direct client API exports derive exclusively from the refreshed result unless the UI
+      // explicitly requests an illustrated advisory brief (still sanitized via publicNarrative).
+      const includeNarrative = input.includeNarrative === true && !isBrochureMatrix;
+      const assistantProse = turn.assistant.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
+      const prose = (!clientEdition || includeNarrative) && !isBrochureMatrix ? assistantProse : '';
+      const primaryCharts = fresh?.charts?.length ? fresh.charts : fresh?.chart ? [fresh.chart] : [];
+      const chart = primaryCharts[0];
+      const extraCharts: NonNullable<typeof chart>[] = [];
+      for (const extra of primaryCharts.slice(1)) {
+        if (extraCharts.length >= 1) break;
+        const approved = clientEdition ? clientDeliveryChart(result, extra, english) : extra;
+        if (approved) extraCharts.push(approved);
+      }
+      if (extraCharts.length < 1 && !isBrochureMatrix) {
+        const siblingReceipts = turn.evidence.filter(item =>
+          item !== receipt
+          && item.result
+          && item.name === receipt.name
+          && item.evidence[0]?.evidenceId !== stored.evidenceId);
+        for (const sibling of siblingReceipts.slice(0, 2)) {
+          if (extraCharts.length >= 1) break;
+          try {
+            if (clientEdition) assertClientEvidence(sibling.name, sibling.evidence, sibling.result);
+            const refreshedSibling = await refreshReceipt(businessContext, sibling, true);
+            const sibChart = refreshedSibling?.chart ?? refreshedSibling?.charts?.[0];
+            if (sibChart && refreshedSibling?.result) {
+              const approved = clientEdition ? clientDeliveryChart(refreshedSibling.result, sibChart, english) : sibChart;
+              if (approved && approved.title !== chart?.title) extraCharts.push(approved);
+            }
+          } catch {
+            // Sibling chart is optional enrichment; never block primary PDF export.
+          }
+        }
+      }
       const publicEvidence = Boolean(fresh?.evidence.length && [...receipt.evidence, ...fresh.evidence].every(item =>
         item.accessPolicy.classification === 'public' && item.accessPolicy.exportAllowedAtRead
         && item.accessPolicy.externalModel !== 'prohibited'));
@@ -681,11 +718,21 @@ async function exportEvidenceFile(data: RequestContext) {
         query_market_trend: `${scopePrefix}办公楼市场走势简报`,
         compare_brochure_clauses: '楼书核心条款对比简报',
       };
-      const heading = (!clientEdition ? chart?.title : undefined)
+      const firstNarrativeHeading = includeNarrative
+        ? assistantProse.split('\n').map(l => l.trim()).find(Boolean)
+            ?.match(/^(?:#{1,3}\s+(.+)|\*\*([^*\n]{6,42})\*\*)$/)
+        : undefined;
+      const extractedTitle = (firstNarrativeHeading?.[1] ?? firstNarrativeHeading?.[2])?.replace(/\*\*/g, '').trim();
+      const validExtractedTitle = extractedTitle && extractedTitle.length >= 6 && extractedTitle.length <= 36
+        && !/^(?:核心结论|结论|摘要|Summary|Executive Summary)$/i.test(extractedTitle)
+        ? extractedTitle : undefined;
+      const heading = validExtractedTitle
+        ?? (!clientEdition ? chart?.title : undefined)
         ?? (!english ? briefTitles[receipt.name] : undefined)
         ?? TOOL_LABELS[receipt.name]
         ?? '选址简报';
-      const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence, english, weekendOnly);
+      const bytes = await briefPdf(result, heading, prose, chart, variant, publicEvidence, english, weekendOnly,
+        { includeNarrative, extraCharts });
       await finalKnowledgeCheck?.();
       await finalAuthority();
       await audit.append(requestId, 'succeeded', { evidenceId: stored.evidenceId, format, variant });

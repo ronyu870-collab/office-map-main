@@ -9,11 +9,11 @@ import type { FeedbackRating } from '../feedback';
 import type { BriefImageResult } from '../server/briefImage';
 import type { ConversationSummary, EvidenceReference, RestoredConversation } from './types';
 
-const DOWNLOAD_TIMEOUT_MS = 45_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 const BRIEF_IMAGE_TIMEOUT_MS = 45_000;
-const STREAM_FIRST_BYTE_TIMEOUT_MS = 45_000;
-const STREAM_IDLE_TIMEOUT_MS = 30_000;
-const STREAM_TOTAL_TIMEOUT_MS = 140_000;
+const STREAM_FIRST_BYTE_TIMEOUT_MS = 65_000;
+const STREAM_IDLE_TIMEOUT_MS = 45_000;
+const STREAM_TOTAL_TIMEOUT_MS = 230_000;
 
 const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
 
@@ -78,7 +78,7 @@ export async function downloadEvidenceExcel(
 
 export async function downloadBriefPdf(conversationId: string, evidence: EvidenceReference, messageId: string, signal: AbortSignal,
   variant: 'internal' | 'client' = 'client', research = false) {
-  await download(research ? '/export/research' : '/export', { conversationId, evidence, messageId, format: 'pdf', variant }, 'colliers-brief-' + variant + '.pdf', signal);
+  await download(research ? '/export/research' : '/export', { conversationId, evidence, messageId, format: 'pdf', variant, includeNarrative: true }, 'colliers-brief-' + variant + '.pdf', signal);
 }
 
 export async function downloadEvidenceChartPng(
