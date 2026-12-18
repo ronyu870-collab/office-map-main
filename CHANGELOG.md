@@ -1,3 +1,9 @@
+# 未发布 — 12 月 18 日 Colliers AI 查数进度卡重做、全宽可读性排版、东二环映射修复与首页推荐题升级
+
+- **东二环商圈映射与终轮强制成稿**：[目录别名解析](src/lib/business-core/queries/catalog.ts)、[快捷引用候选项](src/features/colliers-ai/client/composerHelpers.ts)与[对话引擎](src/features/colliers-ai/server/http.ts)将「东二环 / 东直门」统一映射至数据库正式商圈「东城商务区」，并在单轮最大步数的最后一步强制关闭工具调用（`toolChoice: 'none'`），彻底根治因商圈别名空查耗尽步数、未写出正文就退出的问题。
+- **优雅的查数研究进度与零杂讯输出**：[回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)与[工作区样式](src/features/colliers-ai/client/workspace.module.css)彻底取消思考查数阶段在屏幕中间乱蹦原始数据大表的行为，改为精致的逐项研究步骤进度卡；本轮已有有效结果与正文时自动隐藏中间试探失败的空查提示，并对重复的直接交付表按证据去重；同步调整主图优先级使走势对比题在页面主图与导出 PDF 中优先呈现走势双图。
+- **全宽阅读排版、去数据库腔表达与首页 4 题焕新**：[工作区样式](src/features/colliers-ai/client/workspace.module.css)移除正文段落窄宽限制消除白卡右侧诡异留白，为开篇核心结论段落新增高力浅蓝左竖条摘要卡样式并优化表格列宽；[顾问提示词](src/features/colliers-ai/server/prompt.ts)禁止在正文照搬系统/工程黑话与冗长小数、强约束 5–6 列清晰速览表；[首页示例配置](src/features/colliers-ai/client/types.ts)将 4 个快捷示例全面升级为高频、命中真实数据、直接出图出表的商办顾问场景题。
+
 # 未发布 — 12 月 18 日 Colliers AI 流式稳定性架构重构、零内容丢失保护与最新可用季度自动补位
 
 - **流式超时与推理速度架构升级**：[模型路由](src/lib/shared-intelligence/models/service.ts)、[DeepSeek 适配层](src/lib/shared-intelligence/models/sdk.ts)、[对话流式引擎](src/features/colliers-ai/server/http.ts)与[会话持久化](src/features/colliers-ai/server/conversations.ts)协同重构——将深度对话按真正活跃流式心跳治理（以 `firstChunkMs` + `chunkMs` 55s + `toolMs` 45s + `totalMs` 245s 替代原先 90s 单步硬杀 `stepMs`，彻底解决长篇顾问备忘录在最后一段正在流畅输出时被掐断的问题）；修复 `reasoningEffort` 降档未真正关闭 DeepSeek 思考的问题，首轮工具分派与后程收口自动关闭冗余思考以提速 30–40 秒；后置落盘并行结算与鉴权并将非权威索引缓存更新限时 2.5 秒，避免确认回执被慢索引拖死。

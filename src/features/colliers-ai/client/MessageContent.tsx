@@ -64,11 +64,11 @@ type CitationAccess = {
 
 const PRIMARY_TOOL_PRIORITY: Readonly<Record<string, number>> = {
   compare_buildings: 100,
+  query_market_trend: 96,
   calculate_lease_economics: 95,
   compare_brochure_clauses: 90,
   rank_buildings: 88,
   search_buildings: 85,
-  query_market_trend: 80,
   query_market_metrics: 75,
   query_transaction_summary: 65,
   query_lease_expiry_leads: 60,
@@ -126,9 +126,10 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const text = message.parts.filter(isTextUIPart).map(part => part.text).join('\n\n');
   if (message.role === 'user') return <article className={styles.question} aria-label="你的提问">{text}</article>;
   if (message.role !== 'assistant') return null;
+  const toolParts = message.parts.filter(isToolUIPart);
   const results: Result[] = [];
   const failed: string[] = [];
-  for (const part of message.parts.filter(isToolUIPart)) {
+  for (const part of toolParts) {
     const label = toolLabel(getToolName(part));
     if (part.state === 'output-error' || part.state === 'output-denied') failed.push(label);
     if (part.state !== 'output-available' || part.preliminary) continue;
@@ -138,8 +139,11 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   }
   const hasAnyOkResult = results.some(({ output }) => output.status === 'ok');
   const hasPrimaryOkResult = results.some(({ name, output }) => output.status === 'ok' && name !== 'resolve_entities');
+  const hasProseText = text.trim().length > 0;
   const displayableResults = results.filter(item => {
     if (item.name === 'resolve_entities' && item.output.status === 'ok' && hasPrimaryOkResult) return false;
+    // Suppress intermediate failed/empty tool probes once the turn has real data or an answer.
+    if ((item.output.status === 'error' || item.output.status === 'clarification') && (hasAnyOkResult || hasProseText)) return false;
     if (item.output.status !== 'no_data') return true;
     if (item.output.unavailableCitationCount || item.output.unindexedAuthorizedCount) return true;
     return !hasAnyOkResult;
@@ -182,7 +186,13 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const visualResults = displayableResults.filter(({ output }) => output.status === 'ok'
     && (!!output.table?.rows.length || !!output.matrix || !!output.chart || !!output.charts?.length));
   const hasDirectDelivery = visualResults.some(({ name }) => INTERNAL_ONLY_EXPORT_TOOLS.has(name));
-  const directResults = displayableResults.filter(isDirectDeliveryResult);
+  const directResults = displayableResults.filter(isDirectDeliveryResult).filter((item, index, list) => {
+    const key = `${item.name}:${item.output.status === 'ok' || item.output.status === 'no_data' ? (item.output.evidence[0]?.evidenceId ?? item.id) : item.id}`;
+    return list.findIndex(other => {
+      const otherKey = `${other.name}:${other.output.status === 'ok' || other.output.status === 'no_data' ? (other.output.evidence[0]?.evidenceId ?? other.id) : other.id}`;
+      return otherKey === key;
+    }) === index;
+  });
   const directIds = new Set(directResults.map(item => item.id));
   const supportingVisuals = visualResults.filter(item => !directIds.has(item.id));
   const supportingIds = new Set(supportingVisuals.map(item => item.id));
@@ -275,11 +285,56 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   </>;
   const showCopyQuick = usable && Boolean(prose.client);
   const showFeedbackQuick = usable && Boolean(text.trim()) && Boolean(confirmed);
-  const showAuxBar = collapseSupporting || (Boolean(hasSources) && !hasRevokedCitation) || showCopyQuick || showFeedbackQuick;
-  const showExportActions = usable && Boolean(exportTarget || pitchSource);
+  const isResearching = streaming && !displayProse.trim() && toolParts.length > 0;
+  const researchSteps = (() => {
+    if (!isResearching) return [];
+    const grouped = new Map<string, { label: string; state: 'active' | 'done'; count?: number }>();
+    for (const part of toolParts) {
+      const name = getToolName(part);
+      const label = progressLabel(name);
+      const active = part.state === 'input-streaming' || part.state === 'input-available';
+      const output = part.state === 'output-available' && !part.preliminary ? asToolOutput(part.output) : undefined;
+      const count = output?.status === 'ok'
+        ? output.table?.rows.length ?? output.matrix?.buildings.length ?? output.buildings?.length
+        : undefined;
+      const existing = grouped.get(label);
+      if (!existing) {
+        grouped.set(label, { label, state: active ? 'active' : 'done', count });
+      } else {
+        if (active) existing.state = 'active';
+        if (typeof count === 'number' && count > 0) existing.count = Math.max(existing.count ?? 0, count);
+      }
+    }
+    return [...grouped.values()];
+  })();
+  const showAuxBar = !isResearching && (collapseSupporting || (Boolean(hasSources) && !hasRevokedCitation) || showCopyQuick || showFeedbackQuick);
+  const showExportActions = !isResearching && usable && Boolean(exportTarget || pitchSource);
   return <article className={styles.answer} aria-label="Colliers AI 回答">
+    {isResearching && (
+      <section className={styles.researchProgress} aria-label="研究与查数步骤">
+        <div className={styles.researchHead}>
+          <span className={styles.researchDot} aria-hidden />
+          <span>正在检索与核验数据，完成后直接呈现完整结论</span>
+        </div>
+        <ol className={styles.researchList}>
+          {researchSteps.map(step => (
+            <li key={step.label} className={step.state === 'done' ? styles.researchStepDone : styles.researchStepActive}>
+              <span className={styles.researchIcon} aria-hidden>
+                {step.state === 'done' ? <Check size={13} /> : <span className={styles.researchSpinner} />}
+              </span>
+              <span>{step.label}</span>
+              <span className={styles.researchCount}>
+                {step.state === 'done'
+                  ? (typeof step.count === 'number' && step.count > 0 ? `已完成 · ${step.count} 条` : '已完成')
+                  : '处理中'}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    )}
     {displayProse && !hasRevokedCitation && <div ref={answerText} className={styles.markdown}>{markdown(displayProse)}</div>}
-    {!dataPanelOpen && featuredCharts.length > 0 && !hasRevokedCitation && (
+    {!isResearching && !dataPanelOpen && featuredCharts.length > 0 && !hasRevokedCitation && (
       <div className={styles.featuredChart}>
         <ColliersAiChart
           chart={featuredCharts[0]}
@@ -290,19 +345,19 @@ export function MessageContent({ message, suggestions, conversationId, streaming
         />
       </div>
     )}
-    {directResults.map(item => (
+    {!isResearching && directResults.map(item => (
       <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
         revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
     ))}
-    {supportingVisuals.length > 0 && !collapseSupporting && supportingContent}
-    {!hasAnyOkResult && displayableResults.filter(item => !directIds.has(item.id) && !supportingIds.has(item.id)).map(item => (
+    {!isResearching && supportingVisuals.length > 0 && !collapseSupporting && supportingContent}
+    {!isResearching && !hasAnyOkResult && displayableResults.filter(item => !directIds.has(item.id) && !supportingIds.has(item.id)).map(item => (
       <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
         revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
     ))}
     {hasUnavailableCitation && <p className={styles.muted} role="status">{documentUnavailableMessage}</p>}
-    {failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
+    {!isResearching && !hasAnyOkResult && !displayProse.trim() && failed.length > 0 && <p className={styles.muted}>{[...new Set(failed)].join('、')}暂未返回结果，请缩小查询范围后再试。</p>}
     {showAuxBar && <div className={styles.auxWrap}>
       <div className={styles.auxBar}>
         <div className={styles.auxPills}>

@@ -2,7 +2,7 @@ import { isToolUIPart, type UIMessage } from 'ai';
 import type { BriefMaterial } from '@/src/lib/pitch-v2/brief-material';
 
 export const MENTION_SUBMARKETS = [
-  'CBD', '金融街', '中关村', '望京-酒仙桥', '丽泽', '燕莎', '东二环', '亦庄', '亚奥', '上地', '奥运村', '通州', '丰台',
+  'CBD', '金融街', '中关村', '望京-酒仙桥', '丽泽', '燕莎', '东城商务区', '亦庄', '亚奥', '上地', '奥运村', '通州', '丰台',
 ] as const;
 
 export type MentionCandidate = { label: string; kind: 'submarket' | 'building' };

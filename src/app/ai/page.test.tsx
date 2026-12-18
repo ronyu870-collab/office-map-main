@@ -9,7 +9,7 @@ import { StrictMode } from 'react';
 import type { ResultChart } from '@/src/lib/intelligence/query/charts';
 import { createConversationChat } from '@/src/features/colliers-ai/client/api';
 import { createQuestionHandoff } from '@/src/features/colliers-ai/client/drafts';
-import { STARTER_PROMPTS, type ConversationSummary, type ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
+import { STARTER_PROMPTS, STARTER_PROMPT_LABELS, type ConversationSummary, type ToolOutputPayload } from '@/src/features/colliers-ai/client/types';
 import AiPage from './page';
 
 const mocks = vi.hoisted(() => ({
@@ -578,7 +578,7 @@ describe('/ai', () => {
     expect(within(form).queryByRole('combobox')).not.toBeInTheDocument();
     const cards = within(examples).getAllByRole('button');
     expect(cards).toHaveLength(4);
-    for (const [index, label] of ['找楼筛房源', '算全租期总成本', '多楼对比写微信', '查市场走势与大单成交'].entries()) {
+    for (const [index, label] of STARTER_PROMPT_LABELS.entries()) {
       expect(cards[index]).toHaveAccessibleName(`${label} ${STARTER_PROMPTS[index]}`);
     }
     fireEvent.click(cards[0]);
@@ -676,7 +676,7 @@ describe('/ai', () => {
       controller.enqueue({ type: 'tool-input-available', toolName: 'query_market_trend', toolCallId: 'trend', input: { metric: 'rent' } });
     }) });
     render(<AiPage />);
-    const example = await screen.findByRole('button', { name: /对比国贸三期和正大中心/ });
+    const example = await screen.findByRole('button', { name: new RegExp(STARTER_PROMPT_LABELS[2]) });
     fireEvent.click(example);
     expect(screen.getByRole('textbox', { name: '输入问题' })).toHaveValue(STARTER_PROMPTS[2]);
     await sendQuestion();
@@ -1268,7 +1268,7 @@ describe('/ai', () => {
     render(<AiPage />);
     await sendQuestion('失败的旧问题');
     await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
-    const example = screen.getByRole('button', { name: /筛选 CBD、丽泽单套/ });
+    const example = screen.getByRole('button', { name: new RegExp(STARTER_PROMPT_LABELS[0]) });
     fireEvent.click(example);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -1292,7 +1292,7 @@ describe('/ai', () => {
     await sendQuestion(STARTER_PROMPTS[0]);
     await screen.findByRole('button', { name: '重试' }, { timeout: 2500 });
     saved = true;
-    fireEvent.click(screen.getByRole('button', { name: /筛选 CBD、丽泽单套/ }));
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(STARTER_PROMPT_LABELS[0]) }));
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('已经保存的示例答案。')).toBeVisible();
     expect(chatCalls()).toHaveLength(1);

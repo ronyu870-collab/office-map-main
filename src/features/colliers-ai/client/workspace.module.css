@@ -83,11 +83,11 @@
 .scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior-y: contain; }
 .reading {
   width: 100%;
-  max-width: calc(clamp(49rem, 57vw, var(--reading-limit, 72rem)) + var(--workspace-start) + var(--workspace-end));
+  max-width: calc(clamp(48rem, 62vw, var(--reading-limit, 62rem)) + var(--workspace-start) + var(--workspace-end));
   margin-inline: auto;
   padding-inline: var(--workspace-start) var(--workspace-end);
 }
-.thread[data-empty-start] { --reading-limit: 72rem; overflow-y: auto; }
+.thread[data-empty-start] { --reading-limit: 68rem; overflow-y: auto; }
 .thread[data-empty-start] .footer { margin-block: auto; padding-block-start: 1rem; padding-block-end: max(2rem, env(safe-area-inset-bottom)); }
 .welcome { margin-block-end: 1.125rem; }
 .welcome h2 { font-size: clamp(1.5rem, 1.2rem + .65vw, 2rem); line-height: 1.25; }
@@ -309,12 +309,12 @@
 
 .markdown {
   min-width: 0;
+  width: 100%;
   color: #1E303D;
   font-size: .9375rem;
-  line-height: 1.82;
+  line-height: 1.78;
 }
 .markdown > :first-child { margin-top: 0; }
-.markdown > :is(p, ul, ol, blockquote) { max-width: 48rem; }
 .markdown > * + * { margin-top: .85rem; }
 .markdown h1,
 .markdown > h2:first-child,
@@ -331,11 +331,18 @@
   border-bottom: 1px solid #E5EEF3;
   margin-bottom: .35rem;
 }
+.markdown > :is(h1:first-child, h2:first-child) + p:has(> strong:first-child) {
+  padding: .85rem 1.1rem;
+  border-radius: 10px;
+  border-left: 3.5px solid #1B3F8B;
+  background: #F4F8FC;
+  color: #162B3D;
+}
 .markdown h2:not(:first-child) {
   font-size: 1.03125rem;
   font-weight: 700;
   color: #102940;
-  margin-top: 1.5rem;
+  margin-top: 1.45rem;
   margin-bottom: .45rem;
   padding-left: .625rem;
   border-left: 3.5px solid #1B3F8B;
@@ -345,7 +352,7 @@
   font-size: .95rem;
   font-weight: 600;
   color: #1B3F8B;
-  margin-top: 1.125rem;
+  margin-top: 1.1rem;
   margin-bottom: .3rem;
   line-height: 1.45;
 }
@@ -354,7 +361,7 @@
 .markdown hr { border: 0; border-top: 1px solid #E4EDF2; margin: 1.25rem 0; }
 .markdown :is(ul, ol) {
   display: grid;
-  gap: .45rem;
+  gap: .5rem;
   padding-inline-start: 1.35rem;
 }
 .markdown ul { list-style: disc; }
@@ -373,6 +380,89 @@
 }
 .markdown a, .fallback a { color: #1B3F8B; text-decoration: underline; text-underline-offset: 3px; }
 
+.researchProgress {
+  display: grid;
+  gap: .75rem;
+  padding: .95rem 1.15rem;
+  border-radius: 12px;
+  border: 1px solid #E3ECF3;
+  background: linear-gradient(180deg, #F8FBFD 0%, #F3F7FB 100%);
+}
+.researchHead {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: .875rem;
+  font-weight: 600;
+  color: #122940;
+}
+.researchDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #1B3F8B;
+  box-shadow: 0 0 0 3px rgb(27 63 139 / .16);
+  animation: researchPulse 1.5s ease-in-out infinite;
+}
+.researchList {
+  display: grid;
+  gap: .42rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.researchStepDone,
+.researchStepActive {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: .84375rem;
+  line-height: 1.45;
+}
+.researchStepDone { color: #3D5568; }
+.researchStepActive { color: #102940; font-weight: 500; }
+.researchIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.researchStepDone .researchIcon {
+  background: #E4F2EC;
+  color: #0F7659;
+}
+.researchStepActive .researchIcon {
+  background: #E6EFF9;
+  color: #1B3F8B;
+}
+.researchSpinner {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid #1B3F8B;
+  border-top-color: transparent;
+  animation: researchSpin .9s linear infinite;
+}
+.researchCount {
+  margin-inline-start: auto;
+  padding: .08rem .45rem;
+  border-radius: 999px;
+  background: #E8F0F6;
+  color: #365066;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes researchPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .45; transform: scale(.86); }
+}
+@keyframes researchSpin {
+  to { transform: rotate(360deg); }
+}
+
 .tableScroll {
   width: 100%;
   max-width: 100%;
@@ -383,8 +473,8 @@
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
-.tableScroll table { width: max-content; min-width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.tableScroll :is(th, td) { max-width: 22rem; padding: .575rem .85rem; text-align: start; vertical-align: top; }
+.tableScroll table { width: 100%; border-collapse: collapse; font-size: .85625rem; font-variant-numeric: tabular-nums; }
+.tableScroll :is(th, td) { max-width: 20rem; padding: .525rem .725rem; text-align: start; vertical-align: top; }
 .tableScroll th { background: #F2F6FA; color: #102940; font-weight: 600; border-bottom: 1.5px solid #D3DFE8; white-space: nowrap; }
 .tableScroll td { border-top: 1px solid #EAEFF3; background: #FFFFFF; color: #223544; }
 .tableScroll tbody tr:nth-child(even) td { background: #FAFDFE; }

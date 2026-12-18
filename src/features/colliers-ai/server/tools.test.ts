@@ -576,7 +576,7 @@ describe('AI comparison charts and building handoffs', () => {
 describe('site research tools', () => {
   it.each([
     ['望京酒仙桥', '望京-酒仙桥'], ['jiuxianqiao', '望京-酒仙桥'], ['望酒', '望京-酒仙桥'], ['国贸商圈', 'CBD'], ['cbD', 'CBD'],
-    ['东城商务区', '东城商务区'], ['东城区', '东城区'], ['东城区域', '东城商务区'], ['丽泽金融商务区', '丽泽'],
+    ['东城商务区', '东城商务区'], ['东城区', '东城区'], ['东城区域', '东城商务区'], ['东二环', '东城商务区'], ['东直门', '东城商务区'], ['丽泽金融商务区', '丽泽'],
     ['奥运村板块', '亚奥'], ['北京经开区片区', '亦庄'], ['运河商务区', '通州'], ['丰科区域', '丰台科技园'],
   ])('canonicalizes %s as %s', (name, market) => {
     expect(canonicalBusinessSubmarket(name)).toBe(market);
