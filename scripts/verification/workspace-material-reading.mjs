@@ -83,15 +83,9 @@ export async function verifyMaterialReading(page,{width,base}) {
   await availability.getByRole('article').first().getByRole('button',{name:/时间来源/}).click();
   await availability.getByText('依据：隔离业主逐行日期',{exact:true}).waitFor();
   await page.screenshot({animations:'disabled',path:`/tmp/map-material-availability-${width}.png`});
-  await dialog.getByRole('button',{name:'佣金政策',exact:true}).click();
-  await dialog.getByText('已过期',{exact:true}).waitFor();
-  const disclosure=dialog.locator('details').filter({has:page.locator('summary',{hasText:'佣金明细'})}).locator('summary');
-  await disclosure.focus();await page.keyboard.press('Enter');
-  await dialog.getByText('适用条件待确认',{exact:true}).waitFor();
-  await dialog.getByText('来源：PDF第2页',{exact:true}).waitFor();
-  await page.screenshot({animations:'disabled',path:`/tmp/map-material-commission-${width}.png`});
+  assert.equal(await dialog.getByRole('button',{name:'佣金政策',exact:true}).count(),0,'commission policies stay hidden on the building detail sales control dialog');
   assert.ok(await dialog.evaluate(node=>node.scrollWidth<=node.clientWidth+1),'material content fits dialog');
   await dialog.getByRole('button',{name:'关闭销控',exact:true}).click();await detail.waitFor();
   assert.equal(await detail.getByRole('tab',{name:'成交与资料',exact:true}).getAttribute('aria-selected'),'true');
-  return {width,availabilityZeroAndMissingDistinct:true,mixedRowDatesTraceable:true,expiredCommissionAndUnknownApplicabilityVisible:true,actualPdfBytesRendered:true,pdfTransportRetry:true,pdfPageSelection:true,distinctStablePageBitmaps:true,downloadRetry:true,refreshedDenialRemovesCanvas:true,accessRetryRetainsProject:true,pdfReads,downloadReads};
+  return {width,availabilityZeroAndMissingDistinct:true,mixedRowDatesTraceable:true,commissionHiddenOnBuildingDetail:true,actualPdfBytesRendered:true,pdfTransportRetry:true,pdfPageSelection:true,distinctStablePageBitmaps:true,downloadRetry:true,refreshedDenialRemovesCanvas:true,accessRetryRetainsProject:true,pdfReads,downloadReads};
 }

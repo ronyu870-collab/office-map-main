@@ -560,7 +560,13 @@ body:has(#map-container) .amap-info-content:not(:has(.building-popup)):has(.buil
 }
 @media (max-width: 639px), (pointer: coarse) {
   .building-photo-attribution a:not([hidden]) {
-    padding: 3px 1px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: middle;
+    min-width: 44px;
+    min-height: 44px;
+    max-width: 100%;
   }
 }
 @media (min-width: 640px) and (pointer: fine) {

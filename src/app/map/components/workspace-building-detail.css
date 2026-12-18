@@ -612,6 +612,25 @@
   }
 
   .workspace-building .workspace-building-metrics dd {
-    font-size: 15px;
+    font-size: 14.5px;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 359px) {
+  .workspace-building .workspace-building-metrics > div {
+    padding: 5px 6px 8px;
+  }
+
+  .workspace-building .workspace-building-metrics > div:first-child {
+    padding-left: 10px;
+  }
+
+  .workspace-building .workspace-building-metrics > div:last-child {
+    padding-right: 10px;
+  }
+
+  .workspace-building .workspace-building-metrics dd {
+    font-size: 13.5px;
   }
 }
