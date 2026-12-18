@@ -2545,7 +2545,7 @@ export class MapController<T extends BuildingMarkerData = BuildingMarkerData> {
             <button type="button" class="building-popup__action" data-map-action="trend" data-popup-action="trend" aria-controls="info-chart-panel" aria-expanded="false">季度趋势</button>
             <button type="button" class="building-popup__action" data-map-action="contact" data-popup-action="contact">联系方式</button>
             <button type="button" class="building-popup__action" data-map-action="building-sales-control"
-              data-building-id="${id}" data-building-name="${escapeHtml(building.name)}" data-category="availability">销控与佣金</button>
+              data-building-id="${id}" data-building-name="${escapeHtml(building.name)}" data-category="availability">销控</button>
             <button type="button" class="building-popup__action" data-map-action="building-sales-control"
               data-building-id="${id}" data-building-name="${escapeHtml(building.name)}" data-category="brochure">楼书与资料</button>
           </div>

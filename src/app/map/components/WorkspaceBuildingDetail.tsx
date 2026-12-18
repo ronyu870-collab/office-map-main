@@ -6,7 +6,7 @@ import { leedDisplayValue } from '@/src/lib/leed-display';
 import { coordinateNotice } from '@/src/lib/map-coordinates';
 import * as React from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, ChevronRight, FileText, LocateFixed, Rows3 } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, LocateFixed } from 'lucide-react';
 import { MarketDataDetails } from './MarketDataDetails';
 import { WorkspacePanelHeader, WorkspacePanelContext } from './WorkspacePanelHeader';
 import { bindBuildingPhotoGallery, buildPhotoGallery, buildPhotoTrigger } from '@/src/services/map/buildingPhotoGallery';
@@ -18,6 +18,7 @@ import { useMapReadingScroll } from '../workspace/continuity';
 import type { WorkspaceBuildingDetail as Detail } from '../workspace/buildingDetail';
 import { auditBuildingReading } from '@/src/utils/buildingReadingAudit';
 import { BuildingBrochureFacts } from './BuildingBrochureFacts';
+import './workspace-building-detail.css';
 
 import type { TrendChartReading, TrendChartReadingOptions } from '@/src/services/map/trendChartReading';
 
@@ -40,12 +41,22 @@ function Photos({ detail, reading, onChange }: { detail: Detail; reading?: Build
     return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: defaultOpen, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
   }, [active, defaultOpen, id, detail.photos, detail.isDemo, markup]);
   if (detail.isDemo) return null;
-  if (!id || !detail.photos.length) return <MarketReferencePhoto submarket={detail.building.submarket} grade={detail.building.grade} />;
+  if (!id || !detail.photos.length) return <MarketReferencePhoto submarket={detail.building.submarket} grade={detail.building.grade} className="workspace-detail-ref-photo" />;
   return <div ref={root} className="workspace-building-photos" dangerouslySetInnerHTML={markup} />;
 }
 const number = (value: unknown, suffix = '') => {
   const numeric = finiteMetric(value);
   return numeric === null ? '—' : numeric.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + suffix;
+};
+const formatGradeBadge = (rawGrade: string | null | undefined, overrideValue?: string) => {
+  if (overrideValue) return overrideValue;
+  const normalized = String(rawGrade ?? '').trim().toUpperCase();
+  if (normalized === 'P' || normalized === '超甲级') return '超甲级';
+  if (normalized === 'A' || normalized === '甲级') return '甲级';
+  if (normalized === 'B' || normalized === '乙级') return '乙级';
+  if (normalized === 'BP' || normalized === '产业园') return '产业园';
+  const fallback = displayListGrade(rawGrade);
+  return fallback === '—' ? '' : fallback;
 };
 export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTrend, readingState, onReadingChange, stackingBack, outsideResults = false }: {
   detail: Detail; onClose: () => void; onAction: (action: Action, trendReading?: TrendChartReadingOptions) => void; onDisposeTrend: () => void;
@@ -98,16 +109,21 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
     ['物业公司', protectedValue(building.property_management)],
   ];
   const action = (label: string, id: string, local?: Action, disabled = false) => <button type="button" data-map-action={id}
-    disabled={disabled} onClick={local ? () => onAction(local) : undefined} className="workspace-business-action">{label}</button>;
+    disabled={disabled} onClick={local ? () => onAction(local) : undefined} className="workspace-business-action"><span>{label}</span><ChevronRight size={14} aria-hidden="true" className="workspace-action-arrow" /></button>;
+  const gradeTag = formatGradeBadge(building.grade, overrides.grade?.display_value);
+  const submarketLabel = overrides.submarket?.display_value ?? building.submarket;
+  const headerSubtitle = future
+    ? futureSupplyDisplayLabel(building)
+    : (gradeTag || submarketLabel ? <>{gradeTag ? <span className="workspace-building-grade-tag">{gradeTag}</span> : null}{submarketLabel ? <span>{submarketLabel}</span> : null}</> : undefined);
   return <section className="workspace-building building-popup" data-building-id={future ? materialId ?? '' : building.id}
     data-building-name={name} aria-label={`${name}楼宇详情`}>
-    <WorkspacePanelHeader title={name} subtitle={future ? futureSupplyDisplayLabel(building) : [overrides.grade?.display_value ?? displayListGrade(building.grade), overrides.submarket?.display_value ?? building.submarket].filter(Boolean).join(' · ')} onClose={onClose} closeLabel="关闭楼宇详情" actions={hasBuildingLocation(building) ? <button type="button" className="workspace-icon" aria-label="定位当前项目" title="定位当前项目" onClick={() => onAction('locate')}><LocateFixed size={17} aria-hidden="true" /></button> : null} />
+    <WorkspacePanelHeader title={name} subtitle={headerSubtitle} onClose={onClose} closeLabel="关闭楼宇详情" actions={hasBuildingLocation(building) ? <button type="button" className="workspace-icon" aria-label="定位当前项目" title="定位当前项目" onClick={() => onAction('locate')}><LocateFixed size={16} aria-hidden="true" /></button> : null} />
     <div ref={scroll} className="workspace-building-scroll workspace-scroll" onScroll={event => report({ tab, scrollTop: event.currentTarget.scrollTop })}>
       {outsideResults ? <p role="status" className="workspace-note">当前项目不在筛选结果中，已保留详情供继续查阅。</p> : null}
       {!hasBuildingLocation(building) ? <p role="status">{coordinateNotice(building)}</p> : null}
       <section className="workspace-metric-summary" aria-label={future ? '规划指标' : '核心经营指标'} data-workspace-summary>
         <p className="workspace-period">{future ? `${futureSupplyDisplayLabel(building)} · 规划数据` : metric ? `${metric.record_year}Q${metric.record_quarter} 指标` : '暂无季度指标'}</p>
-        <dl className="workspace-building-metrics workspace-building-facts">
+        <dl className="workspace-building-metrics workspace-building-facts" data-future={future || undefined}>
           {future ? <div className="workspace-rent-metric"><dt>预计总体量</dt><dd>{number(building.total_area)}<span>㎡</span></dd></div> : <>
             <div className="workspace-rent-metric"><dt>净有效租金</dt><dd>{number(metric?.net_effective_rent)}<span>元/㎡/月</span></dd></div>
             <div><dt>空置率</dt><dd>{number(listVacancyPercent(finiteMetric(metric?.vacancy_rate)), '%')}</dd></div>
@@ -115,7 +131,7 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
           </>}
         </dl>
       </section>
-      <nav role="tablist" aria-label="楼宇详情分区" className="workspace-building-tabs" onKeyDown={event => {
+      <nav role="tablist" aria-label="楼宇详情分区" className="workspace-building-tabs" data-count={sections.length} onKeyDown={event => {
         if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
         event.preventDefault();
         const tabs = sections.map(([id]) => id);
@@ -128,11 +144,11 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
       </nav>
       <div ref={panel} role="tabpanel" id={`workspace-building-panel-${tab}`} aria-labelledby={`workspace-building-tab-${tab}`}>
         {tab === 'overview' ? <>
+          <Photos detail={detail} reading={state.current.photo} onChange={photo => report({ photo })} />
           <section className="workspace-detail-group" aria-label="项目属性"><dl className="workspace-building-facts">
             <div><dt>{future ? '预计入市' : '入市时间'}</dt><dd>{future ? futureSupplyDate(building) : String(building.completion_year ?? '').trim() || '未提供'}</dd></div>
             {!future ? <div><dt>LEED</dt><dd>{leedDisplayValue(building.leed_certification)}</dd></div> : null}
           </dl></section>
-          <Photos detail={detail} reading={state.current.photo} onChange={photo => report({ photo })} />
           <section className="workspace-detail-group" aria-label="业主与物业"><dl className="workspace-building-facts">{ownership.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{typeof value === 'string' && !value.trim() ? '未提供' : value}</dd></div>)}</dl></section>
           {!future && !isDemo && <BuildingBrochureFacts key={building.id} buildingId={building.id} active={workspace?.active !== false} opened={brochureOpen} onToggle={() => {
             const next = !brochureOpen; setBrochureOpen(next); report({ brochureOpen: next });
@@ -142,29 +158,29 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
         {tab === 'market' ? <>
           <dl className="workspace-building-facts workspace-market-facts"><div><dt>表面租金</dt><dd>{number(metric?.face_rent)} <span>元/㎡/月</span></dd></div><div><dt>物业费</dt><dd>{number(metric?.management_fee)} <span>元/㎡/月</span></dd></div></dl>
           {!future ? <div className="workspace-business-actions">
-            <button type="button" className="workspace-business-action workspace-primary-action" aria-expanded={trendOpen} aria-controls="info-chart-panel" onClick={() => { onAction('trend', { value: state.current.trend, onChange: trend => report({ trend, trendHeight: trendHost.current?.getBoundingClientRect().height || state.current.trendHeight }), onReady: () => setTrendPending(false) }); setTrendOpen(current => !current); report({ trendOpen: !trendOpen }); }}>季度趋势</button>
+            <button type="button" className="workspace-business-action workspace-primary-action" aria-expanded={trendOpen} aria-controls="info-chart-panel" onClick={() => { onAction('trend', { value: state.current.trend, onChange: trend => report({ trend, trendHeight: trendHost.current?.getBoundingClientRect().height || state.current.trendHeight }), onReady: () => setTrendPending(false) }); setTrendOpen(current => !current); report({ trendOpen: !trendOpen }); }}><span>季度趋势</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
             {action('周边项目对比', 'nearby-compare', 'nearby', !hasBuildingLocation(building))}
             {action('楼宇对比', 'building-compare')}
             <button type="button" data-map-action="building-ai" className="workspace-business-action" hidden>AI 分析</button>
             {!isDemo && !getImpersonationTargetUserId() && <PitchHandoffLink
               source={{ kind: 'buildings', buildingIds: [building.id] }}
               period={metric ? `${metric.record_year}-Q${metric.record_quarter}` : undefined}
-              className="workspace-business-action workspace-resource-action" label="将楼宇概况加入 Pitch" />}
+              className="workspace-business-action workspace-action-full" label="将楼宇概况加入 Pitch" />}
           </div> : null}
           {canEdit && !future ? <div className="workspace-maintenance-actions workspace-business-actions">{action('编辑指标', 'edit-metrics', 'edit')}</div> : null}
         </> : null}
         {tab === 'materials' ? <div className="workspace-material-tasks">
           {materialId && !(future && isPendingFutureSupply(building)) ? <section className="workspace-resource-group" aria-label="项目资料">
             <h3>项目资料</h3><div className="workspace-resource-list">
-              <button type="button" className="workspace-business-action workspace-resource-action workspace-primary-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="availability"><FileText size={16} aria-hidden="true" /><span>销控与佣金</span><ChevronRight size={16} aria-hidden="true" /></button>
-              <button type="button" className="workspace-business-action workspace-resource-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="brochure"><FileText size={16} aria-hidden="true" /><span>楼书与资料</span><ChevronRight size={16} aria-hidden="true" /></button>
+              <button type="button" className="workspace-business-action workspace-resource-action workspace-primary-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="availability"><span>销控</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
+              <button type="button" className="workspace-business-action workspace-resource-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="brochure"><span>楼书与资料</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
             </div>
           </section> : future ? <p role="status" className="workspace-note">{isPendingFutureSupply(building) ? '待核实项目暂无关联原件' : '此未来供应暂无关联原件'}</p> : null}
           {!future ? <section className="workspace-resource-group" aria-label="成交与联系">
             <h3>成交与联系</h3><div className="workspace-business-actions">{action('关联成交', 'related-leases')}{action('联系方式', 'contact', 'contact')}</div>
           </section> : null}
           {canEdit && !future && building.id === '9ee3e3ff-4845-41a1-a78f-390c11b1917a' ? <section className="workspace-resource-group" aria-label="楼层与租赁">
-            <h3>楼层与租赁</h3><Link href={`/stacking-plan/${building.id}${stackingBack ? `?back=${encodeURIComponent(stackingBack)}` : ''}`} prefetch={false} className="workspace-business-action workspace-resource-action"><Rows3 size={16} aria-hidden="true" /><span>Stacking Plan</span><ArrowUpRight size={16} aria-hidden="true" /></Link>
+            <h3>楼层与租赁</h3><Link href={`/stacking-plan/${building.id}${stackingBack ? `?back=${encodeURIComponent(stackingBack)}` : ''}`} prefetch={false} className="workspace-business-action workspace-resource-action"><span>Stacking Plan</span><ArrowUpRight size={15} aria-hidden="true" className="workspace-action-arrow" /></Link>
           </section> : null}
         </div> : null}
       </div>

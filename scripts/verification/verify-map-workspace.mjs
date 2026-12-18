@@ -600,7 +600,7 @@ try {
       await page.getByRole('tab', { name: '项目资料' }).press('ArrowRight');
       assert.equal(await page.getByRole('tab', { name: '概览',exact:true }).getAttribute('aria-selected'),'true');
       await page.getByRole('tab', { name: '项目资料' }).click();
-      assert.equal(await page.getByRole('button', { name: '销控与佣金' }).getAttribute('data-building-id'), 'master-cbd');
+      assert.equal(await page.getByRole('button', { name: '销控' }).getAttribute('data-building-id'), 'master-cbd');
       assert.equal(await page.getByRole('button',{name:'编辑指标',exact:true}).count(),0);
       if ([1536,390,320].includes(width)) {
         if (width < 640) await clickWorkspaceAction(page,'展开到阅读高度');
@@ -621,7 +621,7 @@ try {
       assert.equal(await page.getByRole('tab',{name:'行情',exact:true}).count(),0);
       await page.getByRole('tab',{name:'项目资料',exact:true}).click();
       await page.getByText('待核实项目暂无关联原件',{exact:true}).waitFor();
-      assert.equal(await page.getByRole('button',{name:'销控与佣金',exact:true}).count(),0);
+      assert.equal(await page.getByRole('button',{name:'销控',exact:true}).count(),0);
       if ([1536,390,320].includes(width)) {
         if (width < 640) await clickWorkspaceAction(page,'展开到阅读高度');
         await page.waitForTimeout(250);
@@ -833,7 +833,7 @@ try {
         await list.getByRole('button', { name: /^中关村楼/ }).click();
         await page.getByRole('region', { name: stock[2].name + '楼宇详情', exact: true }).waitFor();
         await page.getByRole('tab', { name: '成交与资料' }).click();
-        await page.getByRole('button', { name: '销控与佣金' }).click();
+        await page.getByRole('button', { name: '销控' }).click();
         await page.getByRole('dialog').waitFor();
         assert.deepEqual(errors, [], 'SDK failure cannot break project reading');
       }

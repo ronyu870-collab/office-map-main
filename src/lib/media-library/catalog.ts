@@ -111,6 +111,7 @@ const aliases = [
   ['望京', '酒仙桥', 'wangjing', 'jiuxianqiao'],
   ['丽泽', 'lize'],
   ['燕莎', 'yansha'],
+  ['东城', '东城区', '东城商务区', '东二环', '东直门', 'dongcheng', 'dongzhimen'],
   ['esg', '低碳', '可持续', '绿色', 'sustainable', 'sustainability'],
   ['tech', 'technology', '科技', '人工智能', '研发', '互联网'],
   ['finance', 'financial', '金融', '投资'],

@@ -143,20 +143,23 @@ describe('通用楼宇图片', () => {
     expect(document.querySelector('[data-building-photo-source]')).toHaveAttribute('hidden');
   });
 
-  it('shows the photographer credit and license as safe text and a link', async () => {
-    const attribution = '摄影：N509FZ / CC BY-SA 4.0 <script>bad</script>';
-    mocks.loadStoredPhoto.mockResolvedValue({ url: coverUrl, source_url: 'https://commons.wikimedia.org/wiki/File:Photo.jpg', source_name: 'Wikimedia Commons', attribution_text: attribution, license_url: 'https://creativecommons.org/licenses/by-sa/4.0/' });
+  it('shows compact hyperlinked author credit and license safely without redundant source text', async () => {
+    const attribution = '摄影：N509FZ <script>bad</script> / Wikimedia Commons / CC BY-SA 4.0';
+    mocks.loadStoredPhoto.mockResolvedValue({ url: coverUrl, source_url: 'https://commons.wikimedia.org/wiki/File:Photo.jpg', source_name: 'Wikimedia Commons／N509FZ', attribution_text: attribution, license_url: 'https://creativecommons.org/licenses/by-sa/4.0/' });
     const { controller } = createMap();
     Object.assign(controller, { _allBuildingsCache: [collected] });
     controller.openBuildingInfoWindow(collected.id);
     fireEvent.click(preview().trigger);
-    await waitFor(() => expect(document.querySelector('[data-building-photo-attribution]')).toHaveTextContent(attribution));
     const source = document.querySelector('[data-building-photo-source]');
+    await waitFor(() => expect(source).toHaveTextContent('N509FZ <script>bad</script>'));
     expect(source).toHaveAttribute('href', 'https://commons.wikimedia.org/wiki/File:Photo.jpg');
-    expect(source).toHaveTextContent('来源：Wikimedia Commons');
     expect(source).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(document.querySelector('[data-building-photo-license]')).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
-    expect(document.querySelector('[data-building-photo-license]')).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(document.querySelector('[data-building-photo-attribution]')).not.toHaveTextContent('Wikimedia Commons');
+    expect(document.querySelector('[data-building-photo-attribution]')).not.toHaveTextContent('来源：');
+    const license = document.querySelector('[data-building-photo-license]');
+    expect(license).toHaveTextContent('CC BY-SA 4.0');
+    expect(license).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
+    expect(license).toHaveAttribute('rel', 'noopener noreferrer');
     expect(document.querySelector('script')).toBeNull();
   });
 
@@ -227,7 +230,7 @@ describe('地图项目预览仅按需加载', () => {
       const popup = trigger.closest<HTMLElement>('.building-popup')!;
       const actions = within(popup).getByRole('group', { name: '楼宇操作' });
       expect(within(actions).getAllByRole('button').map(button => button.textContent?.trim())).toEqual([
-        '周边项目对比', '楼宇对比', '关联成交', '季度趋势', '联系方式', '销控与佣金', '楼书与资料',
+        '周边项目对比', '楼宇对比', '关联成交', '季度趋势', '联系方式', '销控', '楼书与资料',
       ]);
       expect(within(popup).getByRole('button', { name: '关闭楼宇详情' })).toBeInTheDocument();
       expect(image.closest('.building-popup__summary')).not.toBeNull();

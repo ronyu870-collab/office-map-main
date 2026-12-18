@@ -10,14 +10,24 @@ const id='22222222-2222-4222-8222-222222222222';
 const row:SalesMaterial={id,title:'空置面积表',document_date:null,source:'中海商务',notes:'不应显示的技术备注',original_name:'raw-file.png',mime_type:'image/png',file_size:1024,created_at:'2026-10-23T01:00:00Z'};
 const access:MaterialAccess={provenance:{document_date_evidence:'',received:null,version_recorded_at:row.created_at,source_sha256:'a'.repeat(64)},preview_url:'https://synthetic.invalid/original',download_url:'https://synthetic.invalid/download',details:[{floor_unit:'6、7层连层',area_sqm:4996.77,orientation:'均有',delivery_time:'随时交付',delivery_condition:'遗留装修',asking_rent:350,rent_basis:'month',management_fee:33,price_note:'含税不含物业费',notes:''}]};
 beforeEach(()=>{vi.clearAllMocks();mocks.list.mockResolvedValue({records:[row],count:1});mocks.access.mockResolvedValue(access);});
-const open=()=>render(<SalesMaterialsPanel buildingId={buildingId} buildingName="中建财富国际中心" onClose={vi.fn()}/>);
+const open=(props?:{includeCommission?:boolean})=>render(<SalesMaterialsPanel buildingId={buildingId} buildingName="中建财富国际中心" onClose={vi.fn()} {...props}/>);
 describe('极简只读销控',()=>{
+  it('hides commission policies on the building detail sales control panel by default',async()=>{
+    const second={...row,id:'44444444-4444-4444-8444-444444444444',series_key:'premium',scope_label:'臻选房源',mime_type:'application/pdf',content_types:['availability','commission'] as const};
+    const commissionOnly={...row,id:'55555555-5555-4555-8555-555555555555',series_key:'comm',scope_label:'仅佣金',content_types:['commission'] as const};
+    mocks.list.mockResolvedValue({records:[{...row,series_key:'standard',scope_label:'普通房源'},second,commissionOnly],count:3});
+    mocks.access.mockResolvedValue(access);
+    open();
+    expect(await screen.findAllByRole('region',{name:'可租房源'})).toHaveLength(2);
+    expect(screen.queryByRole('button',{name:'佣金政策'})).not.toBeInTheDocument();
+    expect(screen.queryByText(/佣金/)).not.toBeInTheDocument();
+  });
   it('shows complementary series together and leaves policy validity independent of data dates',async()=>{
     const second={...row,id:'44444444-4444-4444-8444-444444444444',series_key:'premium',scope_label:'臻选房源',mime_type:'application/pdf',content_types:['availability','commission'] as const};
     mocks.list.mockResolvedValue({records:[{...row,series_key:'standard',scope_label:'普通房源'},second],count:2});
     const policy={key:'agency',title:'代理佣金',scope:'臻选房源',summary:'1.5个月起',basis:'合同签约表面租金',valid_from:'2026-09-01',valid_until:'2027-02-28',validity_note:'',settlement:'',rules:[{kind:'base',label:'基础佣金',reward:'1.5个月起',condition:'',applicability:'stated'}],source_ref:'PDF第3页',notes:['原件：仅供参考，实际以签字/盖章版为准。']};
     mocks.access.mockImplementation((_building:string,material:string)=>Promise.resolve(material===id?access:{...access,details:[{...access.details[0],floor_unit:'3E',asking_rent:null}],commission_policies:[policy,{...policy,key:'retail',title:'商业佣金',source_ref:'PDF第4页'}],provenance:{...access.provenance,as_of:{value:'2026-10-13',evidence:'Hang Yu 确认'}}}));
-    open();expect(await screen.findByRole('article',{name:'3E'})).toBeInTheDocument();expect(screen.getByRole('article',{name:'6、7层连层'})).toBeInTheDocument();
+    open({includeCommission:true});expect(await screen.findByRole('article',{name:'3E'})).toBeInTheDocument();expect(screen.getByRole('article',{name:'6、7层连层'})).toBeInTheDocument();
     expect(screen.getByText('未提供报价')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'佣金政策'}));
     expect(await screen.findByRole('article',{name:'代理佣金'})).toHaveTextContent('2026-09-01 — 2027-02-28');
@@ -42,7 +52,7 @@ describe('极简只读销控',()=>{
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
   it('reveals each row’s time evidence without presenting ingestion as an owner update',async()=>{
-    open();await screen.findByRole('region',{name:'可租房源'});
+    open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});
     expect(screen.queryByText('时效未核实')).not.toBeInTheDocument();
     expect(screen.queryByText('解析入库')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'业主日期未注明'}));
@@ -59,7 +69,7 @@ describe('极简只读销控',()=>{
       {...access.details[0],source_row_ref:'原图第1行',timing:{as_of:{value:'2026-10-15',evidence},confirmed:null}},
       {...access.details[0],floor_unit:'25层',source_row_ref:'原图第2行',timing:{as_of:{value:'2026-10-15',evidence},confirmed:null}},
     ]});
-    open();await screen.findByRole('region',{name:'可租房源'});
+    open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});
     expect(screen.getByText('数据截至 2026.10.15')).toBeInTheDocument();
     expect(screen.queryByText('业主日期未注明')).not.toBeInTheDocument();
     expect(screen.queryByText('时效未核实')).not.toBeInTheDocument();
@@ -76,7 +86,7 @@ describe('极简只读销控',()=>{
       {...access.details[0],timing:{as_of:event,confirmed:null}},
       {...access.details[0],floor_unit:'25层',timing:{as_of:nextEvent,confirmed:null}},
     ]});
-    open();await screen.findByRole('region',{name:'可租房源'});
+    open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});
     expect(screen.getByRole('button',{name:'数据日期见各房源'})).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'25层 · 时间来源'}));
     expect(screen.getByText(`依据：${nextEvent.evidence}`)).toBeInTheDocument();
@@ -98,7 +108,7 @@ describe('极简只读销控',()=>{
     expect(await screen.findByRole('img')).toHaveAttribute('src',access.preview_url);
   });
   it('opens the stored original, zooms and returns to the same availability',async()=>{
-    open();await screen.findByRole('region',{name:'可租房源'});fireEvent.click(screen.getByRole('button',{name:'查看原件'}));
+    open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});fireEvent.click(screen.getByRole('button',{name:'查看原件'}));
     expect(await screen.findByRole('img')).toHaveAttribute('src',access.preview_url);
     fireEvent.click(screen.getByRole('button',{name:'放大原件'}));expect(screen.getByText('125%')).toBeInTheDocument();
     expect(screen.getByRole('button',{name:'下载原件'})).not.toHaveAttribute('href');
@@ -108,7 +118,7 @@ describe('极简只读销控',()=>{
     const nextId='44444444-4444-4444-8444-444444444444';mocks.list.mockResolvedValue({records:[row,{...row,id:nextId,title:'历史版',created_at:'2026-10-22T01:00:00Z'}],count:2});
     let resolveNext!:(value:MaterialAccess)=>void;
     mocks.access.mockImplementation((_building:string,material:string)=>material===id?Promise.resolve(access):new Promise(resolve=>{resolveNext=resolve;}));
-    open();await screen.findByRole('region',{name:'可租房源'});fireEvent.change(screen.getByLabelText('资料版本'),{target:{value:nextId}});
+    open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});fireEvent.change(screen.getByLabelText('资料版本'),{target:{value:nextId}});
     await waitFor(()=>expect(screen.queryByRole('region',{name:'可租房源'})).not.toBeInTheDocument());
     await act(async()=>resolveNext({...access,details:[{...access.details[0],floor_unit:'历史房源'}]}));
     expect(await screen.findByRole('article',{name:'历史房源'})).toBeInTheDocument();
@@ -156,7 +166,7 @@ describe('极简只读销控',()=>{
     const historical={period_label:'2023年；日期未知',evidence:'历史归档',not_current:true as const};
     mocks.list.mockResolvedValue({records:[{...row,historical_context:historical,content_types:['commission']}],count:1});
     mocks.access.mockResolvedValue({...access,preview_url:null,download_url:null,details:[],commission_policies:[{key:'history',title:'历史佣金条款',scope:'指定单元',summary:'基础2个月',basis:'净租金',valid_from:null,valid_until:null,validity_note:'起止未知',settlement:'原页未注明',rules:[{kind:'base',label:'基础',reward:'2个月',condition:'指定单元',applicability:'stated'}],source_ref:'历史楼书.pdf 第12页',notes:['奖励不能叠加']} ]});
-    open();expect(await screen.findByRole('article',{name:'历史佣金条款'})).toBeInTheDocument();
+    open({includeCommission:true});expect(await screen.findByRole('article',{name:'历史佣金条款'})).toBeInTheDocument();
     expect(screen.getByRole('heading',{name:'历史佣金 · 非现行政策'})).toBeVisible();
     expect(screen.queryByRole('button',{name:'查看原件'})).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('佣金明细'));
@@ -174,7 +184,7 @@ describe('极简只读销控',()=>{
     mocks.access.mockImplementation((_building:string,material:string)=>Promise.resolve({
       ...access,details:[],commission_policies:[{key:'policy',title:`佣金条款 ${material}`,scope:'指定单元',summary:'基础2个月',basis:'净租金',valid_from:null,valid_until:null,rules:[],notes:[],source_ref:'原件第1页'}],
     }));
-    open();
+    open({includeCommission:true});
     const history=await screen.findByRole('region',{name:'历史佣金 · 非现行政策'});
     expect(within(history).getAllByRole('article')).toHaveLength(2);
     expect(screen.getAllByText(/非现行政策/)).toHaveLength(1);
@@ -185,7 +195,7 @@ it('keeps a return control when changing from a cloud original to a locally arch
   const local={...row,id:'33333333-3333-4333-8333-333333333333',content_types:['commission'],historical_context:{period_label:'历史',evidence:'合成',not_current:true}};
   mocks.list.mockResolvedValue({records:[row,local],count:2});
   mocks.access.mockImplementation((_building:string,material:string)=>Promise.resolve(material===id?access:{...access,preview_url:null,download_url:null,details:[]}));
-  open();await screen.findByRole('region',{name:'可租房源'});
+  open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});
   fireEvent.click(screen.getByRole('button',{name:'查看原件'}));
   fireEvent.change(screen.getByRole('combobox',{name:'资料版本'}),{target:{value:local.id}});
   expect(await screen.findByText('原件已本地归档，暂无在线预览。')).toBeInTheDocument();
