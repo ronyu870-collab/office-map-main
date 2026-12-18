@@ -31,80 +31,186 @@ export function createSlide(kind: SlideKind, id: string, examples: PitchSlide[],
   const example = examples.find(slide => slide.kind === kind);
   if (example) return { ...example, ...base, subtitle: undefined };
   if (isCommercialKind(kind)) return createCommercialTemplate(kind, base.id, base.title);
-  const note = { heading: '要点标题', body: '在此填写内容。' };
   switch (kind) {
     case 'cover': return {
       ...base, kind, variant: 'atelier-editorial',
-      subtitle: '提案期次', recommendation: '填写本次提案的核心建议。', image: pitchPhotos.dawn,
-      meta: ['提案类型', '目标面积', '对标区位', '计划迁入'].map(label => ({ label, value: '—' })),
+      subtitle: '2026-Q3 · 商业地产顾问提案',
+      recommendation: '围绕核心区位、租金性价比与落地节奏，给出可执行方案与关键决策依据。【待填：一句话核心建议】',
+      image: pitchPhotos.dawn,
+      meta: [
+        { label: '委托项目', value: '【待填：项目或客户名称】' },
+        { label: '目标面积', value: '【待填：面积范围 ㎡】' },
+        { label: '对标商圈', value: '【待填：CBD / 金融街等】' },
+        { label: '提案日期', value: '【待填：汇报日期】' },
+      ],
     };
     case 'agenda': return {
       ...base, kind, variant: 'colliers-agenda',
       subtitle: '北京核心区商业地产提案', activeIndex: 0, image: colliersDefaultMedia('agenda'),
       items: [
-        { title: '项目理解与核心诉求', summary: '对齐面积配置、预算与核心决策条件' },
-        { title: '市场洞察与议价窗口', summary: '拆解核心商圈租金走势、空置格局与新增供给' },
-        { title: '候选楼宇与空间比选', summary: '短名单硬件标准、通勤可达性与交付核验' },
-        { title: '全周期租赁成本测算', summary: '统一口径对比续租与搬迁三年总成本及现金流' },
-        { title: '谈判策略与推进计划', summary: '明确比价筹码、免租补贴诉求与落地节点' },
+        { title: '项目理解与核心诉求', summary: '对齐面积配置、预算上限、交付标准与核心决策条件' },
+        { title: '市场洞察与议价窗口', summary: '拆解核心商圈租金走势、空置格局与新增供给趋势' },
+        { title: '候选楼宇与空间比选', summary: '短名单硬件标准、通勤可达性、连层组合与交付核验' },
+        { title: '全周期租赁成本测算', summary: '统一口径对比续租与搬迁三年总成本、免租与现金流' },
+        { title: '谈判策略与推进计划', summary: '明确比价筹码、免租补贴诉求与 6 个月落地节点' },
       ],
     };
     case 'executive-summary': return {
-      ...base, kind, variant: 'board-brief', verdict: '填写本轮决策建议。',
-      metrics: ['面积', '月度预算'].map(label => ({ label, value: '—' })), target: { label: '目标迁入', value: '待确认' },
-      rationale: ['区位与来访', '空间与成本'].map(heading => ({ heading, body: '填写推荐依据。' })),
-      actions: ['确认带看名单', '统一询价', '核对交付'].map(heading => ({ heading, body: '填写行动要求。' })),
+      ...base, kind, variant: 'board-brief',
+      verdict: '结合当期商圈高空置窗口与竞品价差，建议锁定优先推进路径并启动并行书面询价。【待填：核心决策建议】',
+      metrics: [
+        { label: '目标面积', value: '【待填：面积 ㎡】' },
+        { label: '测算租期', value: '36 个月' },
+        { label: '租金区间', value: '【待填：元/㎡/月】' },
+      ],
+      target: { label: '目标节点', value: '【待填：签约/迁入期】' },
+      rationale: [
+        { heading: '区位与市场窗口', body: '依托当期真实商圈租金与空置基准，评估核心区升级或稳价去化的最优时机。【待填：关键数据】' },
+        { heading: '空间与全周期成本', body: '统一比较净有效租金、物业费、免租期与交付改造投入，锁定最高综合性价比方案。' },
+      ],
+      actions: [
+        { heading: '锁定核验清单', body: '明确首轮带看楼层/楼宇名单，实地复尺并核验机电与绿建标准。' },
+        { heading: '统一书面询价', body: '以标准化口径获取免租期、递增与装修补贴条件，形成真实竞价。' },
+        { heading: '倒排审批进场', body: '对齐法务评审、平面深化与装修交付节点，确保按期切换入驻。' },
+      ],
     };
     case 'dual-showcase': return {
-      ...base, kind, variant: 'side-by-side', takeaway: '填写两栋楼宇的取舍建议。', takeawayMetric: '—',
-      properties: ['楼宇一', '楼宇二'].map((name, index) => ({
-        name, submarket: '商圈', tagline: '填写楼宇定位', recommended: index === 0,
-        image: index === 0 ? pitchPhotos.facade : pitchPhotos.wangjing, specs: '商圈 · 楼宇规格', headlineMetric: '—',
-        facts: ['面积', '租金', '物业费', '免租期'].map(label => ({ label, value: '—', ratio: 0 })),
-        strength: '填写核心优势。', watchout: '填写谈判重点。',
+      ...base, kind, variant: 'side-by-side',
+      takeaway: '在统一租期与交付标准下横向对比两栋重点楼宇的形象、效率与净有效成本。【待填：取舍结论】',
+      takeawayMetric: '【待填：核心差额】',
+      properties: ['主推/首选楼宇', '备选对标楼宇'].map((name, index) => ({
+        name, submarket: index === 0 ? '核心商圈（如 CBD）' : '备选商圈',
+        tagline: index === 0 ? '核心地标形象与高效柱网标杆' : '高性价比大面积备选方案',
+        recommended: index === 0,
+        image: index === 0 ? pitchPhotos.facade : pitchPhotos.wangjing,
+        specs: '超甲级 / 甲级 · 【待填：标准层与净高】',
+        headlineMetric: '【待填：净有效租金】',
+        facts: [
+          { label: '可租面积', value: '【待填：㎡】', ratio: 0.72 },
+          { label: '净有效租金', value: '【待填：元/㎡/月】', ratio: 0.65 },
+          { label: '物业费', value: '【待填：元/㎡/月】', ratio: 0.5 },
+          { label: '免租期', value: '【待填：个月】', ratio: 0.6 },
+        ],
+        strength: index === 0 ? '核心区门牌昭示性强、轨道直连且硬件与物业口碑成熟。' : '租金成本缓冲显著，大面积连层选择更充裕，可作为强力比价锚点。',
+        watchout: index === 0 ? '需通过外部备选报价撬动更长免租期与定制交付让利。' : '需实地核验核心团队早晚高峰通勤时间与客户来访动线。',
       })),
     };
-    case 'key-points': return { ...base, kind, variant: 'structured-grid', points: [note, { ...note }] };
+    case 'key-points': return {
+      ...base, kind, variant: 'structured-grid',
+      points: [
+        { heading: '01 核心定位与破局抓手', body: '明确本页聚焦的商业命题与数据依据，锁定核心价值锚点。【待填：核心事实】' },
+        { heading: '02 差异化竞争优势', body: '对标同商圈主流竞品，提炼在区位、硬件、交付或租金上的可验证优势。' },
+        { heading: '03 风险边界与前置风控', body: '识别商务谈判、交付工期或存量租户影响中的关键风险，制定书面应对条款。' },
+        { heading: '04 执行动作与责任节点', body: '拆解未来 2–4 周可执行动作、责任人与量化验收指标。【待填：节点与目标】' },
+      ],
+    };
     case 'chart-insight': return {
-      ...base, kind, variant: 'kpi-band-chart', insights: [note],
-      chart: { type: 'bar', unit: '数量', categories: ['项目一'], series: [{ name: '数量', values: [0] }] },
+      ...base, kind, variant: 'kpi-band-chart',
+      insights: [
+        { heading: '趋势拐点研判', body: '对比连续四个季度走势，识别租金筑底企稳或空置分化信号。【待填：季度变化解读】' },
+        { heading: '项目相对位次', body: '将本项目或候选楼宇与商圈均值直接对标，量化性价比缓冲或议价空间。' },
+        { heading: '商务决策建议', body: '基于走势判断调整挂牌策略、免租期弹性或租户询价启动窗口。' },
+      ],
+      chart: {
+        type: 'bar', unit: '净有效租金（元/㎡/月）',
+        categories: ['CBD', '金融街', '中关村', '望京-酒仙桥'],
+        series: [{ name: '示例基准（请替换为真实季度数据）', values: [218, 320, 210, 165] }],
+      },
     };
     case 'spotlight': return {
-      ...base, kind, variant: 'data-only', buildingName: '楼宇名称',
-      facts: [{ label: '区位', value: '—' }, { label: '目标单元', value: '—' }], highlights: [note],
+      ...base, kind, variant: 'photo-left',
+      buildingName: '【待填：楼宇全称】',
+      image: pitchPhotos.facade,
+      facts: [
+        { label: '所属商圈', value: '【待填：商圈】' },
+        { label: '楼宇等级', value: '超甲级 / 甲级' },
+        { label: '净有效租金', value: '【待填：元/㎡/月】' },
+        { label: '空置率/面积', value: '【待填：% / ㎡】' },
+        { label: '标准层与净高', value: '【待填：㎡ / 米】' },
+        { label: '轨道通勤', value: '【待填：地铁站步行】' },
+      ],
+      highlights: [
+        { heading: '核心定位与产品亮点', body: '梳理楼宇区位能级、无柱柱网、绿建认证及主力租户口碑，突出总部级形象背书。' },
+        { heading: '可租单元与交付条件', body: '【待业主核定：高/中/低区可租连层清单、遗留精装比例及最早进场交付时间】' },
+        { heading: '商务条件与谈判重点', body: '统一核对挂牌租金、物业费、免租期及空调加班费率，锁定全租期净有效成本。' },
+      ],
     };
     case 'comparison': return {
       ...base, kind, variant: 'matrix-table',
-      columns: [{ key: 'location', label: '商圈' }, { key: 'notes', label: '现场重点' }],
-      options: [{ name: '楼宇一', values: {} }, { name: '楼宇二', values: {} }],
+      subtitle: '围绕租金、空置、体量与交付标准横向对标核心楼宇，快速定位性价比与谈判锚点。',
+      columns: [
+        { key: 'rent', label: '净有效租金（元/㎡/月）', numeric: true },
+        { key: 'vacancy', label: '空置率' },
+        { key: 'availableArea', label: '可租面积（㎡）', numeric: true },
+        { key: 'grade', label: '等级/楼龄' },
+        { key: 'notes', label: '核心优劣势与谈判要点' },
+      ],
+      options: [
+        { name: '【待填：主推/首选楼宇】', recommended: true, values: { rent: '【待填】', vacancy: '【待填】', availableArea: '【待填】', grade: '超甲级', notes: '核心性价比与区位均衡，建议优先推进' } },
+        { name: '【待填：同圈对标楼宇 A】', values: { rent: '【待填】', vacancy: '【待填】', availableArea: '【待填】', grade: '超甲级', notes: '新楼品质领先，租金溢价较高' } },
+        { name: '【待填：同圈对标楼宇 B】', values: { rent: '【待填】', vacancy: '【待填】', availableArea: '【待填】', grade: '甲级', notes: '高性价比备选，适合作为谈判锚点' } },
+      ],
     };
     case 'cost-model': return {
       ...base, kind, variant: 'executive-ledger',
-      assumptions: { areaSqm: 900, termMonths: 36, fitOutPerSqm: 0, depositMonths: 3 },
-      candidates: ['方案一', '方案二'].map(buildingName => ({
-        buildingName, submarket: '—', quoteRentPerSqmDay: 0, managementFeePerSqmMonth: 0, rentFreeMonths: 0, annualEscalationPct: 0,
-      })),
+      assumptions: { areaSqm: 2500, termMonths: 36, fitOutPerSqm: 1200, depositMonths: 3 },
+      candidates: [
+        { buildingName: '首选核心楼宇', submarket: 'CBD', quoteRentPerSqmDay: 8.5, managementFeePerSqmMonth: 38, rentFreeMonths: 4, annualEscalationPct: 3 },
+        { buildingName: '高性价比备选', submarket: '望京-酒仙桥', quoteRentPerSqmDay: 6.5, managementFeePerSqmMonth: 32, rentFreeMonths: 5, annualEscalationPct: 3 },
+      ],
     };
     case 'timeline': return {
       ...base, kind, variant: 'milestone-track',
-      milestones: [{ period: '第 1 周', ...note }, { period: '第 2 周', ...note }],
+      milestones: [
+        { period: '第 1 阶段 · 第 1–2 周', heading: '需求/定位对齐与底表核验', body: '锁定目标客群或候选短名单，核对可租连层、预算边界与统一对外口径。' },
+        { period: '第 2 阶段 · 第 3–6 周', heading: '实地踏勘与多线触达比选', body: '组织高转化带看与现场复尺，收集书面报价或客户反馈并输出对比测算。' },
+        { period: '第 3 阶段 · 第 7–10 周', heading: '核心商务谈判与条款锁定', body: '围绕免租期、定制交付与递增条款多轮博弈，推进 LOI 签署与内部审批。' },
+        { period: '第 4 阶段 · 第 11–16 周', heading: '正式签约与交付落地复盘', body: '完成租约签署、进场装修或楼层销控更新，建立阶段 KPI 达标检核机制。' },
+      ],
     };
-    case 'freeform': return { ...base, kind, variant: 'gallery-strip', sections: [note, { ...note }] };
+    case 'freeform': return {
+      ...base, kind, variant: 'gallery-strip',
+      sections: [
+        { heading: '核心洞察与背景梳理', body: '提炼来自正式研究报告或项目尽调的关键判断，用一句话明确对本项目的业务含义。【待填：核心发现】' },
+        { heading: '落地建议与待核验项', body: '结合当期市场供需节奏，列出下一步须由业主/客户确认的重点事项与时间窗口。【待填：行动建议】' },
+      ],
+      images: [pitchPhotos.facade, pitchPhotos.lobby],
+    };
     case 'chapter-divider': return {
-      ...base, kind, variant: 'dark-split', chapter: 1, verdict: '填写本章主张', agenda: ['填写下一步关注重点'],
+      ...base, kind, variant: 'dark-split', chapter: 1,
+      verdict: '用一句话概括本章节的核心商业结论与决策方向。【待填：本章核心主张】',
+      agenda: ['核对真实市场与项目数据基准', '拆解核心差异化策略与分层方案', '明确下一阶段落地排期与责任人'],
     };
     case 'kpi-showcase': return {
-      ...base, kind, variant: 'hero-four-up', conclusion: '填写指标结论',
-      metrics: ['面积', '租期', '月度预算', '交付日期'].map(label => ({ label, value: '—' })),
+      ...base, kind, variant: 'hero-four-up',
+      conclusion: '围绕租金、空置、体量与去化/预算四项核心指标建立量化决策基线。【待填：指标核心结论】',
+      metrics: [
+        { label: '目标面积 / 体量', value: '【待填：㎡】', detail: '可租或需求面积' },
+        { label: '当期净有效租金', value: '【待填：元】', detail: '元/㎡/月 · 正式口径' },
+        { label: '当期空置率', value: '【待填：%】', detail: '对标商圈均值' },
+        { label: '计划周期 / 节点', value: '【待填：个月】', detail: '去化或迁入窗口' },
+      ],
     };
     case 'property-gallery': return {
-      ...base, kind, variant: 'three-up-cards', properties: ['楼宇一', '楼宇二', '楼宇三'].map((name, i) => ({
-        name, recommended: i === 0, image: pitchMediaCatalog[i], facts: [{ label: '商圈', value: '—' }, { label: '面积', value: '—' }],
+      ...base, kind, variant: 'three-up-cards',
+      properties: ['核心首选楼宇', '同圈品质对标', '高性价比备选'].map((name, i) => ({
+        name, recommended: i === 0, image: pitchMediaCatalog[i],
+        facts: [
+          { label: '所在商圈', value: i === 2 ? '望京 / 燕莎' : '北京 CBD' },
+          { label: '净有效租金', value: '【待填：元/㎡/月】' },
+          { label: '空置与可租', value: '【待填：% · ㎡】' },
+        ],
       })),
     };
     case 'decision-matrix': return {
-      ...base, kind, variant: 'three-pillar-verdict', conclusion: '填写优先推进的方向',
-      pillars: decisionPillars(), matrix: decisionScores(),
+      ...base, kind, variant: 'three-pillar-verdict',
+      conclusion: '综合区位能级、空间效率与全周期净成本，建议优先推进核心方案并同步保留备选谈判锚点。',
+      pillars: [
+        { heading: '核心优势与匹配度', body: '区位昭示性、轨道可达性与标准层效率高度契合总部级办公与客户接待需求。' },
+        { heading: '关键风控与短板对冲', body: '前置核验楼龄机电维护、原址恢复责任或新楼竞品分流风险，提前预案对冲。' },
+        { heading: '谈判抓手与落地条件', body: '以多楼比价或分层激励包锁定免租期、定制交付与优先扩租权。【待填：目标条件】' },
+      ],
+      matrix: decisionScores(),
     };
   }
 }

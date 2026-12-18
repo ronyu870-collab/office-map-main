@@ -165,15 +165,16 @@ export function siteSelectionPages(plan: PitchOutlinePlan): PitchOutlinePlan {
     const period = plan.marketSnapshot?.quarterLabel ?? '';
     const project = plan.candidates[0];
     if (landlord) {
-      add('spotlight', project.name + '的定位与可租条件', 'Property positioning', { buildingId: project.id });
-      topic('tenants', '按扩租和搬迁需求筛选目标客户', 'Target occupiers');
-      chart('vacancy', project.submarket + ' 空置率与去化压力', 'Vacancy in the local market');
-      if (plan.candidates.length > 1) add('comparison', '同商圈竞品租金与空置率', 'Comparable properties');
-      chart('rent', project.submarket + ' 的租金变化', 'Submarket rent trends');
-      topic('pricing', '租金与免租期分开谈', 'Rent and incentives');
-      if (slots.length >= 8) topic('channels', '从渠道邀约到现场看房', 'Broker and direct outreach');
-      if (slots.length >= 9) topic('pipeline', '按客户进度调整去化安排', 'Leasing pipeline');
-      add('timeline', '高力团队的招商执行计划', 'Leasing delivery plan');
+      const sixMo = /6\s*个月|六个月|半年/.test(plan.prompt);
+      add('project-highlights', project.name + '的定位诊断与可租条件', 'Property positioning & leasing diagnosis', { buildingId: project.id, variant: 'hero-pillars' });
+      add('scenario-options', '主力客群画像与差异化切入策略', 'Target occupier segments & pitch angles', { businessTopic: 'tenants', variant: 'three-columns' });
+      chart('vacancy', project.submarket + ' 空置率走势与项目去化压力', 'Submarket vacancy & absorption pressure');
+      if (plan.candidates.length > 1) add('comparison', '同商圈核心竞品租金与空置率横向对标', 'Comparable peer benchmark');
+      chart('rent', project.submarket + ' 净有效租金走势与筑底信号', 'Submarket effective rent trend');
+      add('scenario-options', '分层定价与激励组合：稳面价 × 促去化', 'Tiered pricing & incentive strategy', { businessTopic: 'pricing', variant: 'decision-table' });
+      if (slots.length >= 8) add('layered-architecture', '渠道动员、直客狙击与现场带看闭环', 'Broker activation & VIP tour SOP', { businessTopic: 'channels', variant: 'layer-stack' });
+      if (slots.length >= 9) add('funnel-stages', '五级客户漏斗管控与周度转化机制', 'Five-stage leasing conversion funnel', { businessTopic: 'pipeline', variant: 'stage-taper' });
+      add('workstream-roadmap', sixMo ? '高力团队 6 个月并行协同招商路线图' : '高力团队招商执行协同路线图', 'Parallel leasing delivery roadmap', { variant: 'swimlane-gantt' });
     } else {
       if (plan.marketSnapshot?.headlineMetrics.length) add('executive-summary', period + ' 北京甲级写字楼市场', 'Beijing office market · ' + period);
       chart('rent', '全市与重点商圈净有效租金走势', 'Effective rent trends');

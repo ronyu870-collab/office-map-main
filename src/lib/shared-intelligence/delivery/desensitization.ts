@@ -53,7 +53,7 @@ const normalize = (key: string) => key.normalize('NFKC').replace(/[\s_.-]/g, '')
 const classifiedScope = /^(?:visibility|visibilityScope|audience|access|classification|edition|scope|sourceScope|permission|sensitivity|disclosure)$/i;
 
 // An access label governs the whole sentence, including any apparently public price.
-const sentenceScope = /仅(?:供|限)?内部|内部(?:资料|使用|参考|专用|查阅|保密|备注|信息|条款|传阅|流转)|[机機]密|绝密|保密(?:资料|报价|文件|信息|内容|条款|价格|底价|(?=[\s,、。;:!?】)\]]|$))|(?:不得|禁止|严禁|不)外传|(?:不得|禁止|严禁|不)(?:对外|对客)(?:披露|公开|提供|分享|转发|传播|分发)|\b(?:confidential|secrets?|internal[\s-]*(?:only|use|notes?|circulation|distribution)|not\s+for\s+(?:(?:external|client)\s+(?:use|distribution)|distribution)|do\s+not\s+(?:disclose|distribute|share))\b/iu;
+const sentenceScope = /仅(?:供|限)?内部|内部(?:资料|使用|参考|专用|查阅|保密|备注|信息|条款|传阅|流转)|[机機]密|绝密|(?:保密(?:资料|报价|文件|信息|内容|条款|价格|底价)|(?<![\p{Script=Han}])保密(?=[\s,、。;:!?】)\]]|$))|(?:不得|禁止|严禁|不)外传|(?:不得|禁止|严禁|不)(?:对外|对客)(?:披露|公开|提供|分享|转发|传播|分发)|\b(?:confidential|secrets?|internal[\s-]*(?:only|use|notes?|circulation|distribution)|not\s+for\s+(?:(?:external|client)\s+(?:use|distribution)|distribution)|do\s+not\s+(?:disclose|distribute|share))\b/iu;
 const hanSpacing = /(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu;
 function plainClientCopy(normalized: string) {
   return normalized.replace(/[\p{Cf}*_~\x60\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f]/gu, '').replace(hanSpacing, '');

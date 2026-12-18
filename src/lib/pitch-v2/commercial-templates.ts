@@ -25,14 +25,21 @@ export function createCommercialTemplate(kind: CommercialKind, id: string, title
     case 'stacking-plan':
       return { ...base, kind, variant: 'vertical', floors: [], specs: [], delivery: { label: '交付窗口', value: '待业主书面确认' } };
     case 'credentials-team':
-      return { ...base, kind, variant: 'method-team', team: [], commitment: { label: '交付承诺', value: '逐周同步事项与交付节点' }, method: [
+      return { ...base, kind, variant: 'method-team', team: [
+        { name: '【待填：项目总负责人】', role: '董事 · 单一接口（SPOC）', experience: '统筹高层沟通、核心谈判与阶段 KPI 交付' },
+        { name: '【待填：执行顾问】', role: '副董事 / 高级经理', experience: '牵头市场扫描、带看组织、比价测算与周度复盘' },
+      ], commitment: { label: '交付承诺', value: '逐周同步漏斗进展、竞品动态与关键里程碑节点' }, method: [
         { heading: '明确需求', body: '对齐面积、预算、交付与客户动线' },
         { heading: '筛选核验', body: '核对可租、通勤与技术条件' },
         { heading: '比价谈判', body: '统一测算租金、装修与免租' },
         { heading: '推进交付', body: '倒排审批、装修与迁入节点' },
       ] };
     case 'closing-contact':
-      return { ...base, kind, variant: 'contact', contacts: [], message: '欢迎与顾问团队联系' };
+      return { ...base, kind, variant: 'contact', contacts: [
+        { label: '第 1 周启动动作', value: '对齐楼层销控、定价策略或首轮带看日程' },
+        { label: '高力专属服务团队', value: '北京办公楼服务部 · 【待填：项目负责人姓名/职务】' },
+        { label: '下次评审日程', value: '【待填：对接人及下阶段汇报时间】' },
+      ], message: '期待与贵司携手推进下一阶段工作落地。' };
   }
 }
 

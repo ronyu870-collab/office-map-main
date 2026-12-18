@@ -519,10 +519,10 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const dateLine = document ? '' : slide.subtitle ?? '';
         if (secondMeta) {
           const halfW = Math.floor((copyW - 12) / 2);
-          write(leftMeta, { x: 40, y: 448, w: halfW, h: 24 }, 14, fg, true);
-          write(secondMeta, { x: 40 + halfW + 12, y: 448, w: halfW, h: 24 }, 14, fg, true, 'right');
+          write(leftMeta, { x: 40, y: 448, w: halfW, h: 24 }, 13, fg, true, 'left', false, true, 10);
+          write(secondMeta, { x: 40 + halfW + 12, y: 448, w: halfW, h: 24 }, 13, fg, true, 'right', false, true, 10);
         } else {
-          write(leftMeta, { x: 40, y: 448, w: copyW, h: 24 }, 14, fg, true);
+          write(leftMeta, { x: 40, y: 448, w: copyW, h: 24 }, 14, fg, true, 'left', false, true, 11);
         }
         if (dateLine) write(dateLine, { x: 40, y: 478, w: copyW - 180, h: 24 }, 14, subColor);
         write(COLLIERS_TAGLINE, { x: split - 40 - 176, y: 478, w: 176, h: 24 }, 14, subColor, false, 'right');
@@ -960,10 +960,23 @@ export function layoutPitchPage(deck: PitchDeck, slide: PitchSlide, pageIndex: n
         const frame = { x: 0, y: 0, w: width, h: pitchCanvas.height };
         fill(frame, darkSurface, { shape: 'rectangle' });
         photo(shellImage ?? colliersDefaultMedia('closing-signature'), frame, darkSurface, darkSurface, 'horizontal', colliersSignatureShade);
-        officialBadge(52, 146, 38);
-        write(COLLIERS_TAGLINE, { x: 52, y: 206, w: 560, h: 52 }, 38, darkInk, false);
-        write(slide.title, { x: 52, y: 268, w: 500, h: 34 }, 18, darkInk, true);
-        if (slide.message) write(slide.message, { x: 52, y: 306, w: 480, h: 46 }, 14, darkMuted);
+        const contacts = slide.contacts.slice(0, 3);
+        const hasContacts = contacts.length > 0;
+        officialBadge(52, hasContacts ? 76 : 146, 38);
+        write(COLLIERS_TAGLINE, { x: 52, y: hasContacts ? 132 : 206, w: 560, h: 52 }, 38, darkInk, false);
+        write(slide.title, { x: 52, y: hasContacts ? 192 : 268, w: 520, h: 34 }, 18, darkInk, true);
+        if (slide.message) write(slide.message, { x: 52, y: hasContacts ? 230 : 306, w: 560, h: 46 }, 14, darkMuted);
+        if (hasContacts) {
+          const gap = 18;
+          const colW = (width - 104 - gap * (contacts.length - 1)) / contacts.length;
+          contacts.forEach((item, i) => {
+            const cx = 52 + i * (colW + gap);
+            const cy = 324;
+            rule(cx, cy, colW, i === 0 ? accent : darkLine, i === 0 ? 1.5 : 0.75);
+            write(item.label, { x: cx, y: cy + 12, w: colW, h: 24 }, 14, darkInk, true);
+            write(item.value, { x: cx, y: cy + 40, w: colW, h: 86 }, 14, darkMuted);
+          });
+        }
         rule(52, 474, width - 104, darkLine, .75);
         write(COLLIERS_WEBSITE, { x: 52, y: 486, w: 240, h: 22 }, 14, darkMuted);
         write(tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`), { x: width - 340, y: 486, w: 288, h: 22 }, 14, darkMuted, false, 'right');

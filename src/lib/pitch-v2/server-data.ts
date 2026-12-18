@@ -538,7 +538,11 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
         const rawRows = result.table.rows.flatMap(({ cells }) => {
           const label = cellText(cells.topic), rawValue = cellText(cells.finding), report = cellText(cells.report);
           if (!label || !rawValue || !report) return [];
-          const value = rawValue.replace(/(?:、|^)未出售(?=、|$)/g, '').replace(/^[、；;\s]+|[、；;\s]+$/g, '').replace(/、{2,}/g, '、');
+          const value = rawValue
+            .replace(/(?:按报告(?:区位图|示意图|地图)重绘[，,、；;]?\s*)?(?:地块位置(?:仅)?为示意[。.;；]?\s*)/g, '')
+            .replace(/(?:、|^)未出售(?=、|$)/g, '')
+            .replace(/^[、；;\s]+|[、；;\s]+$/g, '')
+            .replace(/、{2,}/g, '、');
           if (!value) return [];
           const pages = [...new Set([...(cellText(cells.citation) ?? '').matchAll(/(?:^|[^A-Z])P0*(\d+)\/S\d+/g)]
             .map(([, page]) => page))];
@@ -551,10 +555,12 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
         const rankedRows = requestedDistricts.length ? (() => {
           const score = (row: typeof rawRows[number]) => {
             const hay = `${row.label} ${row.value}`;
-            if (requestedDistricts.some(tag => new RegExp(tag, 'i').test(hay))) return 3;
+            const isMapRoster = /代表项目|区位图|项目清单/.test(row.label);
+            const isSubstantive = /供应|净吸纳|空置|租金|需求|趋势|成交|ESG|绿色|展望/i.test(hay);
+            if (requestedDistricts.some(tag => new RegExp(tag, 'i').test(hay))) return isSubstantive ? 4 : isMapRoster ? 2 : 3;
             const otherDistrict = districtTags.some(tag => !requestedDistricts.includes(tag) && new RegExp(tag, 'i').test(row.label));
             if (otherDistrict) return -1;
-            return /全市|北京|甲级|租户|空置|租金|需求|ESG|绿色/i.test(hay) ? 2 : 1;
+            return isSubstantive ? 3 : /全市|北京|甲级|租户/i.test(hay) ? 2 : 1;
           };
           const filtered = rawRows.filter(row => score(row) >= 1).sort((a, b) => score(b) - score(a));
           return filtered.length ? filtered : rawRows;
