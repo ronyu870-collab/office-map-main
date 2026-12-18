@@ -738,10 +738,13 @@ async function exportEvidenceFile(data: RequestContext) {
       };
       const firstNarrativeHeading = includeNarrative
         ? assistantProse.split('\n').map(l => l.trim()).find(Boolean)
-            ?.match(/^(?:#{1,3}\s+(.+)|\*\*([^*\n]{6,42})\*\*)$/)
+            ?.match(/^(?:#{1,3}\s+(.+)|\*\*([^*\n]{6,52})\*\*)$/)
         : undefined;
-      const extractedTitle = (firstNarrativeHeading?.[1] ?? firstNarrativeHeading?.[2])?.replace(/\*\*/g, '').trim();
-      const validExtractedTitle = extractedTitle && extractedTitle.length >= 6 && extractedTitle.length <= 36
+      const extractedTitle = (firstNarrativeHeading?.[1] ?? firstNarrativeHeading?.[2])
+        ?.replace(/\*\*/g, '')
+        .replace(/[（(](?:顾问备忘录|简报|精简版|正式版|对客版)[）)]\s*$/, '')
+        .trim();
+      const validExtractedTitle = extractedTitle && extractedTitle.length >= 6 && extractedTitle.length <= 44
         && !/^(?:核心结论|结论|摘要|Summary|Executive Summary)$/i.test(extractedTitle)
         ? extractedTitle : undefined;
       const heading = validExtractedTitle

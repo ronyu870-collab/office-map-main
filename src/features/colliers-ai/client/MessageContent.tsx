@@ -238,9 +238,17 @@ export function MessageContent({ message, suggestions, conversationId, streaming
         if (out.status !== 'ok') return [];
         const list = out.charts?.length ? out.charts : out.chart ? [out.chart] : [];
         const ref = !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(out) : undefined;
-        return list.map((chart, index) => ({ chart, ref, chartIndex: index, english: out.chartLanguage === 'en' }));
+        // Prefer full-coverage charts (unknownCount === 0) and core economic metrics over partial hardware charts.
+        const indexed = list.map((chart, index) => ({ chart, ref, chartIndex: index, english: out.chartLanguage === 'en' }));
+        indexed.sort((a, b) => {
+          const aMissing = (a.chart.unknownCount ?? 0) > 0 ? 1 : 0;
+          const bMissing = (b.chart.unknownCount ?? 0) > 0 ? 1 : 0;
+          if (aMissing !== bMissing) return aMissing - bMissing;
+          return a.chartIndex - b.chartIndex;
+        });
+        return indexed;
       }).filter((entry, idx, arr) => arr.findIndex(other => other.chart.title === entry.chart.title && other.chart.yLabel === entry.chart.yLabel) === idx)
-        .slice(0, 6)
+        .slice(0, 4)
     : [];
   const featuredCharts = featuredChartEntries.map(entry => entry.chart);
   const featuredChartDownload = featuredChartEntries.some(entry => Boolean(entry.ref))

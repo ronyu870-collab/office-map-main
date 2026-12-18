@@ -653,4 +653,42 @@ it('renders an illustrated multi-submarket trend advisory brief with AI viewpoin
     extraCharts: [vacancyChart],
   });
   if (dir) await writeFile(dir + '/trend-advisory-chrome.pdf', chromePdf);
+
+  // Verify H1-title + inline "核心结论：" memo does not duplicate the title, drop into auto-summary fallback,
+  // leave an orphan stripped-table heading, or promote bold thesis sentences into section dividers.
+  const realisticMemo = [
+    '# 北京四个甲级商务片区 2025Q4–2026Q3 走势与租户抄底策略（顾问备忘录）',
+    '',
+    '**核心结论**：去化势头最猛的是亚奥——空置率四个季度累计下降约 10.6 个百分点，最适合租户趁现在抄底的也是亚奥。',
+    '',
+    '## 一、租金与空置率走势速览',
+    '| 片区 | 指标 | 2025Q4 | 2026Q3 |',
+    '| --- | --- | --- | --- |',
+    '| 亚奥 | 净有效租金 | 200.01 | 183.89 |',
+    '口径提示：2026Q3 为部分样本，跨季读数宜作趋势参考。',
+    '',
+    '## 二、谁的去化势头最好',
+    '**亚奥第一，望京第二，燕莎最弱。**',
+    '- **亚奥**：空置率从 36.69% 压到 26.10%，累计去化 10.59 个百分点。',
+    '- **望京—酒仙桥**：空置率小幅降至 16.45%，去化稳健。',
+    '',
+    '## 三、3 条可落地谈判策略',
+    '**策略一：以亚奥为主战场，用望京做跨片区压价杠杆。**',
+    '谈判主攻亚奥，报价直接锚在 183.89 元/㎡/月以下。',
+  ].join('\n');
+  const realisticHtml = await briefPdfHtml(trendResult, '北京四个甲级商务片区 2025Q4–2026Q3 走势与租户抄底策略', realisticMemo, rentChart, 'client', false, false, {
+    includeNarrative: true,
+    extraCharts: [vacancyChart],
+  });
+  expect(realisticHtml.layout.lead).toContain('去化势头最猛的是亚奥');
+  expect(realisticHtml.layout.advisorySections.map(s => s.heading)).toEqual(['二、谁的去化势头最好', '三、3 条可落地谈判策略']);
+  expect(realisticHtml.html).not.toContain('一、租金与空置率走势速览');
+  expect(realisticHtml.html).not.toContain('<div class="advisory-h"><i></i>亚奥第一');
+  if (dir) {
+    const realisticPdf = await briefPdf(trendResult, '北京四个甲级商务片区 2025Q4–2026Q3 走势与租户抄底策略', realisticMemo, rentChart, 'client', false, false, false, {
+      includeNarrative: true,
+      extraCharts: [vacancyChart],
+    });
+    await writeFile(dir + '/realistic-advisory-chrome.pdf', realisticPdf);
+  }
 });
