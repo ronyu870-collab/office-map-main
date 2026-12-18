@@ -1,3 +1,9 @@
+# 未发布 — 12 月 18 日地图子市场真实楼宇实景图恢复、全站极简作者超链接署名与楼宇详情页视觉重构
+
+- 新增[楼宇照片极简署名解析](src/lib/building-photos/attribution.ts)与[署名组件](src/components/ui/PhotoCreditLine.tsx)，全站统一将开源许可及来源照片署名精简为单行柔和超链接（作者名直绑原图来源、CC 协议名直绑许可页，去除冗余平台名、前缀与重复字样），覆盖[地图楼宇图集](src/services/map/buildingPhotoGallery.ts)、[子市场代表性楼宇](src/app/map/components/SubmarketRepresentativeProjects.tsx)、[楼宇对比页](src/app/compare/BuildingCompareWorkspace.tsx)与[楼宇资产档案页](src/app/research/buildings/[id]/BuildingAssetDossier.tsx)。
+- [子市场代表性楼宇](src/app/map/components/SubmarketRepresentativeProjects.tsx)放开带署名/许可真实楼宇实景图展示（恢复五矿广场等 27 栋已有实景照楼宇）；同步在[媒体图库目录](src/lib/media-library/catalog.ts)补齐「东城商务区 ↔ 东二环-东直门」别名并在[市场参考图选择](src/lib/media-library/market-reference.ts)增加轮换去重，解决无实景图楼宇全撞同一张默认大堂图的问题。
+- [地图楼宇详情抽屉](src/app/map/components/WorkspaceBuildingDetail.tsx)与[专属样式](src/app/map/components/workspace-building-detail.css)全面升级为高对比建筑画册细线布局（三栏指标带、底线页签、16:10 满幅实景图、清晰描边操作按钮与左右对齐属性行），同步将「销控与佣金」调整为「销控」并在[销控面板](src/app/map/components/sales-materials/SalesMaterialsPanel.tsx)默认隐藏佣金政策（保留底层能力供后续独立建页）。
+
 # 未发布 — 12 月 17 日 PPT Studio 大纲生成防超时提速、10 套高颜值商业模板画廊与 32 种高级版式全面恢复
 
 - [模型调用层](src/lib/pitch-v2/http.ts)与[大纲规划接口](src/app/api/intelligence/pitch/v2/plan/route.ts)根治长需求生成大纲 120 秒超时卡死：将前置结构化拆解与只读检索切换为快速通道并设置严格步进预算，大纲编排单次生成限流 45 秒并在服务端配置 75 秒柔性超时兜底，确保复杂选址需求也能稳定秒级出大纲。
