@@ -1457,4 +1457,22 @@ describe('P2 business tools: expanded search, deterministic lease economics, and
     await expect(call('read_knowledge_passage', { documentId: outsideDoc.documentId, chunkId: outsideDoc.chunkId }))
       .resolves.toMatchObject({ status: 'error', code: 'FORBIDDEN' });
   });
+
+  it('automatically falls back to the latest available formal quarter when an explicitly requested quarter has no data', async () => {
+    const { call, settings } = toolsFixture();
+    settings.missingMetricPeriod = q3;
+    const metricsOut = await call('query_market_metrics', { period: q3, metric: 'rent', submarkets: ['CBD'] });
+    expect(metricsOut).toMatchObject({
+      status: 'ok',
+      table: { rows: [expect.objectContaining({ cells: expect.objectContaining({ value: expect.objectContaining({ kind: 'number' }) }) })] },
+    });
+    expect(metricsOut.status === 'ok' ? metricsOut.limitations : []).toEqual(
+      expect.arrayContaining([expect.stringContaining('2026-Q3 在当前范围内暂无正式数据，已自动采用库内最新可用季度 2026-Q2')]),
+    );
+    const searchOut = await call('search_buildings', { period: q3, submarkets: ['CBD'], includeQuarter: true });
+    expect(searchOut).toMatchObject({ status: 'ok' });
+    expect(searchOut.status === 'ok' ? searchOut.limitations : []).toEqual(
+      expect.arrayContaining([expect.stringContaining('2026-Q3 在当前范围内暂无正式数据，已自动采用库内最新可用季度 2026-Q2')]),
+    );
+  });
 });

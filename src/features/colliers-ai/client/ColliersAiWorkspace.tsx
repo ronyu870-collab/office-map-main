@@ -1,7 +1,7 @@
 'use client';
 
 import { useChat } from '@ai-sdk/react';
-import { generateId, type UIMessage } from 'ai';
+import { generateId, isTextUIPart, type UIMessage } from 'ai';
 import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Pencil, Plus, Search, Square, Trash2, X } from 'lucide-react';
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
@@ -424,7 +424,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
     if (!canSubmit || !text || composing.current || (isFollowUp && (!active || draft.pending))) return;
     const controller = begin('chat');
     if (!controller) return;
-    setUnconfirmed(null);
+    if (!draft.pending) setUnconfirmed(null);
     pendingAutoSubmit.current = false;
     const { signal } = controller;
     let thread = active;
@@ -458,12 +458,19 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
         if (error instanceof ColliersAiClientError || errorCode(error)) throw error;
         throw new ColliersAiClientError('未收到回答保存确认。', 503, 'DISCONNECTED');
       }
-      if (operation.current === controller) updateTitle(target.reference.id, confirmation.title);
+      if (operation.current === controller) {
+        setUnconfirmed(null);
+        updateTitle(target.reference.id, confirmation.title);
+      }
     }
     async function sendOrRecover(target: ActiveConversation, questionId: string) {
       try { await sendTurn(target, questionId); }
       catch (error) {
         signal.throwIfAborted();
+        const partial = target.takeUnconfirmedAssistant();
+        if (partial && operation.current === controller) {
+          setUnconfirmed({ conversationId: target.reference.id, assistant: partial, stopped: false });
+        }
         if (operation.current !== controller || retryMessageIdFromConflict(error)
           || !['CONFLICT', 'DISCONNECTED', 'TIMEOUT', 'TURN_CONFIRMATION_PENDING'].includes(errorCode(error) ?? '')) throw error;
         let failure = error;
@@ -471,7 +478,10 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
           signal.throwIfAborted();
           if (operation.current !== controller) throw failure;
           try {
-            if (await reconcile(target, questionId)) return;
+            if (await reconcile(target, questionId)) {
+              if (operation.current === controller) setUnconfirmed(null);
+              return;
+            }
           } catch (recoveryError) {
             if (!['CONFLICT', 'DISCONNECTED', 'TIMEOUT'].includes(errorCode(recoveryError) ?? '')) throw recoveryError;
             failure = recoveryError;
@@ -499,6 +509,7 @@ function Workspace({ onAccessError, draftScope, identity, modelAvailable, briefI
       } else if (draft.pending) {
         // A disconnect can happen after the server saves the answer. Recover the saved turn before trying again.
         if (await reconcile(thread, draft.pending.id)) {
+          if (operation.current === controller) setUnconfirmed(null);
           updateDraft(thread.reference.id, { text: '', buildingSelection: selection });
           return;
         }
@@ -1099,6 +1110,9 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
   }, [messages, streaming, unconfirmed]);
 
   const recent = messages.at(-1);
+  const recentHasLiveText = streaming && recent?.role === 'assistant'
+    && recent.parts.some(part => isTextUIPart(part) && part.text.trim().length > 0);
+  const showUnconfirmed = !!unconfirmed && !recentHasLiveText;
   const suggestions = onFollowUp && !streaming && !unconfirmed && status === 'ready' ? followUps(recent, revokedDocuments, mapBuildingCount) : [];
   return <div className={styles.scroll} ref={scroll} onScroll={event => {
     const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
@@ -1112,13 +1126,15 @@ function Transcript({ active, streaming, onAccessError, mapBuildingCount, onFoll
         confirmed={active.isConfirmed(messages[index - 1]?.id)}
         streaming={streaming && recent?.id === message.id} onAccessError={onAccessError}
         revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAskFollowUp={onAskFollowUp} />)}
-      {unconfirmed && !streaming && <section className={styles.unconfirmedTurn} aria-label="未保存的回答内容">
+      {showUnconfirmed && <section className={styles.unconfirmedTurn} aria-label="未保存的回答内容">
         <div className={styles.unconfirmedBar}>
-          <span>{unconfirmed.stopped ? '已停止生成 · 尚未收到保存确认，以下已生成内容暂留在当前页面' : '尚未收到保存确认 · 以下已生成内容暂留在当前页面'}</span>
-          <div className={styles.actions}>
+          <span>{streaming
+            ? '正在核实保存状态 · 已生成内容暂留在此，不会丢失'
+            : unconfirmed.stopped ? '已停止生成 · 尚未收到保存确认，以下已生成内容暂留在当前页面' : '尚未收到保存确认 · 以下已生成内容暂留在当前页面'}</span>
+          {!streaming && <div className={styles.actions}>
             {onRetryUnconfirmed && <button type="button" onClick={onRetryUnconfirmed}>核实并重试</button>}
             {onDismissUnconfirmed && <button type="button" onClick={onDismissUnconfirmed}>移除暂存内容</button>}
-          </div>
+          </div>}
         </div>
         <MessageContent message={unconfirmed.assistant} conversationId={active.reference.id}
           confirmed={false} unconfirmed streaming={false} onAccessError={onAccessError}

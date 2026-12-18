@@ -566,3 +566,30 @@ it('checks the role, budget and emergency stop before creating an AI or PPT mode
     expect(controlledSdkModel({ ...args, workload, control: { ...control, permission_context: permissionFixture('editor', true) } }).model).toBeDefined();
   }
 });
+
+it('grants deep chat the 110s deep deployment timeout and disables thinking cleanly when step overrides reasoningEffort to none', async () => {
+  const db = fixture();
+  const actor = identity();
+  const control = await readModelControl(db.client, actor, signal);
+  const bodies: Array<{ thinking: unknown; reasoning_effort?: string }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return modelResponse();
+  }));
+  const runtime = controlledSdkModel({
+    client: db.client, identity: actor, requestId, classification: 'internal', control, signal,
+    complexity: { mode: 'deep', reasoningEffort: 'high' }, checkAuthority: async () => undefined,
+  });
+  expect(runtime.timeout).toBe(110_000);
+  const response = streamText({
+    model: runtime.model,
+    providerOptions: { deepseek: { reasoningEffort: 'none' } },
+    maxOutputTokens: runtime.maxOutputTokens,
+    maxRetries: 0,
+    prompt: '快速分派工具',
+  });
+  expect(await response.text).toBe('结果');
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0].thinking).toEqual({ type: 'disabled' });
+  expect(bodies[0].reasoning_effort).toBeUndefined();
+});

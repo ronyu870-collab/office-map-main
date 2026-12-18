@@ -307,7 +307,17 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
         const latest = await checkDeletion([filename, originalTitlePath]);
         const version = await latestVersion(id);
         const heading = version ? await versionedTitle(id, version) : { title: await readOriginalTitle(prefix, latest, createdAt, turn) };
-        await updateIndex(id, { id, createdAt, ...heading }).catch(() => undefined);
+        // Bound non-authoritative index cache update so a slow index write never delays turn confirmation.
+        // list() automatically reconciles stale indexes from authoritative turn/title objects.
+        let indexTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            updateIndex(id, { id, createdAt, ...heading }).catch(() => undefined),
+            new Promise<void>(resolve => { indexTimer = setTimeout(resolve, 2500); }),
+          ]);
+        } finally {
+          clearTimeout(indexTimer);
+        }
         return heading.title;
       });
     },

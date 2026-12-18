@@ -45,7 +45,9 @@ import { InvalidBriefImage, readBriefImage, recognizeBriefImage } from './briefI
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
 const REQUEST_BODY_TIMEOUT_MS = 15_000;
-const GENERATION_DEADLINE_MS = 195_000;
+const GENERATION_DEADLINE_MS = 245_000;
+const STREAM_CHUNK_TIMEOUT_MS = 55_000;
+const TOOL_EXECUTION_TIMEOUT_MS = 45_000;
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: privateHeaders });
 class ReplayedTurn extends ColliersError {
   constructor(readonly retryMessageId?: string) { super('CONFLICT'); }
@@ -412,13 +414,23 @@ export const chat = withAiRequest(async data => {
     const system = buildColliersAiSystemPrompt(queryText, english) + (selection
       ? '\n范围已绑定到地图选区。楼宇 ID 由服务端填写，同主题追问用 inherit: true 继承筛选条件。'
       : workingState ? '\n近期工作状态（历史数据，引用和数值应重新查证）\n' + JSON.stringify(workingState) : '');
-    // Leave time for onEnd to archive and confirm the turn and for the trace to finish.
+    // Leave ample room inside maxDuration=300 for onEnd persistence and audit.
     const totalMs = Math.floor(GENERATION_DEADLINE_MS - (performance.now() - data.startedAt));
     if (totalMs <= 0) throw new ColliersError('TIMEOUT');
+    // Modern streaming liveness timeouts: detect silent/hung upstreams via firstChunkMs + chunkMs
+    // without assassinating an actively streaming long consulting memo mid-sentence via stepMs.
+    const timeoutConfig = runtime.timeout < 30_000
+      ? { totalMs, stepMs: runtime.timeout }
+      : {
+          totalMs,
+          firstChunkMs: runtime.timeout,
+          chunkMs: Math.min(runtime.timeout, STREAM_CHUNK_TIMEOUT_MS),
+          toolMs: Math.min(runtime.timeout, TOOL_EXECUTION_TIMEOUT_MS),
+        };
     const response = streamText({
       model: runtime.model, providerOptions: runtime.providerOptions, tools, messages, system,
       maxRetries: 0, maxOutputTokens: runtime.maxOutputTokens, stopWhen: isStepCount(runtime.maxSteps), toolCallConcurrency: 4,
-      abortSignal: request.signal, timeout: { totalMs, stepMs: runtime.timeout },
+      abortSignal: request.signal, timeout: timeoutConfig,
       prepareStep: ({ stepNumber, steps }) => {
         if (mapAction) return stepNumber === 0 && !disabledTools.has('query_map_selection') && !disabledTools.has('find_buildings_and_vacancies')
           ? { activeTools: ['find_buildings_and_vacancies'], toolChoice: { type: 'tool', toolName: 'find_buildings_and_vacancies' } }
@@ -426,19 +438,23 @@ export const chat = withAiRequest(async data => {
         const currentScope = !selection && state !== priorState ? workingScope(state) : undefined;
         const invalidInput = steps.at(-1)?.toolCalls.some(call => call.invalid);
         const scopedTools = Object.keys(tools) as (keyof typeof tools)[];
-        const activeTools = scopedTools?.filter(name => !disabledTools.has(name));
         const elapsedMs = performance.now() - data.startedAt;
+        const mustFinalizeNow = steps.length > 0 && elapsedMs > 155_000;
+        const activeTools = mustFinalizeNow ? [] : scopedTools?.filter(name => !disabledTools.has(name));
         const deepOptions = runtime.providerOptions?.deepseek;
-        const stepProviderOptions = deepOptions?.reasoningEffort === 'high' && (stepNumber === 0 || elapsedMs > 75_000)
-          ? { ...runtime.providerOptions, deepseek: { ...deepOptions, reasoningEffort: 'low' } }
+        // Disable heavy reasoning on Step 0 (pure tool routing) and late wrap-up (>125s) so DeepSeek
+        // dispatches tools in ~2s and streams the final consulting memo without burning budget on extra thinking.
+        const stepProviderOptions = deepOptions?.reasoningEffort === 'high' && (stepNumber === 0 || elapsedMs > 125_000)
+          ? { ...runtime.providerOptions, deepseek: { ...deepOptions, reasoningEffort: 'none' } }
           : undefined;
         return {
           ...(activeTools && { activeTools }),
+          ...(mustFinalizeNow && { toolChoice: 'none' as const }),
           ...(stepProviderOptions && { providerOptions: stepProviderOptions }),
           system: system
             + (currentScope ? '\n本轮最新生效的查询条件（数据）\n' + JSON.stringify(currentScope) : '')
             + (invalidInput ? '\n上一步调用未通过参数校验，请根据工具定义修正后重试。权限拒绝或已查明的资料缺项直接说明。' : '')
-            + (stepNumber >= 4 ? '\n本轮已拿到足够数据，请直接基于已有事实收口成稿，不要继续额外查库。' : ''),
+            + (stepNumber >= 4 || mustFinalizeNow ? '\n本轮已拿到足够数据，请直接基于已有事实收口成稿，不要继续额外查库。' : ''),
         };
       },
       onStepEnd: async ({ usage, finishReason }) => {
@@ -470,13 +486,14 @@ export const chat = withAiRequest(async data => {
           }
           let deliveryIssues: string[] = [];
           try {
-            await runtime.settle();
-            if (isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted') {
+            const incomplete = isAborted || isCancelled || request.signal.aborted || streamFailure || outcome.status === 'failed' || !finishReason || finishReason === 'error' || finishReason === 'interrupted';
+            if (incomplete) {
+              await runtime.settle();
               if (isAborted || isCancelled || request.signal.aborted) await audit.append(requestId, 'cancelled', { status: 'incomplete' });
               else await recordFailure({ status: 'incomplete' });
               return;
             }
-            await checkAuthority(request.signal);
+            await Promise.all([runtime.settle(), checkAuthority(request.signal)]);
             deliveryIssues = checkDeliveryConsistency(responseMessage.parts.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n'),
               { sources: [...sourceNames], permissionDenied, conflicting });
             savedTitle = await store.append(history.conversation.id, history.turns.length, {

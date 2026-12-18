@@ -1,3 +1,9 @@
+# 未发布 — 12 月 18 日 Colliers AI 流式稳定性架构重构、零内容丢失保护与最新可用季度自动补位
+
+- **流式超时与推理速度架构升级**：[模型路由](src/lib/shared-intelligence/models/service.ts)、[DeepSeek 适配层](src/lib/shared-intelligence/models/sdk.ts)、[对话流式引擎](src/features/colliers-ai/server/http.ts)与[会话持久化](src/features/colliers-ai/server/conversations.ts)协同重构——将深度对话按真正活跃流式心跳治理（以 `firstChunkMs` + `chunkMs` 55s + `toolMs` 45s + `totalMs` 245s 替代原先 90s 单步硬杀 `stepMs`，彻底解决长篇顾问备忘录在最后一段正在流畅输出时被掐断的问题）；修复 `reasoningEffort` 降档未真正关闭 DeepSeek 思考的问题，首轮工具分派与后程收口自动关闭冗余思考以提速 30–40 秒；后置落盘并行结算与鉴权并将非权威索引缓存更新限时 2.5 秒，避免确认回执被慢索引拖死。
+- **前端零闪烁、防内容丢失保护**：[流式客户端](src/features/colliers-ai/client/api.ts)与[AI 工作区](src/features/colliers-ai/client/ColliersAiWorkspace.tsx)放宽流式总窗口至 285s（首包 75s、静默 55s），并在异常触发核实与重试期间立即保留已生成内容于页面可见区域（不再闪白清空），直到新回复真正开始输出或服务端确认恢复后再替换。
+- **最新可用季度自动回退与口径说明**：[业务取数工具](src/features/colliers-ai/server/tools/read.ts)、[多楼对比](src/features/colliers-ai/server/tools/compare.ts)与[顾问提示词](src/features/colliers-ai/server/prompt.ts)在显式指定季度（如最新季度）库内暂无正式样本时自动回退至库内最新可用正式季度（如上季度或上上季度）完成完整分析，并在口径说明中自动标注实际采用的季度。
+
 # 未发布 — 12 月 17 日 PPT Studio 后半程成稿内容深化、画布图片拖拽/上传修复与右侧编辑面板全面重构
 
 - [成稿生成器](src/lib/pitch-v2/generator.ts)与[服务端检索](src/lib/pitch-v2/server-data.ts)全面解决商办提案中后段页面单薄与研报跑题问题：按目标商圈过滤研报检索并清理无效地块占位；市场走势、四象限定位、单楼精讲与区位交通页自动生成 3 条数据驱动洞察；谈判策略扩展为 4 宫格实务条款并防止单条 AI 覆盖；识别 6 个月倒排窗口自动输出 5 阶段路线图；执行摘要结合主备选商圈价差输出建议；封底自动配置行动与顾问服务卡。

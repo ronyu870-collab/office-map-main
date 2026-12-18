@@ -11,9 +11,9 @@ import type { ConversationSummary, EvidenceReference, RestoredConversation } fro
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const BRIEF_IMAGE_TIMEOUT_MS = 45_000;
-const STREAM_FIRST_BYTE_TIMEOUT_MS = 65_000;
-const STREAM_IDLE_TIMEOUT_MS = 45_000;
-const STREAM_TOTAL_TIMEOUT_MS = 230_000;
+const STREAM_FIRST_BYTE_TIMEOUT_MS = 75_000;
+const STREAM_IDLE_TIMEOUT_MS = 55_000;
+const STREAM_TOTAL_TIMEOUT_MS = 285_000;
 
 const disconnectedError = () => new ColliersAiClientError('连接已中断，回答未完整接收。', 503, 'DISCONNECTED');
 
