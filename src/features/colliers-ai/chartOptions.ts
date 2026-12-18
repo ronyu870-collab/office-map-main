@@ -58,9 +58,9 @@ export function barLayout(chart: ResultChart, width: number) {
   const labels = groups.length > 1 ? [...new Set(categories)] : categories;
   const longest = Math.max(1, ...labels.map(label => [...label].reduce((n, ch) => n + (ch.charCodeAt(0) < 128 ? .55 : 1), 0)));
   const horizontal = chart.orientation === 'horizontal' || longest * 15 > (width - 60) / labels.length;
-  const labelWidth = Math.min(longest * 15 + 12, Math.floor(width * .34));
+  const labelWidth = Math.min(longest * 15 + 16, Math.floor(width * .36));
   const lines = Math.min(3, Math.ceil(longest * 15 / Math.max(labelWidth, 1)));
-  const height = horizontal ? Math.max(240, labels.length * Math.max(44, lines * 19 + 8, groups.length * 24 + 12) + 60 + (groups.length > 1 ? 36 : 0)) : undefined;
+  const height = horizontal ? Math.max(240, labels.length * Math.max(46, lines * 20 + 12, groups.length * 24 + 14) + 64 + (groups.length > 1 ? 36 : 0)) : undefined;
   return { groups, labels, horizontal, labelWidth, height };
 }
 
@@ -79,8 +79,10 @@ function barOptions(chart: ResultChart, width: number, textStyle: ChartText, tok
   const category = {
     type: 'category' as const, data: labels, inverse: horizontal,
     axisTick: { show: false }, axisLine: { lineStyle: { color: '#CBD7E0' } },
-    axisLabel: { ...textStyle, color: '#334B5D', width: horizontal ? labelWidth : Math.floor((width - 60) / labels.length),
-      height: 57, lineHeight: 19, overflow: 'breakAll' as const, lineOverflow: 'truncate' as const, interval: 0, hideOverlap: true },
+    axisLabel: horizontal
+      ? { ...textStyle, color: '#334B5D', width: labelWidth, lineHeight: 19, overflow: 'break' as const, interval: 0, hideOverlap: false }
+      : { ...textStyle, color: '#334B5D', width: Math.floor((width - 60) / labels.length),
+          height: 57, lineHeight: 19, overflow: 'break' as const, lineOverflow: 'truncate' as const, interval: 0, hideOverlap: true },
   };
   const value = {
     type: 'value' as const,

@@ -4,6 +4,12 @@
 - [对客脱敏引擎](src/lib/shared-intelligence/delivery/desensitization.ts)与[服务端研报检索](src/lib/pitch-v2/server-data.ts)修复两项线上成稿硬伤：精准收窄独立机密标签正则，彻底消除正常商务短语（如「前期保密 / 交易保密 / 看房保密」）被误遮蔽为 `〔已遮蔽〕` 的问题；清理季度研报中的区位图示意注脚（`按报告区位图重绘，地块位置为示意`），并提升未来供应与供需研判类实质内容的排序权重。
 - [画布文本组件](src/components/pitch-v2/CanvasText.tsx)、[画布渲染器](src/components/pitch-v2/SlideCanvas.tsx)、[图表引擎](src/lib/pitch-v2/print-slides.ts)、[PDF/PPTX 排版引擎](src/lib/pitch-v2/themes.ts)与[32 套模板库](src/components/pitch-v2/slide-templates.ts)落地「真实底表数据 + 可编辑占位框」双轨呈现与五大行商业级排印规范：为 `【待填：...】 / 【待业主核定：...】` 槽位采用同主题单色极细虚线下划线提示（克制不杂乱）并支持点击原地改写；折线图全面启用紧缩纵轴（告别 0 起步压扁曲线）与直接数据点标值；对比表自动按行数拉满行高并消除表头折行；修复高力品牌封底（`colliers-signature`）在网页、PDF 与 PPTX 三端均未渲染行动与团队联系卡的问题；全面重做全部 32 套模板库预设，杜绝单行空白敷衍占位。
 
+# 未发布 — 12 月 18 日 Colliers AI 横向柱图漏标修复、图文 PDF 分节排版精修与流式细节打磨
+
+- **图表完整性与防断号修复**：[图表配置](src/features/colliers-ai/chartOptions.ts)与[回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)修复横向柱状图因固定标签高度叠加防重叠检测导致偶数列楼宇名称整行消失、小数在换行时被拆断（如 `142.\n35`）的问题；同步优先展示完整无缺值主图并将正文图集页签收束至 4 个以内，消除页签拥挤与缺项空柱霸屏。
+- **图文 PDF 标题、执行摘要与分节精修**：[PDF 简报引擎](src/features/colliers-ai/server/briefPdfHtml.ts)、[指标洞察](src/features/colliers-ai/server/briefInsights.ts)与[导出接口](src/features/colliers-ai/server/http.ts)放宽顾问标题提取上限并自动去除「（顾问备忘录）」尾缀，将开篇核心结论直接置入顶部执行摘要卡（消除重复标题与自动摘要口径冲突），修复带序号的速览表空标题残留与加粗正文句误升格为小标题的问题，并保持表头单位与中文万元金额整洁不折断。
+- **正文表格防裁切与轻盈进度条**：[工作区样式](src/features/colliers-ai/client/workspace.module.css)允许正文 Markdown 表格表头自然换行并优化列距，避免 6 列选址速览表右侧地铁列被裁切，同步将底部流式状态条收敛为轻盈紧凑的行内提示条。
+
 # 未发布 — 12 月 18 日 Colliers AI 查数进度卡重做、全宽可读性排版、东二环映射修复与首页推荐题升级
 
 - **东二环商圈映射与终轮强制成稿**：[目录别名解析](src/lib/business-core/queries/catalog.ts)、[快捷引用候选项](src/features/colliers-ai/client/composerHelpers.ts)与[对话引擎](src/features/colliers-ai/server/http.ts)将「东二环 / 东直门」统一映射至数据库正式商圈「东城商务区」，并在单轮最大步数的最后一步强制关闭工具调用（`toolChoice: 'none'`），彻底根治因商圈别名空查耗尽步数、未写出正文就退出的问题。

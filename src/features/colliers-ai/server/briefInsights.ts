@@ -32,7 +32,11 @@ export function briefInsights({ rows, columns }: Projection, tableId: string, en
     const unit = columns[index(key)].unit;
     return [display(i, key), unit === 'ratio' ? '' : commercialUnitLabel(unit, english)].filter(Boolean).join(' ');
   };
-  const money = (amount: number) => english ? 'CNY ' + number(amount, true) : number(amount, true) + ' 元';
+  const money = (amount: number) => english
+    ? 'CNY ' + number(amount, true)
+    : Math.abs(amount) >= 100_000
+      ? number(amount / 10_000, true) + ' 万元'
+      : number(amount, true) + ' 元';
   const unavailable = t('现有资料缺少可核对的数值，暂不能判断方案优劣。', 'The available figures are insufficient to rank the options.');
   if (tableId === 'calculate_lease_economics') {
     const keys = ['name', 'faceMonthlyRent', 'netEffectiveRent', 'totalTermCost', 'deltaVsFirst'];
