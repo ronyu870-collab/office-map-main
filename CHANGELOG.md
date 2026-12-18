@@ -1,3 +1,9 @@
+# 未发布 — 12 月 18 日 PPT Studio 穷尽式高密度商业模板引擎、结构化可编辑占位框与招商代理全链路重构
+
+- [高密度商业页生成器](src/lib/pitch-v2/high-density-slides.ts)、[大纲编排](src/lib/pitch-v2/classic-generation.ts)与[成稿生成器](src/lib/pitch-v2/generator.ts)全面打通 13 种高阶商办与咨询版式（项目亮点诊断 `project-highlights`、三情景客群/分层定价表 `scenario-options`、分层渠道架构 `layered-architecture`、五级去化漏斗 `funnel-stages`、6 个月四条线甘特路线图 `workstream-roadmap`、流程/矩阵/优劣对比/团队/价值主张/市场概览/案例/费用），终结招商代理提案连续 4 页退化为稀疏要点页、目录截断后半程页面及 6 个月周期被忽略的问题；同期升级市场走势页自动识别季度企稳拐点（如环比回升）并直接核算项目与商圈均值差距，竞品对比表自动剔除全列相同的冗余商圈/季度列并补齐「较主推楼宇租金差」与顶部洞察结论。
+- [对客脱敏引擎](src/lib/shared-intelligence/delivery/desensitization.ts)与[服务端研报检索](src/lib/pitch-v2/server-data.ts)修复两项线上成稿硬伤：精准收窄独立机密标签正则，彻底消除正常商务短语（如「前期保密 / 交易保密 / 看房保密」）被误遮蔽为 `〔已遮蔽〕` 的问题；清理季度研报中的区位图示意注脚（`按报告区位图重绘，地块位置为示意`），并提升未来供应与供需研判类实质内容的排序权重。
+- [画布文本组件](src/components/pitch-v2/CanvasText.tsx)、[画布渲染器](src/components/pitch-v2/SlideCanvas.tsx)、[图表引擎](src/lib/pitch-v2/print-slides.ts)、[PDF/PPTX 排版引擎](src/lib/pitch-v2/themes.ts)与[32 套模板库](src/components/pitch-v2/slide-templates.ts)落地「真实底表数据 + 可编辑占位框」双轨呈现与五大行商业级排印规范：为 `【待填：...】 / 【待业主核定：...】` 槽位采用同主题单色极细虚线下划线提示（克制不杂乱）并支持点击原地改写；折线图全面启用紧缩纵轴（告别 0 起步压扁曲线）与直接数据点标值；对比表自动按行数拉满行高并消除表头折行；修复高力品牌封底（`colliers-signature`）在网页、PDF 与 PPTX 三端均未渲染行动与团队联系卡的问题；全面重做全部 32 套模板库预设，杜绝单行空白敷衍占位。
+
 # 未发布 — 12 月 18 日 Colliers AI 横向柱图漏标修复、图文 PDF 分节排版精修与流式细节打磨
 
 - **图表完整性与防断号修复**：[图表配置](src/features/colliers-ai/chartOptions.ts)与[回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)修复横向柱状图因固定标签高度叠加防重叠检测导致偶数列楼宇名称整行消失、小数在换行时被拆断（如 `142.\n35`）的问题；同步优先展示完整无缺值主图并将正文图集页签收束至 4 个以内，消除页签拥挤与缺项空柱霸屏。

@@ -287,8 +287,11 @@ export function layoutChartGraphic(chart: PitchChart, box: PitchBox, colors: Com
 
   if (chart.type === 'area' || chart.type === 'line') {
     const values = chart.series.flatMap(series => series.values);
-    const low = Math.min(0, ...values);
-    const high = Math.max(1, ...values) * 1.1;
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(1, ...values);
+    const span = maxVal - minVal || maxVal;
+    const low = chart.type === 'line' && minVal > 0 && minVal > maxVal * 0.45 ? Math.max(0, minVal - span * 0.35) : Math.min(0, minVal);
+    const high = maxVal + span * 0.18;
     const map = scale(low, high);
     ticks(map, low, high);
     labels();

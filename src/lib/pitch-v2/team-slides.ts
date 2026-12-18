@@ -245,7 +245,10 @@ export function teamSlideSkeleton(input: unknown): PitchSlide | undefined {
     return { id: page.id, kind: page.kind, variant: page.variant, title: page.title, recommendation: '填写本次提案的核心建议。' };
   }
   if (page.kind === 'key-points' && source.kind === page.kind) page.points = source.points.map(point);
-  if (page.kind === 'freeform' && source.kind === page.kind) page.sections = source.sections.map(point);
+  if (page.kind === 'freeform' && source.kind === page.kind) {
+    page.sections = source.sections.map(point);
+    delete page.images;
+  }
   if (page.kind === 'chart-insight' && source.kind === page.kind) {
     const { type, changes } = source.chart;
     const axis = { name: '指标', unit: '示例', values: [3, 2, 1] };

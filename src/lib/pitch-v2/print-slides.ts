@@ -95,20 +95,45 @@ async function plot(mark: ChartMark, page: PitchPage) {
     hideOverlap: true, ...(!horizontal && slot >= 88 && { interval: 0 }),
     width: horizontal ? 110 : Math.min(160, Math.max(64, slot - 6)), overflow: 'break',
   } };
-  const numeric = { type: 'value', splitLine: { lineStyle: { color: page.palette.line } } };
+  const isLine = chart.type === 'line' || chart.type === 'area';
   const legend = mark.showLegend ?? chart.series.length > 1;
   const stacked = chart.type === 'stacked-bar' || chart.stacked;
+  const showPointLabels = chart.categories.length <= 6 && chart.series.length <= 2 && !stacked;
+  const pctUnit = chart.unit.includes('%');
+  const numeric = {
+    type: 'value',
+    scale: chart.type === 'line',
+    splitLine: { lineStyle: { color: page.palette.line } },
+    axisLabel: { color: page.palette.secondary, fontSize: 13 },
+  };
   const colors = stacked && !legend ? stackedLegendColors(page) : page.chartColors;
   try {
     instance.setOption({
-      animation: false, color: [...colors], textStyle: { color: page.palette.ink, fontSize: 13 },
-      legend: { show: legend, bottom: 2, textStyle: { color: page.palette.ink } },
-      grid: { left: 6, right: 18, bottom: legend ? 32 : 8, top: 24, containLabel: true },
-      xAxis: horizontal ? numeric : category, yAxis: horizontal ? category : numeric,
+      animation: false, color: [...colors], textStyle: { color: page.palette.ink, fontSize: 13.5 },
+      legend: { show: legend, top: 0, right: 8, textStyle: { color: page.palette.ink, fontSize: 13 } },
+      grid: { left: 8, right: 22, bottom: 10, top: legend ? 34 : 26, containLabel: true },
+      xAxis: horizontal ? numeric : { ...category, axisLabel: { ...category.axisLabel, color: page.palette.secondary, fontSize: 13 } },
+      yAxis: horizontal ? { ...category, axisLabel: { ...category.axisLabel, color: page.palette.secondary, fontSize: 13 } } : numeric,
       series: chart.series.map(({ name, values }, i) => ({
-        name, type: chart.type === 'line' || chart.type === 'area' ? 'line' : 'bar', barMaxWidth: 40,
-        areaStyle: chart.type === 'area' ? { opacity: .15 } : undefined,
+        name, type: isLine ? 'line' : 'bar', barMaxWidth: 42,
+        symbolSize: isLine ? 8 : undefined,
+        lineStyle: isLine ? { width: 2.8 } : undefined,
+        areaStyle: chart.type === 'area' ? { opacity: .14 } : undefined,
         stack: stacked ? 'total' : undefined,
+        label: showPointLabels ? {
+          show: true,
+          position: horizontal ? 'right' : 'top',
+          distance: 8,
+          fontSize: 13.5,
+          fontWeight: 600,
+          color: page.palette.ink,
+          formatter: (param: { value?: number }) => {
+            const val = typeof param.value === 'number' ? param.value : Number(param.value ?? 0);
+            if (!Number.isFinite(val)) return '';
+            const formatted = val.toLocaleString('en-US', { maximumFractionDigits: 2 });
+            return pctUnit ? `${formatted}%` : formatted;
+          },
+        } : undefined,
         data: values.map((value, j) => ({ value, itemStyle: { color: chart.focusIndex === undefined || stacked
           ? colors[i] : pitchChartPointColor(chart, page, j, i) } })),
       })),

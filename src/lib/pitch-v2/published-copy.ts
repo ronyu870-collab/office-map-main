@@ -67,7 +67,7 @@ export function publicClientPitchText(value: string): string | undefined {
 
 // Columns and their numeric values travel together. Unknown draft columns cannot
 // add fields to the customer edition.
-const clientComparisonFields = new Set(['market', 'submarket', 'district', 'rent', 'ask', 'rentPerSqm',
+const clientComparisonFields = new Set(['market', 'submarket', 'district', 'rent', 'ask', 'rentPerSqm', 'rentGap',
   'vacancy', 'vacancyRate', 'area', 'totalArea', 'availableArea', 'netEffectiveRent', 'grade', 'quarter', 'management',
   'managementFee', 'handover', 'delivery', 'standardFloorArea', 'clearHeight', 'height', 'floors', 'parking', 'metro',
   'transport', 'address', 'fitout', 'term', 'termMonths', 'rentFree', 'rentFreeMonths', 'availability']);

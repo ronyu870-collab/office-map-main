@@ -50,10 +50,22 @@ export function InlineText({ label, value: source = '', placeholder, onChange, i
   const styled = runs.some(run => run.emphasis);
   const protectedRanges = pitchProtectedRanges(plain);
   const pair = bilingualPitchPair(plain);
+  function renderTextWithSlots(text: string, keyPrefix: string) {
+    const splitPattern = /(【待(?:填|业主核定|团队填报|确认|核验)[:：][^】]+】|\[(?:TBD|Owner input|Team input)[^\]]*\])/g;
+    const matchPattern = /^(?:【待(?:填|业主核定|团队填报|确认|核验)[:：][^】]+】|\[(?:TBD|Owner input|Team input)[^\]]*\])$/;
+    if (!splitPattern.test(text)) return text;
+    splitPattern.lastIndex = 0;
+    return text.split(splitPattern).map((part, idx) =>
+      matchPattern.test(part)
+        ? <mark key={`${keyPrefix}-slot-${idx}`} className={styles.editableSlot}>{part}</mark>
+        : part);
+  }
   function displayRuns(start: number, end: number) {
     const ranges = protectedRanges.filter(range => range.start >= start && range.end <= end);
     const content = (from: number, to: number) => slicePitchRuns(runs, from, to).map((run, index) =>
-      run.emphasis ? <strong key={index} className={styles.textEmphasis}>{run.text}</strong> : run.text);
+      run.emphasis
+        ? <strong key={`e-${from}-${index}`} className={styles.textEmphasis}>{renderTextWithSlots(run.text, `e${from}-${index}`)}</strong>
+        : <span key={`t-${from}-${index}`}>{renderTextWithSlots(run.text, `t${from}-${index}`)}</span>);
     let cursor = start;
     return [...ranges.flatMap(range => {
       const before = content(cursor, range.start);

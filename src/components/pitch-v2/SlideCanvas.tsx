@@ -1232,6 +1232,11 @@ function CommercialBody({ slide, onChange, colors, heading, buildingPhotos, clie
                 onChange={message => onChange({ ...slide, message: message || undefined })} />
             </p>
           </div>
+          {slide.contacts.length > 0 && (
+            <div className={styles.colliersSignatureContacts}>
+              <CommercialFacts items={slide.contacts} label="行动与联系信息" onChange={contacts => onChange({ ...slide, contacts })} />
+            </div>
+          )}
           <div className={styles.colliersDarkFoot}>
             <span>{COLLIERS_WEBSITE}</span>
             <span>{tr(`${COLLIERS_BRAND_ZH} · 中国区`, `${COLLIERS_BRAND_EN} China`)}</span>
