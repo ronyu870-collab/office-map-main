@@ -197,54 +197,69 @@ function costSlide(buildings: PitchBuilding[], plan: PitchOutlinePlan) {
     ...(!plan.authoring && budget !== undefined && Number.isFinite(budget) && { budget }) };
 }
 
-function comparison(buildings: PitchBuilding[], language?: PitchDeck['language'], scenario?: PitchOutlinePlan['scenario']) {
+function comparison(buildings: PitchBuilding[], language?: PitchDeck['language'], scenario?: PitchOutlinePlan['scenario'], existingSubtitle?: string) {
   const landlord = scenario === 'landlord-leasing';
   const sameMarket = buildings.length >= 2 && buildings.every(row => row.submarket === buildings[0].submarket);
   const sameQuarter = buildings.length >= 2 && buildings.every(row => row.quarterLabel && row.quarterLabel === buildings[0].quarterLabel);
   const hasVacantArea = buildings.filter(row => row.vacantArea != null).length >= 2;
   const baseRent = landlord ? buildings[0]?.effectiveRent : undefined;
-  const columns: { key: string; label: string; numeric?: boolean }[] = [
+  const columns: { key: string; label: string; numeric?: boolean }[] = landlord ? [
     ...(!sameMarket ? [{ key: 'market', label: '商圈' }] : []),
     { key: 'rent', label: sameMarket ? '净有效租金' : '净有效租金（元/㎡/月）', numeric: true },
-    ...(landlord && baseRent != null ? [{ key: 'rentGap', label: '较主推楼宇租金差' }] : []),
+    ...(baseRent != null ? [{ key: 'rentGap', label: '较主推楼宇租金差' }] : []),
     { key: 'vacancy', label: '空置率' },
     ...(hasVacantArea ? [{ key: 'availableArea', label: '空置面积（㎡）', numeric: true }] : []),
     { key: 'area', label: '总建面（㎡）', numeric: true },
     { key: 'grade', label: '等级' },
     ...(!sameQuarter ? [{ key: 'quarter', label: '数据季度' }] : []),
+  ] : [
+    { key: 'market', label: '商圈' },
+    { key: 'rent', label: '净有效租金（元/㎡/月）', numeric: true },
+    { key: 'vacancy', label: '空置率' },
+    { key: 'area', label: '季度总面积（㎡）', numeric: true },
+    { key: 'grade', label: '楼宇等级' },
+    { key: 'quarter', label: '数据季度' },
   ];
+  const finalColumns = columns.slice(0, 6);
+  const activeKeys = new Set(finalColumns.map(col => col.key));
+  const sourceMeta = quarterlyPitchSource(buildings, language, 'building');
+  const isOfficialLocked = sourceMeta.provenance === 'official_locked';
   const validRents = buildings.filter(row => row.effectiveRent != null);
   const minRent = validRents.length ? Math.min(...validRents.map(r => r.effectiveRent!)) : undefined;
   const maxRent = validRents.length ? Math.max(...validRents.map(r => r.effectiveRent!)) : undefined;
   const peerRents = landlord ? buildings.slice(1).filter(row => row.effectiveRent != null) : [];
   const higherPeers = baseRent != null ? peerRents.filter(row => row.effectiveRent! > baseRent).length : 0;
-  const computedSubtitle = language !== 'en' && sameMarket && minRent != null && maxRent != null
-    ? landlord && baseRent != null && higherPeers > 0
-      ? `${buildings[0].submarket}核心对标：${buildings[0].name}净有效租金 ${number.format(baseRent)} 元/㎡/月，低于 ${higherPeers} 栋同圈竞品（区间 ${number.format(minRent)}–${number.format(maxRent)} 元），性价比优势突出。`
-      : `${buildings[0].submarket}同商圈对标（${buildings[0].quarterLabel ?? '当期'}）：净有效租金区间 ${number.format(minRent)}–${number.format(maxRent)} 元/㎡/月，聚焦租金与去化压力差。`
+  // Never overwrite an explicit/manual subtitle or inject derived numbers onto official_locked slides.
+  const computedSubtitle = !existingSubtitle && landlord && language !== 'en' && sameMarket && minRent != null && maxRent != null
+    ? isOfficialLocked
+      ? `${buildings[0].submarket}核心对标：聚焦${buildings[0].name}相对同圈竞品的租金性价比与去化窗口。`
+      : baseRent != null && higherPeers > 0
+        ? `${buildings[0].submarket}核心对标：${buildings[0].name}净有效租金 ${number.format(baseRent)} 元/㎡/月，低于 ${higherPeers} 栋同圈竞品（区间 ${number.format(minRent)}–${number.format(maxRent)} 元），性价比优势突出。`
+        : `${buildings[0].submarket}同商圈对标（${buildings[0].quarterLabel ?? '当期'}）：净有效租金区间 ${number.format(minRent)}–${number.format(maxRent)} 元/㎡/月，聚焦租金与去化压力差。`
     : undefined;
   return {
-    ...quarterlyPitchSource(buildings, language, 'building'),
+    ...sourceMeta,
     ...(computedSubtitle && { subtitle: computedSubtitle }),
-    columns: columns.slice(0, 6),
+    columns: finalColumns,
     options: buildings.map((row, idx) => {
       const gap = baseRent != null && row.effectiveRent != null
         ? idx === 0 ? '基准项目'
           : `${row.effectiveRent >= baseRent ? '+' : ''}${Number(((row.effectiveRent - baseRent) / baseRent * 100).toFixed(1))}%`
         : pending;
+      const allValues: Record<string, string | number> = {
+        market: row.submarket,
+        rent: row.effectiveRent ?? pending,
+        rentGap: gap,
+        vacancy: vacancy(row.vacancyRate),
+        availableArea: row.vacantArea ?? pending,
+        area: row.totalArea ?? pending,
+        grade: gradeName(row.grade),
+        quarter: row.quarterLabel ?? pending,
+      };
       return {
         name: row.name,
         ...(landlord && idx === 0 && { recommended: true }),
-        values: {
-          ...(!sameMarket && { market: row.submarket }),
-          rent: row.effectiveRent ?? pending,
-          ...(landlord && baseRent != null && { rentGap: gap }),
-          vacancy: vacancy(row.vacancyRate),
-          ...(hasVacantArea && { availableArea: row.vacantArea ?? pending }),
-          area: row.totalArea ?? pending,
-          grade: gradeName(row.grade),
-          ...(!sameQuarter && { quarter: row.quarterLabel ?? pending }),
-        },
+        values: Object.fromEntries(Object.entries(allValues).filter(([key]) => activeKeys.has(key))),
       };
     }),
   };
@@ -742,7 +757,7 @@ function buildSlide(draft: OutlineSlideDraft, plan: PitchOutlinePlan, buildings:
           ? { ...row, provenance: 'unverified' } : row], plan.language, 'building', sourceNotes(evidence)) };
     }
     case 'comparison':
-      return buildings.length >= 2 ? { ...base, kind, variant: draft.variant as SlideOf<'comparison'>['variant'], ...comparison(buildings, plan.language, plan.scenario) }
+      return buildings.length >= 2 ? { ...base, kind, variant: draft.variant as SlideOf<'comparison'>['variant'], ...comparison(buildings, plan.language, plan.scenario, base.subtitle) }
         : unavailable();
     case 'property-gallery':
       return buildings.length >= 2 ? { ...base, kind, variant: draft.variant as SlideOf<'property-gallery'>['variant'],
