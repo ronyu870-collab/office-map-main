@@ -12,7 +12,7 @@
 
 # 未发布 — 12 月 17 日 Colliers AI 稳定性与并发加固、出版级图文并茂 PDF 简报、回答排版与商业图表全面升级
 
-- **稳定性与并发超时加固**：[对话路由](src/app/api/v2/ai/chat/route.ts)、[服务端对话与超时治理](src/features/colliers-ai/server/http.ts)、[模型预算通道](src/features/colliers-ai/server/modelControl.ts)、[前端流式客户端](src/features/colliers-ai/client/api.ts)与[顾问提示词](src/features/colliers-ai/server/prompt.ts)协同升级——将服务端函数时长与总生成窗口放宽至 240s / 195s（客户端流式总超时 230s、数据库与预算 RPC 并发超时同步放宽），新增按步骤与耗时自适应推理治理（首轮选工具与长耗时阶段自动切至轻量推理，避免多步对比+精算卡在思考阶段超时），并禁止工具调用前输出过渡思考与多余楼书查库轮次。
+- **稳定性与并发超时加固**：[对话路由](src/app/api/v2/ai/chat/route.ts)、[服务端对话与超时治理](src/features/colliers-ai/server/http.ts)、[模型预算通道](src/features/colliers-ai/server/modelControl.ts)、[前端流式客户端](src/features/colliers-ai/client/api.ts)与[顾问提示词](src/features/colliers-ai/server/prompt.ts)协同升级——将服务端函数时长与总生成窗口放宽至 300s / 195s（复用既有 300s 函数分组以保持 Vercel 12 函数上限内，客户端流式总超时 230s、数据库与预算 RPC 并发超时同步放宽），新增按步骤与耗时自适应推理治理（首轮选工具与长耗时阶段自动切至轻量推理，避免多步对比+精算卡在思考阶段超时），并禁止工具调用前输出过渡思考与多余楼书查库轮次。
 - **图文并茂的高力顾问 PDF 简报**：[PDF 简报引擎](src/features/colliers-ai/server/briefPdfHtml.ts)、[指标洞察](src/features/colliers-ai/server/briefInsights.ts)、[图表导出](src/features/colliers-ai/server/chartExport.ts)与[导出接口](src/features/colliers-ai/server/http.ts)打通前端导出完整脱敏顾问观点（结构化解析核心结论、逐片区/逐楼研判、编号建议与下一步动作），修复折线图因 12 点上限被截断导致走势 PDF 无图的问题，支持同轮双图并排高清晰渲染（如租金走势 + 空置率走势）、为市场趋势与行情新增 4 张 KPI 指标卡，同时过滤底表中的工程样本列与全空零样本行并修复中文/数字混排断号问题。
 - **问答阅读排版与商业图表升级**：[工作区样式](src/features/colliers-ai/client/workspace.module.css)、[回答展示组件](src/features/colliers-ai/client/MessageContent.tsx)、[高力图表主题](src/lib/charts/colliersTheme.ts)与[图表配置](src/features/colliers-ai/chartOptions.ts)将 AI 回答升级为白底精装顾问备忘录卡片，确立清晰标题层级（大标题下划线、二级标题高力深蓝左竖条、疏朗行距与列表间距、精排数据表）；同步焕新现代高力商务色板、自动裁去首尾全空季度、智能缩放租金与空置率纵轴、加粗线条与白边实心点及首末数值标注，并在正文主图区汇总同轮多指标图一键切换。
 
