@@ -33,7 +33,7 @@ const css = [
   '.lead{background:#f2f6fb;border:1px solid #d4e1ee;border-left:3.5px solid #1b3f8b;border-radius:6px;padding:11px 14px;margin:0 0 14px;color:#1b2e3d}',
   '.advisory-sec{margin:12px 0;break-inside:avoid}.advisory-h{display:flex;align-items:center;gap:8px;margin:0 0 7px;font-size:13.5px;font-weight:700;color:#102940}.advisory-h i{width:3.5px;height:13px;background:#1b3f8b;display:inline-block;border-radius:1px}.advisory-list{margin:0;padding:0;list-style:none;display:grid;gap:6px}.advisory-item{position:relative;padding-left:13px;color:#223442;font-size:12.5px;line-height:1.62}.advisory-item::before{content:"•";position:absolute;left:2px;color:#1b3f8b;font-weight:700}.advisory-p{margin:0 0 6px;color:#223442;font-size:12.5px;line-height:1.62}.advisory-item b,.advisory-p b{color:#102940;font-weight:600}',
   'table{border-collapse:collapse;table-layout:fixed;width:100%;font-variant-numeric:tabular-nums;font-size:12px;margin:10px 0}',
-  'td,th{padding:6.5px 7px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}table.compact{font-size:11.2px;margin:8px 0}table.compact td,table.compact th{padding:4.5px 6px}th{background:#ebf2f6;color:#143247;font-weight:600;border-bottom:1.5px solid #446478;text-wrap:balance}tbody tr:nth-child(even) td{background:#f9fcfd}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
+  'td,th{padding:6.5px 7px;vertical-align:top;text-align:left;border-bottom:1px solid #d8e3e9}table.compact{font-size:11.2px;margin:8px 0}table.compact td,table.compact th{padding:4.5px 6px}th{background:#ebf2f6;color:#143247;font-weight:600;border-bottom:1.5px solid #446478;text-wrap:balance;word-break:keep-all}tbody tr:nth-child(even) td{background:#f9fcfd}.n{text-align:right}th{overflow-wrap:normal}th span{white-space:nowrap}footer div+div{margin-top:3px}section{break-inside:avoid}',
   'thead { display: table-header-group; } tr,figure,.short,.kpis{break-inside: avoid}figure{margin:12px 0;padding:10px;border:1px solid #dce6ec;border-radius:8px;background:#fff}figure img{width:100%;max-height:300px;object-fit:contain;display:block}.charts-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0;break-inside:avoid}.charts-pair figure{margin:0;padding:8px}.charts-pair figure img{max-height:220px}',
   'p{orphans:3;widows:3}section{background:#eef6f1;border:1px solid #cde0d5;border-left:3.5px solid #2b6e57;border-radius:6px;padding:11px 14px;margin:12px 0;color:#1b3d30}footer{margin-top:14px;border-top:1px solid #cbd8e0;padding-top:9px;color:#526977;font-size:11px;line-height:1.5}',
 ].join('');
@@ -49,7 +49,7 @@ function isEngineeringPdfColumn(key: string): boolean {
     || key === 'coverage' || key.endsWith('_coverage');
 }
 
-function parseAdvisorySections(rawMarkdown: string): { lead: string; sections: NarrativeSection[]; tail: string } {
+function parseAdvisorySections(rawMarkdown: string, docTitle = ''): { lead: string; sections: NarrativeSection[]; tail: string } {
   const cleaned = rawMarkdown
     .replace(/\r\n?/g, '\n')
     .replace(/〔[^〔〕\n]+〕/g, '')
@@ -68,39 +68,66 @@ function parseAdvisorySections(rawMarkdown: string): { lead: string; sections: N
     if (/^\s*[*_]*※/.test(line) && line.length < 60) continue;
     filtered.push(line);
   }
-  const headingRe = /^\s*(?:#{1,4}\s+(.+?)|\*\*([^*\n]{2,40})\*\*[：:]?)\s*$/;
+  const hasAtxHeadings = filtered.some(line => /^\s*#{1,4}\s+\S/.test(line));
+  const atxHeadingRe = /^\s*(#{1,4})\s+(.+?)\s*$/;
+  const boldHeadingRe = /^\s*\*\*([^*\n]{2,26})\*\*[：:]?\s*$/;
+  const stripOutlineNum = (s: string) => s
+    .replace(/^(?:[一二三四五六七八九十]+[、.．]\s*|\d+[.、．]\s*)/, '')
+    .replace(/[（(](?:顾问备忘录|简报|精简版|正式版|对客版)[）)]\s*$/, '')
+    .trim();
+  const normalizedDocTitle = stripOutlineNum(docTitle);
   const summaryHeadingRe = /^(?:核心结论|结论摘要|执行摘要|Executive\s+Summary|Summary|Key\s+Takeaways?)$/i;
-  const tableHeadingRe = /^(?:精选方案速览|四区走势速览|核心数据速览|数据速览|方案速览|对比速览|Summary\s+Table)/i;
+  const tableHeadingRe = /(?:速览|数据对比表|方案速览|走势速览|租金锚定|成本试算|Summary\s+Table)/i;
   const tailHeadingRe = /^(?:下一步|下一步建议|行动建议|落地建议|Next\s+Steps?)/i;
 
-  const blocks: { heading: string; lines: string[] }[] = [{ heading: '', lines: [] }];
+  const blocks: { heading: string; level: number; lines: string[] }[] = [{ heading: '', level: 0, lines: [] }];
   for (const line of filtered) {
-    const m = line.match(headingRe);
-    if (m) {
-      const title = (m[1] ?? m[2] ?? '').replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim();
+    const atx = line.match(atxHeadingRe);
+    if (atx) {
+      const title = atx[2].replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim();
       if (title) {
-        blocks.push({ heading: title, lines: [] });
+        blocks.push({ heading: title, level: atx[1].length, lines: [] });
         continue;
+      }
+    } else if (!hasAtxHeadings) {
+      const bold = line.match(boldHeadingRe);
+      if (bold) {
+        const title = bold[1].replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim();
+        if (title && !/[。！？.!?]$/.test(title)) {
+          blocks.push({ heading: title, level: 2, lines: [] });
+          continue;
+        }
       }
     }
     blocks[blocks.length - 1].lines.push(line);
   }
 
   const nonEmptyBlocks = blocks
-    .map(b => ({ heading: b.heading, lines: b.lines.map(l => l.trim()).filter(Boolean) }))
+    .map(b => ({ heading: b.heading, level: b.level, lines: b.lines.map(l => l.trim()).filter(Boolean) }))
     .filter(b => b.lines.length > 0);
 
   const leadParts: string[] = [];
   const sections: NarrativeSection[] = [];
   const tailParts: string[] = [];
 
-  for (const block of nonEmptyBlocks) {
-    if (tableHeadingRe.test(block.heading)) continue;
-    if (tailHeadingRe.test(block.heading)) {
+  for (const [idx, block] of nonEmptyBlocks.entries()) {
+    const coreHeading = stripOutlineNum(block.heading);
+    const isDocTitleBlock = idx === 0 && (
+      !block.heading
+      || block.level === 1
+      || (normalizedDocTitle.length >= 6 && (coreHeading === normalizedDocTitle || coreHeading.includes(normalizedDocTitle) || normalizedDocTitle.includes(coreHeading)))
+      || /^核心结论[：:]/.test(plain(block.lines[0] ?? ''))
+    );
+    if (tableHeadingRe.test(coreHeading)) {
+      // Skip stripped table headings when only a short footnote/口径提示 remains.
+      const substantive = block.lines.filter(l => !/^[*_]*(?:口径提示|注[：:]|说明[：:])/.test(plain(l)));
+      if (substantive.length === 0) continue;
+    }
+    if (tailHeadingRe.test(coreHeading)) {
       tailParts.push(...block.lines.map(l => plain(l)));
       continue;
     }
-    if ((!block.heading || summaryHeadingRe.test(block.heading)) && leadParts.length === 0) {
+    if ((isDocTitleBlock || summaryHeadingRe.test(coreHeading)) && leadParts.length === 0) {
       leadParts.push(...block.lines.map(l => plain(l)));
       continue;
     }
@@ -274,7 +301,7 @@ export async function briefPdfHtml(result: QueryResult, heading: string, narrati
   const title = safeHeading && !(english && han.test(safeHeading)) ? safeHeading : commercialReportTitle(result, english);
   const insight = briefInsights(data, result.table.id, english);
   const kpis = briefKpis(data, result.table.id, english);
-  const parsedNarrative = parseAdvisorySections(prose.client || [prose.lead, prose.tail].filter(Boolean).join('\n\n'));
+  const parsedNarrative = parseAdvisorySections(prose.client || [prose.lead, prose.tail].filter(Boolean).join('\n\n'), title);
   const hasRichNarrative = parsedNarrative.sections.length > 0;
   const lead = (hasRichNarrative ? parsedNarrative.lead : prose.lead.replace(/^\s*\|.*\|\s*$/gm, '').trim()) || insight.lead;
   const advisorySections = hasRichNarrative ? parsedNarrative.sections : [];
@@ -486,8 +513,8 @@ async function renderBuiltInBriefPdf(layout: BriefPdfLayout) {
     for (const para of safeText(raw).split('\n')) {
       const trimmed = para.trim();
       if (!trimmed) { out.push(''); continue; }
-      // Keep ASCII word/number runs (e.g. 2026Q2, 138–140, 356.17, 9.1%, CBD) intact on wrap.
-      const tokens = trimmed.match(/[A-Za-z0-9]+(?:[.,:/–—\-+%][A-Za-z0-9]+)*%?|./gu) ?? [];
+      // Keep ASCII word/number runs and compound units (e.g. 2026Q2, 138–140, 356.17, 9.1%, 元/㎡/月, (元)) intact on wrap.
+      const tokens = trimmed.match(/(?:元\/㎡\/[月天]|[（(](?:元\/㎡\/[月天]|元|%|㎡|TCO)[）)]|[A-Za-z0-9]+(?:[.,:/–—\-+%][A-Za-z0-9]+)*%?)|./gu) ?? [];
       let line = '';
       for (const tok of tokens) {
         if (line && measure(line + tok, size) > maxWidth) {
