@@ -457,6 +457,17 @@
   color: var(--bd-brand-ink);
 }
 
+.workspace-building [role="tabpanel"] .workspace-business-action:active:not(:disabled) {
+  border-color: var(--bd-brand);
+  background: #dce9f6;
+  color: var(--bd-brand-ink);
+}
+
+.workspace-building [role="tabpanel"] .workspace-business-action:focus-visible {
+  outline: 2px solid var(--bd-brand);
+  outline-offset: -2px;
+}
+
 .workspace-building [role="tabpanel"] .workspace-business-action:disabled {
   border-color: var(--bd-divider);
   background: var(--bd-subtle);
@@ -480,6 +491,12 @@
 .workspace-building [role="tabpanel"] .workspace-primary-action:hover:not(:disabled) {
   border-color: var(--bd-brand);
   background: #dfecf8;
+  color: var(--bd-brand-ink);
+}
+
+.workspace-building [role="tabpanel"] .workspace-primary-action:active:not(:disabled) {
+  border-color: var(--bd-brand);
+  background: #cfe2f4;
   color: var(--bd-brand-ink);
 }
 
