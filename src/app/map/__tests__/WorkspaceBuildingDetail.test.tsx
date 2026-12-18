@@ -48,8 +48,9 @@ it('retains stock business bridge identities, admin editing and the dedicated St
   fireEvent.click(screen.getByRole('tab', { name: '成交与资料' }));
   expect(screen.getByRole('button', { name: '关联成交' })).toHaveAttribute('data-map-action', 'related-leases');
   expect(screen.getByRole('tabpanel').querySelectorAll('.workspace-primary-action')).toHaveLength(1);
-  expect(screen.getByRole('button', { name: '销控与佣金' })).toHaveClass('workspace-primary-action');
-  expect(screen.getByRole('button', { name: '销控与佣金' })).toHaveAttribute('data-building-id', id);
+  expect(screen.getByRole('button', { name: '销控' })).toHaveClass('workspace-primary-action');
+  expect(screen.getByRole('button', { name: '销控' })).toHaveAttribute('data-building-id', id);
+  expect(screen.queryByRole('button', { name: /佣金/ })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Stacking Plan' })).toHaveAttribute('href', `/stacking-plan/${id}`);
   unmount();
   expect(callbacks.onDisposeTrend).toHaveBeenCalledOnce();
@@ -70,7 +71,7 @@ it('hands the current property and its formal quarter to Pitch from the building
 it('uses the linked master building for future materials and excludes stock-only actions', () => {
   render(<WorkspaceBuildingDetail detail={{ ...base, building: { ...base.building, id: 'future-row', _dataType: 'future', building_id: 'master' } }} {...actions()} />);
   fireEvent.click(screen.getByRole('tab', { name: '项目资料' }));
-  expect(screen.getByRole('button', { name: '销控与佣金' })).toHaveAttribute('data-building-id', 'master');
+  expect(screen.getByRole('button', { name: '销控' })).toHaveAttribute('data-building-id', 'master');
   expect(screen.queryByRole('button', { name: '关联成交' })).not.toBeInTheDocument();
 });
 it('keeps demo identity and ownership masked and removes admin-only access', () => {

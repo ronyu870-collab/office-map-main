@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import { MarketReferencePhoto } from '@/src/components/ui/MarketReferencePhoto';
+import { PhotoCreditLine } from '@/src/components/ui/PhotoCreditLine';
+import { resolvePhotoCredit, type CompactPhotoCredit } from '@/src/lib/building-photos/attribution';
 import { photoSummaries, publicPhotoUrl, type BuildingPhotoSummary } from '@/src/lib/building-photos/model';
 import { createReadingContext } from '@/src/utils/readingAuditContext';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
@@ -108,10 +110,10 @@ export function selectRepresentativeProjects(buildings: readonly MarketBuilding[
   return examples;
 }
 
-function ProjectPhoto({ project, photos, active }: { project: Project; photos: readonly BuildingPhotoSummary[]; active: boolean }) {
+function ProjectPhoto({ project, photos, active, variant }: { project: Project; photos: readonly BuildingPhotoSummary[]; active: boolean; variant: number }) {
   const { id, name, building } = project;
   const root = React.useRef<HTMLDivElement>(null);
-  const [image, setImage] = React.useState<{ url: string; photoId: string; retry?: () => void } | null>(null);
+  const [image, setImage] = React.useState<{ url: string; photoId: string; credit: CompactPhotoCredit | null; retry?: () => void } | null>(null);
   const [context] = React.useState(() => createReadingContext('map_gallery'));
   React.useEffect(() => {
     if (!active || !photos.length || !root.current) return;
@@ -123,18 +125,17 @@ function ProjectPhoto({ project, photos, active }: { project: Project; photos: r
         if (controller.signal.aborted) return;
         const access = await loadStoredBuildingPhoto(id, photo.id, controller.signal, 'preview', context);
         if (controller.signal.aborted) return;
-        // Licensed images that require a visible credit remain in the building gallery.
-        if (access.attribution_text || access.license_url) continue;
         const url = access.previewBlob ? (objectUrl = URL.createObjectURL(access.previewBlob)) : publicPhotoUrl(access.url);
         if (!url) continue;
+        const credit = resolvePhotoCredit(access);
         const retry = async () => {
           setImage(null);
           const original = await loadStoredBuildingPhoto(id, photo.id, controller.signal, 'original', context);
-          if (controller.signal.aborted || original.attribution_text || original.license_url) return;
+          if (controller.signal.aborted) return;
           const originalUrl = publicPhotoUrl(original.url);
-          if (originalUrl) setImage({ url: originalUrl, photoId: photo.id });
+          if (originalUrl) setImage({ url: originalUrl, photoId: photo.id, credit: resolvePhotoCredit(original) });
         };
-        setImage({ url, photoId: photo.id, retry: () => { void retry().catch(() => {}); } });
+        setImage({ url, photoId: photo.id, credit, retry: () => { void retry().catch(() => {}); } });
         return;
       }
     };
@@ -153,13 +154,18 @@ function ProjectPhoto({ project, photos, active }: { project: Project; photos: r
   }, [id, photos, active, context]);
   return <div ref={root} className="submarket-project-photo">
     {active && (image ? (
-      // eslint-disable-next-line @next/next/no-img-element -- The authenticated preview may be a browser-local blob.
-      <img src={image.url} alt={`${name}实景`} width={640} height={400} decoding="async" referrerPolicy="no-referrer"
-        onError={() => image.retry ? image.retry() : setImage(null)}
-        onLoad={() => observeBusinessReading('VIEW_BUILDING_PHOTO', 'map', {
-          target_table: 'building_photos', target_id: image.photoId, building_id: id, photo_id: image.photoId, observation: 'displayed',
-        }, context)} />
-    ) : <MarketReferencePhoto submarket={building.submarket} grade={building.grade} className="submarket-project-reference" />)}
+      <figure className="submarket-project-figure">
+        <div className="submarket-project-media">
+          {/* eslint-disable-next-line @next/next/no-img-element -- The authenticated preview may be a browser-local blob. */}
+          <img src={image.url} alt={`${name}实景`} width={640} height={400} decoding="async" referrerPolicy="no-referrer"
+            onError={() => image.retry ? image.retry() : setImage(null)}
+            onLoad={() => observeBusinessReading('VIEW_BUILDING_PHOTO', 'map', {
+              target_table: 'building_photos', target_id: image.photoId, building_id: id, photo_id: image.photoId, observation: 'displayed',
+            }, context)} />
+        </div>
+        {image.credit && <figcaption className="submarket-project-credit"><PhotoCreditLine credit={image.credit} /></figcaption>}
+      </figure>
+    ) : <MarketReferencePhoto submarket={building.submarket} grade={building.grade} variant={variant} className="submarket-project-reference" />)}
   </div>;
 }
 
@@ -202,9 +208,9 @@ export function SubmarketRepresentativeProjects({ buildings, submarket, onOpen, 
         <h3 id={heading} ref={headingRef} tabIndex={-1}>代表性楼宇</h3>
         {!shown.length ? <p className="submarket-muted">暂无可展示的代表项目。</p> : (
           <ul role="list" className="submarket-project-grid" data-count={shown.length} data-compact={compact || undefined}>
-            {shown.map(({ project, role, reason }) => (
+            {shown.map(({ project, role, reason }, index) => (
               <li key={project.id} className="submarket-project-row">
-                {!compact && <ApprovedProjectPhotos project={project} active={active} />}
+                {!compact && <ApprovedProjectPhotos project={project} active={active} variant={index} />}
                 <div className="submarket-project-copy">
                   <button type="button" onClick={() => onOpen(project.id)} className="submarket-project-link">
                     <span>{project.name}</span><ArrowUpRight size={16} aria-hidden="true" />
@@ -265,7 +271,7 @@ function ProjectAssetMeta({ project }: { project: Project }) {
   return items.length ? <p className="submarket-project-meta">{items.join(' · ')}</p> : null;
 }
 
-function ApprovedProjectPhotos({ project, active }: { project: Project; active: boolean }) {
+function ApprovedProjectPhotos({ project, active, variant }: { project: Project; active: boolean; variant: number }) {
   const photos = React.useMemo(() => photoSummaries(project.building.photos), [project.building.photos]);
-  return <ProjectPhoto key={JSON.stringify([project.id, active, photos])} project={project} photos={photos} active={active} />;
+  return <ProjectPhoto key={JSON.stringify([project.id, active, photos])} project={project} photos={photos} active={active} variant={variant} />;
 }

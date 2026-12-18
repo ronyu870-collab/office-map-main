@@ -102,6 +102,11 @@ describe('public media catalog', () => {
     expect(next.submarkets).toContain('望京-酒仙桥');
     expect(next.publicUrl).not.toBe(wangjing.publicUrl);
     expect(selectMarketReference(mediaSnapshot, { submarket: '金融街', grade: 'A' })?.submarkets).toContain('金融街');
+    const dong0 = selectMarketReference(mediaSnapshot, { submarket: '东城商务区', grade: 'P', variant: 0 });
+    const dong1 = selectMarketReference(mediaSnapshot, { submarket: '东城商务区', grade: 'A', variant: 1 });
+    expect(dong0?.submarkets).toContain('东二环-东直门');
+    expect(dong1?.submarkets).toContain('东二环-东直门');
+    expect(dong0?.publicUrl).not.toBe(dong1?.publicUrl);
     expect(selectMarketReference(mediaSnapshot, { submarket: '完全无匹配的测试片区', grade: 'A' })?.category).toBe('architecture-details');
   });
 });

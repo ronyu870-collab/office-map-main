@@ -136,8 +136,48 @@ describe('SubmarketRepresentativeProjects', () => {
     expect(screen.queryByRole('img', { name: '规模项目实景' })).not.toBeInTheDocument();
     const refs = screen.getAllByText('商圈环境参考');
     expect(refs).toHaveLength(2);
-    for (const caption of refs) expect(caption.closest('figure')?.querySelector('img')?.src).toMatch(/beijing-submarkets\/.*wangjing/);
+    const refSrcs = refs.map(caption => caption.closest('figure')?.querySelector('img')?.src ?? '');
+    for (const src of refSrcs) expect(src).toMatch(/beijing-submarkets\/.*(?:wangjing|jiuxianqiao)/);
+    expect(new Set(refSrcs).size).toBe(2);
     expect(screen.queryByRole('button', { name: '收起图片' })).not.toBeInTheDocument();
     expect(loadPhoto).toHaveBeenCalledTimes(2);
+  });
+
+  it('displays licensed building photos with compact hyperlinked author credits and distinct Dongcheng references for photo-less buildings', async () => {
+    loadPhoto.mockReset();
+    const licensedPhotoId = 'f1b7298e-b831-5946-89e9-58f9e3bc10b0';
+    const minmetals = {
+      ...building('334cbbeb-ab66-4233-b4e2-8e1f927df843', 'A', [metric(56_000, 275)], { name: '五矿广场', submarket: '东城商务区' }),
+      photos: [{ id: licensedPhotoId, caption: '五矿广场建筑群外观及街景' }],
+    };
+    const cinda = building('c3a22c0d-d654-408a-bd77-609ee4eb9193', 'P', [metric(138_444, 293.33)], { name: '信达中心', submarket: '东城商务区' });
+    const oriental = building('6e996a64-7a22-4cd6-b435-1e0433555c99', 'A', [metric(100_000, 260)], { name: '东方广场东区', submarket: '东城商务区' });
+    loadPhoto.mockResolvedValueOnce({
+      url: 'https://photos.example.com/minmetals.jpg',
+      source_url: 'https://commons.wikimedia.org/wiki/File:Minmetals_Plaza_(20230419093638).jpg',
+      source_name: 'Wikimedia Commons／N509FZ',
+      attribution_text: 'N509FZ / Wikimedia Commons / CC BY-SA 4.0',
+      license_url: 'https://creativecommons.org/licenses/by-sa/4.0/',
+    });
+    const onOpen = vi.fn();
+    render(<SubmarketRepresentativeProjects buildings={[cinda, minmetals, oriental]} submarket="东城商务区" onOpen={onOpen} />);
+
+    expect(await screen.findByRole('img', { name: '五矿广场实景' })).toBeVisible();
+    const minmetalsCard = within(screen.getByRole('button', { name: '五矿广场' }).closest('li')!);
+    const authorLink = minmetalsCard.getByRole('link', { name: 'N509FZ' });
+    expect(authorLink).toHaveAttribute('href', 'https://commons.wikimedia.org/wiki/File:Minmetals_Plaza_(20230419093638).jpg');
+    expect(authorLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const licenseLink = minmetalsCard.getByRole('link', { name: 'CC BY-SA 4.0' });
+    expect(licenseLink).toHaveAttribute('href', 'https://creativecommons.org/licenses/by-sa/4.0/');
+    expect(minmetalsCard.queryByText(/Wikimedia Commons|来源：|商圈环境参考/)).not.toBeInTheDocument();
+
+    fireEvent.click(authorLink);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    const refImages = screen.getAllByText('商圈环境参考').map(node => node.closest('figure')?.querySelector('img')?.getAttribute('src'));
+    expect(refImages).toHaveLength(2);
+    expect(refImages[0]).toMatch(/beijing-submarkets\/.*dong/);
+    expect(refImages[1]).toMatch(/beijing-submarkets\/.*dong/);
+    expect(refImages[0]).not.toBe(refImages[1]);
   });
 });

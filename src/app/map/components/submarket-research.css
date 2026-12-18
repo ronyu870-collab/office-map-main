@@ -451,15 +451,23 @@
   background: var(--sm-surface);
 }
 .submarket-project-grid[data-compact] .submarket-project-row + .submarket-project-row { border-top: 1px solid var(--sm-rule); }
-.submarket-project-photo:has(> img) {
+.submarket-project-figure { margin: 0; }
+.submarket-project-media {
   aspect-ratio: 16 / 10;
+  overflow: hidden;
   border-radius: 9px 9px 0 0;
   background: var(--sm-surface-tone);
 }
-.submarket-project-photo > img, .submarket-project-reference img { display: block; width: 100%; object-fit: cover; border-radius: 9px 9px 0 0; }
-.submarket-project-photo > img { height: 100%; }
+.submarket-project-media > img, .submarket-project-reference img { display: block; width: 100%; object-fit: cover; border-radius: 9px 9px 0 0; }
+.submarket-project-media > img { height: 100%; }
 .submarket-project-reference img { height: auto; aspect-ratio: 16 / 10; }
-.submarket-project-reference figcaption { margin: 6px 12px 0; }
+.submarket-project-reference figcaption, .submarket-project-credit {
+  margin: 4px 14px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--sm-ink-muted);
+}
+.submarket-project-credit { position: relative; z-index: 1; }
 @media (prefers-reduced-motion: no-preference) {
   .submarket-cover img, .submarket-project-photo img { animation: submarket-photo-in 180ms ease-out; }
 }
