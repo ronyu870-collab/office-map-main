@@ -10,7 +10,7 @@ import { normalizePitchSlideSource } from '@/src/lib/pitch-v2/provenance';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 import { bidPageNames, isBidKind } from '@/src/lib/pitch-v2/bid-pages';
 import { createBusinessSlide, isBusinessPitchDeck, isBusinessSlideKind } from '@/src/lib/pitch-v2/business-slides';
-import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, LayoutTemplate, Lock, LockOpen, PenLine, Play, Plus, Star, Redo2, Sparkles, StickyNote, Trash2, Undo2, Wand2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Check, ChevronDown, Copy, Grid2X2, ImagePlus, LayoutTemplate, Lock, LockOpen, PenLine, Play, Plus, Star, Redo2, RotateCcw, Sparkles, StickyNote, Trash2, Undo2, Upload, Wand2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { pitchFallbackPageIds, type PitchGenerationOutline, type PitchSlideReady } from '@/src/lib/pitch-v2/generation-stream';
 import { PITCH_EVIDENCE_PAGE_ID } from '@/src/lib/pitch-v2/evidence-contract';
@@ -20,6 +20,7 @@ import { refinePitchDeck, type RefinePitchRequest, type RefinePitchResult } from
 import type { PitchRefineProgress } from '@/src/lib/pitch-v2/refine-stream';
 import { collectPitchGaps, isRefineSourcePage, type PitchGap } from '@/src/lib/pitch-v2/refine-gaps';
 import { cleanRefineHistoryText, MAX_REFINE_CONTEXT_TURNS, MAX_SAVED_REFINE_TURNS, sanitizeRefineTurn, type PersistedRefineTurn } from '@/src/lib/pitch-v2/refine-history';
+import { pitchPhotoFocus } from '@/src/lib/pitch-v2/photo-framing';
 import { isPlausiblePitchImage, pitchBrowserImageSource, pitchImageProbeKey, pitchMediaFallback, pitchSlideImageUrls, pitchSlideImages } from '@/src/lib/pitch-v2/image-source';
 import { isPinnedPitchSourcePage, requiresPitchSourceReplay } from '@/src/lib/pitch-v2/source-replay';
 import { createCommercialTemplate, isCommercialKind } from '@/src/lib/pitch-v2/commercial-templates';
@@ -36,7 +37,7 @@ import { presentationFromDeck, presentationPageFromSlide } from '@/src/lib/pitch
 import { isFlagshipTheme, pitchThemes } from '@/src/lib/pitch-v2/themes';
 import {
   isConsultingDiagramKind, MAX_LEASE_COST_SCENARIO, MAX_LEASE_TERM_MONTHS, pitchDeckSchema, pitchSlideSchema, pitchThemeIds, pitchVariants,
-  type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchSlide, type PitchThemeId, type SlideKind,
+  type LeaseCostAssumptions, type LeaseCostCandidate, type PitchDeck, type PitchMedia, type PitchSlide, type PitchThemeId, type SlideKind,
 } from '@/src/lib/pitch-v2/types';
 import { auditPitchDeck, hasPitchVisualRegression, healPitchDeckSync, splitPitchDeckPage, type VisualAuditIssue } from '@/src/lib/pitch-v2/visual-audit';
 import { SlideCanvas, type AuthorizedBuildingPhoto } from './SlideCanvas';
@@ -61,6 +62,130 @@ import styles from './pitch-v2.module.css';
 
 import { applyPitchTheme } from '@/src/lib/pitch-v2/theme-covers';
 import { themeNames, slideNames } from './labels';
+
+const imageEditableKinds = new Set<SlideKind>([
+  'cover', 'agenda', 'chapter-divider', 'closing-contact',
+  'spotlight', 'monograph-spread', 'project-highlights', 'executive-summary', 'freeform',
+]);
+
+async function readLocalImageFile(file: File): Promise<string> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('请上传 PNG、JPG 或 WebP 图片。');
+  if (file.size > 12 * 1024 * 1024) throw new Error('图片超过 12MB，请压缩后再试。');
+  const raw = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('无法读取本地图片。'));
+    reader.readAsDataURL(file);
+  });
+  if (typeof window === 'undefined' || file.size <= 1.2 * 1024 * 1024) return raw;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode'));
+      el.src = raw;
+    });
+    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return raw;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const compressed = canvas.toDataURL('image/jpeg', 0.86);
+    return compressed.startsWith('data:image/') && compressed.length < raw.length ? compressed : raw;
+  } catch {
+    return raw;
+  }
+}
+
+function SlideImagePanel({ slide, disabled, onOpenLibrary, onChange }: {
+  slide: PitchSlide; disabled: boolean; onOpenLibrary: () => void; onChange: (slide: PitchSlide) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [error, setError] = useState('');
+  if (!imageEditableKinds.has(slide.kind)) return null;
+  const media = slide.kind === 'freeform' ? slide.images?.[0] : 'image' in slide ? slide.image : undefined;
+  const focus = media ? pitchPhotoFocus(media) : { x: 50, y: 50 };
+  const fit = media?.fit ?? 'cover';
+
+  function applyMedia(next?: PitchMedia) {
+    if (slide.kind === 'freeform') {
+      const rest = slide.images?.slice(1) ?? [];
+      onChange({ ...slide, images: next ? [next, ...rest] : rest.length ? rest : undefined });
+      return;
+    }
+    if (slide.kind === 'spotlight') {
+      onChange({ ...slide, image: next, variant: !next ? 'data-only' : slide.variant === 'data-only' ? 'photo-left' : slide.variant });
+      return;
+    }
+    if ('image' in slide || imageEditableKinds.has(slide.kind)) {
+      onChange({ ...slide, image: next } as PitchSlide);
+    }
+  }
+
+  async function onUpload(file?: File) {
+    if (!file) return;
+    setError('');
+    try {
+      const src = await readLocalImageFile(file);
+      const alt = file.name.replace(/\.[^.]+$/, '').trim() || '本地实景图';
+      applyMedia({ src, alt, fit: 'cover', focalX: 50, focalY: 50, origin: 'client-upload' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '图片上传失败');
+    }
+  }
+
+  return <section className={ui.panelCard} aria-label="配图与构图">
+    <div className={ui.panelCardHead}>
+      <strong>配图与构图</strong>
+      <span>画布可直接拖拽或拖入图片</span>
+    </div>
+    {media && <div className={ui.panelMediaPreview}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={pitchBrowserImageSource(media.src)} alt={media.alt}
+        style={{ objectFit: fit, objectPosition: `${focus.x}% ${focus.y}%` }} />
+    </div>}
+    <div className={ui.panelBtnRow}>
+      <button type="button" className={ui.outlineBtn} disabled={disabled} onClick={onOpenLibrary}>
+        <ImagePlus size={14} aria-hidden="true" />素材库换图
+      </button>
+      <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label="上传配图"
+        onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; void onUpload(f); }} />
+      <button type="button" className={ui.outlineBtn} disabled={disabled} onClick={() => inputRef.current?.click()}>
+        <Upload size={14} aria-hidden="true" />上传本地图
+      </button>
+    </div>
+    {error && <p role="alert" className={ui.panelError}>{error}</p>}
+    {media && <>
+      <div className={ui.panelFitRow} role="group" aria-label="图片适应方式">
+        <button type="button" aria-pressed={fit === 'cover'} disabled={disabled}
+          onClick={() => applyMedia({ ...media, fit: 'cover' })}>裁切铺满</button>
+        <button type="button" aria-pressed={fit === 'contain'} disabled={disabled}
+          onClick={() => applyMedia({ ...media, fit: 'contain' })}>完整显示</button>
+      </div>
+      <div className={ui.panelSliders}>
+        <label><span>左右构图 · {Math.round(focus.x)}%</span>
+          <input type="range" min={0} max={100} value={Math.round(focus.x)} disabled={disabled}
+            onChange={e => applyMedia({ ...media, focalX: Number(e.target.value), focalY: focus.y })} />
+        </label>
+        <label><span>上下构图 · {Math.round(focus.y)}%</span>
+          <input type="range" min={0} max={100} value={Math.round(focus.y)} disabled={disabled}
+            onChange={e => applyMedia({ ...media, focalX: focus.x, focalY: Number(e.target.value) })} />
+        </label>
+      </div>
+      <div className={ui.panelBtnRow}>
+        <button type="button" className={ui.ghostBtn} disabled={disabled}
+          onClick={() => applyMedia({ ...media, focalX: 50, focalY: 50 })}>
+          <RotateCcw size={13} aria-hidden="true" />居中复位
+        </button>
+        <button type="button" className={ui.dangerGhostBtn} disabled={disabled} onClick={() => applyMedia(undefined)}>
+          <Trash2 size={13} aria-hidden="true" />移除配图
+        </button>
+      </div>
+    </>}
+  </section>;
+}
 
 const slideGroups = [
   { name: '开篇与结构', kinds: ['cover', 'agenda', 'chapter-divider', 'executive-summary', 'closing-contact'] },
@@ -1623,9 +1748,12 @@ export function PitchStudioV2Preview({
 
   function openMediaDrawer() {
     const picker = activeBlock?.trigger.closest<HTMLDetailsElement>('details[data-photo-picker]')
-      ?? studio.current?.querySelector<HTMLDetailsElement>(`.${styles.sheet} details[data-photo-picker]`);
+      ?? studio.current?.querySelector<HTMLDetailsElement>(`[data-sheet] details[data-photo-picker], .${styles.sheet} details[data-photo-picker]`);
     setBlockChoice(undefined);
-    if (picker) picker.open = true;
+    if (picker) {
+      picker.open = true;
+      picker.querySelector<HTMLElement>('summary')?.focus();
+    }
   }
   function closeBlockActions() {
     activeBlock?.trigger.focus({ preventScroll: true });
@@ -1755,12 +1883,19 @@ export function PitchStudioV2Preview({
       || downloadPlan?.candidates.length || requiresPitchSourceReplay(deck));
     const movable = (from:number,to:number) => to>=0 && to<deck.slides.length && !busy &&
       !deck.slides.slice(Math.min(from,to),Math.max(from,to)+1).some(page=>page.locked || isPinnedPitchSourcePage(page));
+    const convertibleKinds = Object.values(pitchLayoutCatalog)
+      .map(({ kind }) => kind)
+      .filter(kind => kind === active.kind || Boolean(classicSlideChoice(active, kind)));
+    const variantsForActive = layoutGuide(active.kind).variants.filter(id =>
+      pitchSlideSchema.safeParse(variantSlide(active, id as PitchSlide['variant'])).success);
     return <main ref={studio} className={styles.studio+' '+ui.root} style={workspaceColors}>
       {navigation}
       <header className={ui.bar}>
         <input className={ui.title} aria-label="方案标题" value={plainPitchText(deck.title)}
           onChange={e=>commitDeck({...deck,title:e.target.value})}/>
         <button type="button" disabled={!past.length || !!busy} onClick={undo}><Undo2 size={16}/>撤销上一步</button>
+        <button type="button" disabled={!future.length || !!busy} aria-label="重做" title="重做" onClick={redo}><Redo2 size={16}/></button>
+        <button type="button" ref={overviewButton} aria-pressed={showOverview} onClick={toggleOverview}><Grid2X2 size={16}/>全览</button>
         <button type="button" ref={presentationButton} onClick={()=>setPresenting(true)}><Play size={16}/>演示预览</button>
         <details className={ui.exportMenu} data-pitch-layer>
           <summary className={ui.primary}>一键导出<ChevronDown size={16}/></summary>
@@ -1796,32 +1931,50 @@ export function PitchStudioV2Preview({
                 clearDrag();
               }}>
               <button type="button" ref={slide.id===active.id?selectedPage:undefined} aria-current={slide.id===active.id?'page':undefined}
-                aria-label={'第 '+(i+1)+' 页 '+slide.title} onClick={()=>setActiveId(slide.id)}>
+                aria-label={'第 '+(i+1)+' 页 '+slide.title} onClick={()=>{ setShowOverview(false); setActiveId(slide.id); }}>
                 <div className={ui.mini}><SlideFrame thumbnail page={presentationPageFromSlide(deck,i)}/></div>
                 <span>{String(i+1).padStart(2,'0')} · {failed?'异常':'已完成'}</span>
               </button>
               {failed && canRegenerate(slide) && <button type="button" disabled={!!busy} onClick={()=>void regenerate('slide',slide)}>重试第 {i+1} 页</button>}
             </div>;
           })}
+          <div className={ui.railAdd}>
+            <TemplateGallery personal={personal} deck={deck} assets={assets} business={business} onInsert={insert} team={team.items}
+              localIds={team.localIds} onSync={team.sync && (id => { void team.sync?.(id).then(result => { if (result) setNotice(result); }); })}
+              pending={team.busy} onOpen={() => { void team.refresh(); }} onDelete={id => { void team.remove(id).then(result => { if (result) setNotice(result); }); }} />
+          </div>
         </nav>
         <section className={ui.stage} aria-label={'第 '+(activeIndex+1)+' 页'}>
-          {formatPreview && <StudioSlidePreview page={formatPreview} slide={active} language={deck.language}
-            editing={mobileEdit} onEditChange={setMobileEdit} />}
-          <div key={active.id} className={ui.sheet + ' ' + ui.canvasFrame} data-editing={mobileEdit} data-sheet
-            onClick={e=>{if(active.kind==='cost-model' && (e.target as Element).closest('td,th,canvas'))setDataPanel(true);}}>
-            {retrievedPage && active.kind==='freeform'? <RetrievedEvidenceView slide={active}/> :
-              <SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId}
-                deckTitle={deck.title} pageNumber={activeIndex+1} buildingPhotos={buildingPhotos} onChange={updateSlide}
-                clientLogo={deck.clientLogo} otherPhotoUrls={deck.slides.filter(p=>p.id!==active.id).flatMap(pitchSlideImageUrls)}
-                onLogoChange={clientLogo=>commitDeck({...deck,clientLogo})}/>}
-          </div>
-          <div className={ui.pageBar}>
-            <span>第 {activeIndex+1} / {deck.slides.length} 页</span>
-            <button type="button" disabled={!movable(activeIndex,activeIndex-1)} onClick={()=>move(activeIndex,-1)}><ArrowUp size={15}/>上移</button>
-            <button type="button" disabled={!movable(activeIndex,activeIndex+1)} onClick={()=>move(activeIndex,1)}><ArrowDown size={15}/>下移</button>
-            <button type="button" disabled={!!busy || !mayRegeneratePage} onClick={()=>void regenerate('slide')}>{busy==='retry'?'生成中…':'重新生成本页'}</button>
-          </div>
-          {active.failureMessage && <p role="alert">{active.failureMessage}</p>}
+          {showOverview && staticDeck ? <DeckOverview slides={staticDeck.slides} lockedIds={new Set(deck.slides.filter(page => page.locked).map(page => page.id))}
+            activeId={active.id} onMove={movePage} isSelectable={id => !isRetrievedPage(id)}
+            onCopy={copyPages} onRemove={removePages} onOpen={id => { setActiveId(id); setShowOverview(false); overviewButton.current?.focus(); }} /> : <>
+            {formatPreview && <StudioSlidePreview page={formatPreview} slide={active} language={deck.language}
+              editing={mobileEdit} onEditChange={setMobileEdit} />}
+            <div key={active.id} className={ui.sheet + ' ' + ui.canvasFrame} data-editing={mobileEdit} data-sheet
+              onClick={e=>{if(active.kind==='cost-model' && (e.target as Element).closest('td,th,canvas'))setDataPanel(true);}}>
+              {retrievedPage && active.kind==='freeform'? <RetrievedEvidenceView slide={active}/> :
+                <CanvasIntelligence.Provider value={activeProtected ? undefined : {
+                  disabled: busy !== null, selectedPath: activeBlock?.block.path, imagePaths,
+                  select: (block, trigger) => setBlockChoice(block.path === activeBlock?.block.path ? undefined : { block, trigger, slideId: active.id, revision }),
+                  replace: path => blockAction(path, 'replace-image'),
+                }}><SlideCanvas slide={active} scenario={deck.scenario} language={deck.language} themeId={deck.themeId}
+                  deckTitle={deck.title} pageNumber={activeIndex+1} buildingPhotos={buildingPhotos} onChange={updateSlide}
+                  clientLogo={deck.clientLogo} otherPhotoUrls={deck.slides.filter(p=>p.id!==active.id).flatMap(pitchSlideImageUrls)}
+                  onLogoChange={clientLogo=>commitDeck({...deck,clientLogo})}/></CanvasIntelligence.Provider>}
+            </div>
+            {activeBlock && <CanvasBlockActions block={activeBlock.block} trigger={activeBlock.trigger} onClose={closeBlockActions} onLock={togglePageLock}
+              onMedia={activeBlock.block.kind === 'image' || imagePaths.size ? openMediaDrawer : undefined}
+              onRelayout={() => { closeBlockActions(); blockAction('variant', 'relayout'); }}
+              onRegenerate={mayRegeneratePage ? () => void regenerate('slide') : undefined}
+              onApply={action => blockAction(activeBlock.block.path, action)} />}
+            <div className={ui.pageBar}>
+              <span>第 {activeIndex+1} / {deck.slides.length} 页 · {slideNames[active.kind]}</span>
+              <button type="button" disabled={!movable(activeIndex,activeIndex-1)} onClick={()=>move(activeIndex,-1)}><ArrowUp size={15}/>上移</button>
+              <button type="button" disabled={!movable(activeIndex,activeIndex+1)} onClick={()=>move(activeIndex,1)}><ArrowDown size={15}/>下移</button>
+              <button type="button" disabled={!!busy || !mayRegeneratePage} onClick={()=>void regenerate('slide')}>{busy==='retry'?'生成中…':'重新生成本页'}</button>
+            </div>
+            {active.failureMessage && <p role="alert">{active.failureMessage}</p>}
+          </>}
         </section>
         <aside className={ui.panel} ref={refineBar}>
           <div className={ui.tabs} role="group" aria-label="编辑工具">
@@ -1829,23 +1982,61 @@ export function PitchStudioV2Preview({
             <button type="button" aria-pressed={dataPanel} onClick={()=>setDataPanel(true)}>版式与数据</button>
           </div>
           {dataPanel ? <>
-            <label>页面版式<select aria-label="页面版式" disabled={activeProtected || !!busy} value={active.kind}
-              onChange={event => {
-                const next = classicSlideChoice(active, event.target.value as PitchSlide['kind']);
-                if (next) updateSlide(next);
-              }}>
-              {!Object.hasOwn(pitchLayoutCatalog, active.kind) && <option value={active.kind}>{slideNames[active.kind]}</option>}
-              {Object.values(pitchLayoutCatalog).map(({ kind }) => <option key={kind} value={kind}
-                disabled={!classicSlideChoice(active, kind)}>{slideNames[kind]}</option>)}
-            </select></label>
-            <label>本页视觉排法<select aria-label="本页版式" disabled={activeProtected || !!busy} value={active.variant}
-              onChange={e=>updateSlide(variantSlide(active,e.target.value as PitchSlide['variant']))}>
-              {layoutGuide(active.kind).variants.map(id=><option key={id} value={id}
-                disabled={active.kind === 'spotlight' && !active.image && id !== 'data-only'
-                  || !pitchSlideSchema.safeParse({ ...active, variant: id }).success}>{layoutNames[id as PitchSlide['variant']] ?? '原版式'}</option>)}
-            </select></label>
-            <div className={ui.panelThemes}>
-              <span>主题配色</span>
+            <section className={ui.panelCard} aria-label="页面管理">
+              <div className={ui.panelActionRow}>
+                <button type="button" className={ui.outlineBtn} disabled={!!busy || retrievedPage} onClick={() => duplicate(active)}>
+                  <Copy size={14} aria-hidden="true" />复制本页
+                </button>
+                <button type="button" className={ui.outlineBtn} aria-pressed={Boolean(active.locked)}
+                  disabled={!!busy || isPinnedPitchSourcePage(active)} onClick={togglePageLock}>
+                  {active.locked ? <LockOpen size={14} aria-hidden="true" /> : <Lock size={14} aria-hidden="true" />}
+                  {active.locked ? '解除锁定' : '锁定本页'}
+                </button>
+                <button type="button" className={ui.dangerOutlineBtn} disabled={!!busy || deck.slides.length <= 1 || retrievedPage}
+                  onClick={() => remove(activeIndex)}>
+                  <Trash2 size={14} aria-hidden="true" />删除
+                </button>
+              </div>
+              <div className={ui.panelGalleryRow}>
+                <TemplateGallery personal={personal} deck={deck} assets={assets} business={business} onInsert={insert} team={team.items}
+                  localIds={team.localIds} onSync={team.sync && (id => { void team.sync?.(id).then(result => { if (result) setNotice(result); }); })}
+                  pending={team.busy} onOpen={() => { void team.refresh(); }} onDelete={id => { void team.remove(id).then(result => { if (result) setNotice(result); }); }} />
+              </div>
+            </section>
+            <section className={ui.panelCard} aria-label="版式与排法">
+              <div className={ui.panelCardHead}>
+                <strong>版式与排法</strong>
+                <span>{slideNames[active.kind]}</span>
+              </div>
+              {convertibleKinds.length > 1 && <label className={ui.panelField}>切换页面版式
+                <select aria-label="页面版式" disabled={activeProtected || !!busy} value={active.kind}
+                  onChange={event => {
+                    const next = classicSlideChoice(active, event.target.value as PitchSlide['kind']);
+                    if (next) updateSlide(next);
+                  }}>
+                  {!convertibleKinds.includes(active.kind as typeof convertibleKinds[number]) && <option value={active.kind}>{slideNames[active.kind]}</option>}
+                  {convertibleKinds.map(kind => <option key={kind} value={kind}>{slideNames[kind]}</option>)}
+                </select>
+              </label>}
+              {variantsForActive.length > 1 && <div className={ui.panelField}>
+                <span>视觉排法</span>
+                <div role="group" aria-label="本页版式" className={ui.panelVariantGrid}>
+                  {variantsForActive.map(id => {
+                    const selected = active.variant === id;
+                    return <button type="button" key={id} aria-pressed={selected} disabled={activeProtected || !!busy}
+                      onClick={() => updateSlide(variantSlide(active, id as PitchSlide['variant']))}>
+                      {layoutNames[id as PitchSlide['variant']] ?? id}
+                    </button>;
+                  })}
+                </div>
+              </div>}
+            </section>
+            <SlideImagePanel slide={active} disabled={activeProtected || !!busy} onOpenLibrary={openMediaDrawer} onChange={updateSlide} />
+            <section className={ui.panelCard} aria-label="全套主题配色">
+              <div className={ui.panelCardHead}>
+                <strong>主题配色</strong>
+                <span>10 套商业模板</span>
+              </div>
               <div role="group" aria-label="画布主题切换" className={ui.panelThemeGrid}>
                 {themeIds.map(id => {
                   const palette = pitchThemes[id];
@@ -1861,12 +2052,20 @@ export function PitchStudioV2Preview({
                   </button>;
                 })}
               </div>
-            </div>
-            {active.kind==='cost-model' && <CostParameters slide={active} onChange={updateSlide}/>}
-            {!business && candidates && onSyncBuildings && <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={!!busy} onSync={handleSyncBuildings}/>}
-            <button type="button" disabled={!!busy || isPinnedPitchSourcePage(active)} onClick={togglePageLock}>{active.locked?'解除本页锁定':'锁定本页'}</button>
-            <label>演讲备注<textarea aria-label="当前页演讲备注" rows={4} value={plainPitchText(active.speakerNotes??'')}
-              onChange={e=>updateSlide({...active,speakerNotes:e.target.value||undefined})}/></label>
+            </section>
+            {(active.kind==='cost-model' || (!business && candidates && onSyncBuildings)) && <section className={ui.panelCard} aria-label="数据与楼宇">
+              <div className={ui.panelCardHead}><strong>数据与楼宇</strong></div>
+              {active.kind==='cost-model' && <CostParameters slide={active} onChange={updateSlide}/>}
+              {!business && candidates && onSyncBuildings && <div className={ui.panelFullMenu}>
+                <BuildingSyncMenu key={candidateIdsKey} candidates={candidates} busy={!!busy} onSync={handleSyncBuildings}/>
+              </div>}
+            </section>}
+            <section className={ui.panelCard} aria-label="演讲备注">
+              <label className={ui.panelField}>演讲备注
+                <textarea aria-label="当前页演讲备注" rows={4} placeholder="记录口播要点与谈判提示…" value={plainPitchText(active.speakerNotes??'')}
+                  onChange={e=>updateSlide({...active,speakerNotes:e.target.value||undefined})}/>
+              </label>
+            </section>
           </> : <>
             <div className={ui.scope} role="group" aria-label="改稿范围">
               <button type="button" aria-pressed={refineScope==='slide'} onClick={()=>setRefineScope('slide')}>改当前页</button>

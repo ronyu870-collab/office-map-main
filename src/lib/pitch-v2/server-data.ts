@@ -535,15 +535,33 @@ export function createPitchDataPort(context: PitchDataContext): PitchDataPort {
         const { result, evidence } = await readResearchReports(context, { query: request.query, reportType: request.reportType, edition });
         if (!evidence.accessPolicies.length || !evidence.accessPolicies.every(policy => policy.exportAllowedAtRead
           && policy.permissionRevision === reportAuthority.permissionRevision)) throw new Error('QUERY_DENIED');
-        return ok(result.table.rows.slice(0, 4).flatMap(({ cells }) => {
-          const label = cellText(cells.topic), value = cellText(cells.finding), report = cellText(cells.report);
-          if (!label || !value || !report) return [];
+        const rawRows = result.table.rows.flatMap(({ cells }) => {
+          const label = cellText(cells.topic), rawValue = cellText(cells.finding), report = cellText(cells.report);
+          if (!label || !rawValue || !report) return [];
+          const value = rawValue.replace(/(?:、|^)未出售(?=、|$)/g, '').replace(/^[、；;\s]+|[、；;\s]+$/g, '').replace(/、{2,}/g, '、');
+          if (!value) return [];
           const pages = [...new Set([...(cellText(cells.citation) ?? '').matchAll(/(?:^|[^A-Z])P0*(\d+)\/S\d+/g)]
             .map(([, page]) => page))];
           const title = cellText(cells.type) === '北京写字楼季度研究' ? '高力国际北京甲级写字楼市场概览' : report;
           const source = [title, pages.length ? `第 ${pages.join('、')} 页` : undefined].filter(Boolean).join(' · ');
-          return formFact({ label, value, source, period: cellText(cells.edition), modelAllowed: false }, [reportAuthority.permissionRevision, ...cells.finding.sourceIds]) ?? [];
-        }));
+          return [{ label, value, source, period: cellText(cells.edition), sourceIds: cells.finding.sourceIds }];
+        });
+        const districtTags = ['CBD', '国贸', '望京', '酒仙桥', '燕莎', '金融街', '中关村', '东二环', '丽泽', '亚奥', '通州', '运河', '亦庄', '大兴', '丰台', '石景山'];
+        const requestedDistricts = districtTags.filter(tag => new RegExp(tag, 'i').test(request.query));
+        const rankedRows = requestedDistricts.length ? (() => {
+          const score = (row: typeof rawRows[number]) => {
+            const hay = `${row.label} ${row.value}`;
+            if (requestedDistricts.some(tag => new RegExp(tag, 'i').test(hay))) return 3;
+            const otherDistrict = districtTags.some(tag => !requestedDistricts.includes(tag) && new RegExp(tag, 'i').test(row.label));
+            if (otherDistrict) return -1;
+            return /全市|北京|甲级|租户|空置|租金|需求|ESG|绿色/i.test(hay) ? 2 : 1;
+          };
+          const filtered = rawRows.filter(row => score(row) >= 1).sort((a, b) => score(b) - score(a));
+          return filtered.length ? filtered : rawRows;
+        })() : rawRows;
+        return ok(rankedRows.slice(0, 4).flatMap(row =>
+          formFact({ label: row.label, value: row.value, source: row.source, period: row.period, modelAllowed: false },
+            [reportAuthority.permissionRevision, ...row.sourceIds]) ?? []));
       }
     }
   }
