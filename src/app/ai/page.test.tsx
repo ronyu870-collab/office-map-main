@@ -847,7 +847,7 @@ describe('/ai', () => {
     const send = screen.getByRole('button', { name: '发送' });
     expect(send).toBeEnabled();
     fireEvent.click(send);
-    await advance(44_999);
+    await advance(54_999);
     expect(screen.getByText('正在整理查询结果…')).toBeVisible();
     expect(detail).not.toHaveBeenCalled();
     expect(requestSignal?.aborted).toBe(false);
@@ -881,12 +881,12 @@ describe('/ai', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     }
     expect(chatCalls()).toHaveLength(1);
-    await advance(185_000);
+    await advance(230_000);
     if (outcome === 'forbidden') expect(detail).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each([50_000, 230_000])('原始 SSE 心跳可跨过 45 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
+  it.each([60_000, 285_000])('原始 SSE 心跳可跨过 55 秒静默窗口，仍受总上限约束（%s ms）', async duration => {
     let writer!: ReadableStreamDefaultController<Uint8Array>;
     let questionId!: string;
     let requestSignal: AbortSignal | null | undefined;
@@ -917,7 +917,7 @@ describe('/ai', () => {
     await advance(remainder - 1);
     expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
     expect(detailCalls()).toHaveLength(0);
-    if (duration === 50_000) {
+    if (duration === 60_000) {
       await act(async () => {
         write({ type: 'text-start', id: 'text' });
         write({ type: 'text-delta', id: 'text', delta: '慢工具已完成。' });
@@ -927,7 +927,7 @@ describe('/ai', () => {
         writer.close();
       });
       expect(screen.getByText('慢工具已完成。')).toBeVisible();
-      await advance(230_000);
+      await advance(285_000);
       expect(requestSignal?.aborted).toBe(false);
       expect(detailCalls()).toHaveLength(0);
     } else {
@@ -941,14 +941,14 @@ describe('/ai', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('65 秒首包超时包含建连等待，能中止请求并补拉', async () => {
+  it('75 秒首包超时包含建连等待，能中止请求并补拉', async () => {
     mockApi({ chat: () => new Promise<Response>(() => {}) });
     vi.useFakeTimers();
     render(<AiPage />);
     await advance(0);
     fireEvent.change(screen.getByRole('textbox', { name: '输入问题' }), { target: { value: '核查季度数据' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await advance(64_999);
+    await advance(74_999);
     expect(chatCalls()[0][1]?.signal?.aborted).toBe(false);
     expect(detailCalls()).toHaveLength(0);
     await advance(1);
@@ -976,7 +976,7 @@ describe('/ai', () => {
       headers: { 'Content-Type': 'text/event-stream' },
     }));
     await advance(0);
-    await advance(44_999);
+    await advance(54_999);
     expect(signal?.aborted).toBe(false);
     expect(detailCalls()).toHaveLength(0);
     await advance(1);

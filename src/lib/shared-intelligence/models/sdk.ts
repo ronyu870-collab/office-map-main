@@ -6,7 +6,14 @@ import { resolveModelRoute, type ResolveModelRouteInput } from './service';
 
 function deepSeekRequest(body: Record<string, unknown>) {
   const enabled = body.reasoning_effort === 'low' || body.reasoning_effort === 'high' || body.reasoning_effort === 'max';
-  if (!enabled) return { ...body, thinking: { type: 'disabled' } };
+  if (!enabled) {
+    if ('reasoning_effort' in body) {
+      const { reasoning_effort: _omitted, ...rest } = body;
+      void _omitted;
+      return { ...rest, thinking: { type: 'disabled' } };
+    }
+    return { ...body, thinking: { type: 'disabled' } };
+  }
   const messages = Array.isArray(body.messages) ? body.messages.map(message =>
     message.role === 'assistant' && message.tool_calls?.length
       ? { ...message, reasoning_content: message.reasoning_content ?? '' }

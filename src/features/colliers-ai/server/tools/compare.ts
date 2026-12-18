@@ -126,11 +126,29 @@ export async function compareBuildings(context: BusinessQueryContext, input: Com
   async function readQuarter() {
     const latest = input.period ? undefined : await queryLatestFormalPeriods(context, scope, [quarterFields]);
     if (latest?.availability.truncated) throw new Error('NO_FORMAL_PERIOD');
-    const period = input.period ?? latest?.latestFormal ?? null;
-    const market = await queryMarket(context, { operation: 'list', scope, period, fields: period ? quarterFields : [] });
-    return { period, market };
+    let period = input.period ?? latest?.latestFormal ?? null;
+    let market = await queryMarket(context, { operation: 'list', scope, period, fields: period ? quarterFields : [] });
+    let fallbackNote: string | undefined;
+    if (input.period && period && !input.fields) {
+      const noValues = market.result.table.rows.length === 0
+        || market.result.table.rows.every(row => quarterFields.every(field => row.cells[field]?.kind !== 'number'));
+      if (noValues) {
+        const fb = await queryLatestFormalPeriods(context, scope, [quarterFields]).catch(() => undefined);
+        if (fb?.latestFormal && !fb.availability.truncated
+          && (fb.latestFormal.year !== period.year || fb.latestFormal.quarter !== period.quarter)) {
+          const fbMarket = await queryMarket(context, { operation: 'list', scope, period: fb.latestFormal, fields: quarterFields });
+          const fbHasValues = fbMarket.result.table.rows.some(row => quarterFields.some(field => row.cells[field]?.kind === 'number'));
+          if (fbHasValues) {
+            fallbackNote = `${quarterKey(period)} 在当前范围内暂无正式数据，已自动采用库内最新可用季度 ${quarterKey(fb.latestFormal)}`;
+            period = fb.latestFormal;
+            market = fbMarket;
+          }
+        }
+      }
+    }
+    return { period, market, fallbackNote };
   }
-  const [dossiers, { period, market }] = await Promise.all([readDossiers(), readQuarter()]);
+  const [dossiers, { period, market, fallbackNote }] = await Promise.all([readDossiers(), readQuarter()]);
   const columns = [
     { key: 'name', label: '楼宇名称', unit: null },
     { key: 'submarket', label: '子市场', unit: null },
@@ -157,6 +175,7 @@ export async function compareBuildings(context: BusinessQueryContext, input: Com
     table: { id: 'compare_buildings', columns, rows },
     sources: [...new Map([...dossiers.result.sources, ...market.result.sources].map(source => [source.id, source])).values()],
     limitations: [...new Set([...dossiers.result.limitations, ...market.result.limitations,
+      ...(fallbackNote ? [fallbackNote] : []),
       ...(!period ? ['所选楼宇暂无共同指标覆盖的正式季度。'] : []),
     ])],
   }, rows);

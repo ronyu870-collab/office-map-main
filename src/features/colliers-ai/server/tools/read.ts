@@ -49,6 +49,41 @@ async function formalPeriod(context: BusinessQueryContext, scope: QueryPlan['sco
   return latest.latestFormal;
 }
 
+type QuarterPeriod = z.infer<typeof quarterSchema>;
+const sameQuarter = (a: QuarterPeriod, b: QuarterPeriod) => a.year === b.year && a.quarter === b.quarter;
+const fallbackPeriodNote = (requested: QuarterPeriod, actual: QuarterPeriod) =>
+  `${quarterKey(requested)} 在当前范围内暂无正式数据，已自动采用库内最新可用季度 ${quarterKey(actual)}`;
+
+function hasNoQuarterlyValues(result: QueryResult, fields: readonly NumericField[]) {
+  return result.table.rows.length === 0
+    || result.table.rows.every(row => fields.every(field => row.cells[field]?.kind !== 'number'));
+}
+
+function appendLimitation<T extends Awaited<ReturnType<typeof queryMarket>>>(
+  read: T,
+  note: string,
+): T {
+  const primary = read.evidence.evidence[0];
+  if (!primary) return read;
+  const annotated: QueryResult = {
+    ...read.result,
+    limitations: read.result.limitations.includes(note) ? read.result.limitations : [...read.result.limitations, note],
+  };
+  const rebuilt = delivery(annotated, primary.accessPolicy, primary);
+  return { ...read, ...rebuilt };
+}
+
+async function resolveFallbackPeriod(
+  context: BusinessQueryContext,
+  scope: QueryPlan['scope'],
+  requested: QuarterPeriod,
+  fieldGroups: NumericField[][],
+): Promise<QuarterPeriod | null> {
+  const latest = await queryLatestFormalPeriods(context, scope, fieldGroups).catch(() => undefined);
+  if (!latest?.latestFormal || latest.availability.truncated || sameQuarter(latest.latestFormal, requested)) return null;
+  return latest.latestFormal;
+}
+
 type TrendPlan = Extract<QueryPlan, { operation: 'trend' | 'group_trend' }>;
 
 function hasMissingInitialSample(result: QueryResult, start: TrendPlan['start']) {
@@ -170,16 +205,37 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       }
       const quarterRequired = fields.filter(field => field === 'totalArea' || field === 'vacantArea' || field === 'netEffectiveRent');
       const period = quarterRequired.length ? await formalPeriod(context, scope, p.period, [quarterRequired]) : null;
-      return queryMarket(context, { operation: 'list', scope, period, fields,
-        filter: terms.length ? { operator: 'and', terms } : undefined }, p.limit ?? 50);
+      const limit = p.limit ?? 50;
+      const read = await queryMarket(context, { operation: 'list', scope, period, fields,
+        filter: terms.length ? { operator: 'and', terms } : undefined }, limit);
+      if (p.period && period && quarterRequired.length && hasNoQuarterlyValues(read.result, quarterRequired)) {
+        const fallback = await resolveFallbackPeriod(context, scope, period, [quarterRequired]);
+        if (fallback) {
+          const fallbackRead = await queryMarket(context, { operation: 'list', scope, period: fallback, fields,
+            filter: terms.length ? { operator: 'and', terms } : undefined }, limit);
+          if (!hasNoQuarterlyValues(fallbackRead.result, quarterRequired)) {
+            return appendLimitation(fallbackRead, fallbackPeriodNote(period, fallback));
+          }
+        }
+      }
+      return read;
     }
     case 'rank_buildings': {
       const p = toolSchemas.rank_buildings.parse(input);
       const field = p.field ?? 'netEffectiveRent';
       const scope = await scoped(context, p);
-      const period = ['totalArea', 'vacantArea', 'netEffectiveRent'].includes(field)
-        ? await formalPeriod(context, scope, p.period, [[field]]) : null;
-      const read = await queryMarket(context, { operation: 'rank', scope, field, period, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
+      const isQuarterField = ['totalArea', 'vacantArea', 'netEffectiveRent'].includes(field);
+      const period = isQuarterField ? await formalPeriod(context, scope, p.period, [[field]]) : null;
+      let read = await queryMarket(context, { operation: 'rank', scope, field, period, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
+      if (p.period && period && isQuarterField && hasNoQuarterlyValues(read.result, [field])) {
+        const fallback = await resolveFallbackPeriod(context, scope, period, [[field]]);
+        if (fallback) {
+          const fallbackRead = await queryMarket(context, { operation: 'rank', scope, field, period: fallback, direction: p.direction ?? 'desc', limit: p.limit ?? 10 });
+          if (!hasNoQuarterlyValues(fallbackRead.result, [field])) {
+            read = appendLimitation(fallbackRead, fallbackPeriodNote(period, fallback));
+          }
+        }
+      }
       return { ...read, chart: resultBarChart(read.result, field, 'horizontal', `${numericFields[field].label}排名`) };
     }
     case 'check_period_coverage':
@@ -188,15 +244,33 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       const scope = await scoped(context, p);
       const metrics = [...new Set(p.metrics ?? [p.metric ?? 'rent'])];
       const groups = metrics.map(metric => metricFields[metric]);
-      const period = await formalPeriod(context, scope, p.period, groups);
+      let period = await formalPeriod(context, scope, p.period, groups);
       if (name === 'check_period_coverage') return queryPeriodCoverage(context, { scope, period, fields: [...new Set(groups.flat())] });
       const selection = { metric: metrics[0], ...(metrics.length > 1 && { metrics }) };
-      const [result, coverages] = await Promise.all([
+      const runMetrics = (targetPeriod: QuarterPeriod) => Promise.all([
         queryMarket(context, scope.submarkets && scope.submarkets.length > 1
-          ? { operation: 'group_aggregate', groupBy: 'submarket', scope, period, ...selection }
-          : { operation: 'aggregate', scope, period, ...selection }),
-        Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period, fields }))),
+          ? { operation: 'group_aggregate', groupBy: 'submarket', scope, period: targetPeriod, ...selection }
+          : { operation: 'aggregate', scope, period: targetPeriod, ...selection }),
+        Promise.all(groups.map(fields => queryPeriodCoverage(context, { scope, period: targetPeriod, fields }))),
       ]);
+      let [result, coverages] = await runMetrics(period);
+      let fallbackNote: string | undefined;
+      const metricsHaveNoValues = (res: QueryResult) =>
+        res.table.rows.length === 0
+        || res.table.rows.every(row =>
+          row.cells.value?.kind !== 'number' && metrics.every(metric => row.cells[metric]?.kind !== 'number'));
+      if (p.period && (coverages.every(coverage => coverage.assessment.formalStatus === 'no_formal_sample') || metricsHaveNoValues(result.result))) {
+        const fallback = await resolveFallbackPeriod(context, scope, period, groups);
+        if (fallback) {
+          const [fbResult, fbCoverages] = await runMetrics(fallback);
+          if (!metricsHaveNoValues(fbResult.result)) {
+            fallbackNote = fallbackPeriodNote(period, fallback);
+            period = fallback;
+            result = fbResult;
+            coverages = fbCoverages;
+          }
+        }
+      }
       const additionalEvidence = coverages.flatMap(coverage => coverage.evidence.evidence);
       const groupCharts = result.result.operation === 'group_aggregate'
         ? metrics.flatMap(metric => {
@@ -212,7 +286,10 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
         : [];
       const chart = groupCharts[0];
       const charts = groupCharts.length > 1 ? groupCharts : undefined;
-      if (metrics.length === 1) return { ...result, coverage: coverages[0].assessment, additionalEvidence, chart };
+      if (metrics.length === 1) {
+        const finalized = fallbackNote ? appendLimitation(result, fallbackNote) : result;
+        return { ...finalized, coverage: coverages[0].assessment, additionalEvidence, chart };
+      }
 
       const primary = result.evidence.evidence[0];
       if (additionalEvidence.some(item => item.accessPolicy.permissionRevision !== primary.accessPolicy.permissionRevision
@@ -225,7 +302,7 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
           + (comparability === 'unverified' ? ' · 跨期可比性待核验' : '');
       });
       const annotated = { ...result.result, parameters: { ...result.result.parameters, coverageByMetric },
-        limitations: [...result.result.limitations, ...notes] };
+        limitations: [...result.result.limitations, ...(fallbackNote ? [fallbackNote] : []), ...notes] };
       return { ...delivery(annotated, primary.accessPolicy, primary), additionalEvidence, chart, charts };
     }
     case 'query_market_trend': {

@@ -1016,8 +1016,8 @@ describe('V2 authenticated routes', () => {
       const wire = response.text();
       const signal = await entered.promise;
       const total = timeout.mock.calls.find(([ms]) => ms > 40_000)?.[0];
-      expect(total).toBeGreaterThan(180_000);
-      expect(total).toBeLessThanOrEqual(195_000);
+      expect(total).toBeGreaterThan(230_000);
+      expect(total).toBeLessThanOrEqual(245_000);
       expect(signal?.aborted).toBe(false);
       deadline.abort(new DOMException('generation deadline', 'TimeoutError'));
       expect(signal?.aborted).toBe(true);
