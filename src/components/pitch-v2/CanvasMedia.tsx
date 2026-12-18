@@ -101,6 +101,9 @@ export function Photo({ media, className, aspectRatio, onFrame, propertyReferenc
     <Image ref={image} src={src} alt={media.alt} fill unoptimized draggable={false}
       onError={() => { if (fallback) setFailed(media.src); }}
       sizes="(max-width: 740px) 90vw, 650px" style={{ objectFit: media.fit ?? 'cover', objectPosition: percent }} />
+    {preview && <span className={styles.photoFrameBadge} aria-hidden="true">
+      构图 {Math.round(preview.x)}% · {Math.round(preview.y)}%
+    </span>}
     {reference && <span className={styles.propertyReference}>{reference}</span>}
     {actionPath && <CanvasBlockTrigger path={actionPath} label="配图" kind="image" />}
   </div>;

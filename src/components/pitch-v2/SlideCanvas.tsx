@@ -146,6 +146,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
   const [tab, setTab] = useState<typeof pickerTabs[number][0]>();
   const [uploadError, setUploadError] = useState('');
   const [open, setOpen] = useState(false);
+  const [dropping, setDropping] = useState(false);
   const [keywords, setKeywords] = useState('');
   const [search, setSearch] = useState('');
   const composing = useRef(false);
@@ -202,9 +203,7 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
     close();
   }
 
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
+  async function processUploadedFile(file?: File) {
     if (!file) return;
     try {
       const dataUrl = await fileToPitchDataUrl(file);
@@ -216,65 +215,98 @@ function PhotoPicker({ images, multiple = false, preview, label, buildingPhotos,
     }
   }
 
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    await processUploadedFile(file);
+  }
+
   function commitSearch(value: string) {
     setSearch(value);
     setLimit(24);
   }
 
-  return <details ref={menu} className={styles.photoPicker} data-photo-picker data-pitch-layer data-preview={Boolean(preview)} onToggle={event => setOpen(event.currentTarget.open)} onKeyDown={event => {
-    if (event.key === 'Escape' && menu.current?.open && !composing.current && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
-  }}>
+  const drawerDialog = open && <dialog ref={drawer} className={styles.mediaDrawer} aria-label="视觉素材库"
+    onCancel={event => { event.preventDefault(); close(); }}>
+    <header><h2>视觉素材库</h2><button type="button" aria-label="关闭图库" onClick={close}>关闭</button></header>
+    {currentTab !== 'upload' && <input type="search" className={styles.gallerySearch}
+      aria-label="搜索图片" placeholder="搜索商圈、行业或关键词" value={keywords}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={event => {
+        composing.current = false;
+        setKeywords(event.currentTarget.value);
+        commitSearch(event.currentTarget.value);
+      }}
+      onChange={event => {
+        const value = event.currentTarget.value;
+        setKeywords(value);
+        if (!composing.current) commitSearch(value);
+      }} />}
+    <div className={styles.galleryTabs} role="group" aria-label="图库分类">
+      {pickerTabs.filter(([value]) => !buildingName || value === 'authorized' || value === 'upload').map(([value, name]) => <button type="button" key={value} aria-pressed={currentTab === value}
+        onClick={() => { composing.current = false; setTab(value); commitSearch(keywords); }}>{name}</button>)}
+    </div>
+    {currentTab === 'upload' ? <div className={styles.galleryUpload}>
+      <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden
+        aria-label="选择本地图片文件" onChange={event => void handleFileChange(event)} />
+      <button type="button" className={styles.uploadPhotoBtn} onClick={() => fileInput.current?.click()}>
+        <Upload size={15} aria-hidden="true" />上传本地图片
+      </button>
+      {uploadError && <p role="alert" className={styles.photoError}>{uploadError}</p>}
+    </div> : gallery.length ? <div className={styles.galleryTiles}>
+      {gallery.slice(0, limit).map((image, index) => <button type="button" key={currentTab === 'authorized' ? index : image.src}
+        disabled={!available(image.src)} aria-pressed={images.some(item => item.src === image.src)} onClick={() => select(image)}>
+        <Photo media={{ ...image, alt: '' }} /><span>{image.alt}{!available(image.src) && ' · 本稿已用'}</span>
+      </button>)}
+    </div> : <p aria-live={open ? 'polite' : undefined} className={styles.galleryEmpty}>{!query && currentTab === 'authorized' ? '暂无已获权的楼宇实景照' : '没有匹配的图片'}</p>}
+    {gallery.length > limit && <button type="button" onClick={() => setLimit(value => value + 24)}>查看更多图片</button>}
+    {actionPath && intelligence && images.length > 0 && <div className={styles.galleryFoot}>
+      {images.map((image, index) => <button type="button" className={styles.photoAiAction} key={index}
+        disabled={intelligence.disabled} aria-label={`AI 换图 · ${image.alt}`} onClick={() => {
+          close();
+          intelligence.replace(multiple ? `${actionPath}.${index}` : actionPath);
+        }}>
+        <Sparkles size={15} aria-hidden="true" />{multiple && images.length > 1 ? `AI 更换第 ${index + 1} 张图` : 'AI 换图'}
+      </button>)}
+    </div>}
+    {images.length > 0 && <div className={styles.galleryFoot}>
+      <button type="button" className={styles.danger} onClick={() => select()}>{multiple ? '移除全部图片' : '移除图片'}</button>
+    </div>}
+  </dialog>;
+
+  return <details ref={menu} className={styles.photoPicker} data-photo-picker data-pitch-layer data-preview={Boolean(preview)}
+    data-drop-active={dropping || undefined}
+    onDragOver={preview ? event => {
+      if (!event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setDropping(true);
+    } : undefined}
+    onDragLeave={preview ? event => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+      setDropping(false);
+    } : undefined}
+    onDrop={preview ? event => {
+      const file = event.dataTransfer?.files?.[0];
+      if (!file) return;
+      event.preventDefault();
+      setDropping(false);
+      void processUploadedFile(file);
+    } : undefined}
+    onToggle={event => setOpen(event.currentTarget.open)} onKeyDown={event => {
+      if (event.key === 'Escape' && menu.current?.open && !composing.current && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); }
+    }}>
     <summary className={preview ? styles.photoTrigger : styles.textButton} aria-label={label}
       onClick={event => { if (!event.defaultPrevented) setOpen(!menu.current?.open); }}>
-      {preview ?? <><ImagePlus size={16} aria-hidden="true" />{images.length ? '换图片' : '加图片'}</>}
+      {preview ? <>
+        {preview}
+        <span className={styles.photoEditPill} aria-hidden="true">
+          <ImagePlus size={13} aria-hidden="true" /><span>点击换图 · 拖动调构图</span>
+        </span>
+        {dropping && <span className={styles.photoDropHint} aria-hidden="true">松开即可替换图片</span>}
+      </> : <><ImagePlus size={16} aria-hidden="true" />{images.length ? '换图片' : '加图片'}</>}
     </summary>
-    {open && <dialog ref={drawer} className={styles.mediaDrawer} aria-label="视觉素材库"
-      onCancel={event => { event.preventDefault(); close(); }}>
-      <header><h2>视觉素材库</h2><button type="button" aria-label="关闭图库" onClick={close}>关闭</button></header>
-      {currentTab !== 'upload' && <input type="search" className={styles.gallerySearch}
-        aria-label="搜索图片" placeholder="搜索商圈、行业或关键词" value={keywords}
-        onCompositionStart={() => { composing.current = true; }}
-        onCompositionEnd={event => {
-          composing.current = false;
-          setKeywords(event.currentTarget.value);
-          commitSearch(event.currentTarget.value);
-        }}
-        onChange={event => {
-          const value = event.currentTarget.value;
-          setKeywords(value);
-          if (!composing.current) commitSearch(value);
-        }} />}
-      <div className={styles.galleryTabs} role="group" aria-label="图库分类">
-        {pickerTabs.filter(([value]) => !buildingName || value === 'authorized' || value === 'upload').map(([value, name]) => <button type="button" key={value} aria-pressed={currentTab === value}
-          onClick={() => { composing.current = false; setTab(value); commitSearch(keywords); }}>{name}</button>)}
-      </div>
-      {currentTab === 'upload' ? <div className={styles.galleryUpload}>
-        <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden
-          aria-label="选择本地图片文件" onChange={event => void handleFileChange(event)} />
-        <button type="button" className={styles.uploadPhotoBtn} onClick={() => fileInput.current?.click()}>
-          <Upload size={15} aria-hidden="true" />上传本地图片
-        </button>
-        {uploadError && <p role="alert" className={styles.photoError}>{uploadError}</p>}
-      </div> : gallery.length ? <div className={styles.galleryTiles}>
-        {gallery.slice(0, limit).map((image, index) => <button type="button" key={currentTab === 'authorized' ? index : image.src}
-          disabled={!available(image.src)} aria-pressed={images.some(item => item.src === image.src)} onClick={() => select(image)}>
-          <Photo media={{ ...image, alt: '' }} /><span>{image.alt}{!available(image.src) && ' · 本稿已用'}</span>
-        </button>)}
-      </div> : <p aria-live={open ? 'polite' : undefined} className={styles.galleryEmpty}>{!query && currentTab === 'authorized' ? '暂无已获权的楼宇实景照' : '没有匹配的图片'}</p>}
-      {gallery.length > limit && <button type="button" onClick={() => setLimit(value => value + 24)}>查看更多图片</button>}
-      {actionPath && intelligence && images.length > 0 && <div className={styles.galleryFoot}>
-        {images.map((image, index) => <button type="button" className={styles.photoAiAction} key={index}
-          disabled={intelligence.disabled} aria-label={`AI 换图 · ${image.alt}`} onClick={() => {
-            close();
-            intelligence.replace(multiple ? `${actionPath}.${index}` : actionPath);
-          }}>
-          <Sparkles size={15} aria-hidden="true" />{multiple && images.length > 1 ? `AI 更换第 ${index + 1} 张图` : 'AI 换图'}
-        </button>)}
-      </div>}
-      {images.length > 0 && <div className={styles.galleryFoot}>
-        <button type="button" className={styles.danger} onClick={() => select()}>{multiple ? '移除全部图片' : '移除图片'}</button>
-      </div>}
-    </dialog>}
+    {drawerDialog}
   </details>;
 }
 
