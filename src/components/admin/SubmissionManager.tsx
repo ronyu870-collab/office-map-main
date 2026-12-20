@@ -194,7 +194,7 @@ function QuarterBar({
   const isAdvancingPeriod = Boolean(configured.data && (cfgYear * 4 + cfgQuarter) > (configured.data.year * 4 + configured.data.quarter));
 
   return (
-    <section aria-label="季度控制栏" className="shrink-0 border-b border-slate-200 bg-[var(--cd-color-surface)] px-3 py-2.5 text-sm sm:px-5">
+    <section data-quarter aria-label="季度控制栏" className="shrink-0 border-b border-slate-200 bg-[var(--cd-color-surface)] px-3 py-2.5 text-sm sm:px-5">
       {configured.error && <ReadError message={configured.error} retry={configured.reload} />}
       {rollout.error && <ReadError message={`季度切换状态读取失败，暂不允许切换：${rollout.error}`} retry={rollout.reload} />}
       {exportError && <p role="alert" className="mb-2 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">导出失败：{exportError}</p>}
@@ -229,7 +229,7 @@ function QuarterBar({
         <div className="flex flex-wrap items-center gap-2 border-l border-slate-200 pl-3 max-sm:border-l-0 max-sm:pl-0">
           {configured.data ? (
             <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-              periodLag?.isLagging ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-300' : 'bg-[#eef5fc] text-[#003e7e]'
+              periodLag?.isLagging ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-300' : 'bg-transparent text-teal-800'
             }`}>
               全员开放 {configured.data.year} Q{configured.data.quarter}
             </span>
@@ -246,7 +246,7 @@ function QuarterBar({
         </div>
 
         {/* 右侧常驻高频动作 + 右上角楼宇排序设置 */}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div data-actions className="ml-auto flex flex-wrap items-center gap-2">
           <QuarterlyExcelActions
             onExport={handleUnifiedExport}
             exporting={exporting}
@@ -257,7 +257,7 @@ function QuarterBar({
           />
           <a
             href="/update?mode=all"
-            className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-white px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
+            className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-transparent bg-transparent px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
           >
             去全部楼宇代改
             <ExternalLink size={12} aria-hidden="true" />
@@ -266,7 +266,7 @@ function QuarterBar({
             size="sm"
             variant="secondary"
             onClick={onOpenSort}
-            className="gap-1.5"
+            className="gap-1.5 border-transparent bg-transparent"
             aria-label="楼宇排序设置"
           >
             <ArrowUpDown size={14} aria-hidden="true" />
@@ -985,7 +985,7 @@ function SubmissionDataSection({
               填报页 →
             </a>
             {isLatest ? (
-              <span className="rounded bg-emerald-50 px-1.5 py-0 text-[11px] font-medium text-emerald-700">当前</span>
+              <span className="rounded bg-emerald-50 px-1.5 py-0 text-xs font-medium text-emerald-700">当前</span>
             ) : isOpenPeriod ? (
               <button
                 type="button"
@@ -1197,7 +1197,7 @@ function FutureSupplySubmissionsSection({
               填报页 →
             </a>
             {isLatest ? (
-              <span className="rounded bg-emerald-50 px-1.5 py-0 text-[11px] font-medium text-emerald-700">当前</span>
+              <span className="rounded bg-emerald-50 px-1.5 py-0 text-xs font-medium text-emerald-700">当前</span>
             ) : isOpenPeriod ? (
               <button
                 type="button"
@@ -1405,7 +1405,7 @@ export function SubmissionManager() {
           >
             <span>{t.label}</span>
             {t.key === 'assign' && unassignedCount > 0 ? (
-              <span className="rounded-full bg-rose-100 px-1.5 py-0 text-[11px] font-semibold tabular-nums text-rose-800">
+              <span className="rounded-full bg-rose-100 px-1.5 py-0 text-xs font-semibold tabular-nums text-rose-800">
                 {unassignedCount}
               </span>
             ) : null}

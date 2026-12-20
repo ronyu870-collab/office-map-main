@@ -1,5 +1,6 @@
 'use client'
 
+import styles from './submission.module.css'
 import * as React from 'react'
 import { Button, Dialog } from '@/src/components/ui'
 import { evaluatePermission } from '@/src/lib/permissions'
@@ -17,17 +18,17 @@ type Props = AssignmentPeriod & {
 type AssignmentReview = { user: string; projects: { id: string; name: string; owners: string[]; version: string }[] }
 const control = 'min-h-11 min-w-0 max-w-full rounded-lg border border-slate-300 bg-slate-50 px-2 text-sm text-slate-800 md:min-h-9'
 const filters = { grade: '', market: '', status: '', owner: '', search: '' }
-const columns = 'grid grid-cols-[minmax(0,1fr)_3rem_2rem_2rem_2rem] items-center gap-1 text-center tabular-nums'
+const columns = styles.load
 
 export function ProjectAssignmentWorkbench({ year, quarter, activePeriod, historicalNames }: Props) {
   const [kind, setKind] = React.useState<AssignmentKind>('stock')
   const historical = closedPeriod({ year, quarter }, activePeriod)
-  return <section aria-label="项目分配工作台" className="min-w-0 space-y-4 text-sm text-slate-800">
-    <div className="flex flex-wrap items-center gap-2">
-      {(['stock','future'] as const).map(key => <Button key={key} aria-pressed={key === kind}
-        variant={key === kind ? 'primary' : 'secondary'} onClick={() => setKind(key)}>
+  return <section aria-label="项目分配工作台" className={styles.desk}>
+    <div data-scope>
+      {(['stock','future'] as const).map(key => <button type="button" key={key} aria-pressed={key === kind}
+        onClick={() => setKind(key)}>
         {key === 'stock' ? '存量楼宇' : '未来供应'}
-      </Button>)}
+      </button>)}
       {kind === 'future' && <span>{year} Q{quarter}</span>}
     </div>
     <Assignments key={`${kind}:${year}:${quarter}:${historical}`} kind={kind} year={year} quarter={quarter}
@@ -43,6 +44,7 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   const allowed = evaluatePermission(permissions, 'manage')
   const [filter, setFilter] = React.useState(() => ({ ...filters, status: kind === 'stock' && typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('filter') === 'unassigned' ? '未分配' : '' }))
+  const [expanded, setExpanded] = React.useState(false)
   const [selected, setSelected] = React.useState<string[]>([])
   const [recipient, setRecipient] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -79,6 +81,7 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   const grades = [...categories, ...(projects.some(p => p.category === '未分类') ? ['未分类'] : [])]
   const latestBatch = read.data?.latestBatch?.batchId === undoneBatchId ? null : read.data?.latestBatch
   function change(next: Partial<typeof filters>) {
+    setRecipient('')
     setFilter(current => ({ ...current, ...next }))
     setSelected([])
   }
@@ -142,21 +145,26 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
     } catch { setFailure('导出未完成，请重试。') }
     finally { setBusy(false) }
   }
+  const count = [filter.grade, filter.market, filter.owner, filter.status].filter(Boolean).length
+  const maxLoad = Math.max(1, ...loads.map(p => p.total))
   const loadList = <>
-    <div className={columns + ' py-2 text-slate-600'}><span className="text-left">负责人</span><span>总栋数</span><span>甲</span><span>乙</span><span>产</span></div>
+    <div className={columns + ' py-2 text-slate-600'}><span className="text-left">负责人</span><span>合计</span><span>甲级</span><span>乙级</span><span>园区</span></div>
     {loads.map(person => <button key={person.id} aria-pressed={filter.owner === person.id}
       className={columns + ' min-h-11 w-full border-t border-slate-200 py-2 hover:bg-blue-50 aria-pressed:bg-blue-100'}
       onClick={() => change({ ...filters, owner: filter.owner === person.id ? '' : person.id })}>
-      <span className="break-all text-left">{person.name}</span><strong>{person.total}</strong>
+      <span className="break-all text-left">{person.name}</span><strong><i style={{width: (100 * person.total / maxLoad) + '%'}} />{person.total}</strong>
       {person.distribution.map((count,index) => <span key={index}>{count}</span>)}
     </button>)}
     {!loads.length && <p>没有可指派的同事</p>}
   </>
   return <>
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-slate-200 pb-3">
-      <strong>未分配 {gaps.length} 栋</strong>
-      {grades.map((name,i) => <span key={name}>{name} <b className="tabular-nums">{distribution[i] ?? gaps.filter(g => g.category === name).length}</b></span>)}
-      <Button variant="secondary" className="sm:ml-auto" disabled={busy || !gaps.length} onClick={download}>导出未分配清单</Button>
+    <div data-summary>
+      <button type="button" aria-pressed={filter.status === '未分配'} onClick={() => change(filter.status === '未分配' ? filters : {...filters,status:'未分配'})}>未分配 {gaps.length} 栋</button>
+      {grades.map((name,i) => {
+        const total = distribution[i] ?? gaps.filter(g => g.category === name).length
+        return total ? <span key={name}>{name} {total}</span> : null
+      })}
+      <button type="button" disabled={busy || !gaps.length} onClick={download}>导出未分配清单</button>
     </div>
     {failure && <p role="alert" className="text-red-700">{failure} <button className="underline" onClick={read.reload}>刷新</button></p>}
     {(notice || (latestBatch && !readOnly)) && <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -164,13 +172,18 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
       {latestBatch && !readOnly && <Button variant="secondary" disabled={busy}
         onClick={() => void undoBatch(latestBatch.batchId, latestBatch.count)}>撤回最近一次批量指派</Button>}
     </div>}
-    <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
-      <aside className="min-w-0 rounded-xl bg-slate-100 px-4 py-3 lg:sticky lg:top-0 lg:col-start-2 lg:row-start-1 lg:max-h-[70vh] lg:overflow-y-auto">
-        <details className="lg:hidden"><summary className="cursor-pointer py-1 font-semibold">人员手里负荷参考</summary>{loadList}</details>
-        <div className="hidden lg:block"><h3 className="py-1 font-semibold">人员手里负荷参考</h3>{loadList}</div>
+    <div data-layout>
+      <aside>
+        <details><summary>负责人工作量</summary>{loadList}</details>
+        <div><h3>负责人工作量</h3>{loadList}</div>
       </aside>
-      <div className="min-w-0 lg:col-start-1 lg:row-start-1">
-        <div className="grid grid-cols-2 gap-2 xl:grid-cols-4">
+      <div data-list>
+        <div data-tools>
+          <input aria-label="搜索项目" type="search" placeholder={count ? '搜索项目' : '搜索项目、商圈或负责人'} value={filter.search} onChange={e => change({ search: e.target.value })} />
+          <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>筛选{count ? ' (' + count + ')' : ''}</button>
+          {(count > 0 || filter.search) && <button type="button" onClick={() => change(filters)}>清空筛选</button>}
+        </div>
+        <div data-filters hidden={!expanded}>
           <select aria-label="大类" className={control} value={filter.grade} onChange={e => change({ grade: e.target.value })}>
             <option value="">全部大类</option>{grades.map(g => <option key={g}>{g}</option>)}
           </select>
@@ -184,30 +197,26 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
             <option value="">全部负责人</option>{options}
           </select>
         </div>
-        <div className="my-2 flex gap-3">
-          <input aria-label="搜索项目" type="search" className={control + ' flex-1'} placeholder="搜索项目、商圈或负责人" value={filter.search} onChange={e => change({ search: e.target.value })} />
-          <button className="shrink-0 text-blue-800" onClick={() => change(filters)}>清空筛选</button>
-        </div>
+
         {readOnly ? <p className="py-2">{historical ? '历史季度仅供查看' : '当前填报季度读取失败，暂无法调整未来供应负责人'}</p> :
-          <div className="flex flex-wrap items-center gap-2 py-2">
+          <div data-batch data-active={selected.length > 0}>
             <label className="flex min-h-11 items-center gap-2"><input type="checkbox" disabled={busy || !rows.length} checked={!!rows.length && rows.every(r => selected.includes(r.id))}
-              onChange={e => setSelected(e.target.checked ? rows.map(r => r.id) : [])} />全选（{selected.length}/{rows.length}）</label>
-            <select aria-label="批量指派给" className={control + ' w-32 flex-1 sm:ml-auto sm:flex-none'} disabled={busy} value={recipient} onChange={e => setRecipient(e.target.value)}>
+              onChange={e => setSelected(e.target.checked ? rows.map(r => r.id) : [])} />{selected.length ? '全选（' + selected.length + '/' + rows.length + '）' : '全选'}</label>
+            {selected.length > 0 && <><select aria-label="批量指派给" className={control + ' w-32 flex-1 sm:ml-auto sm:flex-none'} disabled={busy} value={recipient} onChange={e => setRecipient(e.target.value)}>
               <option value="">指派给</option>{options}
             </select>
-            <Button disabled={busy || !selected.length || !recipient} onClick={reviewBatch}>批量指派</Button>
+            <Button disabled={busy || !selected.length || !recipient} onClick={reviewBatch}>批量指派</Button></>}
           </div>}
-        {rows.map(row => <div key={row.id} className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 border-t border-slate-200 py-3 sm:grid-cols-[auto_minmax(0,1fr)_9rem]">
+        <div data-heading><span /><span>楼宇名称（{rows.length}）</span><span>商圈</span><span>类别</span><span>负责人</span></div>
+        {rows.map(row => <div key={row.id} data-project data-selected={selected.includes(row.id)}>
           <input aria-label={'选择' + row.name} className="h-4 w-4" type="checkbox" disabled={busy || readOnly} checked={selected.includes(row.id)}
             onChange={e => setSelected(e.target.checked ? [...selected,row.id] : selected.filter(id => id !== row.id))} />
-          <div className="min-w-0 break-words">
-            <span className="font-medium">{row.name}</span>
-            {!row.owners.length && <span className="ml-2 inline-block rounded-md bg-red-100 px-2 py-0.5 text-red-800">未分配</span>}
-            <p className="mt-1 text-slate-600">{row.category} · {row.submarket || '—'}</p>
-          </div>
-          <select aria-label={row.name + '负责人'} className={control + ' col-start-2 sm:col-start-3'} disabled={busy || readOnly}
+          <span data-name>{row.name}</span>
+          <span data-market>{row.submarket || '—'}</span>
+          <span data-grade>{row.category}</span>
+          <select data-gap={!row.owners.length} aria-label={row.name + '负责人'} disabled={busy || readOnly}
             value={row.owners.length === 1 ? row.owners[0] : ''} onChange={e => assign([row.id],e.target.value)}>
-            <option value="" disabled>{row.owners.length ? row.owners.map(id => people.get(id)).join('、') : '选择负责人'}</option>{options}
+            <option value="" disabled>{row.owners.length ? row.owners.map(id => people.get(id)).join('、') : '未分配'}</option>{options}
           </select>
         </div>)}
         {!rows.length && <p className="py-8 text-center">没有符合条件的项目</p>}
