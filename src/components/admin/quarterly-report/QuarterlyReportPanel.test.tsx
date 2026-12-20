@@ -51,11 +51,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('quarterly report panel', () => {
-  it('shows three category tables in order and retains the unified audit trail view', async () => {
+  it('switches between all three market categories and retains the unified audit trail view', async () => {
     render(<Panel />);
     await screen.findByText('甲级写字楼');
-    expect(screen.getAllByRole('region').map(n => n.getAttribute('aria-label'))).toEqual(['甲级写字楼', '乙级写字楼', '产业园']);
-    expect(screen.getAllByRole('columnheader', { name: '2026 Q2租金' })).toHaveLength(3);
+    const categories = ['甲级写字楼', '乙级写字楼', '产业园'];
+    const controls = screen.getAllByRole('button').filter(button =>
+      categories.some(label => button.textContent?.startsWith(label)));
+    expect(controls.map(button => button.querySelector('span')?.textContent)).toEqual(categories);
+    for (const [index, button] of controls.entries()) {
+      fireEvent.click(button);
+      expect(button).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('columnheader', { name: '2026 Q2租金' })).toBeTruthy();
+      expect(screen.getByRole('columnheader', { name: '2026 Q3租金' })).toBeTruthy();
+      expect(screen.getByRole('rowheader', { name: '整体' }).closest('tr')?.children[1].textContent).toBe(index === 0 ? '1' : '0');
+    }
     fireEvent.click(screen.getByRole('tab', { name: '提交流水与修改痕迹' }));
     expect(screen.getByText('原始记录及操作日志')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '未来供应记录' }));
@@ -79,7 +88,7 @@ describe('quarterly report panel', () => {
     await screen.findByText('甲级写字楼');
     await act(async () => { resolveOld(report(3)); });
     expect(screen.queryByRole('columnheader', { name: '2026 Q2租金' })).toBeNull();
-    expect(screen.getAllByRole('columnheader', { name: '2026 Q4租金' })).toHaveLength(3);
+    expect(screen.getByRole('columnheader', { name: '2026 Q4租金' })).toBeTruthy();
   });
   it('exports the unified workbook once with one audit event', async () => {
     const snapshot = report();

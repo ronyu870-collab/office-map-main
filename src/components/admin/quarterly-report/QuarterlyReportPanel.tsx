@@ -10,7 +10,7 @@ import { loadReport } from './data';
 import { exportUnifiedQuarterlyWorkbook } from './exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './QuarterlyExcelActions';
 import type { QuarterlyExportScope } from './workbook';
-import { aggregate, difference, rateChange, formatNumber, formatRate, METHOD_NOTE, snapshotLabel, type Aggregate, type Report } from './model';
+import { aggregate, difference, rateChange, formatNumber, formatRate, METHOD_NOTE, periodLabel, snapshotLabel, type Aggregate, type Report } from './model';
 
 type PeriodControl = ReturnType<typeof useSubmissionPeriod>;
 function sampleTitle(a: Aggregate, metric: 'rent' | 'vacancy') {
@@ -46,6 +46,8 @@ export function MarketDashboard({ report }: { report: Report }) {
   const before = 'Q' + report.previous.quarter;
   const now = 'Q' + report.period.quarter;
   const columns = ['商圈','已交',before + ' 租金',now + ' 租金',before + ' 空置率',now + ' 空置率'];
+  const labels = ['商圈', '已交', ...['租金', '空置率'].flatMap(metric =>
+    [report.previous, report.period].map(period => periodLabel(period) + metric))];
   return (
     <section className={styles.paper} aria-label="北京办公市场">
       <div className={styles.tools}>
@@ -65,7 +67,7 @@ export function MarketDashboard({ report }: { report: Report }) {
         <span>全市空置率 <strong>{formatRate(report.city.current.vacancy)}</strong></span>
       </div>
       <table className={styles.table}>
-        <thead><tr>{columns.map(c => <th scope="col" key={c}>{c}</th>)}</tr></thead>
+        <thead><tr>{columns.map((c, i) => <th aria-label={labels[i]} scope="col" key={c}>{c}</th>)}</tr></thead>
         <tbody>
           {rows.map(row => {
             const id = grade + '/' + row.name;
