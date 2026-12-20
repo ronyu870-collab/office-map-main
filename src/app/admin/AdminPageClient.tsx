@@ -13,7 +13,6 @@ import { useDocumentTitle } from "@/src/hooks/useDocumentTitle";
 import { resolveAdminTitleSegments } from "@/src/lib/pageTitle";
 import { useAdminOperator } from "./adminOperatorEmail";
 import { noticeDraftKey } from "@/src/components/admin/noticeDraftStorage";
-import { AdminHealthCheckCard } from "@/src/components/admin/AdminHealthCheckCard";
 
 function AdminSectionLoading() {
   return <div className="flex min-h-0 flex-1 items-center justify-center px-6"><LoadingState label="正在加载管理栏目" rows={0} /></div>;
@@ -144,7 +143,6 @@ function AdminPageContent() {
             key={JSON.stringify([operator?.userId, operator?.sessionId, searchParams.get('filter'), searchParams.get('userId')])} />}
           {section === 'settings' && <SystemSettingsWorkspace />}
           {section === 'submissions' && <div className="flex h-full min-h-0 flex-col">
-            <AdminHealthCheckCard />
             <div className="flex min-h-0 flex-1 flex-col"><SubmissionManager key={searchParams.get('filter')} /></div>
           </div>}
           {(tab === 'buildings' || tab === 'data-enrichment' || tab === 'pipeline' || tab === 'library' || tab === 'quarterly-reports') &&
