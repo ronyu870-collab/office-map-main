@@ -265,6 +265,7 @@ it('keeps the all-user denominator, deduplicated coverage, and one-click reminde
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   render(<SubmissionManager />);
   await waitFor(() => expect(screen.getByRole('region', { name: '填报进度总览' })).toHaveTextContent('已分配 594'));
+  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
   expect(screen.getByText('完全未动 382')).toBeVisible();
   expect(screen.getByText('36%')).toBeVisible();
   expect(screen.getByRole('button', { name: '查看 Admin Fixture 的上传记录' }).closest('article')).toHaveTextContent('已交 0/103');
@@ -510,11 +511,12 @@ it('matches drafts to the assigned project, owner and quarter, prioritizing a fo
   };
   mock.read.mockImplementation(state => rows[state.table] ? { data: rows[state.table].slice(state.from, state.to + 1), error: null } : base(state));
   render(<SubmissionManager />);
-  for (const [i, label] of ['已交', '有草稿未提交', '完全未动'].entries()) {
+  for (const [i, label] of ['已交', '有草稿未提交', '待提交'].entries()) {
     const row = (await screen.findByText(ids[i])).closest('li');
     expect(row).toHaveTextContent(label);
     expect(row?.querySelector('[class*="bg-' + ['emerald', 'orange', 'red'][i] + '-50"]')).toBeTruthy();
   }
+  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
   fireEvent.click(screen.getByRole('button', { name: '有草稿未提交 1' }));
   const projectList = within(screen.getByRole('region', { name: '项目进度' }));
   expect(projectList.getAllByRole('link')).toHaveLength(1);
@@ -633,6 +635,7 @@ it('attributes future supply overrides to the assigned owner and filters by mark
   expect(screen.getByRole('button', { name: '填报人' }).closest('article')).toHaveTextContent('已交 1/1 · 100%');
   expect(screen.queryByText('管理人')).toBeNull();
   const projectList = within(screen.getByRole('region', { name: '项目进度' }));
+  fireEvent.click(screen.getByRole('button', { name: '筛选' }));
   for (const [label, value] of [['大类', 'A'], ['商圈', '金融街'], ['负责人', 'u']]) {
     fireEvent.change(screen.getByRole('combobox', { name: label }), { target: { value } });
     expect(projectList.getAllByRole('link')).toHaveLength(1);

@@ -272,7 +272,7 @@ function sortSummary(a: StockSummaryRow, b: StockSummaryRow, orders: typeof DEFA
   const row = (item: StockSummaryRow) => ({ id: item.buildingId, name: item.name, grade: item.grade, submarket: item.submarket, sort_order: item.order });
   return baselineComparator(orders)(row(a), row(b));
 }
-function aggregate(rows: Detail[]): Aggregate {
+export function aggregate(rows: Detail[]): Aggregate {
   let rentArea = 0, weightedRent = 0, vacantArea = 0, vacancyArea = 0, rentCount = 0, vacancyCount = 0;
   for (const { values: v } of rows) {
     if (v.area !== null && v.rent !== null) { rentArea += v.area; weightedRent += v.rent * v.area; rentCount++; }
