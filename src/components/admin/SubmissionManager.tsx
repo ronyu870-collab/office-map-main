@@ -21,6 +21,7 @@ import { RestoreVersionDialog } from './quarterly-report/RestoreVersionDialog';
 import { computeLatestRowIds } from './quarterly-report/restoreVersion';
 import type { QuarterlyExportScope } from './quarterly-report/workbook';
 import styles from './submission.module.css';
+import layout from './quarterly-report/market.module.css';
 import type { DictBundle } from "./types";
 import type { ColDef as AgColDef } from 'ag-grid-community';
 import { Button, Dialog } from '@/src/components/ui';
@@ -390,6 +391,7 @@ function SubmissionProgressSection({
   const progressKey = `${year}:Q${quarter}:${historical ? 'history' : 'active'}`;
   const [kind, setKind] = React.useState<'regular' | 'future'>('regular');
   const [showPeople, setShowPeople] = React.useState(false);
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
   const [status, setStatus] = React.useState('');
   const [grade, setGrade] = React.useState('');
   const [market, setMarket] = React.useState('');
@@ -452,7 +454,7 @@ function SubmissionProgressSection({
   }, [progress.data, onUnassignedCount]);
 
   const stats = React.useMemo(
-    () => ownerProgress(rows).map(s => ({ ...s, name: people.data?.[s.id] || '未署名' })).sort((a, b) => a.rate - b.rate || a.name.localeCompare(b.name, 'zh-CN')),
+    () => ownerProgress(rows).map(s => ({ ...s, name: people.data?.[s.id] || '未署名' })).sort((a, b) => (b.total - b.completed) - (a.total - a.completed) || a.name.localeCompare(b.name, 'zh-CN')),
     [rows, people.data],
   );
   const sessionRequest = React.useRef(0);
@@ -479,7 +481,7 @@ function SubmissionProgressSection({
     const targetStats = targetOwnerId ? stats.filter(s => s.id === targetOwnerId) : stats.filter(s => s.completed < s.total);
     const lines: string[] = [];
     for (const s of targetStats) {
-      const pending = rows.filter(r => r.owners.includes(s.id) && !r.done?.has(s.id));
+      const pending = (targetOwnerId ? rows : visible).filter(r => r.owners.includes(s.id) && !r.done?.has(s.id));
       if (!pending.length) continue;
       const items = pending.map(r => `${r.name}${r.status === 'draft' ? '（草稿未交）' : ''}`).join('、');
       lines.push(`${s.name}（还差 ${pending.length} 栋）：${items}`);
@@ -642,8 +644,9 @@ function SubmissionProgressSection({
   const markets = [...new Set(rows.map(row => row.submarket?.trim() || '未分商圈'))];
   const kw = keyword.trim().toLowerCase();
   const visible = rows.filter(row =>
-    (!status || row.status === status) &&
     (!grade || baselineGrade(row.grade) === grade) &&
+    (!status || row.status === status || (status === 'pending' && row.owners.length > 0 && !row.done)
+      || (status === 'unassigned' && !row.owners.length)) &&
     (!market || (row.submarket?.trim() || '未分商圈') === market) &&
     (!owner || (owner === 'none' ? !row.owners.length : row.owners.includes(owner))) &&
     (!kw || [row.name, row.submarket, ...row.owners.map(id => people.data?.[id] ?? '')].join(' ').toLowerCase().includes(kw)),
@@ -653,64 +656,72 @@ function SubmissionProgressSection({
   const codes = Object.keys(statuses) as Status[];
   const reset = () => { setStatus(''); setGrade(''); setOwner(''); setMarket(''); setKeyword(''); };
 
+  const submittedCount = rows.filter(row => row.done).length;
+  const pendingCount = assigned.filter(row => !row.done).length;
+  const activeFilters = [grade, market, owner].filter(Boolean).length;
   return (
-    <div className="space-y-4 text-sm text-slate-800">
-      <section aria-label="填报进度总览" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[var(--cd-radius-lg)] border border-slate-200 bg-[var(--cd-color-surface)] p-3 sm:px-4">
-        <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+    <div className={layout.collection}>
+      <section aria-label="填报进度总览" className={layout.strip}>
+        <div className={layout.tabs}>
           {(['regular', 'future'] as const).map(key => (
             <button
               key={key}
               type="button"
               aria-pressed={key === kind}
-              className="min-h-9 rounded-md px-3 text-sm font-medium text-slate-600 transition aria-pressed:bg-[#003e7e] aria-pressed:font-semibold aria-pressed:text-white"
+
               onClick={() => { setKind(key); reset(); setExpandedUser(null); sessionRequest.current++; }}
             >
               {key === 'regular' ? '存量楼宇' : '未来供应'} · {progress.data?.[key].projects.length}
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 tabular-nums">
-          <span>已分配 <strong>{assigned.length}</strong></span>
+        <div className={layout.tally}>
+          <span>已交 <strong>{submittedCount} / {rows.length}</strong></span>
+          <span>待交 <strong className={layout.amber}>{pendingCount}</strong></span>
           <span>
             未分配{' '}
             {unassignedCount > 0 ? (
-              <button type="button" onClick={onJumpAssign} className="font-semibold text-rose-700 underline underline-offset-2">
+              <button type="button" onClick={onJumpAssign} className="font-semibold text-teal-800 underline underline-offset-2">
                 {unassignedCount}
               </button>
             ) : (
               <strong>0</strong>
             )}
           </span>
-          <span>记录覆盖率 <strong className="text-base text-[#003e7e]">{rate}%</strong></span>
+          <span className="sr-only">已分配 {assigned.length}，记录覆盖率 <strong>{rate}%</strong></span>
         </div>
-        {drafts.error ? <ReadError message={drafts.error} retry={drafts.reload} /> : drafts.data ? (
-          <div className="ml-auto flex flex-wrap gap-1.5">
-            {codes.map(code => (
+            {incompleteOwners.length > 0 && visible.some(r => r.owners.some(id => !r.done?.has(id))) ? (
               <button
-                key={code}
                 type="button"
-                aria-pressed={status === code}
-                className={'min-h-9 rounded-lg px-3 text-xs font-medium transition aria-pressed:ring-2 aria-pressed:ring-current ' + statuses[code].color}
-                onClick={() => setStatus(status === code ? '' : code)}
+                onClick={() => void handleCopyReminder()}
+                className={layout.primary}
               >
-                {statuses[code].label} {rows.filter(row => row.status === code).length}
+                {copiedKey === 'all' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                {copiedKey === 'all' ? '已复制清单' : '复制待交名单'}
               </button>
-            ))}
-          </div>
-        ) : <span className="ml-auto text-xs text-slate-500">正在读取草稿…</span>}
+            ) : null}
       </section>
-
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(21rem,30%)]">
-        <section className={`${styles.readingSurface} min-w-0 px-3 py-3 sm:p-4`} aria-label="项目进度">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1.2fr)_repeat(3,minmax(0,1fr))_auto]">
+      {drafts.error ? <ReadError message={drafts.error} retry={drafts.reload} /> : !drafts.data && <span>正在读取草稿…</span>}
+      <div className={layout.split}>
+        <section className={layout.paper} aria-label="项目进度">
+          <div className={layout.tools}>
             <input
               type="search"
               aria-label="搜索项目"
               placeholder="搜索楼宇、商圈或负责人"
               value={keyword}
               onChange={e => setKeyword(e.target.value)}
-              className={`${selectClass} col-span-2 sm:col-span-1`}
+              className="min-w-0 flex-1 bg-transparent py-2"
             />
+            <button type="button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>
+              筛选{activeFilters ? ' (' + activeFilters + ')' : ''}
+            </button>
+            <div className={layout.tabs}>
+              {([['','全部'],['pending','待交'],['submitted','已交'],['unassigned','未分配']] as const).map(([value,label]) =>
+                <button type="button" key={value} aria-pressed={status === value} onClick={() => setStatus(value)}>{label}</button>)}
+            </div>
+          </div>
+          <div hidden={!filtersOpen} className={layout.filters}>
             <select aria-label="大类" className={selectClass} value={grade} onChange={e => setGrade(e.target.value)}>
               <option value="">全部大类</option>
               {gradeGroups.map(g => <option key={g} value={g}>{gradeLabels[g]}</option>)}
@@ -727,25 +738,42 @@ function SubmissionProgressSection({
             <button type="button" className="min-h-10 px-2 text-xs font-medium text-[#003e7e] hover:underline" onClick={reset}>
               重置筛选
             </button>
-          </div>
+            <div className={layout.tabs}>
+            {codes.map(code => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={status === code}
 
+                onClick={() => setStatus(status === code ? '' : code)}
+              >
+                {statuses[code].label} {rows.filter(row => row.status === code).length}
+              </button>
+            ))}
+            </div>
+          </div>
+          {!filtersOpen && (activeFilters > 0 || status === 'draft' || status === 'untouched') &&
+            <button className="mb-3 text-teal-800" type="button" onClick={reset}>
+              {[grade && gradeLabels[grade as keyof typeof gradeLabels],market,owner === 'none' ? '未分配' : owner && people.data?.[owner],
+                (status === 'draft' || status === 'untouched') && statuses[status].label].filter(Boolean).join(' / ')}　清除
+            </button>}
           {kind === 'regular' && !buildingNamesReady ? <p className="py-4">正在读取楼宇…</p> : drafts.data && (
             <>
               {!visible.length && <p className="py-8 text-center text-slate-500">没有符合条件的项目</p>}
-              <ul className="mt-3 divide-y divide-slate-200">
+              <div className={layout.heading}><span>楼宇名称（{visible.length}）</span><span>商圈</span><span>负责人</span><span>填报状态</span></div>
+              <ul className="divide-y divide-slate-200">
                 {visible.map(row => {
                   const group = baselineGrade(row.grade);
                   return (
                     <li key={row.id} data-status={row.status}>
                       <a
                         href={directEdit(row.id, { year, quarter }, 'overview')}
-                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-3 transition-colors hover:bg-blue-50/50 sm:grid-cols-[minmax(0,1fr)_minmax(5rem,18%)_7.5rem_auto]"
+                        className={layout.row}
+                        data-state={!row.done && row.owners.length ? 'pending' : undefined}
                       >
-                        <span className="min-w-0 break-words">
-                          <strong className="font-semibold text-[#003e7e]">{row.name}</strong>
-                          <span className="mt-0.5 block text-xs text-slate-500">{[group && gradeLabels[group], row.submarket].filter(Boolean).join(' · ')}</span>
-                        </span>
-                        <span className="min-w-0 break-words text-slate-700 max-sm:col-start-1 max-sm:row-start-2">
+                        <strong title={group ? gradeLabels[group] : undefined}>{row.name}</strong>
+                        <span>{row.submarket || '—'}</span>
+                        <span>
                           {row.owners.length ? (
                             <MaskedText>{row.owners.map(id => people.data?.[id] ?? '—').join('、')}</MaskedText>
                           ) : offboardedOwnersByProject.get(row.id)?.length ? (
@@ -754,10 +782,9 @@ function SubmissionProgressSection({
                             '未分配'
                           )}
                         </span>
-                        <span className={'justify-self-end rounded-md px-2 py-0.5 text-xs font-medium max-sm:col-start-2 max-sm:row-start-1 sm:justify-self-start ' + statuses[row.status].color}>
-                          {statuses[row.status].label}
+                        <span className={statuses[row.status].color}>
+                          {!row.owners.length && !row.done ? '未分配' : row.status === 'untouched' ? '待提交' : statuses[row.status].label}
                         </span>
-                        <span className="justify-self-end text-xs font-medium text-[#003e7e]">去填报页直改 →</span>
                       </a>
                       {row.details.length > 0 && (
                         <details className="pb-2 text-xs">
@@ -779,7 +806,7 @@ function SubmissionProgressSection({
           )}
         </section>
 
-        <section aria-label="填报人员明细" className="min-w-0 max-lg:row-start-1">
+        <section aria-label="填报人员明细" className={layout.side}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
             <h3 className="hidden font-semibold text-slate-900 lg:block">负责人进度（{stats.length} 人）</h3>
             <button
@@ -791,48 +818,31 @@ function SubmissionProgressSection({
               负责人进度 · {stats.length} 人
               <span className="font-normal text-[#003e7e]">{showPeople ? '收起' : '展开'}</span>
             </button>
-            {incompleteOwners.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => void handleCopyReminder()}
-                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-[#003e7e] hover:bg-blue-50"
-              >
-                {copiedKey === 'all' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                {copiedKey === 'all' ? '已复制清单' : '复制待交名单'}
-              </button>
-            ) : null}
           </div>
 
           {people.error ? <ReadError message={people.error} retry={people.reload} /> : people.loading ? (
             <p role="status">正在加载人员明细…</p>
           ) : (
-            <div className={'grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1 ' + (showPeople ? '' : 'max-lg:hidden')}>
+            <div className={showPeople ? '' : 'max-lg:hidden'}>
+              <div className={layout.person}><span>负责人</span><span>已交 / 总数</span><span>待交</span></div>
               {stats.map(s => {
                 const expanded = expandedUser === s.id && expandedKey === progressKey;
                 const remaining = s.total - s.completed;
                 return (
-                  <article
-                    key={s.id}
-                    className={`min-w-0 rounded-xl border bg-[var(--cd-color-surface)] px-3.5 pt-3 pb-1 transition-colors ${
-                      owner === s.id ? 'border-[#003e7e] ring-1 ring-[#003e7e]/20' : 'border-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        className="min-w-0 break-words text-left font-semibold text-[#003e7e] hover:underline"
-                        onClick={() => setOwner(owner === s.id ? '' : s.id)}
-                      >
+                  <article key={s.id} data-picked={owner === s.id}>
+                    <div className={layout.person}>
+                      <button type="button" aria-pressed={owner === s.id} onClick={() => {
+                        reset();
+                        if (owner !== s.id) { setOwner(s.id); setShowPeople(false); }
+                      }}>
                         <MaskedText>{s.name}</MaskedText>
                       </button>
-                      <span className="shrink-0 text-xs tabular-nums text-slate-600">
-                        已交 {s.completed}/{s.total} · <strong className={s.rate === 100 ? 'text-emerald-700' : 'text-slate-900'}>{s.rate}%</strong>
+                      <span><span className="sr-only">已交 </span>{s.completed}/{s.total}<span className="sr-only"> · {s.rate}%</span>
+                        <i><em style={{width:s.rate+'%'}} /></i>
                       </span>
+                      <strong className={remaining ? layout.amber : ''}>{remaining}</strong>
                     </div>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200">
-                      <div className={`h-full transition-all ${s.rate === 100 ? 'bg-emerald-600' : 'bg-[#003e7e]'}`} style={{ width: s.rate + '%' }} />
-                    </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-[#003e7e]">
+                    <div data-expanded={expanded} className={layout.actions}>
                       {remaining > 0 ? (
                         <button
                           type="button"

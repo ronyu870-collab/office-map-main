@@ -1,6 +1,6 @@
 import { directEdit } from '@/src/app/update/quarterlyEditLinks';
 import * as React from 'react';
-import { AlertCircle, AlertTriangle } from 'lucide-react';
+import styles from './market.module.css';
 import { Button } from '@/src/components/ui';
 import { clearMapReadCache } from '@/src/services/mapReadCache';
 import { useSubmissionRead } from '../useSubmissionRead';
@@ -41,41 +41,43 @@ function WarningBadge({ text }: { text: string }) {
   );
 }
 
-export function Checklist({ report }: { report: Report }) {
-  const errors = report.latest.filter((d) => d.values.issues.length);
-  const warnings = report.latest.filter((d) => d.warnings.length);
-  if (!errors.length && !warnings.length) return null;
-
-  const both = errors.length > 0 && warnings.length > 0;
-
-  const renderCard = (rows: Detail[], hard: boolean) => {
-    if (!rows.length) return null;
-    return (
-      <details
-        open
-        className="overflow-hidden rounded-[13px] border border-[#dce5f0] bg-white"
-      >
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 border-b border-[#eaf0f6] bg-[#fafcfe] px-[18px] py-3">
-          <span className="flex flex-wrap items-center gap-2.5 text-sm font-semibold text-[#0f1e33]">
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                hard ? 'bg-[#feecee] text-[#b4232c]' : 'bg-[#fef5e6] text-[#9a5504]'
-              }`}
-            >
-              {hard ? <AlertCircle size={13} aria-hidden="true" /> : <AlertTriangle size={13} aria-hidden="true" />}
-              {hard ? '硬性错误' : '异常波动提醒'} · {rows.length} 栋
-            </span>
-            <span className="text-[13px] font-medium text-[#4a607a]">
-              {hard ? '阻断发布，请优先处理' : '建议抽检核实，不阻断发布'}
-            </span>
-          </span>
-          <span className="shrink-0 text-xs font-medium text-[#003e7e]">展开 / 收起</span>
-        </summary>
-        <ul className="max-h-72 divide-y divide-[#eff3f8] overflow-y-auto px-[18px]">
+export function Checklist({ report, control }: { report: Report; control?: React.Ref<{ showErrors: () => void }> }) {
+  const panel = React.useRef<HTMLElement>(null);
+  const errors = report.latest.filter(d => d.values.issues.length);
+  const warnings = report.latest.filter(d => d.warnings.length);
+  const [warn, setWarn] = React.useState(false);
+  const [show, setShow] = React.useState(false);
+  React.useImperativeHandle(control, () => ({
+    showErrors() {
+      setWarn(false);
+      setShow(true);
+      requestAnimationFrame(() => {
+        panel.current?.scrollIntoView?.({ block: 'nearest' });
+        panel.current?.scrollTo?.(0, 0);
+      });
+    },
+  }));
+  const hard = !warn && errors.length > 0;
+  const rows = hard ? errors : warnings;
+  return (
+    <aside ref={panel} className={styles.side} aria-label="待核查楼宇">
+      <div className={styles.line}>
+        <h3>待核查楼宇</h3>
+        <button type="button" className="lg:hidden" aria-expanded={show} onClick={() => setShow(!show)}>
+          {show ? '收起' : '展开 ' + rows.length + ' 栋'}
+        </button>
+      </div>
+      <div className={show ? '' : 'max-lg:hidden'}>
+        <div className={styles.tabs}>
+          <button type="button" disabled={!errors.length} aria-pressed={hard} onClick={() => setWarn(false)}>必须修正 {errors.length}</button>
+          <button type="button" aria-pressed={!hard} onClick={() => setWarn(true)}>建议复核 {warnings.length}</button>
+        </div>
+        <p className="mt-3 text-sm text-slate-600">{!rows.length ? '没有待处理项目' : hard ? '修正后才能正式发布。' : '建议抽查，不影响发布。'}</p>
+        <ul>
           {rows.map((d) => (
             <li
               key={d.source.building_id}
-              className="grid grid-cols-1 items-center gap-x-4 gap-y-1.5 py-3 text-[13.5px] sm:grid-cols-[minmax(140px,190px)_minmax(0,1fr)_auto]"
+              className={styles.issue}
             >
               <div className="min-w-0">
                 <strong className="break-words font-semibold text-[#12243a]">{d.name}</strong>
@@ -99,19 +101,11 @@ export function Checklist({ report }: { report: Report }) {
             </li>
           ))}
         </ul>
-      </details>
-    );
-  };
-
-  return (
-    <div className={`mb-4 grid items-start gap-4 text-sm ${both ? 'lg:grid-cols-[1fr_1.35fr]' : 'grid-cols-1'}`}>
-      {renderCard(errors, true)}
-      {renderCard(warnings, false)}
-    </div>
+      </div>
+    </aside>
   );
 }
-
-export function PublishQuarter({ report, refresh }: { report: Report; refresh: () => void }) {
+export function PublishQuarter({ report, refresh, onErrors }: { report: Report; refresh: () => void; onErrors?: () => void }) {
   const state = useSubmissionRead(periodLabel(report.period), (signal) =>
     publicationRequest(report.period, undefined, signal),
   );
@@ -233,35 +227,16 @@ export function PublishQuarter({ report, refresh }: { report: Report; refresh: (
         </div>
       )}
 
-      <div className="rounded-[13px] border border-[#d9e4f0] bg-white px-5 py-4">
+      <div className={styles.publish}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <strong className={'text-base font-semibold ' + (published ? 'text-[#146c43]' : 'text-[#0f1e33]')}>
               {label} {published ? '已发布' : '未发布'}
             </strong>
-            {invalid > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#feecee] px-2.5 py-0.5 text-xs font-semibold text-[#b4232c]">
-                <AlertCircle size={13} aria-hidden="true" />
-                {invalid} 栋硬性错误待清零
-              </span>
-            )}
-            {warningCount > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#fef5e6] px-2.5 py-0.5 text-xs font-semibold text-[#9a5504]">
-                <AlertTriangle size={13} aria-hidden="true" />
-                {warningCount} 栋异常波动提醒
-              </span>
-            )}
-            {published && publishedAt ? (
-              <span className="text-[13px] text-[#4a607a]">{snapshotLabel(publishedAt)}</span>
-            ) : (
-              <span className={`text-[13px] ${invalid ? 'font-medium text-[#b4232c]' : 'text-[#4a607a]'}`}>
-                {invalid
-                  ? '请先清零硬性错误，涉及 ' + invalid + ' 栋'
-                  : report.latest.length
-                    ? '已核查 ' + report.latest.length + ' 栋，无硬性错误'
-                    : '本季尚无提交'}
-              </span>
-            )}
+            <span>已核查 {report.latest.length} 栋</span>
+            <span className={invalid ? 'text-red-800' : 'text-teal-800'}>必须修正 {invalid} 栋</span>
+            <span className={styles.amber}>建议复核 {warningCount} 栋</span>
+            {published && publishedAt && <span>{snapshotLabel(publishedAt)}</span>}
           </div>
 
           {published ? (
@@ -277,9 +252,12 @@ export function PublishQuarter({ report, refresh }: { report: Report; refresh: (
               </Button>
             </div>
           ) : (
-            <Button size="sm" disabled={busy || !!invalid || !report.latest.length} onClick={publish}>
-              一键正式发布至地图与看板
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              {invalid > 0 && <button type="button" className={styles.primary} onClick={onErrors}>查看错误</button>}
+              <Button size="sm" aria-label="一键正式发布至地图与看板" disabled={busy || !!invalid || !report.latest.length} onClick={publish}>
+                发布至地图与看板
+              </Button>
+            </div>
           )}
         </div>
 
