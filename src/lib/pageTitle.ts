@@ -11,6 +11,7 @@ const MAX_DYNAMIC_SEGMENT_LENGTH = 14;
 export const ADMIN_SUBMISSION_TAB_LABELS: Readonly<Record<string, string>> = {
   overview: '收数总览',
   assign: '项目分配',
+  backfill: '历史补录',
   review: '核查与发布',
   sort: '楼宇排序',
 };

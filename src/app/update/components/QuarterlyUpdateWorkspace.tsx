@@ -1,5 +1,6 @@
 'use client';
 
+import { PreviousQuarterButton } from '../backfill/Backfill';
 import { baselineComparator } from '@/src/lib/buildings/baselineSort';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { AdminQuarterlyEditor, AdminScope, categoryForGrade, draftFields, formalDraft } from './AdminQuarterlyEditor';
@@ -1300,6 +1301,7 @@ export function QuarterlyUpdateWorkspace() {
               <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
             </div>
           </details>}
+          {!readOnly && <PreviousQuarterButton key={mobileScope} active={{year:submitYear,quarter:submitQuarter}} grade={currentTab} account={draftUserId} />}
           <button type="button" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-1.5 text-[13px] text-zinc-600 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] sm:px-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
             <History size={14} aria-hidden="true" className="hidden sm:block" />历史记录
           </button>

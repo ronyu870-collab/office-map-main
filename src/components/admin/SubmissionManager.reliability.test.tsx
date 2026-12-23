@@ -474,7 +474,7 @@ it('has one quarter bar, four direct tabs and follows URL history', async () => 
   render(<SubmissionManager />);
   // Legacy ?tab=sort opens the building sort dialog automatically
   expect(await screen.findByTestId('building-sort-manager')).toBeVisible();
-  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['收数与催收', '核查与发布', '项目分配']);
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['收数与催收', '核查与发布', '项目分配', '历史补录']);
   // Close dialog via Escape or close button
   fireEvent.keyDown(window, { key: 'Escape' });
   const review = screen.getByRole('tab', { name: '核查与发布' });

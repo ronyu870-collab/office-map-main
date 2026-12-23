@@ -1,6 +1,7 @@
 "use client";
 import { snapshotSchema } from './projectAssignments';
 import { closedPeriod } from './assignmentOwners';
+import { Backfill } from '@/src/app/update/backfill/Backfill';
 import { directEdit } from '@/src/app/update/quarterlyEditLinks';
 import { baselineComparator, baselineGrade, gradeGroups, gradeLabels, type BaselineBuilding } from '@/src/lib/buildings/baselineSort';
 import { overviewRows, ownerProgress, statuses, type Status, type DraftRow } from './submissionOverview';
@@ -1299,12 +1300,13 @@ function FutureSupplySubmissionsSection({
   );
 }
 
-// ─── 主组件（三大主标签 + 右上角楼宇排序抽屉弹窗）─────────────────────────────
+// ─── 主组件（主标签 + 右上角楼宇排序抽屉弹窗）─────────────────────────────
 
 const tabs = [
   { key: 'overview', label: '收数与催收' },
   { key: 'review', label: '核查与发布' },
   { key: 'assign', label: '项目分配' },
+  { key: 'backfill', label: '历史补录' },
 ] as const;
 type MainTabKey = typeof tabs[number]['key'];
 
@@ -1398,12 +1400,12 @@ export function SubmissionManager() {
 
   return (
     <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto`}>
-      <QuarterBar
+      {subTab !== 'backfill' && <QuarterBar
         period={period}
         onOpenSort={() => setSortOpen(true)}
         onImported={() => setImportNonce(n => n + 1)}
-      />
-      <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-3 border-b border-slate-200 bg-[var(--cd-color-surface)] px-1 sm:flex sm:gap-4 sm:px-5">
+      />}
+      <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-4 border-b border-slate-200 bg-[var(--cd-color-surface)] px-1 sm:flex sm:gap-4 sm:px-5">
         {tabs.map(t => (
           <button
             type="button"
@@ -1424,6 +1426,10 @@ export function SubmissionManager() {
       </div>
 
       <div key={subTab} role="tabpanel" className="flex min-h-80 min-w-0 flex-1 flex-col overflow-y-auto p-3 sm:p-5">
+        {subTab === 'backfill' && (period.configured.data
+          ? <Backfill key={period.configured.data.year+':'+period.configured.data.quarter} active={period.configured.data} />
+          : period.configured.loading ? <p>正在读取填报季度…</p>
+          : <ReadError message="无法确认当前填报季度，请先核对季度配置。" retry={period.configured.reload} />)}
         {needsNames && buildingNames.error && <ReadError message={buildingNames.error} retry={buildingNames.reload} />}
         {needsNames && futureNames.error && <ReadError message={futureNames.error} retry={futureNames.reload} />}
         {subTab === 'overview' && (
