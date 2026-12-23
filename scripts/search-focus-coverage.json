@@ -230,6 +230,16 @@
     ]
   },
   {
+    "id": "quarterly-backfill-search-focus",
+    "roots": [
+      "src/app/update/backfill/Backfill.tsx"
+    ],
+    "file": "src/app/update/backfill/backfill.test.tsx",
+    "cases": [
+      "keeps backfill search focus and caret while filtering by building name"
+    ]
+  },
+  {
     "id": "quarterly-entry-form-focus",
     "roots": [
       "src/app/update/components/QuarterlyUpdateWorkspace.tsx"
