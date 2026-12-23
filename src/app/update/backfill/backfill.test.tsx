@@ -1,4 +1,5 @@
 import * as React from 'react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Backfill } from './Backfill';
@@ -120,4 +121,28 @@ it('shows no data if the current identity differs from the assignment scope', as
   render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />);
   expect(await screen.findByText(/补录清单读取失败/)).toBeVisible();
   expect(screen.queryByText('测试楼')).toBeNull();
+});
+
+it('keeps backfill search focus and caret while filtering by building name', async () => {
+  const rows = [
+    { ...source, name: '金融中心' },
+    { ...source, id: 'b2', name: '金都大厦' },
+    { ...source, id: 'b3', name: '国际大厦' },
+  ];
+  rpc.mockReturnValue({ abortSignal: async () => ({ data: { actor: 'me', rows } }) });
+  const user = userEvent.setup();
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />);
+  const input = (await screen.findByRole('searchbox', { name: '搜索楼宇' })) as HTMLInputElement;
+  await user.click(input);
+  await user.keyboard('金');
+  expect(screen.queryByText('国际大厦')).toBeNull();
+  expect(screen.getByText('金都大厦')).toBeVisible();
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(1);
+  await user.keyboard('融');
+  expect(screen.getByRole('searchbox')).toBe(input);
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(2);
+  expect(screen.getByText('金融中心')).toBeVisible();
+  expect(screen.queryByText('金都大厦')).toBeNull();
 });
