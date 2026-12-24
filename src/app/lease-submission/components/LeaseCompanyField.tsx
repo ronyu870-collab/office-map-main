@@ -1,5 +1,6 @@
 'use client';
 
+import { RequiredMark } from './RequiredMark';
 import * as React from 'react';
 import { useController, type Control } from 'react-hook-form';
 import { ChevronDown, History } from 'lucide-react';
@@ -154,8 +155,8 @@ export function LeaseCompanyField({ control, enabled, applySuggestion, canApplyS
         }
       }}
     >
-      <label htmlFor="company" className={`mb-1 block text-xs font-medium ${error ? 'text-rose-700' : 'text-slate-600'}`}>
-        企业名称<span className="ml-0.5 text-rose-600" aria-hidden="true">*</span>
+      <label htmlFor="company" className={`mb-1 block text-sm font-medium ${error ? 'text-rose-700' : 'text-slate-600'}`}>
+        企业名称<RequiredMark />
       </label>
       <div className="relative">
         <input

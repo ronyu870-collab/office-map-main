@@ -96,10 +96,10 @@ export function parseLeasePaste(raw: string, buildings: readonly Building[], now
       if (option.enabled && [option.name, ...option.aliases].some(term => text.includes(term))) add('demand_type', option.name);
     }
   } else for (const m of text.matchAll(/新租|搬迁|扩租|续租/g)) add('demand_type', m[0]);
-  for (const m of text.matchAll(/(20\d{2})\s*年?\s*(?:Q\s*([1-4])|第?([一二三四1-4])季度)/gi)) {
+  for (const m of text.matchAll(/(?<!\d)(\d{4})\s*年?\s*(?:Q\s*([1-4])(?!\d)|第?([一二三四1-4])季度)/gi)) {
     const quarter = 'Q' + (m[2] || (Number(m[3]) || '一二三四'.indexOf(m[3]) + 1));
     if (getAvailableLeasePeriods(now, Number(m[1])).quarters.includes(quarter)) add('period', m[1] + quarter);
-    else notes.add(m[1] + quarter + ' 超出当前可填报季度，请核对。');
+    else notes.add(m[1] + quarter + ' 超出可填报年份（2000–2050），请核对。');
   }
   const supplied = [...labeled.keys()];
   if (!values.has('area_sqm') && !blocked.has('area_sqm') && supplied.some(name => name.includes('面积')))

@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from 'react'
 import Link from 'next/link'
 import { Building2, Images, MapPin, Sparkles, X } from 'lucide-react'
 import { summarizeBuildingEnrichment } from '@/src/lib/buildings/enrichment'
+import type { SavedBuilding } from './identity'
 import { BuildingForm, type BuildingFormSection } from './BuildingForm'
 import { BuildingMedia } from './BuildingMedia'
 import {
@@ -33,6 +34,7 @@ export function BuildingDetailDrawer({
   initialSection = 'basic',
   onClose,
   onSave,
+  feedback,
   onRefresh,
   onDirtyChange,
 }: {
@@ -41,7 +43,8 @@ export function BuildingDetailDrawer({
   gap: string
   initialSection?: BuildingFormSection
   onClose: () => void
-  onSave: (id: string) => Promise<void>
+  feedback?: string
+  onSave: (id: string, result?: SavedBuilding) => Promise<void>
   onRefresh?: () => Promise<void>
   onDirtyChange: (dirty: boolean) => void
 }) {
@@ -206,8 +209,8 @@ export function BuildingDetailDrawer({
             formId={formId}
             activeSection={activeSection}
             hideSubmit
-            onSave={async id => {
-              await onSave(id)
+            onSave={async (id,result) => {
+              await onSave(id,result)
               handleDirty(false)
             }}
             onRefresh={onRefresh}
@@ -221,9 +224,9 @@ export function BuildingDetailDrawer({
           <div className={s.drawerFooterStatus}>
             {dirty ? (
               <span className={s.dirtyHint}>有未保存的修改</span>
-            ) : (
+            ) : feedback ? <span role="status">{feedback}</span> : (
               <span className={s.mutedMeta}>
-                {activeSection === 'media' ? '照片与附件操作即时生效' : '修改字段后点击右侧保存'}
+                {activeSection === 'media' ? '照片与附件操作即时生效' : ''}
               </span>
             )}
           </div>

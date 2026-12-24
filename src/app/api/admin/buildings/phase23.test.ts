@@ -125,3 +125,37 @@ it('allows creating quarterly-exempt buildings without an assignee and rejects m
     p_data:expect.objectContaining({quarterly_reporting_enabled:false,assignee_id:null}),
   })
 })
+
+it('names the invalid field, and never forwards raw database diagnostics',async()=>{
+  const res=await buildings.PATCH(request({name:''}))
+  expect(res.status).toBe(400)
+  expect((await res.json()).error).toMatch(/楼宇等级|楼宇名称/)
+  const {problem}=await import('./common')
+  const name='名称「平安中心C座」已是其他楼宇的曾用名，请核对后重试。'
+  expect((await problem({code:'23505',message:name}).json()).error).toBe(name)
+  expect((await problem({code:'23505',message:'raw_internal'}).json()).error).not.toContain('raw_internal')
+  expect(problem({code:'22023'}).status).toBe(400)
+  expect(problem({code:'40001'}).status).toBe(409)
+  expect(problem({message:'STALE_BUILDING'}).status).toBe(409)
+  expect(problem({code:'42501'}).status).toBe(403)
+})
+
+it('returns the saved identity from the admin RPC and preserves its specific conflict response', async () => {
+  const payload = {
+    id: building, revision, brochure_revision: null, grade: 'A', submarket: '丽泽', assignee_id: null,
+    name: '平安中心C座', former_names: ['锐中心'], city: ' 北京市 ', district: null, address: null,
+    completion_year: null, owner: null, property_management: null, contact_phone: null, hvac_system: null,
+    leasable_area: null, building_height: null, building_floors: null, standard_floor_area: null,
+    clear_height: null, elevator_passenger: null, parking_total: null, location_lng: null, location_lat: null,
+  }
+  const saved = { id: building, sort_order: 12, name: payload.name, former_names: ['锐中心', '远洋锐中心'],
+    renamed_from: '远洋锐中心', auto_added_former_name: true }
+  mock.rpc.mockImplementation(name => ({ data: name === 'unified_permission_context' ? permissionFixture() : saved }))
+  expect(await (await buildings.PATCH(request(payload))).json()).toEqual(saved)
+  expect(mock.rpc).toHaveBeenCalledWith('admin_save_building_v1', { p_action: 'edit', p_data: { ...payload, city: '北京市' } })
+  const message = '名称「锐中心」已是其他楼宇的曾用名，请核对后重试。'
+  mock.rpc.mockImplementation(name => name === 'unified_permission_context' ? { data: permissionFixture() } : { error: { code: '23505', message } })
+  const denied = await buildings.PATCH(request(payload))
+  expect(denied.status).toBe(409)
+  expect(await denied.json()).toEqual({ error: message })
+})

@@ -1,5 +1,7 @@
 'use client'
 
+import { authFetch } from './adminRequest'
+import { buildingReceipt, type SavedBuilding } from './buildings/identity'
 import { useMemo, useState } from 'react'
 import { FolderKanban, List, Plus, RotateCcw, Search } from 'lucide-react'
 import { Dialog } from '@/src/components/ui'
@@ -207,8 +209,15 @@ function BuildingDirectoryWorkspace({
     }
   }
 
-  async function saved(id: string) {
-    await read.mutate()
+  async function saved(id: string, result?: SavedBuilding) {
+    let feedback = pipeline ? '已转为存量楼宇，可在填报管理中查看' : buildingReceipt(result)
+    try {
+      const refreshed = await authFetch(root + (pipeline ? '/pipeline' : ''))
+      if (!refreshed?.buildings) throw new Error()
+      await read.mutate(refreshed, { revalidate:false })
+    } catch {
+      feedback += ' 目录刷新失败，请刷新页面查看最新档案，无需重复保存。'
+    }
     if (modal === 'new') {
       setGrade('')
       setMarket('')
@@ -220,7 +229,7 @@ function BuildingDirectoryWorkspace({
     }
     setModal(undefined)
     setDirty(false)
-    setMessage(pipeline ? '已转为存量楼宇，可在填报管理中查看' : '档案已保存')
+    setMessage(feedback)
   }
 
   if (tab === 'library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId} />
@@ -468,7 +477,7 @@ function BuildingDirectoryWorkspace({
           </div>
         </div>
 
-        {message && (
+        {message && !activeBuilding && (
           <p className={s.statusBanner} role="status">
             {message}
           </p>
@@ -526,6 +535,7 @@ function BuildingDirectoryWorkspace({
         <BuildingDetailDrawer
           key={activeBuilding.id}
           building={activeBuilding}
+          feedback={message}
           people={data.people}
           gap={gap}
           initialSection={drawerInitialSection}

@@ -1,3 +1,4 @@
+import { buildingReceipt } from './buildings/identity'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { SWRConfig } from 'swr'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -396,4 +397,55 @@ it('preserves enrichment dashboard search focus and caret as matches and empty r
   expect(await screen.findByRole('button', { name: /中环大厦.*CBD/ })).toBeVisible()
   expect(input).toHaveFocus()
   expect(input.selectionStart).toBe(1)
+})
+
+it.each([true,false])('keeps failed edits and reports a committed rename independently of refresh (%s)', async refresh=>{
+  const old={...row,name:'远洋锐中心',former_names:['丽泽远洋锐中心','锐中心']}
+  const name='平安中心C座'
+  const updated={...old,name,former_names:[...old.former_names,old.name],revision:'11'}
+  let saves=0
+  mock.fetch.mockImplementation(async(path:string,options?:RequestInit)=>{
+    if(options?.method==='PATCH'){
+      expect(JSON.parse(String(options.body)).former_names).toEqual(['丽泽远洋锐中心','锐中心','远洋锐中心'])
+      if(++saves===1) throw new Error('名称「平安中心C座」已是其他楼宇的现名，请核对后重试。')
+      return {...updated,renamed_from:old.name,auto_added_former_name:true}
+    }
+    if(saves===2&&!refresh)throw new Error('offline')
+    return {buildings:[saves===2?updated:old],people:[]}
+  })
+  workspace('buildings')
+  fireEvent.click(await screen.findByRole('button',{name:/远洋锐中心/}))
+  const drawer=within(await screen.findByRole('dialog'))
+  const input=drawer.getByLabelText('楼宇名称')
+  fireEvent.change(input,{target:{value:name}})
+  fireEvent.change(drawer.getByLabelText('曾用名或简称'),{target:{value:'丽泽远洋锐中心、锐中心、 远洋锐中心、锐中心、平安中心c座'}})
+  expect(drawer.getByText(/将自动加入曾用名/)).toBeVisible()
+  const save=drawer.getByRole('button',{name:'保存档案'})
+  fireEvent.click(save)
+  expect(await drawer.findByText(/已是其他楼宇的现名/)).toBeVisible()
+  expect(input).toHaveValue(name)
+  await waitFor(()=>expect(save).toBeEnabled())
+  fireEvent.click(save)
+  await waitFor(()=>expect(saves).toBe(2))
+  const status=await drawer.findByText(/楼宇已更名为「平安中心C座」，原名称「远洋锐中心」已自动保留为曾用名。/)
+  expect(status.textContent?.includes('目录刷新失败')).toBe(!refresh)
+  expect(saves).toBe(2)
+})
+
+it('searches the renamed directory by every former and current name',async()=>{
+  const project={...row,name:'平安中心C座',former_names:['丽泽远洋锐中心','锐中心','远洋锐中心']}
+  mock.fetch.mockResolvedValue({buildings:[project],people:[]})
+  workspace('buildings')
+  const search=await screen.findByRole('searchbox',{name:'检索楼宇'})
+  for(const value of [project.name,...project.former_names]){
+    fireEvent.change(search,{target:{value}})
+    expect(await screen.findByRole('button',{name:/平安中心C座/})).toBeVisible()
+  }
+})
+
+it('does not claim automatic retention when a name was already present or a save did not rename', () => {
+  const prior = { id: 'test', name: '新楼', renamed_from: '旧楼', former_names: ['旧楼'], auto_added_former_name: false }
+  expect(buildingReceipt(prior)).toBe('楼宇已更名为「新楼」，原名称「旧楼」已在曾用名中。')
+  expect(buildingReceipt({ ...prior, renamed_from: null })).toBe('档案已保存')
+  expect(buildingReceipt({ ...prior, former_names: [] })).toBe('楼宇已更名为「新楼」。')
 })

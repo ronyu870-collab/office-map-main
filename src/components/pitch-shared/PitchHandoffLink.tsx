@@ -41,11 +41,12 @@ export function readPitchAnalysisPeriods(parameters: unknown) {
   return { start: first && quarterKey(first), end: last ? quarterKey(last) : undefined };
 }
 
-export function PitchHandoffLink({ source, period, language, caseProject, caseSubset, className, label = "加入 Pitch", iconOnly = false, text, 'aria-describedby': describedBy }: PitchHandoffNavigation & {
+export function PitchHandoffLink({ source, period, language, caseProject, caseSubset, className, label = "加入 Pitch", iconOnly = false, text, trailingIcon, 'aria-describedby': describedBy }: PitchHandoffNavigation & {
   className?: string;
   label?: string;
   iconOnly?: boolean;
   text?: string;
+  trailingIcon?: ReactNode;
   'aria-describedby'?: string;
 }) {
   const enabled = usePitchHandoffEnabled();
@@ -57,5 +58,6 @@ export function PitchHandoffLink({ source, period, language, caseProject, caseSu
     aria-label={label} aria-describedby={describedBy} title={iconOnly ? label : undefined}>
     <FilePlus2 size={16} aria-hidden="true" />
     {!iconOnly && <span>{text ?? (source.kind === "quarterly-research" && source.view ? "引用到 Pitch" : "加入 Pitch")}</span>}
+    {trailingIcon}
   </Link>;
 }

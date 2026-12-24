@@ -35,6 +35,8 @@ export const FIELD_CONFIG = [
   ['rent_free_months', '免租期'],
   ['is_face_rent_estimated', '表面租金预估'],
   ['is_effective_rent_estimated', '有效租金预估'],
+  ['is_manual_building', '手录交易楼宇'],
+  ['is_manual_old_building', '手录原址楼宇'],
   ['transaction_date', '成交日期'],
   ['transaction_year', '成交年份'],
   ['transaction_quarter', '成交季度'],
@@ -52,11 +54,13 @@ const NUMERIC_FIELDS = new Set([
 ]);
 
 const BOOLEAN_FIELDS = new Set([
+  'is_manual_building', 'is_manual_old_building',
   'is_face_rent_estimated',
   'is_effective_rent_estimated',
 ]);
 
 function normalizeValue(key: string, value: unknown): unknown {
+  if(key.startsWith('is_manual_')&&value==null)return false;
   if (value === undefined || value === null || value === '') return null;
   if (NUMERIC_FIELDS.has(key)) {
     const numeric = Number(value);

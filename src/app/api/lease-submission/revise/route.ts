@@ -1,4 +1,4 @@
-import { matchesLeasePeriod } from '@/src/app/lease-submission/leaseEntryModel'
+import { FIRST_LEASE_YEAR, LAST_LEASE_YEAR, matchesLeasePeriod } from '@/src/app/lease-submission/leaseEntryModel'
 import { z } from 'zod'
 import { managementClient } from '@/src/app/api/admin/managementAccess'
 import { mutationResult, unavailable } from '@/src/app/api/lease-submission/adminResult'
@@ -11,8 +11,9 @@ const patch = z.strictObject({
   old_address:text, old_sub_market:text, old_building_grade:text, relocation_area_change:text, floor:text,
   old_district:text, remarks:text, area_sqm:numeric, face_rent:numeric, lease_term_months:numeric,
   fit_out_months:numeric, rent_free_months:numeric, effective_rent:numeric,
-  transaction_date:z.iso.date().nullable(), transaction_year:z.int().nullable(),
+  transaction_date:z.iso.date().nullable(), transaction_year:z.int().min(FIRST_LEASE_YEAR).max(LAST_LEASE_YEAR).nullable(),
   transaction_quarter:z.enum(['Q1','Q2','Q3','Q4']).nullable(),
+  is_manual_building:z.boolean(), is_manual_old_building:z.boolean(),
   is_face_rent_estimated:z.boolean().nullable(), is_effective_rent_estimated:z.boolean().nullable(),
 }).partial().refine(value=>Object.keys(value).length>0)
 

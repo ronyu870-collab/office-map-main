@@ -8,6 +8,7 @@ const buildings = [
   { id: 'test-building', name: 'Synthetic Tower', submarket: 'CBD', district: '朝阳区', grade: 'A' },
   { id: 'second-building', name: 'Remote Plaza', submarket: '金融街', district: '西城区', grade: 'A' },
 ];
+vi.mock('@/src/services/Auth',()=>({getSessionFast:async()=>null}));
 vi.mock('@/src/hooks/useBuildings', () => ({ useBuildings: () => ({ buildings, isLoading: false }) }));
 vi.mock('@/src/services/leaseTransactionDraftService', async importOriginal => ({ ...await importOriginal<typeof import('@/src/services/leaseTransactionDraftService')>(), getLeaseTransactionDraft: () => state.restore(), saveLeaseTransactionDraft: (...args: unknown[]) => state.save(...args), deleteLeaseTransactionDraft: state.remove }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({ getAllBrokers: async () => [], checkFuzzyDuplicate: (...args: unknown[]) => state.duplicate(...args), submitTransaction: state.submit, updateTransaction: (...args: unknown[]) => state.update(...args) }));
@@ -46,6 +47,42 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('lease close protection', () => {
+  it('uses one dirty status and consistent required marks, then retries a failed draft save', async () => {
+    openForm(); await ready();
+    fireEvent.change(company(), { target: { value: '甲公司' } });
+    expect(screen.getAllByText(/未保存/)).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('combobox',{name:/需求类型/}));
+    await user.keyboard('搬迁{Enter}');
+    await user.click(screen.getByLabelText(/代他人填报/));
+    for (const label of ['被代报人','原址楼宇','原址子市场','原址区域','原址等级','搬迁面积变化']) {
+      expect(screen.getByText(label,{selector:'label'}).querySelector('span')).toHaveClass('text-rose-600');
+    }
+    const marks = screen.getAllByText('*');
+    expect(marks.length).toBeGreaterThan(8);
+    for (const mark of marks) expect(mark).toHaveClass('text-rose-600');
+    state.save.mockRejectedValueOnce(new Error('网络异常'));
+    fireEvent.click(screen.getByRole('button', {name:'保存草稿'}));
+    fireEvent.click(await screen.findByRole('button', {name:'重试保存草稿'}));
+    expect(await screen.findByText(/草稿已保存到云端/)).toBeVisible();
+    expect(screen.queryByText(/未保存/)).toBeNull();
+  });
+
+  it('dismisses field help independently of the editor', async () => {
+    openForm(); await ready();
+    const help = screen.getByLabelText('新租定义');
+    fireEvent.click(help);
+    expect(screen.getByRole('tooltip')).toHaveClass('fixed','z-[65]');
+    expect(screen.getByRole('tooltip').parentElement).toBe(document.body);
+    fireEvent.keyDown(help, {key:'Escape'});
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(help).toHaveFocus();
+    fireEvent.click(help);
+    fireEvent.pointerDown(company());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(state.close).not.toHaveBeenCalled();
+  });
+
   it('selects a canonical sub-industry by its active alias', async () => {
     openForm(); await ready();
     const user = userEvent.setup();
@@ -122,13 +159,24 @@ describe('lease close protection', () => {
     state.restore.mockRejectedValueOnce(new Error('offline'));
     openForm(); await ready();
     expect(company()).toHaveValue('已保存的版本');
+    expect(screen.getByText('已恢复本机副本')).toBeVisible();
     cleanup();
     const saved = state.save.mock.calls[0][2];
     state.restore.mockResolvedValueOnce({ updatedAt: '2026-12-02', draft: {
-      ...saved, values: { ...saved.values, company: '另一窗的新版本' },
+      ...saved, values: { ...saved.values, company: '另一窗的新版本', transaction_year: 2023, transaction_quarter: 'Q2' },
     } });
     openForm(); await ready();
     expect(company()).toHaveValue('另一窗的新版本');
+    expect(screen.getByText('已恢复云端草稿')).toBeVisible();
+    const year = screen.getByRole('combobox', {name:/成交年份/});
+    const quarter = screen.getByRole('combobox', {name:/成交季度/});
+    expect(year).toHaveValue('2023');
+    expect(quarter).toHaveValue('Q2');
+    const user = userEvent.setup();
+    await user.click(year);
+    await user.keyboard('2024{Enter}');
+    expect(year).toHaveValue('2024');
+    expect(quarter).toHaveValue('Q2');
   });
 
   it('prevents all draft fields from accepting input before a delayed cloud restore', async () => {
@@ -281,6 +329,7 @@ describe('lease close protection', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '未保存的修改' })).not.toBeInTheDocument();
     expect(state.close).not.toHaveBeenCalled();
+    expect(screen.getByText('正在保存云端草稿')).toBeVisible();
     fireEvent.change(company(), { target: { value: 'Typed during save' } });
     await act(async () => { resolve('2026-10-25T00:00:00Z'); });
     fireEvent.click(backdrop());
@@ -592,11 +641,20 @@ it('starts a clean transaction after submitting daily rents and an unknown floor
       manualBuilding: false, manualOldBuilding: false, buildingLocked: true, oldBuildingLocked: false,
     },
   } });
-  state.submit.mockResolvedValueOnce({ success: true, data: record });
+  const check = Promise.withResolvers<{hasDuplicate: boolean; duplicates: never[]}>();
+  const submit = Promise.withResolvers<{success: boolean; data: LeaseTransaction}>();
+  state.duplicate.mockReturnValueOnce(check.promise);
+  state.submit.mockReturnValueOnce(submit.promise);
   openForm(); await ready();
   expect(document.getElementById('floor')).toBeDisabled();
   fireEvent.change(company(), { target: { value: '提交后清理' } });
   fireEvent.click(screen.getByRole('button', { name: '提交记录' }));
+  expect(await screen.findByText('正在检查重复记录')).toBeVisible();
+  expect(screen.queryByText('正在保存云端草稿')).toBeNull();
+  await act(async () => check.resolve({hasDuplicate:false, duplicates:[]}));
+  expect(await screen.findByText('正在提交…')).toBeVisible();
+  expect(screen.queryByText('正在检查重复记录')).toBeNull();
+  await act(async () => submit.resolve({success:true, data:record}));
   expect(await screen.findByRole('heading', { name: '成交已提交' })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole('button', { name: '继续新增' }));
   expect(state.remove).toHaveBeenCalledWith('synthetic-user', '2026-10-25');
@@ -617,11 +675,11 @@ it('keeps the pasted message focused and preserves its selection when a correcte
     .mockImplementationOnce(() => new Promise<LeaseCompanyLookupResult>(resolve => { resolveNew = resolve; }));
 
   openForm(); await ready();
-  await user.click(screen.getByText('粘贴成交信息'));
+  await user.click(screen.getByText('AI 成交识别'));
   const message = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '粘贴一条消息或一行成交数据，可附表头' });
   await user.click(message);
   await user.paste('企业：青岸科技；面积：1200㎡');
-  const recognize = () => screen.getByRole('button', { name: '识别字段' });
+  const recognize = () => screen.getByRole('button', { name: '开始识别' });
   await user.click(recognize());
   expect(state.companySearch).toHaveBeenLastCalledWith('青岸科技', expect.any(AbortSignal));
   const firstSignal = state.companySearch.mock.lastCall![1] as AbortSignal;
@@ -649,7 +707,7 @@ it('keeps the pasted message focused and preserves its selection when a correcte
   expect([message.selectionStart, message.selectionEnd]).toEqual([4, 6]);
   expect(screen.queryByText('旧匹配企业')).not.toBeInTheDocument();
 
-  await user.click(screen.getByRole('button', { name: '填入所选字段' }));
+  await user.click(screen.getByRole('button', { name: /填入所选/ }));
   expect(company()).toHaveValue('青云海岸科技有限公司');
   expect(document.getElementById('area_sqm')).toHaveValue(1200);
   expect(state.submit).not.toHaveBeenCalled();
@@ -658,13 +716,13 @@ it('keeps the pasted message focused and preserves its selection when a correcte
 it('shows paste differences and writes only selected values with their original rent unit', async () => {
   openForm(); await ready();
   fireEvent.change(company(), { target: { value: '保留原企业' } });
-  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；楼宇：Synthetic Tower；面积：1,200㎡；有效租金：5 元/㎡/日' } });
-  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
+  fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
   const review = await screen.findByRole('group', { name: '核对后填入' });
   expect(within(review).getByRole('checkbox', { name: /保留原企业/ })).not.toBeChecked();
   expect(document.getElementById('company')).toHaveValue('保留原企业');
-  fireEvent.click(screen.getByRole('button', { name: '填入所选字段' }));
+  fireEvent.click(screen.getByRole('button', { name: /填入所选/ }));
   expect(document.getElementById('company')).toHaveValue('保留原企业');
   expect(document.getElementById('area_sqm')).toHaveValue(1200);
   expect(document.getElementById('effective_rent')).toHaveValue(5);
@@ -708,29 +766,52 @@ it.each([
 
 it('recovers an unreviewed pasted message only for its operator, before any field is applied', async () => {
   openForm(); await ready();
-  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.click(screen.getByText('AI 成交识别'));
   const label = '粘贴一条消息或一行成交数据，可附表头';
   fireEvent.change(screen.getByLabelText(label), {target:{value:'企业：尚未核对'}});
   cleanup(); openForm(); await ready();
   expect(screen.getByLabelText(label)).toHaveValue('企业：尚未核对');
-  expect(screen.getByText('粘贴成交信息').closest('details')).toHaveAttribute('open');
+  expect(screen.getByText('AI 成交识别').closest('button')).toHaveAttribute('aria-expanded','true');
   expect(document.getElementById('company')).toHaveValue('');
   fireEvent.click(backdrop());
   fireEvent.click(await screen.findByRole('button',{name:'放弃修改并关闭'}));
   cleanup(); openForm(); await ready();
+  fireEvent.click(screen.getByText('AI 成交识别'));
   expect(screen.getByLabelText(label)).toHaveValue('');
 });
 
 it('requires a fresh decision if a selected pasted field changed after preview', async () => {
   openForm(); await ready();
-  fireEvent.click(screen.getByText('粘贴成交信息'));
+  fireEvent.click(screen.getByText('AI 成交识别'));
   fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '面积：1200㎡' } });
-  fireEvent.click(screen.getByRole('button', { name: '识别字段' }));
-  const apply = await screen.findByRole('button', { name: '填入所选字段' });
+  fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
+  const apply = await screen.findByRole('button', { name: /填入所选/ });
   const area = document.getElementById('area_sqm')!;
   fireEvent.change(area, {target:{value:'1500'}});
   fireEvent.click(apply);
   expect(area).toHaveValue(1500);
   expect(screen.getByText('成交面积刚在表单内修改，请重新核对。')).toBeVisible();
   expect(apply).toBeDisabled();
+});
+
+it('requires confirmation after editing an uncertain daily price and honours the explicit company override', async () => {
+  openForm(); await ready();
+  fireEvent.change(company(), { target: { value: '原企业' } });
+  fireEvent.click(screen.getByText('AI 成交识别'));
+  fireEvent.change(screen.getByLabelText('粘贴一条消息或一行成交数据，可附表头'), { target: { value: '企业：来稿企业；一天八块五' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始识别' }));
+  const review = within(await screen.findByRole('group', { name: '核对后填入' }));
+  expect(screen.getByRole('button', { name: /填入所选/ })).toBeDisabled();
+  fireEvent.click(review.getByText('覆盖'));
+  fireEvent.click(review.getByText('保留'));
+  expect(screen.getByRole('button', { name: /填入所选/ })).toBeDisabled();
+  fireEvent.click(review.getByText('覆盖'));
+  fireEvent.click(review.getAllByText('修改')[1]);
+  fireEvent.change(review.getByRole('spinbutton', { name: '表面租金' }), { target: { value: '8.6' } });
+  fireEvent.click(review.getByText('确认采用'));
+  fireEvent.click(screen.getByRole('button', { name: '填入所选 2 项' }));
+  expect(company()).toHaveValue('来稿企业');
+  expect(document.getElementById('face_rent')).toHaveValue(8.6);
+  expect(document.getElementById('face_rent')?.closest('div')?.textContent).toContain('天');
+  expect(state.submit).not.toHaveBeenCalled();
 });

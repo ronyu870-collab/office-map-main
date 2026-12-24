@@ -15,9 +15,12 @@ describe('building brochure facts', () => {
     const toggle = vi.fn();
     const view = render(<BuildingBrochureFacts buildingId="a" active opened={false} onToggle={toggle} />);
     expect(read).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'楼书参数'}));
+    const toggleButton = screen.getByRole('button',{name:'楼书参数',expanded:false});
+    expect(toggleButton.querySelector('.workspace-brochure-chevron')).toBeInTheDocument();
+    fireEvent.click(toggleButton);
     expect(toggle).toHaveBeenCalledOnce();
     view.rerender(<BuildingBrochureFacts buildingId="a" active opened onToggle={toggle} />);
+    expect(toggleButton).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByText('2.75')).toBeVisible();
     expect(read).toHaveBeenCalledWith(['a'],expect.any(AbortSignal));
     expect(screen.queryByText('标准层面积')).not.toBeInTheDocument();

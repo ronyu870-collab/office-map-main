@@ -1,4 +1,5 @@
 'use client'
+import { RequiredMark } from './RequiredMark';
 import * as React from 'react'
 import { Button, Dialog } from '@/src/components/ui'
 import { adminSubmission } from '@/src/services/adminSubmission'
@@ -56,7 +57,7 @@ export function VoidLease({id,name,onClose,onChange}:{id:string;name:string;onCl
     <Button variant="secondary" disabled={busy} onClick={onClose}>取消</Button>
     <Button disabled={busy||!reason.trim()} onClick={submit}>确认作废</Button></>}>
     <p className="mb-3 break-words">{name} 作废后将移出统计，可从已作废列表恢复。</p>
-    <label>作废原因<textarea required value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)} disabled={busy} className="mt-2 block min-h-24 w-full rounded-md border border-slate-300 p-2"/></label>
+    <label>作废原因<RequiredMark /><textarea required value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)} disabled={busy} className="mt-2 block min-h-24 w-full rounded-md border border-slate-300 p-2"/></label>
     {error&&<p role="alert" className="text-red-800">{error}</p>}
   </Dialog>
 }

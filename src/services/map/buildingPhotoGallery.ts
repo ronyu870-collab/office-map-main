@@ -21,12 +21,13 @@ export function buildPhotoTrigger(galleryId: string, count?: number): string {
 }
 
 // The info window already escapes the building name; database captions need their own escaping.
-export function buildPhotoGallery(galleryId: string, name: string, photos: readonly GalleryPhoto[]): string {
-  return `<div id="${galleryId}" class="building-pilot-gallery" data-building-photo-gallery hidden>
+export function buildPhotoGallery(galleryId: string, name: string, photos: readonly GalleryPhoto[], { inline = false } = {}): string {
+  const zoomLabel = inline ? (photos.length > 1 ? `看图 · ${photos.length}张` : '看图') : '查看大图';
+  return `<div id="${galleryId}" class="building-pilot-gallery" data-building-photo-gallery ${inline ? 'data-inline' : ''} hidden>
     <figure class="building-photo-figure">
     <div class="building-pilot-photo-stage">
       ${photos.map(photo => `<img data-building-photo hidden alt="${name}：${escapeHtml(photo.caption)}" decoding="async" referrerpolicy="no-referrer">`).join('')}
-      <button type="button" class="building-photo-enlarge" data-building-photo-enlarge aria-label="查看大图" title="单击查看大图" aria-haspopup="dialog" aria-controls="${galleryId}-viewer" hidden><span>查看大图</span></button>
+      <button type="button" class="building-photo-enlarge" data-building-photo-enlarge aria-label="${zoomLabel}" title="${zoomLabel}" aria-haspopup="dialog" aria-controls="${galleryId}-viewer" hidden><span>${zoomLabel}</span></button>
       <div class="building-pilot-photo-message">
         <span data-building-photo-status role="status"></span>
         <button type="button" class="building-pilot-photo-control" data-building-photo-retry hidden>重试</button>
@@ -172,7 +173,8 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     const selected = index;
     const image = images[selected];
     for (const item of images) item.hidden = item !== image || !loaded.has(selected);
-    caption.textContent = photos[selected].caption;
+    caption.textContent = photos[selected].caption.trim();
+    caption.hidden = !caption.textContent;
     showSource(selected);
     if (counter) counter.textContent = `${selected + 1} / ${images.length}`;
     previous?.setAttribute('aria-disabled', String(selected === 0));
@@ -261,11 +263,15 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
       (enlarge.hidden ? (!retry.hidden ? retry : (next ?? trigger)) : enlarge).focus();
     }
   };
+  const setOpen = (open: boolean) => {
+    gallery.hidden = !open;
+    trigger.hidden = open && gallery.hasAttribute('data-inline');
+    trigger.setAttribute('aria-expanded', String(open));
+  };
   const close = () => {
     closeViewer(false);
-    gallery.hidden = true;
+    setOpen(false);
     remember();
-    trigger.setAttribute('aria-expanded', 'false');
     cancel();
   };
   const move = (direction: number) => {
@@ -280,9 +286,8 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   trigger.addEventListener('click', event => {
     event.stopPropagation();
     if (gallery.hidden) {
-      gallery.hidden = false;
+      setOpen(true);
       remember();
-      trigger.setAttribute('aria-expanded', 'true');
       const summary = gallery.closest('.building-popup__summary');
       if (summary) summary.scrollTop = 0;
       const trendBody = gallery.closest('[data-trend-open] .building-popup__body');
@@ -375,7 +380,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
       trigger.focus();
     } else move(event.key === 'ArrowLeft' ? -1 : 1);
   }, eventOptions);
-  if (reading?.initial?.open) { gallery.hidden = false; trigger.setAttribute('aria-expanded', 'true'); show(); }
+  if (reading?.initial?.open) { setOpen(true); show(); }
   return () => {
     closeViewer(false);
     listeners.abort();

@@ -6,7 +6,7 @@ import { leedDisplayValue } from '@/src/lib/leed-display';
 import { coordinateNotice } from '@/src/lib/map-coordinates';
 import * as React from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, ChevronRight, LocateFixed } from 'lucide-react';
+import { ChartSpline, ChevronRight, ClipboardList, Columns2, Files, Layers, LocateFixed, MapPin, PenLine, Phone, Sparkles, Table2, type LucideIcon } from 'lucide-react';
 import { MarketDataDetails } from './MarketDataDetails';
 import { WorkspacePanelHeader, WorkspacePanelContext } from './WorkspacePanelHeader';
 import { bindBuildingPhotoGallery, buildPhotoGallery, buildPhotoTrigger } from '@/src/services/map/buildingPhotoGallery';
@@ -28,18 +28,17 @@ function Photos({ detail, reading, onChange }: { detail: Detail; reading?: Build
   const root = React.useRef<HTMLDivElement>(null);
   const panel = React.useContext(WorkspacePanelContext);
   const active = panel?.active !== false;
-  const [defaultOpen] = React.useState(() => !panel?.compact || panel.mode !== 'compact');
   const id = detail.building._dataType === 'future' ? detail.building.building_id : detail.building.id;
   const galleryId = `workspace-gallery-${id}`;
   const readingRef = React.useRef(reading);
   const changeRef = React.useRef(onChange);
   React.useEffect(() => { readingRef.current = reading; changeRef.current = onChange; }, [reading, onChange]);
   const safeName = (detail.building.name ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-  const markup = React.useMemo(() => ({ __html: buildPhotoTrigger(galleryId, detail.photos.length) + buildPhotoGallery(galleryId, safeName, detail.photos) }), [galleryId, safeName, detail.photos]);
+  const markup = React.useMemo(() => ({ __html: buildPhotoTrigger(galleryId, detail.photos.length) + buildPhotoGallery(galleryId, safeName, detail.photos, { inline: true }) }), [galleryId, safeName, detail.photos]);
   React.useEffect(() => {
     if (!active || !root.current || !id || !detail.photos.length) return;
-    return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: defaultOpen, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
-  }, [active, defaultOpen, id, detail.photos, detail.isDemo, markup]);
+    return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: true, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
+  }, [active, id, detail.photos, detail.isDemo, markup]);
   if (detail.isDemo) return null;
   if (!id || !detail.photos.length) return <MarketReferencePhoto submarket={detail.building.submarket} grade={detail.building.grade} className="workspace-detail-ref-photo" />;
   return <div ref={root} className="workspace-building-photos" dangerouslySetInnerHTML={markup} />;
@@ -58,6 +57,10 @@ const formatGradeBadge = (rawGrade: string | null | undefined, overrideValue?: s
   const fallback = displayListGrade(rawGrade);
   return fallback === '—' ? '' : fallback;
 };
+function ActionContent({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
+  return <><Icon size={16} aria-hidden="true" /><span>{label}</span><ChevronRight size={16} aria-hidden="true" className="workspace-action-arrow" /></>;
+}
+
 export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTrend, readingState, onReadingChange, stackingBack, outsideResults = false }: {
   detail: Detail; onClose: () => void; onAction: (action: Action, trendReading?: TrendChartReadingOptions) => void; onDisposeTrend: () => void;
   readingState?: BuildingReadingState; onReadingChange?: (state: BuildingReadingState) => void;
@@ -70,10 +73,14 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
   const validInitialTab = sections.some(([id]) => id === readingState?.tab);
   const initialTab = validInitialTab ? readingState!.tab : 'overview';
   const [tab, updateTab] = React.useState(initialTab);
+  const [photo, setPhoto] = React.useState(readingState?.photo);
   const [brochureOpen, setBrochureOpen] = React.useState(readingState?.brochureOpen ?? false);
   const scroll = React.useRef<HTMLDivElement>(null);
   const state = React.useRef<BuildingReadingState>({ ...readingState, tab: initialTab, scrollTop: validInitialTab ? readingState?.scrollTop ?? 0 : 0 });
-  const report = (patch: Partial<BuildingReadingState>) => { state.current = { ...state.current, ...patch }; onReadingChange?.(state.current); };
+  const report = React.useCallback((patch: Partial<BuildingReadingState>) => {
+    state.current = { ...state.current, ...patch };
+    onReadingChange?.(state.current);
+  }, [onReadingChange]);
   const [initialScroll] = React.useState(validInitialTab ? readingState?.scrollTop ?? 0 : 0);
   const resetScroll = useMapReadingScroll(scroll, `detail:${detail.building._dataType}:${detail.building.id}`, true, initialScroll);
   const tabPosition = React.useRef(initialScroll);
@@ -94,10 +101,15 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
   const [trendOpen, setTrendOpen] = React.useState(savedTrendOpen);
   const [trendPending, setTrendPending] = React.useState(savedTrendOpen);
   const trendRestored = React.useRef(false);
+  const toggleTrend = React.useCallback(() => onAction('trend', {
+    value: state.current.trend,
+    onChange: trend => report({ trend, trendHeight: trendHost.current?.getBoundingClientRect().height || state.current.trendHeight }),
+    onReady: () => setTrendPending(false),
+  }), [onAction, report]);
   React.useEffect(() => {
     if (!savedTrendOpen || trendRestored.current || tab !== 'market') return;
-    trendRestored.current = true; onAction('trend', { value: state.current.trend, onChange: trend => report({ trend, trendHeight: trendHost.current?.getBoundingClientRect().height || state.current.trendHeight }), onReady: () => setTrendPending(false) });
-  }, [tab, savedTrendOpen, onAction]);
+    trendRestored.current = true; toggleTrend();
+  }, [tab, savedTrendOpen, toggleTrend]);
   React.useEffect(() => () => onDisposeTrend(), [onDisposeTrend]);
   const materialId = future ? building.building_id : building.id;
   const name = isDemo ? '***' : building.name || '未命名项目';
@@ -108,8 +120,8 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
     ['项目业主', protectedValue(building.owner)],
     ['物业公司', protectedValue(building.property_management)],
   ];
-  const action = (label: string, id: string, local?: Action, disabled = false) => <button type="button" data-map-action={id}
-    disabled={disabled} onClick={local ? () => onAction(local) : undefined} className="workspace-business-action"><span>{label}</span><ChevronRight size={14} aria-hidden="true" className="workspace-action-arrow" /></button>;
+  const action = (icon: LucideIcon, label: string, id: string, local?: Action, disabled = false) => <button type="button" data-map-action={id}
+    disabled={disabled} onClick={local ? () => onAction(local) : undefined} className="workspace-business-action"><ActionContent icon={icon} label={label} /></button>;
   const gradeTag = formatGradeBadge(building.grade, overrides.grade?.display_value);
   const submarketLabel = overrides.submarket?.display_value ?? building.submarket;
   const headerSubtitle = future
@@ -117,13 +129,13 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
     : (gradeTag || submarketLabel ? <>{gradeTag ? <span className="workspace-building-grade-tag">{gradeTag}</span> : null}{submarketLabel ? <span>{submarketLabel}</span> : null}</> : undefined);
   return <section className="workspace-building building-popup" data-building-id={future ? materialId ?? '' : building.id}
     data-building-name={name} aria-label={`${name}楼宇详情`}>
-    <WorkspacePanelHeader title={name} subtitle={headerSubtitle} onClose={onClose} closeLabel="关闭楼宇详情" actions={hasBuildingLocation(building) ? <button type="button" className="workspace-icon" aria-label="定位当前项目" title="定位当前项目" onClick={() => onAction('locate')}><LocateFixed size={16} aria-hidden="true" /></button> : null} />
+    <WorkspacePanelHeader inlineActions directModeToggle title={name} subtitle={headerSubtitle} onClose={onClose} closeLabel="关闭楼宇详情" actions={hasBuildingLocation(building) ? <button type="button" className="workspace-icon" aria-label="定位当前项目" title="定位当前项目" onClick={() => onAction('locate')}><LocateFixed size={16} aria-hidden="true" /></button> : null} />
     <div ref={scroll} className="workspace-building-scroll workspace-scroll" onScroll={event => report({ tab, scrollTop: event.currentTarget.scrollTop })}>
       {outsideResults ? <p role="status" className="workspace-note">当前项目不在筛选结果中，已保留详情供继续查阅。</p> : null}
       {!hasBuildingLocation(building) ? <p role="status">{coordinateNotice(building)}</p> : null}
       <section className="workspace-metric-summary" aria-label={future ? '规划指标' : '核心经营指标'} data-workspace-summary>
-        <p className="workspace-period">{future ? `${futureSupplyDisplayLabel(building)} · 规划数据` : metric ? `${metric.record_year}Q${metric.record_quarter} 指标` : '暂无季度指标'}</p>
-        <dl className="workspace-building-metrics workspace-building-facts" data-future={future || undefined}>
+        <p className="workspace-period">{future ? `${futureSupplyDisplayLabel(building)} · 规划数据` : metric ? `${metric.record_year} Q${metric.record_quarter} 经营指标` : '暂无季度指标'}</p>
+        <dl className="workspace-building-metrics" data-future={future || undefined}>
           {future ? <div className="workspace-rent-metric"><dt>预计总体量</dt><dd>{number(building.total_area)}<span>㎡</span></dd></div> : <>
             <div className="workspace-rent-metric"><dt>净有效租金</dt><dd>{number(metric?.net_effective_rent)}<span>元/㎡/月</span></dd></div>
             <div><dt>空置率</dt><dd>{number(listVacancyPercent(finiteMetric(metric?.vacancy_rate)), '%')}</dd></div>
@@ -144,7 +156,7 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
       </nav>
       <div ref={panel} role="tabpanel" id={`workspace-building-panel-${tab}`} aria-labelledby={`workspace-building-tab-${tab}`}>
         {tab === 'overview' ? <>
-          <Photos detail={detail} reading={state.current.photo} onChange={photo => report({ photo })} />
+          <Photos detail={detail} reading={photo} onChange={next => { setPhoto(next); report({ photo: next }); }} />
           <section className="workspace-detail-group" aria-label="项目属性"><dl className="workspace-building-facts">
             <div><dt>{future ? '预计入市' : '入市时间'}</dt><dd>{future ? futureSupplyDate(building) : String(building.completion_year ?? '').trim() || '未提供'}</dd></div>
             {!future ? <div><dt>LEED</dt><dd>{leedDisplayValue(building.leed_certification)}</dd></div> : null}
@@ -157,42 +169,50 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
         </> : null}
         {tab === 'market' ? <>
           <dl className="workspace-building-facts workspace-market-facts"><div><dt>表面租金</dt><dd>{number(metric?.face_rent)} <span>元/㎡/月</span></dd></div><div><dt>物业费</dt><dd>{number(metric?.management_fee)} <span>元/㎡/月</span></dd></div></dl>
-          {!future ? <div className="workspace-business-actions">
-            <button type="button" className="workspace-business-action workspace-primary-action" aria-expanded={trendOpen} aria-controls="info-chart-panel" onClick={() => { onAction('trend', { value: state.current.trend, onChange: trend => report({ trend, trendHeight: trendHost.current?.getBoundingClientRect().height || state.current.trendHeight }), onReady: () => setTrendPending(false) }); setTrendOpen(current => !current); report({ trendOpen: !trendOpen }); }}><span>季度趋势</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
-            {action('周边项目对比', 'nearby-compare', 'nearby', !hasBuildingLocation(building))}
-            {action('楼宇对比', 'building-compare')}
-            <button type="button" data-map-action="building-ai" className="workspace-business-action" hidden>AI 分析</button>
+          <button type="button" className="workspace-business-action workspace-primary-action" aria-expanded={trendOpen} aria-controls="info-chart-panel" onClick={() => {
+            toggleTrend();
+            if (trendOpen) setTrendPending(false);
+            setTrendOpen(!trendOpen);
+            report({ trendOpen: !trendOpen });
+          }}><ActionContent icon={ChartSpline} label="季度趋势" /></button>
+        </> : null}
+        {/* Keep the chart mounted across tabs so the controller can retain its reading state. */}
+        {!future ? <div ref={trendHost} className="workspace-project-trend-host" hidden={tab !== 'market'} aria-busy={trendPending || undefined} style={{ minHeight: trendPending ? readingState?.trendHeight : undefined }}><section id="info-chart-panel" aria-label="项目历史趋势" style={{ display: 'none' }}>
+          <div className="workspace-chart-heading"><h3>租金与空置率趋势</h3>{workspace && workspace.mode !== 'full' ? <button type="button" className="workspace-chart-expand" onClick={() => workspace.setMode('full')}>展开图表</button> : null}</div>
+          <div className="workspace-trend-switch" role="group" aria-label="趋势指标"><button type="button" id="chart-btn-rent" aria-pressed="true" data-chart="rent">净有效租金</button><button type="button" id="chart-btn-vac" aria-pressed="false" data-chart="vac">空置率</button></div>
+          <div id="info-chart-container" style={{ height: 280 }} />
+          <div data-building-trend-data />
+          <MarketDataDetails>
+            <p>来源为本项目已发布的季度记录。展示最新季度与此前五年的年末观测，缺失值留空。</p>
+          </MarketDataDetails>
+        </section></div> : null}
+        {tab === 'market' && !future ? <>
+          <div className="workspace-business-actions">
+            {action(MapPin, '周边项目对比', 'nearby-compare', 'nearby', !hasBuildingLocation(building))}
+            {action(Columns2, '楼宇对比', 'building-compare')}
+            <button type="button" data-map-action="building-ai" className="workspace-business-action" hidden><ActionContent icon={Sparkles} label="AI 分析" /></button>
             {!isDemo && !getImpersonationTargetUserId() && <PitchHandoffLink
               source={{ kind: 'buildings', buildingIds: [building.id] }}
               period={metric ? `${metric.record_year}-Q${metric.record_quarter}` : undefined}
-              className="workspace-business-action workspace-action-full" label="将楼宇概况加入 Pitch" />}
-          </div> : null}
-          {canEdit && !future ? <div className="workspace-maintenance-actions workspace-business-actions">{action('编辑指标', 'edit-metrics', 'edit')}</div> : null}
+              className="workspace-business-action workspace-action-full" label="将楼宇概况加入 Pitch" trailingIcon={<ChevronRight size={16} aria-hidden="true" className="workspace-action-arrow" />} />}
+          </div>
+          {canEdit ? <div className="workspace-maintenance-actions workspace-business-actions">{action(PenLine, '编辑指标', 'edit-metrics', 'edit')}</div> : null}
         </> : null}
         {tab === 'materials' ? <div className="workspace-material-tasks">
           {materialId && !(future && isPendingFutureSupply(building)) ? <section className="workspace-resource-group" aria-label="项目资料">
             <h3>项目资料</h3><div className="workspace-resource-list">
-              <button type="button" className="workspace-business-action workspace-resource-action workspace-primary-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="availability"><span>销控</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
-              <button type="button" className="workspace-business-action workspace-resource-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="brochure"><span>楼书与资料</span><ChevronRight size={15} aria-hidden="true" className="workspace-action-arrow" /></button>
+              <button type="button" className="workspace-business-action workspace-resource-action workspace-primary-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="availability"><ActionContent icon={Table2} label="销控" /></button>
+              <button type="button" className="workspace-business-action workspace-resource-action" data-map-action="building-sales-control" data-building-id={materialId} data-building-name={name} data-category="brochure"><ActionContent icon={Files} label="楼书与资料" /></button>
             </div>
           </section> : future ? <p role="status" className="workspace-note">{isPendingFutureSupply(building) ? '待核实项目暂无关联原件' : '此未来供应暂无关联原件'}</p> : null}
           {!future ? <section className="workspace-resource-group" aria-label="成交与联系">
-            <h3>成交与联系</h3><div className="workspace-business-actions">{action('关联成交', 'related-leases')}{action('联系方式', 'contact', 'contact')}</div>
+            <h3>成交与联系</h3><div className="workspace-business-actions">{action(ClipboardList, '关联成交', 'related-leases')}{action(Phone, '联系方式', 'contact', 'contact')}</div>
           </section> : null}
           {canEdit && !future && building.id === '9ee3e3ff-4845-41a1-a78f-390c11b1917a' ? <section className="workspace-resource-group" aria-label="楼层与租赁">
-            <h3>楼层与租赁</h3><Link href={`/stacking-plan/${building.id}${stackingBack ? `?back=${encodeURIComponent(stackingBack)}` : ''}`} prefetch={false} className="workspace-business-action workspace-resource-action"><span>Stacking Plan</span><ArrowUpRight size={15} aria-hidden="true" className="workspace-action-arrow" /></Link>
+            <h3>楼层与租赁</h3><Link href={`/stacking-plan/${building.id}${stackingBack ? `?back=${encodeURIComponent(stackingBack)}` : ''}`} prefetch={false} className="workspace-business-action workspace-resource-action"><ActionContent icon={Layers} label="Stacking Plan" /></Link>
           </section> : null}
         </div> : null}
       </div>
-      {!future ? <div ref={trendHost} className="workspace-project-trend-host" hidden={tab !== 'market'} aria-busy={trendPending || undefined} style={{ minHeight: trendPending ? state.current.trendHeight : undefined }}><section id="info-chart-panel" aria-label="项目历史趋势" style={{ display: 'none' }}>
-        <div className="workspace-chart-heading"><h3>租金与空置率趋势</h3>{workspace && workspace.mode !== 'full' ? <button type="button" className="workspace-business-action" onClick={() => workspace.setMode('full')}>展开图表</button> : null}</div>
-        <div className="workspace-trend-switch" role="group" aria-label="趋势指标"><button type="button" id="chart-btn-rent" aria-pressed="true" data-chart="rent">净有效租金</button><button type="button" id="chart-btn-vac" aria-pressed="false" data-chart="vac">空置率</button></div>
-        <div id="info-chart-container" style={{ height: 280 }} />
-        <div data-building-trend-data />
-        <MarketDataDetails>
-          <p>来源为本项目已发布的季度记录。展示最新季度与此前五年的年末观测，缺失值留空。</p>
-        </MarketDataDetails>
-      </section></div> : null}
     </div>
   </section>;
 }

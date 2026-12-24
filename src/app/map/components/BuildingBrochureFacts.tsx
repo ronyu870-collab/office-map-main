@@ -31,7 +31,7 @@ export function BuildingBrochureFacts({ buildingId, active, opened, onToggle }: 
   const fields = marketBrochureFields.filter(field => asset?.values[field.key] !== undefined);
   return <section className="workspace-detail-group workspace-brochure-facts" aria-label="楼书参数">
     <button type="button" className="workspace-brochure-toggle" aria-expanded={opened} aria-controls={id} onClick={() => { setResult(null); onToggle(); }}>
-      <span>楼书参数</span><ChevronDown size={16} aria-hidden="true" />
+      <span>楼书参数</span><ChevronDown className="workspace-brochure-chevron" size={16} aria-hidden="true" />
     </button>
     {opened && <div id={id}>
       {!resolved ? <p role="status" className="workspace-note">正在读取楼书…</p>
