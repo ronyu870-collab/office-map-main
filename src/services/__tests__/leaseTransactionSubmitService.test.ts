@@ -610,6 +610,34 @@ describe('leaseTransactionSubmitService', () => {
     expect(result).toMatchObject({success:true,data:{id:'v2',version_no:2,submitter_id:'reporter',modified_by:'manager'}});
   });
 
+  it('普通用户修订遇到旧版数据库 INVALID_LEASE_PATCH 时剥离手工楼宇标记后重试', async () => {
+    const stored = { id: 'v1', submitter_id: 'user-123', updated_at: '2026-12-15T01:00:00Z' };
+    vi.mocked(supabase.auth.getSession).mockResolvedValue({
+      data: { session: { user: { id: 'user-123' } } },
+      error: null,
+    } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+    const query = (data: unknown) => ({ select: () => ({ eq: () => ({ single: async () => ({ data, error: null }) }) }) });
+    mockedSupabase.from = vi.fn().mockReturnValueOnce(query({ role: 'broker' })).mockReturnValueOnce(query(stored));
+    const rpcSpy = vi.fn()
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'INVALID_LEASE_PATCH' } })
+      .mockResolvedValueOnce({ data: { ...stored, id: 'v2', lease_term_months: 4 }, error: null });
+    mockedSupabase.rpc = rpcSpy;
+
+    const result = await updateTransaction(stored.id, {
+      lease_term_months: 4,
+      is_manual_building: false,
+      is_manual_old_building: false,
+    }, 'user-123', stored.updated_at);
+
+    expect(result.success).toBe(true);
+    expect(result.data?.id).toBe('v2');
+    expect(rpcSpy).toHaveBeenCalledTimes(2);
+    expect(rpcSpy).toHaveBeenNthCalledWith(2, 'revise_lease_transaction_v1', expect.objectContaining({
+      p_source_id: 'v1',
+      p_patch: { lease_term_months: 4 },
+    }));
+  });
+
   describe('updateTransaction date preservation', () => {
     it.each([undefined, null, '2024-03-17'])('handles an edit date of %s without losing the stored date', async (date) => {
       const stored = {

@@ -17,8 +17,8 @@ it('keeps the photo trigger bound after a same-project parent render', () => {
   view.rerender(<WorkspaceBuildingDetail detail={{ ...detail }} {...callbacks} />);
   expect(screen.queryByText('商圈环境参考')).not.toBeInTheDocument();
   const trigger = view.container.querySelector<HTMLButtonElement>('[data-building-photo-trigger]')!;
-  expect(trigger).toHaveAttribute('hidden');
-  expect(view.container.querySelector('[data-building-photo-enlarge]')).toHaveAttribute('aria-label','看图');
+  expect(trigger).not.toHaveAttribute('hidden');
+  expect(view.container.querySelector('[data-building-photo-enlarge]')).toHaveAttribute('aria-label', '查看大图');
   expect(trigger).toHaveAttribute('aria-expanded', 'true');
   fireEvent.keyDown(view.container.querySelector('[data-building-photo-gallery]')!, { key: 'Escape' });
   expect(trigger).not.toHaveAttribute('hidden');

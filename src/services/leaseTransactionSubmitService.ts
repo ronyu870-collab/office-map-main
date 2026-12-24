@@ -855,7 +855,21 @@ export async function updateTransaction(
       const revised = await adminSubmission<LeaseTransaction>('lease-submission/revise',request,userId);
       return {success:true,data:revised};
     }
-    const { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
+    let { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
+    if (
+      error?.message?.includes('INVALID_LEASE_PATCH') &&
+      ('is_manual_building' in cleanedData || 'is_manual_old_building' in cleanedData)
+    ) {
+      const legacyPatch = { ...cleanedData };
+      delete legacyPatch.is_manual_building;
+      delete legacyPatch.is_manual_old_building;
+      if (Object.keys(legacyPatch).length > 0) {
+        ({ data, error } = await supabase.rpc('revise_lease_transaction_v1', {
+          ...request,
+          p_patch: legacyPatch,
+        }));
+      }
+    }
     if (error || !data?.id) {
       return {
         success: false,

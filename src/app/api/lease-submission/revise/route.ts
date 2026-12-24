@@ -34,7 +34,15 @@ export async function POST(request:Request) {
     if (fields.transaction_date && fields.transaction_year !== undefined && fields.transaction_quarter !== undefined &&
       !matchesLeasePeriod(fields.transaction_date,fields.transaction_year,fields.transaction_quarter))
       return Response.json({error:'成交日期须落在所选年份和季度内'},{status:400})
-    const {data,error}=await client.rpc('revise_lease_transaction_v1', input.data)
+    let {data,error}=await client.rpc('revise_lease_transaction_v1', input.data)
+    if (error?.message?.includes('INVALID_LEASE_PATCH') && ('is_manual_building' in fields || 'is_manual_old_building' in fields)) {
+      const legacyPatch = { ...fields }
+      delete legacyPatch.is_manual_building
+      delete legacyPatch.is_manual_old_building
+      if (Object.keys(legacyPatch).length > 0) {
+        ({data,error}=await client.rpc('revise_lease_transaction_v1', { ...input.data, p_patch: legacyPatch }))
+      }
+    }
     return mutationResult(data,error,'revise')
   } catch { return unavailable() }
 }

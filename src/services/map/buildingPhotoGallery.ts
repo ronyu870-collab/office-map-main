@@ -21,13 +21,12 @@ export function buildPhotoTrigger(galleryId: string, count?: number): string {
 }
 
 // The info window already escapes the building name; database captions need their own escaping.
-export function buildPhotoGallery(galleryId: string, name: string, photos: readonly GalleryPhoto[], { inline = false } = {}): string {
-  const zoomLabel = inline ? (photos.length > 1 ? `看图 · ${photos.length}张` : '看图') : '查看大图';
-  return `<div id="${galleryId}" class="building-pilot-gallery" data-building-photo-gallery ${inline ? 'data-inline' : ''} hidden>
+export function buildPhotoGallery(galleryId: string, name: string, photos: readonly GalleryPhoto[]): string {
+  return `<div id="${galleryId}" class="building-pilot-gallery" data-building-photo-gallery hidden>
     <figure class="building-photo-figure">
     <div class="building-pilot-photo-stage">
       ${photos.map(photo => `<img data-building-photo hidden alt="${name}：${escapeHtml(photo.caption)}" decoding="async" referrerpolicy="no-referrer">`).join('')}
-      <button type="button" class="building-photo-enlarge" data-building-photo-enlarge aria-label="${zoomLabel}" title="${zoomLabel}" aria-haspopup="dialog" aria-controls="${galleryId}-viewer" hidden><span>${zoomLabel}</span></button>
+      <button type="button" class="building-photo-enlarge" data-building-photo-enlarge aria-label="查看大图" title="单击查看大图" aria-haspopup="dialog" aria-controls="${galleryId}-viewer" hidden><span>查看大图</span></button>
       <div class="building-pilot-photo-message">
         <span data-building-photo-status role="status"></span>
         <button type="button" class="building-pilot-photo-control" data-building-photo-retry hidden>重试</button>
@@ -265,7 +264,6 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   };
   const setOpen = (open: boolean) => {
     gallery.hidden = !open;
-    trigger.hidden = open && gallery.hasAttribute('data-inline');
     trigger.setAttribute('aria-expanded', String(open));
   };
   const close = () => {

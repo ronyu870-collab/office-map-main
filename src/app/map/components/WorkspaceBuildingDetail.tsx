@@ -28,17 +28,18 @@ function Photos({ detail, reading, onChange }: { detail: Detail; reading?: Build
   const root = React.useRef<HTMLDivElement>(null);
   const panel = React.useContext(WorkspacePanelContext);
   const active = panel?.active !== false;
+  const [defaultOpen] = React.useState(() => !panel?.compact || panel.mode !== 'compact');
   const id = detail.building._dataType === 'future' ? detail.building.building_id : detail.building.id;
   const galleryId = `workspace-gallery-${id}`;
   const readingRef = React.useRef(reading);
   const changeRef = React.useRef(onChange);
   React.useEffect(() => { readingRef.current = reading; changeRef.current = onChange; }, [reading, onChange]);
   const safeName = (detail.building.name ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-  const markup = React.useMemo(() => ({ __html: buildPhotoTrigger(galleryId, detail.photos.length) + buildPhotoGallery(galleryId, safeName, detail.photos, { inline: true }) }), [galleryId, safeName, detail.photos]);
+  const markup = React.useMemo(() => ({ __html: buildPhotoTrigger(galleryId, detail.photos.length) + buildPhotoGallery(galleryId, safeName, detail.photos) }), [galleryId, safeName, detail.photos]);
   React.useEffect(() => {
     if (!active || !root.current || !id || !detail.photos.length) return;
-    return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: true, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
-  }, [active, id, detail.photos, detail.isDemo, markup]);
+    return bindBuildingPhotoGallery(root.current, id, detail.photos, { initial: readingRef.current ?? { open: defaultOpen, index: 0 }, onChange: photo => changeRef.current(photo) }) ?? undefined;
+  }, [active, defaultOpen, id, detail.photos, detail.isDemo, markup]);
   if (detail.isDemo) return null;
   if (!id || !detail.photos.length) return <MarketReferencePhoto submarket={detail.building.submarket} grade={detail.building.grade} className="workspace-detail-ref-photo" />;
   return <div ref={root} className="workspace-building-photos" dangerouslySetInnerHTML={markup} />;

@@ -67,3 +67,21 @@ it.each([[2000,'Q1'],[2023,'Q2'],[2024,'Q4'],[2025,'Q1'],[2050,'Q4']] as const)(
   expect((await revise(req(payload))).status).toBe(200)
   expect(rpc).toHaveBeenCalledWith('revise_lease_transaction_v1',payload)
 })
+
+it('数据库尚未应用手工楼宇标记迁移时，自动剥离新字段后重试修订', async () => {
+  rpc
+    .mockResolvedValueOnce({ data: permissionFixture() })
+    .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'INVALID_LEASE_PATCH' } })
+    .mockResolvedValueOnce({ data: { id, record_status: 'active' }, error: null })
+  const payload = {
+    p_request_id: 'legacy-fallback',
+    p_source_id: id,
+    p_expected_updated_at: '2026-12-10T10:00:00Z',
+    p_patch: { lease_term_months: 4, is_manual_building: false, is_manual_old_building: false },
+  }
+  expect((await revise(req(payload))).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('revise_lease_transaction_v1', {
+    ...payload,
+    p_patch: { lease_term_months: 4 },
+  })
+})
