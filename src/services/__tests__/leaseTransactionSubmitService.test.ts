@@ -230,6 +230,42 @@ describe('leaseTransactionSubmitService', () => {
       expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({ transaction_date: null }));
     });
 
+    it('falls back cleanly when is_manual_building columns are not yet in the PostgREST schema cache', async () => {
+      const mockInsert = vi.fn()
+        .mockReturnValueOnce({
+          select: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue({
+              data: null,
+              error: { code: 'PGRST204', message: "Could not find the 'is_manual_building' column of 'lease_transactions' in the schema cache" },
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          select: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue({
+              data: { id: 'uuid-fallback' },
+              error: null,
+            }),
+          }),
+        });
+      mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
+
+      const result = await submitTransaction({
+        company: '测试公司',
+        new_building: '测试楼宇',
+        transaction_year: 2026,
+        transaction_quarter: 'Q4',
+        is_manual_building: true,
+        submitter_id: 'user-123',
+        submitter_name: '测试用户',
+      } as LeaseTransaction);
+
+      expect(result.success).toBe(true);
+      expect(mockInsert).toHaveBeenCalledTimes(2);
+      expect(mockInsert.mock.calls[1][0]).not.toHaveProperty('is_manual_building');
+      expect(mockInsert.mock.calls[1][0]).not.toHaveProperty('is_manual_old_building');
+    });
+
     /**
      * 测试必填字段缺失时的失败情况 - 缺少 submitter_id
      * Validates: Requirements 8.1, 8.2

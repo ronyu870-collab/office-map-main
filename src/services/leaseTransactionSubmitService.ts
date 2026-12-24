@@ -309,48 +309,67 @@ export async function submitTransaction(
     }
 
     // ========== 插入数据库 ==========
-    const { data, error } = await supabase
+    const insertRow = {
+      company: transaction.company,
+      suspected_company_fullname:
+        transaction.suspected_company_fullname || null,
+      enterprise_type: transaction.enterprise_type || null,
+      industry: transaction.industry || null,
+      sub_industry: transaction.sub_industry || null,
+      demand_type: transaction.demand_type || null,
+      relocation_area_change: transaction.relocation_area_change || null,
+      new_building: cleanedBuildingName,
+      floor_info: transaction.floor_info || null,
+      floor: transaction.floor || null,
+      sub_market: transaction.sub_market || null,
+      district: cleanedDistrict,
+      building_grade: transaction.building_grade || null,
+      old_address: transaction.old_address || null,
+      old_district: transaction.old_district || null,
+      old_sub_market: transaction.old_sub_market || null,
+      old_building_grade: transaction.old_building_grade || null,
+      area_sqm: cleanedAreaSqm,
+      face_rent: cleanedFaceRent,
+      lease_term_months: cleanedLeaseTermMonths,
+      fit_out_months: cleanedFitOutMonths,
+      rent_free_months: cleanedRentFreeMonths,
+      effective_rent: cleanedEffectiveRent,
+      transaction_date: transaction.transaction_date || null,
+      is_manual_building: transaction.is_manual_building === true,
+      is_manual_old_building: transaction.is_manual_old_building === true,
+      is_face_rent_estimated: transaction.is_face_rent_estimated === true,
+      is_effective_rent_estimated: transaction.is_effective_rent_estimated === true,
+      transaction_year: transaction.transaction_year,
+      transaction_quarter: normalizedQuarter,
+      remarks: transaction.remarks || null,
+      submitter_id: transaction.submitter_id,
+      submitter_name: transaction.submitter_name,
+      original_submitter_id: transaction.submitter_id,
+      original_submitter_name: transaction.submitter_name,
+    };
+
+    let { data, error } = await supabase
       .from("lease_transactions")
-      .insert({
-        company: transaction.company,
-        suspected_company_fullname:
-          transaction.suspected_company_fullname || null,
-        enterprise_type: transaction.enterprise_type || null,
-        industry: transaction.industry || null,
-        sub_industry: transaction.sub_industry || null,
-        demand_type: transaction.demand_type || null,
-        relocation_area_change: transaction.relocation_area_change || null,
-        new_building: cleanedBuildingName,
-        floor_info: transaction.floor_info || null,
-        floor: transaction.floor || null,
-        sub_market: transaction.sub_market || null,
-        district: cleanedDistrict,
-        building_grade: transaction.building_grade || null,
-        old_address: transaction.old_address || null,
-        old_district: transaction.old_district || null,
-        old_sub_market: transaction.old_sub_market || null,
-        old_building_grade: transaction.old_building_grade || null,
-        area_sqm: cleanedAreaSqm,
-        face_rent: cleanedFaceRent,
-        lease_term_months: cleanedLeaseTermMonths,
-        fit_out_months: cleanedFitOutMonths,
-        rent_free_months: cleanedRentFreeMonths,
-        effective_rent: cleanedEffectiveRent,
-        transaction_date: transaction.transaction_date || null,
-        is_manual_building: transaction.is_manual_building === true,
-        is_manual_old_building: transaction.is_manual_old_building === true,
-        is_face_rent_estimated: transaction.is_face_rent_estimated === true,
-        is_effective_rent_estimated: transaction.is_effective_rent_estimated === true,
-        transaction_year: transaction.transaction_year,
-        transaction_quarter: normalizedQuarter,
-        remarks: transaction.remarks || null,
-        submitter_id: transaction.submitter_id,
-        submitter_name: transaction.submitter_name,
-        original_submitter_id: transaction.submitter_id,
-        original_submitter_name: transaction.submitter_name,
-      })
+      .insert(insertRow)
       .select()
       .single();
+
+    // Backward-compatible fallback while environments apply 20261225091000_lease_manual_flags.sql
+    if (
+      error &&
+      (error.code === "PGRST204" ||
+        /Could not find the 'is_manual_(?:old_)?building' column/i.test(error.message ?? "")) &&
+      /is_manual_(?:old_)?building/i.test(error.message ?? "")
+    ) {
+      const legacyRow = { ...insertRow } as Partial<typeof insertRow>;
+      delete legacyRow.is_manual_building;
+      delete legacyRow.is_manual_old_building;
+      ({ data, error } = await supabase
+        .from("lease_transactions")
+        .insert(legacyRow)
+        .select()
+        .single());
+    }
 
     if (error) {
       // 🔥 移除唯一索引冲突检测（已从数据库移除约束）

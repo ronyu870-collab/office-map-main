@@ -1112,7 +1112,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             </fieldset>
           </div>
           {duplicateCheckUnavailable && !pendingEdit && <p role="status" className="shrink-0 bg-white px-4 py-2 text-sm text-slate-700 sm:px-5">{duplicateCheckNotice}</p>}
-          <DataEntryToolbar className="shrink-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11" leading={errorCount ? <div className="text-sm font-semibold text-rose-700">{errorCount} 个字段需要检查</div> : undefined}>
+          <DataEntryToolbar className="shrink-0 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11" leading={errorCount ? <div className="text-sm font-semibold text-rose-700">{errorCount} 个字段需要检查</div> : <span className="text-xs text-slate-600">带 * 的字段为必填项</span>}>
             <Button type="button" variant="secondary" size="sm" onClick={requestClose} disabled={busy}>取消</Button>
             {mode === 'create' && <Button type="button" variant="secondary" size="sm" onClick={() => { void saveDraft(); }} disabled={!draftHydrated || busy}>{submitState === 'saving' && <Loader2 size={13} className="animate-spin" />}{submitState === 'draftError' ? '重试保存草稿' : '保存草稿'}</Button>}
             <Button type="submit" size="sm" disabled={busy || !draftHydrated}>{(isSubmitting || submitState === 'submitting') && <Loader2 size={13} className="animate-spin" />}{submitError && submitState === 'error' && !errorCount ? '重试' : mode === 'edit' ? '更新记录' : '提交记录'}</Button>
