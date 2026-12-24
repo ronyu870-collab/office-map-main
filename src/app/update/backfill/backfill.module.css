@@ -141,7 +141,7 @@
   font-size: 14px;
 }
 .dialog .grid {
-  min-width: 1760px;
+  min-width: 1080px;
   font-size: 13px;
 }
 .grid thead {
@@ -339,9 +339,7 @@
     padding-block: 3px;
     display: none;
   }
-  .grid .history::before {
-    content: '参考 · ' attr(data-label);
-  }
+
   .grid .net {
     font-size: 15px;
   }
@@ -356,34 +354,62 @@
     padding-inline: 0;
   }
 }
-.toggle {
-  display: none !important;
+.panel button.toggle {
+  border: 1px solid #cbd9e7;
+  color: #154e81;
 }
-@media (max-width: 1759px) {
-  .panel button.toggle {
-    display: inline-flex !important;
+.panel button.toggle[aria-expanded='true'] {
+  background: #e4f0fc;
+  border-color: #a9c6e3;
+}
+.grid .mobileComparison {
+  display: none;
+}
+.grid .zone span {
+  position: sticky;
+  left: 12px;
+}
+.grid thead tr:first-child .period {
+  background: #e6eef6;
+  text-align: center;
+  color: #315472;
+}
+.grid .history[data-start='true'],
+.grid thead tr:first-child .period {
+  border-left: 1px solid #c7d7e5;
+}
+.grid td[data-label='总面积'] {
+  min-width: 100px;
+}
+@media (min-width: 768px) {
+  .scroll {
+    scroll-padding-inline-start: 235px;
   }
-  .dialog .grid[data-expanded='false'] {
-    min-width: 1080px;
+  .grid[data-expanded='true'] {
+    min-width: 3080px;
   }
-  .dialog .grid[data-expanded='false'] .history,
-  .dialog .grid[data-expanded='false'] thead tr:first-child th:nth-child(2),
-  .dialog .grid[data-expanded='false'] thead tr:last-child th:nth-child(n + 6):nth-child(-n + 12) {
-    display: none;
+  .grid .history {
+    min-width: 78px;
+  }
+  .grid .name {
+    box-shadow: 1px 0 #dde6ef;
+  }
+  .grid .tools {
+    position: sticky;
+    right: 0;
+    background: #fafbfd;
+    box-shadow: -1px 0 #dde6ef;
+  }
+  .grid thead tr:last-child th:last-child {
+    position: sticky;
+    right: 0;
+    background: #fafbfd;
+  }
+  .grid td[data-label='总面积'] input {
+    min-width: 90px;
   }
 }
 @media (min-width: 768px) and (max-width: 1149px) {
-  .dialog .grid[data-expanded='false'] {
-    min-width: 0;
-  }
-  .dialog .grid[data-expanded='false'] tr:last-child th:is(:nth-child(4), :nth-child(18), :nth-child(20)),
-  .dialog .grid[data-expanded='false'] tbody tr td:is(:nth-child(4), :nth-child(18), :nth-child(20)) {
-    display: none;
-  }
-  .dialog .grid[data-expanded='false'] td input {
-    min-width: 52px;
-    padding-inline: 3px;
-  }
   .dialog .grid[data-expanded='false'] :is(th, td) {
     padding-inline: 4px;
   }
@@ -392,14 +418,35 @@
   }
 }
 @media (max-width: 767px) {
-  .dialog .grid[data-expanded='false'] {
-    min-width: 0;
+  .panel button.jump {
+    display: none;
   }
-  .grid[data-expanded='true'] .history {
-    display: flex;
+  .grid .mobileComparison {
+    display: grid;
+    grid-column: 1/-1;
+    grid-template-columns: max-content repeat(3, minmax(0, 1fr));
+    align-items: baseline;
+    gap: 0 6px;
+    padding: 6px 8px;
+    margin-block: 4px;
+    font-size: 13px;
+    line-height: 1.9;
+    color: #344f69;
+    background: #edf4fa;
+    overflow-wrap: anywhere;
   }
-  .grid .history[data-label]::before {
-    content: '参考 · ' attr(data-label);
+  .grid .mobileComparison > :nth-child(4n+1) {
+    text-align: left;
+  }
+  .grid .mobileComparison strong {
+    font-weight: 600;
+    border-bottom: 1px solid #ccdce9;
+  }
+  .grid tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid td[data-label='总面积'].modified {
+    flex-wrap: wrap;
   }
   .filters input {
     flex-basis: 112px;

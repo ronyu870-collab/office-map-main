@@ -1,12 +1,16 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowLeft, FileDown, FileUp, FolderClock, PencilLine, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, FileDown, FileUp, FolderClock, PencilLine, RotateCcw } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import { quarterlyPresentation } from '../quarterlyPresentation';
 import {
   categories,
+  comparisonPeriods,
+  editableFields,
+  effectiveArea,
+  original,
   fields,
   labels,
   missing,
@@ -18,10 +22,11 @@ import {
   version,
   type Building,
   type Drafts,
-  type Field,
+  type EditableField,
   type Grade,
   type Period,
 } from './model';
+import { Comparison, comparisonLabels, type Comparisons } from './Comparison';
 import s from './backfill.module.css';
 
 type Props = { active: Period; grade?: Grade; account?: string; onReturn?: () => void };
@@ -30,10 +35,10 @@ type HistoryEntry = {
   name: string;
   manager: boolean;
   reason: string | null;
-  before: Building['values'];
-  patch: Partial<Record<Field, number>>;
+  before: Building['values'] & { total?: number | null };
+  patch: Partial<Record<EditableField, number>>;
 };
-type Snapshot = { actor: string; rows: Building[]; history?: HistoryEntry[] };
+type Snapshot = { actor: string; rows: Building[]; history?: HistoryEntry[]; comparisons?: Record<string, Comparisons> };
 type Attempt = { key: string; rows: ReturnType<typeof changes>; reason: string };
 
 // Keep the current-quarter workspace mounted, including its draft stores,
@@ -87,6 +92,10 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
   const [category, setCategory] = React.useState<Grade>(grade ?? 'GradeA');
   const [records, setRecords] = React.useState(false);
   const [showHistory, setShowHistory] = React.useState(false);
+  const periods = React.useMemo(() => comparisonPeriods(period), [period]);
+  const expanded = showHistory && !review;
+  const historyWidth = expanded ? periods.length * comparisonLabels.length : 0;
+  const scroll = React.useRef<HTMLDivElement>(null);
   const [market, setMarket] = React.useState('');
   const [owner, setOwner] = React.useState('');
   const [filter, setFilter] = React.useState('');
@@ -190,10 +199,11 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
     setEdit(edit.filter((x) => x !== id));
     setMessage('');
   }
-  function update(b: Building, k: Field, v: string) {
-    if (locked || (b.values[k] != null && !(admin && edit.includes(b.id)))) return;
+  function update(b: Building, k: EditableField, v: string) {
+    const prior = original(b, k);
+    if (locked || ((k === 'total' || prior != null) && !(admin && edit.includes(b.id)))) return;
     const patch = { ...drafts[b.id]?.patch };
-    if ((!v && b.values[k] == null) || (v !== '' && b.values[k] === Number(v))) delete patch[k];
+    if ((!v && prior == null) || (v !== '' && prior === Number(v))) delete patch[k];
     else patch[k] = v;
     const next = { ...drafts };
     if (Object.keys(patch).length) next[b.id] = { patch, version: version(b) };
@@ -213,6 +223,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
   const visible = status === 'missing' ? gaps : status === 'done' ? filtered.filter((b) => !missing(b)) : filtered;
   const dirty = rows.filter((b) => drafts[b.id]);
   const correction = dirty.some((b) =>
+    drafts[b.id].patch.total !== undefined ||
     fields.some((k) => drafts[b.id].patch[k] !== undefined && b.values[k] != null),
   );
   const failure = (e: unknown) => setMessage(e instanceof Error ? e.message : '请检查数据。');
@@ -344,6 +355,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                 if (storageError && dirty.length && !window.confirm('当前草稿无法暂存，确定切换季度？')) return;
                 const [year, quarter] = e.target.value.split(' Q').map(Number);
                 setPeriod({ year, quarter });
+                setShowHistory(false);
                 setRecords(false);
                 setSnapshot(undefined);
                 setMessage('');
@@ -418,7 +430,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                   {new Date(record.time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}
                 </span>
                 <div>
-                  {fields
+                  {editableFields
                     .filter((k) => record.patch[k] != null)
                     .map((k) => (
                       <span key={k}>
@@ -446,13 +458,29 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                 <option value="done">已齐全 {filtered.length - gaps.length}</option>
                 <option value="all">全部 {filtered.length}</option>
               </select>
-              {!admin && (
+              <button
+                type="button"
+                className={s.toggle}
+                aria-expanded={expanded}
+                disabled={!snapshot.comparisons}
+                title={!snapshot.comparisons ? '暂未开放前三季度对比' : undefined}
+                onClick={() => {
+                  if (scroll.current) scroll.current.scrollLeft = 0;
+                  setShowHistory(!expanded);
+                }}
+              >
+                {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                前三季度对比
+              </button>
+              {expanded && (
                 <button
-                  className={s.toggle}
-                  aria-pressed={showHistory}
-                  onClick={() => setShowHistory(!showHistory)}
+                  type="button"
+                  className={s.jump}
+                  onClick={() => {
+                    if (scroll.current) scroll.current.scrollLeft = scroll.current.scrollWidth;
+                  }}
                 >
-                  历史参考
+                  定位补录列
                 </button>
               )}
               <input
@@ -497,40 +525,39 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
           )}
           {storageError && <p role="alert">此窗口无法暂存草稿，请先完成提交。</p>}
           {message && <p role="status">{message}</p>}
-          <div className={s.scroll}>
+          <div className={s.scroll} ref={scroll}>
             {!display.length ? (
               <div className={s.empty}>
                 {status === 'missing' ? '当前范围没有待补录的楼宇' : '没有符合条件的楼宇'}
+                {admin && !review && filtered.length > 0 && (
+                  <button className={s.toggle} onClick={() => setStatus('all')}>
+                    查看全部匹配楼宇（{filtered.length}）
+                  </button>
+                )}
               </div>
             ) : (
-              <table className={s.grid} data-expanded={showHistory && !review}>
+              <table className={s.grid} data-expanded={expanded}>
                 <thead>
                   <tr>
-                    <th colSpan={admin ? 3 : 5}>项目概况</th>
-                    {!admin && <th colSpan={7}>历史参考 · {periodName(prev(period))}</th>}
-                    <th colSpan={admin ? 8 : 10}>{name} 补录</th>
+                    <th colSpan={admin ? 2 : 4}>项目概况</th>
+                    {expanded && periods.map((label) => (
+                      <th scope="colgroup" className={s.period} key={label} colSpan={comparisonLabels.length}>
+                        {label}
+                      </th>
+                    ))}
+                    <th colSpan={admin ? 9 : 11}>{name} 补录</th>
                   </tr>
                   <tr>
-                    {(admin
-                      ? ['项目', '本季负责人', '总面积']
-                      : [
-                          '序号',
-                          '项目',
-                          '子市场',
-                          '业主 / 物业',
-                          '总面积',
-                          '报价',
-                          '物业费',
-                          '表面租金',
-                          '免租期',
-                          '净有效租金',
-                          '空置面积',
-                          '空置率',
-                        ]
-                    ).map((t, i) => (
-                      <th key={t + i}>{t}</th>
+                    {(admin ? ['项目', '本季负责人'] : ['序号', '项目', '子市场', '业主 / 物业']).map((t) => (
+                      <th key={t}>{t}</th>
                     ))}
+                    {expanded && periods.map((label) =>
+                      comparisonLabels.map((t, i) => (
+                        <th key={label + t} className={s.history} data-start={i === 0}>{t}</th>
+                      )),
+                    )}
                     {[
+                      '总面积',
                       '报价',
                       '物业费',
                       '表面租金',
@@ -549,11 +576,14 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                 <tbody>
                   {display.map((b, index) => {
                     const patch = drafts[b.id]?.patch ?? {};
-                    const v = quarterlyPresentation({ ...b.values, ...patch }, Number(b.total), b.reference);
+                    const v = quarterlyPresentation({ ...b.values, ...patch }, effectiveArea(b, patch), b.reference);
                     const issue = drafts[b.id] && validate(b, patch);
-                    const cell = (k: Field) => {
-                      const value = patch[k] ?? b.values[k] ?? '';
-                      const can = !review && (b.values[k] == null || (admin && edit.includes(b.id)));
+                    const cell = (k: EditableField) => {
+                      const prior = original(b, k);
+                      const value = patch[k] ?? prior ?? '';
+                      const canEdit = admin && edit.includes(b.id);
+                      const can = !review && (k === 'total' ? canEdit && !!snapshot.comparisons : prior == null || canEdit);
+                      const format = (x: number | string) => k === 'total' ? Number(x).toLocaleString('zh-CN') : x;
                       return (
                         <td key={k} data-label={labels[k]} className={patch[k] !== undefined ? s.modified : ''}>
                           {can ? (
@@ -581,6 +611,10 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                                 const text = e.clipboardData.getData('text/plain');
                                 if (!/[\t\n]/.test(text)) return;
                                 e.preventDefault();
+                                if (k === 'total') {
+                                  setMessage('请逐栋更正总面积。');
+                                  return;
+                                }
                                 try {
                                   apply(paste(display, index, k, text, drafts));
                                 } catch (cause) {
@@ -590,8 +624,8 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                             />
                           ) : (
                             <span>
-                              {review && patch[k] !== undefined && b.values[k] != null ? b.values[k] + ' → ' : ''}
-                              {value === '' ? '—' : value}
+                              {review && patch[k] !== undefined && prior != null ? format(prior) + ' → ' : ''}
+                              {value === '' ? '—' : format(value)}
                             </span>
                           )}
                         </td>
@@ -601,7 +635,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                       <React.Fragment key={b.id}>
                         {admin && display[index - 1]?.area !== b.area && (
                           <tr className={s.zone}>
-                            <td colSpan={11}>{b.area}</td>
+                            <td colSpan={11 + historyWidth}><span>{b.area}</span></td>
                           </tr>
                         )}
                         <tr>
@@ -620,19 +654,8 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                               </td>
                             </>
                           )}
-                          <td data-label="总面积">{b.total?.toLocaleString('zh-CN') ?? '—'}</td>
-                          {!admin &&
-                            Object.entries(v.historical).map(([key, x], j) => (
-                              <td
-                                key={key}
-                                className={s.history}
-                                data-label={
-                                  ['报价', '物业费', '表面租金', '免租期', '净有效租金', '空置面积', '空置率'][j]
-                                }
-                              >
-                                {x}
-                              </td>
-                            ))}
+                          {expanded && <Comparison periods={periods} metrics={snapshot.comparisons?.[b.id]} />}
+                          {cell('total')}
                           {fields.slice(0, 4).map(cell)}
                           <td data-label="净有效租金" className={s.net}>
                             {v.current.net}
@@ -644,12 +667,20 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                           <td className={s.tools}>
                             {!review &&
                               admin &&
-                              !edit.includes(b.id) &&
-                              fields.some((k) => b.values[k] != null) && (
+                              !edit.includes(b.id) && (
                                 <button
                                   title="更正已有值"
+                                  aria-label={b.name + '更正已有值'}
                                   disabled={locked}
-                                  onClick={() => setEdit([...edit, b.id])}
+                                  onClick={(event) => {
+                                    const row = event.currentTarget.closest('tr');
+                                    setEdit([...edit, b.id]);
+                                    requestAnimationFrame(() => {
+                                      const first = row?.querySelector('input');
+                                      first?.focus();
+                                      first?.select();
+                                    });
+                                  }}
                                 >
                                   <PencilLine size={16} />
                                 </button>
