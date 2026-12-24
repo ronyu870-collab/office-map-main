@@ -9,7 +9,13 @@ export const periodName = (p: Period) => p.year + ' Q' + p.quarter;
 export const categories = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
 export type Grade = keyof typeof categories;
 export type Field = (typeof fields)[number];
-export type Patch = Partial<Record<Field, string>>;
+export type EditableField = Field | 'total';
+export type Patch = Partial<Record<EditableField, string>>;
+export const editableFields = ['total', ...fields] as const;
+export const comparisonPeriods = (period: Period) => {
+  const last = prev(period);
+  return [prev(prev(last)), prev(last), last].map(periodName);
+};
 export type Building = {
   id: string;
   name: string;
@@ -23,13 +29,21 @@ export type Building = {
   values: Record<Field, number | null>;
   reference: Record<string, number | null> | null;
 };
-export const labels = Object.fromEntries(BATCH_COLUMNS.map((c) => [c.field, c.label])) as Record<Field, string>;
+export const labels = {
+  total: '总面积',
+  ...Object.fromEntries(BATCH_COLUMNS.map((c) => [c.field, c.label])),
+} as Record<EditableField, string>;
+export const original = (b: Building, k: EditableField) => k === 'total' ? b.total : b.values[k];
+export const effectiveArea = (b: Building, patch: Patch) => Number(patch.total ?? b.total);
 export const missing = (row: Building) => fields.some((k) => row.values[k] == null);
 export const version = (b: Building) => JSON.stringify([b.submission, b.total, ...fields.map((k) => b.values[k])]);
 export type Drafts = Record<string, { version: string; patch: Patch }>;
 
 export function validate(row: Building, patch: Patch) {
-  if (!(Number(row.total) > 0)) return '总面积待核实';
+  const area = effectiveArea(row, patch);
+  if (patch.total !== undefined && (!/^\d+(\.\d{1,2})?$/.test(patch.total) || area <= 0 || area > 999999999))
+    return '总面积须大于 0 且不超过 999,999,999 ㎡，最多两位小数';
+  if (!(area > 0)) return '总面积待核实';
   for (const k of fields) {
     const value = patch[k];
     if (value === undefined) continue;
@@ -37,7 +51,7 @@ export function validate(row: Building, patch: Patch) {
       return labels[k] + '请填非负数，最多两位小数';
     if ((k === 'qQuote' || k === 'qProp') && !Number.isInteger(Number(value))) return labels[k] + '请填整数';
   }
-  return getQuarterlyRowIssues({ ...row.values, ...patch }, Number(row.total)).find((i) => i.severity === 'error')
+  return getQuarterlyRowIssues({ ...row.values, ...patch }, area).find((i) => i.severity === 'error')
     ?.message;
 }
 
@@ -46,7 +60,11 @@ export function changes(rows: Building[], drafts: Drafts, admin: boolean) {
     const entry = drafts[row.id];
     if (!entry) return [];
     if (version(row) !== entry.version) throw Error(row.name + ' 数据已更新，请重新核对');
-    const patch: Partial<Record<Field, number>> = {};
+    const patch: Partial<Record<EditableField, number>> = {};
+    if (entry.patch.total !== undefined) {
+      if (!admin) throw Error(row.name + ' 仅管理员可更正总面积');
+      if (Number(entry.patch.total) !== row.total) patch.total = Number(entry.patch.total);
+    }
     const issue = validate(row, entry.patch);
     if (issue) throw Error(row.name + '　' + issue);
     for (const key of fields) {

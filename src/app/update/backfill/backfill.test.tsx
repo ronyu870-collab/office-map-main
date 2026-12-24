@@ -146,3 +146,71 @@ it('keeps backfill search focus and caret while filtering by building name', asy
   expect(screen.getByText('金融中心')).toBeVisible();
   expect(screen.queryByText('金都大厦')).toBeNull();
 });
+
+it('compares three consecutive quarters across years without replacing the current draft', async () => {
+  const comparisons = {
+    b1: {
+      '2025 Q4': { total_area: 90000, vacancy_rate: 0 },
+      '2026 Q2': { total_area: 120000, vacancy_rate: 0.025 },
+    },
+  };
+  rpc.mockReturnValue({ abortSignal: async () => ({ data: { actor: 'me', rows: [source], comparisons } }) });
+  render(<Backfill active={{ year: 2026, quarter: 4 }} account="me" onReturn={() => {}} />);
+  const toggle = await screen.findByRole('button', { name: '前三季度对比' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('2025 Q4')).toBeNull();
+  const input = screen.getByLabelText('测试楼空置面积');
+  fireEvent.change(input, { target: { value: '25' } });
+  fireEvent.click(toggle);
+  const headers = screen.getAllByRole('columnheader').slice(1, 4);
+  expect(headers.map((h) => h.textContent)).toEqual(['2025 Q4', '2026 Q1', '2026 Q2']);
+  const cells = Array.from(document.querySelectorAll('tbody td[data-start]'));
+  expect(cells.map((c) => c.textContent).filter((_, i) => i % 8 === 0)).toEqual(['90,000', '—', '120,000']);
+  expect(cells[7]).toHaveTextContent('0.0%');
+  expect(cells[23]).toHaveTextContent('2.5%');
+  expect(screen.queryByLabelText('测试楼总面积')).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.queryByText('2025 Q4')).toBeNull();
+  expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('25');
+  expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it('saves an area-only correction using the original snapshot and recomputes vacancy', async () => {
+  const row = { ...source, total: 120000, submission: 'old', values: { ...source.values, qVacArea: 3000 } };
+  rpc.mockImplementation((fn, args) => fn === 'read_quarterly_backfill_v1'
+    ? { abortSignal: async () => ({ data: { actor: 'manager', rows: [row], comparisons: {} } }) }
+    : Promise.resolve({ data: { request: args.p_request, count: 1 } }));
+  render(<Backfill active={active} />);
+  fireEvent.click(await screen.findByText(/查看全部匹配楼宇/));
+  expect(screen.getByText('2.5%')).toBeVisible();
+  fireEvent.click(screen.getByTitle('更正已有值'));
+  const input = screen.getByLabelText('测试楼总面积');
+  fireEvent.change(input, { target: { value: '2999' } });
+  expect(screen.getByRole('alert')).toHaveTextContent(/空置面积高于/);
+  fireEvent.change(input, { target: { value: '100000' } });
+  expect(screen.getByText('3.0%')).toBeVisible();
+  fireEvent.click(screen.getByText('前三季度对比'));
+  fireEvent.click(screen.getByText('前三季度对比'));
+  expect(screen.getByLabelText('测试楼总面积')).toHaveValue('100000');
+  fireEvent.click(screen.getByText('核对补录'));
+  expect(screen.getByText('120,000 → 100,000')).toBeVisible();
+  expect(screen.getByText('确认提交')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('修改原因'), { target: { value: '核实总面积' } });
+  fireEvent.click(screen.getByText('确认提交'));
+  await screen.findByText(/已提交 1 栋/);
+  expect(rpc.mock.calls[1][1]).toMatchObject({
+    p_admin: true, p_reason: '核实总面积',
+    p_rows: [{ before: row.values, submission: 'old', total: 120000, patch: { total: 100000 } }],
+  });
+});
+
+it('rejects invalid denominators and tampered non-admin drafts', () => {
+  const drafts = paste([source], 0, 'qVacArea', '50', {}).drafts;
+  for (const total of ['0', '', '-1', '25', '100.001', '1e5', '1000000000']) {
+    drafts.b1.patch.total = total;
+    expect(() => changes([source], drafts, true)).toThrow(/总面积/);
+  }
+  drafts.b1.patch.total = '2000';
+  expect(() => changes([source], drafts, false)).toThrow(/仅管理员/);
+  expect(changes([source], drafts, true)[0].patch).toEqual({ total: 2000, qVacArea: 50 });
+});
