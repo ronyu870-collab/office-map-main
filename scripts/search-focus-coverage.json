@@ -232,11 +232,13 @@
   {
     "id": "quarterly-backfill-search-focus",
     "roots": [
-      "src/app/update/backfill/Backfill.tsx"
+      "src/app/update/backfill/Backfill.tsx",
+      "src/app/update/backfill/Progress.tsx"
     ],
     "file": "src/app/update/backfill/backfill.test.tsx",
     "cases": [
-      "keeps backfill search focus and caret while filtering by building name"
+      "keeps backfill search focus and caret while filtering by building name",
+      "shows manager progress states, filters by person/status, and keeps progress search focus"
     ]
   },
   {

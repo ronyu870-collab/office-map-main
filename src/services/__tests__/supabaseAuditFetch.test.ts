@@ -29,7 +29,8 @@ describe('Supabase audit-aware fetch', () => {
     try {
       for (const rpc of ['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2',
         'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1',
-        'submit_quarterly_batch_v2', 'lease_expiry_review_save', 'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']) {
+        'submit_quarterly_batch_v2', 'read_quarterly_backfill_v1', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2',
+        'lease_expiry_review_save', 'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']) {
         const transport = successfulFetch();
         const url = 'https://example.supabase.co/rest/v1/rpc/' + rpc;
         await createAuditAwareFetch(transport)(url, { method: 'POST', headers: { authorization: 'Bearer synthetic' } });
@@ -109,6 +110,8 @@ it('invalidates comparison snapshots for transaction-audited writes even without
  await readCompareSnapshot('fixture',load);await readCompareSnapshot('fixture',load);expect(load).toHaveBeenCalledTimes(1);
  const notices=await capture(fetcher=>fetcher('https://example.supabase.co/rest/v1/rpc/submit_quarterly_batch_v2',{method:'POST',body:'{}'}));
  expect(notices).toEqual([]);await readCompareSnapshot('fixture',load);expect(load).toHaveBeenCalledTimes(2);
+ const backfillNotices=await capture(fetcher=>fetcher('https://example.supabase.co/rest/v1/rpc/submit_quarterly_backfill_v2',{method:'POST',body:'{}'}));
+ expect(backfillNotices).toEqual([]);await readCompareSnapshot('fixture',load);expect(load).toHaveBeenCalledTimes(3);
 });
 
 it('preserves the original response body and transport failures while observation listeners fail',async()=>{

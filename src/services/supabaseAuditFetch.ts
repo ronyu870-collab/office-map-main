@@ -9,6 +9,7 @@ import { invalidateCompareSnapshot } from './compareSnapshot';
 
 const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts']);
 const READ_ONLY_RPCS = new Set([
+  'read_quarterly_backfill_v1',
   'project_assignment_snapshot_v1',
   'resolve_building_id',
   'admin_audit_health',
@@ -22,12 +23,12 @@ const READ_ONLY_RPCS = new Set([
 ]);
 // These RPCs already persist authoritative evidence in the business transaction.
 const QUARTERLY_PUBLICATION_RPCS = ['publish_quarterly_metrics_v1', 'patch_published_building_metric_v1', 'rollback_quarterly_publish_v1'];
-const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'lease_expiry_review_save',
+const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2', ...QUARTERLY_PUBLICATION_RPCS, 'submit_quarterly_batch_v2', 'read_quarterly_backfill_v1', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2', 'lease_expiry_review_save',
   'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1']);
 const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const COMPARE_TABLES = new Set(['buildings', 'building_metrics', 'building_brochure_data']);
-const COMPARE_RPCS = new Set([...QUARTERLY_PUBLICATION_RPCS, 'admin_rename_building', 'submit_quarterly_batch_v2']);
+const COMPARE_RPCS = new Set([...QUARTERLY_PUBLICATION_RPCS, 'admin_rename_building', 'submit_quarterly_batch_v2', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2']);
 
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
