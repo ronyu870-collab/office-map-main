@@ -9,6 +9,7 @@ import {
   grades,
   hasMissingArea,
   hasValidCoords,
+  isInactiveBuilding,
   isQuarterlyExempt,
   ledgerHref,
 } from './model'
@@ -19,6 +20,9 @@ export type DirectoryViewMode = 'table' | 'grouped'
 const PAGE_SIZE_OPTIONS = [25, 50, 100] as const
 
 function BuildingRowStatus({ row }: { row: Building }) {
+  if (isInactiveBuilding(row)) {
+    return <span className={s.pillDanger}>已停用</span>
+  }
   const missingCoords = !hasValidCoords(row)
   const missingArea = hasMissingArea(row)
   if (!missingCoords && !missingArea) {
@@ -33,6 +37,7 @@ function BuildingRowStatus({ row }: { row: Building }) {
 }
 
 function BuildingAssignee({ row }: { row: Building }) {
+  if (isInactiveBuilding(row)) return <span className={s.pillNeutral}>已停用</span>
   if (isQuarterlyExempt(row)) return <span className={s.pillNeutral}>免填报</span>
   if (row.assignee) return <span className={s.assigneeName}>{row.assignee}</span>
   return <span className={s.pillWarn}>待分配</span>
