@@ -369,3 +369,45 @@ it('recovers safely when stored draft version JSON is corrupted', () => {
   const result = reconcile([source], { b1: { version: '{broken', patch: { qVacArea: '50' } } });
   expect(result).toEqual({ valid: {}, stale: true });
 });
+
+it('switches to completed rows after submit clears all gaps and notifies outer workspace', async () => {
+  const completed: Building = { ...source, submission: 's-new', values: { ...source.values, qVacArea: 88 } };
+  let submitted = false;
+  const onSubmitted = vi.fn();
+  rpc.mockImplementation((fn, args) => {
+    if (fn === 'read_quarterly_backfill_v1')
+      return {
+        abortSignal: async () => ({
+          data: { actor: 'me', rows: [submitted ? completed : source], revision: submitted ? 2 : 0, drafts: {} },
+        }),
+      };
+    if (fn === 'save_quarterly_backfill_drafts_v1')
+      return Promise.resolve({ data: { revision: args.p_revision + 1 } });
+    if (fn === 'submit_quarterly_backfill_v2') {
+      submitted = true;
+      return Promise.resolve({ data: { request: args.p_request, count: 1, synced: 1 } });
+    }
+    return Promise.resolve({ data: null });
+  });
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} onSubmitted={onSubmitted} />);
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'), { target: { value: '88' } });
+  fireEvent.click(screen.getByText('核对补录'));
+  fireEvent.click(screen.getByText('确认提交'));
+  await screen.findByText(/已提交 1 栋，已同步至季度更新数据/);
+  expect(onSubmitted).toHaveBeenCalledTimes(1);
+  // Automatically shows completed buildings so the user immediately sees their submitted values
+  expect(await screen.findByText('测试楼')).toBeVisible();
+  expect(screen.getByText('88')).toBeVisible();
+  expect((screen.getByLabelText('填报状态') as HTMLSelectElement).value).toBe('done');
+});
+
+it('lets non-admin editors reveal completed buildings from the empty missing state', async () => {
+  const completed: Building = { ...source, values: { ...source.values, qVacArea: 66 } };
+  rpc.mockReturnValue({
+    abortSignal: async () => ({ data: { actor: 'me', rows: [completed], revision: 0, drafts: {} } }),
+  });
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看全部匹配楼宇（1）' }));
+  expect(screen.getByText('测试楼')).toBeVisible();
+  expect(screen.getByText('66')).toBeVisible();
+});

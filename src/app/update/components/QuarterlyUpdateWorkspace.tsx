@@ -228,6 +228,27 @@ function RowField({ value, onChange, field, readOnly, issue, type = 'text', step
   );
 }
 
+async function readBuildingMetricsMap(ids: string[]): Promise<Record<string, any[]>> {
+  const uniqueIds = [...new Set(ids)];
+  const metricsReads: Promise<Record<string, any>[]>[] = [];
+  for (let start = 0; start < uniqueIds.length; start += 100) {
+    const batchIds = uniqueIds.slice(start, start + 100);
+    metricsReads.push(retryAsync(() => readQuarterlyPages<Record<string, any>>((from, to) => supabase
+      .from('building_metrics')
+      .select('building_id,record_year,record_quarter,is_draft,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
+      .in('building_id', batchIds)
+      .not('is_draft', 'is', true)
+      .order('record_year', { ascending: false })
+      .order('record_quarter', { ascending: false }).order('building_id').range(from, to)),
+    { attempts: 3, baseDelayMs: 250 }));
+  }
+  const grouped: Record<string, any[]> = {};
+  for (const rows of await Promise.all(metricsReads)) {
+    for (const row of rows) (grouped[row.building_id] ||= []).push(row);
+  }
+  return grouped;
+}
+
 export function QuarterlyUpdateWorkspace() {
   const orders = useSystemConfig().submarket_order;
   const router = useRouter();
@@ -254,6 +275,7 @@ export function QuarterlyUpdateWorkspace() {
   const [futureSupplyData, setFutureSupplyData] = React.useState<Record<string, any>>({});
   const [assignedBuildingIds, setAssignedBuildingIds] = React.useState<string[] | null>(null);
   const [metricsMap, setMetricsMap] = React.useState<Record<string, any[]>>({});
+  const [metricsRefreshKey, setMetricsRefreshKey] = React.useState(0);
   const [referenceStatus, setReferenceStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading');
   const admin = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null
     && evaluatePermission(permissions,'manage') && evaluatePermission(permissions,'business_write');
@@ -542,23 +564,7 @@ export function QuarterlyUpdateWorkspace() {
         // validation has settled, as it was before separating these reads.
         void (async () => {
           try {
-            const uniqueIds = [...new Set(ids)];
-            const metricsReads: Promise<Record<string, any>[]>[] = [];
-            for (let start = 0; start < uniqueIds.length; start += 100) {
-              const batchIds = uniqueIds.slice(start, start + 100);
-              metricsReads.push(retryAsync(() => readQuarterlyPages<Record<string, any>>((from, to) => supabase
-                .from('building_metrics')
-                .select('building_id,record_year,record_quarter,is_draft,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
-                .in('building_id', batchIds)
-                .not('is_draft', 'is', true)
-                .order('record_year', { ascending: false })
-                .order('record_quarter', { ascending: false }).order('building_id').range(from, to)),
-              { attempts: 3, baseDelayMs: 250 }));
-            }
-            const grouped: Record<string, any[]> = {};
-            for (const rows of await Promise.all(metricsReads)) {
-              for (const row of rows) (grouped[row.building_id] ||= []).push(row);
-            }
+            const grouped = await readBuildingMetricsMap(ids);
             if (!cancelled) {
               setMetricsMap(grouped);
               setReferenceStatus('ready');
@@ -584,6 +590,25 @@ export function QuarterlyUpdateWorkspace() {
 
     return () => { cancelled = true; };
   }, [assignmentsRetryKey, isImpersonating, previewAsUserId, requestedScope, router, targetUserId]);
+
+  // Silently refresh historical reference metrics after a previous-quarter
+  // backfill submits, preserving mounted current-quarter drafts and edit state.
+  React.useEffect(() => {
+    if (!metricsRefreshKey || !assignedBuildingIds?.length) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const grouped = await readBuildingMetricsMap(assignedBuildingIds);
+        if (!cancelled) {
+          setMetricsMap(grouped);
+          setReferenceStatus('ready');
+        }
+      } catch (error) {
+        console.warn('[QuarterlyUpdate] silent historical metrics refresh failed', error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [metricsRefreshKey, assignedBuildingIds]);
 
   React.useEffect(() => {
     const auth = supabase.auth;
@@ -1353,7 +1378,15 @@ export function QuarterlyUpdateWorkspace() {
               <Button type="button" variant="ghost" onClick={() => setNote({ scope: mobileScope, project: mobileKey, field: 'qQuote' })}>单元格备注</Button>
             </div>
           </details>}
-          {!readOnly && <PreviousQuarterButton key={mobileScope} active={{year:submitYear,quarter:submitQuarter}} grade={currentTab} account={draftUserId} />}
+          {!readOnly && (
+            <PreviousQuarterButton
+              key={mobileScope}
+              active={{ year: submitYear, quarter: submitQuarter }}
+              grade={currentTab}
+              account={draftUserId}
+              onSubmitted={() => setMetricsRefreshKey((value) => value + 1)}
+            />
+          )}
           <button type="button" className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-1.5 text-[13px] text-zinc-600 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-[#003e7e] sm:px-2" onClick={() => setShowRecovery(true)} aria-haspopup="dialog">
             <History size={14} aria-hidden="true" className="hidden sm:block" />历史记录
           </button>
