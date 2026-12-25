@@ -1692,4 +1692,60 @@ describe('管理员代改与草稿隔离',()=>{
     expect(toggle).toHaveAttribute('aria-expanded','false');
     expect(quoteInputs()[0].value).toBe('456');
   });
+
+  it('上季补录提交成功后静默刷新主表历史参考，且保留当季已填草稿',async()=>{
+    state.role='editor';
+    state.year=2026;
+    state.quarter=4;
+    state.metrics=[];
+    const originalShowModal=HTMLDialogElement.prototype.showModal;
+    const originalClose=HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
+    HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new Event('close'));};
+    const row={
+      id:'synthetic-a',name:'Synthetic Tower A',category:'GradeA',area:'CBD',assignee:'Synthetic User',
+      management:null,owner:null,total:10000,submission:null,reference:null,
+      values:{qQuote:null,qProp:null,qFace:null,qFree:null,qVacArea:null},
+    };
+    let backfilled=false;
+    state.rpc.mockImplementation((fn:string,args:Record<string,unknown>)=>{
+      if(fn==='read_quarterly_backfill_v1'){
+        return {abortSignal:async()=>({data:{actor:state.userId,rows:[backfilled?{...row,values:{qQuote:380,qProp:32,qFace:320,qFree:3,qVacArea:500}}:row],revision:backfilled?2:0,drafts:{}}})};
+      }
+      if(fn==='save_quarterly_backfill_drafts_v1'){
+        return Promise.resolve({data:{revision:Number(args.p_revision)+1}});
+      }
+      if(fn==='submit_quarterly_backfill_v2'){
+        backfilled=true;
+        state.metrics=[{
+          building_id:'synthetic-a',record_year:2026,record_quarter:3,
+          asking_rent:380,management_fee:32,face_rent:320,rent_free_period:3,net_effective_rent:293.33,vacant_area:500,vacancy_rate:0.05,total_area:10000,
+        }];
+        return Promise.resolve({data:{request:args.p_request,count:1,synced:1}});
+      }
+      return Promise.resolve({data:null,error:null});
+    });
+    try {
+      render(<QuarterlyUpdateWorkspace/>);
+      await ready();
+      await waitFor(()=>expect(quoteInputs()[0]?.readOnly).toBe(false));
+      expect(screen.getAllByText('无上季数据').length).toBeGreaterThan(0);
+
+      // Type a current-quarter draft value before opening previous-quarter backfill
+      fireEvent.change(quoteInputs()[0],{target:{value:'415'}});
+      fireEvent.click(screen.getByRole('button',{name:'上季补录'}));
+
+      fireEvent.change(await screen.findByLabelText('Synthetic Tower A报价'),{target:{value:'380'}});
+      fireEvent.click(screen.getByRole('button',{name:'核对补录'}));
+      fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+      await screen.findByText(/已提交 1 栋，已同步至季度更新数据/);
+
+      fireEvent.click(screen.getByRole('button',{name:'返回本季'}));
+      await waitFor(()=>expect(within(document.querySelector('table')!).getByRole('cell',{name:'293.33'})).toBeInTheDocument());
+      expect(quoteInputs()[0].value).toBe('415');
+    } finally {
+      HTMLDialogElement.prototype.showModal=originalShowModal;
+      HTMLDialogElement.prototype.close=originalClose;
+    }
+  });
 });

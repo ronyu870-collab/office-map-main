@@ -31,7 +31,7 @@ import { draftQueue, reconcile, type CloudSnapshot, type CloudState } from './cl
 import { ProgressView, type Progress } from './Progress';
 import s from './backfill.module.css';
 
-type Props = { active: Period; grade?: Grade; account?: string; onReturn?: () => void };
+type Props = { active: Period; grade?: Grade; account?: string; onReturn?: () => void; onSubmitted?: () => void };
 type HistoryEntry = {
   time: string;
   name: string;
@@ -45,7 +45,7 @@ type Attempt = { revision?: number; key: string; rows: ReturnType<typeof changes
 
 // Keep the current-quarter workspace mounted, including its draft stores,
 // toolbar state and scroll position. Fetch history only on explicit entry.
-export function PreviousQuarterButton({ active, grade, account }: Props) {
+export function PreviousQuarterButton({ active, grade, account, onSubmitted }: Props) {
   const ref = React.useRef<HTMLDialogElement>(null);
   const [open, setOpen] = React.useState(false);
   return (
@@ -70,13 +70,21 @@ export function PreviousQuarterButton({ active, grade, account }: Props) {
         </span>
       </button>
       <dialog className={s.dialog} ref={ref} aria-label="上季补录" onClose={() => setOpen(false)}>
-        {open && <Backfill active={active} grade={grade} account={account} onReturn={() => ref.current?.close()} />}
+        {open && (
+          <Backfill
+            active={active}
+            grade={grade}
+            account={account}
+            onReturn={() => ref.current?.close()}
+            onSubmitted={onSubmitted}
+          />
+        )}
       </dialog>
     </>
   );
 }
 
-export function Backfill({ active, grade, account, onReturn }: Props) {
+export function Backfill({ active, grade, account, onReturn, onSubmitted }: Props) {
   const admin = !onReturn;
   const [period, setPeriod] = React.useState(() => prev(active));
   const name = periodName(period);
@@ -108,6 +116,9 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
   const file = React.useRef<HTMLInputElement>(null);
   const panel = React.useRef<HTMLElement>(null);
   const inFlight = React.useRef(false);
+  const justSubmitted = React.useRef(false);
+  const categoryRef = React.useRef(category);
+  categoryRef.current = category;
   const args = { p_year: period.year, p_quarter: period.quarter, p_admin: admin };
   const storagePrefix = ['quarter-backfill', admin ? 'admin' : 'self', name, ''].join(':');
   const storageKey = snapshot && storagePrefix + snapshot.actor;
@@ -191,6 +202,12 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
       if (admin && Object.keys(valid).length) {
         setEdit(Object.keys(valid));
         setStatus('all');
+      } else if (justSubmitted.current) {
+        justSubmitted.current = false;
+        const scoped = (data.rows as Building[]).filter((b) => admin || b.category === categoryRef.current);
+        if (scoped.length > 0 && !scoped.some(missing)) {
+          setStatus((current) => (current === 'missing' ? 'done' : current));
+        }
       }
       setDrafts(valid);
       setSnapshot(data);
@@ -384,6 +401,8 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
       setReason('');
       setMessage(name + ' 已提交 ' + data.count + ' 栋' +
         (data.synced === data.count ? '，已同步至季度更新数据。' : '，请核对季度更新数据。'));
+      justSubmitted.current = true;
+      onSubmitted?.();
       invalidate();
     } catch {
       setMessage('尚未收到提交确认。请重试确认，同一笔补录不会重复提交。');
@@ -635,7 +654,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
             {!display.length ? (
               <div className={s.empty}>
                 {status === 'missing' ? '当前范围没有待补录的楼宇' : '没有符合条件的楼宇'}
-                {admin && !review && filtered.length > 0 && (
+                {!review && filtered.length > 0 && (
                   <button className={s.toggle} onClick={() => setStatus('all')}>
                     查看全部匹配楼宇（{filtered.length}）
                   </button>
