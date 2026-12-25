@@ -42,7 +42,7 @@
   .workspace-building .workspace-panel-header .workspace-icon { min-width: 44px; min-height: 44px; }
 }
 
-.workspace-building .workspace-building-scroll { padding: 0; scroll-padding-top: 48px; }
+.workspace-building .workspace-building-scroll { padding: 0; }
 .workspace-building-scroll > p[role="status"] { padding: 8px 16px; font-size: 13px; }
 .map-workspace-layout[data-expanded] .workspace-building-scroll > * { max-width: 820px; margin-inline: auto; }
 .workspace-building .workspace-metric-summary { background: var(--detail-tint); padding: 12px 0; }

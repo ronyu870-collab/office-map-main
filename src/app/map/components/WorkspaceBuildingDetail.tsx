@@ -99,6 +99,7 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
     auditBuildingReading('VIEW_BUILDING_SECTION', building, { section: next }, isDemo);
   };
   const [savedTrendOpen] = React.useState(readingState?.trendOpen ?? false);
+  const [savedTrendHeight] = React.useState(readingState?.trendHeight);
   const [trendOpen, setTrendOpen] = React.useState(savedTrendOpen);
   const [trendPending, setTrendPending] = React.useState(savedTrendOpen);
   const trendRestored = React.useRef(false);
@@ -178,7 +179,7 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
           }}><ActionContent icon={ChartSpline} label="季度趋势" /></button>
         </> : null}
         {/* Keep the chart mounted across tabs so the controller can retain its reading state. */}
-        {!future ? <div ref={trendHost} className="workspace-project-trend-host" hidden={tab !== 'market'} aria-busy={trendPending || undefined} style={{ minHeight: trendPending ? readingState?.trendHeight : undefined }}><section id="info-chart-panel" aria-label="项目历史趋势" style={{ display: 'none' }}>
+        {!future ? <div ref={trendHost} className="workspace-project-trend-host" hidden={tab !== 'market'} aria-busy={trendPending || undefined} style={{ minHeight: trendPending ? savedTrendHeight : undefined }}><section id="info-chart-panel" aria-label="项目历史趋势" style={{ display: 'none' }}>
           <div className="workspace-chart-heading"><h3>租金与空置率趋势</h3>{workspace && workspace.mode !== 'full' ? <button type="button" className="workspace-chart-expand" onClick={() => workspace.setMode('full')}>展开图表</button> : null}</div>
           <div className="workspace-trend-switch" role="group" aria-label="趋势指标"><button type="button" id="chart-btn-rent" aria-pressed="true" data-chart="rent">净有效租金</button><button type="button" id="chart-btn-vac" aria-pressed="false" data-chart="vac">空置率</button></div>
           <div id="info-chart-container" style={{ height: 280 }} />
