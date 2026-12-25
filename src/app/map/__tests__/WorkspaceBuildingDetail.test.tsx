@@ -268,7 +268,7 @@ it('keeps mobile project controls and keyboard tabs available without an extra m
   expect(callbacks.onClose).toHaveBeenCalledOnce();
 });
 
-it('reserves compact space only for visible overview photos and leaves the expanded view larger', () => {
+it('reserves stable compact space while loading photos, collapses on load failure, and leaves the expanded view larger', () => {
   const style = document.createElement('style');
   style.textContent = readFileSync('src/app/map/components/workspace-building-detail.css', 'utf8');
   document.head.append(style);
@@ -280,7 +280,8 @@ it('reserves compact space only for visible overview photos and leaves the expan
     const image = stage.querySelector('img')!;
     const retry = stage.querySelector<HTMLButtonElement>('[data-building-photo-retry]')!;
     expect(image.hidden).toBe(true);
-    expect(getComputedStyle(stage).aspectRatio).toBe('auto');
+    expect(getComputedStyle(stage).maxHeight).toBe('188px');
+    expect(getComputedStyle(stage).aspectRatio).toBe('16 / 9');
     retry.hidden = false;
     expect(getComputedStyle(stage).height).toBe('auto');
     expect(getComputedStyle(stage).aspectRatio).toBe('auto');
@@ -290,7 +291,8 @@ it('reserves compact space only for visible overview photos and leaves the expan
     expect(getComputedStyle(stage).aspectRatio).toBe('16 / 9');
     layout.setAttribute('data-expanded', 'true');
     expect(getComputedStyle(stage).maxHeight).toBe('420px');
-    image.hidden = true;
+    expect(getComputedStyle(stage).aspectRatio).toBe('16 / 10');
+    retry.hidden = false;
     expect(getComputedStyle(stage).aspectRatio).toBe('auto');
     view.rerender(<div className="map-workspace-layout"><WorkspaceBuildingDetail detail={base} {...actions()} /></div>);
     layout.removeAttribute('data-expanded');

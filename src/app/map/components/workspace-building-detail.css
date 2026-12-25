@@ -100,23 +100,26 @@
   gap: 6px;
 }
 .workspace-building-photos figcaption:has([data-building-photo-caption][hidden]):has([data-building-photo-attribution][hidden]):not(:has(nav)) { display: none; }
-/* Only a loaded inline image reserves space. The lightbox moves the figure into its own dialog. */
+/* Reserve stable stage geometry while loading/switching photos to avoid CLS; collapse only on load failure. */
 .workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage {
   height: auto;
   width: 100%;
-  aspect-ratio: auto;
-}
-.workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage:has(> img:not([hidden])) {
   max-height: 420px;
   aspect-ratio: 16 / 10;
 }
-.map-workspace-layout:not([data-expanded]) .workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage:has(> img:not([hidden])),
+.map-workspace-layout:not([data-expanded]) .workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage,
 .map-workspace-layout:not([data-expanded]) .workspace-building .workspace-detail-ref-photo img {
   width: 100%;
   height: auto;
   max-height: 188px;
   aspect-ratio: 16 / 9;
   object-fit: cover;
+}
+.workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage:has([data-building-photo-retry]:not([hidden])),
+.map-workspace-layout:not([data-expanded]) .workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage:has([data-building-photo-retry]:not([hidden])) {
+  height: auto;
+  max-height: none;
+  aspect-ratio: auto;
 }
 .workspace-building-photos .building-pilot-gallery > .building-photo-figure > .building-pilot-photo-stage img { object-fit: cover; }
 .workspace-building-photos .building-pilot-gallery > .building-photo-figure .building-pilot-photo-message:has(> :not([hidden])) {
