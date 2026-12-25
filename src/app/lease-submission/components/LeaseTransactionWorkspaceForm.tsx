@@ -595,7 +595,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setLeaseResume(userId, saved && !readLeasePaste(userId) ? null : recordId || 'create');
   }, [userId, getValues, initialData, mode, draftUiBaseline]);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!isOpen || !draftHydrated || submittedRecord) return;
     return subscribe({ formState: { values: true }, callback: ({ name }) => {
       if (!name) return;
