@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Backfill } from './Backfill';
-import { changes, fill, paste, prev, type Building } from './model';
+import { reconcile } from './cloud';
+import { changes, fill, paste, prev, version, type Building } from './model';
 import { buildWorkbook, importBook } from './workbook';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -213,4 +214,158 @@ it('rejects invalid denominators and tampered non-admin drafts', () => {
   drafts.b1.patch.total = '2000';
   expect(() => changes([source], drafts, false)).toThrow(/仅管理员/);
   expect(changes([source], drafts, true)[0].patch).toEqual({ total: 2000, qVacArea: 50 });
+});
+
+it('autosaves drafts to cloud, restores on another device, and syncs via submit v2', async () => {
+  let cloudRev = 0;
+  let cloudDrafts: Record<string, unknown> = {};
+  rpc.mockImplementation((fn, args) => {
+    if (fn === 'read_quarterly_backfill_v1')
+      return { abortSignal: async () => ({ data: { actor: 'me', rows: [source], revision: cloudRev, drafts: cloudDrafts } }) };
+    if (fn === 'save_quarterly_backfill_drafts_v1') {
+      cloudRev = args.p_revision + 1;
+      cloudDrafts = args.p_drafts;
+      return Promise.resolve({ data: { revision: cloudRev } });
+    }
+    if (fn === 'submit_quarterly_backfill_v2')
+      return Promise.resolve({ data: { request: args.p_request, count: 1, synced: 1 } });
+    return Promise.resolve({ data: null });
+  });
+  const ui = <Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />;
+  const first = render(ui);
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'), { target: { value: '88' } });
+  await waitFor(() => expect(screen.getByText(/草稿已保存到云端/)).toBeVisible());
+  expect(sessionStorage.length).toBe(0);
+  first.unmount();
+
+  // Simulate opening on a second device with empty sessionStorage.
+  sessionStorage.clear();
+  render(ui);
+  expect(await screen.findByLabelText('测试楼空置面积')).toHaveValue('88');
+  fireEvent.click(screen.getByText('核对补录'));
+  fireEvent.click(screen.getByText('确认提交'));
+  await screen.findByText(/已提交 1 栋，已同步至季度更新数据/);
+  const submitCall = rpc.mock.calls.find(([fn]) => fn === 'submit_quarterly_backfill_v2');
+  expect(submitCall?.[1]).toMatchObject({ p_revision: 1, p_rows: [{ id: 'b1', patch: { qVacArea: 88 } }] });
+});
+
+it('retries offline cloud saves and preserves conflict guard across reload without overwriting cloud', async () => {
+  let failSave = true;
+  let conflictSave = false;
+  let serverRev = 0;
+  const serverDrafts = { b1: { version: version(source), patch: { qVacArea: '99' } } };
+  rpc.mockImplementation((fn, args) => {
+    if (fn === 'read_quarterly_backfill_v1')
+      return {
+        abortSignal: async () => ({
+          data: { actor: 'me', rows: [source], revision: serverRev, drafts: serverRev ? serverDrafts : {} },
+        }),
+      };
+    if (fn === 'save_quarterly_backfill_drafts_v1') {
+      if (failSave) return Promise.reject(new Error('offline'));
+      if (conflictSave) return Promise.resolve({ error: { message: 'BACKFILL_DRAFT_CONFLICT' } });
+      serverRev = args.p_revision + 1;
+      return Promise.resolve({ data: { revision: serverRev } });
+    }
+    return Promise.resolve({ data: null });
+  });
+  const ui = <Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />;
+  const view = render(ui);
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'), { target: { value: '60' } });
+  await screen.findByText(/草稿尚未保存到云端/);
+  failSave = false;
+  fireEvent.click(screen.getByRole('button', { name: '重试保存' }));
+  await waitFor(() => expect(screen.getByText(/草稿已保存到云端/)).toBeVisible());
+
+  // Now simulate a concurrent edit on another device causing conflict.
+  conflictSave = true;
+  serverRev = 2;
+  fireEvent.change(screen.getByLabelText('测试楼空置面积'), { target: { value: '70' } });
+  await screen.findByText(/云端数据已变化，当前改动未覆盖云端/);
+  expect(screen.getByLabelText('测试楼空置面积')).toBeDisabled();
+  expect(screen.getByRole('button', { name: '核对补录' })).toBeDisabled();
+  view.unmount();
+
+  // Reload without confirming reset: must remain in conflict and must NOT call save to overwrite cloud.
+  const saveCallsBeforeReload = rpc.mock.calls.filter(([fn]) => fn === 'save_quarterly_backfill_drafts_v1').length;
+  render(ui);
+  await screen.findByText(/云端数据已变化，当前改动未覆盖云端/);
+  expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('70');
+  expect(rpc.mock.calls.filter(([fn]) => fn === 'save_quarterly_backfill_drafts_v1')).toHaveLength(saveCallsBeforeReload);
+
+  // Confirm reload from cloud: restores cloud value (99).
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: '重新读取云端' }));
+    await waitFor(() => expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('99'));
+  } finally {
+    confirmSpy.mockRestore();
+  }
+});
+
+it('keeps drafts and alerts when submit_quarterly_backfill_v2 reports BACKFILL_METRIC_CONFLICT', async () => {
+  rpc.mockImplementation((fn, args) => {
+    if (fn === 'read_quarterly_backfill_v1')
+      return { abortSignal: async () => ({ data: { actor: 'me', rows: [source], revision: 0, drafts: {} } }) };
+    if (fn === 'save_quarterly_backfill_drafts_v1')
+      return Promise.resolve({ data: { revision: args.p_revision + 1 } });
+    if (fn === 'submit_quarterly_backfill_v2')
+      return Promise.resolve({ error: { message: 'BACKFILL_METRIC_CONFLICT' } });
+    return Promise.resolve({ data: null });
+  });
+  render(<Backfill active={active} grade="GradeA" account="me" onReturn={() => {}} />);
+  fireEvent.change(await screen.findByLabelText('测试楼空置面积'), { target: { value: '50' } });
+  fireEvent.click(screen.getByText('核对补录'));
+  fireEvent.click(screen.getByText('确认提交'));
+  await screen.findByText(/正式表已有不同数据或面积不一致，本批未提交/);
+  expect(screen.getByLabelText('测试楼空置面积')).toHaveValue('50');
+});
+
+it('shows manager progress states, filters by person/status, and keeps progress search focus', async () => {
+  const rows: Building[] = [
+    { ...source, id: 'b1', name: '金融中心', assignee: '张三' },
+    { ...source, id: 'b2', name: '金都大厦', assignee: '李四' },
+    { ...source, id: 'b3', name: '国际大厦', assignee: '王五', values: { ...source.values, qVacArea: 100 } },
+    { ...source, id: 'b4', name: '聚杰大厦', assignee: '赵六', values: { ...source.values, qVacArea: null } },
+  ];
+  const progress = {
+    b2: { draftBy: '李四', draftAt: '2026-12-25T06:00:00+00:00', submittedBy: '李四', submittedAt: '2026-12-24T06:00:00+00:00' },
+    b3: { submittedBy: '王五', submittedAt: '2026-12-25T05:00:00+00:00' },
+    b4: { submittedBy: '赵六', submittedAt: '2026-12-25T04:00:00+00:00' },
+  };
+  rpc.mockReturnValue({
+    abortSignal: async () => ({ data: { actor: 'manager', rows, revision: 0, drafts: {}, progress } }),
+  });
+  const user = userEvent.setup();
+  render(<Backfill active={active} />);
+  await user.click(await screen.findByRole('button', { name: '填报进度' }));
+  expect(await screen.findByRole('table', { name: '补录进度' })).toBeVisible();
+  expect(screen.getByText('草稿未提交')).toBeVisible();
+  expect(screen.getByText(/上次提交/)).toBeVisible();
+  expect(screen.getByText('已提交 · 仍缺项')).toBeVisible();
+  expect(screen.getByText('未开始')).toBeVisible();
+
+  await user.selectOptions(screen.getByLabelText('填报人'), '李四');
+  expect(screen.getByText('金都大厦')).toBeVisible();
+  expect(screen.queryByText('金融中心')).toBeNull();
+  await user.selectOptions(screen.getByLabelText('填报人'), '');
+
+  const search = screen.getByRole('searchbox', { name: '搜索进度楼宇' }) as HTMLInputElement;
+  await user.click(search);
+  await user.keyboard('金');
+  expect(screen.getByText('金融中心')).toBeVisible();
+  expect(screen.getByText('金都大厦')).toBeVisible();
+  expect(screen.queryByText('国际大厦')).toBeNull();
+  expect(search).toHaveFocus();
+  expect(search.selectionStart).toBe(1);
+  await user.keyboard('融');
+  expect(screen.getByText('金融中心')).toBeVisible();
+  expect(screen.queryByText('金都大厦')).toBeNull();
+  expect(search).toHaveFocus();
+  expect(search.selectionStart).toBe(2);
+});
+
+it('recovers safely when stored draft version JSON is corrupted', () => {
+  const result = reconcile([source], { b1: { version: '{broken', patch: { qVacArea: '50' } } });
+  expect(result).toEqual({ valid: {}, stale: true });
 });

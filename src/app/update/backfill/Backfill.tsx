@@ -27,6 +27,8 @@ import {
   type Period,
 } from './model';
 import { Comparison, comparisonLabels, type Comparisons } from './Comparison';
+import { draftQueue, reconcile, type CloudSnapshot, type CloudState } from './cloud';
+import { ProgressView, type Progress } from './Progress';
 import s from './backfill.module.css';
 
 type Props = { active: Period; grade?: Grade; account?: string; onReturn?: () => void };
@@ -38,8 +40,8 @@ type HistoryEntry = {
   before: Building['values'] & { total?: number | null };
   patch: Partial<Record<EditableField, number>>;
 };
-type Snapshot = { actor: string; rows: Building[]; history?: HistoryEntry[]; comparisons?: Record<string, Comparisons> };
-type Attempt = { key: string; rows: ReturnType<typeof changes>; reason: string };
+type Snapshot = CloudSnapshot & { progress?: Progress; actor: string; rows: Building[]; history?: HistoryEntry[]; comparisons?: Record<string, Comparisons> };
+type Attempt = { revision?: number; key: string; rows: ReturnType<typeof changes>; reason: string };
 
 // Keep the current-quarter workspace mounted, including its draft stores,
 // toolbar state and scroll position. Fetch history only on explicit entry.
@@ -90,6 +92,9 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
   const [reason, setReason] = React.useState('');
   const [edit, setEdit] = React.useState<string[]>([]);
   const [category, setCategory] = React.useState<Grade>(grade ?? 'GradeA');
+  const cloud = React.useRef<ReturnType<typeof draftQueue> | undefined>(undefined);
+  const [sync, setSync] = React.useState<CloudState>('local');
+  const [progress, setProgress] = React.useState(false);
   const [records, setRecords] = React.useState(false);
   const [showHistory, setShowHistory] = React.useState(false);
   const periods = React.useMemo(() => comparisonPeriods(period), [period]);
@@ -106,7 +111,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
   const args = { p_year: period.year, p_quarter: period.quarter, p_admin: admin };
   const storagePrefix = ['quarter-backfill', admin ? 'admin' : 'self', name, ''].join(':');
   const storageKey = snapshot && storagePrefix + snapshot.actor;
-  const locked = busy || !!attempt;
+  const locked = busy || !!attempt || sync === 'conflict';
   const invalidate = () => {
     setSnapshot(undefined);
     setRetry((x) => x + 1);
@@ -124,42 +129,69 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
         .abortSignal(signal);
       if (signal.aborted) return;
       if (error || !data?.actor || !Array.isArray(data.rows) || (account && data.actor !== account)) throw Error();
-      const valid: Drafts = {};
-      let stale = false;
+      const key = storagePrefix + data.actor;
+      const remote = (data.drafts ?? {}) as Drafts;
+      const enabled = Number.isInteger(data.revision);
+      let stored: { drafts?: Drafts; attempt?: Attempt; revision?: number; conflict?: boolean } = {};
+      setAttempt(undefined);
+      setReview(false);
+      setSync(enabled ? 'saved' : 'local');
       try {
-        const raw = sessionStorage.getItem(storagePrefix + data.actor);
-        const stored = raw ? JSON.parse(raw) : {};
-        for (const row of data.rows as Building[]) {
-          const saved = stored.drafts?.[row.id];
-          if (!saved) continue;
-          if (saved.version !== version(row)) {
-            stale = true;
-            // A concurrent fill locks just those cells. Keep independent
-            // draft values only when both snapshots show an empty cell.
-            const old = JSON.parse(saved.version);
-            const patch = Object.fromEntries(
-              fields.flatMap((k, i) =>
-                old[i + 2] === null && row.values[k] == null && typeof saved.patch[k] === 'string'
-                  ? [[k, saved.patch[k]]]
-                  : [],
-              ),
-            );
-            if (Object.keys(patch).length) valid[row.id] = { version: version(row), patch };
-            continue;
-          }
-          valid[row.id] = saved;
-        }
-        if (Object.keys(stored.drafts ?? {}).length !== Object.keys(valid).length) stale = true;
-        if (stale) sessionStorage.setItem(storagePrefix + data.actor, JSON.stringify({ drafts: valid }));
-        if (stored.attempt && !stale && stored.attempt.rows.every((x: { id: string }) => valid[x.id])) {
-          setAttempt(stored.attempt);
-          setReason(stored.attempt.reason);
-          setReview(true);
-        }
+        stored = JSON.parse(sessionStorage.getItem(key) || '{}') || {};
       } catch {
         setStorageError(true);
       }
+      const local = stored.drafts;
+      const { valid, stale } = reconcile(data.rows, local ?? remote);
+      const pending = stored.attempt;
+      const retrying = pending && !stale && pending.rows.every((x) => valid[x.id]);
+      if (retrying) {
+        setAttempt(pending);
+        setReason(pending.reason);
+        setReview(true);
+      }
+      if (enabled) {
+        const queue = draftQueue({
+          p_year: period.year, p_quarter: period.quarter, p_admin: admin, p_actor: data.actor,
+        }, data.revision, (state, rev) => {
+          if (signal.aborted) return;
+          setSync(state);
+          if (state === 'saved') {
+            try { sessionStorage.removeItem(key); } catch { setStorageError(true); }
+          } else if (state === 'conflict' || state === 'saving') {
+            try {
+              const current = JSON.parse(sessionStorage.getItem(key) || '{}') || {};
+              if (state === 'conflict') {
+                sessionStorage.setItem(key, JSON.stringify({ ...current, conflict: true }));
+              } else if (current.drafts !== undefined && !current.conflict && current.revision !== rev) {
+                sessionStorage.setItem(key, JSON.stringify({ ...current, revision: rev }));
+              }
+            } catch { setStorageError(true); }
+          }
+        });
+        cloud.current = queue;
+        if (!retrying && (local || stale)) {
+          const changedElsewhere = !!local && (!!stored.conflict || (stored.revision ?? 0) !== data.revision);
+          // A response may have been lost after a successful save or submit.
+          const keys = Array.from(new Set([...Object.keys(valid), ...Object.keys(remote), 'version', 'patch', ...editableFields]));
+          const same = JSON.stringify(valid, keys) === JSON.stringify(remote, keys);
+          if (same) {
+            try { sessionStorage.removeItem(key); } catch { setStorageError(true); }
+          } else {
+            if (changedElsewhere) {
+              try {
+                sessionStorage.setItem(key, JSON.stringify({ drafts: valid, revision: stored.revision, conflict: true }));
+              } catch { setStorageError(true); }
+            }
+            queue.queue(valid, changedElsewhere);
+          }
+        }
+      }
       if (stale) setMessage('楼宇或分配已更新，已保留仍可填写的草稿，请重新核对。');
+      if (admin && Object.keys(valid).length) {
+        setEdit(Object.keys(valid));
+        setStatus('all');
+      }
       setDrafts(valid);
       setSnapshot(data);
       setError('');
@@ -167,25 +199,51 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
     load().catch(() => {
       if (!signal.aborted) setError('补录清单读取失败，请检查当前季度和填报权限后重试。');
     });
-    return () => controller.abort();
+    const restore = () => void cloud.current?.flush();
+    const leaving = (e: BeforeUnloadEvent) => {
+      if (cloud.current?.dirty() || inFlight.current) e.preventDefault();
+    };
+    window.addEventListener('online', restore);
+    window.addEventListener('beforeunload', leaving);
+    document.addEventListener('visibilitychange', restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener('online', restore);
+      window.removeEventListener('beforeunload', leaving);
+      document.removeEventListener('visibilitychange', restore);
+      const queue = cloud.current;
+      cloud.current = undefined;
+      if (queue) void queue.flush().finally(() => queue.stop());
+    };
   }, [period.year, period.quarter, admin, account, retry, storagePrefix]);
 
   React.useEffect(() => {
     function cancel(e: Event) {
-      if (inFlight.current || (storageError && Object.keys(drafts).length)) e.preventDefault();
+      if (inFlight.current || cloud.current?.dirty() || (storageError && Object.keys(drafts).length)) e.preventDefault();
     }
     const dialog = panel.current?.closest('dialog');
     dialog?.addEventListener('cancel', cancel);
     return () => dialog?.removeEventListener('cancel', cancel);
   }, [drafts, storageError, snapshot]);
 
-  function persist(next: Drafts, pending?: Attempt) {
+  function persist(next: Drafts, pending?: Attempt, changed = true) {
     setDrafts(next);
     setAttempt(pending);
     if (!storageKey) return;
+    if (changed && !pending) cloud.current?.queue(next);
     try {
-      if (Object.keys(next).length)
-        sessionStorage.setItem(storageKey, JSON.stringify({ drafts: next, attempt: pending }));
+      if (Object.keys(next).length || (changed && cloud.current)) {
+        const conflicted = cloud.current?.conflicted();
+        sessionStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            drafts: next,
+            attempt: pending,
+            revision: conflicted ? undefined : cloud.current?.revision(),
+            conflict: conflicted || undefined,
+          }),
+        );
+      }
       else sessionStorage.removeItem(storageKey);
       setStorageError(false);
     } catch {
@@ -277,28 +335,42 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
     setBusy(true);
     setMessage('');
     try {
+      if (!attempt && cloud.current && !(await cloud.current.flush())) {
+        setReview(false);
+        return;
+      }
       const pending = attempt ?? {
+        revision: cloud.current?.revision(),
         key: crypto.randomUUID(),
         rows: changes(rows, drafts, admin),
         reason: correction ? reason.trim() : '',
       };
       persist(drafts, pending);
-      const { data, error } = await supabase.rpc('submit_quarterly_backfill_v1', {
+      const payload = {
         ...args,
         p_actor: snapshot.actor,
         p_request: pending.key,
         p_rows: pending.rows,
         p_reason: pending.reason || null,
-      });
+      };
+      const { data, error } = pending.revision === undefined
+        ? await supabase.rpc('submit_quarterly_backfill_v1', payload)
+        : await supabase.rpc('submit_quarterly_backfill_v2', { ...payload, p_revision: pending.revision });
+      if (error?.message?.includes('BACKFILL_METRIC_CONFLICT') || error?.code === '23514') {
+        persist(drafts, undefined, false);
+        setReview(false);
+        setMessage('正式表已有不同数据或面积不一致，本批未提交。请核对季度更新数据。');
+        return;
+      }
       if (error && (error.message?.includes('BACKFILL_') || ['42501', '22023', 'PGRST202'].includes(error.code))) {
         const invalid = error.message?.includes('BACKFILL_INVALID') || error.message?.includes('BACKFILL_AREA');
         if (invalid) {
-          persist(drafts);
+          persist(drafts, undefined, false);
           setReview(false);
           setMessage('请核对数字、总面积及提交栋数，每次最多 1000 栋。');
           return;
         }
-        persist(drafts);
+        persist(drafts, undefined, false);
         setReview(false);
         setEdit([]);
         setMessage('楼宇分配、已有数据或填报权限发生变化，请重新核对。');
@@ -306,11 +378,12 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
         return;
       }
       if (error || data?.request !== pending.key || data?.count !== pending.rows.length) throw Error();
-      persist({});
+      persist({}, undefined, false);
       setEdit([]);
       setReview(false);
       setReason('');
-      setMessage(name + ' 已提交 ' + data.count + ' 栋，核查发布后更新正式数据。');
+      setMessage(name + ' 已提交 ' + data.count + ' 栋' +
+        (data.synced === data.count ? '，已同步至季度更新数据。' : '，请核对季度更新数据。'));
       invalidate();
     } catch {
       setMessage('尚未收到提交确认。请重试确认，同一笔补录不会重复提交。');
@@ -319,8 +392,15 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
       setBusy(false);
     }
   }
-  const leave = () => {
-    if (!busy && (!storageError || !dirty.length || window.confirm('当前草稿无法暂存，确定离开？'))) onReturn?.();
+  const leave = async () => {
+    if (busy) return;
+    if (cloud.current?.dirty()) {
+      setBusy(true);
+      const ok = await cloud.current.flush();
+      setBusy(false);
+      if (!ok && !window.confirm('草稿还未保存到云端，确定离开？')) return;
+    }
+    if (!storageError || !dirty.length || window.confirm('当前草稿无法暂存，确定离开？')) onReturn?.();
   };
   const back = onReturn && (
     <button type="button" onClick={leave} disabled={busy}>
@@ -350,13 +430,14 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
             <select
               aria-label="补录季度"
               value={name}
-              disabled={locked || review}
+              disabled={locked || review || sync === 'saving' || sync === 'offline'}
               onChange={(e) => {
                 if (storageError && dirty.length && !window.confirm('当前草稿无法暂存，确定切换季度？')) return;
                 const [year, quarter] = e.target.value.split(' Q').map(Number);
                 setPeriod({ year, quarter });
                 setShowHistory(false);
                 setRecords(false);
+                setProgress(false);
                 setSnapshot(undefined);
                 setMessage('');
                 setEdit([]);
@@ -379,11 +460,23 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
         )}
         {!review && (
           <div className={s.actions}>
+            {admin && snapshot.progress && (
+              <button aria-pressed={progress}
+                disabled={locked || sync !== 'saved'}
+                onClick={() => {
+                  setProgress(!progress);
+                  setRecords(false);
+                  if (!progress) invalidate();
+                }}>
+                {progress ? '返回清单' : '填报进度'}
+              </button>
+            )}
             {admin && (
               <button
                 aria-pressed={records}
-                disabled={busy || (storageError && !!dirty.length)}
+                disabled={busy || (storageError && !!dirty.length) || (sync !== 'saved' && sync !== 'local')}
                 onClick={() => {
+                  setProgress(false);
                   setRecords(!records);
                   if (!records) invalidate();
                 }}
@@ -391,7 +484,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
                 {records ? '返回清单' : '补录记录'}
               </button>
             )}
-            {!records && (
+            {!records && !progress && (
               <>
                 <button disabled={locked || !gaps.length} onClick={() => void excel()}>
                   <FileDown size={15} />
@@ -417,7 +510,9 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
           </div>
         )}
       </div>
-      {records ? (
+      {progress && admin && snapshot.progress ? (
+        <ProgressView rows={rows} progress={snapshot.progress} refresh={invalidate} />
+      ) : records ? (
         <div className={s.scroll}>
           {!snapshot.history?.length ? (
             <div className={s.empty}>本季度还没有补录记录</div>
@@ -523,7 +618,18 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
               {attempt && <span>正在核对提交结果</span>}
             </div>
           )}
-          {storageError && <p role="alert">此窗口无法暂存草稿，请先完成提交。</p>}
+          {storageError && <p role="alert">此窗口暂存失败，请确认云端保存状态。</p>}
+          {sync === 'offline' && <p role="alert">
+            草稿尚未保存到云端。<button onClick={() => void cloud.current?.flush()}>重试保存</button>
+          </p>}
+          {sync === 'conflict' && <p role="alert">
+            云端数据已变化，当前改动未覆盖云端。请先记下本页改动。
+            <button onClick={() => {
+              if (!storageKey || !window.confirm('放弃本页未同步的改动，重新读取云端数据？')) return;
+              try { sessionStorage.removeItem(storageKey); } catch { setStorageError(true); return; }
+              invalidate();
+            }}>重新读取云端</button>
+          </p>}
           {message && <p role="status">{message}</p>}
           <div className={s.scroll} ref={scroll}>
             {!display.length ? (
@@ -702,7 +808,8 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
           <footer className={s.bar}>
             <span>
               {dirty.length
-                ? dirty.length + ' 栋有改动' + (!storageError ? ' · 本页暂存' : '')
+                ? dirty.length + ' 栋有改动' + (sync === 'saved' ? ' · 草稿已保存到云端' :
+                  sync === 'saving' ? ' · 正在保存' : !storageError ? ' · 本页暂存' : '')
                 : '待补录 ' + gaps.length + ' 栋'}
             </span>
             <div className={s.actions}>
@@ -713,7 +820,7 @@ export function Backfill({ active, grade, account, onReturn }: Props) {
               )}
               <button
                 className={s.primary}
-                disabled={busy || !dirty.length || (review && correction && !reason.trim())}
+                disabled={busy || sync === 'conflict' || !dirty.length || (review && correction && !reason.trim())}
                 onClick={() => (review ? void submit() : prepare())}
               >
                 {busy ? '处理中…' : attempt ? '重试确认' : review ? '确认提交' : '核对补录'}
