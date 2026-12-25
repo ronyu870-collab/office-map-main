@@ -50,7 +50,7 @@ describe('lease close protection', () => {
   it('uses one dirty status and consistent required marks, then retries a failed draft save', async () => {
     openForm(); await ready();
     fireEvent.change(company(), { target: { value: '甲公司' } });
-    expect(screen.getAllByText(/未保存/)).toHaveLength(1);
+    await waitFor(() => expect(screen.getAllByText(/未保存/)).toHaveLength(1));
     const user = userEvent.setup();
     await user.click(screen.getByRole('combobox',{name:/需求类型/}));
     await user.keyboard('搬迁{Enter}');

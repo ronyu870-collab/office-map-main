@@ -47,7 +47,7 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
         </div>
       </MapDisclosure> : null}
       <div className="workspace-panel-actions">
-        {!context?.compact || inlineActions ? actions : null}
+        {!context?.compact ? actions : null}
         {context && (!context.compact || directModeToggle) ? <IconButton variant="ghost" size="sm" className="workspace-icon"
           label={fullscreen ? '返回地图分屏' : expandLabel ?? '全屏阅读工作区'} title={fullscreen ? '返回地图分屏' : expandLabel ?? '展开阅读'}
           onClick={() => fullscreen ? restore() : context.setMode('full')}>
@@ -56,8 +56,8 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
         <IconButton variant="ghost" size="sm" className="workspace-icon" label={closeLabel} onClick={onClose}><X size={16} aria-hidden="true" /></IconButton>
       </div>
     </div>
-    {(subtitle && !inlineSubtitle) || (inlineActions && readingToggle) ? <p className="workspace-panel-subtitle">
-      {!inlineSubtitle && subtitle}{inlineActions && readingToggle}
+    {(subtitle && !inlineSubtitle) || (context?.compact && inlineActions && (actions || readingToggle)) ? <p className="workspace-panel-subtitle">
+      {!inlineSubtitle && subtitle}{context?.compact && inlineActions ? <span className="workspace-panel-subtitle-actions">{actions}{readingToggle}</span> : null}
     </p> : null}
     {metadata != null ? <div className="workspace-panel-metadata">{metadata}</div> : null}
   </header>;
