@@ -498,3 +498,39 @@
     display: none;
   }
 }
+
+.progress {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  text-align: left;
+  background: white;
+}
+.progress th, .progress td {
+  padding: 12px 20px;
+  border-bottom: 1px solid #e2e9ef;
+}
+.progress th {
+  position: sticky;
+  top: 0;
+  background: #edf3f8;
+  color: #36516b;
+  font-weight: 600;
+}
+.progress [data-state="草稿未提交"] { color: #91520f; }
+.progress [data-state="已提交"] { color: #126749; }
+.progress small { display: block; font-size: 13px; color: #586b7d; }
+@media (max-width: 767px) {
+  .progress, .progress tbody { display: block; }
+  .progress thead { display: none; }
+  .progress tr {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 6px;
+    padding: 12px 14px;
+    border-bottom: 1px solid #dde5ee;
+  }
+  .progress td { padding: 0; border: 0; overflow-wrap: anywhere; }
+  .progress td:first-child { font-weight: 600; }
+  .progress td:nth-child(even) { text-align: right; color: #536579; }
+}

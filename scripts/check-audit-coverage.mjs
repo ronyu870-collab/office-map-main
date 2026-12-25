@@ -5,6 +5,7 @@ import { extname, join } from 'node:path';
 const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 const READ_ONLY_RPCS = new Set([
+  'read_quarterly_backfill_v1',
   'unified_permission_context',
   'search_standard_company_registry_v1',
   'quarterly_research_available_quarters_v1',
@@ -20,7 +21,7 @@ const READ_ONLY_RPCS = new Set([
   'admin_get_auth_audit_logs',
   'get_quarterly_submission_summary',
 ]);
-const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'lease_expiry_review_save', 'admin_rename_building',
+const TRANSACTION_AUDIT_RPCS = new Set(['submit_quarterly_batch_v2', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2', 'lease_expiry_review_save', 'admin_rename_building',
   'pitch_v2_share_revoke_v1', 'pitch_v2_tour_request_update_v1',
   'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1',
   'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']);
