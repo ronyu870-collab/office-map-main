@@ -1,0 +1,87 @@
+.menu {
+  --brand: #003e7e;
+  --line: #d9e0e8;
+  --control: 36px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: #172033;
+  background: white;
+  box-shadow: 0 8px 26px rgb(23 32 51 / 14%);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.menu button { min-height: var(--control); border-radius: 6px; }
+.menu button:hover { background: #edf4fb; color: var(--brand); }
+.menu button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.header, .tools, .footer { display: flex; align-items: center; flex: none; justify-content: space-between; }
+.header { padding: 8px 12px 6px 16px; }
+.header h3 { font-weight: 600; font-size: 15px; }
+.header button { width: var(--control); display: grid; place-items: center; color: #475467; }
+.body { min-height: 0; padding: 0 16px; display: flex; flex-direction: column; }
+.body > :not(.list) { flex: none; }
+.sort { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border-radius: 8px; background: #f5f7fa; margin-bottom: 14px; }
+.sort button { display: flex; align-items: center; gap: 6px; justify-content: center; }
+.sort button[aria-pressed="true"] { color: var(--brand); font-weight: 600; background: white; box-shadow: 0 1px 3px rgb(23 32 51 / 14%); }
+.reset { align-self: start; color: var(--brand); margin: -8px 0 6px; }
+.keyword, .range label { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: #344054; font-weight: 500; }
+.keyword, .range { padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.emptyOnly { display: flex; min-height: var(--control); align-items: center; gap: 8px; }
+.input {
+  display: block;
+  width: 100%;
+  min-height: var(--control);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  color: #172033;
+  background: white;
+  font-weight: 400;
+  border-radius: 6px;
+}
+.input:focus, .input:focus-visible {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px rgb(0 62 126 / 15%);
+}
+.input::placeholder { color: #667085; }
+.search { position: relative; }
+.search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #667085; pointer-events: none; }
+.search .input { padding-left: 32px; }
+.tools { margin-block: 4px; font-size: 13px; color: #475467; flex-wrap: wrap; }
+.tools span { margin-right: auto; }
+.tools button { color: var(--brand); min-width: 44px; padding-inline: 6px; }
+.list { min-height: 0; max-height: 284px; overflow-y: auto; overscroll-behavior: contain; }
+.list label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: calc((var(--control) - 20px) / 2) 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  border-radius: 6px;
+}
+.list label:hover, .list label:focus-within { background: #f5f7fa; }
+.list input, .emptyOnly input { width: 16px; height: 16px; flex: none; accent-color: var(--brand); }
+.list input { margin-top: 2px; }
+.list p { color: #667085; text-align: center; padding: 18px 0; }
+.footer { padding: 10px 16px; border-top: 1px solid var(--line); margin-top: 10px; }
+.footer button:first-child { color: #475467; }
+.footer button:last-child { padding-inline: 14px; background: var(--brand); color: white; font-weight: 500; }
+.footer button:last-child:hover { background: #003267; }
+.footer button:last-child:focus-visible { outline-color: white; outline-offset: -4px; }
+.footer button:disabled { opacity: .5; }
+
+/* When the keyboard leaves little room, transfer scrolling to the body alone. */
+.menu[data-short] .body { display: block; overflow-y: auto; overscroll-behavior: contain; padding-block: 3px; }
+.menu[data-short] .list { max-height: none; overflow: visible; }
+.menu[data-tiny] { display: block; overflow-y: auto; }
+.menu[data-tiny] .body { overflow: visible; }
+@media (max-width: 639px), (pointer: coarse) {
+  .menu { --control: 44px; }
+  .input { font-size: 16px; }
+}

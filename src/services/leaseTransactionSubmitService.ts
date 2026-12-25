@@ -4,6 +4,7 @@
  * @description 提供租赁成交数据的填报、查询和进度追踪功能
  */
 
+import { matchesLeasePeriod, isLeaseYear } from "@/src/app/lease-submission/leaseEntryModel";
 import { adminSubmission } from "./adminSubmission";
 import { logAction } from "@/src/utils/audit";
 import { withImpersonationHeaders } from "@/src/services/impersonationHeaders";
@@ -178,6 +179,10 @@ export async function submitTransaction(
       }
     }
 
+    if (!isLeaseYear(transaction.transaction_year)) {
+      return { success: false, error: "成交年份须为 2000–2050 年" };
+    }
+
     // ========== 数据清洗 ==========
     // 清洗数值字段（移除单位符号）
     const cleanedAreaSqm = cleanNumericValue(transaction.area_sqm);
@@ -274,6 +279,9 @@ export async function submitTransaction(
       };
     }
 
+    if (!matchesLeasePeriod(transaction.transaction_date, transaction.transaction_year, normalizedQuarter)) {
+      return { success:false, error:'成交日期须落在所选年份和季度内' };
+    }
     // ========== 可租赁面积验证（CL-019） ==========
     if (
       !transaction.is_manual_building &&
@@ -301,44 +309,67 @@ export async function submitTransaction(
     }
 
     // ========== 插入数据库 ==========
-    const { data, error } = await supabase
+    const insertRow = {
+      company: transaction.company,
+      suspected_company_fullname:
+        transaction.suspected_company_fullname || null,
+      enterprise_type: transaction.enterprise_type || null,
+      industry: transaction.industry || null,
+      sub_industry: transaction.sub_industry || null,
+      demand_type: transaction.demand_type || null,
+      relocation_area_change: transaction.relocation_area_change || null,
+      new_building: cleanedBuildingName,
+      floor_info: transaction.floor_info || null,
+      floor: transaction.floor || null,
+      sub_market: transaction.sub_market || null,
+      district: cleanedDistrict,
+      building_grade: transaction.building_grade || null,
+      old_address: transaction.old_address || null,
+      old_district: transaction.old_district || null,
+      old_sub_market: transaction.old_sub_market || null,
+      old_building_grade: transaction.old_building_grade || null,
+      area_sqm: cleanedAreaSqm,
+      face_rent: cleanedFaceRent,
+      lease_term_months: cleanedLeaseTermMonths,
+      fit_out_months: cleanedFitOutMonths,
+      rent_free_months: cleanedRentFreeMonths,
+      effective_rent: cleanedEffectiveRent,
+      transaction_date: transaction.transaction_date || null,
+      is_manual_building: transaction.is_manual_building === true,
+      is_manual_old_building: transaction.is_manual_old_building === true,
+      is_face_rent_estimated: transaction.is_face_rent_estimated === true,
+      is_effective_rent_estimated: transaction.is_effective_rent_estimated === true,
+      transaction_year: transaction.transaction_year,
+      transaction_quarter: normalizedQuarter,
+      remarks: transaction.remarks || null,
+      submitter_id: transaction.submitter_id,
+      submitter_name: transaction.submitter_name,
+      original_submitter_id: transaction.submitter_id,
+      original_submitter_name: transaction.submitter_name,
+    };
+
+    let { data, error } = await supabase
       .from("lease_transactions")
-      .insert({
-        company: transaction.company,
-        suspected_company_fullname:
-          transaction.suspected_company_fullname || null,
-        enterprise_type: transaction.enterprise_type || null,
-        industry: transaction.industry || null,
-        sub_industry: transaction.sub_industry || null,
-        demand_type: transaction.demand_type || null,
-        relocation_area_change: transaction.relocation_area_change || null,
-        new_building: cleanedBuildingName,
-        floor_info: transaction.floor_info || null,
-        floor: transaction.floor || null,
-        sub_market: transaction.sub_market || null,
-        district: cleanedDistrict,
-        building_grade: transaction.building_grade || null,
-        old_address: transaction.old_address || null,
-        old_district: transaction.old_district || null,
-        old_sub_market: transaction.old_sub_market || null,
-        old_building_grade: transaction.old_building_grade || null,
-        area_sqm: cleanedAreaSqm,
-        face_rent: cleanedFaceRent,
-        lease_term_months: cleanedLeaseTermMonths,
-        fit_out_months: cleanedFitOutMonths,
-        rent_free_months: cleanedRentFreeMonths,
-        effective_rent: cleanedEffectiveRent,
-        transaction_date: null, // 🔥 设为 null
-        transaction_year: transaction.transaction_year,
-        transaction_quarter: normalizedQuarter,
-        remarks: transaction.remarks || null,
-        submitter_id: transaction.submitter_id,
-        submitter_name: transaction.submitter_name,
-        original_submitter_id: transaction.submitter_id,
-        original_submitter_name: transaction.submitter_name,
-      })
+      .insert(insertRow)
       .select()
       .single();
+
+    // Backward-compatible fallback while environments apply 20261225091000_lease_manual_flags.sql
+    if (
+      error &&
+      (error.code === "PGRST204" ||
+        /Could not find the 'is_manual_(?:old_)?building' column/i.test(error.message ?? "")) &&
+      /is_manual_(?:old_)?building/i.test(error.message ?? "")
+    ) {
+      const legacyRow = { ...insertRow } as Partial<typeof insertRow>;
+      delete legacyRow.is_manual_building;
+      delete legacyRow.is_manual_old_building;
+      ({ data, error } = await supabase
+        .from("lease_transactions")
+        .insert(legacyRow)
+        .select()
+        .single());
+    }
 
     if (error) {
       // 🔥 移除唯一索引冲突检测（已从数据库移除约束）
@@ -652,7 +683,7 @@ export async function updateTransaction(
     }
 
     // ========== 数据清洗 ==========
-    const cleanedData: Record<string, any> = {};
+    const cleanedData: Partial<LeaseTransaction> = {};
 
     // 清洗数值字段
     if (transaction.area_sqm !== undefined) {
@@ -751,16 +782,16 @@ export async function updateTransaction(
       "old_building_grade",
       "transaction_year",
       "transaction_quarter",
+      "is_manual_building",
+      "is_manual_old_building",
       "is_face_rent_estimated",
       "is_effective_rent_estimated",
       "remarks",
-    ];
+    ] as const satisfies readonly (keyof LeaseTransaction)[];
 
     for (const field of simpleFields) {
-      if (transaction[field as keyof LeaseTransaction] !== undefined) {
-        cleanedData[field] =
-          transaction[field as keyof LeaseTransaction] ?? null;
-      }
+      const value = transaction[field];
+      if (value !== undefined) Object.assign(cleanedData, { [field]: value });
     }
 
     // An empty edit date carries no date change, including older form payloads.
@@ -769,6 +800,9 @@ export async function updateTransaction(
     }
 
     // ========== 季度格式标准化 ==========
+    if (transaction.transaction_year != null && !isLeaseYear(transaction.transaction_year)) {
+      return { success: false, error: "成交年份须为 2000–2050 年" };
+    }
     if (cleanedData.transaction_quarter) {
       const q = cleanedData.transaction_quarter;
       if (q.match(/^\d{4}(Q[1-4])$/)) {
@@ -821,7 +855,21 @@ export async function updateTransaction(
       const revised = await adminSubmission<LeaseTransaction>('lease-submission/revise',request,userId);
       return {success:true,data:revised};
     }
-    const { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
+    let { data, error } = await supabase.rpc('revise_lease_transaction_v1', request);
+    if (
+      error?.message?.includes('INVALID_LEASE_PATCH') &&
+      ('is_manual_building' in cleanedData || 'is_manual_old_building' in cleanedData)
+    ) {
+      const legacyPatch = { ...cleanedData };
+      delete legacyPatch.is_manual_building;
+      delete legacyPatch.is_manual_old_building;
+      if (Object.keys(legacyPatch).length > 0) {
+        ({ data, error } = await supabase.rpc('revise_lease_transaction_v1', {
+          ...request,
+          p_patch: legacyPatch,
+        }));
+      }
+    }
     if (error || !data?.id) {
       return {
         success: false,

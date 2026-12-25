@@ -7,6 +7,7 @@ export type SaveState = 'idle' | 'unsaved' | 'staged' | 'saving' | 'saved' | 'er
 
 interface SaveStatusProps {
   state: SaveState;
+  label?: string;
   message?: string;
   savedAt?: Date | string | null;
   onRetry?: () => void;
@@ -31,7 +32,7 @@ function formatSavedAt(value: Date | string | null | undefined) {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-export function SaveStatus({ state, message, savedAt, onRetry, className = '' }: SaveStatusProps) {
+export function SaveStatus({ state, label, message, savedAt, onRetry, className = '' }: SaveStatusProps) {
   const meta = stateMeta[state];
   const time = formatSavedAt(savedAt);
   const Icon = state === 'error'
@@ -50,7 +51,7 @@ export function SaveStatus({ state, message, savedAt, onRetry, className = '' }:
       data-save-state={state}
     >
       <Icon size={14} strokeWidth={1.75} aria-hidden="true" className={state === 'saving' || state === 'submitting' ? 'animate-spin motion-reduce:animate-none' : state === 'saved' ? 'text-emerald-700' : ''} />
-      <span className="font-medium">{meta.label}</span>
+      <span className="font-medium">{label ?? meta.label}</span>
       {message && <span className="hidden max-w-64 truncate text-zinc-500 sm:inline">{message}</span>}
       {time && (state === 'saved' || state === 'submitted') && (
         <span className="tabular-nums text-[var(--cd-color-text-secondary)]">{time}</span>

@@ -172,3 +172,29 @@
 .grid-action-btn svg { width: var(--cd-icon-sm); height: var(--cd-icon-sm); stroke-width: var(--cd-icon-stroke); }
 .ag-cell[col-id*="area"], .ag-cell[col-id*="rent"], .ag-cell[col-id*="rate"] { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .grid-action-btn { transition: none; } }
+
+/* Match the column menu without changing grid editors or header controls. */
+.grid-panel-container .ag-filter .ag-label-align-top > .ag-input-field-label:not(:empty) {
+  margin-bottom: 8px;
+}
+.grid-panel-container .ag-filter .ag-filter-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.grid-panel-container .ag-filter input.ag-input-field-input:not([type="checkbox"], [type="radio"]) {
+  min-height: 36px;
+  border: 1px solid #d9e0e8;
+  border-radius: 6px;
+  font-size: 14px;
+}
+.grid-panel-container .ag-filter input.ag-input-field-input:not([type="checkbox"], [type="radio"]):focus {
+  outline: none;
+  border-color: #003e7e;
+  box-shadow: 0 0 0 2px rgb(0 62 126 / 15%);
+}
+@media (pointer: coarse), (max-width: 639px) {
+  .grid-panel-container .ag-filter input.ag-input-field-input:not([type="checkbox"], [type="radio"]),
+  .grid-panel-container .ag-filter .ag-picker-field-wrapper,
+  .grid-panel-container .ag-filter button { min-height: 44px; font-size: 16px; }
+}

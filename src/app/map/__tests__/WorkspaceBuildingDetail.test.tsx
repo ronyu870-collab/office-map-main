@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { WorkspaceBuildingDetail } from '../components/WorkspaceBuildingDetail';
 import type { WorkspaceBuildingDetail as Detail } from '../workspace/buildingDetail';
+import { WorkspacePanelContext } from '../components/WorkspacePanelHeader';
 import { MapReadingContext } from '../workspace/continuity';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 
@@ -14,9 +16,12 @@ it('keeps the photo trigger bound after a same-project parent render', () => {
   const view = render(<WorkspaceBuildingDetail detail={detail} {...callbacks} />);
   view.rerender(<WorkspaceBuildingDetail detail={{ ...detail }} {...callbacks} />);
   expect(screen.queryByText('商圈环境参考')).not.toBeInTheDocument();
-  const trigger = screen.getByRole('button', { name: /看图/ });
+  const trigger = view.container.querySelector<HTMLButtonElement>('[data-building-photo-trigger]')!;
+  expect(trigger).not.toHaveAttribute('hidden');
+  expect(view.container.querySelector('[data-building-photo-enlarge]')).toHaveAttribute('aria-label', '查看大图');
   expect(trigger).toHaveAttribute('aria-expanded', 'true');
-  fireEvent.click(trigger);
+  fireEvent.keyDown(view.container.querySelector('[data-building-photo-gallery]')!, { key: 'Escape' });
+  expect(trigger).not.toHaveAttribute('hidden');
   expect(trigger).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(trigger);
   expect(trigger).toHaveAttribute('aria-expanded', 'true');
@@ -26,11 +31,18 @@ it('keeps the photo trigger bound after a same-project parent render', () => {
 it('preserves missing metrics as unknown and offers readable details without a false location', () => {
   const callbacks = actions();
   render(<WorkspaceBuildingDetail detail={base} {...callbacks} />);
+  const metrics = document.querySelector('.workspace-building-metrics')!;
+  expect(metrics).not.toHaveClass('workspace-building-facts');
+  expect(Array.from(metrics.querySelectorAll('dt'), item => item.textContent)).toEqual(['净有效租金','空置率','统计面积']);
   expect(screen.getByRole('status')).toHaveTextContent('未提供有效坐标');
   expect(screen.getByText('商圈环境参考').closest('figure')?.querySelector('img')?.src).toContain('/beijing-submarkets/');
   expect(screen.getAllByText('未提供').length).toBeGreaterThanOrEqual(3);
   fireEvent.click(screen.getByRole('tab', { name: '行情' }));
   expect(screen.getByRole('button', { name: '周边项目对比' })).toBeDisabled();
+  expect(document.querySelector('[data-map-action="building-ai"]')).toHaveAttribute('hidden');
+  screen.getByRole('tabpanel').querySelectorAll('.workspace-business-action').forEach(row => {
+    expect(row.querySelectorAll('svg')).toHaveLength(2);
+  });
   expect(screen.queryByRole('button', { name: '编辑指标' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '季度趋势' }));
   expect(callbacks.onAction).toHaveBeenCalledWith('trend', expect.objectContaining({ onChange: expect.any(Function) }));
@@ -63,7 +75,9 @@ it('hands the current property and its formal quarter to Pitch from the building
   render(<PitchHandoffProvider enabled><WorkspaceBuildingDetail detail={{ ...base, building: { ...base.building, id }, metric }}
     {...actions()} /></PitchHandoffProvider>);
   fireEvent.click(screen.getByRole('tab', { name: '行情' }));
+  expect(screen.getByText('2026 Q2 经营指标')).toBeVisible();
   const link = screen.getByRole('link', { name: '将楼宇概况加入 Pitch' });
+  expect(link.querySelectorAll('svg')).toHaveLength(2);
   expect(readPitchHandoff(new URL(link.getAttribute('href')!, 'https://fixture.test').hash)).toEqual({
     source: { kind: 'buildings', buildingIds: [id] }, period: '2026-Q2',
   });
@@ -232,3 +246,58 @@ vi.mock('@/src/lib/system-config/client', async original => ({
   usePermissionContext: () => adminPermissions,
 }));
 import { adminPermissions } from '@/src/lib/permissions/testing';
+
+it('keeps mobile project controls and keyboard tabs available without an extra menu', () => {
+  const callbacks = actions();
+  const setMode = vi.fn();
+  const detail = {...base, building:{...base.building, location_lat:39.9, location_lng:116.4}};
+  render(<WorkspacePanelContext.Provider value={{compact:true, mode:'compact', setMode}}>
+    <WorkspaceBuildingDetail detail={detail} {...callbacks} />
+  </WorkspacePanelContext.Provider>);
+  fireEvent.click(screen.getByRole('button',{name:'定位当前项目'}));
+  expect(callbacks.onAction).toHaveBeenCalledWith('locate');
+  fireEvent.click(screen.getByRole('button',{name:'全屏阅读工作区'}));
+  expect(setMode).toHaveBeenCalledWith('full');
+  fireEvent.click(screen.getByRole('button',{name:'展开到阅读高度'}));
+  expect(setMode).toHaveBeenCalledWith('reading');
+  fireEvent.keyDown(screen.getByRole('tab',{name:'概览'}), {key:'ArrowLeft'});
+  expect(screen.getByRole('tab',{name:'成交与资料',selected:true})).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, {key:'ArrowRight'});
+  expect(screen.getByRole('tab',{name:'概览',selected:true})).toHaveFocus();
+  fireEvent.click(screen.getByRole('button',{name:'关闭楼宇详情'}));
+  expect(callbacks.onClose).toHaveBeenCalledOnce();
+});
+
+it('reserves stable compact space while loading photos, collapses on load failure, and leaves the expanded view larger', () => {
+  const style = document.createElement('style');
+  style.textContent = readFileSync('src/app/map/components/workspace-building-detail.css', 'utf8');
+  document.head.append(style);
+  try {
+    const detail = { ...base, photos: [{ id: 'b04ed43e-bf3a-4d63-919e-c44d60d4fe75', caption: '外观' }] };
+    const view = render(<div className="map-workspace-layout"><WorkspaceBuildingDetail detail={detail} {...actions()} /></div>);
+    const layout = view.container.firstElementChild!;
+    const stage = layout.querySelector<HTMLElement>('.building-pilot-photo-stage')!;
+    const image = stage.querySelector('img')!;
+    const retry = stage.querySelector<HTMLButtonElement>('[data-building-photo-retry]')!;
+    expect(image.hidden).toBe(true);
+    expect(getComputedStyle(stage).maxHeight).toBe('188px');
+    expect(getComputedStyle(stage).aspectRatio).toBe('16 / 9');
+    retry.hidden = false;
+    expect(getComputedStyle(stage).height).toBe('auto');
+    expect(getComputedStyle(stage).aspectRatio).toBe('auto');
+    retry.hidden = true;
+    image.hidden = false;
+    expect(getComputedStyle(stage).maxHeight).toBe('188px');
+    expect(getComputedStyle(stage).aspectRatio).toBe('16 / 9');
+    layout.setAttribute('data-expanded', 'true');
+    expect(getComputedStyle(stage).maxHeight).toBe('420px');
+    expect(getComputedStyle(stage).aspectRatio).toBe('16 / 10');
+    retry.hidden = false;
+    expect(getComputedStyle(stage).aspectRatio).toBe('auto');
+    view.rerender(<div className="map-workspace-layout"><WorkspaceBuildingDetail detail={base} {...actions()} /></div>);
+    layout.removeAttribute('data-expanded');
+    expect(getComputedStyle(layout.querySelector('.workspace-detail-ref-photo img')!).maxHeight).toBe('188px');
+  } finally {
+    style.remove();
+  }
+});

@@ -1,3 +1,4 @@
+import { cleanAliases, type SavedBuilding } from './identity'
 import { useEffect, useState } from 'react'
 import { Check, ExternalLink, Sparkles, X } from 'lucide-react'
 import {
@@ -193,7 +194,7 @@ export function BuildingForm({
   row?: Building
   people: Directory['people']
   promote?: boolean
-  onSave: (id: string) => Promise<void>
+  onSave: (id: string, result?: SavedBuilding) => Promise<void>
   onDirty: (state: boolean) => void
   onBusyChange?: (busy: boolean) => void
   onRefresh?: () => Promise<void>
@@ -201,6 +202,7 @@ export function BuildingForm({
   activeSection?: BuildingFormSection
   hideSubmit?: boolean
 }) {
+  const [name, setName] = useState(row?.name ?? '')
   const [grade, setGrade] = useState<Building['grade']>(row?.grade || 'A')
   const [market, setMarket] = useState(row?.submarket || '')
   const [reportingEnabled, setReportingEnabled] = useState(() =>
@@ -317,19 +319,12 @@ export function BuildingForm({
         if (row) Object.assign(body, { id: row.id, revision: row.revision })
         if (!promote) {
           if (row) body.brochure_revision = row.brochure_revision
-          body.former_names = Array.from(
-            new Set(
-              String(form.get('former_names') || '')
-                .split(/[、，,；;\n]/)
-                .map(n => n.trim())
-                .filter(Boolean),
-            ),
-          )
+          body.former_names = cleanAliases(String(form.get('former_names') ?? ''), String(body.name ?? ''))
           if (!row) for (const [key] of [...basic, ...hardware, ...amenities]) body[key] ??= null
         }
         void run(async () => {
           const result = await send(root + (promote ? '/pipeline' : ''), body, row && !promote ? 'PATCH' : 'POST')
-          await onSave(result.id)
+          await onSave(result.id, result)
           onDirty(false)
           setChanged(false)
         })
@@ -343,7 +338,7 @@ export function BuildingForm({
               <div className={s.fieldGrid2}>
                 <label className={s.fieldLabel}>
                   <span>楼宇名称</span>
-                  <input name="name" maxLength={160} required defaultValue={row?.name} />
+                  <input name="name" maxLength={160} required value={name} onChange={e => setName(e.target.value)} />
                 </label>
                 <label className={s.fieldLabel}>
                   <span>曾用名或简称</span>
@@ -354,6 +349,9 @@ export function BuildingForm({
                   />
                 </label>
               </div>
+              {row && name.trim() && name.trim() !== row.name && <p role="status" className="mt-2 text-sm text-slate-600">
+                保存后，原名称「{row.name}」将自动加入曾用名，已有别名会保留。
+              </p>}
             </section>
           )}
 

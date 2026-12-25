@@ -1,84 +1,399 @@
-import * as React from 'react';
-import { useSystemConfig } from '@/src/lib/system-config/client';
-import { parseLeasePaste, pasteLabels, type PasteValue, type PasteField } from '../parseLeasePaste';
-import { searchLeaseCompanies } from '@/src/services/leaseCompanyLookupClient';
-import { Button } from '@/src/components/ui';
+'use client';
 
-type Props = {
+import * as React from 'react';
+import { ChevronDown, Loader2, ScanText } from 'lucide-react';
+import { Button } from '@/src/components/ui';
+import { useSystemConfig } from '@/src/lib/system-config/client';
+import {
+  displayValue,
+  fields,
+  invalidItem,
+  labels,
+  matchBuilding,
+  type DealItem,
+  type Field,
+} from '../dealExtraction';
+import { recognizeDeal } from '../recognizeDeal';
+
+type Review = Awaited<ReturnType<typeof recognizeDeal>>;
+type Props = Pick<Parameters<typeof recognizeDeal>[1], 'buildings' | 'dictionary'> & {
   text: string;
   setText: (value: string) => void;
-  buildings: Parameters<typeof parseLeasePaste>[1];
-  current: (field: PasteField) => string;
-  apply: (values: PasteValue[]) => void;
+  current: (field: Field) => string;
+  apply: (items: DealItem[]) => string | undefined;
 };
+const dependencies: Partial<Record<Field, Field[]>> = {
+  new_building: ['sub_market', 'district', 'building_grade', 'is_manual_building'],
+  old_address: ['old_sub_market', 'old_district', 'old_building_grade', 'is_manual_old_building', 'demand_type'],
+  industry: ['sub_industry'],
+  sub_industry: ['industry'],
+  demand_type: ['old_address', 'old_district', 'old_sub_market', 'old_building_grade', 'relocation_area_change'],
+  transaction_date: ['transaction_year', 'transaction_quarter'],
+  transaction_year: ['transaction_quarter', 'transaction_date'],
+  transaction_quarter: ['transaction_year', 'transaction_date'],
+  sub_market: ['new_building'],
+  district: ['new_building'],
+  building_grade: ['new_building'],
+  old_sub_market: ['old_address', 'demand_type'],
+  old_district: ['old_address', 'demand_type'],
+  old_building_grade: ['old_address', 'demand_type'],
+  relocation_area_change: ['demand_type'],
+  is_face_rent_estimated: ['face_rent'],
+  is_effective_rent_estimated: ['effective_rent'],
+};
+const control =
+  'min-h-9 rounded-md px-2 text-sm font-medium text-[#003e7e] hover:bg-blue-50 max-sm:min-h-11 pointer-coarse:min-h-11';
+const input =
+  'w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 py-2 text-sm focus:border-[#003e7e] focus:outline-none focus:ring-2 focus:ring-[#003e7e]/15 max-sm:text-base';
 
-export function LeasePasteEntry({ text, setText, buildings, current, apply }: Props) {
-  const { demand_types } = useSystemConfig().industry_dictionary;
-  const panel = React.useRef<HTMLDetailsElement>(null);
-  const resumePaste = React.useRef(Boolean(text));
-  React.useEffect(() => { if (resumePaste.current && panel.current) panel.current.open = true; }, []);
-  const [review, setReview] = React.useState<ReturnType<typeof parseLeasePaste> | null>(null);
-  const [selected, setSelected] = React.useState<PasteField[]>([]);
-  const reviewed = React.useRef(new Map<PasteField, string>());
-  const lookup = React.useRef<AbortController | null>(null);
-  const [matching, setMatching] = React.useState(false);
-  React.useEffect(() => () => lookup.current?.abort(), []);
-  const preview = async () => {
-    const next = parseLeasePaste(text, buildings, new Date(), demand_types);
-    const source = next.values.find(item => item.field === 'company');
-    const controller = new AbortController();
-    lookup.current?.abort(); lookup.current = controller;
-    if (source) {
-      setMatching(true);
-      const query = String(source.value);
-      try {
-        const result = await searchLeaseCompanies(query, AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]));
-        const matches = (result.suggestions ?? []).filter(item => item.company === query || item.matchedFullName === query || item.relation === 'same_company');
-        const names = [...new Set(matches.map(item => item.company))];
-        if (names.length === 1) { source.value = names[0]; source.display = names[0]; }
-        else if (names.length > 1 || result.suggestions?.length) next.notes.push('企业名称有相似项，暂保留原文，请核对。');
-      } catch { if (!controller.signal.aborted) next.notes.push('暂时无法核对企业库，企业名称沿用原文。'); }
-      if (controller.signal.aborted) return;
-      setMatching(false);
-    }
-    reviewed.current = new Map(next.values.map(item => [item.field, current(item.field)]));
-    setReview(next);
-    setSelected(next.values.filter(item => !current(item.field)).map(item => item.field));
+export function LeasePasteEntry({ text, setText, buildings, dictionary, current, apply }: Props) {
+  const { demand_types: demands } = useSystemConfig().industry_dictionary;
+  const context = { buildings, dictionary, demands };
+  const [open, setOpen] = React.useState(Boolean(text));
+  const [original, setOriginal] = React.useState(true);
+  const [review, setReview] = React.useState<Review | null>(null);
+  const [selected, setSelected] = React.useState<Field[]>([]);
+  const [filter, setFilter] = React.useState('全部');
+  const [message, setMessage] = React.useState('');
+  const [editing, setEditing] = React.useState<Field>();
+  const [pending, setPending] = React.useState(false);
+  const snapshot = React.useRef(new Map<Field, string>());
+  const job = React.useRef<AbortController | null>(null);
+  const area = React.useRef<HTMLTextAreaElement>(null);
+  React.useEffect(() => () => job.current?.abort(), []);
+  const cancel = () => {
+    job.current?.abort();
+    setPending(false);
   };
-  return <details ref={panel} className="border-b border-slate-200 bg-white px-4 py-2.5 text-sm sm:px-5">
-    <summary className="w-fit cursor-pointer font-medium text-[var(--cd-color-brand)]">粘贴成交信息</summary>
-    <div className="mt-2 space-y-2">
-      <label className="block text-xs text-slate-600" htmlFor="lease-paste-input">粘贴一条消息或一行成交数据，可附表头</label>
-      <textarea id="lease-paste-input" rows={3} maxLength={12000} value={text}
-        placeholder="企业：远景科技；楼宇：国贸中心；面积：1,200㎡"
-        onChange={e => { lookup.current?.abort(); setMatching(false); setText(e.target.value); setReview(null); }}
-        className="block w-full rounded-md border border-slate-300 p-2" />
-      {!review && <Button type="button" size="sm" variant="secondary" disabled={!text.trim() || matching} onClick={() => void preview()}>{matching ? '正在核对企业…' : '识别字段'}</Button>}
-      {review && <div className="space-y-2">
-        {review.values.length > 0 && <fieldset><legend className="mb-1 font-medium">核对后填入</legend>
-          {review.values.map(item => {
-            const old = current(item.field);
-            return <label key={item.field} className="flex items-start gap-2 border-b border-slate-100 py-1.5 text-xs leading-5">
-              <input type="checkbox" className="mt-1" checked={selected.includes(item.field)} onChange={e => setSelected(keys => e.target.checked ? [...keys, item.field] : keys.filter(k => k !== item.field))} />
-              <span className="w-16 shrink-0 text-slate-500">{pasteLabels[item.field]}</span>
-              <span className="min-w-0 break-words">{old && old !== item.display && <><del className="text-slate-500">{old}</del> → </>}{item.display}</span>
-            </label>;
-          })}
-        </fieldset>}
-        {review.notes.map(note => <p key={note} className="text-xs text-amber-800">{note}</p>)}
-        {!!review.values.length && <Button type="button" size="sm" disabled={!selected.length} onClick={() => {
-          const changed = selected.filter(field => reviewed.current.get(field) !== current(field));
-          if (changed.length) {
-            for (const field of changed) reviewed.current.set(field, current(field));
-            setSelected(fields => fields.filter(field => !changed.includes(field)));
-            const note = changed.map(field => pasteLabels[field]).join('、') + '刚在表单内修改，请重新核对。';
-            setReview({ ...review, notes: [...new Set([...review.notes, note])] });
-            return;
-          }
-          apply(review.values.filter(item => selected.includes(item.field)));
-          setText(''); setReview(null); if (panel.current) panel.current.open = false;
-        }}>填入所选字段</Button>}
-      </div>}
-    </div>
-  </details>;
+  const conflict = (item: DealItem) => !!current(item.field) && current(item.field) !== item.display;
+  const needs = (item: DealItem) => !!item.uncertainReason || item.confidence !== 'high' || conflict(item);
+  const toggle = (field: Field, on: boolean) =>
+    setSelected((list) => (on ? [...new Set([...list, field])] : list.filter((f) => f !== field)));
+  const preview = async () => {
+    cancel();
+    const controller = new AbortController();
+    job.current = controller;
+    snapshot.current = new Map(fields.map((f) => [f, current(f)]));
+    setPending(true);
+    setMessage('');
+    setEditing(undefined);
+    try {
+      const next = await recognizeDeal(text, context, controller.signal);
+      if (controller.signal.aborted) return;
+      next.values = next.values.filter((i) => !i.field.startsWith('is_manual'));
+      for (const row of next.values) {
+        const related = dependencies[row.field] ?? [];
+        if (
+          related.some((f) => !f.startsWith('is_manual') && f !== 'demand_type' && current(f)) &&
+          ['new_building', 'old_address'].includes(row.field) &&
+          current(row.field) !== row.display
+        )
+          row.uncertainReason = '采用后将同步更新子市场、区域和等级，请核对';
+      }
+      setSelected(
+        next.values.filter((i) => !needs(i) && !current(i.field) && !invalidItem(i, context)).map((i) => i.field),
+      );
+      setFilter(next.values.some(needs) ? '待核对' : '全部');
+      setOriginal(document.activeElement === area.current);
+      setReview(next);
+    } catch {
+      if (!controller.signal.aborted) setMessage('识别暂不可用，原文已保留，可继续手动填报。');
+    } finally {
+      if (!controller.signal.aborted) setPending(false);
+    }
+  };
+  const rows = review?.values ?? [];
+  const waiting = rows.filter((i) => needs(i) && !selected.includes(i.field));
+  function commit() {
+    const chosen = rows.filter((i) => selected.includes(i.field));
+    const changed = chosen.filter((i) =>
+      [i.field, ...(dependencies[i.field] ?? [])].some((f) => snapshot.current.get(f) !== current(f)),
+    );
+    if (changed.length) {
+      for (const { field } of changed)
+        for (const f of [field, ...(dependencies[field] ?? [])]) snapshot.current.set(f, current(f));
+      setSelected((list) => list.filter((f) => !changed.some((i) => i.field === f)));
+      setFilter('全部');
+      setMessage(changed.map((i) => labels[i.field]).join('、') + '刚在表单内修改，请重新核对。');
+      return;
+    }
+    const error = apply(chosen);
+    if (error) {
+      setFilter('全部');
+      setMessage(error);
+      return;
+    }
+    setText('');
+    setReview(null);
+    setOpen(false);
+    setMessage('');
+  }
+  const edit = (row: DealItem, value: DealItem['value'], unit = row.unit) => {
+    const updated = {
+      ...row,
+      value,
+      unit,
+      display: displayValue(row.field, value, unit),
+      confidence: 'medium' as const,
+      uncertainReason: '请确认修改后的值',
+    };
+    if (row.field === 'new_building' || row.field === 'old_address') {
+      const match = matchBuilding(String(value), buildings);
+      updated.buildingId = match.building?.name === value ? match.building.id : undefined;
+      if (!updated.buildingId) updated.uncertainReason = '将按手录楼宇填入';
+    }
+    setReview((prev) => prev && { ...prev, values: prev.values.map((i) => (i === row ? updated : i)) });
+    toggle(row.field, false);
+  };
+  return (
+    <section className="border-b border-slate-200 bg-white px-4 text-sm text-[#172033] sm:px-5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          cancel();
+          setOpen(!open);
+        }}
+        className="flex min-h-12 w-full items-center gap-2 py-2 text-left text-[#003e7e]"
+      >
+        <ScanText size={18} className="shrink-0" />
+        <span className="shrink-0 font-semibold">AI 成交识别</span>
+        <span className="text-xs text-slate-600 sm:text-sm">聊天消息、语音转写或表格</span>
+        <ChevronDown size={16} className={'ml-auto shrink-0 transition-transform ' + (open ? 'rotate-180' : '')} />
+      </button>
+      {open && (
+        <div className="space-y-3 pb-4">
+          {review && (
+            <button
+              type="button"
+              className={control}
+              aria-expanded={original}
+              onClick={() => setOriginal(!original)}
+            >
+              查看原文{' '}
+              <ChevronDown size={15} className={'inline transition-transform ' + (original ? 'rotate-180' : '')} />
+            </button>
+          )}
+          <textarea
+            ref={area}
+            hidden={!!review && !original}
+            rows={3}
+            maxLength={12000}
+            value={text}
+            aria-label="粘贴一条消息或一行成交数据，可附表头"
+            className={input}
+            placeholder="企业：远景科技；楼宇：国贸中心；面积：1,200㎡"
+            onChange={(e) => {
+              cancel();
+              setReview(null);
+              setText(e.target.value);
+              setMessage('');
+            }}
+          />
+          {!review && (
+            <div className="flex items-center gap-2">
+              <Button type="button" disabled={!text.trim() || pending} onClick={() => void preview()}>
+                {pending ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    正在识别…
+                  </>
+                ) : (
+                  '开始识别'
+                )}
+              </Button>
+              {pending && (
+                <button type="button" className={control} onClick={cancel}>
+                  取消
+                </button>
+              )}
+            </div>
+          )}
+          {review && (
+            <>
+              <p role="status" className="font-medium">
+                {review.fallback ? '本地规则' : 'AI 识别'} · {rows.length} 项　待核对 {waiting.length} 项
+              </p>
+              {review.fallback && (
+                <p className="text-sm text-slate-600">AI 识别暂不可用，已切换本地规则解析，也可继续手动填报。</p>
+              )}
+              {review.notes.map((note) => (
+                <p key={note} className="text-amber-900">
+                  {note}
+                </p>
+              ))}
+              {!!rows.length && (
+                <>
+                  <div className="grid grid-cols-3 rounded-md bg-[#f5f7fa] p-1">
+                    {['待核对', '可填入', '全部'].map((f) => (
+                      <button
+                        type="button"
+                        key={f}
+                        aria-pressed={filter === f}
+                        className={control + (filter === f ? ' bg-white shadow-sm' : '')}
+                        onClick={() => setFilter(f)}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                  <fieldset
+                    className="max-h-[42dvh] min-w-0 overflow-y-auto overscroll-contain"
+                    aria-label="核对后填入"
+                  >
+                    {rows
+                      .filter(
+                        (i) =>
+                          filter === '全部' ||
+                          (filter === '待核对' ? needs(i) : !needs(i) || selected.includes(i.field)),
+                      )
+                      .map((row) => {
+                        const { field, display, sourceSnippet, uncertainReason } = row;
+                        const active = selected.includes(field);
+                        const old = current(field);
+                        const invalid = invalidItem(row, context);
+                        return (
+                          <div
+                            key={field}
+                            className={
+                              'border-b border-slate-100 px-2 py-2 ' + (needs(row) && !active ? 'bg-amber-50' : '')
+                            }
+                          >
+                            <div className="flex items-center gap-2">
+                              <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={active}
+                                  disabled={invalid}
+                                  onChange={(e) => toggle(field, e.target.checked)}
+                                  className="size-4 shrink-0 accent-[#003e7e]"
+                                />
+                                <span className="w-20 shrink-0 text-slate-600">{labels[field]}</span>
+                                <span className="min-w-0 break-words font-medium tabular-nums">
+                                  {conflict(row) && <span className="text-slate-600">当前 {old} → 建议 </span>}
+                                  {display}
+                                </span>
+                              </label>
+                              <button
+                                type="button"
+                                className={control}
+                                onClick={() => setEditing(editing === field ? undefined : field)}
+                              >
+                                {editing === field ? '收起' : '修改'}
+                              </button>
+                            </div>
+                            {editing === field && (
+                              <div className="flex gap-2">
+                                {typeof row.value === 'boolean' ? (
+                                  <select
+                                    className={input}
+                                    aria-label={labels[field]}
+                                    value={String(row.value)}
+                                    onChange={(e) => edit(row, e.target.value === 'true')}
+                                  >
+                                    <option value="true">是</option>
+                                    <option value="false">否</option>
+                                  </select>
+                                ) : (
+                                  <input
+                                    className={input}
+                                    type={
+                                      field === 'transaction_date'
+                                        ? 'date'
+                                        : typeof row.value === 'number'
+                                          ? 'number'
+                                          : 'text'
+                                    }
+                                    aria-label={labels[field]}
+                                    value={Number.isNaN(row.value) ? '' : row.value}
+                                    onChange={(e) =>
+                                      edit(
+                                        row,
+                                        typeof row.value === 'number' ? e.target.valueAsNumber : e.target.value,
+                                      )
+                                    }
+                                  />
+                                )}
+                                {row.unit && (
+                                  <select
+                                    aria-label="租金单位"
+                                    className="shrink-0"
+                                    value={row.unit}
+                                    onChange={(e) =>
+                                      edit(row, row.value, e.target.value === 'daily' ? 'daily' : 'monthly')
+                                    }
+                                  >
+                                    <option value="daily">日租</option>
+                                    <option value="monthly">月租</option>
+                                  </select>
+                                )}
+                              </div>
+                            )}
+                            {(needs(row) || editing === field) && (
+                              <div className="ml-6 space-y-1">
+                                <p className="break-words text-xs text-slate-600">
+                                  原文 · {sourceSnippet.slice(0, 140)}
+                                </p>
+                                {uncertainReason && <p className="text-sm text-amber-900">{uncertainReason}</p>}
+                                {invalid && <p className="text-rose-700">请修改为有效的{labels[field]}</p>}
+                                {conflict(row) && (
+                                  <button
+                                    type="button"
+                                    className={control + ' aria-pressed:bg-blue-100'}
+                                    aria-pressed={!active}
+                                    onClick={() => toggle(field, false)}
+                                  >
+                                    保留
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={invalid}
+                                  className={control + ' aria-pressed:bg-blue-100 disabled:opacity-50'}
+                                  aria-pressed={active}
+                                  onClick={() => {
+                                    toggle(field, true);
+                                    setEditing(undefined);
+                                  }}
+                                >
+                                  {conflict(row) ? '覆盖' : active ? '已确认' : '确认采用'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    {filter === '待核对' && !rows.some(needs) && <p className="py-3">暂无待核对项</p>}
+                  </fieldset>
+                </>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  className={control}
+                  type="button"
+                  onClick={() => {
+                    setReview(null);
+                    setMessage('');
+                    setOriginal(true);
+                  }}
+                >
+                  重新识别
+                </button>
+                {!!rows.length && (
+                  <Button type="button" disabled={!selected.length} onClick={commit}>
+                    填入所选 {selected.length} 项
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+          {message && (
+            <p role="alert" className="text-amber-900">
+              {message}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }

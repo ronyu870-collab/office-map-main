@@ -110,14 +110,15 @@ describe('leaseTransactionSubmitService', () => {
      * 测试成功提交有效数据
      * Validates: Requirements 3.1, 3.2, 3.3
      */
-    it('should successfully submit a valid transaction', async () => {
+    it.each([[2023,'Q2'],[2024,'2024Q1'],[2024,'Q4'],[2025,'Q1']] as const)('persists %i %s as separate year and quarter', async (year, quarter) => {
       const mockInsertedData = {
         id: 'uuid-new',
         company: '测试公司',
         new_building: '测试楼宇',
-        transaction_date: '2024-03-15',
-        transaction_year: 2024,
-        transaction_quarter: '2024Q1',
+        transaction_date: null,
+        is_manual_building:true, is_manual_old_building:true, is_face_rent_estimated:true, is_effective_rent_estimated:true,
+        transaction_year: year,
+        transaction_quarter: quarter,
         submitter_id: 'user-123',
         submitter_name: '测试用户',
         created_at: '2024-03-15T10:00:00Z',
@@ -140,15 +141,17 @@ describe('leaseTransactionSubmitService', () => {
       const transaction: LeaseTransaction = {
         company: '测试公司',
         new_building: '测试楼宇',
-        transaction_date: '2024-03-15',
-        transaction_year: 2024,
-        transaction_quarter: '2024Q1',
+        transaction_date: null,
+        is_manual_building:true, is_manual_old_building:true, is_face_rent_estimated:true, is_effective_rent_estimated:true,
+        transaction_year: year,
+        transaction_quarter: quarter,
         submitter_id: 'user-123',
         submitter_name: '测试用户',
       };
 
       const result = await submitTransaction(transaction);
 
+      expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({is_manual_building:true,is_manual_old_building:true,is_face_rent_estimated:true,is_effective_rent_estimated:true,transaction_year: year, transaction_quarter: quarter.slice(-2)}));
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
       expect(result.data?.id).toBe('uuid-new');
@@ -225,6 +228,42 @@ describe('leaseTransactionSubmitService', () => {
 
       expect(result.success).toBe(true);
       expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({ transaction_date: null }));
+    });
+
+    it('falls back cleanly when is_manual_building columns are not yet in the PostgREST schema cache', async () => {
+      const mockInsert = vi.fn()
+        .mockReturnValueOnce({
+          select: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue({
+              data: null,
+              error: { code: 'PGRST204', message: "Could not find the 'is_manual_building' column of 'lease_transactions' in the schema cache" },
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          select: vi.fn().mockReturnValue({
+            single: vi.fn().mockResolvedValue({
+              data: { id: 'uuid-fallback' },
+              error: null,
+            }),
+          }),
+        });
+      mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
+
+      const result = await submitTransaction({
+        company: '测试公司',
+        new_building: '测试楼宇',
+        transaction_year: 2026,
+        transaction_quarter: 'Q4',
+        is_manual_building: true,
+        submitter_id: 'user-123',
+        submitter_name: '测试用户',
+      } as LeaseTransaction);
+
+      expect(result.success).toBe(true);
+      expect(mockInsert).toHaveBeenCalledTimes(2);
+      expect(mockInsert.mock.calls[1][0]).not.toHaveProperty('is_manual_building');
+      expect(mockInsert.mock.calls[1][0]).not.toHaveProperty('is_manual_old_building');
     });
 
     /**
@@ -566,9 +605,37 @@ describe('leaseTransactionSubmitService', () => {
     },'manager',stored.updated_at);
     expect(adminRequest).toHaveBeenCalledWith('lease-submission/revise',{
       p_source_id:'v1',p_expected_updated_at:stored.updated_at,p_reason:'面积复核',
-      p_patch:{area_sqm:456,transaction_date:'2026-10-15'},p_request_id:expect.any(String),
+      p_patch:{area_sqm:456,transaction_date:'2026-10-15',is_manual_building:true},p_request_id:expect.any(String),
     },'manager');
     expect(result).toMatchObject({success:true,data:{id:'v2',version_no:2,submitter_id:'reporter',modified_by:'manager'}});
+  });
+
+  it('普通用户修订遇到旧版数据库 INVALID_LEASE_PATCH 时剥离手工楼宇标记后重试', async () => {
+    const stored = { id: 'v1', submitter_id: 'user-123', updated_at: '2026-12-15T01:00:00Z' };
+    vi.mocked(supabase.auth.getSession).mockResolvedValue({
+      data: { session: { user: { id: 'user-123' } } },
+      error: null,
+    } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
+    const query = (data: unknown) => ({ select: () => ({ eq: () => ({ single: async () => ({ data, error: null }) }) }) });
+    mockedSupabase.from = vi.fn().mockReturnValueOnce(query({ role: 'broker' })).mockReturnValueOnce(query(stored));
+    const rpcSpy = vi.fn()
+      .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'INVALID_LEASE_PATCH' } })
+      .mockResolvedValueOnce({ data: { ...stored, id: 'v2', lease_term_months: 4 }, error: null });
+    mockedSupabase.rpc = rpcSpy;
+
+    const result = await updateTransaction(stored.id, {
+      lease_term_months: 4,
+      is_manual_building: false,
+      is_manual_old_building: false,
+    }, 'user-123', stored.updated_at);
+
+    expect(result.success).toBe(true);
+    expect(result.data?.id).toBe('v2');
+    expect(rpcSpy).toHaveBeenCalledTimes(2);
+    expect(rpcSpy).toHaveBeenNthCalledWith(2, 'revise_lease_transaction_v1', expect.objectContaining({
+      p_source_id: 'v1',
+      p_patch: { lease_term_months: 4 },
+    }));
   });
 
   describe('updateTransaction date preservation', () => {

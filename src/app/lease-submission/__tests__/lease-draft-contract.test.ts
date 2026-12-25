@@ -23,7 +23,7 @@ describe('租赁成交云端草稿闭环', () => {
     expect(form).toContain('getLeaseTransactionDraft(userId)');
     expect(form).toContain('createInitializedRef.current');
     expect(form).toContain('reset({ ...DEFAULTS, ...(record.draft.values as Partial<LeaseTransactionFormData>) });');
-    expect(form).toContain("setSubmitMessage('已恢复上次云端草稿')");
+    expect(form).toContain("record === local ? 'localCopy' : 'cloudCopy'");
   });
 
   it('正式提交成功后清理云端草稿，避免下一笔误恢复旧数据', () => {

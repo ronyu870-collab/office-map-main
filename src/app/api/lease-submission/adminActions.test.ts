@@ -30,7 +30,7 @@ it.each([revise,voidRecord,restore,versions,override])('拒绝模拟身份、普
   expect(rpc).toHaveBeenCalledOnce()
 })
 it('拒绝空白作废原因、身份注入和未确认回执',async()=>{
-  for (const p_patch of [{},{modified_by:id},{area_sqm:'-1'},{area_sqm:-1}]) {
+  for (const p_patch of [{},{modified_by:id},{area_sqm:'-1'},{area_sqm:-1},{transaction_year:1999},{transaction_year:2051},{transaction_quarter:'Q5'}]) {
     expect((await revise(req({p_request_id:'key',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',p_patch}))).status).toBe(400)
   }
   expect((await voidRecord(req({p_id:id,p_reason:'  ',p_request_id:'key'}))).status).toBe(400)
@@ -60,4 +60,28 @@ it('使用同一登录客户端调用五个受保护的 RPC',async()=>{
   }
   expect((await versions(req())).status).toBe(200)
   expect(rpc).toHaveBeenLastCalledWith('admin_lease_versions_v1',{p_family_id:null,p_source_id:null,p_voided:true})
+})
+
+it.each([[2000,'Q1'],[2023,'Q2'],[2024,'Q4'],[2025,'Q1'],[2050,'Q4']] as const)('历史成交修订完整传递 %i %s', async (transaction_year,transaction_quarter)=>{
+  const payload={p_request_id:'period',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',p_patch:{transaction_year,transaction_quarter}}
+  expect((await revise(req(payload))).status).toBe(200)
+  expect(rpc).toHaveBeenCalledWith('revise_lease_transaction_v1',payload)
+})
+
+it('数据库尚未应用手工楼宇标记迁移时，自动剥离新字段后重试修订', async () => {
+  rpc
+    .mockResolvedValueOnce({ data: permissionFixture() })
+    .mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'INVALID_LEASE_PATCH' } })
+    .mockResolvedValueOnce({ data: { id, record_status: 'active' }, error: null })
+  const payload = {
+    p_request_id: 'legacy-fallback',
+    p_source_id: id,
+    p_expected_updated_at: '2026-12-10T10:00:00Z',
+    p_patch: { lease_term_months: 4, is_manual_building: false, is_manual_old_building: false },
+  }
+  expect((await revise(req(payload))).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('revise_lease_transaction_v1', {
+    ...payload,
+    p_patch: { lease_term_months: 4 },
+  })
 })

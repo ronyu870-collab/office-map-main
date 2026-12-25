@@ -11,9 +11,9 @@ export const WorkspacePanelContext = React.createContext<{
 } | null>(null);
 
 /** Shared navigation belongs in the content title group, never in another toolbar above it. */
-export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, closeLabel, actions, primaryAction, titleId, titleRef, expandLabel, titleHidden, directModeToggle = false }: {
+export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, closeLabel, actions, primaryAction, titleId, titleRef, expandLabel, titleHidden, inlineActions = false, directModeToggle = false }: {
   title: React.ReactNode; subtitle?: React.ReactNode; metadata?: React.ReactNode; onClose: () => void; closeLabel: string;
-  actions?: React.ReactNode; primaryAction?: React.ReactNode; titleId?: string; titleRef?: React.Ref<HTMLHeadingElement>; expandLabel?: string; titleHidden?: boolean; directModeToggle?: boolean;
+  actions?: React.ReactNode; primaryAction?: React.ReactNode; titleId?: string; titleRef?: React.Ref<HTMLHeadingElement>; expandLabel?: string; titleHidden?: boolean; inlineActions?: boolean; directModeToggle?: boolean;
 }) {
   const context = React.useContext(WorkspacePanelContext);
   const [expandedTitle, setExpandedTitle] = React.useState<string | null>(null);
@@ -22,6 +22,8 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
   const inlineSubtitle = context?.compact && typeof title === 'string' && title.length <= 12 && typeof subtitle === 'string' && subtitle.length <= 12;
   const restore = () => context?.restore ? context.restore() : context?.setMode('compact');
   const fullscreen = context?.mode === 'full';
+  const readingToggle = context?.compact && (!directModeToggle || !fullscreen) ? <button type="button" aria-pressed={context.mode === 'reading'}
+    onClick={() => context.setMode(context.mode === 'reading' ? 'compact' : 'reading')}>{context.mode === 'reading' ? '收起为摘要' : '展开到阅读高度'}</button> : null;
   return <header className="workspace-panel-header">
     <div className="workspace-panel-title-row">
       {context?.backLabel ? <IconButton variant="ghost" size="sm" className="workspace-icon" onClick={context.onBack}
@@ -33,10 +35,9 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
         </button> : inlineSubtitle ? <span className="workspace-heading-inline"><span>{title}</span><span className="workspace-heading-meta">{subtitle}</span></span> : title}
       </h2>
       {primaryAction}
-      {context?.compact && (!directModeToggle || !fullscreen || actions) ? <MapDisclosure width={264} active={context.active !== false} actionMenu className="workspace-mobile-tools" label={<><MoreHorizontal size={16} aria-hidden="true" /><span className="sr-only">工作区操作</span></>}>
+      {context?.compact && !inlineActions && (!directModeToggle || !fullscreen || actions) ? <MapDisclosure width={264} active={context.active !== false} actionMenu className="workspace-mobile-tools" label={<><MoreHorizontal size={16} aria-hidden="true" /><span className="sr-only">工作区操作</span></>}>
         <div className="workspace-mobile-tool-options">
-          {(!directModeToggle || !fullscreen) && <button type="button" aria-pressed={context.mode === 'reading'}
-            onClick={() => context.setMode(context.mode === 'reading' ? 'compact' : 'reading')}>{context.mode === 'reading' ? '收起为摘要' : '展开到阅读高度'}</button>}
+          {readingToggle}
           {!directModeToggle && <button type="button" onClick={() => fullscreen ? restore() : context.setMode('full')}>{fullscreen ? '返回地图分屏' : expandLabel ?? '全屏阅读工作区'}</button>}
           {React.Children.map(actions, child => {
             if (!React.isValidElement<{ children?: React.ReactNode; 'aria-label'?: string }>(child)) return child;
@@ -55,7 +56,9 @@ export function WorkspacePanelHeader({ title, subtitle, metadata, onClose, close
         <IconButton variant="ghost" size="sm" className="workspace-icon" label={closeLabel} onClick={onClose}><X size={16} aria-hidden="true" /></IconButton>
       </div>
     </div>
-    {subtitle && !inlineSubtitle ? <p className="workspace-panel-subtitle">{subtitle}</p> : null}
+    {(subtitle && !inlineSubtitle) || (context?.compact && inlineActions && (actions || readingToggle)) ? <p className="workspace-panel-subtitle">
+      {!inlineSubtitle && subtitle}{context?.compact && inlineActions ? <span className="workspace-panel-subtitle-actions">{actions}{readingToggle}</span> : null}
+    </p> : null}
     {metadata != null ? <div className="workspace-panel-metadata">{metadata}</div> : null}
   </header>;
 }

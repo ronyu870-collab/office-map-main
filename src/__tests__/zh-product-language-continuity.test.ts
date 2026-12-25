@@ -81,7 +81,7 @@ describe('Product language continuity', () => {
   it('preserves Q1-Q4 as the professional quarter notation', () => {
     const periodModel = source('src/app/lease-submission/leaseEntryModel.ts');
     const schema = source('src/app/lease-submission/schemas/leaseTransactionSchema.ts');
-    expect(periodModel).toContain('quarters.push(`Q${quarter}`)');
+    expect(periodModel).toContain("['Q1', 'Q2', 'Q3', 'Q4']");
     expect(schema).toContain(".regex(/^Q[1-4]$/");
   });
 

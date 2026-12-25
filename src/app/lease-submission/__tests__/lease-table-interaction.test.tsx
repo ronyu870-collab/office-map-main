@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
+import { LeaseColumnMenu } from '../components/LeaseColumnMenu';
 import { SubmissionDetailTable } from '../components/SubmissionDetailTable';
 
 vi.mock('@/src/components/demo', () => ({ MaskedCell: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
@@ -274,3 +275,62 @@ describe('成交汇总交互', () => {
   });
 });
 
+
+it('keeps counts across option searches, traps tab and combines keyword with a long selection', async () => {
+  const user = userEvent.setup();
+  const company = '艾尔环球商务服务（北京）有限公司';
+  const options = Array.from({length: 61}, (_, i) => {
+    const label = i ? '甲公司' + i : company;
+    return {label, value:label};
+  });
+  const onFilter = vi.fn();
+  const onSort = vi.fn();
+  function Harness() {
+    const [open, setOpen] = React.useState(false);
+    return <LeaseColumnMenu columnKey="company" open={open} onOpenChange={setOpen} options={options}
+      sort={{key:'company',direction:'asc'}} onSort={onSort} onFilter={onFilter} />;
+  }
+  render(<Harness />);
+  const trigger = screen.getByRole('button', {name:'公司名称筛选和排序'});
+  await user.click(trigger);
+  const menu = within(screen.getByRole('dialog'));
+  expect(menu.getByText('已选 61 / 61')).toBeVisible();
+  expect(menu.getByRole('button',{name:'升序'})).toHaveAttribute('aria-pressed','true');
+  const apply = menu.getByRole('button',{name:'应用筛选'});
+  apply.focus();
+  await user.tab();
+  expect(menu.getByRole('button',{name:'关闭筛选菜单'})).toHaveFocus();
+  await user.tab({shift:true});
+  expect(apply).toHaveFocus();
+  await user.type(menu.getByRole('textbox'), '商务');
+  await user.click(menu.getByRole('button',{name:'取消全选'}));
+  await user.type(menu.getByRole('searchbox'), '环球');
+  await user.click(menu.getByRole('checkbox',{name:company}));
+  expect(menu.getByText('已选 1 / 61')).toBeVisible();
+  expect(apply).toHaveTextContent('应用筛选 · 2');
+  await user.click(apply);
+  expect(onFilter).toHaveBeenCalledWith({search:'商务',values:[company]});
+  expect(trigger).toHaveFocus();
+  await user.click(trigger);
+  await user.click(screen.getByRole('button',{name:'降序'}));
+  expect(onSort).toHaveBeenCalledWith({key:'company',direction:'desc'});
+  await user.click(trigger);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each([2560,1920,1440,390])('keeps the menu inside a %i px viewport and adapts when the keyboard opens', width => {
+  vi.stubGlobal('innerWidth',width);
+  vi.stubGlobal('innerHeight',844);
+  try {
+    render(<LeaseColumnMenu columnKey="company" open onOpenChange={vi.fn()} options={[]}
+      sort={null} onSort={vi.fn()} onFilter={vi.fn()} />);
+    const dialog = screen.getByRole('dialog');
+    expect(parseFloat(dialog.style.left) + parseFloat(dialog.style.width)).toBeLessThanOrEqual(width - 8);
+    expect(dialog).not.toHaveAttribute('data-short');
+    vi.stubGlobal('innerHeight',340);
+    fireEvent(window,new Event('resize'));
+    expect(dialog).toHaveAttribute('data-short','true');
+    expect(parseFloat(dialog.style.top) + parseFloat(dialog.style.maxHeight)).toBeLessThanOrEqual(332);
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -22,31 +22,26 @@ export function matchesLeasePeriod(date?: string | null, year?: number | null, q
     && parsed.getUTCFullYear() === year && 'Q' + (Math.floor(parsed.getUTCMonth()/3) + 1) === quarter;
 }
 
-export function getAvailableLeasePeriods(now: Date, selectedYear?: number,
-  original?: Pick<LeaseTransaction,'transaction_year' | 'transaction_quarter'>) {
-  const currentYear = now.getFullYear();
-  const currentQuarter = Math.ceil((now.getMonth() + 1) / 3);
-  const currentIndex = (currentYear - 2020) * 4 + currentQuarter;
-  const minIndex = currentIndex - 1;
-  const maxIndex = currentIndex;
-  const minYear = 2020 + Math.floor((minIndex - 1) / 4);
-  const maxYear = 2020 + Math.floor((maxIndex - 1) / 4);
-  const years: number[] = [];
-  for (let year = minYear; year <= maxYear; year += 1) years.push(year);
+export const FIRST_LEASE_YEAR = 2000;
+export const LAST_LEASE_YEAR = 2050;
+const allYears = Array.from({ length: LAST_LEASE_YEAR - FIRST_LEASE_YEAR + 1 }, (_, i) => FIRST_LEASE_YEAR + i);
+const quarters = ['Q1', 'Q2', 'Q3', 'Q4'];
 
-  const quarters: string[] = [];
-  if (selectedYear) {
-    for (let quarter = 1; quarter <= 4; quarter += 1) {
-      const index = (selectedYear - 2020) * 4 + quarter;
-      if (index >= minIndex && index <= maxIndex) quarters.push(`Q${quarter}`);
-    }
-  }
-  if (original && Number.isInteger(original.transaction_year) && /^Q[1-4]$/.test(original.transaction_quarter)) {
-    if (!years.includes(original.transaction_year)) years.push(original.transaction_year);
-    if (selectedYear === original.transaction_year && !quarters.includes(original.transaction_quarter))
-      quarters.push(original.transaction_quarter);
-  }
-  return { years: years.sort((a,b) => a-b), quarters: quarters.sort() };
+export function isLeaseYear(year: number) {
+  return Number.isInteger(year) && year >= FIRST_LEASE_YEAR && year <= LAST_LEASE_YEAR;
+}
+
+export function currentLeasePeriod(now = new Date()) {
+  return { transaction_year: now.getFullYear(), transaction_quarter: 'Q' + (Math.floor(now.getMonth() / 3) + 1) };
+}
+
+export function getAvailableLeasePeriods(now: Date, selectedYear = now.getFullYear()) {
+  const current = now.getFullYear();
+  const years = [
+    ...allYears.filter(year => year <= current).reverse(),
+    ...allYears.filter(year => year > current),
+  ];
+  return { years, quarters: isLeaseYear(selectedYear) ? quarters : [] };
 }
 
 export function mapLeaseRecordToFormDefaults(record: LeaseTransaction): Partial<LeaseTransactionFormData> {

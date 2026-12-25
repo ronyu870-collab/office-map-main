@@ -1,4 +1,4 @@
-import { matchesLeasePeriod } from '@/src/app/lease-submission/leaseEntryModel'
+import { FIRST_LEASE_YEAR, LAST_LEASE_YEAR, matchesLeasePeriod } from '@/src/app/lease-submission/leaseEntryModel'
 import { z } from 'zod'
 import { managementClient } from '@/src/app/api/admin/managementAccess'
 import { mutationResult, unavailable } from '@/src/app/api/lease-submission/adminResult'
@@ -11,8 +11,9 @@ const patch = z.strictObject({
   old_address:text, old_sub_market:text, old_building_grade:text, relocation_area_change:text, floor:text,
   old_district:text, remarks:text, area_sqm:numeric, face_rent:numeric, lease_term_months:numeric,
   fit_out_months:numeric, rent_free_months:numeric, effective_rent:numeric,
-  transaction_date:z.iso.date().nullable(), transaction_year:z.int().nullable(),
+  transaction_date:z.iso.date().nullable(), transaction_year:z.int().min(FIRST_LEASE_YEAR).max(LAST_LEASE_YEAR).nullable(),
   transaction_quarter:z.enum(['Q1','Q2','Q3','Q4']).nullable(),
+  is_manual_building:z.boolean(), is_manual_old_building:z.boolean(),
   is_face_rent_estimated:z.boolean().nullable(), is_effective_rent_estimated:z.boolean().nullable(),
 }).partial().refine(value=>Object.keys(value).length>0)
 
@@ -33,7 +34,15 @@ export async function POST(request:Request) {
     if (fields.transaction_date && fields.transaction_year !== undefined && fields.transaction_quarter !== undefined &&
       !matchesLeasePeriod(fields.transaction_date,fields.transaction_year,fields.transaction_quarter))
       return Response.json({error:'成交日期须落在所选年份和季度内'},{status:400})
-    const {data,error}=await client.rpc('revise_lease_transaction_v1', input.data)
+    let {data,error}=await client.rpc('revise_lease_transaction_v1', input.data)
+    if (error?.message?.includes('INVALID_LEASE_PATCH') && ('is_manual_building' in fields || 'is_manual_old_building' in fields)) {
+      const legacyPatch = { ...fields }
+      delete legacyPatch.is_manual_building
+      delete legacyPatch.is_manual_old_building
+      if (Object.keys(legacyPatch).length > 0) {
+        ({data,error}=await client.rpc('revise_lease_transaction_v1', { ...input.data, p_patch: legacyPatch }))
+      }
+    }
     return mutationResult(data,error,'revise')
   } catch { return unavailable() }
 }

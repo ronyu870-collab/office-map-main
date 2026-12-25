@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
-import { matchesLeasePeriod, dbGradeToFormGrade, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from './leaseEntryModel';
+import { currentLeasePeriod, matchesLeasePeriod, dbGradeToFormGrade, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from './leaseEntryModel';
 
-it('保留历史记录原季度，其他年份不放宽，并按自然季度检查成交日期', () => {
+it('允许补录所有有效年份和季度，仍按自然季度检查成交日期', () => {
   const now = new Date(2026,11,15);
-  const original = {transaction_year:2026, transaction_quarter:'Q2'};
-  expect(getAvailableLeasePeriods(now,2026,original).quarters).toEqual(['Q2','Q3','Q4']);
-  expect(getAvailableLeasePeriods(now,2023,{...original,transaction_year:2023})).toEqual({years:[2023,2026],quarters:['Q2']});
+  const periods = getAvailableLeasePeriods(now);
+  expect(periods.years).toEqual([
+    ...Array.from({ length: 27 }, (_, i) => 2026 - i),
+    ...Array.from({ length: 24 }, (_, i) => 2027 + i),
+  ]);
+  expect(getAvailableLeasePeriods(new Date(2027, 0, 1), 2024).years.slice(0, 4)).toEqual([2027, 2026, 2025, 2024]);
+  expect(getAvailableLeasePeriods(new Date(2000, 0, 1)).years[0]).toBe(2000);
+  expect(getAvailableLeasePeriods(new Date(2050, 11, 31)).years.at(-1)).toBe(2000);
+  for (const year of periods.years) expect(getAvailableLeasePeriods(now, year).quarters).toEqual(['Q1','Q2','Q3','Q4']);
+  for (const year of [1999, 2051, 2024.5]) expect(getAvailableLeasePeriods(now, year).quarters).toEqual([]);
   expect(matchesLeasePeriod('2026-04-01',2026,'Q2')).toBe(true);
   expect(matchesLeasePeriod('2026-07-01',2026,'Q2')).toBe(false);
   expect(matchesLeasePeriod('2026-04-31',2026,'Q2')).toBe(false);
@@ -56,9 +63,9 @@ describe('lease entry model', () => {
     expect(defaults.remarks).toBe('Existing note');
   });
 
-  it('keeps the current + previous quarter window including year rollover', () => {
-    expect(getAvailableLeasePeriods(new Date('2026-01-15T00:00:00Z'), 2025)).toEqual({ years: [2025, 2026], quarters: ['Q4'] });
-    expect(getAvailableLeasePeriods(new Date('2026-01-15T00:00:00Z'), 2026)).toEqual({ years: [2025, 2026], quarters: ['Q1'] });
+  it('defaults a new entry to the current calendar quarter across year rollover', () => {
+    expect(currentLeasePeriod(new Date(2025,11,31))).toEqual({transaction_year:2025, transaction_quarter:'Q4'});
+    expect(currentLeasePeriod(new Date(2026,0,1))).toEqual({transaction_year:2026, transaction_quarter:'Q1'});
   });
 
   it('maps database building grades to the form vocabulary', () => {

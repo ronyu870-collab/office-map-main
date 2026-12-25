@@ -172,7 +172,8 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     const selected = index;
     const image = images[selected];
     for (const item of images) item.hidden = item !== image || !loaded.has(selected);
-    caption.textContent = photos[selected].caption;
+    caption.textContent = photos[selected].caption.trim();
+    caption.hidden = !caption.textContent;
     showSource(selected);
     if (counter) counter.textContent = `${selected + 1} / ${images.length}`;
     previous?.setAttribute('aria-disabled', String(selected === 0));
@@ -261,11 +262,14 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
       (enlarge.hidden ? (!retry.hidden ? retry : (next ?? trigger)) : enlarge).focus();
     }
   };
+  const setOpen = (open: boolean) => {
+    gallery.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+  };
   const close = () => {
     closeViewer(false);
-    gallery.hidden = true;
+    setOpen(false);
     remember();
-    trigger.setAttribute('aria-expanded', 'false');
     cancel();
   };
   const move = (direction: number) => {
@@ -280,9 +284,8 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   trigger.addEventListener('click', event => {
     event.stopPropagation();
     if (gallery.hidden) {
-      gallery.hidden = false;
+      setOpen(true);
       remember();
-      trigger.setAttribute('aria-expanded', 'true');
       const summary = gallery.closest('.building-popup__summary');
       if (summary) summary.scrollTop = 0;
       const trendBody = gallery.closest('[data-trend-open] .building-popup__body');
@@ -375,7 +378,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
       trigger.focus();
     } else move(event.key === 'ArrowLeft' ? -1 : 1);
   }, eventOptions);
-  if (reading?.initial?.open) { gallery.hidden = false; trigger.setAttribute('aria-expanded', 'true'); show(); }
+  if (reading?.initial?.open) { setOpen(true); show(); }
   return () => {
     closeViewer(false);
     listeners.abort();

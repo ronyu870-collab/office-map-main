@@ -14,7 +14,7 @@ it('recognizes self-describing cells of a single row without guessing a bare amo
   expect(result.values.map(v => v.field).sort()).toEqual(['area_sqm','company','demand_type','new_building']);
 });
 it('holds back ambiguous buildings, month/day, competing areas, forbidden quarters and multiple records', () => {
-  const result = parseLeasePaste('京华中心、国贸广场；面积：1000㎡；面积：2000㎡；表面租金：8；2020Q1', buildings, now);
+  const result = parseLeasePaste('京华中心、国贸广场；面积：1000㎡；面积：2000㎡；表面租金：8；2051Q1', buildings, now);
   expect(result.values).toEqual([]);
   expect(result.notes).toHaveLength(4);
   expect(parseLeasePaste('企业\t面积\n甲\t100\n乙\t200', buildings).values).toEqual([]);

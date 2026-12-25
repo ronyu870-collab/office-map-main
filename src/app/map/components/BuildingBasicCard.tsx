@@ -46,7 +46,7 @@ export const BuildingBasicCard = React.memo<BuildingBasicCardProps>(({ building,
     </header>
     <section className="workspace-card-metrics" aria-label={future ? '规划指标' : '经营指标'}>
       {!future ? <p className="workspace-period">{values.period ? `${values.period} 指标` : '暂无季度指标'}</p> : null}
-      <dl className="workspace-building-metrics">
+      <dl className="workspace-card-kpis">
         {future ? <div className="workspace-rent-metric"><dt>规划总体量</dt><dd>{format(values.area,0)}<span>㎡</span></dd></div> : <>
           <div className="workspace-rent-metric"><dt>净有效租金</dt><dd>{format(values.rent)}<span>元/㎡/月</span></dd></div>
           <div><dt>空置率</dt><dd>{vacancy===null ? '—' : vacancy.toFixed(1)+'%'}</dd></div>
@@ -55,15 +55,15 @@ export const BuildingBasicCard = React.memo<BuildingBasicCardProps>(({ building,
       </dl>
     </section>
     <div className="workspace-card-details">
-      <dl className="workspace-building-facts">
+      <dl className="workspace-card-facts">
         {future ? field('预计时间',futureSupplyDate(building)) : field('入市年份',building.completion_year ? String(building.completion_year) : '未提供')}
         {field('LEED',leedDisplayValue(building.leed_certification))}
       </dl>
-      <dl className="workspace-building-facts workspace-card-ownership">
+      <dl className="workspace-card-facts workspace-card-ownership">
         {field('项目业主',building.owner || '未提供',true)}
         {field('物业公司',building.property_management || '未提供',true)}
       </dl>
-      {!future ? <dl className="workspace-building-facts workspace-card-costs">
+      {!future ? <dl className="workspace-card-facts workspace-card-costs">
         {field('表面租金',format(values.metric?.face_rent),false,'元/㎡/月')}
         {field('物业费',format(values.metric?.management_fee),false,'元/㎡/月')}
       </dl> : null}

@@ -1,4 +1,4 @@
-import { matchesLeasePeriod } from '../leaseEntryModel';
+import { FIRST_LEASE_YEAR, LAST_LEASE_YEAR, matchesLeasePeriod } from '../leaseEntryModel';
 import { z } from 'zod';
 import { cleanDistrict } from '@/src/utils/dataCleaners';
 
@@ -56,8 +56,8 @@ export const leaseTransactionSchema = z.object({
     preprocessRequiredNumber,
     z.number({ error: '请选择成交年份' })
       .int('成交年份必须为整数')
-      .min(2000, '成交年份不能早于2000年')
-      .max(2050, '成交年份不能晚于2050年')
+      .min(FIRST_LEASE_YEAR, '成交年份不能早于2000年')
+      .max(LAST_LEASE_YEAR, '成交年份不能晚于2050年')
   ),
 
   // 下拉框只存 Q1-Q4，年份独立存储在 transaction_year 列
