@@ -34,6 +34,15 @@ import {
 } from '../quarterlyDataEntry';
 
 import { quarterlyPresentation } from '../quarterlyPresentation';
+import {
+  MobileThreeQuarterComparison,
+  THREE_QUARTER_COL_COUNT,
+  ThreeQuarterCells,
+  ThreeQuarterColumnHeaders,
+  ThreeQuarterGroupHeaders,
+  indexMetricsByPeriod,
+  previousThreePeriods,
+} from './ThreeQuarterComparison';
 
 import { editReturnPath, readEditPeriod } from '../quarterlyEditLinks';
 import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, type DraftPayload, type DraftStorage } from '../quarterlyDraftStore';
@@ -248,6 +257,11 @@ export function QuarterlyUpdateWorkspace() {
   const [referenceStatus, setReferenceStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading');
   const admin = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null
     && evaluatePermission(permissions,'manage') && evaluatePermission(permissions,'business_write');
+  const canCompareHistory = userRole === 'admin' && !isPreview && !isImpersonating && previewAsUserId === null;
+  const [showThreeQuarters, setShowThreeQuarters] = React.useState(false);
+  const expandedThreeQuarters = canCompareHistory && showThreeQuarters;
+  const desktopScrollRef = React.useRef<HTMLDivElement>(null);
+  const desktopColCount = expandedThreeQuarters ? 22 - 7 + THREE_QUARTER_COL_COUNT : 22;
   const noTasks = assignedBuildingIds?.length === 0 && futureSupplyAssignments.length === 0;
   const allMode = admin && searchParams.get('mode') === 'all';
   const referencePending = referenceStatus === 'loading';
@@ -319,6 +333,11 @@ export function QuarterlyUpdateWorkspace() {
       ? lastSuccessfulBuildings.current.rows
       : undefined;
 
+  const comparisonPeriods = React.useMemo(
+    () => previousThreePeriods(submitYear, submitQuarter),
+    [submitYear, submitQuarter],
+  );
+
   const myBuildings = React.useMemo(() => {
     if (!protectedBuildings || assignedBuildingIds === null) return [];
     const idSet = new Set(assignedBuildingIds);
@@ -326,11 +345,12 @@ export function QuarterlyUpdateWorkspace() {
       .filter((building: any) => idSet.has(building.id))
       .map((building: any) => {
         const copy: any = { ...building };
-        const history = metricsMap[building.id] ?? [];
+        const history = (metricsMap[building.id] ?? []).filter((metric: any) => metric?.is_draft !== true);
         const reference = history.find((metric: any) => (
           metric.record_year === lastYear && metric.record_quarter === lastQuarter
         )) ?? null;
         copy._referenceData = reference;
+        copy._comparisonMetrics = indexMetricsByPeriod(history, comparisonPeriods);
         if (reference) {
           copy['上季度租金报价'] = reference.asking_rent;
           copy['上季度物业费'] = reference.management_fee;
@@ -371,7 +391,7 @@ export function QuarterlyUpdateWorkspace() {
       });
     }
     return result.sort(baselineComparator(orders));
-  }, [orders, protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter]);
+  }, [orders, protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter, comparisonPeriods]);
 
   const targetId = searchParams.get('buildingId');
   const targetKind = searchParams.get('kind');
@@ -528,8 +548,9 @@ export function QuarterlyUpdateWorkspace() {
               const batchIds = uniqueIds.slice(start, start + 100);
               metricsReads.push(retryAsync(() => readQuarterlyPages<Record<string, any>>((from, to) => supabase
                 .from('building_metrics')
-                .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
+                .select('building_id,record_year,record_quarter,is_draft,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
                 .in('building_id', batchIds)
+                .not('is_draft', 'is', true)
                 .order('record_year', { ascending: false })
                 .order('record_quarter', { ascending: false }).order('building_id').range(from, to)),
               { attempts: 3, baseDelayMs: 250 }));
@@ -1292,6 +1313,37 @@ export function QuarterlyUpdateWorkspace() {
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {exceptionCount > 0 && <span className="mr-2 hidden whitespace-nowrap text-[13px] tabular-nums text-zinc-600 md:inline">待检查 {exceptionCount}</span>}
+          {canCompareHistory && (
+            <>
+              <button
+                type="button"
+                aria-expanded={expandedThreeQuarters}
+                onClick={() => {
+                  if (desktopScrollRef.current) desktopScrollRef.current.scrollLeft = 0;
+                  setShowThreeQuarters((value) => !value);
+                }}
+                className={`inline-flex min-h-9 shrink-0 items-center gap-1 rounded px-2 text-[13px] font-medium transition ${
+                  expandedThreeQuarters
+                    ? 'bg-[#eef5fc] text-[#003e7e]'
+                    : 'text-zinc-700 hover:bg-zinc-50'
+                }`}
+              >
+                {expandedThreeQuarters ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                前三季度对比
+              </button>
+              {expandedThreeQuarters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (desktopScrollRef.current) desktopScrollRef.current.scrollLeft = desktopScrollRef.current.scrollWidth;
+                  }}
+                  className="hidden min-h-9 shrink-0 items-center rounded px-2 text-[13px] font-medium text-[#003e7e] hover:bg-zinc-50 md:inline-flex"
+                >
+                  定位本季填报列
+                </button>
+              )}
+            </>
+          )}
           {filteredBuildings.length > 0 && (!readOnly || filteredBuildings.some(building => BATCH_COLUMNS.some(({ field }) => rowState(building)[cellNoteKey(field)]))) && <details className="relative shrink-0"
             onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
             onKeyDown={event => { if (event.key === 'Escape' && event.currentTarget.open) { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
@@ -1422,23 +1474,37 @@ export function QuarterlyUpdateWorkspace() {
             </div>
           )}
 
-          <div className="hidden min-h-0 flex-1 overflow-auto md:block">
-            <table onPaste={handleGridPaste} className="w-full min-w-[1760px] border-collapse text-[13px]">
+          <div ref={desktopScrollRef} className="hidden min-h-0 flex-1 overflow-auto md:block">
+            <table onPaste={handleGridPaste} className={`w-full border-collapse text-[13px] ${expandedThreeQuarters ? 'min-w-[3180px]' : 'min-w-[1760px]'}`}>
               <thead className="sticky top-0 z-20 bg-white">
                 <tr className="border-b border-zinc-200 text-[13px] text-zinc-500">
                   <th colSpan={5} className="border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 text-left">项目概况</th>
-                  <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考{sharedReferencePeriod && ` · ${sharedReferencePeriod}`}</th>
+                  {expandedThreeQuarters ? (
+                    <ThreeQuarterGroupHeaders periods={comparisonPeriods} />
+                  ) : (
+                    <th colSpan={7} className="border-r border-zinc-200 bg-slate-50 px-2 py-1.5 text-left text-slate-600">历史参考{sharedReferencePeriod && ` · ${sharedReferencePeriod}`}</th>
+                  )}
                   <th colSpan={10} className="bg-slate-100 px-2 py-1.5 text-left text-amber-800">本季度填报</th>
                 </tr>
                 <tr className="border-b border-zinc-200 bg-white text-zinc-600">
-                  {['序号','项目','子市场','业主 / 物业','总面积','报价','物业费','表面租金','免租期','净有效租金','空置面积','空置率', ...QUARTERLY_ENTRY_COLUMNS.map((column) => column.label)].map((label, index) => (
-                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index === 0 ? 'text-center' : index === 2 || index === 3 ? 'text-left' : index === 21 ? 'bg-slate-50 text-left' : index >= 12 ? 'bg-slate-50 text-right' : 'text-right'}`}>{label}</th>
+                  {['序号','项目','子市场','业主 / 物业','总面积'].map((label, index) => (
+                    <th key={`${label}-${index}`} className={`whitespace-nowrap border-r border-zinc-100 px-2 py-2 font-semibold ${index === 1 ? 'sticky left-0 z-30 bg-white text-left' : index === 0 ? 'text-center' : index === 2 || index === 3 ? 'text-left' : 'text-right'}`}>{label}</th>
+                  ))}
+                  {expandedThreeQuarters ? (
+                    <ThreeQuarterColumnHeaders periods={comparisonPeriods} />
+                  ) : (
+                    ['报价','物业费','表面租金','免租期','净有效租金','空置面积','空置率'].map((label, index) => (
+                      <th key={`hist-${label}-${index}`} className="whitespace-nowrap border-r border-zinc-100 px-2 py-2 text-right font-semibold">{label}</th>
+                    ))
+                  )}
+                  {QUARTERLY_ENTRY_COLUMNS.map((column, index) => (
+                    <th key={`curr-${column.key}`} className={`whitespace-nowrap border-r border-zinc-100 bg-slate-50 px-2 py-2 font-semibold ${index === QUARTERLY_ENTRY_COLUMNS.length - 1 ? 'text-left' : 'text-right'}`}>{column.label}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {filteredBuildings.length === 0 ? (
-                  <tr><td colSpan={22} className="p-10 text-center text-sm text-zinc-400">当前分类没有需要填报的项目。</td></tr>
+                  <tr><td colSpan={desktopColCount} className="p-10 text-center text-sm text-zinc-400">当前分类没有需要填报的项目。</td></tr>
                 ) : filteredBuildings.map((building: any, index: number) => {
                   const draft = rowState(building);
                   const totalArea = totalAreaFor(building);
@@ -1463,7 +1529,15 @@ export function QuarterlyUpdateWorkspace() {
                       <td className="px-2 py-1.5 text-zinc-600">{String(submarket)}</td>
                       <td className="min-w-40 px-1 py-1"><div className="grid grid-cols-2 gap-1"><RowField value={draft.qOwner ?? defaultOwner} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline /><RowField value={draft.qPropMan ?? defaultPm} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline /></div></td>
                       <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? Math.round(totalArea).toLocaleString() : '未知'}</td>
-                      {Object.entries(presentation.historical).map(([field, value]) => <td key={field} className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-zinc-500">{value}</td>)}
+                      {expandedThreeQuarters ? (
+                        <ThreeQuarterCells
+                          periods={comparisonPeriods}
+                          metricsByPeriod={building._comparisonMetrics}
+                          isFuture={isFuture}
+                        />
+                      ) : (
+                        Object.entries(presentation.historical).map(([field, value]) => <td key={field} className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-zinc-500">{value}</td>)
+                      )}
                       <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qQuote} onChange={(value) => change('qQuote', value)} field="qQuote" readOnly={readOnly} issue={issueFor('qQuote')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
                       <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qProp} onChange={(value) => change('qProp', value)} field="qProp" readOnly={readOnly} issue={issueFor('qProp')} type="number" step="1" onKeyDown={handleGridKeyDown} /></td>
                       <td className="bg-slate-50 px-1 py-1"><RowField value={draft.qFace} onChange={(value) => change('qFace', value)} field="qFace" readOnly={readOnly} issue={issueFor('qFace')} type="number" step="0.01" onKeyDown={handleGridKeyDown} /></td>
@@ -1520,6 +1594,13 @@ export function QuarterlyUpdateWorkspace() {
                     <label><span className="mb-1 block text-[13px] font-medium text-slate-500">物业</span><RowField value={draft.qPropMan ?? (building._isFutureSupply ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || ''))} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline appearance="mobile" /></label>
                   </div>
                   <div className="my-2 flex items-center justify-between text-[13px] leading-5 text-slate-500"><span>总面积</span><span className="tabular-nums">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? `${Math.round(totalArea).toLocaleString()} ㎡` : '未知'}</span></div>
+                  {expandedThreeQuarters && !building._isFutureSupply && (
+                    <MobileThreeQuarterComparison
+                      periods={comparisonPeriods}
+                      metricsByPeriod={building._comparisonMetrics}
+                      name={String(name)}
+                    />
+                  )}
                   <table className="w-full table-fixed border-collapse text-[13px]" aria-label={`${String(name)}季度指标对照`}>
                     <caption className="sr-only">指标按电脑端表格顺序排列，历史参考在左，本季填写在右。</caption>
                     <colgroup><col className="w-[30%]" /><col className="w-[27%]" /><col className="w-[43%]" /></colgroup>

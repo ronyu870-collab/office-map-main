@@ -1638,4 +1638,58 @@ describe('管理员代改与草稿隔离',()=>{
     fireEvent.click(screen.getByRole('button',{name:choice}));
     expect(quoteInputs()[0].value).toBe(choice==='同步管理员新版'?'440':'321');
   });
+
+  it('仅对非预览态的 admin 账号显示前三季度对比一键开关，展开不丢失本季草稿并过滤草稿历史',async()=>{
+    // Non-admin editor must not see the three-quarter toggle
+    state.role='editor';
+    const editorView=render(<QuarterlyUpdateWorkspace/>);
+    await ready();
+    expect(screen.queryByRole('button',{name:'前三季度对比'})).toBeNull();
+    editorView.unmount();
+
+    // Admin previewing another user must not see the admin-only toggle
+    state.role='admin';
+    state.preview='colleague-1';
+    const previewView=render(<QuarterlyUpdateWorkspace/>);
+    await ready();
+    expect(screen.queryByRole('button',{name:'前三季度对比'})).toBeNull();
+    previewView.unmount();
+
+    // Admin in own current-quarter workspace sees the toggle and expands three chronological quarters
+    state.preview=null;
+    state.year=2026;
+    state.quarter=2;
+    state.metrics=[
+      {building_id:'synthetic-a',record_year:2025,record_quarter:3,asking_rent:350,management_fee:30,face_rent:300,rent_free_period:3,net_effective_rent:275,vacant_area:500,vacancy_rate:0.05,total_area:10000},
+      {building_id:'synthetic-a',record_year:2025,record_quarter:4,is_draft:true,asking_rent:888,total_area:10000},
+      {building_id:'synthetic-a',record_year:2026,record_quarter:1,asking_rent:400,management_fee:35,face_rent:360,rent_free_period:3,net_effective_rent:330,vacant_area:1000,vacancy_rate:0.1,total_area:10000},
+    ];
+    render(<QuarterlyUpdateWorkspace/>);
+    await ready();
+    await waitFor(()=>expect(quoteInputs()[0]?.readOnly).toBe(false));
+    fireEvent.change(quoteInputs()[0],{target:{value:'456'}});
+
+    const toggle=screen.getByRole('button',{name:'前三季度对比'});
+    expect(toggle).toHaveAttribute('aria-expanded','false');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded','true');
+    expect(screen.getByRole('button',{name:'定位本季填报列'})).toBeVisible();
+
+    const groupHeaders=Array.from(document.querySelectorAll('thead th[scope="colgroup"]')).map(el=>el.textContent);
+    expect(groupHeaders).toEqual(['2025 Q3','2025 Q4','2026 Q1']);
+    const q3=Array.from(document.querySelectorAll('tbody td[data-quarter-comparison="2025 Q3"]')).map(el=>el.textContent);
+    const q4=Array.from(document.querySelectorAll('tbody td[data-quarter-comparison="2025 Q4"]')).map(el=>el.textContent);
+    const q1=Array.from(document.querySelectorAll('tbody td[data-quarter-comparison="2026 Q1"]')).map(el=>el.textContent);
+    expect(q3).toEqual(['10,000','350','30','300','3','275','500','5.0%']);
+    expect(q4).toEqual(['—','—','—','—','—','—','—','—']);
+    expect(q1).toEqual(['10,000','400','35','360','3','330','1,000','10.0%']);
+
+    // Mobile three-quarter comparison table is rendered with matching periods
+    expect(screen.getByRole('table',{name:'Synthetic Tower A 前三季度对比'})).toBeInTheDocument();
+
+    // Collapsing keeps in-progress draft value untouched
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded','false');
+    expect(quoteInputs()[0].value).toBe('456');
+  });
 });

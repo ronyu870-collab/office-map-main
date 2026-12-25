@@ -172,4 +172,87 @@ describe('AdminQuarterlyEditor workbench', () => {
     expect(screen.getByLabelText('国贸一期 业主')).toBeVisible();
     expect(screen.getByLabelText('国贸一期 物业公司')).toBeVisible();
   });
+
+  it('toggles three-quarter historical comparison across years without losing edits or showing draft metrics', async () => {
+    mockState.priorMetrics = [
+      {
+        building_id: 'stock-a1',
+        record_year: 2025,
+        record_quarter: 3,
+        asking_rent: 360,
+        management_fee: 38,
+        face_rent: 280,
+        rent_free_period: 3,
+        net_effective_rent: 256.67,
+        vacant_area: 1500,
+        vacancy_rate: 0.15,
+        total_area: 10000,
+      },
+      {
+        building_id: 'stock-a1',
+        record_year: 2025,
+        record_quarter: 4,
+        is_draft: true,
+        asking_rent: 999,
+        total_area: 10000,
+      },
+      {
+        building_id: 'stock-a1',
+        record_year: 2026,
+        record_quarter: 1,
+        asking_rent: 390,
+        management_fee: 40,
+        face_rent: 300,
+        rent_free_period: 3.6,
+        net_effective_rent: 270,
+        vacant_area: 1000,
+        vacancy_rate: 0.1,
+        total_area: 10000,
+      },
+    ];
+    render(<AdminQuarterlyEditor year={2026} quarter={2} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+
+    await screen.findByText('国贸一期');
+    const toggle = screen.getByRole('button', { name: '前三季度对比' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('2025 Q3')).toBeNull();
+
+    // Edit current-quarter quote before toggling comparison
+    const quoteInput = screen.getByLabelText('国贸一期 报价') as HTMLInputElement;
+    fireEvent.change(quoteInput, { target: { value: '468' } });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: '定位本季填报列' })).toBeVisible();
+
+    const groupHeaders = Array.from(document.querySelectorAll('thead th[scope="colgroup"]')).map(el => el.textContent);
+    expect(groupHeaders).toEqual(['2025 Q3', '2025 Q4', '2026 Q1']);
+
+    const region = screen.getByRole('region', { name: '全部楼宇填报' });
+    const stockRow = within(region).getAllByRole('row').find(tr => tr.textContent?.includes('国贸一期'))!;
+    const q3Cells = Array.from(stockRow.querySelectorAll('td[data-quarter-comparison="2025 Q3"]')).map(el => el.textContent);
+    const q4Cells = Array.from(stockRow.querySelectorAll('td[data-quarter-comparison="2025 Q4"]')).map(el => el.textContent);
+    const q1Cells = Array.from(stockRow.querySelectorAll('td[data-quarter-comparison="2026 Q1"]')).map(el => el.textContent);
+    expect(q3Cells).toEqual(['10,000', '360', '38', '280', '3', '256.67', '1,500', '15.0%']);
+    // 2025 Q4 only had a draft row and must be ignored (all dashes)
+    expect(q4Cells).toEqual(['—', '—', '—', '—', '—', '—', '—', '—']);
+    expect(q1Cells).toEqual(['10,000', '390', '40', '300', '3.6', '270', '1,000', '10.0%']);
+
+    // Future supply row shows dashes across all three historical quarters
+    const futureRow = within(region).getAllByRole('row').find(tr => tr.textContent?.includes('CBD未来地块'))!;
+    const futureCells = Array.from(futureRow.querySelectorAll('td[data-quarter-comparison]')).map(el => el.textContent);
+    expect(futureCells).toHaveLength(24);
+    expect(futureCells.every(v => v === '—')).toBe(true);
+
+    // Owner/PM expanded row spans all 39 columns
+    fireEvent.click(screen.getByRole('button', { name: '国贸一期 业主与物业' }));
+    const ownerRowCell = screen.getByLabelText('国贸一期 业主').closest('td');
+    expect(ownerRowCell).toHaveAttribute('colspan', '39');
+
+    // Collapsing keeps current edits intact
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('2025 Q3')).toBeNull();
+    expect((screen.getByLabelText('国贸一期 报价') as HTMLInputElement).value).toBe('468');
+  });
 });
