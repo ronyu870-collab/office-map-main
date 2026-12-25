@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, History, User } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, ChevronRight, History, User } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
 import { adminSubmission } from '@/src/services/adminSubmission'
@@ -18,6 +18,15 @@ import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
 import { quarterlyPresentation } from '../quarterlyPresentation'
+import {
+  MobileThreeQuarterComparison,
+  THREE_QUARTER_COL_COUNT,
+  ThreeQuarterCells,
+  ThreeQuarterColumnHeaders,
+  ThreeQuarterGroupHeaders,
+  periodLabel,
+  previousThreePeriods,
+} from './ThreeQuarterComparison'
 import { formatShanghaiDateTime } from '../quarterlyPeriodStatus'
 import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
@@ -179,6 +188,9 @@ type Formal = Record<string, unknown> & {
 }
 type PriorMetric = Record<string, unknown> & {
   building_id: string
+  record_year?: number | null
+  record_quarter?: number | null
+  is_draft?: boolean | null
   total_area?: number | string | null
   asking_rent?: number | string | null
   management_fee?: number | string | null
@@ -194,6 +206,7 @@ type StatusKind = 'submitted' | 'draft' | 'untouched'
 type Row = Project & {
   prior?: Formal
   priorMetric?: PriorMetric | null
+  priorMetricsByPeriod: Record<string, PriorMetric | undefined>
   future: boolean
   tab: Tab
   key: string
@@ -236,6 +249,8 @@ function vacancyRatioToPercent(value: unknown): number | null {
 async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; people: { id: string; name: string }[] }> {
   const lastYear = quarter === 1 ? year - 1 : year
   const lastQuarter = quarter === 1 ? 4 : quarter - 1
+  const comparisonPeriods = previousThreePeriods(year, quarter)
+  const lastPeriodKey = periodLabel(lastYear, lastQuarter)
 
   const [
     stockProjects,
@@ -244,7 +259,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     futureFormal,
     stockScope,
     futureScope,
-    priorMetricsResult,
+    priorMetricsByQuarter,
     draftRowsResult,
     rawUsersResult,
     rawStockAssignments,
@@ -292,15 +307,20 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     ),
     supabase.rpc('project_assignment_snapshot_v1', { p_kind: 'stock', p_year: year, p_quarter: quarter }),
     supabase.rpc('project_assignment_snapshot_v1', { p_kind: 'future', p_year: year, p_quarter: quarter }),
-    readQuarterlyPages<PriorMetric>((from, to) =>
-      supabase
-        .from('building_metrics')
-        .select('building_id,record_year,record_quarter,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
-        .eq('record_year', lastYear)
-        .eq('record_quarter', lastQuarter)
-        .order('building_id')
-        .range(from, to),
-    ).catch(() => [] as PriorMetric[]),
+    Promise.all(
+      comparisonPeriods.map(p =>
+        readQuarterlyPages<PriorMetric>((from, to) =>
+          supabase
+            .from('building_metrics')
+            .select('building_id,record_year,record_quarter,is_draft,asking_rent,management_fee,face_rent,rent_free_period,net_effective_rent,vacancy_rate,vacant_area,total_area')
+            .eq('record_year', p.year)
+            .eq('record_quarter', p.quarter)
+            .not('is_draft', 'is', true)
+            .order('building_id')
+            .range(from, to),
+        ).catch(() => [] as PriorMetric[]),
+      ),
+    ),
     readQuarterlyPages<{ user_id: string; draft_data: unknown }>((from, to) =>
       supabase
         .from('update_drafts')
@@ -366,9 +386,19 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     offboardedFutureMap.set(a.future_supply_id, list)
   }
 
-  const priorMetricMap = new Map<string, PriorMetric>()
-  for (const m of priorMetricsResult) {
-    if (m.building_id && !priorMetricMap.has(m.building_id)) priorMetricMap.set(m.building_id, m)
+  const wantedPeriods = new Set(comparisonPeriods.map(p => p.label))
+  const priorMetricsMap = new Map<string, Record<string, PriorMetric>>()
+  for (const batch of priorMetricsByQuarter) {
+    for (const m of batch) {
+      if (!m.building_id || m.is_draft === true) continue
+      const y = Number(m.record_year)
+      const q = Number(m.record_quarter)
+      const key = Number.isInteger(y) && Number.isInteger(q) ? periodLabel(y, q) : lastPeriodKey
+      if (!wantedPeriods.has(key)) continue
+      const entry = priorMetricsMap.get(m.building_id) ?? {}
+      if (!entry[key]) entry[key] = m
+      priorMetricsMap.set(m.building_id, entry)
+    }
   }
 
   const draftSet = new Set<string>()
@@ -388,7 +418,8 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     }
     return projects.map(project => {
       const prior = last.get(project.id)
-      const priorMetric = future ? null : priorMetricMap.get(project.id) ?? null
+      const priorMetricsByPeriod = future ? {} : priorMetricsMap.get(project.id) ?? {}
+      const priorMetric = future ? null : priorMetricsByPeriod[lastPeriodKey] ?? null
       const assignedIds = ownersById.get(project.id) ?? []
       const activeNames = assignedIds.map(id => peopleMap.get(id)).filter(Boolean)
       const offboardedNames = offboardedById.get(project.id) ?? []
@@ -411,6 +442,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         ...project,
         prior,
         priorMetric,
+        priorMetricsByPeriod,
         future,
         tab: categoryForGrade(project.grade),
         key,
@@ -455,6 +487,10 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
 
   const lastYear = quarter === 1 ? year - 1 : year
   const lastQuarter = quarter === 1 ? 4 : quarter - 1
+  const comparisonPeriods = React.useMemo(() => previousThreePeriods(year, quarter), [year, quarter])
+  const [showThreeQuarters, setShowThreeQuarters] = React.useState(false)
+  const desktopScrollRef = React.useRef<HTMLDivElement>(null)
+  const totalCols = showThreeQuarters ? 22 - 7 + THREE_QUARTER_COL_COUNT : 22
 
   const [rows, setRows] = React.useState<Row[]>()
   const [people, setPeople] = React.useState<{ id: string; name: string }[]>([])
@@ -860,16 +896,22 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             {r.total_area > 0 ? Math.round(r.total_area).toLocaleString('zh-CN') : '—'}
           </td>
 
-          {/* Previous quarter 7 columns */}
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.asking_rent}</td>
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.management_fee}</td>
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.face_rent}</td>
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.rent_free_period}</td>
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">{presentation.historical.net_effective_rent}</td>
-          <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.vacant_area}</td>
-          <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">
-            {presentation.historical.vacancy_rate}
-          </td>
+          {/* Previous quarter 7 columns or 3-quarter 24 columns */}
+          {showThreeQuarters ? (
+            <ThreeQuarterCells periods={comparisonPeriods} metricsByPeriod={r.priorMetricsByPeriod} isFuture={r.future} />
+          ) : (
+            <>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.asking_rent}</td>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.management_fee}</td>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.face_rent}</td>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.rent_free_period}</td>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">{presentation.historical.net_effective_rent}</td>
+              <td className="bg-slate-50/70 px-2 py-1.5 text-right tabular-nums text-slate-500">{presentation.historical.vacant_area}</td>
+              <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-1.5 text-right font-medium tabular-nums text-slate-600">
+                {presentation.historical.vacancy_rate}
+              </td>
+            </>
+          )}
 
           {/* Current quarter 5 editable numeric fields */}
           {BATCH_COLUMNS.slice(0, 5).map(({ field, label: fieldLabel }) => {
@@ -956,7 +998,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </tr>
         {isMetaOpen ? (
           <tr className="border-b border-slate-200 bg-[#f5f9ff]">
-            <td colSpan={22} className="px-3 py-2">
+            <td colSpan={totalCols} className="px-3 py-2">
               <div className="sticky left-3 inline-flex flex-wrap items-center gap-3">
                 <span className="text-xs font-semibold text-[#003e7e]">
                   {r.name} · 业主与物业
@@ -1034,6 +1076,14 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           <p className="mt-2 rounded bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
             {anomalyLabels.join(' · ')}
           </p>
+        ) : null}
+
+        {showThreeQuarters && !r.future ? (
+          <MobileThreeQuarterComparison
+            periods={comparisonPeriods}
+            metricsByPeriod={r.priorMetricsByPeriod}
+            name={r.name}
+          />
         ) : null}
 
         <div className="mt-3 grid grid-cols-2 gap-2.5">
@@ -1244,6 +1294,35 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
 
           <button
             type="button"
+            aria-expanded={showThreeQuarters}
+            onClick={() => {
+              if (desktopScrollRef.current) desktopScrollRef.current.scrollLeft = 0
+              setShowThreeQuarters(v => !v)
+            }}
+            className={`inline-flex min-h-9 items-center gap-1 rounded-md border px-2.5 text-[13px] font-medium transition ${
+              showThreeQuarters
+                ? 'border-[#003e7e]/40 bg-[#eef5fc] text-[#003e7e]'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {showThreeQuarters ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+            前三季度对比
+          </button>
+
+          {showThreeQuarters && !isMobile ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (desktopScrollRef.current) desktopScrollRef.current.scrollLeft = desktopScrollRef.current.scrollWidth
+              }}
+              className="inline-flex min-h-9 items-center rounded-md border border-slate-300 bg-white px-2.5 text-[13px] font-medium text-[#003e7e] hover:bg-slate-50"
+            >
+              定位本季填报列
+            </button>
+          ) : null}
+
+          <button
+            type="button"
             aria-pressed={anomalyOnly}
             onClick={() => setAnomalyOnly(v => !v)}
             className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition ${
@@ -1329,16 +1408,20 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         ) : null}
 
         {rows && visible.length > 0 && !isMobile ? (
-          <div className="h-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
-            <table className="w-full min-w-[2050px] border-collapse text-[13px]">
+          <div ref={desktopScrollRef} className="h-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+            <table className={`w-full border-collapse text-[13px] ${showThreeQuarters ? 'min-w-[3480px]' : 'min-w-[2050px]'}`}>
               <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_#cbd5e1]">
                 <tr className="border-b border-slate-200 text-xs font-semibold">
                   <th colSpan={3} className="border-r border-slate-200 bg-slate-100 px-2.5 py-1.5 text-left text-slate-700">
                     楼宇与状态
                   </th>
-                  <th colSpan={7} className="border-r border-slate-200 bg-slate-50 px-2.5 py-1.5 text-center text-slate-600">
-                    上季度参考 · {lastYear} Q{lastQuarter}
-                  </th>
+                  {showThreeQuarters ? (
+                    <ThreeQuarterGroupHeaders periods={comparisonPeriods} />
+                  ) : (
+                    <th colSpan={7} className="border-r border-slate-200 bg-slate-50 px-2.5 py-1.5 text-center text-slate-600">
+                      上季度参考 · {lastYear} Q{lastQuarter}
+                    </th>
+                  )}
                   <th colSpan={5} className="border-r border-slate-200 bg-[#eef5fc] px-2.5 py-1.5 text-center text-[#003e7e]">
                     本季度编辑 · {year} Q{quarter}
                   </th>
@@ -1355,14 +1438,20 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                     项目 · 子市场 · 负责人
                   </th>
                   <th className="whitespace-nowrap border-r border-slate-200 px-2 py-2 text-right">总面积(㎡)</th>
-                  {/* Prev 7 */}
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">报价</th>
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">物业费</th>
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">表面租金</th>
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">免租期</th>
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">净有效</th>
-                  <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">空置面积</th>
-                  <th className="whitespace-nowrap border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-right">空置率</th>
+                  {/* Prev 7 or 3Q 24 */}
+                  {showThreeQuarters ? (
+                    <ThreeQuarterColumnHeaders periods={comparisonPeriods} />
+                  ) : (
+                    <>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">报价</th>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">物业费</th>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">表面租金</th>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">免租期</th>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">净有效</th>
+                      <th className="whitespace-nowrap bg-slate-50/70 px-2 py-2 text-right">空置面积</th>
+                      <th className="whitespace-nowrap border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-right">空置率</th>
+                    </>
+                  )}
                   {/* Curr 5 inputs */}
                   <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">报价</th>
                   <th className="whitespace-nowrap bg-[#f7fbff] px-2 py-2 text-right text-[#003e7e]">物业费</th>
@@ -1386,7 +1475,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                 {visibleStock.map((item, i) => renderDesktopRow(item, i))}
                 {visibleFuture.length > 0 ? (
                   <tr className="border-y border-amber-200 bg-amber-50/70">
-                    <td colSpan={22} className="px-3 py-1.5 text-xs font-semibold text-amber-900">
+                    <td colSpan={totalCols} className="px-3 py-1.5 text-xs font-semibold text-amber-900">
                       <span className="sticky left-3 inline-block">
                         {tabs[tab]} · 未来供应项目（{visibleFuture.length} 栋）
                       </span>
