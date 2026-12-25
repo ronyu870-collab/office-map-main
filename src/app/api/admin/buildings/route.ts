@@ -22,6 +22,10 @@ const edit = fields.extend({ ...existing, brochure_revision: z.string().nullable
   location_lng: lng.nullable(), location_lat: lat.nullable() })
   .refine(v => (v.location_lng === null) === (v.location_lat === null), {path:['location_lat']})
   .refine(v => v.quarterly_reporting_enabled !== false || v.assignee_id === null, {path:['assignee_id']})
+const toggleActive = z.strictObject({
+  action: z.enum(['deactivate', 'reactivate']),
+  ...existing,
+})
 
 async function locate(address: string, city: string) {
   const key = process.env.AMAP_WEB_SERVICE_KEY || process.env.AMAP_SERVER_KEY
@@ -55,7 +59,19 @@ export async function GET(request: Request) {
 async function save(request: Request, creating: boolean) {
   const client = await managementClient(request)
   if (!client) return fail()
-  const input = (creating ? create : edit).safeParse(await request.json().catch(() => null))
+  const raw = await request.json().catch(() => null)
+  if (!creating && raw && typeof raw === 'object' && 'action' in raw) {
+    const toggle = toggleActive.safeParse(raw)
+    if (!toggle.success) return invalid(toggle.error)
+    const { action, id, revision } = toggle.data
+    const { data, error } = await client.rpc('admin_save_building_v1', {
+      p_action: action,
+      p_data: { id, revision },
+    })
+    if (error || !data?.id || data.id !== id) return problem(error)
+    return response(data)
+  }
+  const input = (creating ? create : edit).safeParse(raw)
   if (!input.success) return invalid(input.error)
   const { data, error } = await client.rpc('admin_save_building_v1', { p_action: creating ? 'create' : 'edit', p_data: input.data })
   if (error || !data?.id || ('id' in input.data && data.id !== input.data.id)) return problem(error)

@@ -14,8 +14,10 @@ import {
   grades,
   hasMissingArea,
   hasValidCoords,
+  isInactiveBuilding,
   isQuarterlyExempt,
   ledgerHref,
+  root,
   send,
   useOperation,
 } from './model'
@@ -34,6 +36,7 @@ export function BuildingDetailDrawer({
   initialSection = 'basic',
   onClose,
   onSave,
+  onToggleActive,
   feedback,
   onRefresh,
   onDirtyChange,
@@ -45,6 +48,7 @@ export function BuildingDetailDrawer({
   onClose: () => void
   feedback?: string
   onSave: (id: string, result?: SavedBuilding) => Promise<void>
+  onToggleActive?: (building: Building, active: boolean) => Promise<void>
   onRefresh?: () => Promise<void>
   onDirtyChange: (dirty: boolean) => void
 }) {
@@ -53,23 +57,44 @@ export function BuildingDetailDrawer({
   const [busy, setBusy] = useState(false)
   const [aiNotice, setAiNotice] = useState('')
   const aiOp = useOperation()
+  const toggleOp = useOperation()
   const formId = useId()
   const titleId = useId()
+  const inactive = isInactiveBuilding(building)
+  const pendingAction = busy || aiOp.busy || toggleOp.busy
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !aiOp.busy) {
+      if (event.key === 'Escape' && !pendingAction) {
         event.preventDefault()
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busy, aiOp.busy, onClose])
+  }, [pendingAction, onClose])
 
   function handleDirty(next: boolean) {
     setDirty(next)
     onDirtyChange(next)
+  }
+
+  function triggerToggleActive(nextActive: boolean) {
+    if (pendingAction) return
+    if (!nextActive && dirty && !window.confirm('当前档案有未保存修改，停用将放弃未保存修改，确定继续？')) return
+    const prompt = nextActive
+      ? `确认恢复启用「${building.name}」？\n恢复后将重新在地图和在跟楼宇清单中显示。`
+      : `确认停用「${building.name}」？\n停用后将不再显示在地图、季度填报与补录中，所有历史数据完整保留，且随时可在「已停用」列表恢复启用。`
+    if (!window.confirm(prompt)) return
+    void toggleOp.run(async () => {
+      await send(root, {
+        action: nextActive ? 'reactivate' : 'deactivate',
+        id: building.id,
+        revision: building.revision,
+      })
+      handleDirty(false)
+      if (onToggleActive) await onToggleActive(building, nextActive)
+    })
   }
 
   function triggerAiEnrich() {
@@ -99,7 +124,7 @@ export function BuildingDetailDrawer({
     <div
       className={s.drawerBackdrop}
       onMouseDown={e => {
-        if (e.target === e.currentTarget && !busy && !aiOp.busy) onClose()
+        if (e.target === e.currentTarget && !pendingAction) onClose()
       }}
     >
       <aside className={s.drawerPanel} role="dialog" aria-modal="true" aria-labelledby={titleId}>
@@ -110,6 +135,7 @@ export function BuildingDetailDrawer({
               <span className={s.gradeBadge} data-grade={building.grade}>
                 {grades[building.grade] || '未分级'}
               </span>
+              {inactive && <span className={s.pillDanger}>已停用</span>}
               <span className={enrichmentSummary.coveragePct >= 80 ? s.pillGood : s.pillNeutral}>
                 核心参数 {enrichmentSummary.completed}/{enrichmentSummary.total}
               </span>
@@ -118,15 +144,17 @@ export function BuildingDetailDrawer({
               <span>{building.submarket || '商圈待定'}</span>
               <span className={s.metaDot} aria-hidden="true">·</span>
               <span>
-                {exempt
-                  ? '不参与季度填报'
-                  : building.assignee
-                    ? `填报负责人 ${building.assignee}`
-                    : '尚未分配负责人'}
+                {inactive
+                  ? '已停用（历史数据完整保留）'
+                  : exempt
+                    ? '不参与季度填报'
+                    : building.assignee
+                      ? `填报负责人 ${building.assignee}`
+                      : '尚未分配负责人'}
               </span>
-              {missingCoords && <span className={s.pillWarn}>缺坐标</span>}
-              {missingArea && <span className={s.pillWarn}>缺面积</span>}
-              {enrichmentSummary.pendingFields.length > 0 && (
+              {!inactive && missingCoords && <span className={s.pillWarn}>缺坐标</span>}
+              {!inactive && missingArea && <span className={s.pillWarn}>缺面积</span>}
+              {!inactive && enrichmentSummary.pendingFields.length > 0 && (
                 <span className={s.pillWarn}>{enrichmentSummary.pendingFields.length} 项待核验</span>
               )}
             </div>
@@ -134,11 +162,11 @@ export function BuildingDetailDrawer({
               <Link className={s.drawerLedgerLink} href={ledgerHref(building.id)}>
                 查看本楼资料与招商附件台账 →
               </Link>
-              {enrichmentSummary.missingAiFields.length > 0 && (
+              {!inactive && enrichmentSummary.missingAiFields.length > 0 && (
                 <button
                   type="button"
                   className={s.aiMiniBtn}
-                  disabled={aiOp.busy || busy}
+                  disabled={pendingAction}
                   onClick={triggerAiEnrich}
                 >
                   <Sparkles size={13} aria-hidden="true" />
@@ -151,7 +179,7 @@ export function BuildingDetailDrawer({
             type="button"
             className={s.drawerCloseBtn}
             aria-label="关闭楼宇档案"
-            disabled={busy || aiOp.busy}
+            disabled={pendingAction}
             onClick={onClose}
           >
             <X size={18} aria-hidden="true" />
@@ -189,7 +217,12 @@ export function BuildingDetailDrawer({
         </nav>
 
         <div className={s.drawerBody}>
-          {missingQuarterlyTotal && (
+          {inactive && (
+            <p className={s.warnBanner} role="status">
+              该楼宇已停用，不再显示在地图、季度填报与补录中，全部历史数据完整保留。如需编辑档案或重新上线，请先点击下方「恢复启用」。
+            </p>
+          )}
+          {!inactive && missingQuarterlyTotal && (
             <p className={s.warnBanner}>最近一期总面积缺失，请到填报管理核对季度数据。</p>
           )}
           {aiNotice && (
@@ -197,9 +230,9 @@ export function BuildingDetailDrawer({
               {aiNotice}
             </p>
           )}
-          {aiOp.error && (
+          {(aiOp.error || toggleOp.error) && (
             <p className={s.alertBanner} role="alert" style={{ marginBottom: 14 }}>
-              {aiOp.error}
+              {toggleOp.error || aiOp.error}
             </p>
           )}
           <BuildingForm
@@ -231,13 +264,34 @@ export function BuildingDetailDrawer({
             )}
           </div>
           <div className={s.drawerFooterActions}>
-            <button type="button" className={s.ghostBtn} disabled={busy || aiOp.busy} onClick={onClose}>
+            {!inactive && onToggleActive && (
+              <button
+                type="button"
+                className={s.dangerGhostBtn}
+                disabled={pendingAction}
+                onClick={() => triggerToggleActive(false)}
+              >
+                {toggleOp.busy ? '正在停用…' : '停用楼宇'}
+              </button>
+            )}
+            <button type="button" className={s.ghostBtn} disabled={pendingAction} onClick={onClose}>
               关闭
             </button>
-            {(activeSection !== 'media' || dirty) && (
-              <button type="submit" form={formId} className={s.primaryBtn} disabled={busy || aiOp.busy || !dirty}>
-                {busy ? '正在保存…' : '保存档案'}
+            {inactive && onToggleActive ? (
+              <button
+                type="button"
+                className={s.primaryBtn}
+                disabled={pendingAction}
+                onClick={() => triggerToggleActive(true)}
+              >
+                {toggleOp.busy ? '正在恢复…' : '恢复启用'}
               </button>
+            ) : (
+              (activeSection !== 'media' || dirty) && (
+                <button type="submit" form={formId} className={s.primaryBtn} disabled={pendingAction || !dirty}>
+                  {busy ? '正在保存…' : '保存档案'}
+                </button>
+              )
             )}
           </div>
         </footer>

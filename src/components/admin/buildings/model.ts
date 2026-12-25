@@ -22,6 +22,7 @@ export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园
 export type Building = {
   id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
+  is_active?: boolean
   quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
   gfa_total?: number | null
@@ -51,6 +52,10 @@ export function hasMissingArea(b: Building): boolean {
   return !(Number(b.leasable_area) > 0) || (b.quarterly_reporting_enabled !== false && !(Number(b.total_area) > 0))
 }
 
+export function isInactiveBuilding(b: Building): boolean {
+  return b.is_active === false
+}
+
 export function isQuarterlyExempt(b: Building): boolean {
   return b.quarterly_reporting_enabled === false
 }
@@ -60,6 +65,8 @@ export function isUnassignedReporting(b: Building): boolean {
 }
 
 export function matchesBuildingGap(b: Building, gap: string): boolean {
+  if (gap === 'inactive') return isInactiveBuilding(b)
+  if (isInactiveBuilding(b)) return false
   if (gap === 'missing_coords') return !hasValidCoords(b)
   if (gap === 'missing_area') return hasMissingArea(b)
   if (gap === 'unassigned') return isUnassignedReporting(b)

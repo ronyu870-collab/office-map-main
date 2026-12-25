@@ -449,3 +449,45 @@ it('does not claim automatic retention when a name was already present or a save
   expect(buildingReceipt({ ...prior, renamed_from: null })).toBe('档案已保存')
   expect(buildingReceipt({ ...prior, former_names: [] })).toBe('楼宇已更名为「新楼」。')
 })
+
+it('deactivates a building into the inactive filter and allows reactivating it', async () => {
+  let isActive = true
+  const target = { ...row, id: 'jiajie-1', name: '嘉捷科技园', revision: '9', is_active: true }
+  mock.fetch.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/api/admin/buildings' && init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body))
+      isActive = body.action === 'reactivate'
+      return { id: target.id, name: target.name, is_active: isActive, revision: isActive ? '11' : '10' }
+    }
+    if (path.includes('photos')) return { photos: [] }
+    return {
+      buildings: [{ ...target, is_active: isActive, revision: isActive ? '11' : '10' }],
+      people: [],
+    }
+  })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  try {
+    workspace('buildings')
+    fireEvent.click(await screen.findByRole('button', { name: /嘉捷科技园/ }))
+    const drawer = within(await screen.findByRole('dialog'))
+    fireEvent.click(drawer.getByRole('button', { name: '停用楼宇' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText(/已停用「嘉捷科技园」，历史数据完整保留/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /嘉捷科技园/ })).toBeNull()
+
+    // Switch to the inactive filter to find and reactivate the deactivated building
+    fireEvent.click(screen.getByRole('button', { name: /已停用/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /嘉捷科技园/ }))
+    const inactiveDrawer = within(await screen.findByRole('dialog'))
+    expect(inactiveDrawer.getByText(/该楼宇已停用/)).toBeVisible()
+    expect(inactiveDrawer.queryByRole('button', { name: '保存档案' })).toBeNull()
+    fireEvent.click(inactiveDrawer.getByRole('button', { name: '恢复启用' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText('已恢复启用「嘉捷科技园」。')).toBeVisible()
+    expect(await screen.findByRole('button', { name: /嘉捷科技园/ })).toBeVisible()
+  } finally {
+    confirm.mockRestore()
+  }
+})

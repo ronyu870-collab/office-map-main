@@ -159,3 +159,27 @@ it('returns the saved identity from the admin RPC and preserves its specific con
   expect(denied.status).toBe(409)
   expect(await denied.json()).toEqual({ error: message })
 })
+
+it('validates and forwards deactivate and reactivate actions through admin_save_building_v1', async () => {
+  mock.rpc.mockImplementation((name, args) => ({
+    data: name === 'unified_permission_context'
+      ? permissionFixture()
+      : { id: building, name: '嘉捷科技园', is_active: args.p_action === 'reactivate', revision: '43' },
+  }))
+  expect((await buildings.PATCH(request({ action: 'delete', id: building, revision }))).status).toBe(400)
+  expect((await buildings.PATCH(request({ action: 'deactivate', id: building, revision, extra: true }))).status).toBe(400)
+  const off = await buildings.PATCH(request({ action: 'deactivate', id: building, revision }))
+  expect(off.status).toBe(200)
+  expect(await off.json()).toEqual({ id: building, name: '嘉捷科技园', is_active: false, revision: '43' })
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_save_building_v1', {
+    p_action: 'deactivate',
+    p_data: { id: building, revision },
+  })
+  const on = await buildings.PATCH(request({ action: 'reactivate', id: building, revision: '43' }))
+  expect(on.status).toBe(200)
+  expect(await on.json()).toEqual({ id: building, name: '嘉捷科技园', is_active: true, revision: '43' })
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_save_building_v1', {
+    p_action: 'reactivate',
+    p_data: { id: building, revision: '43' },
+  })
+})

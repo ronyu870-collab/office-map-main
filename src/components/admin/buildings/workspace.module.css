@@ -2493,3 +2493,41 @@
     padding: 0 12px;
   }
 }
+
+.pillDanger {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger-ink);
+  background: var(--danger-bg);
+}
+
+.dangerGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 35, 24, 0.28);
+  background: #fff;
+  color: var(--danger-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.dangerGhostBtn:enabled:hover {
+  background: var(--danger-bg);
+  border-color: rgba(180, 35, 24, 0.5);
+}
+
+.dangerGhostBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

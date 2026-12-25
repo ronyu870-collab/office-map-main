@@ -21,6 +21,7 @@ import {
   type Directory,
   hasMissingArea,
   hasValidCoords,
+  isInactiveBuilding,
   isQuarterlyExempt,
   isUnassignedReporting,
   matchesBuildingGap,
@@ -95,19 +96,31 @@ function BuildingDirectoryWorkspace({
   const { requestNavigation } = useAdminEditProtection()
   const data = read.data
   const projects = useMemo(() => data?.buildings ?? [], [data?.buildings])
+  const activeProjects = useMemo(
+    () => (pipeline ? projects : projects.filter(b => !isInactiveBuilding(b))),
+    [projects, pipeline],
+  )
+  const inactiveCount = useMemo(
+    () => (pipeline ? 0 : projects.filter(isInactiveBuilding).length),
+    [projects, pipeline],
+  )
+  const scopeProjects = useMemo(
+    () => (!pipeline && gap === 'inactive' ? projects.filter(isInactiveBuilding) : activeProjects),
+    [projects, activeProjects, pipeline, gap],
+  )
 
   const marketCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    for (const b of projects) {
+    for (const b of scopeProjects) {
       if (!b.submarket) continue
       counts.set(b.submarket, (counts.get(b.submarket) ?? 0) + 1)
     }
     return Array.from(counts.entries())
-  }, [projects])
+  }, [scopeProjects])
 
   const assigneeOptions = useMemo(() => {
     const names = new Set<string>()
-    for (const b of projects) {
+    for (const b of activeProjects) {
       if (!b.assignee) continue
       for (const part of b.assignee.split('、')) {
         const trimmed = part.trim()
@@ -115,7 +128,7 @@ function BuildingDirectoryWorkspace({
       }
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN'))
-  }, [projects])
+  }, [activeProjects])
 
   const summary = useMemo(() => {
     if (pipeline) {
@@ -127,18 +140,20 @@ function BuildingDirectoryWorkspace({
         missingArea: 0,
         unassigned: 0,
         exempt: 0,
+        inactive: 0,
       }
     }
     return {
-      total: projects.length,
+      total: activeProjects.length,
       future: 0,
       entering: 0,
-      missingCoords: projects.filter(b => !hasValidCoords(b)).length,
-      missingArea: projects.filter(b => hasMissingArea(b)).length,
-      unassigned: projects.filter(b => isUnassignedReporting(b)).length,
-      exempt: projects.filter(b => isQuarterlyExempt(b)).length,
+      missingCoords: activeProjects.filter(b => !hasValidCoords(b)).length,
+      missingArea: activeProjects.filter(b => hasMissingArea(b)).length,
+      unassigned: activeProjects.filter(b => isUnassignedReporting(b)).length,
+      exempt: activeProjects.filter(b => isQuarterlyExempt(b)).length,
+      inactive: inactiveCount,
     }
-  }, [projects, pipeline])
+  }, [projects, activeProjects, inactiveCount, pipeline])
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -232,7 +247,24 @@ function BuildingDirectoryWorkspace({
     setMessage(feedback)
   }
 
-  if (tab === 'library') return <KnowledgeLedger buildings={projects} buildingId={ledgerBuildingId} />
+  async function handleToggleActive(building: Building, nextActive: boolean) {
+    let feedback = nextActive
+      ? `已恢复启用「${building.name}」。`
+      : `已停用「${building.name}」，历史数据完整保留。可在「已停用」列表随时恢复启用；如有未清分配或草稿，可在顶部「全站数据健康体检」一键清理。`
+    try {
+      const refreshed = await authFetch(root)
+      if (!refreshed?.buildings) throw new Error()
+      await read.mutate(refreshed, { revalidate: false })
+    } catch {
+      feedback += ' 目录刷新失败，请刷新页面核对最新状态。'
+    }
+    setDirty(false)
+    setActiveId('')
+    if (nextActive && gap === 'inactive') setGap('')
+    setMessage(feedback)
+  }
+
+  if (tab === 'library') return <KnowledgeLedger buildings={activeProjects} buildingId={ledgerBuildingId} />
   if (tab === 'data-enrichment') {
     if (permissions.configError) {
       return (
@@ -282,7 +314,7 @@ function BuildingDirectoryWorkspace({
     }
     return (
       <DataEnrichmentDashboard
-        buildings={projects}
+        buildings={activeProjects}
         people={data.people}
         onMutate={() => read.mutate()}
       />
@@ -301,6 +333,7 @@ function BuildingDirectoryWorkspace({
         { id: 'missing_area', label: '缺面积', count: summary.missingArea, warn: summary.missingArea > 0 },
         { id: 'unassigned', label: '未分配负责人', count: summary.unassigned, warn: summary.unassigned > 0 },
         { id: 'exempt', label: '免填报', count: summary.exempt },
+        { id: 'inactive', label: '已停用', count: summary.inactive },
       ]
 
   const currentStatusId = pipeline ? pipelineStage : gap
@@ -541,6 +574,7 @@ function BuildingDirectoryWorkspace({
           initialSection={drawerInitialSection}
           onClose={closeDrawer}
           onSave={saved}
+          onToggleActive={handleToggleActive}
           onRefresh={async () => {
             await read.mutate()
           }}
