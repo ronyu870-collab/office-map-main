@@ -6,6 +6,7 @@ vi.mock('@/src/services/aiManagementClient',async original=>({...await original<
 vi.mock('@/src/components/SessionProvider',()=>({useAppSession:()=>({session:null,status:'unauthenticated'})}));
 vi.mock('@/src/contexts/ImpersonationContext',()=>({useImpersonation:()=>({isImpersonating:false,targetUserId:null})}));
 import { ManagementConsole } from './AiManagementWorkspace';
+import { defaultConfiguration } from './ControlConfiguration';
 import { ManagementError } from '@/src/services/aiManagementClient';
 const scope={actorId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sessionId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'},now='2026-11-26T00:00:00Z';
 const read=()=>({allowed:true,capabilities:['operations:read'],state:{version:null,revision:crypto.randomUUID(),paused:false,disabled_providers:[],disabled_models:[],changed_at:now},models:[],config:null,drafts:[],environment:{models:[],limits:{tokens:60000,usd:.25,outputTokens:1800,timeoutMs:18000},providers:{deepseek:{credentials:false,enabled:false},openai:{credentials:false,enabled:false}},fallback:false}});
@@ -141,11 +142,11 @@ describe('AI management workspace lifecycle and safe states',()=>{
   request.mockImplementation(async()=>({...read(),capabilities:['models:write']}));render(<ManagementConsole scope={scope}/>);
   await screen.findByText('需要独立运营读取资格。');expect(request.mock.calls.map(c=>c[1].action)).toEqual(['read']);
  });
- it('clears private data and stops all polling while hidden; resumes with a fresh authority read',async()=>{
+ it('retains scoped data but stops polling while hidden; resumes with a fresh authority read',async()=>{
   vi.useFakeTimers();render(<ManagementConsole scope={scope}/>);await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();});
   expect(screen.getByText('AI 请求')).toBeInTheDocument();const before=request.mock.calls.length;
   Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});fireEvent(document,new Event('visibilitychange'));
-  expect(screen.queryByText('AI 请求')).toBeNull();await act(async()=>{await vi.advanceTimersByTimeAsync(90000);});expect(request.mock.calls.length).toBe(before);
+  expect(screen.getByText('AI 请求')).toBeInTheDocument();await act(async()=>{await vi.advanceTimersByTimeAsync(90000);});expect(request.mock.calls.length).toBe(before);
   Object.defineProperty(document,'visibilityState',{value:'visible',configurable:true});fireEvent(document,new Event('visibilitychange'));await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();});expect(request.mock.calls[before][1].action).toBe('read');
  });
  it('clears cached management data on revocation, and cancels the outstanding scope on unmount',async()=>{
@@ -302,4 +303,141 @@ it('shows and submits vision capability in the model catalog', async () => {
   action: 'catalog',
   definition: expect.objectContaining({ id: 'ds-vision', model: 'deepseek-flash', vision: true }),
  }), expect.any(AbortSignal)));
+});
+
+it('preserves the task cursor after viewing details and polling, and resets it only when the query changes', async () => {
+  vi.useFakeTimers();
+  const first = { request_id: crypto.randomUUID(), received_at: now, updated_at: now,
+    last_sequence: 0, metadata: {}, state: 'completed' };
+  const second = { ...first, request_id: crypto.randomUUID() };
+  const pageRequests = () => request.mock.calls.map(([, input]) => input).filter(input => input.action === 'tasks');
+  request.mockImplementation(async (_scope, input) => {
+    if (input.action === 'read') return read();
+    if (input.action === 'tasks') return { allowed: true, asOf: now,
+      items: [input.beforeId ? second : first], hasMore: !input.beforeId };
+    if (input.action === 'detail') return { allowed: true, asOf: now, request: second, hasMore: false, events: [] };
+    return input.action === 'overview' ? overview() : { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 };
+  });
+  await act(async () => { render(<ManagementConsole scope={scope} />); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '任务监控' })); });
+  await act(async () => { fireEvent.click(screen.getByText('下一页任务')); });
+  expect(screen.getByText('第 2 页')).toBeVisible();
+  expect(screen.getByText(second.request_id)).toBeVisible();
+  const cursor = { beforeId: first.request_id, beforeTime: now };
+  expect(pageRequests().at(-1)).toMatchObject(cursor);
+  await act(async () => { fireEvent.click(screen.getByText(second.request_id)); });
+  expect(screen.getByText('请求 ' + second.request_id)).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+  expect(pageRequests().slice(1)).toHaveLength(2);
+  for (const input of pageRequests().slice(1)) expect(input).toMatchObject(cursor);
+  expect(screen.getByText(second.request_id)).toBeVisible();
+  expect(screen.getByText('第 2 页')).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByText('上一页任务')); });
+  expect(screen.getByText(first.request_id)).toBeVisible();
+  expect(screen.queryByText('请求 ' + second.request_id)).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText('下一页任务')); });
+  await act(async () => { fireEvent.change(screen.getByLabelText('统计范围'), { target: { value: '24h' } }); });
+  expect(pageRequests().at(-1)).not.toHaveProperty('beforeId');
+  expect(screen.getByText('第 1 页')).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByText('下一页任务')); });
+  fireEvent.change(screen.getByLabelText('状态'), { target: { value: 'failed' } });
+  await act(async () => { fireEvent.click(screen.getByText('应用筛选')); });
+  expect(pageRequests().at(-1)).toMatchObject({ state: 'failed' });
+  expect(pageRequests().at(-1)).not.toHaveProperty('beforeTime');
+  expect(screen.getByText('第 1 页')).toBeVisible();
+});
+
+const editorModel = {
+    id: 'ds-flash', provider: 'deepseek' as const, model: 'deepseek-flash', name: '测试模型', enabled: true,
+    verification: 'verified' as const, verifiedAt: now, tools: true, structured: true, streaming: true,
+    reasoning: true, continuation: true, contextLimit: null, outputLimit: 8192, inputRate: 1,
+    cachedInputRate: null, outputRate: 1, currency: 'USD' as const, priceSource: 'synthetic', priceDate: null,
+  };
+
+it('keeps local configuration, in-flight saves and the validated draft when temporarily hidden', async () => {
+  const model = editorModel;
+  const config = defaultConfiguration(model);
+  const result = { ...read(), config, models: [model], capabilities: ['operations:read', 'models:write', 'budgets:write'] };
+  let finish!: (value: unknown) => void;
+  const draft = new Promise(resolve => { finish = resolve; });
+  const saved = { id: crypto.randomUUID(), actor_id: scope.actorId, base_revision: result.state.revision,
+    updated_at: now, config: { ...config, budget: { ...config.budget, dailyUsd: 3 } } };
+  let afterSave = false;
+  request.mockImplementation(async (_scope, input) => {
+    if (input.action === 'read') return afterSave ? { ...result, drafts: [saved] } : result;
+    if (input.action === 'registry') return { allowed: true, models: [], tests: [] };
+    if (input.action === 'validate') return { diff: [{ path: 'budget.dailyUsd', before: 1, after: 3 }] };
+    if (input.action === 'draft') return draft;
+    return input.action === 'overview' ? overview() : { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 };
+  });
+  const visibility = (value: string) => {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+    fireEvent(document, new Event('visibilitychange'));
+  };
+  render(<ManagementConsole scope={scope} />);
+  await screen.findByText('AI 请求');
+  fireEvent.click(screen.getByRole('button', { name: '模型与路由' }));
+  fireEvent.click(screen.getByRole('button', { name: '路由策略' }));
+  const daily = await screen.findByLabelText('日预算（USD）');
+  await waitFor(() => expect(daily).toBeEnabled());
+  fireEvent.change(daily, { target: { value: '3' } });
+  fireEvent.change(screen.getByLabelText('发布原因'), { target: { value: '仅修改预算' } });
+  for (const state of ['hidden', 'visible']) {
+    visibility(state);
+    expect(screen.getByLabelText('日预算（USD）')).toBe(daily);
+    expect(daily).toHaveValue(3);
+    expect(screen.getByLabelText('发布原因')).toHaveValue('仅修改预算');
+  }
+  await waitFor(() => expect(daily).toBeEnabled());
+  fireEvent.click(screen.getByText('校验并预览'));
+  await screen.findByText('校验通过');
+  fireEvent.click(screen.getByText('保存草稿'));
+  const signal = request.mock.calls.find(([, input]) => input.action === 'draft')?.[2] as AbortSignal;
+  visibility('hidden');
+  expect(signal.aborted).toBe(false);
+  expect(daily).toBeDisabled();
+  afterSave = true;
+  await act(async () => { finish({ draft: saved }); });
+  visibility('visible');
+  await waitFor(() => expect(screen.getByText('发布配置')).toBeEnabled());
+  expect(daily).toHaveValue(3);
+  expect(screen.getByLabelText('发布原因')).toHaveValue('仅修改预算');
+  request.mockRejectedValue(new ManagementError('denied'));
+  visibility('hidden');
+  visibility('visible');
+  await screen.findByText('管理权限已失效。');
+  expect(screen.queryByLabelText('发布原因')).toBeNull();
+});
+
+it('grants a budget-only editor independent access without reading operations, the registry or routing drafts', async () => {
+  const config = defaultConfiguration(editorModel);
+  const live = { ...read(), config, models: [editorModel], capabilities: ['budgets:write'] };
+  const draft = { id: crypto.randomUUID(), actor_id: scope.actorId, base_revision: live.state.revision,
+    updated_at: now, scope: 'full', config: { ...config, budget: { ...config.budget, dailyUsd: 99 } } };
+  const snapshot = { ...live, drafts: [draft] };
+  request.mockImplementation(async (_scope, input) => {
+    if (input.action === 'read') return snapshot;
+    if (input.action === 'validate') return { diff: [{ path: 'budget.dailyUsd', before: 1, after: 3 }] };
+    throw new ManagementError('denied');
+  });
+  render(<ManagementConsole scope={scope} />);
+  await screen.findByText('需要独立运营读取资格。');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '模型与路由' })); });
+  expect(screen.getByText('当前账号没有模型目录查看权限。')).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '路由策略' })); });
+  expect(screen.getByText(/当前账号仅可调整预算/)).toBeVisible();
+  expect(screen.queryByLabelText('日预算（USD）')).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '用量与预算' })); });
+  const daily = screen.getByLabelText('日预算（USD）');
+  expect(daily).toBeEnabled();
+  expect(daily).toHaveValue(1);
+  fireEvent.change(daily, { target: { value: '3' } });
+  fireEvent.click(screen.getByText('校验并预览'));
+  await screen.findByText('校验通过');
+  const calls = request.mock.calls.map(([, input]) => input);
+  expect(calls.filter(input => input.action !== 'read')).toHaveLength(1);
+  expect(calls.at(-1)).toMatchObject({ scope: 'budget', action: 'validate', config: { budget: { dailyUsd: 3 } } });
+  expect(calls.at(-1).config).not.toHaveProperty('disabledTools');
+  expect(calls.at(-1).config.modes.quick).not.toHaveProperty('model');
+  expect(deepSeekUsage).not.toHaveBeenCalled();
 });

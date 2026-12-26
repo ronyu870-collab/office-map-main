@@ -3,6 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 const {identity}=vi.hoisted(()=>({identity:vi.fn()}));
 vi.mock('../query/serverAuthority',()=>({verifyQueryIdentity:identity}));
 import { handleManagement } from './managementHttp';
+import { budgetFields } from './managementView';
+import { controlConfigSchema } from './config';
 const actorId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',sessionId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const state={version:null,revision:crypto.randomUUID(),paused:false,disabled_providers:[],disabled_models:[],changed_at:new Date().toISOString()};
 const current=(capabilities=['operations:read'])=>({allowed:true,capabilities,state,config:null,models:[],drafts:[]});
@@ -76,4 +78,100 @@ it('records a verified but unauthorized AI configuration attempt without logging
    module: 'ai', action_type: 'AI_CONFIG_UPDATE', target_name: 'AI 运行配置',
    details: expect.objectContaining({ operation: 'emergency', outcome: 'denied' }) }));
  expect(JSON.stringify(insert.mock.calls)).not.toContain('synthetic internal explanation');
+});
+
+describe('budget-only control requests', () => {
+  const limits = { tokens: 32000, usd: 1, outputTokens: 512, timeoutMs: 5000, attempts: 1, tools: 1 };
+  const mode = { model: 'primary', fallback: null, limits };
+  const config = controlConfigSchema.parse({
+    protocol: 'ai-control-config/1', modes: { quick: mode, professional: mode, deep: mode },
+    purposes: { synthesis: null, semantic_intent: null }, disabledTools: [],
+    budget: { kind: 'soft', dailyUsd: 4, monthlyUsd: 20, testDailyUsd: 0, warningPercent: [80] },
+  });
+  const model = { id: mode.model, name: '合成模型', model: 'deepseek-flash', provider: 'deepseek', enabled: true,
+    verification: 'environment_legacy', verifiedAt: null, tools: true, structured: true, streaming: true, reasoning: null,
+    continuation: false, contextLimit: null, outputLimit: null, inputRate: 1, cachedInputRate: null, outputRate: 1,
+    currency: 'USD', priceSource: 'synthetic', priceDate: null };
+  const routed = { ...config, disabledTools: ['search_buildings'] };
+  const changed = { ...config, budget: { ...config.budget, dailyUsd: 8 } };
+  const draft = { id: crypto.randomUUID(), actor_id: actorId, base_revision: state.revision, config: routed,
+    updated_at: new Date().toISOString(), scope: 'full' };
+  const budgetDraft = { ...draft, scope: 'budget', id: crypto.randomUUID(), config: changed };
+  const live = { ...current(['models:write', 'budgets:write']), state: { ...state, version: crypto.randomUUID() },
+    models: [model], drafts: [draft], budgetDraft, config };
+  const base = { scope: 'budget', expectedRevision: state.revision };
+  const patch = budgetFields(changed);
+  const publish = { ...base, action: 'publish', draftId: budgetDraft.id, reason: '合成预算审核' };
+  beforeEach(() => { vi.stubEnv('DEEPSEEK_API_KEY', 'synthetic-only'); });
+
+  it('uses only the live snapshot for validation and keeps the RPC payload budget-only', async () => {
+    const deps = dependencies((_, args) => args.p_action === 'draft' ? { allowed: true, draft: budgetDraft } : live);
+    const response = await handleManagement(request({ ...base, action: 'validate', config: patch }), deps);
+    expect(response.status).toBe(200);
+    expect((await response.json()).data).toEqual({
+      diff: [{ path: 'budget.dailyUsd', before: 4, after: 8 }], expectedRevision: state.revision,
+    });
+    const payload = { ...base, config: patch, expectedDraftId: budgetDraft.id };
+    expect((await handleManagement(request({ action: 'draft', ...payload }), deps)).status).toBe(200);
+    expect(deps.client.rpc).toHaveBeenCalledWith('ai_control_manage', {
+      p_actor: actorId, p_session: sessionId, p_action: 'draft', p_input: payload,
+    });
+  });
+
+  it('rejects unknown fields, tools, purpose and routing before any RPC, including for a full administrator', async () => {
+    const deps = dependencies(() => live);
+    for (const candidate of [
+      config, { ...patch, disabledTools: [] }, { ...patch, purposes: config.purposes },
+      { ...patch, modes: { ...patch.modes, deep: mode } },
+      { ...patch, modes: { ...patch.modes, quick: { limits, fallback: 'other' } } },
+      { ...patch, budget: { ...patch.budget, disabledTools: [] } },
+    ]) {
+      for (const action of ['validate', 'draft']) {
+        expect((await handleManagement(request({ ...base, action, config: candidate }), deps)).status).toBe(400);
+      }
+    }
+    expect((await handleManagement(request({ ...publish, config: routed }), deps)).status).toBe(400);
+    expect(deps.client.rpc).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing authority, crossed scopes, changed drafts, stale revisions and a tampered budget snapshot', async () => {
+    for (const [input, result, expected] of [
+      [publish, { ...live, capabilities: ['models:write'] }, 403],
+      [publish, { ...live, config: null }, 403],
+      [publish, { ...live, budgetDraft: { ...budgetDraft, config: routed } }, 403],
+      [publish, { ...live, budgetDraft: { ...budgetDraft, actor_id: crypto.randomUUID() } }, 409],
+      [publish, { ...live, budgetDraft: { ...budgetDraft, base_revision: crypto.randomUUID() } }, 409],
+      [{ ...publish, draftId: draft.id }, live, 409],
+      [{ ...publish, scope: 'full' }, live, 409],
+      [{ ...base, action: 'draft', config: patch, expectedDraftId: crypto.randomUUID() }, live, 409],
+    ] as const) {
+      const deps = dependencies(() => result);
+      expect((await handleManagement(request(input), deps)).status).toBe(expected);
+      expect(vi.mocked(deps.client.rpc).mock.calls.map(([, args]) => args?.p_action)).toEqual(['read']);
+    }
+  });
+
+  it('requires a budget scope for budget-only editors even when an unscoped draft would leave routes unchanged', async () => {
+    const only = { ...live, capabilities: ['budgets:write'], drafts: [{ ...draft, config: changed }] };
+    const expectedRevision = state.revision;
+    for (const input of [
+      { action: 'validate', config: changed, expectedRevision },
+      { action: 'draft', scope: 'full', config: changed, expectedRevision, expectedDraftId: draft.id },
+      { action: 'publish', draftId: draft.id, expectedRevision, reason: 'synthetic' },
+      { action: 'rollback', version: crypto.randomUUID(), expectedRevision, reason: 'synthetic' },
+    ]) {
+      const deps = dependencies(() => only);
+      expect((await handleManagement(request(input), deps)).status).toBe(403);
+      expect(vi.mocked(deps.client.rpc).mock.calls.map(([, args]) => args?.p_action)).toEqual(['read']);
+    }
+    const deps = dependencies(() => only);
+    expect((await handleManagement(request({ ...base, action: 'validate', config: patch }), deps)).status).toBe(200);
+  });
+
+  it('rechecks the budget grant before delivering the preview', async () => {
+    let n = 0;
+    const deps = dependencies(() => ++n === 1 ? live : { ...live, capabilities: ['models:write'] });
+    expect((await handleManagement(request({ ...base, action: 'validate', config: patch }), deps)).status).toBe(403);
+    expect(n).toBe(2);
+  });
 });

@@ -11,7 +11,7 @@ import { readQueryBody } from '../query/httpBody';
 import { isQuerySameOrigin } from '../query/sameOrigin';
 import { verifyQueryIdentity } from '../query/serverAuthority';
 import { validateControlConfig } from './config';
-import { configurationDiff, controlStateSchema, draftSchema, historySchema, managementInputSchema, managementReadSchema, mayChangeConfiguration } from './managementView';
+import { applyBudget, configurationDiff, controlStateSchema, draftSchema, historySchema, managementInputSchema, managementReadSchema, mayChangeConfiguration } from './managementView';
 
 const reply = (data: unknown, status=200) => Response.json(data,{status,headers:{'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',Vary:`Authorization, ${IMPERSONATION_REQUEST_HEADER}`}});
 export async function handleManagement(request: Request, dependencies: { client: SupabaseClient; digestKey: Uint8Array; keys?:AuditKeys }): Promise<Response> {
@@ -71,18 +71,31 @@ export async function handleManagement(request: Request, dependencies: { client:
       if(input.action==='emergency') {
         if(!current.capabilities.includes('emergency:write'))throw new Error('CONTROL_DENIED');
       } else {
-        if(!current.capabilities.includes('models:write')&&!current.capabilities.includes('budgets:write'))throw new Error('CONTROL_DENIED');
-        const candidate=input.action==='publish' ? current.drafts.find(d=>d.id===input.draftId)?.config
-          : input.action==='rollback' ? historySchema.parse(await call('history')).versions.find(v=>v.version===input.version)?.config : 'config' in input ? input.config : undefined;
-        if(!candidate)return fail(reply({status:'conflict'},409));
-        const valid=validateControlConfig(candidate,current.models);
-        if(valid.disabledTools.some(name=>!GOVERNABLE_TOOL_NAMES.has(name)))throw new Error('CONTROL_MODEL_CAPABILITY');
-        if(!mayChangeConfiguration(current.config,valid,current.capabilities))throw new Error('CONTROL_DENIED');
-        if(input.action==='validate') {
-          const live=managementReadSchema.parse(await call('read'));
-          if(!mayChangeConfiguration(current.config,valid,live.capabilities))throw new Error('CONTROL_DENIED');
-          if(live.state.revision!==current.state.revision)return reply({status:'conflict'},409);
-          return reply({status:'ready',data:{diff:configurationDiff(current.config,valid),expectedRevision:current.state.revision},asOf:new Date().toISOString()});
+        const scope = 'scope' in input ? input.scope ?? 'full' : 'full';
+        if (scope === 'budget'
+          ? !current.config || !current.capabilities.includes('budgets:write')
+          : !current.capabilities.includes('models:write')) throw new Error('CONTROL_DENIED');
+        const draft = scope === 'budget' ? current.budgetDraft : current.drafts[0];
+        if (input.action === 'draft' && input.expectedDraftId !== undefined && input.expectedDraftId !== (draft?.id ?? null)) {
+          return fail(reply({ status: 'conflict' }, 409));
+        }
+        if (input.action === 'publish' && (draft?.id !== input.draftId || draft.base_revision !== current.state.revision
+          || draft.actor_id !== identity.actorId || (draft.scope ?? 'full') !== scope)) {
+          return fail(reply({ status: 'conflict' }, 409));
+        }
+        const candidate = input.action === 'publish' ? draft?.config
+          : input.action === 'rollback' ? historySchema.parse(await call('history')).versions.find(v => v.version === input.version)?.config
+            : 'config' in input ? (input.scope === 'budget' ? applyBudget(current.config!, input.config) : input.config) : undefined;
+        if (!candidate) return fail(reply({ status: 'conflict' }, 409));
+        if (!mayChangeConfiguration(current.config, candidate, current.capabilities, scope)) throw new Error('CONTROL_DENIED');
+        const valid = validateControlConfig(candidate, current.models);
+        if (valid.disabledTools.some(name => !GOVERNABLE_TOOL_NAMES.has(name))) throw new Error('CONTROL_MODEL_CAPABILITY');
+        if (input.action === 'validate') {
+          const live = managementReadSchema.parse(await call('read'));
+          if (live.state.revision !== current.state.revision) return reply({ status: 'conflict' }, 409);
+          if (!mayChangeConfiguration(live.config, valid, live.capabilities, scope)) throw new Error('CONTROL_DENIED');
+          return reply({ status: 'ready', data: { diff: configurationDiff(live.config, valid),
+            expectedRevision: live.state.revision }, asOf: new Date().toISOString() });
         }
       }
       const {action,...payload}=input;

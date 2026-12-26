@@ -19,7 +19,10 @@ const board = { summary: { total: 1, models: [], qa_ms: null, ppt_ms: 4300, fail
     latency_ms: 4300, status: 'partial', slide_count: 4, retry_count: 1, failed_slide_count: 1,
     retry_reasons: [{ event: 'retry', reason: 'timeout', page_number: 2 }] }], feedback: [entry], feedback_total: 1 };
 
-afterEach(() => { cleanup(); request.mockReset(); });
+afterEach(() => {
+  cleanup(); request.mockReset();
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+});
 
 it('展开逐页原因、编辑复盘、提交版本后回读并组合筛选', async () => {
   request.mockResolvedValue(board);
@@ -37,7 +40,7 @@ it('展开逐页原因、编辑复盘、提交版本后回读并组合筛选', a
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '补充楼书' } });
   fireEvent.change(screen.getByLabelText('复盘状态'), { target: { value: 'kb_added' } });
   const body = { id: 'entry', review_status: 'kb_added', error_tags: ['知识库缺漏'], review_notes: '补充楼书', reviewed_at: null };
-  request.mockResolvedValueOnce({ id: 'entry' }).mockResolvedValue({ ...board,
+  request.mockResolvedValueOnce({ id: 'entry', review_status: body.review_status, reviewed_at: entry.created_at }).mockResolvedValue({ ...board,
     feedback: [{ ...entry, ...body, reviewed_at: entry.created_at }] });
   fireEvent.click(screen.getByText('保存复盘'));
   expect(await screen.findByText('复盘已保存。')).toBeVisible();
@@ -56,4 +59,63 @@ it('刷新时权限被撤销立即清掉已展示的问题与回答', async () =
   fireEvent.click(screen.getByText('刷新看板'));
   expect(await screen.findByRole('alert')).toHaveTextContent('管理员本人');
   expect(screen.queryByText(entry.question)).toBeNull();
+});
+
+it('shows and clears the current member without dropping status filters', async () => {
+  const clear = vi.fn();
+  request.mockResolvedValue(board);
+  render(<AiTraceAndFeedbackPanel scope={scope} actor="actor" actorName="林悦" onClearActor={clear} />);
+  await screen.findByText(entry.question);
+  expect(screen.getByText('当前成员 · 林悦')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('按状态筛选'), { target: { value: 'pending' } });
+  await waitFor(() => expect(screen.getByRole('button', { name: '清除成员筛选' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '清除成员筛选' }));
+  await waitFor(() => expect(request.mock.calls.at(-1)?.[2]).toBe('?days=7&status=pending'));
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/当前成员/)).toBeNull();
+});
+
+it('keeps unsaved notes across visibility changes and refuses to post them with another revision', async () => {
+  request.mockResolvedValueOnce(board).mockResolvedValueOnce({
+    ...board, feedback: [{ ...entry, reviewed_at: entry.created_at, review_notes: '新的审核结果' }],
+  });
+  render(<AiTraceAndFeedbackPanel scope={scope} />);
+  await screen.findByText(entry.question);
+  fireEvent.click(screen.getByText('填写复盘'));
+  const notes = screen.getByRole('textbox');
+  fireEvent.change(notes, { target: { value: '本地复盘修改' } });
+  for (const value of ['hidden', 'visible']) {
+    Object.defineProperty(document, 'visibilityState', { value, configurable: true });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByRole('textbox')).toBe(notes);
+    expect(notes).toHaveValue('本地复盘修改');
+  }
+  expect(await screen.findByRole('alert')).toHaveTextContent('已被更新');
+  expect(screen.getByText('保存复盘')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '放弃本地修改并载入最新复盘' }));
+  expect(notes).toHaveValue('新的审核结果');
+  expect(screen.getByText('保存复盘')).toBeEnabled();
+  expect(request.mock.calls.every(([, , , update]) => !update)).toBe(true);
+});
+
+it('preserves the confirmed review and version if the subsequent board refresh fails', async () => {
+  const receipt = { id: entry.id, review_status: 'closed', reviewed_at: entry.created_at };
+  request.mockResolvedValueOnce(board).mockResolvedValueOnce(receipt)
+    .mockRejectedValueOnce(new ManagementError('unavailable'));
+  render(<AiTraceAndFeedbackPanel scope={scope} />);
+  await screen.findByText(entry.question);
+  fireEvent.click(screen.getByText('填写复盘'));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '已核对原始数据' } });
+  fireEvent.change(screen.getByLabelText('复盘状态'), { target: { value: 'closed' } });
+  fireEvent.click(screen.getByText('保存复盘'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('复盘已保存，清单刷新失败，请刷新核对。');
+  expect(screen.getByRole('textbox')).toHaveValue('已核对原始数据');
+  expect(screen.getByLabelText('复盘状态')).toHaveValue('closed');
+  expect(screen.getByText('复盘备注 已核对原始数据')).toBeVisible();
+  const next = { ...receipt, reviewed_at: '2026-12-16T00:30:00Z', review_notes: '第二次复核' };
+  request.mockResolvedValueOnce(next).mockResolvedValueOnce({ ...board, feedback: [{ ...entry, ...next }] });
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: next.review_notes } });
+  fireEvent.click(screen.getByText('保存复盘'));
+  await screen.findByText('复盘已保存。');
+  expect(request.mock.calls[3][3]).toMatchObject({ ...receipt, review_notes: next.review_notes });
 });
