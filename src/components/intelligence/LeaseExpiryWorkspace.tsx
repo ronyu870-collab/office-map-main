@@ -1,12 +1,8 @@
 'use client';
 
 import * as React from 'react';
-import { usePermissionContext } from '@/src/lib/system-config/client';
-import { evaluatePermission, explainPermission } from '@/src/lib/permissions';
-import { getUserRoleLabel } from '@/src/types/auth';
+import { useLeaseExpiryAccess } from '@/src/components/lease/useLeaseExpiryAccess';
 import Link from 'next/link';
-import { useAppSession } from '@/src/components/SessionProvider';
-import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { WorkspaceShell } from '@/src/components/layout';
 import { AppHeader, Button } from '@/src/components/ui';
 import { reviewStatusLabels, type Candidate, type CandidatePage, type ReviewStatus, type SaveReview } from '@/src/lib/leaseExpiry/contracts';
@@ -23,29 +19,15 @@ const sourceLabel = (item: Candidate) => item.source_kind === 'live' ? '日常�
 const value = (text: unknown) => text === null || text === undefined || text === '' ? '—' : String(text);
 
 export function LeaseExpiryWorkspace() {
-  const { session, status } = useAppSession();
-  const { isImpersonating } = useImpersonation();
-  const permissions = usePermissionContext(session?.role);
-  const permitted = status === 'authenticated' && !isImpersonating && evaluatePermission(permissions, 'lease_expiry');
-  const simulatedCheck = isImpersonating ? explainPermission(permissions, 'lease_expiry') : null;
-  return <WorkspaceShell className="h-[100dvh]" header={<AppHeader title="预计到期线索" homeHref="/lease-submission" homeLabel="返回租赁成交" />}>
+  const { permitted, session, status, readOnly, canEdit } = useLeaseExpiryAccess();
+  return <WorkspaceShell className="h-[calc(100dvh-var(--simulation-height,0px))]" header={<AppHeader title="预计到期线索" homeHref="/lease-submission" homeLabel="返回租赁成交" />}>
     <div className="h-full overflow-y-auto overscroll-contain">
-    {permitted && session ? <LeaseExpiryReviewPanel key={session.user.id} token={session.session.access_token} /> :
+    {permitted && session ? <LeaseExpiryReviewPanel key={[session.user.id, session.role, readOnly, canEdit].join(':')}
+      token={session.session.access_token} readOnly={!canEdit} /> :
       <div className="mx-auto max-w-3xl p-6 text-sm text-[var(--cd-color-text-secondary)]">
         <p className="text-base font-medium text-[var(--cd-color-text-primary)]">
-          {status === 'loading'
-            ? '正在校验账号…'
-            : isImpersonating && simulatedCheck?.allowed
-              ? `模拟只读预览 · ${getUserRoleLabel(session?.role)}已开通预计到期线索`
-              : isImpersonating
-                ? `当前模拟用户无权查看到期线索（${simulatedCheck?.reason ?? '权限未开放'}）`
-                : '当前账号无权查看到期线索。'}
+          {status === 'loading' ? '正在校验账号…' : '当前账号无权查看到期线索。'}
         </p>
-        {isImpersonating && simulatedCheck?.allowed && (
-          <p className="mt-2 leading-relaxed">
-            被模拟用户的角色具备「预计到期线索」查看权限。为避免修改核实草稿或触发分配，模拟期间保持只读拦截；退出模拟后可使用本人账号操作。
-          </p>
-        )}
         <Link className="mt-4 inline-flex min-h-11 items-center text-[var(--cd-color-brand)] underline underline-offset-4" href="/">返回首页</Link>
       </div>}
     </div>
@@ -53,7 +35,7 @@ export function LeaseExpiryWorkspace() {
 }
 
 // Exported for isolated synthetic browser/component verification; never bypasses API authorization.
-export function LeaseExpiryReviewPanel({ token }: { token: string }) {
+export function LeaseExpiryReviewPanel({ token, readOnly = false }: { token: string; readOnly?: boolean }) {
   const [data, setData] = React.useState<CandidatePage | null>(null);
   const [query, setQuery] = React.useState('');
   const [filter, setFilter] = React.useState({ query: '', scope: 'window', page: 1 });
@@ -112,7 +94,7 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
     setSelected(item); setDraft(draftOf(item)); setConflict(false); setError(''); setNotice(''); attempt.current = null;
   };
   async function save() {
-    if (!selected || !selected.source_available || saving || blocked || conflict) return;
+    if (readOnly || !selected || !selected.source_available || saving || blocked || conflict) return;
     const body = { source_kind: selected.source_kind, source_id: selected.source.id, source_fingerprint: selected.source_fingerprint, expected_revision: selected.review?.revision ?? 0, ...draft };
     const signature = JSON.stringify(body);
     if (attempt.current?.body !== signature) attempt.current = { body: signature, input: { ...body, request_id: crypto.randomUUID() } };
@@ -185,7 +167,12 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
             ['来源定位', selected.source_kind === 'live' ? '成交填报' : `${value(selected.source.source_file)} / ${value(selected.source.source_sheet)} / 第 ${value(selected.source.source_row)} 行`],
           ].map(([label, text]) => <div key={label} className="min-w-0"><dt className="text-[var(--cd-color-text-secondary)]">{label}</dt><dd className="break-words">{text}</dd></div>)}
         </dl>
-        <details key={candidateKey(selected)} className="border-t border-[var(--cd-color-border)] pt-2">
+        {readOnly ? <dl className="space-y-2 border-t border-[var(--cd-color-border)] pt-3">
+          <div><dt>跟进顾问</dt><dd>{selected.assigned_name || (selected.review?.assigned_to ? '已分派' : '未分派')}</dd></div>
+          <div><dt>核实状态</dt><dd>{selected.review ? reviewStatusLabels[selected.review.status] : '尚未核实'}</dd></div>
+          {selected.review?.evidence_reference && <div><dt>依据定位</dt><dd className="break-words">{selected.review.evidence_reference}</dd></div>}
+          {selected.review?.notes && <div><dt>补充备注</dt><dd className="whitespace-pre-wrap break-words">{selected.review.notes}</dd></div>}
+        </dl> : <details key={candidateKey(selected)} className="border-t border-[var(--cd-color-border)] pt-2">
           <summary className="min-h-11 cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]">补充资料或标记问题（可选）</summary>
           <div className="space-y-4 pt-2">
         {selected.review && <p>最近补充于 {new Date(selected.review.updated_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p>}
@@ -200,7 +187,7 @@ export function LeaseExpiryReviewPanel({ token }: { token: string }) {
           {conflict && <Button variant="secondary" className="min-h-11" onClick={() => { if (canLeave()) { setSelected(null); setConflict(false); setReload(n => n + 1); } }}>放弃当前输入并重新载入</Button>}
         </div>
           </div>
-        </details>
+        </details>}
       </section>}
     </>}
   </div>;

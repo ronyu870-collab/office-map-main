@@ -43,6 +43,11 @@ export async function GET(request: Request): Promise<Response> {
     if (!UUID.safeParse(buildingId).success || !UUID.safeParse(photoId).success) {
       return json({ error: '楼宇或图片编号无效' }, 400);
     }
+    const download = params.get('download') === '1';
+    if (download) {
+      const blocked = denyImpersonatedMutation(identity);
+      if (blocked) return blocked;
+    }
     // Both scoped lookups are independent after identity verification. Do not sign until both pass.
     const [{ data: building, error: buildingError }, { data: photo, error }] = await Promise.all([
       admin.from('buildings').select('id,name')
@@ -60,9 +65,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!sourceUrl) return json({ error: '图片来源信息无效，请联系管理员核对' }, 502);
     const licenseUrl = photo.license_url == null ? null : publicPhotoUrl(photo.license_url);
     if (photo.license_url != null && !licenseUrl) return json({ error: '图片许可信息无效，请联系管理员核对' }, 502);
-    const download = params.get('download') === '1';
-    if(download){const blocked=denyImpersonatedMutation(identity);if(blocked)return blocked;}
-    const canDownload = photo.storage_path != null;
+    const canDownload = !identity.isImpersonating && photo.storage_path != null;
     if (download && !canDownload) return json({ error: '此照片仅支持打开原图' }, 409);
     const metadata = {
       can_download: canDownload, source_url: sourceUrl, source_name: String(photo.source_name || ''),
@@ -86,7 +89,8 @@ export async function GET(request: Request): Promise<Response> {
       }
       const mode = buildingPhotoPreviewMode({ config: await getSystemConfig(admin), role: identity.effectiveRole,
         active: true, isImpersonating: identity.isImpersonating, aiPaused: true, budgetExhausted: true });
-      const usePreview = !download && params.get('preview') === '1' && mode !== 'original'
+      // A simulation may view an existing image, never request a billable transform.
+      const usePreview = !identity.isImpersonating && !download && params.get('preview') === '1' && mode !== 'original'
         && Number(photo.file_size) > PREVIEW_MIN_BYTES;
       const useInline = usePreview && request.headers.get('accept') === 'image/webp'
         && mode === 'inline';
@@ -94,7 +98,7 @@ export async function GET(request: Request): Promise<Response> {
         const preview = await loadInlineBuildingPhoto(url, secret, photo.storage_path, photo.sha256, metadata, request.signal);
         if (preview) {
           if (!await canStillRead()) return readDenied();
-          scheduleAuditBestEffort(admin, audit, 'map/building-photos');
+          if (!identity.isImpersonating) scheduleAuditBestEffort(admin, audit, 'map/building-photos');
           return new NextResponse(preview.bytes, { headers: {
             'Content-Type': 'image/webp', 'Cache-Control': privateCache, 'X-Content-Type-Options': 'nosniff',
             'X-Building-Photo-Metadata': preview.metadataHeader, Vary: 'Accept',
@@ -132,7 +136,7 @@ export async function GET(request: Request): Promise<Response> {
       return response.ok && !await canStillRead() ? readDenied() : response;
     }
     if (!await canStillRead()) return readDenied();
-    scheduleAuditBestEffort(admin, audit, 'map/building-photos');
+    if (!identity.isImpersonating) scheduleAuditBestEffort(admin, audit, 'map/building-photos');
     return assetResponse();
   } catch (error) {
     console.error('[map/building-photos] GET failed', error);

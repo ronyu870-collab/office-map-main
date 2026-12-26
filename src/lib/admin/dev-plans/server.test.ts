@@ -38,7 +38,7 @@ function fixture(role = 'admin') {
   const makeClient = () => ({
     auth: { getUser: async () => ({ data: { user: { id } }, error: null }) },
     from(table: string) {
-      const current = table === 'user_roles' ? { role } : table === 'admin_dev_plan_images'
+      const current = table === 'user_roles' ? { role, session_id: 'active' } : table === 'admin_dev_plan_images'
         ? { ...image, storage_path: 'private/object', uploaded_at: plan.images.length ? revision : null } : plan;
       const query = {
         select: () => query, eq: () => query, not: () => query, order: () => query, range: () => query,

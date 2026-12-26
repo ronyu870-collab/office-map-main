@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { getSessionFast } from '@/src/services/Auth';
 import { AuditService } from '@/src/services/auditService';
 
@@ -22,7 +23,7 @@ export function PageViewTracker() {
     const trackPageView = async () => {
       try {
         const session = await getSessionFast();
-        if (session?.user?.id) {
+        if (session?.user?.id && !isImpersonationReadOnly()) {
           AuditService.setCurrentUser(session.user.id, session.user.email);
           AuditService.pageView(pathname);
         }

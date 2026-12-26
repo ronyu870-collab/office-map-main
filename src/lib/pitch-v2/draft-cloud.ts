@@ -1,3 +1,4 @@
+import { hasImpersonationHeaders, isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { packDraft, unpackDraft } from './draft-packing';
 import { z } from 'zod';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
@@ -49,7 +50,9 @@ const path = '/api/intelligence/pitch/v2/drafts';
 export function createPitchDraftCloud(userId: string, authorize: () => Promise<HeadersInit>, personalOrg?: string): PitchDraftCloud {
   function request(method: 'GET' | 'PUT' | 'DELETE', search = '', body?: unknown) {
     return withRequestTimeout(15_000, undefined, async signal => {
+      if (isImpersonationReadOnly()) throw requestError(403);
       const headers = new Headers(await authorize());
+      if (isImpersonationReadOnly() || hasImpersonationHeaders(headers)) throw requestError(403);
       headers.set(draftOwnerHeader, userId);
       if (personalOrg) headers.set(personalDraftHeader, '1');
       if (body !== undefined) headers.set('Content-Type', 'application/json');

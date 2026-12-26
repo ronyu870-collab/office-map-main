@@ -297,3 +297,42 @@ it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返�
   for (let i = 0; i < 2; i++) expect(await store.syncCloud()).toMatchObject({ rejections: [brief.id], reasons: { [brief.id]: reason } });
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it('只读模拟停用旧编辑器的自动保存、恢复与云端同步，保留管理员原有草稿', async () => {
+  const { cloud } = fakeCloud();
+  const store = createPitchDraftStore(owner, cloud);
+  const disk = 'colliers-pitch-drafts:' + owner;
+  const idb = vi.spyOn(indexedDB, 'open');
+  localStorage.setItem(disk, '本机草稿');
+  sessionStorage.setItem(disk + ':pending', '恢复日志');
+  sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'employee', sessionId: 'sim' }));
+  try {
+    expect(store.stageRecovery(brief)).toBeUndefined();
+    store.clearRecovery({ raw: '恢复日志' });
+    for (const run of [
+      store.restoreDrafts, () => store.saveDraft(brief), () => store.deleteDraft(brief.id),
+      () => store.lookupDraft(brief.id), () => store.duplicateDraft(brief.id),
+      () => store.setActiveDraftId(brief.id), () => store.retryCloudDraft(brief.id),
+    ]) await expect(run()).rejects.toThrow('PITCH_IMPERSONATION');
+    await store.syncCloud();
+    await store.pushPendingCloud();
+    expect(idb).not.toHaveBeenCalled();
+    expect(localStorage.getItem(disk)).toBe('本机草稿');
+    expect(sessionStorage.getItem(disk + ':pending')).toBe('恢复日志');
+    for (const fn of Object.values(cloud)) expect(fn).not.toHaveBeenCalled();
+  } finally { sessionStorage.removeItem('__impersonation_state'); }
+});
+
+it('原编辑器等待身份时切入模拟，禁止把排队的云端删除发给服务端', async () => {
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  const client = createPitchDraftCloud(owner, async () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'employee', sessionId: 'sim' }));
+    return { Authorization: 'fixture' };
+  });
+  try {
+    await expect(client.write({ organizationId, id: brief.id, operationId: crypto.randomUUID(), revision: 1 }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(send).not.toHaveBeenCalled();
+  } finally { sessionStorage.removeItem('__impersonation_state'); }
+});

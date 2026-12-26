@@ -5,7 +5,9 @@ import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { clearMapReadCache } from './mapReadCache';
 import { clearCompareSnapshot } from './compareSnapshot';
 import { isPasswordSignInPending, runPasswordSignIn } from './passwordSignInTransition';
-import { isAdminRole } from '@/src/utils/adminAccess';
+import { parseUserRole } from '@/src/types/auth';
+import { isImpersonationReadOnly, STORAGE_KEY } from './impersonationHeaders';
+import { simulationForLogin } from './impersonationSession';
 
 export const DEFAULT_APP_ROLE = 'viewer' as const;
 
@@ -247,6 +249,7 @@ async function verifyPasswordSignIn(email: string, password: string, phone: stri
 }
 
 export async function signOut(): Promise<void> {
+  if (isImpersonationReadOnly()) throw new Error('请先退出模拟，再退出登录。');
   // 获取当前用户 ID
   const { data: { user } } = await supabase.auth.getUser();
 
@@ -348,46 +351,22 @@ async function getRealSession(): Promise<AuthSessionResult | null> {
  *   impersonationHeaders 显式携带被模拟 user id，由服务端验证管理员身份后再解析有效权限
  */
 export async function getSessionFast(): Promise<AuthSessionResult | null> {
-  // --- 模拟模式拦截 ---
-  if (typeof window !== 'undefined') {
-    try {
-      const impRaw = sessionStorage.getItem('__impersonation_state');
-      if (impRaw) {
-        const imp = JSON.parse(impRaw);
-        if (imp.targetUserId && imp.targetEmail) {
-          const realSession = await getRealSession();
-          if (sessionStorage.getItem('__impersonation_state') !== impRaw) return realSession;
-          if (realSession && isAdminRole(realSession.role) &&
-            imp.adminUserId === realSession.user.id && imp.adminEmail === realSession.user.email) {
-            // 使用邮箱前缀作为 full_name，与 update_drafts.user_name 一致
-            const emailPrefix = imp.targetEmail ? imp.targetEmail.split('@')[0] : '';
-            return {
-              user: {
-                ...realSession.user,
-                id: imp.targetUserId,
-                email: imp.targetEmail,
-                user_metadata: {
-                  ...realSession.user.user_metadata,
-                  full_name: emailPrefix,
-                },
-              } as User,
-              session: realSession.session, // 真实管理员 JWT；服务端授权上下文由受验证的 impersonation header 决定
-              role: imp.targetRole || 'viewer',
-              displayName: imp.targetDisplayName || imp.targetEmail.split('@')[0],
-              sessionId: realSession.sessionId,
-            };
-          }
-          clearImpersonationCache();
-          return realSession;
-        }
-      }
-    } catch {
-      // fall through to normal flow
-    }
-  }
-  // --- 模拟模式拦截结束 ---
-
-  return getRealSession();
+  const real = await getRealSession();
+  if (!real || typeof window === 'undefined') return real;
+  // Resolve the marker after the credential read. A switch may have completed
+  // while the profile was in flight, so never return a stale real identity.
+  const state = simulationForLogin(real.session);
+  if (!state) return isImpersonationReadOnly() ? null : real;
+  return {
+    user: {
+      id: state.targetUserId, email: state.targetEmail ?? '', aud: 'authenticated',
+      created_at: '', app_metadata: {}, user_metadata: { full_name: state.targetEmail?.split('@')[0] ?? '' },
+    },
+    session: real.session,
+    role: parseUserRole(state.targetRole) ?? DEFAULT_APP_ROLE,
+    displayName: state.targetDisplayName || state.targetEmail?.split('@')[0] || '',
+    sessionId: real.sessionId,
+  };
 }
 
 /**
@@ -471,7 +450,8 @@ export function clearImpersonationCache(): void {
     clearMapReadCache();
     clearCompareSnapshot();
     try {
-      sessionStorage.removeItem('__impersonation_state');
+      sessionStorage.removeItem(STORAGE_KEY);
+      clearSessionCache();
     } catch {}
   }
 }

@@ -33,7 +33,7 @@ beforeEach(() => {
   mock.getUser.mockImplementation(async (token: string) => token === 'invalid'
     ? { data: { user: null }, error: { message: 'expired' } }
     : { data: { user: { id: token, app_metadata: { must_change_password: token === 'reset' } } }, error: null });
-  mock.role.mockImplementation(async (_: string, id: string) => ({ data: { user_id: id, is_offboarded: false, role: ['admin', 'reset'].includes(id) ? 'admin' : id }, error: null }));
+  mock.role.mockImplementation(async (_: string, id: string) => ({ data: { user_id: id, session_id: 'active', is_offboarded: false, role: ['admin', 'reset'].includes(id) ? 'admin' : id }, error: null }));
   mock.read.mockResolvedValue(content);
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -84,7 +84,7 @@ describe('private research endpoint: real identity resolver + server-only file r
   it('rechecks role on HEAD and never reads or returns report data', async () => {
     const res = await HEAD(request());
     expect(res.status).toBe(204); expect(await res.text()).toBe('');
-    mock.role.mockResolvedValue({ data: { role: 'viewer' }, error: null });
+    mock.role.mockResolvedValue({ data: { role: 'viewer', session_id: 'active' }, error: null });
     expect((await HEAD(request())).status).toBe(403);
     expect(mock.read).not.toHaveBeenCalled();
   });

@@ -1,4 +1,5 @@
 import { buildingSelectionSchema, newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import type { Draft } from './types';
 
 export type PendingTurn = { id: string };
@@ -19,7 +20,7 @@ const selectionSlot = (selection: BuildingSelection) => `map:${selection.intent}
 
 export function createQuestionHandoff(question: string, { actorId, effectiveId }: HandoffIdentity): string | null {
   const text = question.trim();
-  if (!text || text.length > 8000 || !actorId || !effectiveId) return null;
+  if (isImpersonationReadOnly() || !text || text.length > 8000 || !actorId || !effectiveId) return null;
   try {
     const id = crypto.randomUUID();
     const handoff: Handoff = { text, actorId, effectiveId, createdAt: Date.now() };
@@ -29,7 +30,7 @@ export function createQuestionHandoff(question: string, { actorId, effectiveId }
 }
 
 export function readQuestionHandoff(id: string | null, identity: HandoffIdentity | null): string | null {
-  if (!id || !conversationSlotId.test(id) || !identity) return null;
+  if (isImpersonationReadOnly() || !id || !conversationSlotId.test(id) || !identity) return null;
   try {
     const saved = JSON.parse(sessionStorage.getItem(handoffKey(id, identity)) ?? 'null') as Handoff | null;
     if (!saved || saved.actorId !== identity.actorId || saved.effectiveId !== identity.effectiveId
@@ -41,12 +42,12 @@ export function readQuestionHandoff(id: string | null, identity: HandoffIdentity
 }
 
 export function removeQuestionHandoff(id: string, identity: HandoffIdentity | null) {
-  if (!identity || !conversationSlotId.test(id)) return;
+  if (isImpersonationReadOnly() || !identity || !conversationSlotId.test(id)) return;
   try { sessionStorage.removeItem(handoffKey(id, identity)); } catch { /* Storage is optional. */ }
 }
 
 export function readDrafts(scope: string | null): Drafts {
-  if (scope) try {
+  if (scope && !isImpersonationReadOnly()) try {
     const saved = JSON.parse(sessionStorage.getItem(prefix + scope) ?? 'null') as Drafts | null;
     const slots = Object.fromEntries(Object.entries(saved?.slots ?? {}).filter(([key, slot]) =>
       (isNewDraftSlot(key) || conversationSlotId.test(key)) && !!slot && typeof slot.text === 'string' && slot.text.length <= 8000
@@ -79,7 +80,7 @@ export function openWorkspaceDrafts(scope: string | null, search: string): Draft
 }
 
 export function writeDrafts(scope: string | null, drafts: Drafts, excluded?: ReadonlySet<string>) {
-  if (!scope) return;
+  if (!scope || isImpersonationReadOnly()) return;
   try {
     const slots = Object.fromEntries(Object.entries(drafts.slots).filter(([id]) => !excluded?.has(id)));
     const selected = drafts.selected && Object.hasOwn(slots, drafts.selected) ? drafts.selected : undefined;

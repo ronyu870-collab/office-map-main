@@ -37,7 +37,7 @@ async function serve(request: NextRequest, head = false) {
     if (!parseUserRole(identity.effectiveRole) || identity.caller.app_metadata?.must_change_password) {
       return reject('当前账号无权访问季报', 403);
     }
-    const access = await quarterlyReadContext(token, identity);
+    const access = await quarterlyReadContext(token, identity, request.headers);
     if (!access?.canRead) return reject('当前账号无权访问季报', 403);
 
     const edition = request.nextUrl.searchParams.get('edition') || LATEST_RESEARCH_EDITION;

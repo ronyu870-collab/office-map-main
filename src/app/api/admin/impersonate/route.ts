@@ -1,171 +1,138 @@
-import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { managementClient } from '@/src/app/api/admin/managementAccess';
+import { configClient } from '@/src/lib/system-config/service';
+import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
+import { hasImpersonationHeaders, IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER } from '@/src/services/impersonationHeaders';
+import { isUuid } from '@/src/utils/authSession';
+import { parseUserRole } from '@/src/types/auth';
 
 export const dynamic = 'force-dynamic';
+const reply = (body: unknown, status = 200) => NextResponse.json(body, {
+  status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization' },
+});
+const failed = (error: string, status: number) => reply({ error }, status);
+const unavailable = () => failed('暂时无法核验模拟会话，请稍后重试。', 503);
 
-/** 验证调用方是 admin，返回 supabaseAdmin 和 caller 信息 */
-async function verifyAdmin(req: NextRequest): Promise<{ error: NextResponse } | { supabaseAdmin: SupabaseClient; caller: User }> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SECRET_KEY;
+async function verifyLogin(req: NextRequest) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const secret = process.env.SUPABASE_SECRET_KEY;
+  const token = req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  if (!token) return { error: failed('请先登录。', 401) };
+  if (!url || !secret) return { error: unavailable() };
+  const supabaseAdmin = createClient(url, secret, { auth: { autoRefreshToken: false, persistSession: false } });
+  const { data: { user: caller }, error } = await supabaseAdmin.auth.getUser(token);
+  if (error?.status === 0 || error?.status === 429 || (error?.status ?? 0) >= 500) return { error: unavailable() };
+  if (!caller || error) return { error: failed('登录状态已失效，请重新登录。', 401) };
+  return { caller, supabaseAdmin, token };
+}
 
-  if (!supabaseUrl || !serviceRoleKey) {
-    return { error: NextResponse.json({ error: 'Server misconfiguration' }, { status: 500 }) };
+async function verifyAdmin(req: NextRequest, login?: Awaited<ReturnType<typeof verifyLogin>>) {
+  const verified = login ?? await verifyLogin(req);
+  if (verified.error) return { error: verified.error };
+  const { caller, supabaseAdmin, token } = verified;
+  const { data: roleRow, error: roleError } = await supabaseAdmin.from('user_roles')
+    .select('role,session_id,is_offboarded').eq('user_id', caller.id).single();
+  if (roleError) return { error: unavailable() };
+  if (!roleRow || roleRow.role !== 'admin' || !roleRow.session_id || roleRow.is_offboarded ||
+      caller.app_metadata?.must_change_password || (caller.banned_until && Date.parse(caller.banned_until) > Date.now())) {
+    return { error: failed('仅在职且已登录的管理员可以模拟用户。', 403) };
   }
-
-  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-
-  const authHeader = req.headers.get('authorization') ?? '';
-  const accessToken = authHeader.replace(/^Bearer\s+/i, '').trim();
-
-  if (!accessToken) {
-    return { error: NextResponse.json({ error: '未提供认证 Token' }, { status: 401 }) };
-  }
-
-  const { data: { user: caller }, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
-
-  if (authError || !caller) {
-    return { error: NextResponse.json({ error: '无效的认证 Token' }, { status: 401 }) };
-  }
-
-  const { data: roleRow, error: roleError } = await supabaseAdmin
-    .from('user_roles')
-    .select('role,session_id,is_offboarded')
-    .eq('user_id', caller.id)
-    .single();
-
-  if (caller.app_metadata?.must_change_password || roleError || !roleRow || roleRow.role !== 'admin' || !roleRow.session_id || roleRow.is_offboarded
-    || (caller.banned_until && Date.parse(caller.banned_until) > Date.now()) || !await managementClient(req)) {
-    return { error: NextResponse.json({ error: '权限不足，仅管理员可执行此操作' }, { status: 403 }) };
-  }
-
-  return { supabaseAdmin, caller };
+  return { caller, supabaseAdmin, token };
 }
 
 async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId: string) {
-  if (typeof targetId !== 'string' || !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(targetId)) {
-    return NextResponse.json({ error: '模拟操作参数无效' }, { status: 400 });
-  }
-  if (targetId.toLowerCase() === callerId.toLowerCase()) {
-    return NextResponse.json({ error: '不能模拟自己' }, { status: 400 });
-  }
+  if (!isUuid(targetId)) return failed('请选择有效员工。', 400);
+  if (targetId.toLowerCase() === callerId.toLowerCase()) return failed('不能模拟自己。', 400);
   const { data, error } = await client.auth.admin.getUserById(targetId);
-  if (error && error.status !== 404) {
-    return NextResponse.json({ error: '模拟用户校验失败，请重试' }, { status: 500 });
-  }
-  if (!data?.user) return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
-  if (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now()) {
-    return NextResponse.json({ error: '该账号已停用，无法模拟' }, { status: 403 });
-  }
-  return data.user;
+  if (error && error.status !== 404) return unavailable();
+  if (data?.user?.app_metadata?.must_change_password) return failed('该账号需先完成首次改密，暂时无法模拟。', 403);
+  if (!data?.user) return failed('被模拟用户不存在。', 404);
+  if (data.user.banned_until && Date.parse(data.user.banned_until) > Date.now()) return failed('该账号已停用，无法模拟。', 403);
+  return null;
 }
 
-/**
- * GET /api/admin/impersonate?user_id=xxx
- * 获取目标用户的 profile 信息
- */
+async function control(token: string, action: 'binding' | 'current' | 'directory' | 'start' | 'switch' | 'end',
+  target: string | null, sessionId: string | null) {
+  const { data, error } = await configClient(token).rpc('impersonation_control_v1', {
+    p_action: action, p_target: target, p_session: sessionId,
+  });
+  if (error?.code === '40001' || error?.code === '23505') return failed('模拟会话已变化，请刷新后再试。', 409);
+  if (error?.code === '42501') return failed('模拟权限已变化、账号不可用或会话已到期。', 403);
+  if (error?.code === '22023') return failed('请选择其他可用员工。', 400);
+  if (error || !data) return unavailable();
+  return reply(data);
+}
+
 export async function GET(req: NextRequest) {
   try {
+    const view = req.nextUrl.searchParams.get('view');
+    // Recovery discloses only the two ids tied to this verified Auth login.
+    // It must work after the administrator has lost access to employee data.
+    if (view === 'binding') {
+      const login = await verifyLogin(req);
+      if (login.error) return login.error;
+      return await control(login.token, 'binding', null, null);
+    }
     const result = await verifyAdmin(req);
-    if ('error' in result) return result.error;
-    const { supabaseAdmin, caller } = result;
-
-    const userId = req.nextUrl.searchParams.get('user_id');
-    if (!userId) {
-      return NextResponse.json({ error: '缺少 user_id 参数' }, { status: 400 });
+    if (result.error) return result.error;
+    const { caller, supabaseAdmin, token } = result;
+    if (view === 'current' || view === 'directory') {
+      const target = req.headers.get(IMPERSONATION_REQUEST_HEADER);
+      const sid = req.headers.get(IMPERSONATION_SESSION_HEADER);
+      if ((view === 'directory' || hasImpersonationHeaders(req.headers)) && (!isUuid(target) || !isUuid(sid))) {
+        return failed('模拟会话不完整，请重新核验。', 403);
+      }
+      return await control(token, view, target, sid);
     }
-
-    const target = await verifyTarget(supabaseAdmin, userId, caller.id);
-    if (target instanceof NextResponse) return target;
-
-    const { data: profile, error: profileError } = await supabaseAdmin
-      .from('user_roles')
-      .select('user_id, email, role, full_name, chinese_name, is_offboarded')
-      .eq('user_id', userId)
-      .single();
-
-    if (profileError || !profile || profile.is_offboarded) {
-      return NextResponse.json({ error: '用户不存在' }, { status: 404 });
-    }
-
-    if (!await managementClient(req)) return NextResponse.json({ error: '管理权限已变更' }, { status: 403 });
-    const displayName = profile.chinese_name || profile.full_name || (profile.email ? profile.email.split('@')[0] : '未知用户');
-
-    return NextResponse.json({
-      user_id: profile.user_id,
-      email: profile.email,
-      role: profile.role,
-      displayName,
-    });
-  } catch (err) {
-    console.error('[impersonate GET] Error:', err);
-    return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
-  }
+    if (!await managementClient(req)) return failed('管理权限已变更。', 403);
+    const id = req.nextUrl.searchParams.get('user_id');
+    const invalid = await verifyTarget(supabaseAdmin, id, caller.id);
+    if (invalid) return invalid;
+    const { data: profile, error } = await supabaseAdmin.from('user_roles')
+      .select('user_id,email,role,full_name,chinese_name,is_offboarded').eq('user_id', id).single();
+    if (error || !profile || profile.is_offboarded || !parseUserRole(profile.role)) return failed('用户不存在或已离职。', 404);
+    if (!await managementClient(req)) return failed('管理权限已变更。', 403);
+    return reply({ user_id: profile.user_id, email: profile.email, role: profile.role,
+      displayName: profile.chinese_name || profile.full_name || profile.email?.split('@')[0] });
+  } catch { return unavailable(); }
 }
 
-/**
- * POST /api/admin/impersonate
- * 记录模拟操作的审计日志
- * Body: { action: 'impersonate_start' | 'impersonate_end', target_user_id, target_email }
- */
 export async function POST(req: NextRequest) {
+  if (!isQuerySameOrigin(req)) return failed('请求来源无效。', 403);
   try {
-    const result = await verifyAdmin(req);
-    if ('error' in result) return result.error;
-    const { supabaseAdmin, caller } = result;
-
-    const body = await req.json();
-    const { action, target_user_id, target_email } = body;
-
-    if ((action !== 'impersonate_start' && action !== 'impersonate_end') || !target_user_id) {
-      return NextResponse.json({ error: '模拟操作参数无效' }, { status: 400 });
+    const login = await verifyLogin(req);
+    if (login.error) return login.error;
+    const { caller, supabaseAdmin, token } = login;
+    const body = await req.json().catch(() => null);
+    const action = body?.action === 'impersonate_start' ? 'start' : body?.action === 'impersonate_switch' ? 'switch'
+      : body?.action === 'impersonate_end' ? 'end' : null;
+    const target = body?.target_user_id;
+    const sid = body?.session_id ?? null;
+    if (!action || !isUuid(target)) return failed('模拟操作参数无效。', 400);
+    // Only the exact, previously authorized owner may close a session.
+    // Every action that could expose data still needs a current administrator.
+    if (action !== 'end') {
+      const admin = await verifyAdmin(req, login);
+      if (admin.error) return admin.error;
     }
-
-    let verifiedTargetEmail = target_email;
-    if (action === 'impersonate_start') {
-      const target = await verifyTarget(supabaseAdmin, target_user_id, caller.id);
-      if (target instanceof NextResponse) return target;
-      verifiedTargetEmail = target.email;
-      const { data: targetProfile, error: targetError } = await supabaseAdmin
-        .from('user_roles')
-        .select('user_id,is_offboarded')
-        .eq('user_id', target_user_id)
-        .maybeSingle();
-      if (targetError) {
-        return NextResponse.json({ error: '模拟用户校验失败' }, { status: 500 });
-      }
-      if (!targetProfile?.user_id || targetProfile.is_offboarded) {
-        return NextResponse.json({ error: '被模拟用户不存在' }, { status: 404 });
-      }
+    if (action === 'start') {
+      if (sid !== null || hasImpersonationHeaders(req.headers) || !await managementClient(req)) return failed('请先结束当前模拟。', 403);
+    } else if (!isUuid(sid) || req.headers.get(IMPERSONATION_SESSION_HEADER) !== sid ||
+      !isUuid(req.headers.get(IMPERSONATION_REQUEST_HEADER)) ||
+      (action === 'end' && req.headers.get(IMPERSONATION_REQUEST_HEADER) !== target)) {
+      return failed('模拟会话不匹配，请重新核验。', 403);
     }
-
-    if (!await managementClient(req)) return NextResponse.json({ error: '管理权限已变更' }, { status: 403 });
-    const { error: insertError } = await supabaseAdmin
-      .from('audit_logs')
-      .insert({
-        user_id: caller.email || caller.id,
-        action_type: action,
-        request_source: 'server',
-        module: 'admin',
-        details: {
-          admin_user_id: caller.id,
-          admin_email: caller.email,
-          target_user_id,
-          target_email: verifiedTargetEmail,
-          timestamp: new Date().toISOString(),
-        },
-      });
-
-    if (insertError) {
-      console.error('[impersonate POST] Audit log insert error:', insertError);
-      return NextResponse.json({ error: '审计日志写入失败' }, { status: 500 });
+    if (action === 'switch') {
+      const current = await control(token, 'current', req.headers.get(IMPERSONATION_REQUEST_HEADER), sid);
+      if (!current.ok) return current;
     }
-
-    return NextResponse.json({ success: true });
-  } catch (err) {
-    console.error('[impersonate POST] Error:', err);
-    return NextResponse.json({ error: '服务器内部错误' }, { status: 500 });
-  }
+    if (action !== 'end') {
+      const invalid = await verifyTarget(supabaseAdmin, target, caller.id);
+      if (invalid) return invalid;
+    }
+    // The authenticated RPC checks the current login, changed roles, account
+    // status and target again in the same transaction as both audit receipts.
+    return await control(token, action, target, sid);
+  } catch { return unavailable(); }
 }

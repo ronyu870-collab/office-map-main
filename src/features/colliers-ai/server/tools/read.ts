@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { evaluatePermission } from '@/src/lib/permissions';
 import {
   canonicalBusinessSubmarket, delivery, narrowCatalogScope, projectResultRows, queryBuildingAssets, queryBuildingProfile, queryEntityResolution,
   queryLatestFormalPeriods, queryMarket, queryPeriodCoverage, queryProject, queryTransactions, quarterSchema, numericFields,
@@ -147,7 +148,15 @@ export async function readBusinessTool(context: BusinessQueryContext, name: Tool
       return readRentVacancyRelationship(context, await scoped(context, p), p);
     }
     case 'query_submarket_profile': return readSubmarketProfiles(context, toolSchemas.query_submarket_profile.parse(input).submarkets);
-    case 'query_future_supply': return readFutureSupply(context, toolSchemas.query_future_supply.parse(input));
+    case 'query_future_supply': {
+      const query = toolSchemas.query_future_supply.parse(input);
+      if (query.source && query.source !== 'catalog') {
+        if (!context.actor) throw new Error('QUERY_DENIED');
+        const { permissions } = await loadDataAuthority(context.client, context.actor, context.request.signal);
+        if (!permissions || !evaluatePermission(permissions, 'manage')) throw new Error('QUERY_DENIED');
+      }
+      return readFutureSupply(context, query);
+    }
     case 'search_research_reports': return readResearchReports(context, toolSchemas.search_research_reports.parse(input));
     case 'building_delivery': return queryProject(context, { tool: 'query_building_dossier',
       buildingIds: toolSchemas.building_delivery.parse(input).buildingIds,

@@ -1,4 +1,5 @@
 /** Client events are supplementary observations; critical evidence lives in trusted transactions. */
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { supabase } from '../services/supabaseClient';
 import { getOrCreateDeviceId } from '../services/deviceIdentity';
 import { getSessionIdFromAccessToken } from './authSession';
@@ -179,7 +180,7 @@ type AuditInput = Omit<AuditEvent, 'event_id' | 'occurred_at' | 'client_device_i
 export function logAuditEvent(event: AuditInput): void {
   if (typeof window === 'undefined') return;
   try {
-    if (sessionStorage.getItem('__impersonation_state')) return;
+    if (isImpersonationReadOnly()) return;
     const actionType = event.action_type.slice(0,100).trim().toUpperCase();
     if (isAuthorityOwnedAuthAction(actionType)) return;
     if (!auditPolicyGate.shouldRecord(actionType, event.details || {})) return;
@@ -227,7 +228,7 @@ function boundedEvent(event: AuditEvent): AuditEvent {
 }
 /** Lifecycle only. HTTP success is insufficient; remove only explicit, in-batch acknowledgements. */
 export async function flushAuditLogs(): Promise<void> {
-  if (typeof window === 'undefined' || isFlushing || !currentAuditContext) return;
+  if (typeof window === 'undefined' || isFlushing || !currentAuditContext || isImpersonationReadOnly()) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = null;

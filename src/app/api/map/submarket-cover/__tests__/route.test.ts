@@ -3,16 +3,16 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import guide from '@/data/submarket-research/2026-12-03/cbd.json';
 import { GET } from '../route';
-import { permissionFixture } from '@/src/lib/permissions/testing';
+import { permissionFixture, simulationFixture, withProjectionFixture, type ClientFixtureOptions } from '@/src/lib/permissions/testing';
 
 const mocks = vi.hoisted(() => ({
   authUser: vi.fn(), profiles: vi.fn(), lookupRole: vi.fn(), permission: vi.fn(),
   from: vi.fn(), bucket: vi.fn(), download: vi.fn(),
 }));
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({
+  createClient: (_url: string, _key: string, options?: ClientFixtureOptions) => ({
     auth: { getUser: mocks.authUser, admin: { getUserById: async (id: string) => ({ data: { user: { id } } }) } },
-    rpc: () => ({ abortSignal: mocks.permission }),
+    rpc: withProjectionFixture(options, () => ({ abortSignal: mocks.permission })),
     from: mocks.from,
     storage: { from: mocks.bucket },
   }),
@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-secret');
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY', 'test-publishable');
   mocks.authUser.mockResolvedValue({ data: { user: { id: 'caller' } }, error: null });
-  mocks.lookupRole.mockResolvedValue({ data: { role: 'viewer' }, error: null });
+  mocks.lookupRole.mockResolvedValue({ data: { role: 'viewer', session_id: 'active' }, error: null });
   mocks.permission.mockResolvedValue({ data: permissionFixture('viewer'), error: null });
   mocks.profiles.mockResolvedValue({ data: published, error: null });
   mocks.from.mockImplementation(table => ({
@@ -94,12 +94,13 @@ describe('submarket cover', () => {
 
   it('allows a direct admin to access a draft but enforces publication during impersonation', async () => {
     mocks.lookupRole.mockImplementation(async (id: string) => ({
-      data: { user_id: id, role: id === 'caller' ? 'admin' : 'viewer', is_offboarded: false }, error: null,
+      data: { user_id: id, session_id: 'active', role: id === 'caller' ? 'admin' : 'viewer', is_offboarded: false }, error: null,
     }));
-    mocks.permission.mockResolvedValue({ data: permissionFixture('admin'), error: null });
+    mocks.permission.mockResolvedValue({ data: permissionFixture('viewer'), error: null });
     mocks.profiles.mockResolvedValue({ data: { ...published, is_published: false }, error: null });
-    expect((await get({ ...auth, 'X-Colliers-Impersonate-User': 'target' })).status).toBe(404);
+    expect((await get({ ...auth, ...simulationFixture })).status).toBe(404);
     expect(mocks.download).not.toHaveBeenCalled();
+    mocks.permission.mockResolvedValue({ data: permissionFixture('admin'), error: null });
     expect((await get(auth)).status).toBe(200);
   });
 });

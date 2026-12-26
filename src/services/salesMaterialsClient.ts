@@ -8,18 +8,27 @@ export type SalesMaterialReader = {
 };
 
 async function readMaterial<T>(params: URLSearchParams, signal?: AbortSignal, context=createReadingContext()): Promise<T> {
-  const [{ getSessionFast }, { withImpersonationHeaders }] = await Promise.all([
+  const [{ getSessionFast }, { withImpersonationHeaders, getImpersonationTargetUserId, isImpersonationReadOnly, getImpersonationSessionId }] = await Promise.all([
     import('@/src/services/Auth'), import('@/src/services/impersonationHeaders'),
   ]);
   const session = await getSessionFast();
   const token = session?.session?.access_token;
   if (!token) throw new Error('登录状态已失效，请重新登录');
+  const target = getImpersonationTargetUserId();
+  const simulation = getImpersonationSessionId();
+  if (isImpersonationReadOnly() && params.get('download') === '1') throw new Error('模拟期间不能下载原件');
   const response = await fetch(`/api/map/sales-materials?${params}`, {
     headers: withImpersonationHeaders({ Authorization: `Bearer ${token}`, ...readingHeaders(context) }), cache: 'no-store', signal,
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || '销控资料读取失败');
-  if(params.get('download')==='1'){const current=await getSessionFast();if(current?.session?.access_token!==token || current?.user?.id!==session.user?.id)throw new Error('登录状态已变化，请重试');}
+  if (getImpersonationTargetUserId() !== target || getImpersonationSessionId() !== simulation) throw new Error('登录状态已变化，请重试');
+  if (params.get('download') === '1') {
+    const current = await getSessionFast();
+    if (current?.session?.access_token !== token || current?.user?.id !== session.user?.id || isImpersonationReadOnly()) {
+      throw new Error('登录状态已变化，请重试');
+    }
+  }
   return result as T;
 }
 export async function loadBuildingPhoto(buildingId: string, photoIndex: number, signal: AbortSignal, download = false, context:ReadingContext=createReadingContext('map_gallery')): Promise<string> {

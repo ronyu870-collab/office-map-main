@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isProjectedFixture, simulationFixture, simulatedEmployee, withProjectionFixture, type ClientFixtureOptions } from '@/src/lib/permissions/testing';
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import type { QuarterlyReportAdminPayload, QuarterlyReportPublication } from '@/src/lib/quarterly-research/publicationTypes';
@@ -99,11 +100,11 @@ const storage = {
 };
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: (_url: string, _key: string, options?: { accessToken?: () => Promise<string> }) => ({
+  createClient: (_url: string, _key: string, options?: ClientFixtureOptions) => ({
     auth: { getUser: async (role: string) => ({ data: { user: { id: role, app_metadata: {} } }, error: null }) },
     storage: { from: () => storage },
-    rpc: async (name: string) => {
-      const role = await options?.accessToken?.() as Role | undefined;
+    rpc: withProjectionFixture(options, async (name: string) => {
+      const role = isProjectedFixture(options) ? 'editor' : await options?.accessToken?.() as Role | undefined;
       if (name === 'unified_permission_context') {
         return {
           data: role ? {
@@ -122,13 +123,13 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'quarterly_research_source_v1': return { data: source, error: null };
         default: throw new Error('Unexpected RPC: ' + name);
       }
-    },
+    }),
     from: (table: string) => {
       if (table === 'quarterly_research_publications') return new PublicationQuery();
       if (table === 'site_system_config') return { select: async () => ({ data: [], error: null }) };
       if (table === 'user_roles') {
         return { select: () => ({ eq: (_: string, role: string) => ({ maybeSingle: async () => ({
-          data: { user_id: role, role, session_id: 'active' }, error: null,
+          data: { user_id: role, role: role === simulatedEmployee ? 'editor' : role, session_id: 'active' }, error: null,
         }) }) }) };
       }
       return { select: () => ({ in: () => ({ eq: () => ({ order: () => ({
@@ -147,11 +148,11 @@ function manage(method: string, body?: unknown, role: Role = 'admin', impersonat
   });
 }
 
-function read(role: Role = 'admin', edition = quarter, preview = false, target?: Role) {
+function read(role: Role = 'admin', edition = quarter, preview = false, target?: 'editor') {
   const params = new URLSearchParams({ edition });
   if (preview) params.set('preview', '1');
   const headers = new Headers({ Authorization: 'Bearer ' + role });
-  if (target) headers.set('X-Colliers-Impersonate-User', target);
+  if (target) for (const [key, value] of Object.entries(simulationFixture)) headers.set(key, value);
   return new NextRequest('https://synthetic.invalid/api/quarterly-research/v2?' + params, { headers });
 }
 

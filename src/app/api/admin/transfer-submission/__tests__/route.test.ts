@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-only');
   mocks.role = 'editor'; mocks.targetRole = 'editor';
   mocks.getUser.mockResolvedValue({ data: { user: { id: OWNER } }, error: null });
-  mocks.from.mockImplementation((table: string) => query(() => ({ data: table === 'user_roles' ? { user_id: OTHER, role: mocks.role } : { id: RECORD, submitter_id: OWNER, submitter_name: 'Previous owner' }, error: null })));
+  mocks.from.mockImplementation((table: string) => query(() => ({ data: table === 'user_roles' ? { user_id: OTHER, role: mocks.role, session_id: 'active' } : { id: RECORD, submitter_id: OWNER, submitter_name: 'Previous owner' }, error: null })));
   mocks.rpc.mockResolvedValue({ data: receipt(), error: null });
 });
 afterEach(() => vi.unstubAllEnvs());

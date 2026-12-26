@@ -1,3 +1,5 @@
+const control = vi.hoisted(() => vi.fn())
+vi.mock('@/src/lib/system-config/service', () => ({ configClient: () => ({ rpc: control }) }))
 const management = vi.hoisted(() => vi.fn())
 vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: management }))
 import { NextRequest } from 'next/server'
@@ -16,6 +18,7 @@ vi.mock('@supabase/supabase-js', () => ({
 
 const admin = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const other = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const session = '33333333-3333-4333-8333-333333333333'
 const profile = { user_id: other, role: 'editor', email: 'other@example.test' }
 
 function get(id: string) {
@@ -24,15 +27,18 @@ function get(id: string) {
   }))
 }
 
-function post(id: string, action = 'impersonate_start') {
+function post(id: string, action = 'impersonate_start', binding?: string, projected = other) {
   return POST(new NextRequest('https://site.example.test/api/admin/impersonate', {
-    method: 'POST', headers: { Authorization: 'Bearer test-token' },
-    body: JSON.stringify({ action, target_user_id: id, target_email: profile.email }),
+    method: 'POST', headers: { Authorization: 'Bearer test-token', ...(binding && {
+      'X-Colliers-Impersonate-Session': binding, 'X-Colliers-Impersonate-User': projected,
+    }) },
+    body: JSON.stringify({ action, target_user_id: id, session_id: binding, target_email: 'ignored@example.invalid' }),
   }))
 }
 
 beforeEach(() => {
   management.mockResolvedValue({})
+  control.mockResolvedValue({ data: { active: true, session_id: session }, error: null })
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://supabase.example.test')
   vi.stubEnv('SUPABASE_SECRET_KEY', 'test-key')
   getUser.mockResolvedValue({ data: { user: { id: admin, email: 'admin@example.test' } } })
@@ -65,8 +71,10 @@ it('rechecks current ban status between reading the target and starting the simu
   expect((await post(other)).status).toBe(403)
   expect((await get(other)).status).toBe(403)
   expect(insert).not.toHaveBeenCalled()
-  expect((await post(other, 'impersonate_end')).status).toBe(200)
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'impersonate_end' }))
+  expect((await post(other, 'impersonate_end')).status).toBe(403)
+  expect(control).not.toHaveBeenCalled()
+  expect((await post(other, 'impersonate_end', session)).status).toBe(200)
+  expect(control).toHaveBeenCalledWith('impersonation_control_v1', { p_action: 'end', p_session: session, p_target: other })
 })
 
 it('keeps the role gate and requires a successful audit before starting', async () => {
@@ -75,11 +83,66 @@ it('keeps the role gate and requires a successful audit before starting', async 
   expect(getUserById).not.toHaveBeenCalled()
   expect((await post(other)).status).toBe(200)
   expect(getUser).toHaveBeenCalledWith('test-token')
-  expect(insert).toHaveBeenCalledWith(expect.objectContaining({ action_type: 'impersonate_start', user_id: 'admin@example.test' }))
-  vi.spyOn(console, 'error').mockImplementation(() => {})
-  insert.mockResolvedValueOnce({ error: { message: 'database unavailable' } })
-  expect((await post(other)).status).toBe(500)
-  vi.restoreAllMocks()
+  expect(control).toHaveBeenCalledWith('impersonation_control_v1', { p_action: 'start', p_session: null, p_target: other })
+  expect(insert).not.toHaveBeenCalled()
+  control.mockResolvedValueOnce({ error: { message: 'database unavailable' } })
+  expect((await post(other)).status).toBe(503)
+})
+
+it('requires the old target and session before switching and reports concurrent changes', async () => {
+  const next = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  single.mockReset().mockResolvedValue({ data: { role: 'admin', session_id: admin } })
+  expect((await post(next, 'impersonate_switch')).status).toBe(403)
+  expect(control).not.toHaveBeenCalled()
+  expect((await post(next, 'impersonate_switch', session)).status).toBe(200)
+  expect(control).toHaveBeenNthCalledWith(1, 'impersonation_control_v1', { p_action: 'current', p_session: session, p_target: other })
+  expect(control).toHaveBeenNthCalledWith(2, 'impersonation_control_v1', { p_action: 'switch', p_session: session, p_target: next })
+  control.mockResolvedValueOnce({ error: { code: '40001' } })
+  expect((await post(next, 'impersonate_switch', session)).status).toBe(409)
+  expect(control).toHaveBeenCalledTimes(3)
+})
+
+it('returns neither profiles nor a directory to an unbound tab', async () => {
+  single.mockReset().mockResolvedValue({ data: { role: 'admin', session_id: admin } })
+  const req = (view: string) => new NextRequest('https://site.example.test/api/admin/impersonate?view=' + view,
+    { headers: { Authorization: 'Bearer test-token' } })
+  expect((await GET(req('directory'))).status).toBe(403)
+  expect(control).not.toHaveBeenCalled()
+  control.mockResolvedValueOnce({ data: { user_id: other, session_id: session } })
+  const binding = await GET(req('binding'))
+  expect(await binding.json()).toEqual({ user_id: other, session_id: session })
+  expect(binding.headers.get('Cache-Control')).toBe('private, no-store')
+  expect(getUserById).not.toHaveBeenCalled()
+})
+
+it('allows a demoted owner to close their exact login binding but cannot expose profiles or switch', async () => {
+  single.mockReset().mockResolvedValue({ data: { role: 'viewer', session_id: admin } })
+  const req = (view: string) => new NextRequest('https://site.example.test/api/admin/impersonate?view=' + view,
+    { headers: { Authorization: 'Bearer test-token' } })
+  expect((await GET(req('current'))).status).toBe(403)
+  expect((await GET(req('directory'))).status).toBe(403)
+  expect((await post(other, 'impersonate_switch', session)).status).toBe(403)
+  expect((await post(other, 'impersonate_end')).status).toBe(403)
+  expect(control).not.toHaveBeenCalled()
+  control.mockResolvedValueOnce({ data: { user_id: other, session_id: session } })
+  expect((await GET(req('binding'))).status).toBe(200)
+  control.mockResolvedValueOnce({ data: { ended: true, session_id: session } })
+  expect((await post(other, 'impersonate_end', session)).status).toBe(200)
+  expect(control).toHaveBeenLastCalledWith('impersonation_control_v1', { p_action: 'end', p_session: session, p_target: other })
+  expect(getUserById).not.toHaveBeenCalled()
+  getUser.mockResolvedValue({ data: { user: null }, error: { status: 401 } })
+  expect((await GET(req('binding'))).status).toBe(401)
+  expect((await post(other, 'impersonate_end', session)).status).toBe(401)
+  expect(control).toHaveBeenCalledTimes(2)
+})
+
+it('rejects a target restricted to password change and disallows cross-origin requests', async () => {
+  getUserById.mockResolvedValue({ data: { user: { id: other, app_metadata: { must_change_password: true } } } })
+  expect((await post(other)).status).toBe(403)
+  expect((await POST(new NextRequest('https://site.example.test/api/admin/impersonate', {
+    method: 'POST', headers: { Origin: 'https://other.example.test' },
+  }))).status).toBe(403)
+  expect(control).not.toHaveBeenCalled()
 })
 
 it('blocks delivery and simulation if manage is removed for an otherwise active admin', async () => {

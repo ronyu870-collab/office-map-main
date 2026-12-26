@@ -995,6 +995,27 @@ describe('site research tools', () => {
     await expect(call('query_future_supply', { source: 'submitted_quarter' })).resolves.toMatchObject({ status: 'error', code: 'PERIOD_REQUIRED' });
   });
 
+  it.each(['submitted_quarter', 'latest_submitted'])('withdraws past %s supply data and derived prose after losing management access', async source => {
+    const { call, client, settings, receipts, supplyRecords } = toolsFixture();
+    supplyRecords.push({ id: 'supply-02', name: '合成丽泽供应', submarket: '丽泽', launchYear: '2026', launchQuarter: 'Q2', catalogArea: '4000' });
+    const input = { source, submarkets: ['Lize'], ...(source === 'submitted_quarter' && { period: q2 }) };
+    const output = await call('query_future_supply', input);
+    expect(output.status).toBe('ok');
+    const actor = identity();
+    const assistant: UIMessage = { id: 'supply', role: 'assistant', parts: [
+      { type: 'dynamic-tool', toolName: 'query_future_supply', toolCallId: 'query_future_supply', state: 'output-available', input, output },
+      { type: 'text', text: '仅管理员可见的历史结论' },
+    ] };
+    settings.role = 'editor';
+    const restored = await restoreConversation({ actor, client, request: requestFor('/conversation') }, dataAuthority, {
+      conversation: { ...actor, id: randomUUID(), createdAt: '2026-12-05T00:00:00Z', permissionRevision: dataAuthority.permissionRevision },
+      turns: [{ user: { id: 'ask', role: 'user', parts: [{ type: 'text', text: '查看季度填报' }] }, assistant, evidence: receipts }],
+    });
+    expect(restored.messages.at(-1)?.parts).toMatchObject([{ output: { status: 'error', code: 'FORBIDDEN' } }]);
+    expect(JSON.stringify(restored)).not.toMatch(/合成丽泽供应|仅管理员可见的历史结论/);
+    expect(restored.evidence).toEqual([]);
+  });
+
   it('searches both report types with edition and keyword filtering and a signed empty result', async () => {
     const { call, receipts, client } = toolsFixture();
     const overview = await call('search_research_reports', {});

@@ -39,7 +39,7 @@ async function readRows(
   }
 }
 
-/** Shared read projection. Call only after checking the existing real-admin boundary. */
+/** Shared read projection. Check effective read access before querying and again before delivery. */
 export async function readStackingSnapshot(client: SupabaseClient, id: string, signal: AbortSignal) {
   const [towerResult, sourceResult] = await Promise.all([
     client.from('stacking_plan_towers').select('id,building_id,code,display_name').eq('building_id', id).order('code').abortSignal(signal),

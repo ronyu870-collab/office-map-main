@@ -1,16 +1,24 @@
 import 'server-only';
+import { IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER } from '@/src/services/impersonationHeaders';
 import { cache } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { evaluatePermission, type PermissionContext } from '../permissions';
 import { configUpdateSchema, systemConfigSchema, type SystemConfig, type SystemConfigKey } from './schema';
 import { DEFAULT_SYSTEM_CONFIG } from './defaults';
 
-export function configClient(token?: string) {
+export function configClient(token?: string, requestHeaders?: Headers) {
+  // Never forward arbitrary browser headers or attach a projection to service credentials.
+  const headers: Record<string, string> = {};
+  if (token && requestHeaders) {
+    for (const key of [IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER]) {
+      if (requestHeaders.has(key)) headers[key] = requestHeaders.get(key) ?? '';
+    }
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = token ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY : process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) throw new Error('CONFIG_UNAVAILABLE');
   return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false },
-    ...(token && { accessToken: async () => token }), global: { fetch: (input, init) =>
+    ...(token && { accessToken: async () => token }), global: { headers, fetch: (input, init) =>
       fetch(input, { ...init, cache: 'no-store', signal: AbortSignal.any([AbortSignal.timeout(8000), ...(init?.signal ? [init.signal] : [])]) }) } });
 }
 

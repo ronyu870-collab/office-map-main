@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { supabase } from '@/src/services/supabaseClient';
 import { CommunicationComposer } from '@/src/components/CommunicationComposer';
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import {
+  getImpersonationSessionId, isImpersonationReadOnly, withImpersonationHeaders,
+} from '@/src/services/impersonationHeaders';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { normalizeMarketSegments, segmentText, type MarketSegment } from '@/src/lib/communication/segments';
 import { MaskedText } from '@/src/components/demo';
@@ -65,9 +67,50 @@ function formatMessageTime(value: string) {
       });
 }
 
-export function CommunicationBoard({ headerExtra, userEmail, messageId }: CommunicationBoardProps) {
-  const { isImpersonating } = useImpersonation();
+type Parent = Pick<Message, 'id' | 'user_name' | 'content'>;
+type BoardSnapshot = {
+  messages: Message[];
+  parents: Parent[];
+  linkedMessage: Message | null;
+  unreadMentions: number;
+};
+
+function mergeMessages(current: Message[], incoming: Message[]) {
+  const rows = new Map(current.map(item => [item.id, item]));
+  for (const message of incoming) rows.set(message.id, message);
+  return Array.from(rows.values())
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+    .slice(-MAX_MESSAGES);
+}
+
+async function previewBoard(simulation: string | null, id?: number): Promise<BoardSnapshot> {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session?.access_token || !simulation || getImpersonationSessionId() !== simulation) {
+    throw new Error('请先确认模拟身份');
+  }
+  const response = await fetch('/api/communication?view=board' + (id ? '&message=' + id : ''), {
+    method: 'GET', cache: 'no-store',
+    headers: withImpersonationHeaders({ Authorization: 'Bearer ' + session.access_token }),
+  });
+  if (!response.ok) throw new Error('市场交流暂时无法加载');
+  const data = await response.json();
+  if (!Array.isArray(data?.messages) || !Array.isArray(data.parents) || !Number.isSafeInteger(data.unreadMentions)
+    || data.unreadMentions < 0 || simulation !== getImpersonationSessionId()) throw new Error('无法确认市场交流数据');
+  return data;
+}
+
+export function CommunicationBoard(props: CommunicationBoardProps) {
+  const { isImpersonating, isReadOnly, targetUserId } = useImpersonation();
+  const readOnly = isImpersonating || isReadOnly || isImpersonationReadOnly();
+  const simulation = getImpersonationSessionId();
+  const scope = JSON.stringify([props.userEmail, targetUserId, simulation, readOnly]);
+  return <ScopedBoard {...props} key={scope} readOnly={readOnly} simulation={simulation} />;
+}
+
+function ScopedBoard({ headerExtra, userEmail, userName, messageId, readOnly, simulation }:
+  CommunicationBoardProps & { readOnly: boolean; simulation: string | null }) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [parents, setParents] = useState<Parent[]>([]);
   const [linkedMessage, setLinkedMessage] = useState<Message | null>(null);
   const [targetId, setTargetId] = useState<number | null>(null);
   const [replyToId, setReplyToId] = useState<number | null>(null);
@@ -90,6 +133,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   const sendingRef = useRef(false);
   const mountedRef = useRef(true);
   const loadRequestIdRef = useRef(0);
+  const previewTargetRef = useRef<number | null>(null);
   const animationFramesRef = useRef<Set<number>>(new Set());
 
   const scheduleFrame = useCallback((callback: () => void) => {
@@ -119,47 +163,83 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
     setHasNewMessages(false);
   }, []);
 
-  const loadMessages = useCallback(async () => {
+  const loadMessages = useCallback(async (silent = false) => {
     const requestId = ++loadRequestIdRef.current;
-    setLoading(true);
-    setLoadError(false);
-
-    const { data, error } = await supabase
-      .from('messages')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(MAX_MESSAGES);
-
-    if (!mountedRef.current || requestId !== loadRequestIdRef.current) return;
-
-    if (error) {
-      console.error('加载市场交流失败:', error);
-      setLoadError(true);
-      setLoading(false);
-      return;
+    const current = () => mountedRef.current && requestId === loadRequestIdRef.current;
+    if (!silent) setLoading(true);
+    try {
+      if (readOnly) {
+        const target = previewTargetRef.current;
+        const snapshot = await previewBoard(simulation, target ?? undefined);
+        if (!current() || target !== previewTargetRef.current) return;
+        setMessages(snapshot.messages);
+        setParents(snapshot.parents);
+        setLinkedMessage(snapshot.linkedMessage);
+        setUnreadMentions(snapshot.unreadMentions);
+      } else {
+        const { data, error } = await supabase
+          .from('messages')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(MAX_MESSAGES);
+        if (!current()) return;
+        if (error) throw error;
+        // A late initial response cannot displace a send or realtime insert.
+        setMessages(previous => mergeMessages(previous, data ?? []));
+      }
+      setLoadError(false);
+      if (!silent) scheduleFrame(() => scrollToBottom('auto'));
+    } catch {
+      if (current()) setLoadError(true);
+    } finally {
+      if (current()) setLoading(false);
     }
-
-    setMessages((data ?? []).reverse());
-    setLoading(false);
-    scheduleFrame(() => scrollToBottom('auto'));
-  }, [scheduleFrame, scrollToBottom]);
+  }, [readOnly, scheduleFrame, scrollToBottom, simulation]);
 
   const refreshMentions = useCallback(async () => {
-    if (isImpersonating) {
-      if (mountedRef.current) setUnreadMentions(0);
-      return;
-    }
-    const { data, error } = await supabase
+    if (readOnly || isImpersonationReadOnly()) return;
+    const { data, error, count } = await supabase
       .from('message_notifications')
-      .select('message_id')
+      .select('message_id', { count: 'exact', head: true })
       .is('read_at', null)
       .order('created_at', { ascending: false })
       .limit(100);
-    if (!error && mountedRef.current) setUnreadMentions((data ?? []).length);
-  }, [isImpersonating]);
+    if (!error && mountedRef.current) setUnreadMentions(count ?? (data ?? []).length);
+  }, [readOnly]);
+
+  // Only fetch missing direct parents, never the whole history. The simulation
+  // RPC has already applied the target's visibility to each quoted message.
+  useEffect(() => {
+    if (readOnly || isImpersonationReadOnly()) return;
+    const rows = linkedMessage ? [linkedMessage, ...messages] : messages;
+    const ids = [...new Set(rows.flatMap(row => row.reply_to_id && !rows.some(item => item.id === row.reply_to_id)
+      ? [row.reply_to_id] : []))];
+    if (!ids.length) return;
+    let cancelled = false;
+    async function loadParents() {
+      try {
+        const { data, error } = await supabase.from('messages').select('id,user_name,content').in('id', ids);
+        if (!cancelled && !error && data) setParents(data);
+      } catch {
+        // A missing or forbidden quote must not hide the reply or trigger another send.
+      }
+    }
+    void loadParents();
+    return () => { cancelled = true; };
+  }, [linkedMessage, messages, readOnly]);
 
   useEffect(() => {
     void loadMessages();
+    if (readOnly) {
+      // The operator's realtime socket does not represent the employee.
+      const refreshPreview = () => { if (!document.hidden) void loadMessages(true); };
+      window.addEventListener('focus', refreshPreview);
+      const timer = window.setInterval(refreshPreview, 60_000);
+      return () => {
+        window.removeEventListener('focus', refreshPreview);
+        window.clearInterval(timer);
+      };
+    }
     void refreshMentions();
     const refresh = () => { void refreshMentions(); };
     window.addEventListener('colliers:inbox-read', refresh);
@@ -170,11 +250,9 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
         if (!mountedRef.current) return;
 
         setLoadError(false);
-        const incomingMessage = payload.new as Message;
-        setMessages((prev) => {
-          if (prev.some((message) => message.id === incomingMessage.id)) return prev;
-          return [...prev, incomingMessage].slice(-MAX_MESSAGES);
-        });
+        const incomingMessage = payload.new as Message & { is_hidden?: boolean };
+        if (incomingMessage.is_hidden || isImpersonationReadOnly()) return;
+        setMessages(previous => mergeMessages(previous, [incomingMessage]));
 
         void refreshMentions();
         window.dispatchEvent(new Event('colliers:mentions-changed'));
@@ -192,7 +270,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
       window.removeEventListener('colliers:inbox-read', refresh);
       void supabase.removeChannel(channel);
     };
-  }, [loadMessages, refreshMentions, scheduleFrame, scrollToBottom]);
+  }, [loadMessages, readOnly, refreshMentions, scheduleFrame, scrollToBottom]);
 
   useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
@@ -200,6 +278,11 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
       historyEntryRef.current = shouldBeFullscreen;
       fullscreenRef.current = shouldBeFullscreen;
       setFullscreen(shouldBeFullscreen);
+      if (!shouldBeFullscreen) {
+        previewTargetRef.current = null;
+        setTargetId(null);
+        setLinkedMessage(null);
+      }
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -221,6 +304,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   const closeFullscreen = useCallback(() => {
     fullscreenRef.current = false;
     setFullscreen(false);
+    previewTargetRef.current = null;
     setTargetId(null);
     setLinkedMessage(null);
     setHasNewMessages(false);
@@ -250,7 +334,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
         closeFullscreen();
         return;
@@ -296,7 +380,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
 
   const handleSendMessage = async (segments: MarketSegment[]): Promise<boolean> => {
     const msgContent = segmentText(segments);
-    if (!msgContent.trim() || sendingRef.current) return false;
+    if (readOnly || isImpersonationReadOnly() || !msgContent.trim() || sendingRef.current) return false;
     sendingRef.current = true;
     setSending(true);
     setSendError(null);
@@ -304,6 +388,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (!session?.access_token) throw new Error('登录状态已失效，请重新登录');
+      if (!mountedRef.current || isImpersonationReadOnly()) return false;
       const result = await fetch('/api/communication', {
         method: 'POST',
         headers: withImpersonationHeaders({
@@ -317,7 +402,19 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
         const body = await result.json().catch(() => ({}));
         throw new Error(typeof body.error === 'string' ? body.error : '发送失败');
       }
+      const committed = await result.json().catch(() => null);
       if (mountedRef.current) {
+        if (Number.isSafeInteger(committed?.id) && committed.id > 0) {
+          const confirmed: Message = committed.message?.id === committed.id ? committed.message : {
+            id: committed.id, user_email: userEmail, user_name: userName, created_at: new Date().toISOString(),
+            content: msgContent, rich_segments: segments, reply_to_id: replyToId,
+          };
+          setMessages(previous => !committed.message && previous.some(row => row.id === confirmed.id)
+            ? previous : mergeMessages(previous, [confirmed]));
+          scheduleFrame(() => scrollToBottom());
+        } else {
+          void loadMessages(true);
+        }
         setReplyToId(null);
         void refreshMentions();
       }
@@ -336,21 +433,23 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   };
 
   const markVisibleMentionsRead = useCallback(async () => {
+    if (readOnly || isImpersonationReadOnly()) return;
     const ids = messages.map(message => message.id);
     if (!ids.length) return;
     const { error } = await supabase
       .from('message_notifications')
       .update({ read_at: new Date().toISOString() })
+      .is('read_at', null)
       .in('message_id', ids);
     if (!error) {
       void refreshMentions();
       window.dispatchEvent(new Event('colliers:mentions-changed'));
     }
-  }, [messages, refreshMentions]);
+  }, [messages, readOnly, refreshMentions]);
 
   useEffect(() => {
-    if (fullscreen && !targetId && unreadMentions > 0) void markVisibleMentionsRead();
-  }, [fullscreen, markVisibleMentionsRead, targetId, unreadMentions]);
+    if (!readOnly && fullscreen && !targetId && unreadMentions > 0) void markVisibleMentionsRead();
+  }, [fullscreen, markVisibleMentionsRead, readOnly, targetId, unreadMentions]);
 
   // Consume the target only once. Closing and re-opening the same reminder must work.
   useEffect(() => {
@@ -358,18 +457,29 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
     let cancelled = false;
     async function reveal(id: number) {
       const recent = messages.some(item => item.id === id);
-      const older = recent ? null : await supabase.from('messages').select('*').eq('id', id).maybeSingle();
+      let older: Message | null = null;
+      if (!recent && readOnly) {
+        const snapshot = await previewBoard(simulation, id);
+        if (cancelled) return;
+        older = snapshot.linkedMessage ?? snapshot.messages.find(item => item.id === id) ?? null;
+        setParents(snapshot.parents);
+      } else if (!recent) {
+        const { data, error } = await supabase.from('messages').select('*').eq('id', id).maybeSingle();
+        if (error) throw error;
+        older = data;
+      }
       if (cancelled) return;
       const url = new URL(window.location.href);
       url.searchParams.delete('message');
-      window.history.replaceState(null, '', url);
+      window.history.replaceState(window.history.state, '', url);
+      if (readOnly) previewTargetRef.current = id;
       setTargetId(id);
-      setLinkedMessage(older?.data ?? null);
+      setLinkedMessage(older);
       openFullscreen();
     }
-    void reveal(messageId);
+    void reveal(messageId).catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
-  }, [loadError, loading, messageId, messages, openFullscreen]);
+  }, [loadError, loading, messageId, messages, openFullscreen, readOnly, simulation]);
 
   useEffect(() => {
     if (!fullscreen || !targetId) return;
@@ -384,27 +494,29 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
   const boardContent = (
     <>
       <div className="flex min-h-10 flex-none shrink-0 items-center justify-between border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2">
-        <div className="min-w-0">
-          <h2 id={fullscreen ? 'communication-dialog-title' : undefined} className="truncate text-[13px] font-medium text-[var(--cd-color-text-primary)]">市场交流</h2>
-          {fullscreen ? <div className="mt-0.5 text-xs text-[var(--cd-color-text-muted)]">最近 {MAX_MESSAGES} 条</div> : null}
-        </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-min flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="shrink-0">
+            <h2 id={fullscreen ? 'communication-dialog-title' : undefined} className="whitespace-nowrap text-[13px] font-medium text-[var(--cd-color-text-primary)]">市场交流</h2>
+            {fullscreen ? <div className="mt-0.5 text-xs text-[var(--cd-color-text-muted)]">最近 {MAX_MESSAGES} 条</div> : null}
+          </div>
           {unreadMentions > 0 ? (
-            <span className="rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-brand-soft)] px-2 py-1 text-xs font-medium text-[var(--cd-color-brand)]" aria-live="polite">
+            <span className="whitespace-nowrap rounded-[var(--cd-radius-sm)] bg-[var(--cd-color-brand-soft)] px-1.5 py-1 text-xs font-medium text-[var(--cd-color-brand)]" aria-live="polite">
               {unreadMentions} 条提及
             </span>
           ) : null}
-        <button
-          ref={toggleButtonRef}
-          onClick={fullscreen ? closeFullscreen : openFullscreen}
-          className="inline-flex min-h-9 items-center gap-1.5 rounded-[var(--cd-radius-sm)] px-2 text-xs text-[var(--cd-color-text-muted)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25"
-          title={fullscreen ? '退出市场交流' : `打开市场交流（最近 ${MAX_MESSAGES} 条）`}
-          aria-label={fullscreen ? '退出市场交流' : `打开市场交流（最近 ${MAX_MESSAGES} 条）`}
-          type="button"
-        >
-          {fullscreen ? <Minimize2 size={13} strokeWidth={1.5} /> : <Maximize2 size={13} strokeWidth={1.5} />}
-          <span>{fullscreen ? '退出' : '查看交流'}</span>
-        </button>
+        </div>
+        <div className="flex shrink-0 items-center justify-end gap-1">
+          <button
+            ref={toggleButtonRef}
+            onClick={fullscreen ? closeFullscreen : openFullscreen}
+            className="inline-flex min-h-9 min-w-9 items-center justify-center gap-1 rounded-[var(--cd-radius-sm)] px-1 text-xs text-[var(--cd-color-text-muted)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25"
+            title={fullscreen ? '退出市场交流' : `打开市场交流（最近 ${MAX_MESSAGES} 条）`}
+            aria-label={fullscreen ? '退出市场交流' : `打开市场交流（最近 ${MAX_MESSAGES} 条）`}
+            type="button"
+          >
+            {fullscreen ? <Minimize2 size={13} strokeWidth={1.5} /> : <Maximize2 size={13} strokeWidth={1.5} />}
+            <span className={fullscreen ? undefined : 'max-[360px]:sr-only'}>{fullscreen ? '退出' : '查看交流'}</span>
+          </button>
           {!fullscreen ? headerExtra : null}
         </div>
       </div>
@@ -435,7 +547,9 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
           ) : rows.map((msg) => {
             const isMe = msg.user_email === userEmail;
             const segments = normalizeMarketSegments(msg.rich_segments);
-            const parent = msg.reply_to_id ? messages.find(item => item.id === msg.reply_to_id) : null;
+            const parent = msg.reply_to_id ? messages.find(item => item.id === msg.reply_to_id)
+              ?? (linkedMessage?.id === msg.reply_to_id ? linkedMessage : parents.find(item => item.id === msg.reply_to_id))
+              : null;
             return (
               <div key={msg.id} data-target={fullscreen && targetId === msg.id} className={`data-[target=true]:bg-[var(--cd-color-brand-soft)] border-b border-[var(--cd-color-border)] px-3.5 py-3 last:border-b-0 ${fullscreen && isMe ? 'bg-[var(--cd-color-brand-soft)]/35' : 'bg-[var(--cd-color-surface)]'}`}>
                 <div className="flex min-w-0 items-baseline justify-between gap-3">
@@ -444,7 +558,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
                 </div>
                 
                 {parent ? <div className="mt-1 border-l-2 border-[var(--cd-color-border)] pl-2 text-xs text-[var(--cd-color-text-secondary)]">
-                  回复 {parent.user_name || '同事'}：{parent.content.slice(0, 55)}
+                  回复 <MaskedText>{parent.user_name || '同事'}</MaskedText>：{parent.content.slice(0, 55)}
                 </div> : msg.reply_to_id ? <div className="mt-1 text-xs text-[var(--cd-color-text-muted)]">回复较早消息</div> : null}
                 <p className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-5 text-[var(--cd-color-text-primary)] [overflow-wrap:anywhere]">
                   {segments && segmentText(segments) === msg.content ? segments.map((part, index) => (
@@ -454,7 +568,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
                     </span>
                   )) : msg.content}
                 </p>
-                {!isImpersonating && (
+                {!readOnly && (
                   <button type="button" onClick={() => {
                     setReplyToId(msg.id);
                     // Replies need their context and optional rich tools in the full editor.
@@ -483,9 +597,9 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
       <div className={fullscreen
         ? "shrink-0 border-t border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
         : "shrink-0 bg-[var(--cd-color-surface)] px-1"}>
-        {isImpersonating ? (
-          <p role="status" className="rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-3 py-2 text-xs text-[var(--cd-color-text-secondary)]">
-            模拟视角为只读模式，不能代发市场交流消息。
+        {readOnly ? (
+          <p role="status" className="m-2 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] px-3 py-2 text-xs text-[var(--cd-color-text-secondary)]">
+            只读模拟，不能代发，不会清除提及。
           </p>
         ) : (
           <CommunicationComposer
@@ -495,7 +609,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
             sending={sending}
             sendError={sendError}
             reply={replyToId === null ? null : (() => {
-              const message = messages.find(item => item.id === replyToId);
+              const message = messages.find(item => item.id === replyToId) ?? (linkedMessage?.id === replyToId ? linkedMessage : null);
               return message ? { id: message.id, name: message.user_name || '同事', content: message.content } : null;
             })()}
             onClearReply={() => setReplyToId(null)}
@@ -512,7 +626,7 @@ export function CommunicationBoard({ headerExtra, userEmail, messageId }: Commun
         role="dialog"
         aria-modal="true"
         aria-labelledby="communication-dialog-title"
-        className="fixed inset-0 z-[var(--cd-z-modal)] flex h-[100dvh] max-h-[100dvh] flex-col overflow-hidden bg-[var(--cd-color-surface)] pt-[env(safe-area-inset-top)]"
+        className="fixed inset-x-0 top-[var(--simulation-height,0px)] z-[var(--cd-z-modal)] flex h-[100dvh] max-h-[calc(100dvh-var(--simulation-height,0px))] flex-col overflow-hidden bg-[var(--cd-color-surface)] pt-[env(safe-area-inset-top)]"
       >
         {boardContent}
       </div>

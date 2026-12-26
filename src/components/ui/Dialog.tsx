@@ -148,7 +148,15 @@ export function Dialog({
       data-state={open ? "open" : "closing"}
       data-presentation={presentation}
       className={`${styles.backdrop} fixed inset-0 flex bg-[var(--cd-color-overlay)] ${drawer ? 'items-stretch justify-end' : `items-center justify-center ${presentation === 'fullscreen' ? 'p-0' : 'p-4'}`}`}
-      style={{ zIndex: layer === 'map' ? 1100 : layer === 'child' ? 62 : drawer ? 50 : 'var(--cd-z-modal)', ...(presentation === 'fullscreen' && viewport ? { top: viewport.top, bottom: 'auto', height: viewport.height } : {}) }}
+      style={{
+        zIndex: layer === 'map' ? 1100 : layer === 'child' ? 62 : drawer ? 50 : 'var(--cd-z-modal)',
+        top: 'var(--simulation-height, 0px)',
+        ...(presentation === 'fullscreen' && viewport ? {
+          top: `max(${viewport.top}px, var(--simulation-height, 0px))`,
+          bottom: 'auto',
+          height: `calc(${viewport.height}px - max(0px, var(--simulation-height, 0px) - ${viewport.top}px))`,
+        } : {}),
+      }}
       inert={!open || inactive || undefined}
       aria-hidden={!open || inactive || undefined}
       onMouseDown={(event) => {
@@ -163,10 +171,10 @@ export function Dialog({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         data-presentation={presentation}
-        className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `${soft ? 'bg-slate-50' : 'border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]'} ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
+        className={`${styles.panel} flex w-full flex-col overflow-hidden shadow-[var(--cd-shadow-overlay)] outline-none ${drawer ? 'max-w-xl bg-[color-mix(in_srgb,var(--cd-color-surface)_65%,var(--cd-color-workspace))]' : `${soft ? 'bg-slate-50' : 'border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]'} ${presentation === 'fullscreen' ? 'h-full max-h-full rounded-none' : `max-h-[min(88dvh,760px,100%)] rounded-[var(--cd-radius-lg)] ${sizeClass[size]}`}`}`}
         onKeyDown={(event) => {
           if (event.defaultPrevented || !open || inactive || !event.currentTarget.contains(event.target as Node)) return;
-          if (event.key === "Escape" && dismissible) {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing && dismissible) {
             event.preventDefault();
             onOpenChange(false);
             return;

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { isProjectedFixture, simulationFixture, simulatedEmployee, withProjectionFixture, type ClientFixtureOptions } from '@/src/lib/permissions/testing';
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 
 vi.mock('server-only', () => ({}));
@@ -10,10 +11,10 @@ import { GET } from './route';
 const mock = vi.hoisted(() => ({ getUser: vi.fn(), role: vi.fn(), publications: [] as Record<string, unknown>[] }));
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: (_url: string, _key: string, options: { accessToken?: () => Promise<string> }) => ({
-    rpc: async (name: string) => {
+  createClient: (_url: string, _key: string, options: ClientFixtureOptions) => ({
+    rpc: withProjectionFixture(options, async (name: string) => {
       if (name !== 'unified_permission_context') throw new Error('Unexpected RPC: ' + name);
-      const role = await options.accessToken?.();
+      const role = isProjectedFixture(options) ? 'viewer' : await options.accessToken?.();
       return {
         data: role ? {
           role, active: true, aiPaused: false, budgetExhausted: false,
@@ -21,7 +22,7 @@ vi.mock('@supabase/supabase-js', () => ({
         } : null,
         error: null,
       };
-    },
+    }),
     auth: { getUser: mock.getUser },
     from: (table: string) => {
       if (table === 'quarterly_research_publications') {
@@ -69,10 +70,10 @@ vi.mock('@supabase/supabase-js', () => ({
   }),
 }));
 
-function makeRequest(token: string | null = 'admin', target?: string) {
+function makeRequest(token: string | null = 'admin', target?: 'viewer') {
   const headers = new Headers();
   if (token) headers.set('Authorization', `Bearer ${token}`);
-  if (target) headers.set('x-colliers-impersonate-user', target);
+  if (target) for (const [key, value] of Object.entries(simulationFixture)) headers.set(key, value);
   return new NextRequest('https://synthetic.invalid/api/research/ai', { headers });
 }
 
@@ -96,7 +97,7 @@ beforeEach(() => {
         },
   );
   mock.role.mockImplementation(async (_: string, id: string) => ({
-    data: { user_id: id, role: ['admin', 'reset'].includes(id) ? 'admin' : id },
+    data: { user_id: id, session_id: 'active', role: id === simulatedEmployee ? 'viewer' : ['admin', 'reset'].includes(id) ? 'admin' : id },
     error: null,
   }));
 });

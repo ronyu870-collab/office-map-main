@@ -439,6 +439,30 @@
     ]
   },
   {
+    "id": "impersonation-banner-directory-focus",
+    "roots": ["src/components/ImpersonationBanner.tsx"],
+    "file": "src/components/__tests__/ImpersonationBanner.test.tsx",
+    "cases": [
+      "keeps the employee search focused while filtering the simulation directory"
+    ]
+  },
+  {
+    "id": "impersonation-pitch-history-focus",
+    "roots": ["src/components/pitch-v2/PitchHistoryReader.tsx"],
+    "file": "src/components/pitch-v2/__tests__/pitch-entry.test.tsx",
+    "cases": [
+      "模拟查看项目时按标题连续筛选保留焦点和光标，并更新项目与预览"
+    ]
+  },
+  {
+    "id": "impersonation-company-registry-focus",
+    "roots": ["src/app/lease-submission/components/ReadonlyCompanyRegistry.tsx"],
+    "file": "src/app/lease-submission/__tests__/readonly-company-registry.test.tsx",
+    "cases": [
+      "preserves search focus and caret while showing existing internal matches without paid or save actions"
+    ]
+  },
+  {
     "id": "lease-company-registry-focus",
     "roots": [
       "src/app/lease-submission/components/CompanyRegistryField.tsx"
