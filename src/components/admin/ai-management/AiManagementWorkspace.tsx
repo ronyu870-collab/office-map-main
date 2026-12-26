@@ -44,6 +44,7 @@ import {
 } from '@/src/lib/intelligence/control/operationsView';
 import type { DeepSeekUsageResponse } from '@/src/lib/intelligence/control/deepseekUsageView';
 import { ControlConfiguration } from './ControlConfiguration';
+import { EmergencyControls, RollbackConfirmation } from './ControlConfirmations';
 import { ModelCatalog } from './ModelCatalog';
 import { DiagnosticsPanel, EvaluationPanel } from './DiagnosticsAndEvaluations';
 import {
@@ -365,6 +366,10 @@ function UsageLedgerDetails({
   );
 }
 
+function canReadRegistry(caps: Read['capabilities']) {
+  return caps.some(c => c === 'operations:read' || c === 'models:write' || c === 'tests:run');
+}
+
 export function ManagementConsole({ scope }: { scope: ManagementScope }) {
   const refreshConfig = useRefreshSystemConfig();
   const [readinessRevision, refreshReadiness] = React.useReducer(value => value + 1, 0);
@@ -400,12 +405,12 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
   const [dirty, setDirty] = React.useState(false);
   const [filters, setFilters] = React.useState<Record<string, string>>({});
   const [draftFilters, setDraftFilters] = React.useState<Record<string, string>>({});
-  const [reason, setReason] = React.useState('');
+  const [taskCursors, setTaskCursors] = React.useState<{ beforeTime: string; beforeId: string }[]>([]);
   const [emergency, setEmergency] = React.useState(false);
-  const [confirmed, setConfirmed] = React.useState(false);
   const [rollback, setRollback] = React.useState('');
 
-  const running = React.useRef(false);
+  const [acting, setActing] = React.useState(false);
+  const running = React.useRef<'read' | 'action' | null>(null);
   const controller = React.useRef<AbortController | null>(null);
   const stopped = React.useRef(false);
   const lastFocus = React.useRef<HTMLElement | null>(null);
@@ -424,6 +429,10 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     setTasks(null);
     setDetail(null);
     setEvaluations(null);
+    setEmergency(false);
+    setRollback('');
+    setTaskCursors([]);
+    setTraceActor(undefined);
   }, []);
 
   const onDirty = React.useCallback((value: boolean) => setDirty(value), []);
@@ -490,11 +499,14 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
       setBudget(budgetReadSchema.parse(await call({ action: 'budget' }, signal)));
       await usagePromise;
     }
-    if (['模型管理', '评估测试'].includes(tab)) {
+    if (!canReadRegistry(latest.capabilities)) {
+      setRegistry(null);
+      setEvaluations(null);
+    } else if (['模型管理', '评估测试'].includes(tab)) {
       setRegistry(registrySchema.parse(await call({ action: 'registry' }, signal)));
-    }
-    if (tab === '评估测试') {
-      setEvaluations(evaluationsSchema.parse(await call({ action: 'evaluations' }, signal)));
+      if (tab === '评估测试') {
+        setEvaluations(evaluationsSchema.parse(await call({ action: 'evaluations' }, signal)));
+      }
     }
     if (ops && tab === '故障诊断') {
       setDiagnostics(diagnosticsSchema.parse(await call({ action: 'diagnostics' }, signal)));
@@ -504,17 +516,18 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
         action: 'tasks',
         ...interval(period, from, to),
         ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)),
+        ...taskCursors.at(-1),
       } as ManagementInput, signal)));
     }
     if (tab === '配置记录' && latest.capabilities.some(c => c === 'operations:read' || c === 'models:write' || c === 'budgets:write')) {
       setHistory(historySchema.parse(await call({ action: 'history' }, signal)));
     }
     setMessage('');
-  }, [call, scope, tab, period, from, to, filters, usageFilters]);
+  }, [call, scope, tab, period, from, to, filters, usageFilters, taskCursors]);
 
   const refresh = React.useCallback(async () => {
     if (running.current || document.visibilityState !== 'visible') return;
-    running.current = true;
+    running.current = 'read';
     setBusy(true);
     const c = new AbortController();
     controller.current = c;
@@ -523,8 +536,10 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     } catch (e) {
       if (!c.signal.aborted) failure(e);
     } finally {
-      running.current = false;
-      if (!c.signal.aborted) setBusy(false);
+      if (controller.current === c) {
+        running.current = null;
+        if (!c.signal.aborted) setBusy(false);
+      }
     }
   }, [load, failure]);
 
@@ -537,9 +552,9 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
       mountedRef.current = true;
       return;
     }
-    if (document.visibilityState === 'visible' && !stopped.current) {
+    if (document.visibilityState === 'visible' && !stopped.current && running.current !== 'action') {
       controller.current?.abort();
-      running.current = false;
+      running.current = null;
       void refresh();
     }
   }, [refresh]);
@@ -560,9 +575,12 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     const stop = () => {
       lease.abort();
       if (timer) clearTimeout(timer);
-      controller.current?.abort();
-      running.current = false;
-      setBusy(false);
+      // A background tab must not cancel a write or unmount the editor.
+      if (running.current !== 'action') {
+        controller.current?.abort();
+        running.current = null;
+        setBusy(false);
+      }
     };
     const start = () => {
       if (document.visibilityState !== 'visible') return;
@@ -576,6 +594,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
               first = false;
               await refreshRef.current();
             }
+            if (active.signal.aborted || c.signal.aborted || stopped.current) return;
             setMessage('另一标签页正在自动刷新，本页可手动刷新。');
             timer = setTimeout(start, 30000);
             return;
@@ -593,9 +612,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     const visibility = () => {
       if (document.visibilityState !== 'visible') {
         stop();
-        clear();
-        setMessage('页面已隐藏，刷新已停止，管理数据已清除。返回后重新核对权限。');
       } else {
+        first = true;
         start();
       }
     };
@@ -609,37 +627,65 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', stop);
     };
-  }, [auto, scope.actorId, clear]);
+  }, [auto, scope.actorId]);
+
+  React.useEffect(() => () => controller.current?.abort(), []);
 
   const act: ControlAction = async input => {
     if (running.current) throw new ManagementError('unavailable');
-    running.current = true;
+    running.current = 'action';
     setBusy(true);
+    setActing(true);
     const c = new AbortController();
     controller.current = c;
     try {
       const value = await call(input, c.signal);
-      refreshReadiness();
-      void refreshConfig().catch(() => {});
-      setMessage('操作已完成。');
-      await load(c.signal);
+      if (input.action === 'validate' || input.action === 'detail' || input.action === 'simulate') {
+        setMessage('');
+        return value;
+      }
+      if (input.action !== 'draft') {
+        refreshReadiness();
+        void refreshConfig().catch(() => {});
+      }
+      try {
+        await load(c.signal);
+        setMessage(input.action === 'draft' ? '已保存草稿。' : '操作已完成。');
+      } catch (error) {
+        if (c.signal.aborted || error instanceof ManagementError && error.reason === 'denied') throw error;
+        // Do not discard a confirmed new draft ID, rule revision or publication on a failed read-back.
+        setMessage('操作已完成，清单刷新失败。请刷新核对。');
+      }
       return value;
     } catch (error) {
       if (!c.signal.aborted) failure(error);
       throw error;
     } finally {
-      running.current = false;
-      if (!c.signal.aborted) setBusy(false);
+      if (controller.current === c) {
+        running.current = null;
+        if (!c.signal.aborted) {
+          setBusy(false);
+          setActing(false);
+        }
+      }
     }
   };
 
   const safeAct: ControlAction = input => act(input);
 
+  function resetTaskPage() {
+    setTaskCursors([]);
+    setTasks(null);
+    setDetail(null);
+  }
+
   function selectTab(next: Tab, nextTraceActor?: string) {
-    if (next === tab && nextTraceActor === traceActor) return;
+    if (running.current === 'action' || (next === tab && nextTraceActor === traceActor)) return;
     void requestNavigation(() => {
       setDirty(false);
       setDetail(null);
+      setRollback('');
+      setEmergency(false);
       setTraceActor(next === '追踪与差评复盘' ? nextTraceActor : undefined);
       if (isModelTab(next)) setModelTab(next);
       setTab(next);
@@ -648,6 +694,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
 
   const caps = read?.capabilities ?? [];
   const ops = caps.includes('operations:read');
+  const canSetBudgets = caps.includes('budgets:write');
+  const canSetModels = caps.includes('models:write');
   const showPeriod = ops && ['运行总览', '用量与预算', '任务监控'].includes(tab);
   const serviceDot = !read
     ? 'muted'
@@ -687,7 +735,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                         type="button"
                         key={id}
                         className={period === id ? 'cc-period-btn cc-period-active' : 'cc-period-btn'}
-                        onClick={() => setPeriod(id)}
+                        disabled={acting}
+                        onClick={() => { resetTaskPage(); setPeriod(id); }}
                       >
                         {periodDisplayLabel(id)}
                       </button>
@@ -696,9 +745,13 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                   <select
                     aria-label="统计范围"
                     className="cc-period-select"
+                    disabled={acting}
                     value={QUICK_PERIODS.includes(period as (typeof QUICK_PERIODS)[number]) ? '' : period}
                     onChange={e => {
-                      if (e.target.value) setPeriod(e.target.value);
+                      if (e.target.value) {
+                        resetTaskPage();
+                        setPeriod(e.target.value);
+                      }
                     }}
                   >
                     <option value="">更多时段</option>
@@ -710,7 +763,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
               )}
 
               <label className="cc-toggle-label">
-                <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} />
+                <input type="checkbox" checked={auto} disabled={acting} onChange={e => setAuto(e.target.checked)} />
                 <span>自动刷新</span>
               </label>
 
@@ -732,10 +785,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                 <button
                   type="button"
                   className={`cc-btn cc-btn-sm ${emergency ? 'cc-btn-danger-active' : 'cc-btn-danger-outline'}`}
-                  onClick={() => {
-                    setEmergency(!emergency);
-                    setConfirmed(false);
-                  }}
+                  disabled={acting}
+                  onClick={() => setEmergency(!emergency)}
                 >
                   <ShieldAlert size={14} aria-hidden="true" />
                   紧急控制
@@ -753,6 +804,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                     type="button"
                     key={name}
                     aria-current={selected ? 'page' : undefined}
+                    disabled={acting}
                     onClick={() => selectTab(name === '模型与路由' ? modelTab : name)}
                   >
                     {name}
@@ -776,7 +828,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                   <button
                     type="button"
                     key={name}
-                    aria-pressed={tab === name}
+                    aria-pressed={tab === name} disabled={acting}
                     onClick={() => selectTab(name)}
                   >
                     {name}
@@ -789,7 +841,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                 <button
                   type="button"
                   key={name}
-                  aria-pressed={tab === name}
+                  aria-pressed={tab === name} disabled={acting}
                   onClick={() => selectTab(name)}
                 >
                   {name}
@@ -802,18 +854,20 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
 
       <div className="cc-shell">
         {tab === '追踪与差评复盘' ? (
-          <AiTraceAndFeedbackPanel scope={scope} actor={traceActor} revision={readinessRevision} />
+          <AiTraceAndFeedbackPanel scope={scope} actor={traceActor}
+            actorName={deepSeekUsage?.users.find(user => user.userId === traceActor)?.displayName}
+            onClearActor={() => setTraceActor(undefined)} revision={readinessRevision} />
         ) : (
           <>
             {showPeriod && period === 'custom' && (
               <div className="cc-panel cc-panel-pad cc-custom-range">
                 <label className="cc-inline-field">
                   <span>开始（北京时间）</span>
-                  <input type="datetime-local" value={from} onChange={e => setFrom(e.target.value)} />
+                  <input type="datetime-local" value={from} disabled={acting} onChange={e => { resetTaskPage(); setFrom(e.target.value); }} />
                 </label>
                 <label className="cc-inline-field">
                   <span>结束（北京时间）</span>
-                  <input type="datetime-local" value={to} onChange={e => setTo(e.target.value)} />
+                  <input type="datetime-local" value={to} disabled={acting} onChange={e => { resetTaskPage(); setTo(e.target.value); }} />
                 </label>
               </div>
             )}
@@ -832,97 +886,8 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
               </div>
             )}
 
-            {emergency && read && (
-              <fieldset className="cc-emergency-panel">
-                <legend>紧急控制</legend>
-                <div className="cc-emergency-form">
-                  <label>
-                    原因
-                    <input
-                      maxLength={500}
-                      placeholder="请填写本次紧急操作的原因"
-                      value={reason}
-                      onChange={e => setReason(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-                    确认变更付费调用设置
-                  </label>
-                </div>
-                <div className="cc-row">
-                  <button
-                    type="button"
-                    className="cc-btn cc-btn-danger-outline"
-                    disabled={busy || !confirmed || !reason.trim()}
-                    onClick={() => void safeAct({
-                      action: 'emergency',
-                      expectedRevision: read.state.revision,
-                      reason,
-                      paused: !read.state.paused,
-                      disabledProviders: read.state.disabled_providers,
-                      disabledModels: read.state.disabled_models,
-                    }).catch(() => {})}
-                  >
-                    {read.state.paused ? '恢复付费准入' : '暂停新增付费调用'}
-                  </button>
-                  {(['deepseek', 'openai'] as const).map(provider => (
-                    <button
-                      type="button"
-                      key={provider}
-                      className="cc-btn cc-btn-secondary"
-                      disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
-                        action: 'emergency',
-                        expectedRevision: read.state.revision,
-                        reason,
-                        paused: read.state.paused,
-                        disabledModels: read.state.disabled_models,
-                        disabledProviders: read.state.disabled_providers.includes(provider)
-                          ? read.state.disabled_providers.filter(p => p !== provider)
-                          : [...read.state.disabled_providers, provider],
-                      }).catch(() => {})}
-                    >
-                      {read.state.disabled_providers.includes(provider) ? '恢复' : '暂停'} {provider}
-                    </button>
-                  ))}
-                  {Array.from(new Map([...read.models, ...read.environment.models].map(m => [m.id, m])).values()).map(model => (
-                    <button
-                      type="button"
-                      key={model.id}
-                      className="cc-btn cc-btn-secondary"
-                      disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
-                        action: 'emergency',
-                        expectedRevision: read.state.revision,
-                        reason,
-                        paused: read.state.paused,
-                        disabledProviders: read.state.disabled_providers,
-                        disabledModels: read.state.disabled_models.includes(model.id)
-                          ? read.state.disabled_models.filter(id => id !== model.id)
-                          : [...read.state.disabled_models, model.id],
-                      }).catch(() => {})}
-                    >
-                      {read.state.disabled_models.includes(model.id) ? '恢复' : '暂停'}模型 {model.name}
-                    </button>
-                  ))}
-                  {read.globalControl && (
-                    <button
-                      type="button"
-                      className="cc-btn cc-btn-danger-active"
-                      disabled={busy || !confirmed || !reason.trim()}
-                      onClick={() => void safeAct({
-                        action: 'global',
-                        expectedRevision: read.globalControl!.revision,
-                        enabled: !read.globalControl!.enabled,
-                        reason,
-                      }).catch(() => {})}
-                    >
-                      {read.globalControl.enabled ? '全局停用 AI' : '恢复全局 AI（保留独立资格）'}
-                    </button>
-                  )}
-                </div>
-              </fieldset>
+            {emergency && read && caps.includes('emergency:write') && (
+              <EmergencyControls read={read} busy={busy} act={safeAct} />
             )}
 
             {(!read || !ops || !['运行总览', '用量与预算'].includes(tab)) && (
@@ -955,7 +920,11 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                   )
                 )}
 
-                {tab === '模型管理' && (
+                {(tab === '模型管理' || tab === '评估测试') && !canReadRegistry(caps) && (
+                  <p className="cc-panel cc-panel-pad cc-empty-hint">当前账号没有模型目录查看权限。</p>
+                )}
+
+                {tab === '模型管理' && canReadRegistry(caps) && (
                   <div className="cc-panel cc-panel-pad">
                     <ModelCatalog
                       registry={registry}
@@ -968,7 +937,13 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                   </div>
                 )}
 
-                {tab === '路由策略' && (
+                {tab === '路由策略' && !canSetModels && canSetBudgets && (
+                  <p className="cc-panel cc-panel-pad cc-empty-hint">
+                    当前账号仅可调整预算。请前往「用量与预算」编辑预算上限和提醒阈值。
+                  </p>
+                )}
+
+                {tab === '路由策略' && (canSetModels || !canSetBudgets) && (
                   <div className="cc-panel cc-panel-pad">
                     <ControlConfiguration
                       read={read}
@@ -1065,25 +1040,26 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                         </div>
                       </details>
                       <UsageLedgerDetails overview={overview} budget={budget} />
-                      <div className="cc-panel cc-panel-pad">
-                        <div className="cc-panel-head">
-                          <h2>预算上限与阈值设置</h2>
-                        </div>
-                        <ControlConfiguration
-                          read={read}
-                          hardLimits={read.environment.limits ?? undefined}
-                          availableTools={read.environment.tools}
-                          initial={read.drafts[0]?.config ?? read.config}
-                          onDirty={onDirty}
-                          act={safeAct}
-                          busy={busy}
-                          budgetOnly
-                        />
-                      </div>
                     </>
                   ) : (
-                    <p className="cc-panel cc-panel-pad cc-empty-hint">需要独立运营读取资格。</p>
+                    <p className="cc-panel cc-panel-pad cc-empty-hint">查看用量明细需要独立运营读取资格。</p>
                   )
+                )}
+
+                {tab === '用量与预算' && (ops || canSetBudgets) && (
+                  <div className="cc-panel cc-panel-pad">
+                    <div className="cc-panel-head">
+                      <h2>预算上限与阈值设置</h2>
+                    </div>
+                    <ControlConfiguration
+                      read={read}
+                      initial={read.config}
+                      onDirty={onDirty}
+                      act={safeAct}
+                      busy={busy}
+                      budgetOnly
+                    />
+                  </div>
                 )}
 
                 {tab === '任务监控' && (
@@ -1095,6 +1071,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       <form
                         onSubmit={e => {
                           e.preventDefault();
+                          resetTaskPage();
                           setFilters({ ...draftFilters });
                         }}
                       >
@@ -1174,27 +1151,29 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                           </li>
                         ))}
                       </ul>
-                      {!tasks?.items.length && <p className="cc-empty-hint">当前筛选无任务</p>}
-                      {tasks?.hasMore && (
-                        <button
-                          type="button"
-                          className="cc-btn cc-btn-secondary"
-                          disabled={busy}
-                          onClick={() => {
-                            void (async () => {
-                              const last = tasks.items.at(-1)!;
-                              setTasks(operationsTaskPageSchema.parse(await safeAct({
-                                action: 'tasks',
-                                ...interval(period, from, to),
-                                ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)),
-                                beforeTime: last.received_at,
-                                beforeId: last.request_id,
-                              } as ManagementInput)));
-                            })().catch(() => {});
-                          }}
-                        >
-                          下一页任务
-                        </button>
+                      {tasks && !tasks.items.length && <p className="cc-empty-hint">当前筛选无任务</p>}
+                      {(tasks?.hasMore || taskCursors.length > 0) && (
+                        <div className="cc-row">
+                          <button type="button" className="cc-btn cc-btn-secondary"
+                            disabled={busy || !taskCursors.length} onClick={() => {
+                              setDetail(null);
+                              setTasks(null);
+                              setTaskCursors(previous => previous.slice(0, -1));
+                            }}>
+                            上一页任务
+                          </button>
+                          <span>第 {taskCursors.length + 1} 页</span>
+                          <button type="button" className="cc-btn cc-btn-secondary"
+                            disabled={busy || !tasks?.hasMore || !tasks.items.length} onClick={() => {
+                              const last = tasks?.items.at(-1);
+                              if (!last) return;
+                              setDetail(null);
+                              setTasks(null);
+                              setTaskCursors(previous => [...previous, { beforeTime: last.received_at, beforeId: last.request_id }]);
+                            }}>
+                            下一页任务
+                          </button>
+                        </div>
                       )}
                       {detail && (
                         <div className="cc-detail" ref={detailRef} tabIndex={-1}>
@@ -1247,7 +1226,7 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                   )
                 )}
 
-                {tab === '评估测试' && (
+                {tab === '评估测试' && canReadRegistry(caps) && (
                   <div className="cc-panel cc-panel-pad">
                     <EvaluationPanel
                       evaluations={evaluations}
@@ -1279,14 +1258,13 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                                 <pre>{JSON.stringify(v.config, null, 2)}</pre>
                               </details>
                             </div>
-                            {caps.some(c => c === 'models:write' || c === 'budgets:write') && (
+                            {canSetModels && (
                               <button
                                 type="button"
                                 className="cc-btn cc-btn-secondary cc-btn-sm"
                                 disabled={busy}
                                 onClick={() => {
                                   setRollback(v.version);
-                                  setConfirmed(false);
                                 }}
                               >
                                 选择此版本回滚
@@ -1297,32 +1275,9 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
                       ))}
                     </ul>
                     {!history?.versions.length && <p className="cc-empty-hint">尚无已发布动态版本。</p>}
-                    {rollback && (
-                      <fieldset>
-                        <legend>回滚到 {rollback}</legend>
-                        <p className="cc-muted">回滚生成新版本，仍受当前权限和紧急控制约束。</p>
-                        <label>
-                          回滚原因
-                          <input maxLength={500} value={reason} onChange={e => setReason(e.target.value)} />
-                        </label>
-                        <label>
-                          <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-                          已核对历史配置与现行资格。
-                        </label>
-                        <button
-                          type="button"
-                          className="cc-btn cc-btn-primary"
-                          disabled={busy || !confirmed || !reason.trim()}
-                          onClick={() => {
-                            void (async () => {
-                              await safeAct({ action: 'rollback', version: rollback, expectedRevision: read.state.revision, reason });
-                              setRollback('');
-                            })().catch(() => {});
-                          }}
-                        >
-                          确认回滚
-                        </button>
-                      </fieldset>
+                    {rollback && canSetModels && (
+                      <RollbackConfirmation version={rollback} expectedRevision={read.state.revision}
+                        act={safeAct} busy={busy} onSuccess={() => setRollback('')} />
                     )}
                   </section>
                 )}

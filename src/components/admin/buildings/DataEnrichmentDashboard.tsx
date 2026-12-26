@@ -27,7 +27,7 @@ import {
   type MetricCellState,
 } from '@/src/lib/buildings/enrichment'
 import { BuildingDetailDrawer } from './BuildingDetailDrawer'
-import { type BuildingFormSection } from './BuildingForm'
+import { reviewBuildingFields, type BuildingFormSection } from './BuildingForm'
 import { type Building, type Directory, enrichmentRoot, grades, send } from './model'
 import s from './workspace.module.css'
 
@@ -44,6 +44,12 @@ const CELL_STATE_LABEL: Record<MetricCellState, string> = {
   partial: '部分缺失',
   missing: '缺失',
   na: '已确认无此项',
+}
+
+// An edit belongs to one exact candidate. Regeneration must never inherit the old override.
+function reviewEditKey(building: Building, field: EnrichableFieldKey) {
+  const entry = building.field_provenance?.[field]
+  return JSON.stringify([building.id, field, entry?.pending_generated_at, entry?.pending_value])
 }
 
 function MetricDot({ state }: { state: MetricCellState }) {
@@ -186,7 +192,7 @@ export function DataEnrichmentDashboard({
   }
 
   async function runAiEnrich(building: Building) {
-    if (enrichingId) return
+    if (enrichingId || reviewingKey) return
     setEnrichingId(building.id)
     setError('')
     setNotice('')
@@ -196,7 +202,12 @@ export function DataEnrichmentDashboard({
         { action: 'generate', building_id: building.id, mode: 'brochure_first' },
         'POST',
       )
-      await onMutate()
+      try {
+        await onMutate()
+      } catch {
+        setError('AI 补齐已完成，列表刷新失败。请刷新核对，无需重复生成。')
+        return
+      }
       if (result.count > 0) {
         setNotice(`「${building.name}」已生成 ${result.count} 项待核验建议，已进入 AI 待核验队列。`)
       } else {
@@ -215,37 +226,33 @@ export function DataEnrichmentDashboard({
     fields: EnrichableFieldKey[],
   ) {
     const lockKey = `${building.id}:${action}:${fields.join(',')}`
-    if (reviewingKey) return
+    if (reviewingKey || enrichingId) return
     setReviewingKey(lockKey)
     setError('')
     setNotice('')
     try {
-      const overrides: Record<string, string> = {}
+      const overrides: Partial<Record<EnrichableFieldKey, string>> = {}
       if (action === 'accept') {
-        for (const f of fields) {
-          const edited = edits[`${building.id}:${f}`]
-          if (edited !== undefined && edited.trim()) {
-            overrides[f] = edited.trim()
-          }
+        for (const field of fields) {
+          const edited = edits[reviewEditKey(building, field)]
+          // A deliberate clear stays explicit, including in whole-building acceptance.
+          if (edited !== undefined) overrides[field] = edited.trim()
         }
       }
-      await send(
-        enrichmentRoot,
-        {
-          action,
-          building_id: building.id,
-          fields,
-          ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
-        },
-        'PATCH',
-      )
-      await onMutate()
-      if (action === 'accept') {
-        setNotice(`已采纳「${building.name}」的 ${fields.length} 项参数并正式入库。`)
-      } else if (action === 'reject') {
-        setNotice(`已驳回「${building.name}」的待核验建议。`)
-      } else if (action === 'confirm_legacy') {
-        setNotice(`已复核确认「${building.name}」的历史 AI 标注参数。`)
+      const result = await reviewBuildingFields(building, action, fields, overrides)
+      const verb = { accept: '采纳', reject: '驳回', confirm_legacy: '复核', mark_na: '标记' }[action]
+      setNotice(result.count
+        ? '已' + verb + '「' + building.name + '」的 ' + result.count + ' 项参数。'
+        : '「' + building.name + '」未更改任何参数，请核对最新建议。')
+      setEdits(current => {
+        const next = { ...current }
+        for (const field of result.fields) delete next[reviewEditKey(building, field)]
+        return next
+      })
+      try {
+        await onMutate()
+      } catch {
+        setError('操作已完成，列表刷新失败。请刷新后核对，无需重复操作。')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '核验操作未完成，请刷新后重试')
@@ -566,7 +573,7 @@ export function DataEnrichmentDashboard({
                                 <button
                                   type="button"
                                   className={s.aiMiniBtn}
-                                  disabled={Boolean(enrichingId)}
+                                  disabled={Boolean(enrichingId || reviewingKey)}
                                   onClick={() => void runAiEnrich(building)}
                                 >
                                   <Sparkles size={13} aria-hidden="true" />
@@ -636,7 +643,7 @@ export function DataEnrichmentDashboard({
                           <button
                             type="button"
                             className={s.aiMiniBtn}
-                            disabled={Boolean(enrichingId)}
+                            disabled={Boolean(enrichingId || reviewingKey)}
                             onClick={() => void runAiEnrich(building)}
                           >
                             <Sparkles size={13} aria-hidden="true" />
@@ -727,6 +734,9 @@ export function DataEnrichmentDashboard({
             <div className={s.reviewQueueList}>
               {pendingRows.map(({ building, summary }) => {
                 const prov = building.field_provenance ?? {}
+                const clearedCount = summary.pendingFields.filter(field =>
+                  edits[reviewEditKey(building, field)]?.trim() === '',
+                ).length
                 return (
                   <section key={building.id} className={s.reviewCard} aria-label={`${building.name} 待核验参数`}>
                     <header className={s.reviewCardHead}>
@@ -742,7 +752,7 @@ export function DataEnrichmentDashboard({
                         <button
                           type="button"
                           className={s.primaryBtn}
-                          disabled={Boolean(reviewingKey)}
+                          disabled={Boolean(reviewingKey || enrichingId) || clearedCount === summary.pendingFields.length}
                           onClick={() => void runReview(building, 'accept', summary.pendingFields)}
                         >
                           <CheckCheck size={15} aria-hidden="true" />
@@ -758,12 +768,15 @@ export function DataEnrichmentDashboard({
                       </div>
                     </header>
 
+                    {clearedCount > 0 && (
+                      <p className={s.warnBanner}>已清空 {clearedCount} 项，整栋采纳时会跳过这些字段，保留待核验建议。</p>
+                    )}
                     <div className={s.reviewFieldList}>
                       {summary.pendingFields.map(fieldKey => {
                         const entry = prov[fieldKey]
                         if (!entry?.pending_value) return null
                         const meta = ENRICHABLE_FIELD_META[fieldKey]
-                        const editKey = `${building.id}:${fieldKey}`
+                        const editKey = reviewEditKey(building, fieldKey)
                         const valueDraft = edits[editKey] ?? entry.pending_value
                         const currentVal = building[fieldKey]
                         return (
@@ -824,6 +837,8 @@ export function DataEnrichmentDashboard({
                                 aria-label={`${building.name} ${meta.label} 待采纳值`}
                                 className={s.reviewInput}
                                 value={valueDraft}
+                                maxLength={300}
+                                disabled={Boolean(reviewingKey || enrichingId)}
                                 onChange={e =>
                                   setEdits(prev => ({
                                     ...prev,
@@ -834,7 +849,7 @@ export function DataEnrichmentDashboard({
                               <button
                                 type="button"
                                 className={s.acceptMiniBtn}
-                                disabled={Boolean(reviewingKey) || !valueDraft.trim()}
+                                disabled={Boolean(reviewingKey || enrichingId) || !valueDraft.trim()}
                                 onClick={() => void runReview(building, 'accept', [fieldKey])}
                               >
                                 <Check size={14} aria-hidden="true" />
@@ -843,7 +858,7 @@ export function DataEnrichmentDashboard({
                               <button
                                 type="button"
                                 className={s.rejectMiniBtn}
-                                disabled={Boolean(reviewingKey)}
+                                disabled={Boolean(reviewingKey || enrichingId)}
                                 onClick={() => void runReview(building, 'reject', [fieldKey])}
                               >
                                 <X size={14} aria-hidden="true" />
@@ -886,7 +901,7 @@ export function DataEnrichmentDashboard({
                         <button
                           type="button"
                           className={s.primaryBtn}
-                          disabled={Boolean(reviewingKey)}
+                          disabled={Boolean(reviewingKey || enrichingId)}
                           onClick={() => void runReview(building, 'confirm_legacy', summary.legacyFields)}
                         >
                           <CheckCheck size={15} aria-hidden="true" />
@@ -923,7 +938,7 @@ export function DataEnrichmentDashboard({
                               <button
                                 type="button"
                                 className={s.acceptMiniBtn}
-                                disabled={Boolean(reviewingKey)}
+                                disabled={Boolean(reviewingKey || enrichingId)}
                                 onClick={() => void runReview(building, 'confirm_legacy', [fieldKey])}
                               >
                                 <Check size={14} aria-hidden="true" />

@@ -33,7 +33,11 @@ import { UserProfileHeader } from './UserProfileHeader'
 import { ProfileSection, UserPermissionsCard, UserRecentActivityCard, profileAuditHref } from './UserActivityOverview'
 import { UserAssignmentsSection } from './UserAssignmentsSection'
 import {
+  accountStatus,
+  assignmentSnapshotSchema,
   assignmentTotal,
+  canBatchManage,
+  reviewedImpact,
   buildUserRosterCsv,
   formatCompactDateTime,
   isUserDeparted,
@@ -50,17 +54,22 @@ import { authFetch } from './adminRequest'
 import { RolePermissionPanel } from './RolePermissionPanel'
 import { useStartUserSimulation } from './useStartUserSimulation'
 import { usePermissionContext } from '@/src/lib/system-config/client'
-import { evaluatePermission } from '@/src/lib/permissions'
+import { evaluatePermission, explainPermission } from '@/src/lib/permissions'
 import { getUserRoleLabel } from '@/src/types/auth'
 
 type UserRole = 'admin' | 'editor' | 'viewer'
 type DirectoryTab = 'directory' | 'permissions'
-type StatusFilter = 'all' | 'active' | 'offboarded' | 'dormant' | 'pending_password'
+type StatusFilter = 'all' | 'active' | 'disabled' | 'offboarded' | 'dormant' | 'pending_password'
 type RoleFilter = 'all' | UserRole
 
 type UserRow = DirectoryUserRow
 type AssignmentCounts = AssignmentCountRecord
-type AssignmentState = { status: 'loading' | 'failed' } | { status: 'ready'; byUser: Map<string, AssignmentCounts> }
+type BatchKind = 'role_editor' | 'role_viewer' | 'offboard' | 'force_logout'
+type BatchResult = {
+  succeeded: number
+  failed: Array<{ user: UserRow; message: string }>
+}
+type AssignmentState = { status: 'loading' | 'failed' } | { status: 'ready'; byUser: Map<string, AssignmentCounts>; period: { year: number; quarter: number } }
 
 type UserForm = {
   role: UserRole
@@ -123,6 +132,11 @@ function toForm(row: UserRow): UserForm {
     title: row.title ?? '',
     internal_number: row.internal_number ?? '',
   }
+}
+
+const formFields = Object.keys(EMPTY_FORM) as (keyof UserForm)[]
+function sameForm(left: UserForm, right: UserForm) {
+  return formFields.every(field => left[field] === right[field])
 }
 
 function formatDateTime(value: string | null) {
@@ -317,7 +331,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const [rows, setRows] = React.useState<UserRow[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState('')
-  const [assignmentState, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
+  const [assignmentRead, setAssignmentState] = React.useState<AssignmentState>({ status: 'loading' })
+  const [offboardReview, setOffboardReview] = React.useState<Array<{ user: UserRow; impact: AssignmentCounts }> | null>(null)
+  const [batchResult, setBatchResult] = React.useState<BatchResult | null>(null)
+  const batchPending = React.useRef(false)
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
   const autoOpenedUserRef = React.useRef<string | null>(null)
@@ -332,19 +349,34 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   })
   const changeSearch = (text: string) => {
     setSearch(text)
+    setSelectedIds(new Set())
     try { if (searchKey) sessionStorage.setItem(searchKey, text) } catch { /* Search remains usable. */ }
   }
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
   const [copyStatus, setCopyStatus] = React.useState('')
   const [oneTimeCredential, setOneTimeCredential] = React.useState<OneTimeCredential | null>(null)
-  const [selected, setSelected] = React.useState<UserRow | null>(null)
+  // The live account status can change during an edit. Only a clean form
+  // can adopt a refreshed profile as its optimistic write baseline.
+  const [profileBase, setProfileBase] = React.useState<UserRow | null>(null)
+  const latestProfile = profileBase && rows.find(row => row.user_id === profileBase.user_id)
+  const selected = latestProfile ?? profileBase
   const [expandProfileOnOpen, setExpandProfileOnOpen] = React.useState(true)
   const [auditRevision, setAuditRevision] = React.useState(0)
   const profile = React.useRef<HTMLElement>(null)
   const directorySearch = React.useRef<HTMLLabelElement>(null)
   const selectedId = selected?.user_id
   const [editForm, setEditForm] = React.useState<UserForm>(EMPTY_FORM)
+  const loadProfile = React.useCallback((row: UserRow) => {
+    setProfileBase(row)
+    setEditForm(toForm(row))
+  }, [])
+  const originalForm = profileBase ? toForm(profileBase) : EMPTY_FORM
+  const profileDirty = profileBase !== null && !sameForm(editForm, originalForm)
+  const profileConflict = profileBase !== null && (!latestProfile || latestProfile.role !== profileBase.role
+    || !sameForm(toForm(latestProfile), originalForm))
+  const roleOnly = editForm.role !== 'admin' && editForm.role !== originalForm.role
+    && sameForm(editForm, { ...originalForm, role: editForm.role })
   const [busy, setBusy] = React.useState('')
   const [notice, setNotice] = React.useState<{ text: string; success: boolean } | null>(null)
   const showNotice = React.useCallback((text: string, success: boolean) => {
@@ -372,10 +404,11 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     assignmentRequest.current = controller
     setAssignmentState({ status: 'loading' })
     try {
-      const data = await authFetch('/api/admin/users?view=assignments', { signal: controller.signal })
-      if (!Array.isArray(data.assignments)) throw new Error('任务统计加载失败')
-      const byUser = new Map((data.assignments as AssignmentCounts[]).map(row => [row.user_id, row]))
-      if (!controller.signal.aborted) setAssignmentState({ status: 'ready', byUser })
+      const { period, assignments } = assignmentSnapshotSchema.parse(
+        await authFetch('/api/admin/users?view=assignments', { signal: controller.signal }),
+      )
+      const byUser = new Map(assignments.map(row => [row.user_id, row]))
+      if (!controller.signal.aborted) setAssignmentState({ status: 'ready', byUser, period })
     } catch {
       if (!controller.signal.aborted) setAssignmentState({ status: 'failed' })
     }
@@ -405,8 +438,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         if (target) {
           autoOpenedUserRef.current = initialUserId
           setExpandProfileOnOpen(false)
-          setSelected(target)
-          setEditForm(toForm(target))
+          loadProfile(target)
         }
       }
       return users
@@ -418,7 +450,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [fetchAssignmentCounts, initialUserId])
+  }, [fetchAssignmentCounts, initialUserId, loadProfile])
 
   React.useEffect(() => {
     let cancelled = false
@@ -430,7 +462,13 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }, [fetchUsers])
 
+  const assignmentState: AssignmentState = assignmentRead.status === 'ready' && rows.some(row => !assignmentRead.byUser.has(row.user_id))
+    ? { status: 'failed' } : assignmentRead
   const countsByUser = assignmentState.status === 'ready' ? assignmentState.byUser : null
+  const exportBlocked = loading || Boolean(busy) || !countsByUser
+  const demoting = selected && !profileConflict && editForm.role === 'viewer' && selected.role !== 'viewer'
+  const handoverRequired = demoting && (!countsByUser?.has(selected.user_id)
+    || assignmentTotal(countsByUser, selected.user_id) > 0)
 
   const summary = React.useMemo(() => {
     let active = 0
@@ -438,6 +476,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     let activeEditor = 0
     let activeViewer = 0
     let offboarded = 0
+    let disabled = 0
     let dormant = 0
     let pendingPassword = 0
     let handoverNeeded = 0
@@ -445,26 +484,30 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
       if (isUserDeparted(row)) {
         offboarded++
         if (assignmentTotal(countsByUser, row.user_id) > 0) handoverNeeded++
+      } else if (row.disabled) {
+        disabled++
       } else {
         active++
         if (row.role === 'admin') activeAdmin++
         else if (row.role === 'editor') activeEditor++
         else activeViewer++
       }
-      if (row.isDormant && !isUserDeparted(row)) dormant++
-      if (row.must_change_password && !isUserDeparted(row)) pendingPassword++
+      if (row.isDormant && !row.disabled && !isUserDeparted(row)) dormant++
+      if (row.must_change_password && !row.disabled && !isUserDeparted(row)) pendingPassword++
     }
-    return { total: rows.length, active, activeAdmin, activeEditor, activeViewer, offboarded, dormant, pendingPassword, handoverNeeded }
+    return { total: rows.length, active, activeAdmin, activeEditor, activeViewer, disabled, offboarded, dormant, pendingPassword, handoverNeeded }
   }, [rows, countsByUser])
 
   const visibleRows = React.useMemo(() => {
     const keyword = search.trim().toLowerCase()
     const filtered = rows.filter(row => {
       const departed = isUserDeparted(row)
-      if (statusFilter === 'active' && departed) return false
+      const inactive = departed || row.disabled
+      if (statusFilter === 'active' && inactive) return false
+      if (statusFilter === 'disabled' && (departed || !row.disabled)) return false
       if (statusFilter === 'offboarded' && !departed) return false
-      if (statusFilter === 'dormant' && (!row.isDormant || departed)) return false
-      if (statusFilter === 'pending_password' && (!row.must_change_password || departed)) return false
+      if (statusFilter === 'dormant' && (!row.isDormant || inactive)) return false
+      if (statusFilter === 'pending_password' && (!row.must_change_password || inactive)) return false
       if (roleFilter !== 'all' && row.role !== roleFilter) return false
       if (!keyword) return true
       return [
@@ -476,7 +519,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         getUserRoleLabel(row.role),
         row.title,
         row.internal_number,
-        departed ? '已离职' : '正常',
+        accountStatus(row),
         row.must_change_password ? '待改密' : '',
       ].some(value => value?.toLowerCase().includes(keyword))
     })
@@ -497,12 +540,13 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const showOffboardedRows = !showTierDividers || offboardedExpanded || groupedVisible.active.length === 0
 
   const selectableRows = React.useMemo(
-    () => visibleRows.filter(row => !isUserDeparted(row) && row.user_id !== operator?.userId),
-    [visibleRows, operator?.userId],
+    () => canManage && !isImpersonating && !loading && !error
+      ? visibleRows.filter(row => canBatchManage(row, operator?.userId)) : [],
+    [canManage, isImpersonating, loading, error, visibleRows, operator?.userId],
   )
   const selectedRows = React.useMemo(
-    () => rows.filter(row => selectedIds.has(row.user_id)),
-    [rows, selectedIds],
+    () => selectableRows.filter(row => selectedIds.has(row.user_id)),
+    [selectableRows, selectedIds],
   )
 
   const hasActiveFilters = statusFilter !== 'all' || roleFilter !== 'all' || sortField !== 'smart' || search.trim().length > 0
@@ -528,8 +572,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并切换用户？')) return
     setRowMenu(null)
     setExpandProfileOnOpen(window.innerWidth >= 768)
-    setSelected(row)
-    setEditForm(toForm(row))
+    loadProfile(row)
   }
 
   const openCreate = () => {
@@ -539,7 +582,6 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   }
 
   const createDirty = showCreate && (JSON.stringify(createForm) !== JSON.stringify(EMPTY_FORM))
-  const profileDirty = selected !== null && JSON.stringify(editForm) !== JSON.stringify(toForm(selected))
   const { register } = useAdminEditProtection()
   React.useEffect(() => {
     if (!createDirty && !profileDirty && !busy) return
@@ -553,7 +595,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const closeManager = () => {
     if (busy) return
     if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
-    setSelected(null)
+    setProfileBase(null)
     requestAnimationFrame(() => directorySearch.current?.querySelector('input')?.focus({ preventScroll: true }))
   }
 
@@ -566,18 +608,26 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   }
 
   const handleExportCsv = (targetRows: UserRow[]) => {
-    const csv = buildUserRosterCsv(targetRows, countsByUser, formatDateTime)
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
-    a.href = url
-    a.download = `用户花名册_${stamp}.csv`
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(url)
-    showNotice(`已导出 ${targetRows.length} 名用户名单（CSV）`, true)
+    if (exportBlocked || !targetRows.length || targetRows.some(user => !countsByUser?.has(user.user_id))) {
+      showNotice('任务统计未就绪，请重试统计后再导出', false)
+      return
+    }
+    try {
+      const csv = buildUserRosterCsv(targetRows, countsByUser, formatDateTime)
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+      a.href = url
+      a.download = `用户花名册_${stamp}.csv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      showNotice(`已导出 ${targetRows.length} 名用户名单（CSV）`, true)
+    } catch {
+      showNotice('名单导出未完成，请重试', false)
+    }
   }
 
   const handleCreate = async (event: React.FormEvent) => {
@@ -587,6 +637,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
       showNotice('请输入有效的 11 位手机号', false)
       return
     }
+    if (busy) return
+    if (createForm.role === 'admin' && !window.confirm(
+      `确认将 ${createForm.chinese_name.trim() || createForm.full_name.trim() || createForm.email.trim()}（${createForm.email.trim()}）创建为管理员？\n该账号将能管理用户、权限及项目分配。`,
+    )) return
     setBusy('create')
     try {
       const result = await createUser({ ...createForm, phone })
@@ -611,14 +665,14 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
 
   const saveProfile = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!selected) return
+    if (!profileBase || !selected || selected.is_offboarded || busy || handoverRequired || !profileDirty || profileConflict) return
     const phone = editForm.phone.trim()
-    if (!/^\d{11}$/.test(phone)) {
+    if (!roleOnly && !/^\d{11}$/.test(phone)) {
       showNotice('请输入有效的 11 位手机号', false)
       return
     }
     const { role: requestedRole, ...profileFields } = editForm
-    const currentRole = selected.role ?? 'viewer'
+    const currentRole = profileBase.role ?? 'viewer'
     if (requestedRole !== currentRole) {
       const currentRoleLabel = getUserRoleLabel(currentRole)
       const requestedRoleLabel = getUserRoleLabel(requestedRole)
@@ -626,16 +680,12 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
     setBusy('profile')
     try {
+      const change = { userId: profileBase.user_id, expectedRole: profileBase.role, role: requestedRole }
       await authFetch('/api/admin/users', {
         method: 'PATCH',
-        body: JSON.stringify({
-          action: 'update_profile',
-          userId: selected.user_id,
-          expectedRole: selected.role,
-          ...profileFields,
-          phone,
-          role: requestedRole,
-        }),
+        body: JSON.stringify(roleOnly
+          ? { action: 'update_role', ...change }
+          : { action: 'update_profile', ...change, ...profileFields, phone }),
       })
       const refreshedUsers = await fetchUsers()
       const savedUser = refreshedUsers.find((row) => row.user_id === selected.user_id)
@@ -648,8 +698,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
       }
       showNotice('用户资料和角色已更新', true)
       setAuditRevision(value => value + 1)
-      setSelected(savedUser)
-      setEditForm(toForm(savedUser))
+      loadProfile(savedUser)
     } catch (saveError) {
       showNotice(saveError instanceof Error ? saveError.message : '保存失败', false)
     } finally {
@@ -657,8 +706,25 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
+  const refreshAfterAccountAction = async (target: UserRow) => {
+    const refreshed = await fetchUsers()
+    const latest = refreshed.find(row => row.user_id === target.user_id)
+    if (latest && selected?.user_id === latest.user_id && !profileDirty) loadProfile(latest)
+    return latest
+  }
+
+  const reloadProfile = async () => {
+    if (busy || !selected) return
+    if (latestProfile) {
+      if (!profileDirty || window.confirm('确认放弃当前草稿并载入最新资料？')) loadProfile(latestProfile)
+      return
+    }
+    setBusy('refresh')
+    try { await refreshAfterAccountAction(selected) } finally { setBusy('') }
+  }
+
   const forceLogoutFor = async (target: UserRow) => {
-    if (target.user_id === operator?.userId || isUserDeparted(target)) return
+    if (busy || target.user_id === operator?.userId || target.disabled || isUserDeparted(target)) return
     if (!window.confirm(`确认强制「${userDisplayName(target)}」下线？\n\n当前登录会话将立即失效，对方下次操作需重新输入凭据登录。`)) return
     setBusy('logout')
     try {
@@ -668,11 +734,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
       })
       showNotice(result.message || '已强制下线', true)
       setAuditRevision(value => value + 1)
-      const refreshedUsers = await fetchUsers()
-      if (selected?.user_id === target.user_id) {
-        const savedUser = refreshedUsers.find(row => row.user_id === target.user_id)
-        setSelected(savedUser ?? { ...target, has_active_session: false })
-      }
+      setProfileBase(current => current?.user_id === target.user_id ? { ...current, has_active_session: false } : current)
+      await refreshAfterAccountAction(target)
     } catch (logoutError) {
       showNotice(logoutError instanceof Error ? logoutError.message : '强制下线失败', false)
     } finally {
@@ -680,25 +743,44 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
+  const changeAccountStatus = async (target: UserRow) => {
+    if (busy || !operator?.userId || target.user_id === operator.userId || target.is_offboarded) return
+    const disabled = !target.disabled
+    const effect = disabled ? '登录将立即停用，项目分配和历史记录保留。' : '该账号可重新登录并使用原角色权限。'
+    if (!window.confirm(`确认${disabled ? '临时停用' : '重新启用'}「${userDisplayName(target)}」（${target.email || target.user_id}）？\n${effect}`)) return
+    setBusy('status')
+    try {
+      const result = await authFetch('/api/admin/users', {
+        method: 'PATCH', body: JSON.stringify({ action: 'set_status', userId: target.user_id, disabled }),
+      })
+      const latest = await refreshAfterAccountAction(target)
+      if (latest?.is_offboarded || latest?.disabled !== disabled) {
+        throw new Error('已提交账号状态变更，请刷新列表核对最新状态')
+      }
+      setAuditRevision(value => value + 1)
+      showNotice(result.message, true)
+    } catch (statusError) {
+      showNotice(statusError instanceof Error ? statusError.message : '未确认账号状态，请刷新核对', false)
+    } finally { setBusy('') }
+  }
+
   const resetPasswordFor = async (target: UserRow) => {
+    if (busy || target.disabled || target.is_offboarded) return
     if (!window.confirm(`确认重置「${userDisplayName(target)}」的密码吗？\n\n系统将生成临时密码，对方首次登录后必须修改。`)) return
     setBusy('password')
     try {
       const { temporaryPassword } = await resetUserPassword(target.user_id)
       setCopyStatus('')
       setAuditRevision(value => value + 1)
-      setSelected(current => current?.user_id === target.user_id ? { ...current, must_change_password: true } : current)
+      setProfileBase(current => current?.user_id === target.user_id ? { ...current, must_change_password: true } : current)
       setRows(current => current.map(row => row.user_id === target.user_id ? { ...row, must_change_password: true } : row))
       setOneTimeCredential({
         email: target.email ?? '',
         phone: target.phone ?? '',
         password: temporaryPassword,
       })
-      const refreshedUsers = await fetchUsers()
-      if (selected?.user_id === target.user_id) {
-        const savedUser = refreshedUsers.find(row => row.user_id === target.user_id)
-        if (savedUser) setSelected({ ...savedUser, must_change_password: true })
-      }
+      await refreshAfterAccountAction(target)
+      setRows(current => current.map(row => row.user_id === target.user_id ? { ...row, must_change_password: true } : row))
     } catch (resetError) {
       showNotice(resetError instanceof Error ? resetError.message : '重置失败', false)
     } finally {
@@ -706,85 +788,94 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     }
   }
 
-  const runBatchAction = async (kind: 'role_editor' | 'role_viewer' | 'offboard' | 'force_logout') => {
-    const targets = selectedRows.filter(row => !isUserDeparted(row) && row.user_id !== operator?.userId)
-    if (!targets.length) return
-    const labelMap = {
-      role_editor: `将选中的 ${targets.length} 人批量设为「编辑用户」`,
-      role_viewer: `将选中的 ${targets.length} 人批量设为「查看用户」`,
-      offboard: `将选中的 ${targets.length} 个账号批量标记为已离职（不可恢复，将停用登录并释放其名下全部楼宇与未来供应）`,
-      force_logout: `批量强制下线选中的 ${targets.length} 个账号`,
+  const runBatchAction = async (kind: BatchKind, confirmed = false) => {
+    if (busy || batchPending.current || !selectedRows.length) return
+    const nextRole = kind === 'role_editor' ? 'editor' : kind === 'role_viewer' ? 'viewer' : null
+    const targets = selectedRows.filter(user => !nextRole || user.role !== nextRole)
+    if (!targets.length) {
+      showNotice('所选用户已经是目标角色，无需修改', true)
+      return
     }
-    if (!window.confirm(`确认${labelMap[kind]}？`)) return
+    if (kind === 'offboard' || nextRole === 'viewer') {
+      if (!countsByUser || targets.some(user => !countsByUser.has(user.user_id))) {
+        setOffboardReview(null)
+        showNotice('请先完成任务统计，再核对名下项目', false)
+        return
+      }
+    }
+    if (kind === 'offboard') {
+      const reviewed = targets.map(user => ({ user, impact: countsByUser!.get(user.user_id)! }))
+      if (!confirmed) {
+        setOffboardReview(reviewed)
+        return
+      }
+      const reviewedById = new Map(offboardReview?.map(item => [item.user.user_id, item]))
+      if (reviewedById.size !== reviewed.length || reviewed.some(({ user, impact }) => {
+        const item = reviewedById.get(user.user_id)
+        return !item || item.user.role !== user.role || item.impact.review_version !== impact.review_version
+          || item.impact.stock_assignment_count !== impact.stock_assignment_count
+          || item.impact.future_assignment_count !== impact.future_assignment_count
+      })) {
+        setOffboardReview(null)
+        showNotice('可操作人员或任务已变化，请重新选择和核对', false)
+        return
+      }
+    } else {
+      const action = nextRole ? `设为「${getUserRoleLabel(nextRole)}」` : '强制下线'
+      const names = targets.map(user => `${userDisplayName(user)}（${user.email || user.user_id}）`).join('、')
+      const handovers = nextRole === 'viewer' && targets.some(user => assignmentTotal(countsByUser, user.user_id) > 0)
+      if (!window.confirm(`确认将以下 ${targets.length} 人${action}？\n${names}${handovers ? '\n仍有项目的人员将跳过，交接后可重试。' : ''}`)) return
+    }
+    batchPending.current = true
     setBusy('batch')
-    let ok = 0
-    const failed: string[] = []
+    setNotice(null)
+    const failed: BatchResult['failed'] = []
     try {
       for (const user of targets) {
         try {
-          if (kind === 'role_editor' || kind === 'role_viewer') {
-            const nextRole: UserRole = kind === 'role_editor' ? 'editor' : 'viewer'
-            if (user.role === nextRole) { ok++; continue }
-            const form = toForm(user)
-            await authFetch('/api/admin/users', {
-              method: 'PATCH',
-              body: JSON.stringify({
-                action: 'update_profile',
-                userId: user.user_id,
-                expectedRole: user.role,
-                chinese_name: form.chinese_name,
-                full_name: form.full_name,
-                email: form.email,
-                phone: form.phone,
-                gender: form.gender,
-                title: form.title,
-                internal_number: form.internal_number,
-                role: nextRole,
-              }),
-            })
-          } else if (kind === 'offboard') {
-            await authFetch('/api/admin/users', {
-              method: 'PATCH',
-              body: JSON.stringify({ action: 'offboard', userId: user.user_id }),
-            })
-          } else {
-            await authFetch('/api/admin/users', {
-              method: 'PATCH',
-              body: JSON.stringify({ action: 'force_logout', userId: user.user_id }),
-            })
+          if (nextRole === 'viewer' && assignmentTotal(countsByUser, user.user_id) > 0) {
+            throw new Error('名下仍有项目，请从用户详情交接后再设为查看用户')
           }
-          ok++
+          const payload = nextRole
+            ? { action: 'update_role', userId: user.user_id, role: nextRole, expectedRole: user.role }
+            : kind === 'offboard'
+              ? { action: 'offboard', userId: user.user_id, expectedImpact: reviewedImpact(countsByUser!.get(user.user_id)!) }
+              : { action: 'force_logout', userId: user.user_id }
+          const result = await authFetch('/api/admin/users', { method: 'PATCH', body: JSON.stringify(payload) })
+          if (result.success !== true) throw new Error('未确认操作结果，请刷新核对')
         } catch (err) {
-          failed.push(`${userDisplayName(user)}（${err instanceof Error ? err.message : '失败'}）`)
+          failed.push({ user, message: err instanceof Error ? err.message : '未确认操作结果' })
         }
       }
       setSelectedIds(new Set())
       await fetchUsers()
-      if (failed.length === 0) {
-        showNotice(`批量操作完成，共更新 ${ok} 人`, true)
-      } else {
-        showNotice(`成功 ${ok} 人，失败 ${failed.length} 人：${failed.slice(0, 2).join('、')}`, false)
-      }
+      const succeeded = targets.length - failed.length
+      if (failed.length) setBatchResult({ succeeded, failed })
+      else showNotice(`批量操作完成，共更新 ${succeeded} 人`, true)
     } finally {
+      batchPending.current = false
+      setOffboardReview(null)
       setBusy('')
     }
   }
 
   const offboardUser = async (target: UserRow) => {
-    if (busy || target.is_offboarded || target.user_id === operator?.userId) return
+    if (busy || !operator?.userId || target.is_offboarded || target.user_id === operator.userId) return
     if (selected?.user_id === target.user_id && profileDirty && !window.confirm('用户资料尚未保存，放弃修改并继续？')) return
     setBusy('offboard')
     try {
-      const { assignments } = await authFetch('/api/admin/users?view=assignments')
-      if (!Array.isArray(assignments)) throw new Error('无法确认释放数量，请刷新重试')
-      const counts = assignments.find((row: AssignmentCounts) => row.user_id === target.user_id)
-      if (!window.confirm(`确认将「${userDisplayName(target)}」标记为已离职？\n将立即停用登录，释放存量楼宇 ${counts?.stock_assignment_count ?? 0} 栋、当季及未来供应 ${counts?.future_assignment_count ?? 0} 项。全部历史记录保留。`)) return
+      const snapshot = assignmentSnapshotSchema.safeParse(await authFetch('/api/admin/users?view=assignments'))
+      if (!snapshot.success) throw new Error('无法确认释放数量，请刷新重试')
+      const counts = snapshot.data.assignments.find(row => row.user_id === target.user_id)
+      if (!counts) throw new Error('无法确认释放数量，请刷新重试')
+      if (!window.confirm(`确认将「${userDisplayName(target)}」（${target.email || target.user_id}）标记为已离职？\n将立即停用登录，释放存量楼宇 ${counts.stock_assignment_count} 栋、${snapshot.data.period.year}Q${snapshot.data.period.quarter} 起的未来供应 ${counts.future_assignment_count} 项。全部历史记录保留。`)) return
       const result = await authFetch('/api/admin/users', {
-        method: 'PATCH', body: JSON.stringify({ action: 'offboard', userId: target.user_id }),
+        method: 'PATCH', body: JSON.stringify({ action: 'offboard', userId: target.user_id, expectedImpact: reviewedImpact(counts) }),
       })
       if (selected?.user_id === target.user_id) {
-        setSelected({ ...target, is_offboarded: true, disabled: true, has_active_session: false })
-        setEditForm(toForm(target))
+        const departed = { ...target, is_offboarded: true, disabled: true, has_active_session: false }
+        loadProfile(departed)
+        setRows(current => current.map(row => row.user_id === target.user_id ? departed : row))
       }
       setAuditRevision(value => value + 1)
       showNotice(result.message, true)
@@ -814,21 +905,22 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     changeSearch('')
   }
 
-  const aiSummaryLabel = permissions.config.module_flags.ai_entry === 'off'
-    ? 'AI 已关闭'
-    : permissions.config.module_flags.ai_entry === 'role_based' && permissions.config.role_ai_policy.editor.ai_chat
-      ? 'AI 已向编辑开放'
-      : 'AI 仅管理员可用'
+  const adminAi = explainPermission({ ...permissions, role: 'admin' }, 'ai_chat')
+  const aiSummaryLabel = !adminAi.allowed ? adminAi.reason
+    : evaluatePermission({ ...permissions, role: 'editor' }, 'ai_chat') ? 'AI 已向编辑开放' : 'AI 仅管理员可用'
 
   const statusTabs: Array<{ id: StatusFilter; label: string; count: number; show?: boolean; warn?: boolean }> = [
     { id: 'all', label: '全部', count: summary.total },
     { id: 'active', label: '在职', count: summary.active },
+    { id: 'disabled', label: '临时停用', count: summary.disabled },
     { id: 'offboarded', label: '已离职', count: summary.offboarded },
     { id: 'dormant', label: statusFilter === 'dormant' ? '超180天未登录 · 取消筛选' : '超180天', count: summary.dormant },
     { id: 'pending_password', label: '待改密', count: summary.pendingPassword, show: summary.pendingPassword > 0 || statusFilter === 'pending_password' },
   ]
 
   const allSelectableChecked = selectableRows.length > 0 && selectableRows.every(r => selectedIds.has(r.user_id))
+  const retryIds = new Set(batchResult?.failed.map(item => item.user.user_id))
+  const retryable = selectableRows.filter(row => retryIds.has(row.user_id))
   const selectedIndex = selected ? visibleRows.findIndex(r => r.user_id === selected.user_id) : -1
   const prevUser = selectedIndex > 0 ? visibleRows[selectedIndex - 1] : null
   const nextUser = selectedIndex >= 0 && selectedIndex < visibleRows.length - 1 ? visibleRows[selectedIndex + 1] : null
@@ -839,15 +931,15 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     const futureCount = counts?.future_assignment_count ?? 0
     const totalCount = stockCount + futureCount
     const departed = isUserDeparted(row)
-    const muted = departed
+    const muted = departed || row.disabled
     const needsHandover = departed && totalCount > 0
     const relativeLogin = formatRelativeDays(row.last_sign_in_at)
-    const canSelect = !departed && row.user_id !== operator?.userId
-    const checked = selectedIds.has(row.user_id)
+    const canSelect = canManage && !isImpersonating && canBatchManage(row, operator?.userId)
+    const checked = canSelect && selectedIds.has(row.user_id)
     const canQuickSimulate = Boolean(
       operator?.userId
       && operator.userId !== row.user_id
-      && !departed
+      && !muted
       && row.role
       && !isImpersonating,
     )
@@ -863,12 +955,13 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
               : 'bg-white hover:bg-[#f8fafd]'
         }`}
       >
-        <td className="hidden w-7 pl-3 pr-1 py-2 md:table-cell">
+        <td className="row-start-1 flex min-h-11 min-w-7 items-center justify-center md:table-cell md:w-7 md:py-2 md:pl-3 md:pr-1">
           {canSelect ? (
             <input
               type="checkbox"
               aria-label={`选择 ${userDisplayName(row)}`}
               checked={checked}
+              disabled={Boolean(busy)}
               onChange={event => {
                 setSelectedIds(prev => {
                   const next = new Set(prev)
@@ -882,7 +975,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
           ) : null}
         </td>
 
-        <td className="col-span-2 min-w-0 py-1 md:whitespace-nowrap md:px-1.5 md:py-2">
+        <td className="col-start-2 min-w-0 py-1 md:whitespace-nowrap md:px-1.5 md:py-2">
           <div className={`inline text-[13.5px] font-medium tracking-[-0.01em] ${muted ? 'text-[#6b7280]' : 'text-[#111827]'}`}>
             {userDisplayName(row)}
           </div>
@@ -912,21 +1005,21 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <span className={`inline-flex items-center gap-1.5 text-[12.5px] ${departed ? 'text-[#9ca3af]' : 'text-[#374151]'}`}>
               <span
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${departed ? 'bg-rose-400' : 'bg-emerald-500'}`}
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${departed ? 'bg-rose-400' : row.disabled ? 'bg-amber-500' : 'bg-emerald-500'}`}
               />
-              {departed ? '已离职' : '正常'}
+              {accountStatus(row)}
             </span>
             {needsHandover && (
               <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700" title="离职账号仍分配有楼宇，建议释放交接">
                 仍挂楼
               </span>
             )}
-            {row.must_change_password && !departed && (
+            {row.must_change_password && !muted && (
               <span className="inline-block rounded-full bg-sky-50 px-1.5 py-0.5 text-xs font-medium text-sky-700">
                 待改密
               </span>
             )}
-            {row.isDormant && !departed && (
+            {row.isDormant && !muted && (
               <span className="inline-block rounded-full bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700">
                 超180天未登录
               </span>
@@ -1016,6 +1109,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <button
               type="button"
               onClick={() => openManager(row)}
+              disabled={Boolean(busy)}
               className="inline-flex min-h-10 items-center justify-center rounded-md px-2 text-[12.5px] font-medium text-[#003e7e] transition hover:bg-[#eef4fb] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] md:min-h-0 md:h-7"
             >
               管理
@@ -1082,7 +1176,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
               >
                 <ShieldCheck size={15} aria-hidden="true" className={activeTab === 'permissions' ? 'text-[#003e7e]' : 'text-[#9ca3af]'} />
                 角色权限规则
-                <span className="hidden items-center gap-1 rounded-full bg-[#eef4fb] px-2 py-0.5 text-[11.5px] font-normal text-[#003e7e] sm:inline-flex">
+                <span className="hidden items-center gap-1 rounded-full bg-[#eef4fb] px-2 py-0.5 text-xs font-normal text-[#003e7e] sm:inline-flex">
                   {aiSummaryLabel}
                 </span>
               </button>
@@ -1093,7 +1187,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                disabled={loading || visibleRows.length === 0}
+                disabled={exportBlocked || visibleRows.length === 0}
                 onClick={() => handleExportCsv(visibleRows)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium text-[#4b5563] transition hover:bg-[#eef1f6] hover:text-[#111827] disabled:opacity-40"
               >
@@ -1209,7 +1303,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 rounded-full ${
-                        active ? 'bg-[#003e7e]' : isUserDeparted(row) ? 'bg-rose-400' : 'bg-emerald-500'
+                        active ? 'bg-[#003e7e]' : isUserDeparted(row) ? 'bg-rose-400' : row.disabled ? 'bg-amber-500' : 'bg-emerald-500'
                       }`}
                     />
                     {userDisplayName(row)}
@@ -1241,6 +1335,16 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 busy={Boolean(busy)}
               />
 
+              {profileConflict && !selected.is_offboarded && (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
+                  <span>{latestProfile
+                    ? '该用户的资料或角色已在其他页面更新。已保留当前草稿，重新载入前不能保存。'
+                    : '未能核对该用户的最新资料，已暂停保存。请重试读取。'}</span>
+                  <Button type="button" size="sm" variant="secondary" disabled={Boolean(busy)} onClick={reloadProfile}>
+                    {latestProfile ? '载入最新资料' : '重试读取'}
+                  </Button>
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-3 xl:grid-cols-12 xl:items-start">
                 <div className="space-y-3 xl:col-span-7">
                   {!selected.is_offboarded && (
@@ -1250,7 +1354,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                       initialOpen={expandProfileOnOpen}
                     >
                       <form onSubmit={(event) => void saveProfile(event)}>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                        <fieldset disabled={Boolean(busy)} className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
                           <div className="lg:col-span-2"><Field label="中文名" field="chinese_name" form={editForm} setForm={setEditForm} /></div>
                           <div className="lg:col-span-3"><Field label="英文名" field="full_name" form={editForm} setForm={setEditForm} /></div>
                           <div className="lg:col-span-4"><Field label="邮箱 *" field="email" form={editForm} setForm={setEditForm} required type="email" /></div>
@@ -1259,25 +1363,35 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                           <div className="lg:col-span-4"><Field label="职位" field="title" form={editForm} setForm={setEditForm} /></div>
                           <div className="lg:col-span-2"><Field label="分机号" field="internal_number" form={editForm} setForm={setEditForm} /></div>
                           <div className="lg:col-span-3"><RoleField form={editForm} setForm={setEditForm} /></div>
-                        </div>
-
+                        </fieldset>
+                        {handoverRequired && (
+                          <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                            {countsByUser?.has(selected.user_id)
+                              ? '名下仍有项目，请在下方「负责楼宇与未来供应」完成交接后再设为查看用户。'
+                              : '尚未确认名下项目，暂不能设为查看用户。'}
+                            <Button size="sm" variant="secondary" type="button" disabled={assignmentState.status === 'loading' || Boolean(busy)}
+                              onClick={() => { void fetchAssignmentCounts(); setAuditRevision(value => value + 1) }}>
+                              重新核对项目
+                            </Button>
+                          </div>
+                        )}
                         <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                           <p className="text-xs text-slate-500">
-                            {selected.role !== editForm.role
+                            {profileConflict ? '请先核对最新资料。' : selected.role !== editForm.role
                               ? `角色将改为「${getUserRoleLabel(editForm.role)}」，右侧权限清单已实时预览。`
                               : '手机号用于登录核验，修改后立即生效。'}
                           </p>
                           <div className="flex items-center gap-2">
-                            {profileDirty && (
+                            {profileDirty && !profileConflict && (
                               <Button type="button" variant="secondary" size="sm" disabled={Boolean(busy)} onClick={() => setEditForm(toForm(selected))}>
                                 <RotateCcw size={13} aria-hidden="true" />
                                 还原
                               </Button>
                             )}
-                            <Button type="submit" size="sm" disabled={Boolean(busy)}>
+                            <Button type="submit" size="sm" formNoValidate={roleOnly} disabled={Boolean(busy || handoverRequired || profileConflict || !profileDirty)}>
                               {busy === 'profile'
                                 ? '保存中…'
-                                : selected.role !== editForm.role
+                                : !profileConflict && selected.role !== editForm.role
                                   ? `保存并设为${getUserRoleLabel(editForm.role)}`
                                   : '保存资料'}
                             </Button>
@@ -1302,7 +1416,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                   {operator && (
                     <UserPermissionsCard
                       role={selected.role}
-                      previewRole={!selected.is_offboarded ? editForm.role : selected.role}
+                      previewRole={!selected.is_offboarded && !profileConflict ? editForm.role : selected.role}
+                      offboarded={selected.is_offboarded}
+                      disabled={selected.disabled}
+                      mustChangePassword={selected.must_change_password}
                     />
                   )}
 
@@ -1324,7 +1441,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                           </span>
                           <span className="text-slate-300">|</span>
                           <span>
-                            状态：<strong className="font-medium text-slate-900">{isUserDeparted(selected) ? '已离职' : '正常'}</strong>
+                            状态：<strong className="font-medium text-slate-900">{accountStatus(selected)}</strong>
                           </span>
                         </div>
 
@@ -1334,13 +1451,26 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                               <div className="text-sm font-medium text-slate-900">重置登录密码</div>
                               <p className="text-xs text-slate-500">生成一次性临时密码，对方下次登录须修改。</p>
                             </div>
-                            <Button type="button" variant="secondary" size="sm" onClick={() => void resetPasswordFor(selected)} disabled={Boolean(busy)}>
+                            <Button type="button" variant="secondary" size="sm" onClick={() => void resetPasswordFor(selected)} disabled={Boolean(busy) || selected.disabled}>
                               <KeyRound size={13} aria-hidden="true" />
                               {busy === 'password' ? '生成中…' : '生成临时密码'}
                             </Button>
                           </div>
 
-                          {selected.user_id !== operator?.userId && !isUserDeparted(selected) && (
+                          {operator?.userId && selected.user_id !== operator.userId && (
+                            <div className="flex items-center justify-between gap-3 py-2.5">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900">{selected.disabled ? '恢复登录' : '临时停用登录'}</div>
+                                <p className="text-xs text-slate-600">保留原角色、项目分配和历史记录。</p>
+                              </div>
+                              <Button type="button" variant="secondary" size="sm" onClick={() => void changeAccountStatus(selected)}
+                                disabled={Boolean(busy)}>
+                                {busy === 'status' ? '处理中…' : selected.disabled ? '重新启用账号' : '临时停用账号'}
+                              </Button>
+                            </div>
+                          )}
+
+                          {selected.user_id !== operator?.userId && !selected.disabled && (
                             <div className="flex items-center justify-between gap-3 py-2.5">
                               <div className="min-w-0">
                                 <div className="text-sm font-medium text-slate-900">强制下线</div>
@@ -1357,7 +1487,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                             <div className="flex items-center justify-between gap-3 py-2.5 last:pb-0">
                               <div className="min-w-0">
                                 <div className="text-sm font-medium text-red-700">标记已离职</div>
-                                <p className="text-xs text-slate-500">停用登录并释放全部楼宇与未来供应分配（不可恢复，历史记录保留）。</p>
+                                <p className="text-xs text-slate-500">永久停用登录，释放存量楼宇及开放季度起的未来供应，保留历史记录。</p>
                               </div>
                               <Button
                                 type="button"
@@ -1381,38 +1511,38 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         </article>
       ) : (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#e8ecf2] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
-          {/* 单行紧凑工具栏：白底通透融合，选中多人时切换批量操作栏 */}
-          {selectedIds.size > 0 ? (
+          {selectedRows.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#d6e4f5] bg-[#eef4fb]/80 px-3.5 py-2 text-[12.5px]">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 font-semibold text-[#003e7e]">已选 {selectedIds.size} 人</span>
+                <span className="mr-1 font-semibold text-[#003e7e]">已选 {selectedRows.length} 人</span>
                 <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('role_editor')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
                   设为编辑
                 </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('role_viewer')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
+                <button type="button" disabled={exportBlocked} onClick={() => void runBatchAction('role_viewer')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
                   设为查看
                 </button>
                 <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('force_logout')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#111827] disabled:opacity-40">
                   批量下线
                 </button>
-                <button type="button" disabled={Boolean(busy)} onClick={() => void runBatchAction('offboard')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-red-700 shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:bg-red-50 disabled:opacity-40">
+                <button type="button" disabled={exportBlocked} onClick={() => void runBatchAction('offboard')} className="inline-flex h-7 items-center rounded-md bg-white px-2.5 text-[12px] font-medium text-red-700 shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:bg-red-50 disabled:opacity-40">
                   批量标记离职
                 </button>
-                <button type="button" onClick={() => handleExportCsv(selectedRows)} className="inline-flex h-7 items-center gap-1 rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#003e7e]">
+                <button type="button" disabled={exportBlocked} onClick={() => handleExportCsv(selectedRows)} className="inline-flex h-7 items-center gap-1 rounded-md bg-white px-2.5 text-[12px] font-medium text-[#374151] shadow-[0_1px_1px_rgba(15,23,42,0.05)] transition hover:text-[#003e7e]">
                   <Download size={12} aria-hidden="true" />
                   导出选中
                 </button>
               </div>
               <button
                 type="button"
+                disabled={Boolean(busy)}
                 onClick={() => setSelectedIds(new Set())}
                 className="rounded-md px-2 py-1 text-[12px] font-medium text-[#6b7280] transition hover:bg-white/70 hover:text-[#111827]"
               >
                 取消选择
               </button>
             </div>
-          ) : (
-            <div className="flex shrink-0 flex-col gap-2 border-b border-[#eff2f6] bg-white px-3.5 py-2.5 xl:flex-row xl:items-center xl:justify-between">
+          )}
+            <fieldset disabled={Boolean(busy)} className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-[#eff2f6] bg-white px-3.5 py-2.5 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex flex-wrap items-center gap-1" role="group" aria-label="按账号状态筛选">
                 {statusTabs.filter(item => item.show !== false).map(item => {
                   const active = statusFilter === item.id
@@ -1421,7 +1551,10 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                       key={item.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setStatusFilter(current => item.id === 'dormant' && current === 'dormant' ? 'all' : item.id)}
+                      onClick={() => {
+                        setSelectedIds(new Set())
+                        setStatusFilter(current => item.id === 'dormant' && current === 'dormant' ? 'all' : item.id)
+                      }}
                       className={`inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
                         active
                           ? 'bg-[#eef4fb] font-medium text-[#003e7e]'
@@ -1455,7 +1588,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 <select
                   aria-label="按角色筛选"
                   value={roleFilter}
-                  onChange={event => setRoleFilter(event.target.value as RoleFilter)}
+                  onChange={event => { setSelectedIds(new Set()); setRoleFilter(event.target.value as RoleFilter) }}
                   className="h-8 rounded-lg border border-transparent bg-[#f4f6f9] pl-2.5 pr-7 text-[12.5px] text-[#374151] outline-none transition hover:bg-[#eef1f6] focus:border-[#003e7e]/35 focus:bg-white"
                 >
                   <option value="all">全部角色</option>
@@ -1474,9 +1607,11 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                   </button>
                 )}
               </div>
-            </div>
-          )}
+            </fieldset>
 
+          {!loading && !error && assignmentState.status === 'loading' && (
+            <p className="px-3.5 py-1 text-xs text-slate-600" role="status">正在统计项目，完成后可导出名单和核对离职范围。</p>
+          )}
           {!loading && !error && assignmentState.status === 'failed' && (
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-200 bg-amber-50/80 px-3 py-1 text-xs text-amber-900" role="status">
               <span>任务统计加载失败</span>
@@ -1505,6 +1640,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                         type="checkbox"
                         aria-label="全选可操作用户"
                         checked={allSelectableChecked}
+                        disabled={Boolean(busy) || !selectableRows.length}
                         onChange={event => {
                           if (event.target.checked) setSelectedIds(new Set(selectableRows.map(r => r.user_id)))
                           else setSelectedIds(new Set())
@@ -1562,7 +1698,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#eff2f6] bg-[#fafbfc] px-4 py-2 text-[12px] text-[#6b7280] tabular-nums">
               <span>
                 在职 <strong className="font-medium text-[#111827]">{summary.active}</strong>（管理员 {summary.activeAdmin} · 编辑 {summary.activeEditor} · 查看 {summary.activeViewer}）
-                {' · '}已离职 {summary.offboarded}
+                {' · '}临时停用 {summary.disabled} · 已离职 {summary.offboarded}
                 {summary.handoverNeeded > 0 ? `（${summary.handoverNeeded} 人待释放楼宇）` : ''}
               </span>
               <span className="text-[#9ca3af]">当前显示 {visibleRows.length} / {rows.length} 人 · 在职优先、离职沉底</span>
@@ -1582,13 +1718,22 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
           <button
             type="button"
             role="menuitem"
+            disabled={rowMenu.user.disabled}
             onClick={() => { const u = rowMenu.user; setRowMenu(null); void resetPasswordFor(u) }}
             className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-700 hover:bg-slate-100"
           >
             <KeyRound size={13} aria-hidden="true" className="text-slate-500" />
             生成临时密码
           </button>
-          {rowMenu.user.user_id !== operator?.userId && !isUserDeparted(rowMenu.user) && (
+          {operator?.userId && rowMenu.user.user_id !== operator.userId && (
+            <button type="button" role="menuitem"
+              onClick={() => { const user = rowMenu.user; setRowMenu(null); void changeAccountStatus(user) }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-slate-700 hover:bg-slate-100">
+              <RotateCcw size={13} aria-hidden="true" />
+              {rowMenu.user.disabled ? '重新启用账号' : '临时停用账号'}
+            </button>
+          )}
+          {rowMenu.user.user_id !== operator?.userId && !rowMenu.user.disabled && (
             <button
               type="button"
               role="menuitem"
@@ -1624,6 +1769,53 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         </div>
       )}
 
+      {offboardReview && (
+        <Dialog open title="确认批量离职" size="md" dismissible={!busy}
+          onOpenChange={open => { if (!open && !busy) setOffboardReview(null) }}
+          description={`以下 ${offboardReview.length} 人将永久停用登录，并释放存量项目和${assignmentState.status === 'ready'
+            ? `${assignmentState.period.year}Q${assignmentState.period.quarter}` : '开放季度'}起的未来供应。保留历史记录。`}
+          footer={<>
+            <Button variant="secondary" disabled={Boolean(busy)} onClick={() => setOffboardReview(null)}>取消</Button>
+            <Button variant="danger" disabled={exportBlocked || !selectedRows.length}
+              onClick={() => void runBatchAction('offboard', true)}>
+              {busy === 'batch' ? '正在处理…' : `确认 ${offboardReview.length} 人离职`}
+            </Button>
+          </>}>
+          <ul className="divide-y divide-slate-200 text-sm">
+            {offboardReview.map(({ user, impact }) => (
+              <li key={user.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="min-w-0 break-all">
+                  <strong className="font-medium">{userDisplayName(user)}</strong>
+                  <p className="text-xs text-slate-600">{user.email || user.user_id}</p>
+                </div>
+                <span className="tabular-nums">存量 {impact.stock_assignment_count} 栋 · 未来供应 {impact.future_assignment_count} 项</span>
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
+      {batchResult && (
+        <Dialog open title="批量操作结果" size="md"
+          onOpenChange={open => { if (!open) setBatchResult(null) }}
+          description={`成功 ${batchResult.succeeded} 人，失败 ${batchResult.failed.length} 人。${retryable.length < batchResult.failed.length
+            ? '仅可保留当前可操作的失败项。' : ''}`}
+          footer={<>
+            <Button variant="secondary" onClick={() => setBatchResult(null)}>关闭</Button>
+            <Button disabled={!retryable.length} onClick={() => {
+              setSelectedIds(new Set(retryable.map(user => user.user_id)))
+              setBatchResult(null)
+            }}>仅保留失败项重试</Button>
+          </>}>
+          <ul className="divide-y divide-slate-200 text-sm">
+            {batchResult.failed.map(({ user, message }) => (
+              <li key={user.user_id} className="break-words py-2">
+                <strong className="font-medium">{userDisplayName(user)} · {user.email || user.user_id}</strong>
+                <p className="text-red-800">{message}</p>
+              </li>
+            ))}
+          </ul>
+        </Dialog>
+      )}
       <Dialog
         open={showCreate}
         onOpenChange={(open) => { if (!open) closeCreate() }}
@@ -1639,7 +1831,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         )}
       >
         {notice && !notice.success && <p role="alert" className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{notice.text}</p>}
-        <form id="create-user-form" onSubmit={(event) => void handleCreate(event)} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        <form id="create-user-form" onSubmit={(event) => void handleCreate(event)}>
+          <fieldset disabled={Boolean(busy)} className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <Field label="中文名" field="chinese_name" form={createForm} setForm={setCreateForm} placeholder="例如：张明" />
           <Field label="英文名" field="full_name" form={createForm} setForm={setCreateForm} placeholder="例如：Ming Zhang" />
           <Field label="邮箱 *" field="email" form={createForm} setForm={setCreateForm} required type="email" placeholder="name@colliers.com" />
@@ -1648,6 +1841,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
           <GenderField form={createForm} setForm={setCreateForm} />
           <Field label="职位" field="title" form={createForm} setForm={setCreateForm} placeholder="例如：Senior Associate" />
           <Field label="分机号" field="internal_number" form={createForm} setForm={setCreateForm} placeholder="例如：COS1029" />
+          </fieldset>
         </form>
       </Dialog>
 

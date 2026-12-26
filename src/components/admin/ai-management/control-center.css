@@ -1019,6 +1019,13 @@
   background: #fafafa;
 }
 
+.ai-control-center fieldset.cc-editor-fields {
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+  background: transparent;
+}
+
 .ai-control-center fieldset legend {
   padding: 0 6px;
   font-size: 14px;

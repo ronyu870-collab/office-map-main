@@ -106,9 +106,8 @@ export function AiReadinessOverview({
     let controller: AbortController | undefined;
     function refresh() {
       controller?.abort();
-      setData(null);
-      setStatus('loading');
       if (document.visibilityState !== 'visible') return;
+      setStatus('loading');
       controller = new AbortController();
       const { signal } = controller;
       void requestAiReadiness(scope, signal)
@@ -119,7 +118,9 @@ export function AiReadinessOverview({
         })
         .catch(error => {
           if (signal.aborted) return;
-          setStatus(error instanceof ManagementError && error.reason === 'denied' ? 'denied' : 'unavailable');
+          const denied = error instanceof ManagementError && error.reason === 'denied';
+          if (denied) setData(null);
+          setStatus(denied ? 'denied' : 'unavailable');
         });
     }
     refresh();
@@ -146,6 +147,7 @@ export function AiReadinessOverview({
         <div className="cc-panel-head">
           <h2 id="cc-model-readiness">AI 能力就绪体检</h2>
         </div>
+        {model && status === 'unavailable' && <p role="status">运行状态刷新失败，保留上次结果。</p>}
         {!model ? (
           <p role="status" className="cc-muted">
             {status === 'denied'

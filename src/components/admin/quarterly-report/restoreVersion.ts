@@ -14,7 +14,15 @@ export interface VersionFieldDiff {
   after: string;
 }
 
+export interface MasterSnapshot {
+  owner: string | null;
+  property_management: string | null;
+  /** null means no linked brochure. An unavailable read must never be treated as no brochure. */
+  latest_brochure?: { id: string; property_management: string | null } | null;
+}
+
 export interface BuildingVersionHistoryBundle {
+  master: MasterSnapshot;
   kind: VersionEntityKind;
   entityId: string;
   projectName: string;
@@ -93,6 +101,40 @@ export function diffSubmissionVersions(
   return diffs;
 }
 
+/** Only nonempty historical values are eligible for the existing master sync. */
+export function diffRestoreMaster(master: MasterSnapshot, target: VersionSubmissionRow): VersionFieldDiff[] {
+  const diffs: VersionFieldDiff[] = (['owner', 'property_management'] as const).flatMap(field => {
+    // The existing SQL sync trims ordinary spaces on the current master via btrim.
+    const before = master[field]?.replace(/^ +| +$/g, '') || '';
+    const after = target[field]?.trim() || '';
+    if (!after || before === after) return [];
+    return [{ field, label: field === 'owner' ? '业主' : '物业公司', before: before || '空', after }];
+  });
+  const pm = diffs.find(diff => diff.field === 'property_management');
+  const brochure = master.latest_brochure;
+  if (pm && brochure && brochure.property_management !== pm.after) {
+    diffs.push({ field: 'brochure_property_management', label: '最新楼书物业',
+      before: brochure.property_management || '空', after: pm.after });
+  }
+  return diffs;
+}
+
+async function loadLatestBrochure(entityId: string): Promise<MasterSnapshot['latest_brochure']> {
+  // A failed supplementary read disables only the sync which would overwrite this brochure.
+  try {
+    const { data, error } = await supabase.from('building_brochure_data')
+      .select('id, property_management')
+      .eq('building_id', entityId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1).maybeSingle();
+    if (error) return undefined;
+    return data && { id: data.id, property_management: data.property_management ?? null };
+  } catch {
+    return undefined;
+  }
+}
+
 export function computeLatestRowIds(
   rows: readonly VersionSubmissionRow[],
   kind: VersionEntityKind,
@@ -161,8 +203,8 @@ export async function loadBuildingVersionHistory(
   const submissionTable = kind === 'future' ? 'future_supply_submissions' : 'quarterly_submissions';
   const idColumn = kind === 'future' ? 'future_supply_id' : 'building_id';
 
-  const [projectRes, versionsRes] = await Promise.all([
-    supabase.from(projectTable).select('id, name, grade').eq('id', entityId).maybeSingle(),
+  const [projectRes, versionsRes, latestBrochure] = await Promise.all([
+    supabase.from(projectTable).select('id, name, grade, owner, property_management').eq('id', entityId).maybeSingle(),
     supabase
       .from(submissionTable)
       .select('*')
@@ -172,18 +214,23 @@ export async function loadBuildingVersionHistory(
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(100),
+    kind === 'stock' ? loadLatestBrochure(entityId) : undefined,
   ]);
 
   if (projectRes.error) throw new Error(`读取项目信息失败：${projectRes.error.message}`);
   if (versionsRes.error) throw new Error(`读取历史版本失败：${versionsRes.error.message}`);
 
-  const project = projectRes.data as { id: string; name?: string | null; grade?: string | null } | null;
+  const project = projectRes.data as (MasterSnapshot & { id: string; name?: string | null; grade?: string | null }) | null;
   if (!project) throw new Error('未找到该项目，可能已被停用或删除。');
 
   return {
     kind,
     entityId,
     projectName: project.name?.trim() || fallbackName || entityId,
+    master: {
+      owner: project.owner ?? null, property_management: project.property_management ?? null,
+      latest_brochure: latestBrochure,
+    },
     tab: restoreTabForGrade(project.grade),
     versions: (versionsRes.data ?? []) as VersionSubmissionRow[],
   };
@@ -198,9 +245,23 @@ export async function commitRestoreVersion(options: {
   latestRowId: string | number;
   reason: string;
   actorId?: string;
+  /** Present only after reviewing the master diff and confirming a second time. */
+  syncMasterFrom?: MasterSnapshot;
 }): Promise<SubmissionReceipt> {
   const { kind, entityId, tab, period, targetRow, latestRowId, reason, actorId } = options;
+  const targetId = 'building_id' in targetRow ? targetRow.building_id : targetRow.future_supply_id;
+  if (targetId !== entityId || (kind === 'stock') !== ('building_id' in targetRow)
+    || targetRow.record_year !== period.year || targetRow.record_quarter !== period.quarter
+    || String(targetRow.id) === String(latestRowId)) {
+    throw new Error('项目或季度与所选历史版本不符，请重新核对。');
+  }
   const rowPayload = buildRestoreOverrideRow(kind, entityId, targetRow, latestRowId);
+  const expected = options.syncMasterFrom;
+  const syncBrochure = expected && kind === 'stock'
+    && diffRestoreMaster(expected, targetRow).some(diff => diff.field === 'property_management');
+  if (syncBrochure && expected.latest_brochure === undefined) {
+    throw new Error('最新楼书物业读取失败，请重新打开历史版本核对后再同步。');
+  }
   const requestId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -210,6 +271,12 @@ export async function commitRestoreVersion(options: {
     'update/admin-override',
     {
       p_request_id: requestId,
+      p_restore_version_id: String(targetRow.id),
+      p_sync_master: Boolean(options.syncMasterFrom),
+      p_expected_master: expected ? {
+        owner: expected.owner, property_management: expected.property_management,
+        ...(syncBrochure ? { latest_brochure: expected.latest_brochure } : {}),
+      } : null,
       p_year: period.year,
       p_quarter: period.quarter,
       p_tab: tab,

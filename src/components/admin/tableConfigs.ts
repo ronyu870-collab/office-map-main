@@ -1,5 +1,49 @@
 import type { TableConfig, ColDef } from "./types";
 import { supabase } from "@/src/services/supabaseClient";
+import { getSession } from "@/src/services/Auth";
+import { isLeaseYear, matchesLeasePeriod } from "@/src/app/lease-submission/leaseEntryModel";
+
+// The live lease schema stores the month in transaction_date; it has no separate month column.
+export function leasePeriod(row: Record<string, unknown>, mode: 'import' | 'edit' = 'import') {
+  const rawDate = String(row.transaction_date ?? '').trim();
+  const rawYear = String(row.transaction_year ?? '').trim();
+  const rawQuarter = String(row.transaction_quarter ?? '').trim().toUpperCase();
+  const quarterParts = /^(?:(\d{4})Q|Q?)([1-4])$/.exec(rawQuarter);
+  const quarter = quarterParts ? 'Q' + quarterParts[2] : '';
+  if (rawDate) {
+    const parts = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(rawDate);
+    if (!parts) throw new Error('成交日期格式无效，请使用 YYYY-MM-DD');
+    const year = Number(parts[1]);
+    const month = Number(parts[2]);
+    const date = [parts[1], parts[2].padStart(2, '0'), parts[3].padStart(2, '0')].join('-');
+    const derived = 'Q' + Math.ceil(month / 3);
+    if (!isLeaseYear(year) || !matchesLeasePeriod(date, year, derived)) {
+      throw new Error('成交日期无效，请核对年月日');
+    }
+    // The grid sends the entire previous row when changing a date. A spreadsheet,
+    // however, can contain two conflicting explicit periods and must be reviewed.
+    if (mode === 'import' && ((rawYear && rawYear !== String(year))
+      || (rawQuarter && derived !== quarter) || (quarterParts?.[1] && quarterParts[1] !== String(year)))) {
+      throw new Error('成交日期与所填年份或季度不一致');
+    }
+    return { transaction_date: date, transaction_year: year, transaction_quarter: derived };
+  }
+  if (!/^\d{4}$/.test(rawYear) || !isLeaseYear(Number(rawYear)) || !quarter
+    || (quarterParts?.[1] && quarterParts[1] !== rawYear)) {
+    throw new Error('缺少有效成交期间，请填写日期或同时填写年份和季度（Q1 至 Q4）');
+  }
+  return { transaction_year: Number(rawYear), transaction_quarter: quarter };
+}
+
+export function leaseSubmitter(session: Awaited<ReturnType<typeof getSession>>) {
+  const id = session?.user?.id;
+  if (!id) throw new Error('无法确认当前提交者，请重新登录。');
+  const name = session.displayName?.trim();
+  return {
+    submitter_id: id, original_submitter_id: id,
+    ...(name ? { submitter_name: name, original_submitter_name: name } : {}),
+  };
+}
 
 // ─── 共享列定义（减少重复，同一类表共用）──────────────────────────────────────
 
@@ -651,8 +695,19 @@ export const CORE_TABLE_CONFIGS: TableConfig[] = [
         hidden: true,
       },
     ],
-    uploadMatchKeys: ["company", "new_building", "area_sqm"],
-    uploadDescription: "按「企业名称 + 新楼宇 + 面积」组合匹配。已存在时只更新实际填写的字段，空白字段保留原值；不存在时新增。",
+    uploadMatchKeys: ["company", "new_building", "area_sqm", "transaction_date"],
+    uploadDescription: "按企业名称、新楼宇、面积和成交日期匹配。无日期时须同时填写年份、季度。只有唯一匹配才更新，空白保留原值。期间不明或匹配多条的行需人工复核。",
+    beforeSave: row => ({ ...row, ...leasePeriod(row, 'edit') }),
+    customSaveAdd: async row => {
+      const submitter = leaseSubmitter(await getSession());
+      const { data, error } = await supabase.from('lease_transactions').insert({
+        ...row, ...submitter,
+        is_face_rent_estimated: row.is_face_rent_estimated ?? false,
+        is_effective_rent_estimated: row.is_effective_rent_estimated ?? false,
+      }).select('id').single();
+      if (error || !data?.id) return { success: false, message: '成交新增未确认，请刷新核对后再试。' };
+      return { success: true, message: '新增成功', targetId: data.id };
+    },
   },
 
 

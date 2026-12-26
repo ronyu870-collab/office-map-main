@@ -18,6 +18,7 @@ vi.mock('@/src/lib/buildings/enrichmentAi', () => ({
 }))
 
 const buildingId = randomUUID()
+const version = { pending_value: '155', pending_generated_at: '2026-12-25T07:00:00.123456+00:00' }
 
 function req(method: 'POST' | 'PATCH', body: object, impersonate = false) {
   return new Request('https://example.test/api/admin/buildings/enrichment', {
@@ -120,6 +121,7 @@ it('reviews staged candidates via admin_building_enrichment_review_v1 with optio
       building_id: buildingId,
       fields: ['building_height'],
       overrides: { building_height: '158' },
+      expected_versions: { building_height: version },
     }),
   )
   expect(res.status).toBe(200)
@@ -128,6 +130,45 @@ it('reviews staged candidates via admin_building_enrichment_review_v1 with optio
     p_action: 'accept',
     p_fields: ['building_height'],
     p_overrides: { building_height: '158' },
+    p_expected_versions: { building_height: version },
     p_note: null,
   })
+})
+
+it('preserves explicit clears, sends valid edits and reports the actual subset processed', async () => {
+  const expected = { building_height: version, owner: { ...version, pending_value: '建议业主' } }
+  mock.rpc.mockImplementation((name: string) => name === 'unified_permission_context'
+    ? { data: permissionFixture() }
+    : { data: { building_id: buildingId, action: 'accept', fields: ['owner'], count: 1 } })
+  const res = await route.PATCH(req('PATCH', {
+    action: 'accept', building_id: buildingId, fields: ['building_height', 'owner'],
+    expected_versions: expected, overrides: { building_height: '  ' },
+  }))
+  expect(res.status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_building_enrichment_review_v1', {
+    p_action: 'accept', p_building_id: buildingId, p_fields: ['building_height', 'owner'],
+    p_expected_versions: expected, p_overrides: { building_height: '' }, p_note: null,
+  })
+  expect(await res.json()).toMatchObject({ count: 1, fields: ['owner'] })
+})
+
+it('rejects missing versions, unselected edits, duplicate fields and mismatched server responses', async () => {
+  const base = { action: 'accept', building_id: buildingId, fields: ['building_height'], expected_versions: { building_height: version } }
+  for (const payload of [
+    { ...base, expected_versions: undefined },
+    { ...base, expected_versions: { building_height: { ...version, pending_generated_at: null } } },
+    { ...base, fields: ['building_height', 'building_height'] },
+    { ...base, overrides: { owner: '无关改动' } },
+    { ...base, action: 'reject', overrides: { building_height: '123' } },
+    { ...base, overrides: { building_height: '-1' } },
+  ]) expect((await route.PATCH(req('PATCH', payload))).status).toBe(400)
+  expect(mock.rpc.mock.calls.every(([name]) => name === 'unified_permission_context')).toBe(true)
+  mock.rpc.mockImplementation((name: string) => name === 'unified_permission_context'
+    ? { data: permissionFixture() }
+    : { error: { message: 'STALE_ENRICHMENT', code: '40001' } })
+  expect((await route.PATCH(req('PATCH', base))).status).toBe(409)
+  mock.rpc.mockImplementation((name: string) => name === 'unified_permission_context'
+    ? { data: permissionFixture() }
+    : { data: { building_id: buildingId, action: 'accept', fields: ['owner'], count: 1 } })
+  expect((await route.PATCH(req('PATCH', base))).status).toBe(503)
 })
