@@ -7,7 +7,7 @@ import { validDigest } from './manifest.mjs';
 export const HOUR = 3_600_000;
 export const WEEK = 7 * 24 * HOUR;
 export const LOCK_AGE = 30 * 24 * HOUR;
-export const ADMISSION_BYTES = 5_800_000_000;
+export const ADMISSION_BYTES = 9_500_000_000;
 export const COMPLETE_MAX_BYTES = 4096;
 const ORIGIN = Date.UTC(2026, 10, 8, 18); // Monday 02:00 Asia/Shanghai.
 const PROJECT = 'qhgxougfzzmgqjzzwudf';
