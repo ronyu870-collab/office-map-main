@@ -14,8 +14,8 @@ import { useAppSession } from '@/src/components/SessionProvider';
 import { PitchHandoffLink } from '@/src/components/pitch-shared/PitchHandoffLink';
 import { isUserAdmin } from '@/src/utils/accessControl';
 import { getSessionFast } from '@/src/services/Auth';
-import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { getImpersonationTargetUserId, isImpersonationReadOnly, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import {
   areaNumber, matchingTenant, OCCUPANCY_LABELS,
   selectFloorRows, unitLayout,
@@ -45,6 +45,7 @@ type Source = {
   evidence_size_bytes?: number | null; evidence_uploaded_at?: string | null;
 };
 type Payload = {
+  read_only?: boolean;
   building: { id: string; name: string }; towers: Tower[];
   floors: Floor[]; spaces: Space[]; sources: Source[]; basis: string;
   evidence_storage_ready?: boolean;
@@ -70,6 +71,7 @@ const asUnitName = (unit: Space) => unit.tenant_name
 const isFiltered = (filter: SpaceFilter, search: string) => filter !== 'all' || search.trim().length > 0;
 
 function saveBlob(blob: Blob, filename: string) {
+  if (isImpersonationReadOnly()) throw new Error('模拟期间不能下载或导出');
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url; link.download = filename;
@@ -81,20 +83,25 @@ type WorkspaceProps = { buildingId: string; backHref?: string };
 
 export function StackingPlanWorkspace(props: WorkspaceProps) {
   const { session, status } = useAppSession();
-  const allowed = status === 'authenticated' && isUserAdmin(session?.role);
+  const { isImpersonating, isReadOnly, targetUserId } = useImpersonation();
+  const target = targetUserId || getImpersonationTargetUserId();
+  const simulated = Boolean(isImpersonating || isReadOnly || target || isImpersonationReadOnly());
+  const allowed = status === 'authenticated' && isUserAdmin(session?.role)
+    && (!target || session?.user?.id === target);
   // Remount before painting another account's or building's data, including open drafts.
   const identity = JSON.stringify([session?.user?.id, session?.sessionId, session?.role,
-    getImpersonationTargetUserId(), status, props.buildingId]);
-  return <BuildingWorkspace key={identity} {...props} allowed={allowed} loading={status === 'loading'} />;
+    target, simulated, status, props.buildingId]);
+  return <BuildingWorkspace key={identity} {...props} allowed={allowed} simulated={simulated} loading={status === 'loading'} />;
 }
 
-function BuildingWorkspace({ buildingId, backHref, allowed, loading }: WorkspaceProps & {
-  allowed: boolean; loading: boolean;
+function BuildingWorkspace({ buildingId, backHref, allowed, simulated, loading }: WorkspaceProps & {
+  allowed: boolean; simulated: boolean; loading: boolean;
 }) {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const exportMenu = useRef<HTMLDetailsElement | null>(null);
   const [setupMode, setSetupMode] = useState<'tower' | 'import' | null>(null);
   const [payload, setPayload] = useState<Payload | null>(null);
+  const readOnly = simulated || payload?.read_only === true;
   const [towerCode, setTowerCode] = useState('A');
   const [view, setView] = useState<'overview' | 'detail'>('overview');
   const [filter, setFilter] = useState<SpaceFilter>('all');
@@ -137,12 +144,19 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
       const headers = withImpersonationHeaders({ Authorization: 'Bearer ' + accessToken });
       const response = await fetch('/api/stacking-plan/' + buildingId, { headers, cache: 'no-store', signal: abort.signal });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '加载失败');
+      if (!response.ok) {
+        if (!cancelled && (response.status === 401 || response.status === 403 || simulated)) setPayload(null);
+        throw new Error(data.error || '加载失败');
+      }
       if (!cancelled) setPayload(data as Payload);
-    })().catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : '加载失败'); })
+    })().catch(e => {
+      if (cancelled) return;
+      if (simulated) setPayload(null);
+      setError(e instanceof Error ? e.message : '加载失败');
+    })
       .finally(() => { if (!cancelled) setRefreshing(false); });
     return () => { cancelled = true; abort.abort(); };
-  }, [allowed, buildingId, refreshKey]);
+  }, [allowed, buildingId, refreshKey, simulated]);
 
   useEffect(() => {
     const closeOnOutside = (event: PointerEvent) => {
@@ -316,6 +330,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
 
   async function accessHeaders(withJson = true) {
     const current = await getSessionFast();
+    if (readOnly || isImpersonationReadOnly()) throw new Error('模拟期间仅可查看叠楼图');
     if (!current?.session.access_token) throw new Error('请重新登录');
     return withImpersonationHeaders({
       Authorization: 'Bearer ' + current.session.access_token,
@@ -334,7 +349,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   }
 
   async function save() {
-    if (!selected || saving) return;
+    if (readOnly || !selected || saving) return;
     const parsedArea = edit.area_sqm.trim() ? Number(edit.area_sqm) : null;
     if (parsedArea !== null && (!Number.isFinite(parsedArea) || parsedArea <= 0 || parsedArea > 1000000)) {
       setError('请输入有效的单元面积'); return;
@@ -358,7 +373,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   }
 
   async function exportPlan(format: 'png' | 'svg' | 'xlsx' | 'report-png') {
-    if (!payload || !tower || busy) return;
+    if (readOnly || !payload || !tower || busy) return;
     setBusy(format);
     setError(null);
     setFeedback(null);
@@ -444,7 +459,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   }
 
   async function uploadOriginal(file: File) {
-    if (!source || busy) return;
+    if (readOnly || !source || busy) return;
     if (file.size > 4 * 1024 * 1024) {
       setError('文件超过 4 MB，请压缩后上传。');
       if (fileInput.current) fileInput.current.value = '';
@@ -468,7 +483,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
   }
 
   async function downloadOriginal() {
-    if (!source?.evidence_storage_path || busy) return;
+    if (readOnly || !source?.evidence_storage_path || busy) return;
     setBusy('download'); setError(null);
     try {
       const response = await fetch('/api/stacking-plan/' + buildingId + '?original=' + encodeURIComponent(source.id), {
@@ -497,12 +512,12 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
           <div>
             <h1>{payload ? `${payload.building.name}楼层图` : '楼宇租赁楼层图'}</h1>
           </div>
-          <button type="button" onClick={refreshData} disabled={refreshing}
+          <button type="button" onClick={refreshData} disabled={refreshing || !allowed}
             className={styles.lightButton} aria-label="刷新数据"><RefreshCw size={15}/> 刷新</button>
         </div>
 
-        {loading ? <div className={styles.state}>正在校验管理员身份…</div>
-          : !allowed ? <div className={styles.state}>仅管理员账号可访问此功能。<a href="/map">返回地图</a></div>
+        {loading ? <div className={styles.state}>正在校验查看权限…</div>
+          : !allowed ? <div className={styles.state}>当前账号无权查看叠楼图。<a href="/map">返回地图</a></div>
           : !payload && !error ? <div className={styles.state}>正在读取楼层资料…</div>
           : !payload ? <div className={styles.state}>{error}<button type="button" onClick={reload}>重试</button></div>
           : (
@@ -514,7 +529,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                   : payload.quarterly_reference_unavailable ? '暂未取得季报数据' : '暂无已发布季报'}</span>
                 <span>{partialVacancy ? '叠楼图已知空置面积' : '叠楼图空置单元'} <strong>{areaText(stackedVacancy)}</strong></span>
               </p>
-              {!getImpersonationTargetUserId() && <div className={styles.setupActions}>
+              {!readOnly && <div className={styles.setupActions}>
                 <button type="button" className={styles.lightButton} disabled={refreshing} onClick={() => {
                   if (dirty && !window.confirm('编辑内容尚未保存，确定关闭吗？')) return;
                   setSelectedId(null); setIsEditing(false); setSetupMode('tower');
@@ -525,7 +540,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                 }}><FileUp size={16}/> 批量导入</button>
               </div>}
             </div>
-            {setupMode && <StackingPlanInitialization mode={setupMode} existing={payload}
+            {!readOnly && setupMode && <StackingPlanInitialization mode={setupMode} existing={payload}
               onClose={() => setSetupMode(null)}
               onSave={async operation => (await authenticatedFetch('POST', operation)).result}
               onSaved={result => {
@@ -540,7 +555,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                   : '已导入 ' + result.spaces + ' 个单元');
                 reload();
               }}/>}
-            {payload.towers.length === 0 ? <p className={styles.state}>还没有楼座，可新建楼座或从表格导入。</p> : <>
+            {payload.towers.length === 0 ? <p className={styles.state}>{readOnly ? '还没有楼座。' : '还没有楼座，可新建楼座或从表格导入。'}</p> : <>
             <section className={styles.toolbar} aria-label="楼宇租赁查询与导出">
               <div className={styles.navigationControls}>
                 <div className={styles.viewTabs} role="group" aria-label="视图模式">
@@ -557,7 +572,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                     onClick={() => selectTower(t.code)}>{t.display_name}</button>)}
                 </div>}
               </div>
-              <div className={styles.controls}>
+              <div className={styles.controls} data-readonly={readOnly || undefined}>
                 <label className={styles.searchBox}>
                   <Search size={16} aria-hidden="true"/>
                   <input type="search" aria-label="搜索租户、楼层或单元" placeholder="搜索租户 / 楼层 / 单元"
@@ -567,7 +582,9 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                   onChange={event => setFilter(event.target.value as SpaceFilter)}>
                   {FILTERS.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}
                 </select>
-                <div className={styles.exportMenu}>
+                {readOnly ? <button type="button" className={styles.lightButton} disabled>
+                  <Download size={16} /> 模拟期间不可导出
+                </button> : <div className={styles.exportMenu}>
                   <details ref={exportMenu}>
                     <summary><Download size={16}/> 导出 <ChevronRight size={14}/></summary>
                     <div className={styles.exportOptions}>
@@ -599,7 +616,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                         <FileSpreadsheet size={16}/> Excel · 堆叠图与明细</button>
                       <button type="button" onClick={() => void exportPlan('svg')} disabled={!!busy}>
                         <Download size={16}/> 单楼矢量 SVG</button>
-                      {allowed && source && !getImpersonationTargetUserId() &&
+                      {allowed && source &&
                         (scope === 'all' || !isFiltered(filter, search)) && (view === 'overview' || tower) && <PitchHandoffLink
                           source={{ kind: 'stacking-plan', buildingId: payload.building.id,
                             selection: view === 'detail' && tower ? { towerIds: [tower.id] } : {} }} language="zh"
@@ -607,7 +624,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                       {busy && <span role="status" className={styles.exportProgress}>正在生成{busy === 'xlsx' ? ' Excel' : '图片'}…</span>}
                     </div>
                   </details>
-                </div>
+                </div>}
               </div>
             </section>
 
@@ -720,7 +737,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                         {step.area_sqm != null && <span>阶段面积 {fmt(step.area_sqm)} ㎡</span>}
                       </div>) : <p className={styles.none}>—</p>}
 
-                  {!isEditing ? <>
+                  {readOnly ? (selected.notes && <><h3>备注</h3><p className="whitespace-pre-wrap break-words">{selected.notes}</p></>) : !isEditing ? <>
                     <button type="button" className={styles.editButton} disabled={saving} onClick={() => setIsEditing(true)}>
                       <Edit3 size={16}/> 编辑信息 <ChevronRight size={15}/>
                     </button>
@@ -754,7 +771,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
             <details className={styles.sourceDetails}>
               <summary>原始资料 <ChevronRight size={15}/></summary>
               <div className={styles.sourceDetailsBody}>
-                <div className={styles.evidenceControls}>
+                {!readOnly && <div className={styles.evidenceControls}>
                   <input ref={fileInput} type="file" className={styles.hiddenFile}
                     accept=".png,.jpg,.jpeg,.webp,.pdf,.xlsx"
                     disabled={payload.evidence_storage_ready === false}
@@ -767,7 +784,7 @@ function BuildingWorkspace({ buildingId, backHref, allowed, loading }: Workspace
                   </button>
                   {source?.evidence_storage_path && <button type="button" disabled={!!busy}
                     onClick={() => void downloadOriginal()}><ArrowDownToLine size={15}/> 下载文件</button>}
-                </div>
+                </div>}
                 {source?.title && <p>{source.title}</p>}
               </div>
             </details>

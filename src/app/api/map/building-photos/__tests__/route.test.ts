@@ -17,8 +17,8 @@ const photoId = '22222222-2222-4222-8222-222222222222';
 const path = `building-photos/v1/${buildingId}/${photoId}/exterior.webp`;
 const photo = { id: photoId, caption: '双塔外观', file_size: 2 * 1024 * 1024, storage_path: path, image_url: 'https://images.archdaily.com/photo.jpg', source_url: 'https://www.archdaily.com/project', source_name: 'ArchDaily' };
 const identity = (role = 'viewer', impersonating = false) => ({
-  caller: { id: 'caller', email: 'synthetic@invalid.test' }, callerRole: 'admin',
-  effectiveRole: role, effectiveUserId: 'effective-viewer', isImpersonating: impersonating,
+  caller: { id: 'caller', email: 'synthetic@invalid.test' }, callerRole: impersonating ? 'admin' : role,
+  effectiveRole: role, effectiveUserId: impersonating ? 'effective-viewer' : 'caller', isImpersonating: impersonating,
 });
 const request = (suffix = '', inline = false) => new Request(`https://synthetic.invalid/api/map/building-photos?building_id=${buildingId}&photo_id=${photoId}${suffix}`, {
   headers: inline ? { Accept: 'image/webp' } : undefined,
@@ -203,11 +203,18 @@ describe('楼宇图片授权访问', () => {
     expect(mocks.from).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
-  it('retains real caller attribution and the effective identity during impersonation', async () => {
+  it('shows the existing image without download, extra audit writes or a billed transform during simulation', async () => {
     mocks.identity.mockResolvedValue({ identity: identity('viewer', true) });
+    vi.stubGlobal('fetch', vi.fn());
+    const response = await route.GET(request('&preview=1', true));
+    expect(await response.json()).toMatchObject({ can_download: false, is_preview: false });
+    expect(mocks.audit).not.toHaveBeenCalled();
+    expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(path, 300);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('retains audit descriptions for ordinary photo access and imports', async () => {
     await route.GET(request());
     const event = mocks.audit.mock.calls[0][1];
-    expect(event).toMatchObject({ user_id: 'caller', action_type: 'BUILDING_PHOTO_ACCESS', details: { effective_user_id: 'effective-viewer', is_impersonating: true } });
     expect(parseAuditLog(event.action_type, event.details)).toBe('查看了楼宇图片');
     expect(getLogBadgeStyle(event.action_type).label).toBe('查看图片');
     expect(parseAuditLog('BUILDING_PHOTO_IMPORT', { photo_count: 50 })).toBe('导入了楼宇图片（50 张）');

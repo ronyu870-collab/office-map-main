@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PitchEntry } from '../PitchEntry';
+import { createPitchPreset } from '@/src/lib/pitch-v2/sample-deck';
 
 const mocks = vi.hoisted(() => ({ enabled: false, impersonating: false, loggedIn: true, token: true, role: 'admin', fetch: vi.fn() }));
 vi.mock('@/src/components/SessionProvider', () => ({
@@ -11,7 +12,7 @@ vi.mock('@/src/components/SessionProvider', () => ({
     ? { status: 'authenticated', session: { user: { id: 'staff' }, role: mocks.role } }
     : { status: 'unauthenticated', session: null },
 }));
-vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: mocks.impersonating }) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: mocks.impersonating, targetUserId: 'staff' }) }));
 vi.mock('@/src/services/supabaseClient', () => ({
   supabase: { auth: { getSession: async () => ({ data: { session: mocks.token ? { access_token: 'token' } : null } }) } },
 }));
@@ -28,6 +29,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  sessionStorage.removeItem('__impersonation_state');
   vi.unstubAllGlobals();
 });
 
@@ -131,4 +133,89 @@ it('a previous personal tab cannot sync through a changed organization but can d
   await expect(cloud.write({ id: '1', organizationId: 'org-a', operationId: crypto.randomUUID(), revision: 1 }))
     .resolves.toMatchObject({ id: '1', revision: 2 });
   expect(mocks.fetch.mock.calls[1][1].method).toBe('DELETE');
+});
+
+it('模拟查看项目时按标题连续筛选保留焦点和光标，并更新项目与预览', async () => {
+  const user = userEvent.setup();
+  Object.assign(mocks, { enabled: true, impersonating: true, role: 'editor' });
+  sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'staff', sessionId: 'sim' }));
+  const projects = ['上海西区', '上海东区', '北京东区'].map(title => ({
+    id: crypto.randomUUID(), title, version: 1, updated_at: new Date().toISOString(),
+  }));
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url.endsWith('/drafts')) return Response.json({ organizationId: 'org', items: [] });
+    const params = new URL(url, location.href).searchParams;
+    if (params.get('action') === 'list_projects') return Response.json({ items: projects, next: null });
+    const project = projects.find(item => item.id === params.get('projectId'))!;
+    const page = { id: crypto.randomUUID(), title: project.title + '封面' };
+    return Response.json({ project, pages: [page], page: { ...page, image: 'data:image/webp;base64,AAAA' } });
+  });
+
+  render(<PitchEntry />);
+  await user.click(screen.getByRole('button', { name: '项目' }));
+  expect(await screen.findByAltText('上海西区封面')).toBeVisible();
+  const input = screen.getByRole<HTMLInputElement>('searchbox', { name: '按标题筛选' });
+  await user.click(input);
+  let prefix = '';
+  for (const letter of '上海东') {
+    await user.keyboard(letter);
+    prefix += letter;
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue(prefix);
+    expect(input.selectionStart).toBe(prefix.length);
+    expect(input.selectionEnd).toBe(prefix.length);
+    expect(screen.queryByRole('button', { name: /北京东区/ })).toBeNull();
+  }
+  expect(await screen.findByAltText('上海东区封面')).toBeVisible();
+  expect(screen.queryByAltText('上海西区封面')).toBeNull();
+  expect(screen.queryByRole('button', { name: /上海西区/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /上海东区/ })).toHaveAttribute('aria-current', 'true');
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(3);
+  expect(mocks.fetch.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+});
+
+it('模拟时只读查看云端草稿及项目页，不进入恢复、编辑和同步路径', async () => {
+  const user = userEvent.setup();
+  Object.assign(mocks, { enabled: true, impersonating: true, role: 'editor' });
+  sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'staff', sessionId: 'sim' }));
+  const { deck, plan } = createPitchPreset('law-firm');
+  const metadata = { draft_id: 'pitch', revision: 1, updated_at: new Date().toISOString(), title: '员工草稿' };
+  const draft = { id: 'pitch', title: metadata.title, scenario: 'site-selection', step: 'deck', prompt: '员工提案目标',
+    updatedAt: Date.now(), slideCount: deck.slides.length, deck, plan };
+  const project = { id: crypto.randomUUID(), title: '员工项目', updated_at: metadata.updated_at, version: 3 };
+  const pages = ['客户目标', '选址范围'].map(title => ({ id: crypto.randomUUID(), title }));
+  const api = '/api/intelligence/pitch/v2/';
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url === api + 'drafts') return Response.json({ organizationId: 'org', items: [metadata] });
+    if (url === api + 'drafts?id=pitch&organizationId=org') {
+      return Response.json({ organizationId: 'org', item: { ...metadata, payload: draft } });
+    }
+    if (url === api + 'projects?action=list_projects') return Response.json({ items: [project], next: null });
+    const index = Number(new URL(url, location.href).searchParams.get('page')) - 1;
+    return Response.json({ project, pages, page: { ...pages[index], image: 'data:image/webp;base64,AAAA' } });
+  });
+  render(<PitchEntry />);
+  const slide = await screen.findByLabelText('选择幻灯片');
+  expect(screen.getByText(/尚未同步的草稿/)).toBeInTheDocument();
+  expect(screen.getByText('员工提案目标')).toBeInTheDocument();
+  expect(slide).toHaveValue('1');
+  await user.click(screen.getByRole('button', { name: '下一页' }));
+  expect(slide).toHaveValue('2');
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  await user.click(screen.getByRole('button', { name: '项目' }));
+  expect(await screen.findByAltText('客户目标')).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '下一页' }));
+  expect(await screen.findByAltText('选址范围')).toBeInTheDocument();
+  expect(screen.queryByAltText('客户目标')).toBeNull();
+  expect(screen.queryByText('新版编辑区')).toBeNull();
+  expect(screen.queryByRole('button', { name: /生成|分享|保存|删除|编辑/ })).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledTimes(5);
+  for (const [url, init] of mocks.fetch.mock.calls) {
+    expect(String(url).startsWith(api)).toBe(true);
+    expect(init.method).toBe('GET');
+    expect(init.cache).toBe('no-store');
+    expect(init.headers.get('X-Colliers-Impersonate-User')).toBe('staff');
+    expect(init.headers.get('X-Colliers-Impersonate-Session')).toBe('sim');
+  }
 });

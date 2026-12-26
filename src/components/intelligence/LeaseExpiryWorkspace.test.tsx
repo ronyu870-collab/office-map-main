@@ -108,12 +108,21 @@ describe('F6 administrator review workspace', () => {
     await act(async () => resolve(saved));
     expect(screen.queryByText(/合成核实企业/)).toBeNull(); expect(screen.queryByLabelText('补充备注')).toBeNull();
   });
-  it('discards old user responses after account switch and hides simulated/admin-revoked access', async () => {
+  it('discards old user responses and reads simulation details without mounting the editor', async () => {
     let resolve!: (data: CandidatePage) => void;
     state.list.mockReturnValueOnce(new Promise<CandidatePage>(done=>{resolve=done;}));
     const view=render(<LeaseExpiryWorkspace />); state.user='new-admin'; state.list.mockResolvedValue({...page,items:[],total:0}); view.rerender(<LeaseExpiryWorkspace />);
     await screen.findByText(/当前范围暂无匹配记录/); await act(async()=>resolve(page)); expect(screen.queryByRole('button',{name:/合成核实企业/})).toBeNull();
-    state.impersonating=true; view.rerender(<LeaseExpiryWorkspace />); expect(screen.queryByLabelText('企业或楼宇')).toBeNull();
+    state.impersonating = true;
+    state.list.mockResolvedValue({ ...page, items: [{ ...item, assigned_name: '顾问甲', review: saved }] });
+    view.rerender(<LeaseExpiryWorkspace />);
+    expect(screen.getByLabelText('企业或楼宇')).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: /合成核实企业/ }));
+    expect(screen.getByText('缺起租日')).toBeVisible();
+    expect(screen.getByText('顾问甲')).toBeVisible();
+    expect(screen.queryByLabelText('补充备注')).toBeNull();
+    expect(screen.queryByRole('button', { name: '保存补充记录' })).toBeNull();
+    expect(state.save).not.toHaveBeenCalled();
     state.impersonating=false; state.role='viewer'; view.rerender(<LeaseExpiryWorkspace />); expect(screen.queryByLabelText('企业或楼宇')).toBeNull();
   });
 });

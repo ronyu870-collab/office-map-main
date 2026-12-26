@@ -1,3 +1,4 @@
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { withoutStackingData } from './stacking-draft';
 import { pitchRedactionSummarySchema } from './redaction';
 import { briefMaterialSchema } from './brief-material';
@@ -13,6 +14,13 @@ import type { DraftFailure, DraftRejection, PitchDraftCloud } from './draft-clou
 export const MAX_PITCH_DRAFTS = 20;
 const databaseName = 'colliers-pitch-drafts';
 const storeName = 'accounts';
+
+// Even a normal read may repair a local account or recover/push a pending
+// operation. Simulation reads bypass this store entirely. Recheck on async
+// boundaries so an already queued save cannot resume in a simulated tab.
+function requireDraftOwner() {
+  if (isImpersonationReadOnly()) throw new Error('PITCH_IMPERSONATION');
+}
 
 // Inline editing can leave a title or field empty while its author is still typing.
 function completedText(value: unknown, depth = 0): unknown {
@@ -178,7 +186,10 @@ function readAccount(raw: unknown, sanitize: (draft: PitchDraft) => PitchDraft) 
 function openDraftDatabase(factory: IDBFactory) {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = factory.open(databaseName, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(storeName);
+    request.onupgradeneeded = () => {
+      if (isImpersonationReadOnly()) request.transaction?.abort();
+      else request.result.createObjectStore(storeName);
+    };
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error('无法打开提案草稿库'));
     request.onsuccess = () => resolve(request.result);
@@ -208,6 +219,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
   }
 
   function getLocal(): AccountDrafts {
+    requireDraftOwner();
     let raw: string | null;
     try { raw = window.localStorage.getItem(localKey); }
     catch { return emptyAccount(); }
@@ -230,6 +242,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
     let db: IDBDatabase | undefined;
     try {
       db = await openDraftDatabase(window.indexedDB);
+      requireDraftOwner();
       return await new Promise<T>((resolve, reject) => {
         const transaction = db!.transaction(storeName, write ? 'readwrite' : 'readonly');
         const target = transaction.objectStore(storeName);
@@ -237,11 +250,13 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
         let outcome: ReturnType<Edit<T>>;
         transaction.onabort = () => reject(transaction.error ?? new Error('草稿保存中断'));
         transaction.oncomplete = () => {
+          if (isImpersonationReadOnly()) return reject(new Error('PITCH_IMPERSONATION'));
           lastRead = outcome.next ?? lastRead;
           if (outcome.next) sessionOnly = false;
           resolve(outcome.result);
         };
         request.onsuccess = () => {
+          if (isImpersonationReadOnly()) return transaction.abort();
           const { account: stored, damaged, cleaned } = readAccount(request.result, sanitize);
           recovered ||= damaged;
           lastRead = latest(local.revision > stored.revision ? local : stored);
@@ -305,6 +320,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
     if (local.status === 'found' || !cloud) return local;
     if (!organizationId) return { status: 'unavailable' };
     try {
+      requireDraftOwner();
       const row = await cloud.read(id, organizationId);
       if (!row) return { status: 'missing' };
       return transact<DraftLookup>(current => {
@@ -350,6 +366,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
   let failure: DraftFailure | undefined;
   async function pullCloud(remote: PitchDraftCloud) {
     const before = await transact(current => ({ result: current }));
+    requireDraftOwner();
     const index = await remote.list();
     const scope = index.organizationId;
     await transact(current => {
@@ -379,6 +396,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
     });
     const payloads: NonNullable<Awaited<ReturnType<PitchDraftCloud['read']>>>[] = [];
     for (let start = 0; start < needed.length; start += 4) {
+      requireDraftOwner();
       const batch = await Promise.allSettled(needed.slice(start, start + 4).map(row => remote.read(row.draft_id, index.organizationId)));
       for (const row of batch) {
         if (row.status === 'fulfilled' && row.value) payloads.push(row.value);
@@ -458,6 +476,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
       }, true);
       if (!work) return;
       try {
+        requireDraftOwner();
         const receipt = await remote.write(work);
         const restoreDeleted = await transact(current => {
           const state = tracked(current, work.id);
@@ -491,7 +510,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
   }
 
   function runCloud(pull: boolean): Promise<PitchDraftSyncResult | undefined> {
-    if (!cloud || (typeof navigator !== "undefined" && navigator.onLine === false)) return Promise.resolve(undefined);
+    if (isImpersonationReadOnly() || !cloud || (typeof navigator !== "undefined" && navigator.onLine === false)) return Promise.resolve(undefined);
     if (pull && cloudTask && (pulling || pullRequested)) return cloudTask;
     pullRequested ||= !pulling && (pull || !acceptedOrganization);
     pushRequested = true;
@@ -537,6 +556,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
   // Session storage survives a reload in this tab whilst keeping other tabs
   // on IndexedDB. A committed snapshot or a newer account revision wins.
   function pendingRecovery() {
+    if (isImpersonationReadOnly()) return;
     try {
       const raw = window.sessionStorage.getItem(recoveryKey);
       if (!raw) return;
@@ -546,11 +566,13 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
     } catch { /* A disabled or damaged journal does not block the draft store. */ }
   }
   function clearRecovery({ raw }: Pick<PitchDraftRecovery, 'raw'>) {
+    if (isImpersonationReadOnly()) return;
     try {
       if (window.sessionStorage.getItem(recoveryKey) === raw) window.sessionStorage.removeItem(recoveryKey);
     } catch { /* IndexedDB already holds the durable draft. */ }
   }
   function stageRecovery(content: PitchDraftContent): PitchDraftRecovery | undefined {
+    if (isImpersonationReadOnly()) return;
     try {
       const stamp = { editor: editor ??= crypto.randomUUID(), change: ++change };
       const organizationId = draftOrganization(lastRead, content.id);
@@ -566,7 +588,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
     stageRecovery,
     clearRecovery,
     syncCloud: () => runCloud(true),
-    pushPendingCloud: () => cloudTask ?? runCloud(false),
+    pushPendingCloud: () => isImpersonationReadOnly() ? Promise.resolve(undefined) : cloudTask ?? runCloud(false),
     retryCloudDraft: async (id: string) => {
       await transact(current => {
         const state = tracked(current, id);

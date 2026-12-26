@@ -54,6 +54,20 @@ describe('成交汇总交互', () => {
     expect(trigger).toHaveFocus();
   });
 
+  it('closes a column dialog before leaving fullscreen and ignores the composing Escape key', async () => {
+    const user = userEvent.setup();
+    render(<SubmissionDetailTable submissions={[row(1)]} title="团队成交汇总" />);
+    await user.click(screen.getByRole('button', { name: '全屏显示团队成交汇总' }));
+    await user.click(screen.getByRole('button', { name: '行业分类筛选和排序' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true });
+    expect(screen.getByRole('button', { name: '退出全屏显示' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: '全屏显示团队成交汇总' })).toBeInTheDocument();
+  });
+
   it('团队成交表把成交年份放在成交季度左边', () => {
     render(<SubmissionDetailTable submissions={[row(1, { transaction_year: 2025, transaction_quarter: 'Q4' })]} title="团队成交汇总" />);
     const table = screen.getByRole('table');

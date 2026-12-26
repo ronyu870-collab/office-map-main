@@ -14,7 +14,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Hi
 
 import { getSessionFast } from '@/src/services/Auth';
 import { supabase } from '@/src/services/supabaseClient';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
+import { IMPERSONATION_REQUEST_HEADER, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { logAction } from '@/src/utils/audit';
 import { canWriteBusinessData } from '@/src/utils/accessControl';
 import { useAssignedBuildings } from './useAssignedBuildings';
@@ -93,7 +93,7 @@ async function readPreviewProvenance(userId: string, year: number, quarter: numb
   signal.throwIfAborted();
   if (!session?.session.access_token) throw new Error('提交来源暂不可用。');
   const response = await fetch(`/api/update/preview-provenance?year=${year}&quarter=${quarter}`, {
-    headers: { Authorization: `Bearer ${session.session.access_token}`, [IMPERSONATION_REQUEST_HEADER]: userId },
+    headers: withImpersonationHeaders({ Authorization: `Bearer ${session.session.access_token}`, [IMPERSONATION_REQUEST_HEADER]: userId }),
     cache: 'no-store',
     signal,
   });
@@ -472,7 +472,11 @@ export function QuarterlyUpdateWorkspace() {
         setDraftUserName(name);
         setDraftUserId(user.id);
 
-        const { data: roleRow, error: roleError } = await supabase.from('user_roles').select('role').eq('user_id', user.id).single();
+        // The verified projection carries the current role. The employee's
+        // user_roles row also holds private login data and stays inaccessible.
+        const { data: roleRow, error: roleError } = isImpersonating
+          ? { data: { role: session.role }, error: null }
+          : await supabase.from('user_roles').select('role').eq('user_id', user.id).single();
         if (roleError) throw roleError;
         if (cancelled) return;
         const role = roleRow?.role ?? '';

@@ -9,12 +9,14 @@ import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-s
 
 const mocks = vi.hoisted(() => ({
   useAppSession: vi.fn(),
+  simulation: vi.fn(),
   getSessionFast: vi.fn(),
   withImpersonationHeaders: vi.fn(),
 }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: mocks.simulation }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: mocks.useAppSession }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: mocks.getSessionFast }));
-vi.mock('@/src/services/impersonationHeaders', () => ({ withImpersonationHeaders: mocks.withImpersonationHeaders, getImpersonationTargetUserId: () => null }));
+vi.mock('@/src/services/impersonationHeaders', () => ({ withImpersonationHeaders: mocks.withImpersonationHeaders, getImpersonationTargetUserId: () => null, isImpersonationReadOnly: () => false }));
 
 const BUILDING_ID = '9ee3e3ff-4845-41a1-a78f-390c11b1917a';
 const floorA = '00000000-0000-4000-8000-000000000001';
@@ -38,6 +40,7 @@ const fixture = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.simulation.mockReturnValue({});
   mocks.useAppSession.mockReturnValue({ status: 'authenticated', session: { role: 'admin' } });
   mocks.getSessionFast.mockResolvedValue({ session: { access_token: 'test-token' }, role: 'admin' });
   mocks.withImpersonationHeaders.mockImplementation((headers: HeadersInit) => new Headers(headers));
@@ -96,6 +99,27 @@ describe('Stacking Plan detail modality', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ ...fixture, spaces }) })));
     render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
     expect((await screen.findByLabelText('空置面积互校')).textContent).toContain(expected);
+  });
+
+  it('reads floor details and notes but never exposes edit, export, upload or draft controls in simulation', async () => {
+    viewport(1440);
+    mocks.simulation.mockReturnValue({ isImpersonating: true, targetUserId: 'staff-a' });
+    mocks.useAppSession.mockReturnValue({ status: 'authenticated', session: { role: 'admin', user: { id: 'staff-a' } } });
+    const view = render(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    fireEvent.click(await screen.findByRole('button', { name: '分层详情' }));
+    fireEvent.click(screen.getByRole('button', { name: /奥迪/ }));
+    expect(screen.getByText('尚未审核')).toBeVisible();
+    expect(screen.getByRole('button', { name: '模拟期间不可导出' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /新建楼座|编辑信息|上传文件|下载文件|导入表格|保存修改/ })).toBeNull();
+    expect(screen.queryByLabelText('选择原始资料文件')).toBeNull();
+    expect(screen.queryByText('加入 Pitch')).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+    mocks.simulation.mockReturnValue({ isImpersonating: true, targetUserId: 'staff-b' });
+    mocks.useAppSession.mockReturnValue({ status: 'authenticated', session: { role: 'editor', user: { id: 'staff-b' } } });
+    view.rerender(<StackingPlanWorkspace buildingId={BUILDING_ID} />);
+    expect(screen.getByText(/当前账号无权查看叠楼图/)).toBeVisible();
+    expect(screen.queryByText('尚未审核')).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it.each([640, 700, 1280])('keeps in-page details non-modal at %spx', async width => {

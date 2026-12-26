@@ -5,6 +5,7 @@ import { GET, POST } from './route';
 
 const fixture = vi.hoisted(() => ({
   rpc: vi.fn(),
+  projection: vi.fn(),
   provider: vi.fn(),
   model: vi.fn(),
   settle: vi.fn(),
@@ -16,6 +17,7 @@ const fixture = vi.hoisted(() => ({
   identity: { actorId: '11111111-1111-4111-8111-111111111111', effectiveUserId: '11111111-1111-4111-8111-111111111111',
     sessionId: '22222222-2222-4222-8222-222222222222', expiresAt: Number.MAX_SAFE_INTEGER },
 }));
+vi.mock('@/src/lib/server/impersonationAuth', () => ({ resolveEffectiveRequestIdentity: fixture.projection }));
 vi.mock('@/src/lib/system-config/service', () => ({ configClient: () => ({ rpc: fixture.rpc }) }));
 vi.mock('@/src/lib/intelligence/query/serverAuthority', () => ({
   verifyQueryIdentity: async () => fixture.identity,
@@ -176,6 +178,34 @@ describe('企业名称查询', () => {
     fixture.queryDependencies.mockImplementationOnce(() => { throw new Error('QUERY_CONFIGURATION_UNAVAILABLE'); });
     expect(await (await call({ action: 'brand_hints', brand: '青石品牌' })).json()).toMatchObject({ keywords: [], message: expect.stringContaining('暂不可用') });
     expect(fixture.model).not.toHaveBeenCalled();
+  });
+
+  it('returns only the target’s internal names and verified status, with no lookup, credential or editor', async () => {
+    const target = '33333333-3333-4333-8333-333333333333';
+    const sid = '44444444-4444-4444-8444-444444444444';
+    const headers = { 'x-colliers-impersonate-user': target, 'x-colliers-impersonate-session': sid };
+    fixture.projection.mockResolvedValue({ identity: {
+      isImpersonating: true, callerRole: 'admin', effectiveUserId: target, effectiveRole: 'editor', impersonationSessionId: sid,
+    } });
+    fixture.rpc.mockReturnValue({ abortSignal: async () => ({ data: {
+      target_user_id: target, role: 'editor', can_read_history: false,
+      candidates: [{ canonicalName: canonical, verified: true, taxId, candidateToken: 'ignored' }],
+    } }) });
+    const response = await call(undefined, '青岩', headers);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ candidates: [{ canonicalName: canonical, verified: true }], lookupEnabled: false });
+    expect(fixture.rpc).toHaveBeenCalledWith('impersonation_business_read_v1', { p_view: 'company_registry', p_query: '青岩' });
+    expect((await call(undefined, '青岩', { ...headers, 'x-colliers-impersonate-session': 'another' })).status).toBe(403);
+    expect((await call(undefined, '青岩', { 'x-colliers-impersonate-session': sid })).status).toBe(403);
+    for (const payload of [{ action: 'brand_hints', brand: '青岩' }, { action: 'official_lookup', query: '青岩' },
+      { action: 'confirm_save', canonicalName: canonical }]) {
+      expect((await call(payload, undefined, headers)).status).toBe(403);
+      expect((await call(payload, undefined, { 'x-colliers-impersonate-session': sid })).status).toBe(403);
+    }
+    expect(fixture.rpc).toHaveBeenCalledOnce();
+    expect(fixture.provider).not.toHaveBeenCalled();
+    expect(fixture.model).not.toHaveBeenCalled();
+    expect(fixture.budgetModel).not.toHaveBeenCalled();
   });
 
   it('honors the module flag, viewer write restrictions and impersonation denial', async () => {

@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLogBadgeStyle, parseAuditLog } from '@/src/utils/auditTranslator';
 import { NextResponse } from 'next/server';
 import * as route from '../route';
+import { DOCX_MIME, PPTX_MIME, PPTM_MIME, XLSX_MIME } from '@/src/lib/sales-materials/model';
 const mocks=vi.hoisted(()=>({identity:vi.fn(),audit:vi.fn(),from:vi.fn(),query:vi.fn(),sign:vi.fn(),calls:[] as {table:string;op:string;args:unknown[]}[]}));
 vi.mock('@/src/lib/server/impersonationAuth',async original=>({...await original(),resolveEffectiveRequestIdentity:mocks.identity}));
 vi.mock('@/src/lib/serverAudit',async original=>({...await original(),scheduleAuditBestEffort:mocks.audit}));
 vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:mocks.from,rpc:(...args:unknown[])=>mocks.query('audit_complete_operation',args),storage:{from:()=>({createSignedUrl:mocks.sign})}})}));
 const building='749e53a6-9d2e-40f0-8d36-e42a6e6ad36d',id='22222222-2222-4222-8222-222222222222';
-const row={id,title:'空置面积表',storage_path:`${building}/${id}/original.png`,original_name:'原件.png',details:[],created_at:'2026-10-23T01:00:00Z',source_sha256:'a'.repeat(64),extraction:{contacts:[{name:'private contact'}],source_timing:{document_date_evidence:'原图页眉',received:{value:'2026-10-22',evidence:'用户提供的原始消息日期'}}}};
-const identity=(role='viewer',isImpersonating=false)=>({caller:{id:'caller',email:'synthetic@invalid.test'},effectiveRole:role,isImpersonating});
+const row={id,mime_type:'image/png',title:'空置面积表',storage_path:`${building}/${id}/original.png`,original_name:'原件.png',details:[],created_at:'2026-10-23T01:00:00Z',source_sha256:'a'.repeat(64),extraction:{contacts:[{name:'private contact'}],source_timing:{document_date_evidence:'原图页眉',received:{value:'2026-10-22',evidence:'用户提供的原始消息日期'}}}};
+const identity=(role='viewer',isImpersonating=false)=>({caller:{id:'caller',email:'synthetic@invalid.test'},callerRole:isImpersonating?'admin':role,effectiveRole:role,effectiveUserId:isImpersonating?'employee':'caller',isImpersonating});
 const request=(extra='')=>new Request(`https://synthetic.invalid/api/map/sales-materials?building_id=${building}${extra}`);
 beforeEach(()=>{
   businessRead.mockResolvedValue(true);
@@ -43,7 +44,24 @@ describe('broker 销控只读 API',()=>{
     expect(select).not.toContain('extraction');expect(select).not.toContain('storage_path');expect(select).not.toContain('created_by');
   });
   it('keeps impersonated reads scoped without returning edit privileges',async()=>{
-    mocks.identity.mockResolvedValue({identity:identity('admin',true)});const response=await route.GET(request(`&material_id=${id}`));expect(response.status).toBe(200);expect(await response.json()).not.toHaveProperty('can_edit_details');
+    mocks.identity.mockResolvedValue({identity:identity('admin',true)});const response=await route.GET(request(`&material_id=${id}`));expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data).not.toHaveProperty('can_edit_details');
+    expect(data).toMatchObject({ can_download: false, download_url: null, preview_url: 'https://synthetic.invalid/signed' });
+    expect(mocks.audit).not.toHaveBeenCalled();
+  });
+  it.each([DOCX_MIME, PPTX_MIME, PPTM_MIME, XLSX_MIME, null])('does not sign a download-only or unknown %s original during simulation', async mime_type => {
+    mocks.identity.mockResolvedValue({identity:identity('viewer',true)});
+    const workbook_preview = { sheets: [{ name: '楼座', rows: [['合成单元']] }] };
+    mocks.query.mockImplementation((table: string) => ({ data: table === 'buildings' ? { id: building } : {
+      ...row, mime_type, workbook_preview: mime_type === XLSX_MIME ? workbook_preview : undefined,
+    }, error: null }));
+    const response = await route.GET(request('&material_id=' + id));
+    const data = await response.json();
+    expect(data).toMatchObject({ can_download: false, preview_url: null, download_url: null });
+    if (mime_type === XLSX_MIME) expect(data.workbook_preview).toEqual(workbook_preview);
+    expect(mocks.sign).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
   });
   it.each(['&page=-1','&page=1.5','&page=100000','&material_id=bad'])('validates %s',async extra=>{expect((await route.GET(request(extra))).status).toBe(400);});
   it('refuses out-of-scope building reads before querying documents',async()=>{

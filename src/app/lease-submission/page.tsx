@@ -22,6 +22,7 @@ import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
 import { SubmissionDetailTable } from './components/SubmissionDetailTable';
+import { ReadonlyCompanyRegistry } from './components/ReadonlyCompanyRegistry';
 import { BuildingDealsDrawer } from './components/BuildingDealsDrawer';
 import type { LeaseTransaction, WeeklyProgress } from '@/src/types/lease-transaction';
 import { AppHeader, Badge, Button, Dialog, LoadingState } from '@/src/components/ui';
@@ -194,9 +195,10 @@ export default function LeaseSubmissionPage() {
   const transferBusyRef = React.useRef(false);
   const transferDialogRef = React.useRef(0);
   const activeUserRef = React.useRef(userId);
-  const { isImpersonating, targetUserId } = useImpersonation();
+  const { isImpersonating, targetUserId, isReadOnly } = useImpersonation();
+  const readOnly = Boolean(isImpersonating || isReadOnly || targetUserId || getImpersonationTargetUserId());
   const [buildingSelection, setBuildingSelection] = React.useState<{ record: LeaseTransaction; trigger: HTMLButtonElement } | null>(null);
-  const canWrite = canWriteBusinessData(userRole) && !isImpersonating && !targetUserId;
+  const canWrite = canWriteBusinessData(userRole) && !readOnly;
 
   const syncPendingTransfers = React.useCallback((uid: string) => {
     try {
@@ -405,18 +407,18 @@ export default function LeaseSubmissionPage() {
 
   if (!ready) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--cd-color-workspace)] p-4"><LoadingState label="正在进入租赁成交填报" rows={0} /></div>
+      <div className="flex h-[calc(100dvh-var(--simulation-height,0px))] items-center justify-center bg-[var(--cd-color-workspace)] p-4"><LoadingState label="正在进入租赁成交填报" rows={0} /></div>
     );
   }
 
   const complete = Boolean(progress && progress.submittedCount >= progress.targetCount);
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
-  const admin = isUserAdmin(userRole) && !getImpersonationTargetUserId();
+  const admin = isUserAdmin(userRole) && !readOnly;
   const monitoringLinkClass = 'items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]';
 
   return (
-    <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
-      <header className="sticky top-0 z-[var(--cd-z-sticky)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+    <div className="min-h-[calc(100dvh-var(--simulation-height,0px))] bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
+      <header className="sticky top-[var(--simulation-height,0px)] z-[var(--cd-z-sticky)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
         <AppHeader
           leading={<BrokerSearchLink />}
           className="max-sm:gap-1 max-sm:px-3"
@@ -428,7 +430,7 @@ export default function LeaseSubmissionPage() {
           actions={(
             <>
               {admin && <Link href="/lease-submission/monitoring" className={`hidden min-h-8 sm:inline-flex ${monitoringLinkClass}`}>团队监控</Link>}
-              {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
+              <LeaseExpiryLink variant="compact" />
               {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[13px] font-medium text-slate-500">{isImpersonating ? '模拟只读' : '只读模式'}</span>}
             </>
           )}
@@ -467,6 +469,8 @@ export default function LeaseSubmissionPage() {
             </div>
           </dl>
         </section>
+
+        {isImpersonating && targetUserId === userId && <ReadonlyCompanyRegistry userId={userId} role={userRole} />}
 
         {resumeError && <p role="status" className="flex items-center gap-2 text-sm text-amber-800">{resumeError}
           {getLeaseResume(userId) && <button type="button" className="underline" onClick={retryResume}>重试恢复</button>}

@@ -55,15 +55,17 @@ function run(name, args, input) {
 }
 
 for (const round of [1, 2]) {
-  test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, replay);
+  test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, () => replay());
 }
 
-async function replay() {
+test('T13 impersonation permissions, receipts and read-only projections', () => replay(true));
+
+async function replay(impersonation = false) {
   const wasm = process.env.PGLITE_MODULE
     ? await (await import('./unified-replay-pg17-wasm.mjs')).openWasmDatabase(process.env.PGLITE_MODULE) : null;
   const version = wasm ? wasm.sql('select version()') : run('postgres', ['--version']);
   assert.match(version, /PostgreSQL\)? 17\./);
-  const socket = mkdtempSync('/tmp/colliers-replay-pg17-');
+  const socket = wasm ? '' : mkdtempSync('/tmp/colliers-replay-pg17-');
   const data = join(socket, 'db');
   const psql = ['-XAtq', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
   const sql = wasm?.sql ?? (input => run('psql', psql, input));
@@ -151,6 +153,23 @@ async function replay() {
     }
     apply(baseline.slice(afterImport));
     console.log(`${version}: schema baseline ${baseline.length}/${baseline.length} migrations (synthetic import fixtures)`);
+    if (impersonation) {
+      apply(all.filter(name => name >= '20261215' && name < '20261227'));
+      const changes = all.filter(name => /^20261227020[123]00_/.test(name));
+      assert.equal(changes.length, 3);
+      apply(changes);
+      apply(changes);
+      for (const name of ['session', 'inbox', 'business', 'ai_pitch']) {
+        const fixture = join('supabase/tests/impersonation', name + '.sql');
+        try {
+          sql(readFileSync(fixture, 'utf8'));
+          console.log('Validated ' + fixture);
+        } catch (error) {
+          throw new Error(fixture, { cause: error });
+        }
+      }
+      return;
+    }
     const archivedFixture = seedCleanupContract(sql);
     for (let round = 1; round <= 2; round++) {
       apply(batch.filter(name => name.startsWith('20261215')));
@@ -164,6 +183,6 @@ async function replay() {
   } finally {
     if (wasm) await wasm.close();
     if (started) run('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
-    rmSync(socket, { recursive: true, force: true });
+    if (socket) rmSync(socket, { recursive: true, force: true });
   }
 }

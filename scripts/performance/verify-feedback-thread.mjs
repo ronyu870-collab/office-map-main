@@ -83,7 +83,7 @@ try {
       await choose(0);
       await message(0).waitFor();
       const openMs = Math.round(performance.now() - start);
-      assert.deepEqual(calls, baseline ? ['feedback_mark_read', 'admin_issue_comments'] : legacy ? ['feedback_open_thread', 'feedback_mark_read', 'admin_issue_comments'] : ['feedback_open_thread']);
+      assert.deepEqual(calls, baseline ? ['feedback_mark_read', 'admin_issue_comments'] : legacy ? ['feedback_open_thread', 'admin_issue_comments'] : ['feedback_open_thread']);
       const initial = [...calls];
       await back();
       holdAlpha = true;

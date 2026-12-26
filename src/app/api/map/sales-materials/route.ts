@@ -55,6 +55,7 @@ function databaseError(error: { code?: string }, fallback: string) {
 }
 
 async function audit(admin: SupabaseClient, identity: EffectiveRequestIdentity, action: 'ACCESS', buildingId: string, materialId: string, title?: string, request?: Request) {
+  if (identity.isImpersonating) return;
   scheduleAuditBestEffort(admin, {
     user_id: identity.caller.id,
     action_type: 'SALES_MATERIAL_ACCESS',
@@ -84,6 +85,11 @@ async function readMaterials(request: Request, { admin, identity }: Exclude<Auth
   const params = new URL(request.url).searchParams;
   const buildingId = params.get('building_id') || '';
   if (!UUID.safeParse(buildingId).success) return json({ error: '楼宇编号无效' }, 400);
+  const download = params.get('download') === '1';
+  if (download) {
+    const blocked = denyImpersonatedMutation(identity);
+    if (blocked) return blocked;
+  }
   const scope = await buildingScope(admin, buildingId);
   if ('response' in scope) return scope.response;
   const pilot = getBuildingMediaPilot(buildingId);
@@ -94,12 +100,10 @@ async function readMaterials(request: Request, { admin, identity }: Exclude<Auth
   const materialId = cover ? pilot?.materialId ?? null : params.get('material_id');
   if (materialId !== null) {
     if (!UUID.safeParse(materialId).success) return json({ error: '资料编号无效' }, 400);
-    const { data: material, error } = await admin.from(TABLE).select('id,title,storage_path,original_location,original_name,details,commission_policies,project_facts,workbook_preview,created_at,source_sha256,extraction')
+    const { data: material, error } = await admin.from(TABLE).select('id,title,storage_path,original_location,original_name,mime_type,details,commission_policies,project_facts,workbook_preview,created_at,source_sha256,extraction')
       .eq('building_id', buildingId).eq('id', materialId).eq('status', 'ready').eq('is_attachment', true).maybeSingle();
     if (error) return databaseError(error, '销控资料读取失败');
     if (!material) return json({ error: '资料不存在或已撤回，请刷新列表' }, 404);
-    const download = params.get('download') === '1';
-    if (download) { const blocked = denyImpersonatedMutation(identity); if (blocked) return blocked; }
     if (photo) {
       if (material.original_location !== 'cloud' || !material.storage_path) {
         return json({ error: '暂无项目图片' }, 404);
@@ -110,12 +114,15 @@ async function readMaterials(request: Request, { admin, identity }: Exclude<Auth
       const payload={user_id:identity.caller.id, action_type:download?'BUILDING_PHOTO_DOWNLOAD':'BUILDING_PHOTO_ACCESS', module:'map', request_source:'server', target_table:'building_sales_materials',target_id:materialId,
         details:{...readingAuditContext(request,identity,'map_gallery'),building_id:buildingId,material_id:materialId,photo_id:photo.file,access_mode:download?'download':'view',phase:download?'download_requested':'resource_access_issued',source_kind:'pilot'}};
       if(download)return withCriticalAudit(admin,payload,'map/pilot-photo/download',async record=>{record({phase:'download_link_issued',target_name:scope.building.name});return json({url:buildingPhotoDownloadUrl(asset.data.signedUrl,scope.building.name,photo.caption,path)});},true);
-      scheduleAuditBestEffort(admin,payload,'map/pilot-photo');
+      if (!identity.isImpersonating) scheduleAuditBestEffort(admin,payload,'map/pilot-photo');
       return json({url:asset.data.signedUrl});
     }
     let previewUrl: string | null = null;
     const downloadUrl: string | null = null;
-    if (material.original_location !== 'local_archive') {
+    // Office documents are download-only or rendered from stored workbook
+    // data. Never issue an original URL for them during a simulation.
+    const previewable = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(material.mime_type);
+    if (material.original_location !== 'local_archive' && (previewable || !identity.isImpersonating)) {
       if (!material.storage_path) return json({ error: '原件路径缺失，请联系管理员核对' }, 502);
       const bucket = admin.storage.from(SALES_MATERIAL_BUCKET);
       if(download)return withCriticalAudit(admin,{user_id:identity.caller.id,action_type:'SALES_MATERIAL_DOWNLOAD',module:'map',target_table:TABLE,target_id:materialId,
@@ -132,7 +139,7 @@ async function readMaterials(request: Request, { admin, identity }: Exclude<Auth
     if(download)return json({error:'原件仅本地归档，无法下载'},409);
     await audit(admin, identity, 'ACCESS', buildingId, materialId, material.title,request);
     return json({
-      preview_url: previewUrl, download_url: downloadUrl, can_download:Boolean(previewUrl),
+      preview_url: previewUrl, download_url: downloadUrl, can_download: !identity.isImpersonating && Boolean(previewUrl),
       details: material.details, commission_policies: material.commission_policies || [], project_facts: material.project_facts || [], workbook_preview: material.workbook_preview || undefined, provenance: materialProvenance(material),
     });
   }

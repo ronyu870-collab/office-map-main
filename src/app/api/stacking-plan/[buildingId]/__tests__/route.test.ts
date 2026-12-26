@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   managementClient: vi.fn(),
   resolveIdentity: vi.fn(),
   sessionGuard: vi.fn(),
+  read: vi.fn(),
 }));
+vi.mock('@/src/lib/system-config/service', () => ({ configClient: () => ({ rpc: mocks.read }) }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createClient }));
 vi.mock('@/src/lib/server/impersonationAuth', () => ({
   IMPERSONATION_REQUEST_HEADER: 'x-colliers-impersonate-user',
@@ -111,7 +113,53 @@ describe('Stacking Plan identity and read/write boundary', () => {
     expect(db.from).not.toHaveBeenCalled();
   });
 
-  it('rejects impersonation even if caller and target say admin', async () => {
+  const target = '11111111-1111-4111-8111-111111111111';
+  const sid = '22222222-2222-4222-8222-222222222222';
+  const headers = { 'x-colliers-impersonate-user': target, 'x-colliers-impersonate-session': sid };
+  const simulate = (role = 'admin') => {
+    mocks.resolveIdentity.mockResolvedValue({ identity: { ...identity('admin', true).identity,
+      effectiveRole: role, effectiveUserId: target, impersonationSessionId: sid } });
+    mocks.read.mockReturnValue({ abortSignal: async () => ({ data: {
+      target_user_id: target, role, can_read_history: role === 'admin', candidates: [],
+    } }) });
+  };
+
+  it('separates authorized simulated plan reading from evidence, receipts, exports and editing', async () => {
+    simulate();
+    const response = await GET(req('GET', undefined, headers), params);
+    expect(response.status).toBe(200);
+    const payload = await response.json();
+    expect(payload).toMatchObject({ read_only: true, building: { name: '霄云路33号' }, sources: [{ id: 'src' }] });
+    expect(payload.sources[0]).not.toHaveProperty('evidence_storage_path');
+    expect(mocks.read).toHaveBeenCalledTimes(2);
+    expect(mocks.read).toHaveBeenCalledWith('impersonation_business_read_v1', { p_view: 'stacking_plan', p_query: null });
+    for (const query of ['original=src', 'export_history=1']) {
+      const original = new NextRequest('http://localhost/api/stacking-plan/' + ID + '?' + query,
+        { headers: { Authorization: 'Bearer testing', ...headers } });
+      expect((await GET(original, params)).status).toBe(403);
+    }
+    expect((await POST(req('POST', { action: 'export', format: 'xlsx' }, headers), params)).status).toBe(403);
+    expect((await PATCH(req('PATCH', { patch: { notes: '只读' } }, headers), params)).status).toBe(403);
+    expect(mocks.managementClient).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+    expect(insert).not.toHaveBeenCalled();
+    expect(storage.from).not.toHaveBeenCalled();
+  });
+
+  it('does not lend the real operator’s access to an editor or retain it when a read is revoked', async () => {
+    simulate('editor');
+    expect((await GET(req('GET', undefined, headers), params)).status).toBe(403);
+    expect(db.from).not.toHaveBeenCalled();
+    simulate();
+    mocks.read.mockReturnValueOnce({ abortSignal: async () => ({ data: {
+      target_user_id: target, role: 'admin', can_read_history: true, candidates: [],
+    } }) }).mockReturnValueOnce({ abortSignal: async () => ({ error: { code: '42501' } }) });
+    const response = await GET(req('GET', undefined, headers), params);
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain('霄云路');
+  });
+
+  it('rejects unbound impersonation even if caller and target say admin', async () => {
     mocks.resolveIdentity.mockResolvedValue(identity('admin', true));
     expect((await GET(req(), params)).status).toBe(403);
     expect((await POST(req('POST', { action: 'export', format: 'xlsx' }), params)).status).toBe(403);

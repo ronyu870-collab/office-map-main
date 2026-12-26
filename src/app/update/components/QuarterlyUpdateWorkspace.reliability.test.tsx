@@ -113,7 +113,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem('quarterly-client-ack:20261008-v2:synthetic-user', 'saved-closed-legacy-pages');
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { sessionStorage.removeItem('__impersonation_state'); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
   it('only stages the latest edit after the browser writes it', async () => {
@@ -316,18 +316,23 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     state.impersonating = true;
     state.operatorId = 'synthetic-admin';
     state.simulationTarget = state.userId;
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: state.userId, sessionId: 'simulated-session' }));
     state.draftRead.mockResolvedValue(draft('321'));
     render(<QuarterlyUpdateWorkspace />); await ready();
     await waitFor(() => expect(quoteInputs()[0]?.value).toBe('321'));
+    expect(state.reads.some(read => read.table === 'user_roles')).toBe(false);
     const scopeReads = state.reads.filter(read => read.table === 'building_assignments').length;
+    expect(scopeReads).toBeGreaterThan(0);
     act(() => state.authCallback?.('INITIAL_SESSION', { user: { id: 'synthetic-admin' } }));
     act(() => state.authCallback?.('TOKEN_REFRESHED', { user: { id: 'synthetic-admin' } }));
     expect(quoteInputs()[0]?.value).toBe('321');
     expect(quoteInputs()[0]).toHaveAttribute('readonly');
     expect(state.reads.filter(read => read.table === 'building_assignments')).toHaveLength(scopeReads);
-    expect(state.fetch).toHaveBeenCalledWith('/api/update/preview-provenance?year=2026&quarter=4', expect.objectContaining({
-      headers: { Authorization: 'Bearer synthetic-token', 'X-Colliers-Impersonate-User': state.userId },
-    }));
+    const call = state.fetch.mock.calls.find(([url]) => url === '/api/update/preview-provenance?year=2026&quarter=4');
+    const headers = new Headers(call?.[1]?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer synthetic-token');
+    expect(headers.get('X-Colliers-Impersonate-User')).toBe(state.userId);
+    expect(headers.get('X-Colliers-Impersonate-Session')).toBe('simulated-session');
     openRecovery();
     expect(screen.queryByRole('button', { name: '导出备份' })).not.toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();

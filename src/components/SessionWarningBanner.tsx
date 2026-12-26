@@ -51,7 +51,7 @@ export function SessionWarningBanner({
 
   return (
     <div
-      className="fixed top-0 left-0 right-0 z-50 bg-yellow-500 text-white px-4 py-3 shadow-lg"
+      className="fixed top-[var(--simulation-height,0px)] left-0 right-0 z-50 bg-yellow-500 text-white px-4 py-3 shadow-lg"
       role="alert"
     >
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">

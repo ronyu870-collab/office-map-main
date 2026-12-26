@@ -33,7 +33,7 @@ export async function GET(request: Request) {
       return Response.json({error:'无权查询该成交范围'},{status:403});
     }
     const scope = p.mine ? 'live' : access.enforcedSource ?? 'all';
-    const client = configClient(token);
+    const client = configClient(token, request.headers);
     const countOnly = !!p.count_only;
     const count = countOnly || p.include_count!=='0' ? 'exact' : undefined;
     // Counts and advanced filters must see all matches, including those beyond the first page.

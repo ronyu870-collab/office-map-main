@@ -4,11 +4,19 @@ import {
   type SupabaseMutationNotice,
   type SupabaseMutationOperation,
 } from '@/src/utils/auditMutationBridge';
-import { withImpersonationHeaders } from './impersonationHeaders';
+import { hasImpersonationHeaders, isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { invalidateCompareSnapshot } from './compareSnapshot';
 
 const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts']);
+// A browser-side simulation may only call known, side-effect-free RPCs.
+const SIMULATION_READ_RPCS = new Set([
+  'impersonation_feedback_list_v1', 'impersonation_feedback_thread_v1',
+  'impersonation_user_inbox_v1', 'impersonation_market_board_v1',
+  'read_quarterly_backfill_v1', 'resolve_building_id', 'get_all_memo_tags',
+  'unified_permission_context',
+]);
 const READ_ONLY_RPCS = new Set([
+  ...SIMULATION_READ_RPCS,
   'read_quarterly_backfill_v1',
   'project_assignment_snapshot_v1',
   'resolve_building_id',
@@ -126,9 +134,27 @@ function describeMutation(
 export function createAuditAwareFetch(baseFetch?: typeof fetch): typeof fetch {
   const transport: typeof fetch = baseFetch ?? ((input, init) => globalThis.fetch(input, init));
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const origin = captureSupabaseMutationOrigin();
+    const headers = mergedHeaders(input, init);
+    const method = requestMethod(input, init);
+    const simulation = isImpersonationReadOnly() || hasImpersonationHeaders(headers);
     const restPath = requestUrl(input).split('?')[0].split('/rest/v1/')[1];
     const rpc = restPath?.startsWith('rpc/') && restPath.slice(4);
+    if (simulation) {
+      const url = new URL(requestUrl(input), 'https://local.invalid');
+      // Auth refresh is not a business mutation. Do not leak employee ids to Auth.
+      const refresh = url.pathname.endsWith('/auth/v1/token') && method === 'POST'
+        && url.searchParams.get('grant_type') === 'refresh_token';
+      const sdkRead = method === 'GET' || method === 'HEAD';
+      const safeRpc = rpc && SIMULATION_READ_RPCS.has(rpc) && (sdkRead || method === 'POST');
+      if (!refresh && (rpc ? !safeRpc : !sdkRead)) {
+        return Response.json({ code: '42501', error: '只读模拟', message: '只读模拟期间不能提交或修改数据。' }, { status: 403 });
+      }
+      if (restPath || url.pathname.includes('/storage/v1/')) {
+        init = { ...init, headers: withImpersonationHeaders(headers), cache: 'no-store' };
+      }
+      return transport(input, init);
+    }
+    const origin = captureSupabaseMutationOrigin();
     const leaseWrite = restPath === 'lease_transactions' && WRITE_METHODS.has(requestMethod(input, init));
     if (leaseWrite || (rpc && REAL_ACTOR_RPCS.has(rpc))) {
       init = { ...init, headers: withImpersonationHeaders(mergedHeaders(input, init)) };

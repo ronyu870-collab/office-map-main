@@ -27,6 +27,8 @@ import {
 import { isLaterFeedbackActivity, mergeFeedbackReadAt } from '@/src/services/feedbackThread';
 import { useFeedbackThread, type FeedbackThreadSelection } from '@/src/hooks/useFeedbackThread';
 import { logAction } from '@/src/utils/audit';
+import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { getImpersonationSessionId, isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 
 type FeedbackTab = 'submit' | 'mine';
 
@@ -212,7 +214,23 @@ function ImagePicker({ files, onChange, disabled, compact = false }: { files: Fi
   );
 }
 
-function TimelineItem({ comment }: { comment: FeedbackComment }) {
+function FeedbackImage({ url, alt, readOnly, small }: { url: string; alt: string; readOnly: boolean; small?: boolean }) {
+  // Older rows store full URL strings. A preview must never load an arbitrary
+  // external endpoint supplied in a feedback record.
+  if (readOnly) {
+    const base = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '');
+    const prefix = base && base + '/storage/v1/object/public/issue-images/';
+    if (!prefix || !URL.canParse(url) || !new URL(url).href.startsWith(prefix)) {
+      return <span className="text-xs text-[var(--cd-color-text-muted)]">{alt}的地址无法核实，模拟时未加载。</span>;
+    }
+  }
+  const size = small ? 'h-16 w-16 rounded-[var(--cd-radius-sm)]' : 'h-20 w-20 rounded-[var(--cd-radius-md)]';
+  return <a href={url} target="_blank" rel="noreferrer">
+    <img src={url} alt={alt} referrerPolicy="no-referrer" className={size + ' border border-[var(--cd-color-border)] object-cover'} />
+  </a>;
+}
+
+function TimelineItem({ comment, readOnly }: { comment: FeedbackComment; readOnly: boolean }) {
   if (comment.kind === 'status_change') {
     const from = comment.metadata?.from as FeedbackStatus | undefined;
     const to = comment.metadata?.to as FeedbackStatus | undefined;
@@ -239,11 +257,8 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
         {comment.content ? <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-5 text-[var(--cd-color-text-primary)]">{comment.content}</p> : null}
         {comment.images?.length ? (
           <div className="mt-2 flex flex-wrap gap-2">
-            {comment.images.map((url, index) => (
-              <a key={url} href={url} target="_blank" rel="noreferrer">
-                <img src={url} alt={`回复截图 ${index + 1}`} className="h-16 w-16 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] object-cover" />
-              </a>
-            ))}
+            {comment.images.map((url, index) => <FeedbackImage key={url} url={url} small readOnly={readOnly}
+              alt={'回复截图 ' + (index + 1)} />)}
           </div>
         ) : null}
       </div>
@@ -251,13 +266,21 @@ function TimelineItem({ comment }: { comment: FeedbackComment }) {
   );
 }
 
-export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrigger = false }: FeedbackPanelProps) {
+export function FeedbackPanel(props: FeedbackPanelProps) {
+  const { isImpersonating, isReadOnly, targetUserId } = useImpersonation();
+  const readOnly = isImpersonating || isReadOnly || isImpersonationReadOnly();
+  const scope = JSON.stringify([props.userId, targetUserId, getImpersonationSessionId(), readOnly]);
+  return <FeedbackPanelContent key={scope} {...props} readOnly={readOnly} />;
+}
+
+function FeedbackPanelContent({
+  userId, userEmail, triggerClassName, compactTrigger = false, readOnly,
+}: FeedbackPanelProps & { readOnly: boolean }) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const dialogRef = React.useRef<HTMLDivElement>(null);
-  const closeRef = React.useRef<HTMLButtonElement>(null);
 
   const [open, setOpen] = React.useState(false);
-  const [tab, setTab] = React.useState<FeedbackTab>('submit');
+  const [tab, setTab] = React.useState<FeedbackTab>(readOnly ? 'mine' : 'submit');
   const [category, setCategory] = React.useState<FeedbackCategory>('bug');
   const [module, setModule] = React.useState('general');
   const [title, setTitle] = React.useState('');
@@ -271,7 +294,7 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
   const [issuesLoaded, setIssuesLoaded] = React.useState(false);
   const [issuesError, setIssuesError] = React.useState('');
   const [selectedIssue, setSelectedIssue] = React.useState<FeedbackIssue | null>(null);
-  const thread = useFeedbackThread();
+  const thread = useFeedbackThread(readOnly);
   const { comments, loading: commentsLoading, error: commentsError, clear: clearThread } = thread;
   const listGeneration = React.useRef(0);
   const [reply, setReply] = React.useState('');
@@ -291,15 +314,16 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
     setIssuesLoading(true);
     setIssuesError('');
     try {
-      const data = await getMyFeedback(userEmail, userId);
+      const data = await getMyFeedback(userEmail, userId, readOnly);
       if (generation !== listGeneration.current) return;
-      setIssues(current => {
+      setIssues(readOnly ? data : current => {
         const readByIssue = new Map(current.map(issue => [issue.id, issue.last_read_at]));
         return data.map(issue => mergeReceipt(issue, readByIssue.get(issue.id) ?? null));
       });
       setSelectedIssue(current => {
         if (!current) return current;
         const refreshed = data.find(issue => issue.id === current.id);
+        if (readOnly) return refreshed ?? null;
         return refreshed ? mergeReceipt(refreshed, current.last_read_at) : current;
       });
       setIssuesLoaded(true);
@@ -308,9 +332,12 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
     } finally {
       if (generation === listGeneration.current) setIssuesLoading(false);
     }
-  }, [userEmail, userId]);
+  }, [readOnly, userEmail, userId]);
 
-  React.useEffect(() => { void loadIssues(); }, [loadIssues]);
+  React.useEffect(() => {
+    void loadIssues();
+    return () => { listGeneration.current += 1; };
+  }, [loadIssues]);
 
   const closeDialog = React.useCallback(() => {
     clearThread();
@@ -327,9 +354,11 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
     if (!open) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    requestAnimationFrame(() => closeRef.current?.focus());
+    // Focus the dialog instead of opening the close button's tooltip over
+    // the issue status. A keyboard user can still Tab straight to Close.
+    dialogRef.current?.focus({ preventScroll: true });
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
         event.preventDefault();
         closeDialog();
         return;
@@ -339,7 +368,10 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+        event.preventDefault();
+        last.focus();
+      }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -356,8 +388,8 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
   };
 
   const loadThread = (issue: FeedbackIssue, selection: FeedbackThreadSelection) => {
-    return thread.load(selection, (readAt) => {
-      const receipt = readAt ?? issue.last_admin_activity_at;
+    if (readOnly) return thread.load(selection);
+    return thread.load(selection, (receipt) => {
       setIssues(current => current.map(item => item.id === issue.id ? mergeReceipt(item, receipt) : item));
       setSelectedIssue(current => current?.id === issue.id ? mergeReceipt(current, receipt) : current);
     });
@@ -370,6 +402,8 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
     setReplyFiles([]);
     setReopenMessage('');
     setDetailError('');
+    // Only the current server snapshot can change the employee's unread dot.
+    if (readOnly) void loadIssues();
     return loadThread(issue, selection);
   };
 
@@ -379,7 +413,7 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!title.trim() || !description.trim() || submitting) return;
+    if (readOnly || !title.trim() || !description.trim() || submitting) return;
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -416,7 +450,7 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
   const handleReply = async (event: React.FormEvent) => {
     event.preventDefault();
     const selection = thread.current();
-    if (!selectedIssue || selection?.issueId !== selectedIssue.id || replying || (!reply.trim() && replyFiles.length === 0)) return;
+    if (readOnly || !selectedIssue || selection?.issueId !== selectedIssue.id || replying || (!reply.trim() && replyFiles.length === 0)) return;
     setReplying(true);
     setDetailError('');
     try {
@@ -437,7 +471,7 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
 
   const handleReopen = async () => {
     const selection = thread.current();
-    if (!selectedIssue || selection?.issueId !== selectedIssue.id || reopening) return;
+    if (readOnly || !selectedIssue || selection?.issueId !== selectedIssue.id || reopening) return;
     setReopening(true);
     setDetailError('');
     try {
@@ -467,9 +501,10 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
         ref={triggerRef}
         type="button"
         onClick={() => {
-          setTab(unreadCount > 0 ? 'mine' : 'submit');
+          if (readOnly) setTab('mine');
+          else setTab(unreadCount > 0 ? 'mine' : 'submit');
           setOpen(true);
-          if (!issuesLoaded) void loadIssues();
+          if (readOnly || !issuesLoaded) void loadIssues();
         }}
         className={triggerClassName ?? "group mt-3 flex min-h-[52px] w-full items-center gap-3 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/20"}
         aria-haspopup="dialog"
@@ -487,22 +522,27 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
       </button>
 
       {open ? (
-        <div className="fixed inset-0 z-[var(--cd-z-modal)] flex items-end justify-center bg-[var(--cd-color-overlay)] sm:items-center sm:p-5" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDialog(); }}>
+        <div className="fixed inset-x-0 bottom-0 top-[var(--simulation-height,0px)] z-[var(--cd-z-modal)] flex items-end justify-center bg-[var(--cd-color-overlay)] sm:items-center sm:p-5" onMouseDown={(event) => { if (event.target === event.currentTarget) closeDialog(); }}>
           <div
             ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="feedback-dialog-title"
-            className="flex h-[92dvh] w-full max-w-[660px] flex-col overflow-hidden rounded-t-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)] sm:h-auto sm:max-h-[86dvh] sm:rounded-[var(--cd-radius-lg)]"
+            className="flex h-[92dvh] max-h-full w-full max-w-[660px] focus:outline-none flex-col overflow-hidden rounded-t-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)] sm:h-auto sm:max-h-[min(100%,86dvh)] sm:rounded-[var(--cd-radius-lg)]"
           >
             <div className="flex shrink-0 items-center justify-between px-4 py-3.5 sm:px-5">
               <h2 id="feedback-dialog-title" className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">问题与建议</h2>
-              <IconButton ref={closeRef} variant="ghost" size="sm" onClick={closeDialog} label="关闭反馈窗口">
+              <IconButton variant="ghost" size="sm" onClick={closeDialog} label="关闭反馈窗口">
                 <X size={16} aria-hidden="true" />
               </IconButton>
             </div>
 
-            <div className="mx-4 mb-3 flex shrink-0 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] p-1 sm:mx-5" role="tablist">
+            {readOnly ? (
+              <p className="mx-4 mb-3 text-[13px] leading-5 text-[var(--cd-color-text-secondary)] sm:mx-5">
+                只读模拟：完整复现员工所见，不代提交且不清除员工红点
+              </p>
+            ) : <div className="mx-4 mb-3 flex shrink-0 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-surface-alt)] p-1 sm:mx-5" role="tablist">
               {([['submit', '提交反馈'], ['mine', '我的反馈']] as const).map(([value, label]) => (
                 <button
                   key={value}
@@ -516,10 +556,10 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
                   {value === 'mine' && unreadCount > 0 ? <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--cd-color-brand)] px-1 text-xs font-semibold text-white">{unreadCount > 99 ? '99+' : unreadCount}</span> : null}
                 </button>
               ))}
-            </div>
+            </div>}
 
             <div className="min-h-0 flex-1 overflow-y-auto border-t border-[var(--cd-color-border)] px-4 py-4 sm:px-5 sm:py-5">
-              {tab === 'submit' ? (
+              {!readOnly && tab === 'submit' ? (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                     <div className="min-w-0 flex-1">
@@ -591,7 +631,8 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
                     <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-[var(--cd-color-text-primary)]">{selectedIssue.description}</p>
                     {selectedIssue.images?.length ? (
                       <div className="mt-3 flex flex-wrap gap-2">
-                        {selectedIssue.images.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`反馈截图 ${index + 1}`} className="h-20 w-20 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] object-cover" /></a>)}
+                        {selectedIssue.images.map((url, index) => <FeedbackImage key={url} url={url} readOnly={readOnly}
+                          alt={'反馈截图 ' + (index + 1)} />)}
                       </div>
                     ) : null}
                   </section>
@@ -603,12 +644,12 @@ export function FeedbackPanel({ userId, userEmail, triggerClassName, compactTrig
                     </div>}
                     {commentsLoading ? <p className="py-6 text-center text-xs text-[var(--cd-color-text-muted)]">正在加载…</p> : comments.length === 0 ? (!commentsError && <p className="py-6 text-center text-xs text-[var(--cd-color-text-muted)]">管理员暂未回复</p>) : (
                       <div className="relative mt-4 space-y-4 before:absolute before:bottom-2 before:left-[13px] before:top-2 before:w-px before:bg-[var(--cd-color-border)]">
-                        {comments.map((comment) => <TimelineItem key={comment.id} comment={comment} />)}
+                        {comments.map((comment) => <TimelineItem key={comment.id} comment={comment} readOnly={readOnly} />)}
                       </div>
                     )}
                   </section>
 
-                  {selectedIssue.status === 'resolved' ? (
+                  {readOnly ? null : selectedIssue.status === 'resolved' ? (
                     <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
                       <label htmlFor="feedback-reopen" className="text-[13px] font-medium text-[var(--cd-color-text-primary)]">重新打开问题</label>
                       <textarea id="feedback-reopen" value={reopenMessage} onChange={(event) => setReopenMessage(event.target.value)} rows={2} maxLength={1000} placeholder="可选：说明目前仍存在的问题" className="mt-3 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />

@@ -6,6 +6,11 @@ export type ServerAuditPayload = Record<string, unknown> & {
   action_type: string;
 };
 
+function simulationRead(payload: ServerAuditPayload) {
+  const details = payload.details as Record<string, unknown> | undefined;
+  return details?.is_impersonating === true || details?.isImpersonating === true;
+}
+
 const MANAGED_ORDINARY_ACTIONS = new Set(['BUILDING_PHOTO_ACCESS', 'SALES_MATERIAL_ACCESS', 'OSS_FILE_ACCESS', 'AI_REQUIREMENT_PARSE', 'AI_RECOMMENDATION']);
 
 /** Durable intent precedes cross-service effects; terminal evidence is atomic in PostgreSQL.
@@ -37,6 +42,7 @@ export async function withCriticalAudit<T extends Response>(client: SupabaseClie
  * It is bounded best effort, not a durable queue. Never use for critical operations.
  */
 export function scheduleAuditBestEffort(client: SupabaseClient, payload: ServerAuditPayload, context: string): void {
+  if (simulationRead(payload)) return;
   if (!MANAGED_ORDINARY_ACTIONS.has(payload.action_type)) throw new Error('AUDIT_REQUIRES_RELIABLE_DELIVERY');
   try {
     after(async () => { await writeAuditBestEffort(client, payload, context); });
@@ -56,6 +62,7 @@ export async function writeAuditBestEffort(
   payload: ServerAuditPayload,
   context: string,
 ): Promise<boolean> {
+  if (simulationRead(payload)) return false;
   try {
     const { error } = await client.from('audit_logs').insert({...payload,details:sanitizeAuditDetails(payload.action_type,payload.details,payload.module)});
     if (error) {

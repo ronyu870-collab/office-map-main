@@ -450,8 +450,8 @@ export default function LeaseHistoryPage() {
       : `${appliedFilters.yearFrom || '不限'}–${appliedFilters.yearTo || '不限'} · ${sourceLabel(effectiveSource)}`;
 
   return (
-    <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]">
-      <header className="sticky top-0 z-30 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]/96 backdrop-blur-sm">
+    <div className="min-h-[calc(100dvh-var(--simulation-height,0px))] bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]">
+      <header className="sticky top-[var(--simulation-height,0px)] z-30 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]/96 backdrop-blur-sm">
         <div className="mx-auto max-w-[1800px]">
           <AppHeader
             title="成交数据库"
@@ -471,13 +471,15 @@ export default function LeaseHistoryPage() {
           {editError&&<p role="alert" className="text-red-800">{editError}</p>}
         </div>}
         {canManage&&voided?<VoidedLeases onChange={refresh}/>:<>
-        {canReadHistory === true && !getImpersonationTargetUserId() && <div className="mb-2 inline-flex flex-wrap items-center gap-3">
+        <div className="mb-2 inline-flex flex-wrap items-center gap-3 empty:hidden">
           <LeaseExpiryLink />
+          {canReadHistory === true && !getImpersonationTargetUserId() && <>
           <Button type="button" variant="secondary" disabled={loading || Boolean(error) || !count || count > EXPORT_LIMIT}
             onClick={() => { setExportError(''); setExportReview(true); }}>导出筛选结果</Button>
           {!loading && !error && records.length > 0 && <PitchLeaseAction filters={appliedFilters} source={effectiveSource} />}
           {count !== null && count > EXPORT_LIMIT && <span className="text-sm">请缩小到 {EXPORT_LIMIT} 笔以内。</span>}
-        </div>}
+          </>}
+        </div>
         {exportReview && <ExportReview title="核对成交导出" scope={exportScope}
           contents="包含成交明细和筛选范围。"
           confirmLabel="下载 Excel" busy={exportBusy} error={exportError} onClose={() => setExportReview(false)} onConfirm={() => { void exportFiltered(); }} />}
@@ -767,13 +769,13 @@ export default function LeaseHistoryPage() {
             type="button"
             aria-label="关闭成交详情"
             onClick={() => setSelectedRecord(null)}
-            className="fixed inset-0 z-40 cursor-default bg-slate-950/15"
+            className="fixed inset-x-0 bottom-0 top-[var(--simulation-height,0px)] z-40 cursor-default bg-slate-950/15"
           />
           <aside
             role="dialog"
             aria-modal="true"
             aria-label="成交详情"
-            className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[440px] flex-col border-l border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-drawer)]"
+            className="fixed bottom-0 top-[var(--simulation-height,0px)] right-0 z-50 flex w-full max-w-[440px] flex-col border-l border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-drawer)]"
           >
             <div className="flex h-[var(--cd-header-height)] items-center justify-between border-b border-[var(--cd-color-border)] px-5">
               <div>

@@ -248,13 +248,13 @@ export function buildDynamicQuarterlyPayload(
   };
 }
 
-export async function quarterlyReadContext(token: string, identity: EffectiveRequestIdentity) {
-  const client = configClient(token);
+export async function quarterlyReadContext(token: string, identity: EffectiveRequestIdentity, headers?: Headers) {
+  const client = configClient(token, headers);
   const { data, error } = await client.rpc('unified_permission_context');
   if (error) throw error;
   if (!data) return null;
   const verified = resolvePermissionContext(data, identity.isImpersonating);
-  if (verified.role !== identity.callerRole) return null;
+  if (verified.role !== identity.effectiveRole) return null;
   const role = identity.effectiveRole;
   if (role !== 'admin' && role !== 'editor' && role !== 'viewer') return null;
   const context = { ...verified, role };

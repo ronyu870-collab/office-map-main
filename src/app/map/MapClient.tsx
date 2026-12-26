@@ -14,7 +14,7 @@ import { WorkspaceBuildingDetail as BuildingDetailView, type BuildingReadingStat
 import { MapQuerySelection } from './MapQuerySelection';
 import { MapBuildingCompareBridge } from './MapBuildingCompareBridge';
 import { readMapFilterPreference } from './model/mapFilterPreference';
-import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
+import { getImpersonationTargetUserId, isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import type { BuildingFocus } from './MapRouteGate';
 import * as React from 'react';
 import dynamic from 'next/dynamic';
@@ -78,7 +78,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
   const currentUserId = appSession?.user?.id || null;
   const userRoleRef = React.useRef(userRole);
   const impersonationTarget = getImpersonationTargetUserId();
-  const canOpenQuarterlyEditor = allowed && userRole === 'admin' && !impersonationTarget;
+  const canViewStackingPlan = allowed && userRole === 'admin' && (!impersonationTarget || currentUserId === impersonationTarget);
+  const canOpenQuarterlyEditor = allowed && userRole === 'admin' && !isImpersonationReadOnly();
   const researchScopeKey = JSON.stringify([currentUserId, userRole, impersonationTarget]);
   const readingScope = JSON.stringify([currentUserId, userRole, appSession?.sessionId, impersonationTarget]);
   const [returnToken] = React.useState(() => mapReturnToken(resume));
@@ -961,6 +962,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
 
   // 新增：一键导出地图数据
   const handleExportMapData = async () => {
+    if (isImpersonationReadOnly()) return;
     if (!controllerRef.current || !mapReady) {
       alert('地图尚未初始化完成，请稍后再试');
       return;
@@ -971,6 +973,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
       const { downloadAmapData } = await import('@/src/utils/exportMapData');
       const AMap = (window as any).AMap;
       await authorizeCriticalExport('EXPORT_MAP_DATA', 'map_geometry', 0, 'json');
+      if (isImpersonationReadOnly()) return;
       await downloadAmapData(controllerRef.current.getMapInstance(), AMap);
       logAction(appSession?.user?.email || '未知用户', 'EXPORT_MAP_DATA', {});
       alert('✅ 数据导出成功！请将下载的 beijing_map_data.json 文件放到 public/data/ 目录下');
@@ -1063,7 +1066,8 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           window.dispatchEvent(new CustomEvent('map-workspace-selection', { detail: workspace.history.at(-1)?.kind === 'building' ? (workspace.history.at(-1) as { kind: 'building'; building: FullListBuilding }).building : null }));
         }}
         buildingDetailPanel={buildingDetail && workspace.right?.kind === 'building' ? <BuildingDetailView
-          key={JSON.stringify([readingScope, buildingDetail.building._dataType, buildingDetail.building.id, controllerGeneration])} detail={{ ...buildingDetail, canEdit: buildingDetail.canEdit && !getImpersonationTargetUserId() }}
+          key={JSON.stringify([readingScope, buildingDetail.building._dataType, buildingDetail.building.id, controllerGeneration])} detail={{ ...buildingDetail, canEdit: buildingDetail.canEdit && canOpenQuarterlyEditor }}
+          canViewStackingPlan={canViewStackingPlan}
           outsideResults={!fullListBusy && !combinedBuildingList.some(item => item.id === buildingDetail.building.id && item._dataType === buildingDetail.building._dataType)}
           readingState={buildingReadingStates.get(`${buildingDetail.building._dataType}:${buildingDetail.building.id}`)}
           onReadingChange={state => buildingReadingStates.set(`${buildingDetail.building._dataType}:${buildingDetail.building.id}`, state)}
@@ -1076,7 +1080,7 @@ export default function MapWorkbenchPage({ initialIntelligenceHandoff, buildingF
           futureCount={selectedFuture.count} futureArea={selectedFuture.area}
           futureAreaSamples={selectedFuture.areaSamples} researchScopeKey={researchScopeKey} beijingBenchmarkBuildings={beijingBenchmarkBuildings}
           mapLocationNotice={!fullListBusy && !combinedBuildingList.some(item => normalizeMapSubmarket(item.submarket) === selectedSubmarket && hasBuildingLocation(item)) ? '当前筛选下暂无可定位项目。' : undefined}
-          canEdit={userRole === 'admin' && !impersonationTarget} suspended={workspace.right?.kind !== 'submarket' || workspace.focus || workspaceView !== 'map'}
+          canEdit={canOpenQuarterlyEditor} suspended={workspace.right?.kind !== 'submarket' || workspace.focus || workspaceView !== 'map'}
           onExitGuardChange={registerResearchExitGuard}
           onClose={closeWorkspace} onShowAll={showSubmarketBuildings}
           onOpenBuilding={id => {

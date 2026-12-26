@@ -1,9 +1,12 @@
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { isImpersonationReadOnly, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import type { AssignExpiry, CandidatePage, Review, SaveReview } from '@/src/lib/leaseExpiry/contracts';
 export class LeaseReviewError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
 async function request<T>(token: string, suffix: string, init: RequestInit): Promise<T> {
+  if (init.method === 'POST' && isImpersonationReadOnly()) {
+    throw new LeaseReviewError('模拟期间不能核实或分派线索', 403);
+  }
   const response = await fetch(`/api/intelligence/lease-expiry${suffix}`, {
     ...init, cache: 'no-store', headers: withImpersonationHeaders({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }),
   });

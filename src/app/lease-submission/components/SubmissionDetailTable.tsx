@@ -315,11 +315,14 @@ export function SubmissionDetailTable({
   React.useEffect(() => {
     if (!isFullscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) setIsFullscreen(false);
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || historyOpen || voidRow) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')) return;
+      e.preventDefault();
+      setIsFullscreen(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen]);
+  }, [isFullscreen, historyOpen, voidRow]);
 
   // 全屏时禁止 body 滚动
   React.useEffect(() => {
@@ -383,7 +386,7 @@ export function SubmissionDetailTable({
   // ─── 容器样式 ───
 
   const outerClass = isFullscreen
-    ? 'fixed inset-0 z-50 bg-zinc-50 flex flex-col min-w-0'
+    ? 'fixed inset-x-0 bottom-0 top-[var(--simulation-height,0px)] z-50 bg-zinc-50 flex flex-col min-w-0'
     : 'rounded-lg border border-zinc-200 bg-white flex flex-col min-w-0 max-h-[75vh]';
 
   if (canManageTeamRecords && !isDemo && voided) return <div className="rounded-lg bg-white">

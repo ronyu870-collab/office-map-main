@@ -8,6 +8,9 @@ import useSWR from 'swr';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { supabase } from '@/src/services/supabaseClient';
+import {
+  getImpersonationRequestHeaders, getImpersonationSessionId, isImpersonationReadOnly,
+} from '@/src/services/impersonationHeaders';
 import styles from './NotificationBell.module.css';
 
 type Notification = {
@@ -27,33 +30,48 @@ const clock = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-async function requestInbox(token: string, admin: boolean, receipt?: Receipt) {
+async function requestInbox(token: string, admin: boolean, simulation: string | null, receipt?: Receipt): Promise<Inbox> {
+  if (simulation !== getImpersonationSessionId() || (!simulation && isImpersonationReadOnly()) || (simulation && receipt)) {
+    throw new Error('模拟身份已变化，请刷新提醒。');
+  }
   const response = await fetch('/api/notifications', {
     method: !receipt ? 'GET' : 'id' in receipt ? 'PATCH' : 'POST',
-    headers: { Authorization: 'Bearer ' + token, ...(receipt && { 'Content-Type': 'application/json' }) },
+    headers: {
+      Authorization: 'Bearer ' + token, ...getImpersonationRequestHeaders(),
+      ...(receipt && { 'Content-Type': 'application/json' }),
+    },
     cache: 'no-store',
     body: receipt && JSON.stringify(receipt),
   });
-  if (!receipt && [401, 403].includes(response.status)) return [];
+  if (!simulation && !receipt && [401, 403].includes(response.status)) return { notifications: [], unreadCount: 0 };
   if (!response.ok) throw new Error('提醒暂时无法同步');
   const data: Inbox = await response.json();
   // The RPC pages unread rows first. Sort the visible page chronologically across read states.
-  return data.notifications
-    .filter(item => (admin || item.category !== 'admin_feedback') && /^\/(?![\\/])/.test(item.target_href))
+  const visible = (item: Notification) => (admin || item.category !== 'admin_feedback') && /^\/(?![\\/])/.test(item.target_href);
+  const notifications = data.notifications.filter(visible)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const hiddenUnread = data.notifications.filter(item => !visible(item) && !item.is_read).length;
+  return { notifications, unreadCount: Math.max(0, data.unreadCount - hiddenUnread) };
 }
 
 export function NotificationBell() {
   const { session, status } = useAppSession();
-  const { isImpersonating, targetUserId } = useImpersonation();
+  const { isImpersonating, isReadOnly, targetUserId } = useImpersonation();
   const token = session?.session?.access_token;
-  if (!token || status !== 'authenticated' || !session || session.user.app_metadata?.must_change_password
-      || isImpersonating || targetUserId || session.session.user.id !== session.user.id) return null;
-  const identity = JSON.stringify([session.user.id, session.sessionId, session.role]);
-  return <PersonalBell key={identity} identity={identity} token={token} userId={session.user.id} admin={session.role === 'admin'} />;
+  if (!token || status !== 'authenticated' || !session || session.user.app_metadata?.must_change_password) return null;
+  const simulation = getImpersonationSessionId();
+  if (isImpersonating || isReadOnly || targetUserId || simulation || isImpersonationReadOnly()) {
+    // Wait for the effective session. Never fall back to the administrator's inbox.
+    if (!simulation || !targetUserId || targetUserId !== session.user.id) return null;
+  } else if (session.session.user.id !== session.user.id) return null;
+  const identity = JSON.stringify([session.session.user.id, session.user.id, session.sessionId, session.role, simulation]);
+  return <PersonalBell key={identity} identity={identity} token={token} userId={session.user.id}
+    admin={session.role === 'admin'} simulation={simulation} />;
 }
 
-function PersonalBell({ identity, token, userId, admin }: { identity: string; token: string; userId: string; admin: boolean }) {
+function PersonalBell({ identity, token, userId, admin, simulation }: {
+  identity: string; token: string; userId: string; admin: boolean; simulation: string | null;
+}) {
   const router = useRouter();
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -61,14 +79,14 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { data, error, mutate } = useSWR(['/api/notifications', identity], () => requestInbox(token, admin), {
+  const { data, error, mutate } = useSWR(['/api/notifications', identity], () => requestInbox(token, admin, simulation), {
     refreshInterval: 60_000, revalidateOnFocus: true, shouldRetryOnError: false,
   });
-  const unread = data?.some(item => !item.is_read);
+  const unread = (data?.unreadCount ?? 0) > 0;
   useEffect(() => {
     const refresh = () => { void mutate(); };
     window.addEventListener('colliers:mentions-changed', refresh);
-    const channel = typeof supabase.channel === 'function'
+    const channel = !simulation && typeof supabase.channel === 'function'
       ? supabase.channel('user-notifications:' + userId + ':' + panelId)
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'user_notifications', filter: 'user_id=eq.' + userId }, () => mutate())
         .subscribe()
@@ -77,7 +95,7 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
       window.removeEventListener('colliers:mentions-changed', refresh);
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [mutate, panelId, userId]);
+  }, [mutate, panelId, simulation, userId]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -105,7 +123,11 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
       if (!trigger.current?.contains(event.target as Node) && !panel.current?.contains(event.target as Node)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        setOpen(false);
+        trigger.current?.focus();
+      }
     };
     place();
     panel.current?.focus({ preventScroll: true });
@@ -124,12 +146,12 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
   }, [open]);
 
   async function mark(item?: Notification, href = item?.target_href) {
-    if (pending) return;
+    if (pending || (simulation && !item)) return;
     setFailed(false);
     setPending(true);
     try {
-      if (!item?.is_read) {
-        await mutate(requestInbox(token, admin, item ? { id: item.id } : { all: true }), { revalidate: false });
+      if (!simulation && !item?.is_read) {
+        await mutate(requestInbox(token, admin, simulation, item ? { id: item.id } : { all: true }), { revalidate: false });
         if (!trigger.current) return;
         if (!item || item.category === 'lease_transfer_mention') window.dispatchEvent(new Event('colliers:inbox-read'));
       }
@@ -163,12 +185,13 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
     {open && createPortal(
       <div id={panelId} ref={panel} role="dialog" aria-label="消息提醒" tabIndex={-1} className={styles.panel}>
         <div className={styles.head}>
-          <strong className={styles.title}>消息提醒</strong>
+          <strong className={styles.title}>消息提醒{unread && <span> · {data?.unreadCount} 条未读</span>}</strong>
           <div className={styles.headActions}>
             <button
               type="button"
               className={styles.markAll}
-              disabled={!unread || pending}
+              disabled={!!simulation || !unread || pending}
+              title={simulation ? '只读模拟不会清除员工的未读提醒' : undefined}
               onClick={() => void mark()}
             >
               全部标为已读
@@ -185,9 +208,9 @@ function PersonalBell({ identity, token, userId, admin }: { identity: string; to
         </div>
         {(failed || error) && <p role="alert" className={styles.alert}>提醒同步失败，请重试。</p>}
         {!error && !data && <p role="status" className={styles.state}>正在加载提醒…</p>}
-        {!error && data?.length === 0 && <p className={styles.state}>暂时没有提醒</p>}
+        {!error && data?.notifications.length === 0 && <p className={styles.state}>暂时没有提醒</p>}
         <div className={styles.list}>
-          {data?.map(item => {
+          {data?.notifications.map(item => {
             const buildings = item.category === 'quarter_open'
               ? item.quarter_buildings?.filter(building => /^\/update\?/.test(building.target_href)).slice(0, 3) : undefined;
             return <div key={item.id} className={buildings?.length ? styles.quarterItem : undefined}>

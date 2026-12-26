@@ -3,13 +3,14 @@ import { leaseExpiryReviewEnabled } from '@/src/config/runtimeModuleFlags';
 import { NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { evaluatePermission } from '@/src/lib/permissions';
-import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
-import type { SaveReview, SourceKind } from './contracts';
+import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { hasSimulationHeaders, impersonationBusinessRead, impersonationReadRpc } from '@/src/lib/server/impersonationBusinessRead';
+import { chinaToday, type SaveReview, type SourceKind } from './contracts';
 
 export function reviewJson(body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-colliers-impersonate-user' } });
+  return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-colliers-impersonate-user, x-colliers-impersonate-session' } });
 }
-export async function requireLeaseReviewAdmin(request: Request) {
+export async function requireLeaseExpiryAccess(request: Request) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) return reviewJson({ error: '核实服务配置未就绪' }, 503);
@@ -19,15 +20,34 @@ export async function requireLeaseReviewAdmin(request: Request) {
     result.response.headers.set('Cache-Control', 'private, no-store');
     return result.response;
   }
-  const permissions = { config: await getSystemConfig(client), role: result.identity.callerRole,
-    isImpersonating: result.identity.isImpersonating || request.headers.has(IMPERSONATION_REQUEST_HEADER),
-    active: !result.identity.caller.app_metadata?.must_change_password, aiPaused: true, budgetExhausted: true };
-  if (!leaseExpiryReviewEnabled(permissions) || !evaluatePermission(permissions, 'business_read')) {
-    return reviewJson({ error: '当前角色无权访问核实清单，模拟身份不可操作' }, 403);
+  const { identity } = result;
+  if (identity.isImpersonating || hasSimulationHeaders(request)) {
+    if (request.method !== 'GET') return reviewJson({ error: '模拟期间不能核实或分派线索' }, 403);
+    const readScope = () => impersonationBusinessRead(request, identity, 'lease_expiry');
+    const scope = await readScope();
+    const readRpc = impersonationReadRpc(request, identity);
+    if (!scope || !readRpc) return reviewJson({ error: '当前账号无权查看租约到期记录' }, 403);
+    return {
+      client, actorId: identity.effectiveUserId, canReadHistory: scope.can_read_history, canWrite: false,
+      isImpersonating: true, asOf: null,
+      readList: (view: 'reviews' | 'timeline', args: Record<string, unknown>) =>
+        readRpc('impersonation_lease_expiry_v1', { p_view: view, ...args }),
+      // A switch, expiry or revocation during a slow list request invalidates the whole response.
+      confirmRead: async () => (await readScope())?.can_read_history === scope.can_read_history,
+    };
   }
-  // DB RPC checks current role and auth.users state again in its transaction.
-  return { client, actorId: result.identity.caller.id, canReadHistory: evaluatePermission(permissions, 'manage'),
-    canWrite: evaluatePermission(permissions, 'business_write') };
+  const permissions = { config: await getSystemConfig(client), role: identity.effectiveRole,
+    isImpersonating: identity.isImpersonating,
+    active: !identity.caller.app_metadata?.must_change_password, aiPaused: true, budgetExhausted: true };
+  if (!leaseExpiryReviewEnabled(permissions) || !evaluatePermission(permissions, 'business_read')) {
+    return reviewJson({ error: '当前账号无权查看租约到期记录' }, 403);
+  }
+  const asOf = chinaToday();
+  // Both list RPCs check the effective account and current access in their transaction.
+  return { client, actorId: identity.caller.id, asOf, canReadHistory: evaluatePermission(permissions, 'manage'),
+    canWrite: evaluatePermission(permissions, 'business_write'), isImpersonating: false, confirmRead: null,
+    readList: (view: 'reviews' | 'timeline', args: Record<string, unknown>) =>
+      client.rpc(view === 'timeline' ? 'lease_expiry_context_list' : 'lease_expiry_review_list', { p_actor: identity.caller.id, p_as_of: asOf, ...args }) };
 }
 export function requestedExpirySource(params: URLSearchParams, canReadHistory: boolean): SourceKind | NextResponse {
   const source = params.get('record_source') ?? params.get('source') ?? 'live';

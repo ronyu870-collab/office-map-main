@@ -1,7 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import { clearSessionCache } from './Auth';
 import { clearBrowserSessionResidue } from './browserSessionResidue';
-import { withImpersonationHeaders } from './impersonationHeaders';
+import { isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { supabase } from './supabaseClient';
 import { setPasswordChangeNotice } from './passwordChangeNotice';
 
@@ -28,6 +28,7 @@ export async function discardPasswordChangeSession(): Promise<void> {
 
 /** Continue an already authenticated account operation, without changing login's phone check. */
 export async function completePasswordChange(password: string): Promise<Session> {
+  if (isImpersonationReadOnly()) throw new Error('只读模拟期间无法修改密码。');
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error || !session?.access_token || !session.user.email) {
     throw new Error('登录状态已失效，请重新登录');
