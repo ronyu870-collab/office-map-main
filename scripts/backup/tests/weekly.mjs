@@ -40,6 +40,11 @@ export async function weeklyRegressions(test, dir, input, source, exportDB, iden
       assert.throws(() => weeklyHealth(overdue, after), /WEEKLY_BACKUP_MISSED/);
       assert.equal(rotationPlan(c, overdue, after).reason, 'no-current-week');
     });
+    await test('default 9.5 GB budget counts stored objects, outstanding reservations and the planned upload', async () => {
+      const state = { bytes: 8_000_000_000, outstandingBytes: 500_000_000 };
+      assert.doesNotThrow(() => checkAdmission(state, 1_000_000_000));
+      assert.throws(() => checkAdmission(state, 1_000_000_001), /BACKUP_BUDGET_EXCEEDED/);
+    });
     await test('exact staged bytes and durable partial reservations block over-budget PUTs; same-week retry skips', async () => {
       reset();
       const weeklySlot = slotAt(Date.now());
