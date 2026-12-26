@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OSSManager } from '../OSSManager';
 import type { ResearchLibraryItem } from '../oss/libraryModel';
 
+const router = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 const auth = vi.hoisted(() => ({ role: 'admin', token: 'synthetic-test', userId: 'synthetic-user' }));
 const sdkSession = () => ({ access_token: auth.token, user: { id: auth.userId }, expires_at: Math.floor(Date.now() / 1000) + 3600 });
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => ({ role: auth.role }) }));
@@ -170,11 +172,11 @@ describe('research library directory request ordering', () => {
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument();
   });
 
-  it('requires the administrator to load a full directory before checking uploads for duplicate names', async () => {
+  it('allows uploads on partial listings and still rejects duplicates on pages already loaded', async () => {
     fetchMock.mockResolvedValueOnce(response([file('第一页.pdf')], true, '第一页.pdf'));
     await open();
     const upload = screen.getByRole('button', { name: '上传文件' });
-    expect(upload).toBeDisabled();
+    expect(upload).toBeEnabled();
     fetchMock.mockResolvedValueOnce(response([file('重复名称.pdf')]));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '加载更多' })));
     expect(upload).toBeEnabled();
@@ -345,4 +347,126 @@ it('cancels queued and in-flight files individually and completes the other uplo
   expect(screen.getByText('已取消')).toBeVisible();
   expect(screen.getByText('已停止传输')).toBeVisible();
   expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
+});
+
+describe('资料库目录和文件安全', () => {
+  it('切换目录清空搜索和类型，当前目录刷新保留筛选', async () => {
+    await open();
+    const query = screen.getByRole('textbox', { name: '搜索当前目录资料' });
+    const type = screen.getByLabelText('资料类型');
+    fireEvent.change(query, { target: { value: '甲目录' } });
+    fireEvent.change(type, { target: { value: 'folder' } });
+    fetchMock.mockResolvedValue(response([file('甲目录/市场.pdf')]));
+    await enterFolder();
+    expect(query).toHaveValue('');
+    expect(type).toHaveValue('all');
+    expect(screen.getAllByText('市场.pdf').length).toBeGreaterThan(0);
+    fireEvent.change(query, { target: { value: '市场' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '刷新' })));
+    expect(query).toHaveValue('市场');
+  });
+
+  it('只编辑文件名，禁止输入路径和已知重名，确认后仍保留原目录', async () => {
+    await open();
+    fetchMock.mockResolvedValueOnce(response([file('甲目录/A.pdf'), file('甲目录/B.pdf')]));
+    await enterFolder();
+    fireEvent.click(screen.getAllByRole('button', { name: '重命名' })[0]);
+    const modal = within(screen.getByRole('dialog', { name: '重命名文件' }));
+    const name = modal.getByRole('textbox', { name: '文件名' });
+    const confirm = modal.getByRole('button', { name: '确认重命名' });
+    expect(name).toHaveValue('A.pdf');
+    expect(confirm).toBeDisabled();
+    fireEvent.change(name, { target: { value: '乙目录/文件.pdf' } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(name, { target: { value: 'b.PDF' } });
+    expect(modal.getByRole('alert')).toHaveTextContent('已有同名文件');
+    expect(confirm).toBeDisabled();
+    fireEvent.change(name, { target: { value: '新名称.pdf' } });
+    await act(async () => { fireEvent.click(confirm); fireEvent.click(confirm); });
+    const moves = fetchMock.mock.calls.filter(([url]) => url.includes('action=move'));
+    expect(moves).toHaveLength(1);
+    expect(JSON.parse(moves[0][1].body)).toEqual({ oldKey: '甲目录/A.pdf', newKey: '甲目录/新名称.pdf' });
+  });
+
+  it('选择其他目录后用实际目标查重，云端重名时保留输入并在弹窗内显示错误', async () => {
+    fetchMock.mockResolvedValueOnce(response([folder, file('文件.pdf')]));
+    await open();
+    fireEvent.click(screen.getAllByRole('button', { name: '重命名' })[0]);
+    const modal = within(screen.getByRole('dialog'));
+    fireEvent.click(modal.getByRole('button', { name: '移动到其他目录' }));
+    fetchMock.mockResolvedValueOnce(response([file('甲目录/文件.pdf')]));
+    await act(async () => fireEvent.click(modal.getByRole('button', { name: '甲目录' })));
+    const move = modal.getByRole('button', { name: '确认移动' });
+    expect(move).toBeDisabled();
+    fireEvent.change(modal.getByRole('textbox'), { target: { value: '未加载.pdf' } });
+    fetchMock.mockResolvedValueOnce(Response.json({ status: 'error', message: '已存在同名项目' }, { status: 409 }));
+    await act(async () => fireEvent.click(move));
+    expect(JSON.parse(fetchMock.mock.lastCall![1].body)).toEqual({ oldKey: '文件.pdf', newKey: '甲目录/未加载.pdf' });
+    expect(modal.getByRole('alert')).toHaveTextContent('已存在同名项目');
+    expect(modal.getByRole('textbox')).toHaveValue('未加载.pdf');
+  });
+
+  it('填写名称后取消会先保护未保存的修改，继续编辑不丢值', async () => {
+    fetchMock.mockResolvedValueOnce(response([file('原名.pdf')]));
+    await open();
+    fireEvent.click(screen.getAllByRole('button', { name: '重命名' })[0]);
+    const modal = within(screen.getByRole('dialog'));
+    const name = modal.getByRole('textbox');
+    fireEvent.change(name, { target: { value: '新名.pdf' } });
+    fireEvent.click(modal.getByRole('button', { name: '取消' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续编辑' })));
+    expect(name).toHaveValue('新名.pdf');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('部分删除用 stats.success 判断并刷新目录，不误报完成', async () => {
+    await open();
+    fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0]);
+    fetchMock.mockResolvedValueOnce(Response.json({
+      status: 'error', message: '已删除 2 项，另有 1 项未能确认删除。', stats: { success: 2, failed: 1 },
+    }, { status: 500 })).mockResolvedValueOnce(response([file('保留项目.pdf')]));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '确认删除' })));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('alert')).toHaveTextContent('另有 1 项');
+    expect(screen.getAllByText('保留项目.pdf').length).toBeGreaterThan(0);
+  });
+
+  it('在申请上传前检查 100 个文件、空文件和单文件 100 MB 限制', async () => {
+    await open();
+    const input = document.querySelector('input[type=file]')!;
+    fireEvent.change(input, { target: { files: Array.from({ length: 101 }, (_, index) => new File(['text'], index + '.pdf')) } });
+    expect(screen.getByRole('alert')).toHaveTextContent('最多上传 100 个');
+    const oversize = new File(['test'], '大文件.pdf');
+    Object.defineProperty(oversize, 'size', { value: 104857601 });
+    await act(async () => fireEvent.change(input, { target: { files: [new File([], '空文件.pdf'), oversize] } }));
+    expect(screen.getByText('文件为空，无法上传。')).toBeInTheDocument();
+    expect(screen.getByText('单个文件不能超过 100 MB。')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('目录未完全加载也允许上传，离开前提示，中断前可以选择留在页面', async () => {
+    const prepare = deferred<Response>();
+    fetchMock.mockResolvedValueOnce(response([folder], true, '甲目录/')).mockReturnValueOnce(prepare.promise);
+    await open();
+    const before = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(before);
+    expect(before.defaultPrevented).toBe(false);
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['x'], '待上传.pdf')] } });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.lastCall![0]).toContain('prepare-upload');
+    const during = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(during);
+    expect(during.defaultPrevented).toBe(true);
+    const link = document.createElement('a');
+    link.href = '/admin';
+    document.body.appendChild(link);
+    fireEvent.click(link);
+    expect(await screen.findByText(/离开会中断传输/)).toBeVisible();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续编辑' })));
+    expect(router.push).not.toHaveBeenCalled();
+    await act(async () => prepare.resolve(Response.json({ status: 'error' }, { status: 503 })));
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+  });
 });

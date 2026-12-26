@@ -14,7 +14,12 @@ import { AuditLogRecord, AUDIT_MODULE_NAMES, isReadableAuditText, type AuditLog 
 import { AuditHealthPanel } from './AuditHealthPanel';
 import { AuthAuditLogPanel } from './AuthAuditLogPanel';
 import { AuditQuarterlyEvidence } from './AuditQuarterlyEvidence';
-import { StackingExportHistory } from './StackingExportHistory';
+import { StackingExportHistory, type StackingQuery } from './StackingExportHistory';
+import { writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch';
+import { useAdminEditProtection } from './AdminEditProtection';
+import { isPlainClick } from '@/src/components/ui/navigationIntent';
+import { businessError } from '@/src/components/ui/businessError';
+import { formatBeijingTime, beijingDayStart } from '@/src/lib/time/beijingTime';
 import { useAuditHealth, type AuditHealth } from './useAuditHealth';
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
@@ -30,13 +35,14 @@ const views = [
   { id: 'overrides', label: '管理员代改记录' },
   { id: 'people', label: '用户与权限' },
   { id: 'files', label: '文件与导出' },
+  { id: 'stacking', label: '叠楼导出历史' },
   { id: 'ai', label: 'AI 使用审计' },
   { id: 'activity', label: '访问轨迹与系统健康' },
 ] as const;
 type View = (typeof views)[number]['id'];
 type BusinessMode = 'important' | 'user' | 'admin' | 'database';
 type Signal = NonNullable<AuditFilters['signal']>;
-type Drill = { signal: Signal; from: string; label: string };
+type Drill = { signal: Signal; from: string; label: string; minutes: number };
 type UserOption = { id: string; name: string; auditIds: string[]; role?: string };
 type Cursor = { time: string; id: number };
 
@@ -98,20 +104,140 @@ function readView(value?: string | null): View {
 function timeFrom(range: string) {
   const now = new Date();
   if (range === 'all') return '';
-  if (range === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
-  if (range === 'month') return new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+  if (range === 'today' || range === 'month') return beijingDayStart(now, range);
   return new Date(now.getTime() - 7 * 86400000).toISOString();
 }
 
 function inputTime(value: string) {
   if (!value) return '';
-  const date = new Date(value);
+  const date = new Date(`${value}+08:00`);
   return Number.isFinite(date.getTime()) ? date.toISOString() : value;
 }
 
 function signalTime(health: AuditHealth | null, minutes: number) {
   const sampled = Date.parse(health?.sampled_at ?? '');
   return new Date((Number.isFinite(sampled) ? sampled : Date.now()) - minutes * 60000).toISOString();
+}
+
+type AuditRoute = {
+  view: View;
+  businessMode: BusinessMode;
+  peopleMode: 'auth' | 'changes';
+  activityMode: 'trail' | 'health';
+  quarter: string;
+  filterUser: string;
+  filterAction: string;
+  filterModule: string;
+  timeRange: string;
+  excludeAdmins: boolean;
+  excludeCodex: boolean;
+  highRiskOnly: boolean;
+  includeHistory: boolean;
+  textFilters: typeof emptyText;
+  tier: AuditFilters['tier'];
+  outcome: AuditFilters['outcome'];
+  deviceType: AuditFilters['deviceType'];
+  drill: Drill | null;
+  authDrillFrom: string;
+  pendingOnly: boolean;
+  stackingId: string;
+  stackingSource: StackingQuery['source'];
+};
+
+const signalNames = {
+  exports: '高频导出', deletes: '高频删除', permissions: '权限变更', denials: '权限拒绝', unknown: '执行者待核验',
+} satisfies Record<Signal, string>;
+
+// IPs, session IDs and device identifiers are deliberately local to this page.
+const shareableFields = ['object', 'targetTable', 'targetId', 'operationId', 'from', 'to'] as const;
+const clearFilters = {
+  filterUser: 'ALL', filterAction: '', filterModule: '', timeRange: 'week',
+  excludeAdmins: false, excludeCodex: true, highRiskOnly: false, includeHistory: false,
+  textFilters: emptyText, tier: '', outcome: '', deviceType: '', drill: null, authDrillFrom: '',
+  pendingOnly: false, stackingId: '', stackingSource: 'history',
+} as const;
+
+function parseRoute(search: string, requestedView?: string | null, requestedUser?: string | null): AuditRoute {
+  const params = new URLSearchParams(search);
+  const rawView = requestedView ?? params.get('view') ?? params.get('tab');
+  const view = readView(rawView);
+  const mode = params.get('mode');
+  const filterUser = (requestedUser ?? params.get('userId'))?.trim().slice(0, 320) || 'ALL';
+  const person = filterUser !== 'ALL';
+  const range = params.get('range');
+  const filter = params.get('filter');
+  const signal = filter && Object.hasOwn(signalNames, filter) ? filter as Signal : null;
+  const textFilters = { ...emptyText };
+  for (const field of shareableFields) textFilters[field] = (params.get(field) ?? '').slice(0, 500);
+  const drill = signal ? {
+    signal, label: signalNames[signal],
+    from: signalTime(null, params.get('minutes') === '15' ? 15 : 1440),
+    minutes: params.get('minutes') === '15' ? 15 : 1440,
+  } : null;
+  return {
+    view, quarter: params.get('quarter') ?? '',
+    businessMode: businessModes.find(entry => entry.id === mode)?.id ?? 'important',
+    peopleMode: rawView === 'people' && (mode === 'changes' || (!mode && person)) ? 'changes' : 'auth',
+    activityMode: rawView === 'health' ? 'health' : 'trail',
+    filterUser, textFilters,
+    filterAction: baseActions.find(action => action === params.get('action')) ?? '',
+    filterModule: Object.keys(AUDIT_MODULE_NAMES).find(name => name === params.get('module')) ?? '',
+    timeRange: timeOptions.find(option => option.id === range)?.id ?? (person ? 'all' : 'week'),
+    includeHistory: view === 'business' && (params.has('history') ? params.get('history') === '1' : person),
+    highRiskOnly: params.get('risk') === '1',
+    excludeAdmins: !person && params.get('excludeAdmins') === '1',
+    excludeCodex: params.get('includeCodex') !== '1',
+    tier: auditFiltersSchema.shape.tier.safeParse(params.get('tier')).data ?? '',
+    outcome: auditFiltersSchema.shape.outcome.safeParse(params.get('outcome')).data ?? '',
+    deviceType: auditFiltersSchema.shape.deviceType.safeParse(params.get('deviceType')).data ?? '',
+    drill, authDrillFrom: filter === 'failed-login' ? signalTime(null, 15) : '',
+    pendingOnly: filter === 'pending',
+    stackingId: params.get('buildingId') ?? '',
+    stackingSource: params.get('source') === 'audit' ? 'audit' : 'history',
+  };
+}
+
+function auditHref(state: AuditRoute) {
+  const { view, filterUser } = state;
+  const auth = view === 'people' && state.peopleMode === 'auth';
+  const health = view === 'activity' && state.activityMode === 'health';
+  const params = new URLSearchParams({ section: 'logs', view: auth ? 'auth' : health ? 'health' : view });
+  const person = filterUser !== 'ALL';
+  if (state.quarter) params.set('quarter', state.quarter);
+  if (person && !health) params.set('userId', filterUser);
+  if (view === 'stacking') {
+    if (state.stackingId) params.set('buildingId', state.stackingId);
+    if (state.stackingSource === 'audit') params.set('source', 'audit');
+  } else if (health) {
+    if (state.pendingOnly) params.set('filter', 'pending');
+  } else if (view !== 'ai') {
+    if (state.timeRange !== (person ? 'all' : 'week')) params.set('range', state.timeRange);
+    if (state.excludeAdmins && !person) params.set('excludeAdmins', '1');
+    if (auth) {
+      if (state.authDrillFrom) params.set('filter', 'failed-login');
+    } else {
+      if (view === 'business') {
+        if (state.businessMode !== 'important') params.set('mode', state.businessMode);
+        if (state.includeHistory !== person) params.set('history', state.includeHistory ? '1' : '0');
+      }
+      if (view === 'people') params.set('mode', 'changes');
+      if (state.filterAction) params.set('action', state.filterAction);
+      if (state.filterModule) params.set('module', state.filterModule);
+      if (state.highRiskOnly) params.set('risk', '1');
+      if (!state.excludeCodex) params.set('includeCodex', '1');
+      if (state.drill) {
+        params.set('filter', state.drill.signal);
+        params.set('minutes', String(state.drill.minutes));
+      }
+      for (const field of ['tier', 'outcome', 'deviceType'] as const) if (state[field]) params.set(field, state[field]);
+      for (const field of shareableFields) if (state.textFilters[field]) params.set(field, state.textFilters[field]);
+    }
+  }
+  return `/admin?${params}`;
+}
+
+function currentSearch() {
+  return typeof window !== 'undefined' && window.location.pathname === '/admin' ? window.location.search.slice(1) : '';
 }
 
 function HealthOverview({ health, error, onDrill }: {
@@ -138,46 +264,35 @@ function HealthOverview({ health, error, onDrill }: {
     return <p className={styles.healthLine}>近 24 小时未发现上述异常{Number.isFinite(minutes) && ` · 最近记录 ${minutes < 1 ? '刚刚写入' : `${minutes} 分钟前写入`}`}</p>;
   }
   return <div className={styles.healthLine} aria-label="近 24 小时异常速览">
-    <span className={styles.healthTitle}><AlertCircle size={16} aria-hidden="true" />近 24 小时需关注</span>
+    <span className={styles.healthTitle}><AlertCircle size={16} aria-hidden="true" />需关注</span>
     <div className={styles.signals}>{visible.map(signal => <button type="button" key={signal.id}
       onClick={() => onDrill(signal.id, signal.label, signal.minutes)}
-      title={signal.minutes === 15 ? '近 15 分钟' : undefined}>
-      {signal.label} <b>{signal.count}</b>
+      title={signal.minutes === 15 ? '近 15 分钟' : '近 24 小时'}>
+      {signal.label} <b>{signal.count}</b> <small>近 {signal.minutes === 15 ? '15 分钟' : '24 小时'}</small>
     </button>)}</div>
   </div>;
 }
 
-export function AuditLogPage({ initialView, initialUserId }: { initialView?: string | null; initialUserId?: string | null } = {}) {
+export function AuditLogPage({ initialView, initialUserId, initialSearch }: {
+  initialView?: string | null; initialUserId?: string | null; initialSearch?: string;
+} = {}) {
   const id = useId();
-  const [view, setView] = useState<View>(() => readView(initialView));
-  useDocumentTitle(resolveAdminTitleSegments({ section: 'logs', auditView: view }));
-  const [businessMode, setBusinessMode] = useState<BusinessMode>('important');
-  const [peopleMode, setPeopleMode] = useState<'auth' | 'changes'>(() => initialView === 'people' && initialUserId ? 'changes' : 'auth');
-  const [activityMode, setActivityMode] = useState<'trail' | 'health'>(() => initialView === 'health' ? 'health' : 'trail');
-  const [includeHistory, setIncludeHistory] = useState(Boolean(initialUserId && readView(initialView) === 'business'));
-  const [drill, setDrill] = useState<Drill | null>(null);
-  const [authDrillFrom, setAuthDrillFrom] = useState('');
-  const [authDrillVersion, setAuthDrillVersion] = useState(0);
-  const [pendingOnly, setPendingOnly] = useState(false);
+  const { requestNavigation } = useAdminEditProtection();
+  const [route, setRoute] = useState(() => parseRoute(initialSearch ?? currentSearch(), initialView, initialUserId));
+  const {
+    view, businessMode, peopleMode, activityMode, includeHistory, drill, authDrillFrom, pendingOnly,
+    filterUser, filterAction, filterModule, timeRange, highRiskOnly, excludeAdmins, excludeCodex,
+    textFilters, tier, outcome, deviceType,
+  } = route;
+  useDocumentTitle(view === 'stacking' ? ['叠楼导出历史', '管理平台'] : resolveAdminTitleSegments({ section: 'logs', auditView: view }));
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [filterUser, setFilterUser] = useState(initialUserId?.trim().slice(0, 320) || 'ALL');
-  const [filterAction, setFilterAction] = useState('');
-  const [filterModule, setFilterModule] = useState('');
-  const [timeRange, setTimeRange] = useState(initialUserId ? 'all' : 'week');
-  const [highRiskOnly, setHighRiskOnly] = useState(false);
-  const [excludeAdmins, setExcludeAdmins] = useState(false);
-  const [excludeCodex, setExcludeCodex] = useState(true);
-  const [textDraft, setTextDraft] = useState(emptyText);
-  const [textFilters, setTextFilters] = useState(emptyText);
+  const [textDraft, setTextDraft] = useState(textFilters);
   const [composing, setComposing] = useState(false);
-  const [tier, setTier] = useState<AuditFilters['tier']>('');
-  const [outcome, setOutcome] = useState<AuditFilters['outcome']>('');
-  const [deviceType, setDeviceType] = useState<AuditFilters['deviceType']>('');
   const [exportFormat, setExportFormat] = useState<'csv' | 'xlsx' | 'json'>('csv');
   const [exporting, setExporting] = useState(false);
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(true);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
   const [page, setPage] = useState(0);
   const [hasNext, setHasNext] = useState(false);
@@ -185,7 +300,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const [nonce, setNonce] = useState(0);
   const [isDemo, setIsDemo] = useState<boolean | null>(null);
   const [userOptions, setUserOptions] = useState<UserOption[]>([]);
-  const [directoryError, setDirectoryError] = useState(false);
+  const [directoryStatus, setDirectoryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const directoryError = directoryStatus === 'error';
+  const directoryReady = directoryStatus === 'ready';
   const cursors = useRef<Array<Cursor | null>>([null]);
   const rowsRequest = useRef<AbortController | null>(null);
   const workspace = useRef<HTMLElement | null>(null);
@@ -193,9 +310,56 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const textPending = textDraft !== textFilters;
   const isAuth = view === 'people' && peopleMode === 'auth';
   const isHealth = view === 'activity' && activityMode === 'health';
-  const showLogs = !isAuth && !isHealth && view !== 'ai';
+  const showLogs = !isAuth && !isHealth && view !== 'ai' && view !== 'stacking';
   const logScope: AuditFilters['view'] = drill || includeHistory && view === 'business' ? 'all'
     : view === 'overrides' ? 'overrides' : view === 'business' ? businessMode : view === 'activity' ? 'trail' : view === 'files' ? 'files' : 'people';
+
+  const lastSearch = useRef(initialSearch ?? currentSearch());
+  const commit = useCallback((next: AuditRoute, push = false) => {
+    const href = auditHref(next);
+    if (window.location.pathname === '/admin' && new URLSearchParams(location.search).get('section') === 'logs'
+      && href !== location.pathname + location.search) {
+      writeWorkspaceLocation(href, !push);
+      lastSearch.current = currentSearch();
+    }
+    setRoute(next);
+  }, []);
+
+  function change(filters: Partial<AuditRoute>) {
+    commit({ ...route, ...filters });
+    setExportStatus('');
+  }
+
+  function navigate(next: AuditRoute, focus?: string) {
+    void requestNavigation(() => {
+      commit(next, true);
+      setTextDraft(next.textFilters);
+      setComposing(false);
+      setExportStatus('');
+      if (focus) document.getElementById(focus)?.focus();
+    });
+  }
+
+  useEffect(() => {
+    function restore(search: string, fromProps: boolean) {
+      if (lastSearch.current === search && fromProps) return;
+      if (new URLSearchParams(search).get('section') !== 'logs') return;
+      const next = fromProps ? parseRoute(search, initialView, initialUserId) : parseRoute(search);
+      lastSearch.current = search;
+      setRoute(next);
+      setTextDraft(next.textFilters);
+      setComposing(false);
+      setExportStatus('');
+    }
+    const pop = () => restore(currentSearch(), false);
+    window.addEventListener('popstate', pop);
+    let active = true;
+    // Next can also navigate to a different filter without unmounting the page.
+    queueMicrotask(() => {
+      if (active && initialSearch !== undefined && initialSearch === currentSearch()) restore(initialSearch, true);
+    });
+    return () => { active = false; window.removeEventListener('popstate', pop); };
+  }, [initialView, initialUserId, initialSearch]);
 
   const { health, healthError, refreshHealth } = useAuditHealth(isDemo === false);
 
@@ -210,9 +374,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
 
   useEffect(() => {
     if (!textPending || composing) return;
-    const timer = window.setTimeout(() => setTextFilters(textDraft), SEARCH_SETTLE_MS);
+    const timer = window.setTimeout(() => commit({ ...route, textFilters: textDraft }), SEARCH_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [textDraft, textPending, composing]);
+  }, [textDraft, textPending, composing, route, commit]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -228,9 +392,12 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
           return [{ id, name: isReadableAuditText(name) ? name.trim() : '未命名用户',
             auditIds: [user.user_id, user.email].filter((value): value is string => !!value), role: user.role || undefined }];
         }).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN')));
-        setDirectoryError(false);
+        setDirectoryStatus('ready');
       } catch {
-        if (!controller.signal.aborted) setDirectoryError(true);
+        if (!controller.signal.aborted) {
+          setUserOptions([]);
+          setDirectoryStatus('error');
+        }
       }
     }
     void loadDirectory();
@@ -240,9 +407,9 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   const userNames = useMemo(() => new Map(userOptions.flatMap(option => option.auditIds.map(value => [value, option.name] as const))), [userOptions]);
   const selectedUser = userOptions.find(option => option.id === filterUser || option.auditIds.includes(filterUser));
   const selectedAuditIds = useMemo(() => filterUser === 'ALL' ? null : selectedUser?.auditIds ?? [filterUser], [filterUser, selectedUser]);
-  const excludedAuditIds = useMemo(() => filterUser === 'ALL' && excludeAdmins ? [...new Set(userOptions
+  const excludedAuditIds = useMemo(() => directoryReady && filterUser === 'ALL' && excludeAdmins ? [...new Set(userOptions
     .filter(option => option.role === 'admin')
-    .flatMap(option => option.auditIds))] : null, [filterUser, excludeAdmins, userOptions]);
+    .flatMap(option => option.auditIds))] : null, [filterUser, excludeAdmins, userOptions, directoryReady]);
   const codexExcluded = filterUser === 'ALL' && excludeCodex;
   const actionOptions = actionsFor(logScope);
   const effectiveAction = actionOptions.includes(filterAction) ? filterAction : '';
@@ -262,14 +429,17 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     setLoadError('');
     try {
       const filters = auditFiltersSchema.safeParse(activeFilters);
-      if (!filters.success) throw new Error('Invalid audit filters');
+      if (!filters.success) throw new Error('请核对时间、会话编号或操作编号的格式。');
+      if (filters.data.from && filters.data.to && Date.parse(filters.data.from) > Date.parse(filters.data.to)) {
+        throw new Error('开始时间不能晚于结束时间，请修改时间范围。');
+      }
       let query = applyAuditFilters(supabase.from('audit_logs').select(listFields), filters.data).order('occurred_at', { ascending: false });
       const cursor = cursors.current[nextPage];
       if (nextPage > 0 && cursor) query = query.or(`occurred_at.lt.${cursor.time},and(occurred_at.eq.${cursor.time},id.lt.${cursor.id})`);
       const { data, error } = await query.order('id', { ascending: false }).limit(PAGE_SIZE + 1).abortSignal(controller.signal);
       if (controller.signal.aborted) return;
-      if (error) throw error;
-      const rows = ((data ?? []) as unknown as ListRow[]).slice(0, PAGE_SIZE).map(row => ({
+      if (error || !Array.isArray(data)) throw error;
+      const rows = (data as unknown as ListRow[]).slice(0, PAGE_SIZE).map(row => ({
         ...row, details: row.details ?? { ...Object.fromEntries(summaryKeys.map(key => [key, row[key]])), target_name: row.summary_target },
       }));
       setLogs(rows);
@@ -277,19 +447,23 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
       const last = rows.at(-1);
       if (last) cursors.current[nextPage + 1] = { time: last.occurred_at || last.created_at, id: last.id };
       setPage(nextPage);
-      setLastUpdated(new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }));
-    } catch {
+      setLastUpdated(formatBeijingTime(Date.now(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }));
+    } catch (cause) {
       if (controller.signal.aborted) return;
       setLogs([]);
       setHasNext(false);
-      setLoadError('暂时无法读取记录，请检查筛选条件或刷新重试。');
+      setPage(0);
+      cursors.current = [null];
+      setLastUpdated('');
+      setLoadError(businessError(cause, '暂时无法读取记录，请检查筛选条件或刷新重试。'));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
   }, [activeFilters]);
 
+  const waitingForDirectory = directoryStatus === 'loading' && (excludeAdmins || filterUser !== 'ALL');
   useEffect(() => {
-    if (!showLogs || isDemo === null) return;
+    if (!showLogs || isDemo === null || waitingForDirectory) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
@@ -297,96 +471,90 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
       void fetchLogs(0);
     });
     return () => { active = false; rowsRequest.current?.abort(); };
-  }, [fetchLogs, showLogs, isDemo, nonce]);
+  }, [fetchLogs, showLogs, isDemo, nonce, waitingForDirectory]);
 
   function resetFilters() {
-    setFilterUser('ALL');
-    setFilterAction('');
-    setFilterModule('');
-    setTimeRange('week');
-    setHighRiskOnly(false);
-    setExcludeAdmins(false);
-    setExcludeCodex(true);
+    commit({ ...route, ...clearFilters });
     setTextDraft(emptyText);
-    setTextFilters(emptyText);
     setComposing(false);
-    setTier('');
-    setOutcome('');
-    setDeviceType('');
-    setDrill(null);
-    setIncludeHistory(false);
     setExportStatus('');
   }
 
-  function switchView(next: View) {
-    setView(next);
-    if(next==='overrides') setExcludeAdmins(false);
-    setFilterAction('');
-    setExportStatus('');
-    setDrill(null);
-    setAuthDrillFrom('');
-    setPendingOnly(false);
+  function switched(next: View): AuditRoute {
+    if (next === view) return route;
+    const base = {
+      ...route, view: next, filterAction: '', drill: null, authDrillFrom: '', pendingOnly: false,
+      excludeAdmins: next === 'overrides' ? false : excludeAdmins,
+    };
+    // Only carry filters the destination can show and clear.
+    const health = next === 'activity' && activityMode === 'health';
+    if (!showLogs || health || next === 'stacking' || next === 'ai' || (next === 'people' && peopleMode === 'auth')) {
+      return {
+        ...base, ...clearFilters, filterUser: health ? 'ALL' : filterUser,
+        timeRange: health || next === 'stacking' || next === 'ai' ? (filterUser === 'ALL' ? 'week' : 'all') : timeRange,
+        excludeAdmins: (next === 'people' || isAuth) && !health && next !== 'overrides' && next !== 'ai' && next !== 'stacking' && excludeAdmins,
+      };
+    }
+    return base;
   }
 
-  function switchOnKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+  function switchOnKey(event: KeyboardEvent<HTMLAnchorElement>, index: number) {
+    if (event.key === ' ') {
+      event.preventDefault();
+      if (view !== views[index].id) navigate(switched(views[index].id));
+      return;
+    }
     const next = event.key === 'ArrowRight' ? (index + 1) % views.length
       : event.key === 'ArrowLeft' ? (index + views.length - 1) % views.length
       : event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : null;
     if (next == null) return;
     event.preventDefault();
-    switchView(views[next].id);
-    document.getElementById(`${id}-${views[next].id}`)?.focus();
+    navigate(switched(views[next].id), `${id}-${views[next].id}`);
   }
 
   function onDrill(signal: Signal | 'auth' | 'pending', label: string, minutes: number) {
-    resetFilters();
-    setAuthDrillFrom('');
-    setPendingOnly(false);
+    const base = { ...route, ...clearFilters };
     if (signal === 'auth') {
-      setView('people');
-      setPeopleMode('auth');
-      setAuthDrillFrom(signalTime(health, minutes));
-      setAuthDrillVersion(value => value + 1);
+      navigate({ ...base, view: 'people', peopleMode: 'auth', authDrillFrom: signalTime(health, minutes) });
     } else if (signal === 'pending') {
-      setView('activity');
-      setActivityMode('health');
-      setPendingOnly(true);
+      navigate({ ...base, view: 'activity', activityMode: 'health', pendingOnly: true });
     } else {
-      setView(signal === 'exports' ? 'files' : signal === 'permissions' ? 'people' : 'business');
-      if (signal === 'permissions') setPeopleMode('changes');
-      setExcludeCodex(false);
-      setDrill({ signal, from: signalTime(health, minutes), label });
+      navigate({
+        ...base, view: signal === 'exports' ? 'files' : signal === 'permissions' ? 'people' : 'business',
+        peopleMode: signal === 'permissions' ? 'changes' : peopleMode, businessMode: 'important',
+        excludeCodex: false, drill: { signal, from: signalTime(health, minutes), label, minutes },
+      });
     }
   }
 
   function showPerson(actorId: string) {
     workspace.current?.scrollTo?.({ top: 0 });
     const directoryId = userOptions.find(option => option.auditIds.includes(actorId))?.id;
-    resetFilters();
-    setView('business');
-    setBusinessMode('important');
-    setFilterUser(directoryId || actorId);
-    setTimeRange('all');
-    setIncludeHistory(true);
+    navigate({ ...route, ...clearFilters, view: 'business', businessMode: 'important',
+      filterUser: directoryId || actorId, timeRange: 'all', includeHistory: true });
   }
 
   function showObject(targetTable: string, targetId: string) {
     workspace.current?.scrollTo?.({ top: 0 });
-    resetFilters();
-    setView('business');
-    setBusinessMode('important');
-    setTimeRange('all');
-    setExcludeCodex(false);
-    setIncludeHistory(true);
-    const target = { ...emptyText, targetTable, targetId };
-    setTextDraft(target);
-    setTextFilters(target);
+    navigate({ ...route, ...clearFilters, view: 'business', businessMode: 'important',
+      timeRange: 'all', excludeCodex: false, includeHistory: true, textFilters: { ...emptyText, targetTable, targetId } });
   }
 
   function refresh() {
-    if (textPending && !composing) setTextFilters(textDraft);
-    setNonce(value => value + 1);
-    refreshHealth();
+    const reload = () => {
+      if (textPending && !composing) change({ textFilters: textDraft });
+      if (authDrillFrom) change({ authDrillFrom: signalTime(null, 15) });
+      setNonce(value => value + 1);
+      refreshHealth();
+    };
+    if (isHealth) void requestNavigation(reload);
+    else reload();
+  }
+
+  function setRange(range: string) {
+    const next = { ...textDraft, from: '', to: '' };
+    change({ timeRange: range, drill: null, textFilters: next });
+    setTextDraft(next);
   }
 
   async function exportLogs() {
@@ -413,7 +581,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
       setTimeout(() => URL.revokeObjectURL(href), 1000);
       setExportStatus(`已生成 ${response.headers.get('X-Audit-Row-Count') ?? ''} 条审计摘要。`);
     } catch (error) {
-      setExportStatus(error instanceof Error ? error.message : '审计摘要暂时无法导出。');
+      setExportStatus(businessError(error, '审计摘要暂时无法导出。'));
     } finally { setExporting(false); }
   }
 
@@ -426,7 +594,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
     onCompositionStart: () => setComposing(true),
     onCompositionEnd: () => setComposing(false),
   });
-  const hasFilters = filterUser !== 'ALL' || effectiveAction || filterModule || timeRange !== 'week' || highRiskOnly
+  const hasFilters = includeHistory || filterUser !== 'ALL' || effectiveAction || filterModule || timeRange !== 'week' || highRiskOnly
     || excludeAdmins || !excludeCodex || Object.values(textDraft).some(Boolean) || deviceType || tier || outcome || drill;
   const selectedValue = selectedUser?.id ?? filterUser;
   const hasQuarterlyEvidence = textFilters.targetTable === 'buildings' && /^[0-9a-f-]{36}$/i.test(textFilters.targetId);
@@ -434,7 +602,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
   return <section ref={workspace} className={styles.workspace} aria-label="审计中心" data-audit-scroll>
     <div className={styles.content}>
       <header className={styles.header}>
-        <div className={styles.titleRow}><h2>审计中心</h2>
+        <div className={styles.titleRow}><h1>审计中心</h1>
           <div className={styles.titleActions}>
             {lastUpdated && showLogs && <small>更新于 {lastUpdated}</small>}
             {showLogs && <button type="button" className={`${styles.control} ${styles.mobileToggle}`}
@@ -443,60 +611,80 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
             {view !== 'ai' && <button type="button" className={styles.control} onClick={refresh}><RefreshCw size={16} aria-hidden="true" />刷新</button>}
           </div>
         </div>
-        <HealthOverview health={health} error={healthError} onDrill={onDrill} />
+        <HealthOverview health={health} error={isHealth ? '' : healthError} onDrill={onDrill} />
         <div className={styles.tabs} role="tablist" aria-label="审计视角">
-          {views.map((item, index) => <button key={item.id} id={`${id}-${item.id}`} type="button" role="tab"
-            tabIndex={view === item.id ? 0 : -1} aria-controls={`${id}-panel`} aria-selected={view === item.id}
-            onClick={() => switchView(item.id)} onKeyDown={event => switchOnKey(event, index)}>{item.label}</button>)}
+          {views.map((item, index) => {
+            const destination = switched(item.id);
+            return <a key={item.id} id={`${id}-${item.id}`} role="tab" href={auditHref(destination)} data-admin-navigation=""
+              tabIndex={view === item.id ? 0 : -1} aria-controls={`${id}-panel`} aria-selected={view === item.id}
+              onClick={event => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                if (item.id !== view) navigate(destination);
+              }} onKeyDown={event => switchOnKey(event, index)}>{item.label}</a>;
+          })}
         </div>
       </header>
 
       <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${view}`}>
-        {view === 'business' && <div className={styles.modes} role="group" aria-label="业务操作分类">
+        {view === 'business' && <div className={`${styles.modes} ${styles.businessModes}`} role="group" aria-label="业务操作分类">
           {businessModes.map(mode => <button type="button" key={mode.id} aria-pressed={businessMode === mode.id}
-            onClick={() => { setBusinessMode(mode.id); setIncludeHistory(false); setDrill(null); setFilterAction(''); }}>{mode.label}</button>)}
+            onClick={() => {
+              if (businessMode !== mode.id || includeHistory || drill) navigate({ ...route, businessMode: mode.id, includeHistory: false, drill: null, filterAction: '' });
+            }}>{mode.label}</button>)}
         </div>}
         {view === 'people' && <div className={styles.modes} role="group" aria-label="人员审计分类">
-          <button type="button" aria-pressed={peopleMode === 'auth'} onClick={() => { setPeopleMode('auth'); setDrill(null); }}>登录记录</button>
-          <button type="button" aria-pressed={peopleMode === 'changes'} onClick={() => { setPeopleMode('changes'); setAuthDrillFrom(''); }}>账号与权限变更</button>
+          <button type="button" aria-pressed={peopleMode === 'auth'} onClick={() => { if (!isAuth) navigate({ ...route, ...clearFilters, peopleMode: 'auth', filterUser, timeRange, excludeAdmins }); }}>登录记录</button>
+          <button type="button" aria-pressed={peopleMode === 'changes'} onClick={() => { if (isAuth) navigate({ ...route, peopleMode: 'changes', authDrillFrom: '' }); }}>账号与权限变更</button>
         </div>}
         {view === 'activity' && <div className={styles.modes} role="group" aria-label="轨迹与健康分类">
-          <button type="button" aria-pressed={activityMode === 'trail'} onClick={() => { setActivityMode('trail'); setPendingOnly(false); }}>访问轨迹</button>
-          <button type="button" aria-pressed={activityMode === 'health'} onClick={() => { setActivityMode('health'); setPendingOnly(false); }}>系统健康与保留策略</button>
+          <button type="button" aria-pressed={activityMode === 'trail'} onClick={() => { if (isHealth) navigate({ ...route, ...clearFilters, activityMode: 'trail' }); }}>访问轨迹</button>
+          <button type="button" aria-pressed={activityMode === 'health'} onClick={() => { if (!isHealth || pendingOnly) navigate({ ...route, ...clearFilters, activityMode: 'health' }); }}>系统健康与保留策略</button>
         </div>}
 
         {view === 'ai' && (isDemo === false ? <AiAuditWorkspace embedded initialActorId={filterUser === 'ALL' ? undefined : selectedUser?.id || filterUser} />
           : isDemo && <p role="status" className={styles.empty}>退出模拟后可查看 AI 使用审计。</p>)}
-        {isAuth && isDemo !== null && <AuthAuditLogPanel key={authDrillFrom ? authDrillVersion : 'auth'} userOptions={userOptions} isDemo={isDemo}
-          refreshNonce={nonce} initialUserId={selectedUser?.id ?? (filterUser === 'ALL' ? undefined : filterUser)}
-          failedLoginFrom={authDrillFrom} onPerson={showPerson} />}
+        {directoryError && (showLogs || isAuth || view === 'stacking') && <div role="alert" className={styles.error}>
+          <span>用户目录暂时无法加载。{view === 'stacking' ? '可使用人员编号查询。' : '「排除管理员」已停用，当前记录可能包含管理员操作。'}</span>
+          <button type="button" className={styles.control} onClick={refresh}>重试读取目录</button>
+        </div>}
+        {isAuth && isDemo !== null && !waitingForDirectory && <AuthAuditLogPanel userOptions={userOptions} isDemo={isDemo}
+          refreshNonce={nonce} directoryReady={directoryReady}
+          filters={{ filterUser: selectedUser?.id ?? filterUser, timeRange, authDrillFrom, excludeAdmins }}
+          onChange={change} onPerson={showPerson} />}
         {isHealth && (isDemo ? <p role="status" className={styles.empty}>退出模拟后可查看系统健康。</p>
-          : <AuditHealthPanel health={health} error={healthError} refresh={refreshHealth} pendingOnly={pendingOnly} onShowComplete={() => setPendingOnly(false)} />)}
+          : <AuditHealthPanel key={nonce} health={health} error={healthError} refresh={refreshHealth} pendingOnly={pendingOnly}
+              onShowComplete={() => navigate({ ...route, pendingOnly: false })} />)}
+        {view === 'stacking' && !waitingForDirectory && (isDemo === false ? <StackingExportHistory
+          userOptions={userOptions} refreshNonce={nonce}
+          query={{ buildingId: route.stackingId, userId: filterUser === 'ALL' ? '' : filterUser, source: route.stackingSource }}
+          onChange={next => change({ stackingId: next.buildingId, stackingSource: next.source, filterUser: next.userId || 'ALL' })} />
+          : isDemo && <p role="status" className={styles.empty}>退出模拟后可查看叠楼导出历史。</p>)}
 
         {showLogs && <>
           <section className={styles.filters} aria-label="筛选记录" id={`${id}-main-filters`} data-mobile-collapsed={!mobileFiltersOpen || undefined}>
             <div className={styles.filterTop}>
               <div className={styles.modes} role="group" aria-label="时间范围">
                 {timeOptions.map(option => <button type="button" key={option.id} aria-pressed={!drill && !textDraft.from && !textDraft.to && timeRange === option.id}
-                  onClick={() => { setTimeRange(option.id); setDrill(null); setTextDraft(value => ({ ...value, from: '', to: '' })); setTextFilters(value => ({ ...value, from: '', to: '' })); }}>{option.label}</button>)}
+                  onClick={() => setRange(option.id)}>{option.label}</button>)}
               </div>
               <div className={styles.quick}>
-                <button type="button" aria-pressed={Boolean(excludedAuditIds)} className={styles.control} disabled={filterUser !== 'ALL'} onClick={() => setExcludeAdmins(value => !value)}>排除管理员</button>
-                <button type="button" aria-pressed={codexExcluded} className={styles.control} disabled={filterUser !== 'ALL'} onClick={() => setExcludeCodex(value => !value)}>排除 Codex</button>
-                <button type="button" aria-pressed={highRiskOnly} className={styles.control} onClick={() => setHighRiskOnly(value => !value)}>仅看高风险</button>
+                <button type="button" aria-pressed={Boolean(excludedAuditIds)} className={styles.control} disabled={!directoryReady || filterUser !== 'ALL'} onClick={() => change({ excludeAdmins: !excludeAdmins })}>排除管理员</button>
+                <button type="button" aria-pressed={codexExcluded} className={styles.control} disabled={filterUser !== 'ALL'} onClick={() => change({ excludeCodex: !excludeCodex })}>排除 Codex</button>
+                <button type="button" aria-pressed={highRiskOnly} className={styles.control} onClick={() => change({ highRiskOnly: !highRiskOnly })}>仅看高风险</button>
               </div>
             </div>
             <div className={styles.fieldGrid}>
-              <label>操作人<select value={selectedValue} onChange={event => setFilterUser(event.target.value)}>
+              <label>操作人<select value={selectedValue} onChange={event => change({ filterUser: event.target.value, excludeAdmins: false })}>
                 <option value="ALL">全部人员</option>
                 {filterUser !== 'ALL' && !selectedUser && <option value={filterUser}>已指定人员</option>}
                 {userOptions.map((option, index) => <option key={option.id} value={option.id}>{isDemo !== false ? `人员 ${index + 1}` : option.name}{option.role === 'admin' ? '（管理员）' : ''}</option>)}
               </select></label>
-              <label>所属模块<select value={filterModule} onChange={event => setFilterModule(event.target.value)}>
+              <label>所属模块<select value={filterModule} onChange={event => change({ filterModule: event.target.value })}>
                 <option value="">全部模块</option>
                 {Object.entries(AUDIT_MODULE_NAMES).filter(([key]) => key !== 'intelligence').map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select></label>
-              <label>操作类型<select value={effectiveAction} onChange={event => setFilterAction(event.target.value)}>
+              <label>操作类型<select value={effectiveAction} onChange={event => change({ filterAction: event.target.value })}>
                 <option value="">全部操作</option>
                 {actionOptions.map(action => <option key={action} value={action}>{getLogBadgeStyle(action).label}</option>)}
               </select></label>
@@ -509,18 +697,18 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
                   <label>IP 地址<input {...textInput('ip')} placeholder="搜索 IP" /></label>
                   <label>设备标识<input {...textInput('device')} placeholder="Device ID" /></label>
                   <label>完整会话编号<input {...textInput('session')} placeholder="完整 Session UUID" /></label>
-                  <label>设备类型<select value={deviceType} onChange={event => setDeviceType(event.target.value as AuditFilters['deviceType'])}>
+                  <label>设备类型<select value={deviceType} onChange={event => change({ deviceType: event.target.value as AuditFilters['deviceType'] })}>
                     <option value="">全部设备</option><option value="desktop">桌面</option><option value="mobile">手机</option><option value="tablet">平板</option><option value="unknown">未知设备</option>
                   </select></label>
                   <label>数据表<input {...textInput('targetTable')} /></label>
                   <label>对象编号<input {...textInput('targetId')} /></label>
                   <label>操作或请求编号<input {...textInput('operationId')} /></label>
-                  <label>开始时间<input type="datetime-local" {...textInput('from')} /></label>
-                  <label>结束时间<input type="datetime-local" {...textInput('to')} /></label>
-                  <label>事件级别<select value={tier} onChange={event => setTier(event.target.value as AuditFilters['tier'])}>
+                  <label>开始时间（北京）<input type="datetime-local" {...textInput('from')} /></label>
+                  <label>结束时间（北京）<input type="datetime-local" {...textInput('to')} /></label>
+                  <label>事件级别<select value={tier} onChange={event => change({ tier: event.target.value as AuditFilters['tier'] })}>
                     <option value="">全部级别</option><option value="A">关键</option><option value="B">常规</option>
                   </select></label>
-                  <label>操作结果<select value={outcome} onChange={event => setOutcome(event.target.value as AuditFilters['outcome'])}>
+                  <label>操作结果<select value={outcome} onChange={event => change({ outcome: event.target.value as AuditFilters['outcome'] })}>
                     <option value="">全部结果</option><option value="success">已确认成功</option><option value="partial">部分完成</option>
                     <option value="failed">失败</option><option value="denied">拒绝</option><option value="observed">界面记录</option>
                   </select></label>
@@ -528,7 +716,7 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
                     <option value="csv">CSV</option><option value="xlsx">Excel</option><option value="json">JSON</option>
                   </select></label>
                 </div>
-                <button type="button" className={styles.control} disabled={exporting || textPending || isDemo !== false}
+                <button type="button" className={styles.control} disabled={exporting || textPending || waitingForDirectory || !!loadError || isDemo !== false}
                   onClick={() => void exportLogs()}>导出当前筛选（最多 500 条）</button>
                 {exportStatus && <p role="status" className={styles.exportStatus}>{exportStatus}</p>}
               </details>
@@ -536,16 +724,17 @@ export function AuditLogPage({ initialView, initialUserId }: { initialView?: str
             </div>
           </section>
 
-          {view === 'files' && isDemo === false && <details className={styles.extra}><summary>叠楼图导出历史</summary><StackingExportHistory /></details>}
           {hasQuarterlyEvidence && isDemo === false && <AuditQuarterlyEvidence key={textFilters.targetId} buildingId={textFilters.targetId} />}
-          {directoryError && <p role="alert" className={styles.error}>用户目录暂时无法加载。已有记录仍显示当时的操作人。</p>}
           <section aria-label="操作记录" aria-busy={loading} className={styles.results}>
             <div className={styles.resultCount} role="status">
-              {drill && <span className={styles.drillLabel}>{drill.label}</span>}
-              {textPending ? '正在更新筛选…' : loading || isDemo === null ? '正在读取记录…' : `${page * PAGE_SIZE + logs.length}${hasNext ? '+' : ''} 条`}
+              {drill && <span className={styles.drillLabel}>{drill.label} · 近 {drill.minutes === 15 ? '15 分钟' : '24 小时'}</span>}
+              {view === 'business' && includeHistory && <span>含历史访问记录</span>}
+              {textPending ? '正在更新筛选…' : loading || isDemo === null ? '正在读取记录…' : !loadError && `${page * PAGE_SIZE + logs.length}${hasNext ? '+' : ''} 条`}
             </div>
             <div className={styles.columnHeaders} aria-hidden="true"><span>操作内容</span><span>操作人</span><span>对象</span><span>时间</span><span>结果</span></div>
-            {!loading && loadError && <p role="alert" className={styles.empty}>{loadError}</p>}
+            {!loading && loadError && <div role="alert" className={styles.error}>{loadError}
+              <button type="button" className={styles.control} onClick={() => void fetchLogs(0)}>重试读取</button>
+            </div>}
             {!loading && !loadError && logs.length === 0 && <p className={styles.empty}>没有符合条件的日志</p>}
             {!loading && isDemo !== null && logs.map(log => <AuditLogRecord key={log.id}
               record={{ ...log, target_name:log.target_name || (log.action_type==='USER_OFFBOARDED_AND_RELEASED' ? userNames.get(log.target_id??'') : undefined), user_name: userNames.get(log.user_id) }} isDemo={isDemo} onPerson={showPerson} onObject={showObject} />)}

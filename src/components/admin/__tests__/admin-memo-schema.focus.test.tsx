@@ -54,3 +54,20 @@ it('keeps schema search and its caret while a corrected table name becomes selec
   expect(input.selectionStart).toBe(6);
   expect(screen.getByRole('button', { name: /楼宇基础信息/ })).toBeInTheDocument();
 });
+
+it('loads the matching table and scrolls to the field without stealing the search focus', async () => {
+  const original = HTMLElement.prototype.scrollIntoView;
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  try {
+    render(<SchemaMap />);
+    const input = screen.getByLabelText('搜索表名或字段');
+    input.focus();
+    fireEvent.change(input, { target: { value: ' VACANCY_RATE ' } });
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    const match = screen.getByRole('region', { name: '表详情' }).querySelector('[data-field-match]');
+    expect(match).toHaveTextContent('vacancy_rate');
+    expect(scroll.mock.instances).toContain(match);
+    expect(input).toHaveFocus();
+  } finally { HTMLElement.prototype.scrollIntoView = original; }
+});

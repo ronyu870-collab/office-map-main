@@ -4,7 +4,59 @@
  */
 import type { ColDef as AgColDef } from 'ag-grid-community'
 import type { ColDef, TableConfig, DictBundle } from '../types'
-import { tagNames } from './recordModel'
+import { tagNames, type GridRecord } from './recordModel'
+
+// Core columns are a view preference. Hidden schema fields, imports and full records stay separate.
+const CORE_FIELDS: Record<string, string[]> = {
+  building_brochure_data: ['building_id', 'district', 'submarket', 'grade', 'completion_date', 'gfa_office', 'standard_floor_area', 'property_management'],
+  project_ledger: ['name', 'source_type', 'data_period', 'submarket', 'grade', 'net_effective_rent', 'vacant_area', 'vacancy_rate'],
+  building_metrics: ['building_id', 'record_year', 'record_quarter', 'total_area', 'is_locked', 'net_effective_rent', 'vacant_area', 'vacancy_rate'],
+  quarterly_submissions: ['building_id', 'user_name', 'record_year', 'record_quarter', 'total_area', 'net_effective_rent', 'vacant_area', 'vacancy_rate'],
+}
+
+export function coreFields(config: TableConfig) {
+  const available = config.cols.filter(col => !col.hidden)
+  const preferred = CORE_FIELDS[config.table]
+  const core = available.filter(col => col.pinned || preferred?.includes(col.key))
+  return (preferred && core.length >= 6 ? core : available).map(col => col.key)
+}
+
+// Keep ratios in the edit buffer, recovery and write payload. Submissions already store percentage points.
+export function usesVacancyRatio(config: TableConfig) {
+  return config.cols.some(col => col.key === 'vacancy_rate' && col.suffix === '%')
+}
+
+export function vacancyForDisplay(value: unknown, ratio: boolean) {
+  if (value == null || value === '') return null
+  const number = Number(value)
+  if (!Number.isFinite(number)) return null
+  return ratio ? Number((number * 100).toPrecision(15)) : number
+}
+
+export function vacancyForStorage(value: unknown, ratio: boolean) {
+  if (value == null || value === '') return null
+  return ratio ? Number(value) / 100 : Number(value)
+}
+
+export function percentFieldConfig(config: TableConfig): TableConfig {
+  if (!config.cols.some(col => col.key === 'vacancy_rate')) return config
+  return { ...config, cols: config.cols.map(col => col.key === 'vacancy_rate'
+    ? { ...col, label: '空置率（%）', suffix: undefined }
+    : col) }
+}
+
+export function percentRecord(row: GridRecord, ratio: boolean): GridRecord {
+  if (!ratio || row.vacancy_rate == null || row.vacancy_rate === '') return row
+  return { ...row, vacancy_rate: vacancyForDisplay(row.vacancy_rate, ratio) }
+}
+
+export function storageRecord(row: GridRecord, previous: GridRecord, ratio: boolean): GridRecord {
+  if (!ratio || !('vacancy_rate' in row)) return row
+  // Changing an unrelated field must not round an existing high-precision database value.
+  const previousPercent = vacancyForDisplay(previous.vacancy_rate, ratio)
+  return { ...row, vacancy_rate: previousPercent === row.vacancy_rate
+    ? previous.vacancy_rate : vacancyForStorage(row.vacancy_rate, ratio) }
+}
 
 // Tailwind w-XX → px 查找表
 const WIDTH_MAP: Record<string, number> = {
@@ -46,9 +98,8 @@ function defaultWidth(col: ColDef): number {
 export function buildActionColDef(config: TableConfig): AgColDef {
   const hasHistory = !!config.supportsHistory
   const hasSpecial = !!(config.specialActions && config.specialActions.length > 0)
-  const btnCount = 2 + (hasHistory ? 1 : 0) + (hasSpecial ? config.specialActions!.length : 0)
-  // 每个按钮约60px宽，加上图标和间距
-  const w = Math.max(btnCount * 65 + 20, 130)
+  const editable = config.cols.some(col => !col.readOnly && !col.sourceKey)
+  const w = editable ? 202 + (hasHistory ? 64 : 0) + (hasSpecial ? config.specialActions!.length * 92 : 0) : 84
 
   return {
     colId: '__actions',
@@ -56,12 +107,12 @@ export function buildActionColDef(config: TableConfig): AgColDef {
     field: '__actions',
     pinned: 'right',
     width: w,
-    minWidth: 120,
+    minWidth: w,
     sortable: false,
     filter: false,
     editable: false,
     resizable: false,
-    cellRenderer: 'ActionCellRenderer',
+    cellRenderer: 'GridActions',
     headerClass: 'text-center',
   }
 }
@@ -92,14 +143,14 @@ export function buildCheckboxColDef(): AgColDef {
  * @param cols 项目列定义
  * @param config 表配置（用于操作列）
  * @param dicts 字典包（用于 FK 列的 editorParams）
- * @param statsEnabled 是否启用统计模式（启用时添加 checkbox 列）
+ * @param visibleFields 当前显示的字段，仅影响数据表，不影响导出和编辑。
  * @returns AG Grid 列定义数组（含操作列）
  */
 export function buildAgColumnDefs(
   cols: ColDef[],
   config: TableConfig,
   dicts: DictBundle,
-  statsEnabled?: boolean,
+  visibleFields: ReadonlySet<string> = new Set(coreFields(config)),
 ): AgColDef[] {
   const agCols: AgColDef[] = []
 
@@ -114,24 +165,22 @@ export function buildAgColumnDefs(
       headerName: col.label,
       headerTooltip: col.label, // 鼠标悬停显示完整表头
       width: parseWidth(col.width) ?? defaultWidth(col),
-      minWidth: 100,
+      minWidth: Math.max(100, Math.min(180, col.label.length * 14 + 52)),
       sortable: col.type !== 'textarea' && col.type !== 'jsonb',
       editable: !col.readOnly,
-      hide: false,
+      hide: !col.pinned && !visibleFields.has(col.key),
       pinned: col.pinned,
+      lockPinned: !!col.pinned,
     }
 
     // sourceKey: 虚拟列，用 valueGetter 从源字段取值，强制不可编辑
     if (col.sourceKey) {
       agCol.editable = false
-      agCol.valueGetter = (params: any) => {
+      agCol.valueGetter = params => {
         const row = params.data
         return row ? row[col.sourceKey!] : undefined
       }
     }
-
-    // 不自动pin列，让用户自己滚动查看
-    // 只有ID列可以考虑pin
 
     // 外键列
     if (col.foreignKey) {
@@ -144,14 +193,21 @@ export function buildAgColumnDefs(
           options: dicts[col.foreignKey] ?? {},
         }
       }
-      // FK 列的筛选
+      // The displayed building name (including virtual columns) is the filter and sort value.
       agCol.filter = 'agTextColumnFilter'
+      const lookup = (value: unknown) => dicts[col.foreignKey!]?.[String(value)] ?? String(value ?? '')
+      agCol.filterValueGetter = ({ data }) => lookup(data?.[col.sourceKey ?? col.key])
+      agCol.comparator = (left, right) => lookup(left).localeCompare(lookup(right), 'zh-CN')
     }
     // displayMap 列
     else if (col.displayMap) {
       agCol.cellRenderer = 'DisplayMapRenderer'
       agCol.cellRendererParams = { displayMap: col.displayMap }
       agCol.filter = 'agTextColumnFilter'
+      agCol.filterValueGetter = ({ data }) => {
+        const value = data?.[col.sourceKey ?? col.key]
+        return col.displayMap![String(value)] ?? value
+      }
     }
     // 脱敏列（非 FK 场景）
     else if (col.masked) {
@@ -187,7 +243,25 @@ export function buildAgColumnDefs(
         noThousandSeparator: col.noThousandSeparator,
       }
       agCol.filter = 'agNumberColumnFilter'
-      agCol.cellClass = 'text-right'
+      agCol.cellClass = 'ag-right-aligned-cell tabular-nums'
+      agCol.headerClass = 'ag-right-aligned-header'
+      if (col.key === 'vacancy_rate') {
+        const ratio = col.suffix === '%'
+        agCol.headerName = agCol.headerTooltip = '空置率（%）'
+        agCol.minWidth = 130
+        agCol.cellDataType = 'number'
+        agCol.cellEditor = 'agNumberCellEditor'
+        agCol.cellEditorParams = { min: 0, max: 100, step: 'any' }
+        agCol.valueGetter = ({ data }) => vacancyForDisplay(data?.[col.key], ratio)
+        agCol.valueSetter = ({ data, newValue }) => {
+          if (!data || vacancyForDisplay(data[col.key], ratio) === newValue) return false
+          data[col.key] = vacancyForStorage(newValue, ratio)
+          return true
+        }
+        agCol.cellRenderer = undefined
+        agCol.cellRendererParams = undefined
+        agCol.valueFormatter = ({ value }) => value == null ? '—' : Number(value).toFixed(col.decimals ?? 1) + '%'
+      }
     }
     // 日期列
     else if (col.type === 'date') {
@@ -221,10 +295,8 @@ export function buildAgColumnDefs(
     agCols.push(agCol)
   }
 
-  // 添加操作列（全只读表不显示）
-  if (cols.some(c => !c.readOnly)) {
-    agCols.push(buildActionColDef(config))
-  }
+  // Read-only ledgers still need a detail entry for non-core fields.
+  agCols.push(buildActionColDef(config))
 
   return agCols
 }

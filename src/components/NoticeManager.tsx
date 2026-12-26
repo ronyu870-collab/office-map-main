@@ -6,7 +6,10 @@ import { getActiveNoticeContent, getActiveNoticeSummaries, MAX_ACTIVE_NOTICES, t
 import { publishNotice, deactivateNotice } from '@/src/services/adminApi';
 import type { NoticeSummary } from '@/src/services/apiClient';
 import { MaskedText } from '@/src/components/demo';
-import { Button } from '@/src/components/ui';
+import { Button, Dialog } from '@/src/components/ui';
+import { businessError } from '@/src/components/ui/businessError';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
+import { supabase } from '@/src/services/supabaseClient';
 import { useAdminEditProtection } from '@/src/components/admin/AdminEditProtection';
 import { readNoticeDrafts, writeNoticeDrafts } from '@/src/components/admin/noticeDraftStorage';
 
@@ -18,6 +21,105 @@ interface Props {
 }
 
 const noticeSlots = (texts: string[] = []) => Array.from({ length: MAX_ACTIVE_NOTICES }, (_, id) => ({ id, text: texts[id] ?? '' }));
+
+type EditingNotice = { notice: NoticeSummary; content?: string; dirty?: boolean };
+const abandonEdit = '公告正文已修改，放弃后首页仍显示原内容。确定放弃吗？';
+
+function EditNoticeDialog({ editing, adminEmail, onClose, onSaved, onConflict, lockRef, onDirtyChange }: {
+  lockRef: React.RefObject<boolean>;
+  onDirtyChange: (dirty: boolean) => void;
+  editing: EditingNotice;
+  adminEmail: string;
+  onClose: () => void;
+  onSaved: (notice: NoticeSummary) => void;
+  onConflict: () => void;
+}) {
+  const { notice, content, dirty = false } = editing;
+  const [original, setOriginal] = React.useState(content);
+  const [text, setText] = React.useState(content ?? '');
+  const [readError, setReadError] = React.useState(false);
+  const [retry, setRetry] = React.useState(0);
+  const [error, setError] = React.useState('');
+  const [conflict, setConflict] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const { confirmDiscard } = useAdminEditProtection();
+  const field = React.useRef<HTMLTextAreaElement>(null);
+  const errorId = React.useId();
+
+  React.useEffect(() => {
+    // The list contains a preview. Never edit or publish a truncated body.
+    if (original !== undefined) {
+      field.current?.focus();
+      return;
+    }
+    const request = new AbortController();
+    void getActiveNoticeContent(notice.id, request.signal).then(full => {
+      if (request.signal.aborted) return;
+      setOriginal(full);
+      setText(full);
+    }).catch(() => { if (!request.signal.aborted) setReadError(true); });
+    return () => request.abort();
+  }, [notice.id, original, retry]);
+
+  const close = async () => {
+    if (!lockRef.current && (!dirty || await confirmDiscard(abandonEdit))) onClose();
+  };
+
+  async function save() {
+    const next = text.trim();
+    if (!dirty || !next || lockRef.current || conflict) return;
+    lockRef.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      // Match the version the editor actually opened, including active status.
+      // Updating the same row keeps its id and works at the three-notice limit.
+      const { data, error } = await supabase.from('notices')
+        .update({ content: next, updated_by: adminEmail, updated_at: new Date().toISOString() })
+        .eq('id', notice.id).eq('is_active', true).eq('updated_at', notice.updated_at)
+        .select('id,content,updated_at,updated_by').maybeSingle();
+      if (error) throw error;
+      if (!data || data.id !== notice.id) {
+        setConflict(true);
+        setError('公告已被修改或下架。请先复制当前正文，再关闭窗口核对最新内容。');
+        onConflict();
+        return;
+      }
+      logAction(adminEmail, 'UPDATE_NOTICE', { id: notice.id, content: next.slice(0, 50) });
+      onSaved(toNoticeSummary(data));
+    } catch (cause) {
+      setError(businessError(cause, '公告暂时无法保存，已保留修改，请重试。'));
+    } finally {
+      lockRef.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <Dialog open title="编辑已发布公告" size="md" dismissible={!saving}
+    onOpenChange={open => { if (!open) void close(); }} footer={<>
+      <Button variant="secondary" onClick={() => void close()} disabled={saving}>取消</Button>
+      <Button onClick={() => void save()} disabled={!dirty || !text.trim() || conflict} loading={saving} loadingLabel="保存中…">保存并更新首页</Button>
+    </>}>
+    {original === undefined ? readError
+      ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-rose-800">正文暂时无法读取
+        <Button variant="secondary" onClick={() => { setReadError(false); setRetry(count => count + 1); }}>重试读取正文</Button>
+      </div>
+      : <p role="status" className="text-sm">正在读取正文…</p> : <>
+      <label className="grid gap-2 text-sm text-[var(--cd-color-text-primary)]">公告正文
+        <textarea ref={field} value={text} rows={6} onChange={event => {
+          const next = event.target.value;
+          const modified = next.trim() !== original.trim();
+          if (modified !== dirty) onDirtyChange(modified);
+          setText(next);
+          if (!conflict) setError('');
+        }}
+          disabled={saving} aria-invalid={!text.trim() || !!error} aria-describedby={error || !text.trim() ? errorId : undefined}
+          className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border-strong)] bg-[var(--cd-color-surface)] px-3 py-2 text-base sm:text-sm" />
+      </label>
+      {(error || !text.trim()) && <p id={errorId} role="alert" className="mt-2 text-sm text-rose-800">{error || '公告正文不能为空。'}</p>}
+    </>}
+  </Dialog>;
+}
 
 export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   const [notices, setNotices] = React.useState<NoticeSummary[] | null>(null);
@@ -33,11 +135,16 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   const mounted = React.useRef(false);
   const toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [deleting, setDeleting] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<NoticeSummary | null>(null);
+  const [deleteError, setDeleteError] = React.useState('');
+  const [editing, setEditing] = React.useState<EditingNotice | null>(null);
   const [saving, setSaving] = React.useState<number | null>(null);
-  const [toast, setToast] = React.useState<{ msg: string; ok: boolean } | null>(null);
-  const { register } = useAdminEditProtection();
+  const [toast, setToast] = React.useState<{ msg: string; ok: boolean; draftId?: number } | null>(null);
+  const { register, confirmDiscard } = useAdminEditProtection();
   const draftGuard = React.useRef(Symbol('notice-drafts'));
-  const dirty = drafts.some(draft => draft.text.length > 0);
+  const emptySlots = notices ? Math.max(0, MAX_ACTIVE_NOTICES - notices.length) : 0;
+  const dirty = drafts.slice(0, emptySlots).some(draft => draft.text.trim());
+  const hiddenDrafts = drafts.slice(emptySlots).filter(draft => draft.text.trim()).length;
 
   const updateDrafts = React.useCallback((next: typeof drafts) => {
     latestDrafts.current = next;
@@ -46,27 +153,28 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   }, [draftStorageKey]);
 
   React.useEffect(() => {
-    if (!dirty) return;
-    const unregister = register(draftGuard.current, async () => {
-      if (!latestDrafts.current.some(draft => draft.text.length > 0)) return true;
-      if (mutationInFlight.current || !window.confirm('还有未发布的公告草稿。要放弃草稿并离开吗？')) return false;
-      updateDrafts(latestDrafts.current.map(draft => ({ ...draft, text: '' })));
+    // A visible draft and an open editor leave together. Do not discard either
+    // of them while a separate confirmation could still prevent navigation.
+    if (!dirty && !editing?.dirty) return;
+    return register(draftGuard.current, async () => {
+      if (mutationInFlight.current) return false;
+      const hasDrafts = latestDrafts.current.slice(0, emptySlots).some(draft => draft.text.trim());
+      if (!hasDrafts && !editing?.dirty) return true;
+      const message = !hasDrafts ? abandonEdit : editing?.dirty
+        ? '离开会同时放弃公告正文修改和未发布的公告草稿。确定离开吗？'
+        : '还有未发布的公告草稿。确定放弃当前草稿并离开吗？';
+      if (!await confirmDiscard(message)) return false;
+      if (hasDrafts) updateDrafts(latestDrafts.current.map((draft, index) => index < emptySlots ? { ...draft, text: '' } : draft));
+      if (editing?.dirty) setEditing(null);
       return true;
     });
-    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!latestDrafts.current.some(draft => draft.text.length > 0)) return;
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warnBeforeUnload);
-    return () => { unregister(); window.removeEventListener('beforeunload', warnBeforeUnload); };
-  }, [dirty, register, updateDrafts]);
+  }, [dirty, editing?.dirty, register, confirmDiscard, updateDrafts, emptySlots]);
 
-  const showToast = (msg: string, ok = true) => {
+  const showToast = (msg: string, ok = true, draftId?: number) => {
     if (!mounted.current) return;
     clearTimeout(toastTimer.current);
-    setToast({ msg, ok });
-    toastTimer.current = setTimeout(() => setToast(null), 3000);
+    setToast({ msg, ok, draftId });
+    if (ok) toastTimer.current = setTimeout(() => setToast(null), 4000);
   };
 
   const fetchNotices = React.useCallback(async () => {
@@ -96,8 +204,10 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
 
   React.useEffect(() => {
     mounted.current = true;
-    void fetchNotices();
+    let active = true;
+    queueMicrotask(() => { if (active) void fetchNotices(); });
     return () => {
+      active = false;
       mounted.current = false;
       listRequest.current?.abort();
       detailRequest.current?.controller.abort();
@@ -129,9 +239,9 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   const handlePublish = async (draftId: number) => {
     if (mutationInFlight.current || loading || listError || !notices) return;
     const content = drafts.find(draft => draft.id === draftId)?.text.trim();
-    if (!content) { showToast('公告内容不能为空', false); return; }
+    if (!content) { showToast('公告内容不能为空', false, draftId); return; }
     if (notices.length >= MAX_ACTIVE_NOTICES) {
-      showToast('已达到3条上限，请先删除一条再发布', false);
+      showToast('已有 3 条公告生效，请先删除一条再发布。', false);
       return;
     }
     mutationInFlight.current = true;
@@ -147,7 +257,8 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
       showToast('公告已发布');
       await fetchNotices();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '发布失败', false);
+      const failure = error instanceof Error ? error.message.replace(/^发布公告失败[：:]/, '') : error;
+      showToast(businessError(failure, '发布失败，草稿已保留，请重试。'), false, draftId);
     } finally {
       mutationInFlight.current = false;
       if (mounted.current) setSaving(null);
@@ -156,7 +267,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
 
   const handleDelete = async (notice: NoticeSummary) => {
     if (mutationInFlight.current || loading || listError) return;
-    if (!confirm(`确认删除这条公告？\n\n"${notice.contentPreview.slice(0, 40)}${notice.contentPreview.length > 40 ? '…' : ''}"`)) return;
+    setDeleteError('');
     mutationInFlight.current = true;
     setDeleting(true);
     try {
@@ -166,10 +277,12 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
       if (detailRequest.current?.id === notice.id) detailRequest.current.controller.abort();
       setDetail(current => current?.id === notice.id ? null : current);
       setNotices(current => current?.filter(row => row.id !== notice.id) ?? null);
+      setDeleteTarget(null);
       showToast('公告已删除');
       await fetchNotices();
     } catch (error) {
-      showToast(error instanceof Error ? error.message : '删除失败', false);
+      const failure = error instanceof Error ? error.message.replace(/^删除公告失败[：:]/, '') : error;
+      setDeleteError(businessError(failure, '删除失败，请重试。'));
     } finally {
       mutationInFlight.current = false;
       if (mounted.current) setDeleting(false);
@@ -179,23 +292,47 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
   const setDraft = (id: number, text: string) =>
     updateDrafts(latestDrafts.current.map(draft => draft.id === id ? { id, text } : draft));
 
-  const emptySlots = notices ? MAX_ACTIVE_NOTICES - notices.length : 0;
-  const actionsDisabled = saving !== null || deleting || loading || listError;
+  const actionsDisabled = saving !== null || deleting || loading || listError || !!editing || !!deleteTarget;
+  const openEditor = (notice: NoticeSummary) => {
+    if (actionsDisabled || mutationInFlight.current) return;
+    const content = notice.hasMore ? undefined : notice.contentPreview;
+    closeDetail();
+    setEditing({ notice, content });
+  };
+  const noticeSaved = (updated: NoticeSummary) => {
+    if (!mounted.current) return;
+    setNotices(rows => rows?.map(row => row.id === updated.id ? updated : row) ?? null);
+    setEditing(null);
+    showToast('公告已更新');
+    void fetchNotices();
+  };
 
   return (
-    <div className="relative space-y-4 w-full">
-      {toast && (
-        <div className={`fixed right-4 top-4 z-50 rounded-lg px-4 py-2.5 text-sm font-medium text-white shadow-lg ${toast.ok ? 'bg-emerald-600' : 'bg-red-600'}`}>
-          {toast.msg}
+    <div className="relative w-full space-y-4">
+      {editing && <EditNoticeDialog editing={editing} adminEmail={adminEmail} onClose={() => setEditing(null)}
+        lockRef={mutationInFlight} onDirtyChange={changed => setEditing({ ...editing, dirty: changed })}
+        onSaved={noticeSaved} onConflict={() => void fetchNotices()} />}
+      {deleteTarget && <Dialog open title="删除公告" size="sm" dismissible={!deleting}
+        onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}
+        footer={<>
+          <Button variant="secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>取消</Button>
+          <Button variant="danger" loading={deleting} loadingLabel="删除中…" onClick={() => void handleDelete(deleteTarget)}>确认删除</Button>
+        </>}>
+        <p className="text-sm">删除后，所有用户的首页将不再显示这条公告。</p>
+        <p className="mt-3 whitespace-pre-wrap text-sm text-[var(--cd-color-text-secondary)] [overflow-wrap:anywhere]">
+          {deleteTarget.contentPreview}{deleteTarget.hasMore ? '…' : ''}
+        </p>
+        {deleteError && <p role="alert" className="mt-2 text-sm text-rose-800">{deleteError}</p>}
+      </Dialog>}
+      {toast && toast.draftId == null && (
+        <div role={toast.ok ? 'status' : 'alert'}
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--cd-radius-md)] px-3 py-2 text-sm ${toast.ok ? 'bg-[var(--cd-color-success-soft)] text-[var(--cd-color-text-primary)]' : 'bg-rose-50 text-rose-800'}`}>
+          <span>{toast.msg}</span>
+          {!toast.ok && <Button size="sm" variant="ghost" onClick={() => setToast(null)}>关闭提示</Button>}
         </div>
       )}
-
-      {/* 标题栏 */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold text-zinc-800">首页公告</h2>
-          <p className="mt-0.5 text-sm text-zinc-600">最多同时发布 3 条公告，显示在所有用户主页底部</p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-[var(--cd-color-text-secondary)]">公告发布后，所有用户都能在首页查看。</p>
         {notices && <span className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium ${
           notices.length > 0
             ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
@@ -217,23 +354,22 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
         </div>
       ) : (
         <>
-          {/* ── 已生效的公告（只读，可删除） ── */}
+          {notices && hiddenDrafts > 0 && <p role="status" className="text-sm text-[var(--cd-color-text-secondary)]">
+            还有 {hiddenDrafts} 条草稿，腾出公告位置后可继续编辑。
+          </p>}
           {notices?.map((notice, i) => {
             const opened = detail?.id === notice.id ? detail : null;
             return (
               <div key={notice.id} className="rounded-[var(--cd-radius-lg)] border border-[color:rgb(0_62_126_/_0.15)] bg-[var(--cd-color-brand-soft)] p-4">
-                <div className="mb-2 flex items-center justify-between">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[var(--cd-color-brand)]">
                     公告 {i + 1} · 生效中
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(notice)}
-                    disabled={actionsDisabled}
-                    className="min-h-11 rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50 sm:min-h-8"
-                  >
-                    删除此条
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => openEditor(notice)} disabled={actionsDisabled}>编辑公告</Button>
+                    <Button variant="ghost" size="sm" className="text-[var(--cd-color-danger)]"
+                      onClick={() => { setDeleteError(''); setDeleteTarget(notice); }} disabled={actionsDisabled}>删除此条</Button>
+                  </div>
                 </div>
                 <div id={`notice-content-${notice.id}`}>
                   <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-800 [overflow-wrap:anywhere]">
@@ -248,14 +384,14 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                   )}
                 </div>
                 {notice.hasMore && (
-                  <Button variant="ghost" size="sm" className="mt-1 min-h-11 sm:min-h-8" aria-expanded={!!opened} aria-controls={`notice-content-${notice.id}`}
+                  <Button variant="ghost" size="sm" className="mt-1 min-h-11 sm:min-h-8 pointer-coarse:min-h-11" aria-expanded={!!opened} aria-controls={`notice-content-${notice.id}`}
                     aria-label={opened ? `收起公告 ${i + 1} 正文` : `查看公告 ${i + 1} 全文`}
                     onClick={() => opened ? closeDetail() : void openDetail(notice.id)}>
                     {opened ? '收起正文' : '查看全文'}
                   </Button>
                 )}
-                <p className="mt-2 text-xs text-zinc-600">
-                  由 <MaskedText>{notice.updated_by}</MaskedText> 发布于 {new Date(notice.updated_at).toLocaleString('zh-CN', { hour12: false })}
+                <p className="mt-2 text-xs text-zinc-600 [overflow-wrap:anywhere]">
+                  由 <MaskedText>{notice.updated_by}</MaskedText> 更新于 <time dateTime={notice.updated_at}>{formatBeijingTime(notice.updated_at)}</time>（北京时间）
                 </p>
               </div>
             );
@@ -266,7 +402,7 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
             return (
               <div key={draft.id} className="rounded-lg border border-dashed border-zinc-300 bg-white p-4">
                 <p className="mb-2 text-xs font-semibold text-zinc-500">
-                  空槽 · 可新增公告
+                  新公告草稿
                 </p>
                 <textarea
                   aria-label={`公告草稿 ${index + 1}`}
@@ -274,20 +410,24 @@ export function NoticeManager({ adminEmail, draftStorageKey = null }: Props) {
                   disabled={saving === draft.id}
                   onChange={e => setDraft(draft.id, e.target.value)}
                   rows={3}
-                  placeholder="输入公告内容后点击发布，例如：本周五下午3点系统将进行例行维护，请提前保存数据。"
-                  className="w-full resize-none rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-sm text-[var(--cd-color-text-primary)] outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
+                  placeholder="输入公告内容"
+                  className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2 text-base sm:text-sm text-[var(--cd-color-text-primary)] outline-none transition-colors focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]"
                 />
                 <div className="mt-2 flex items-center gap-2">
                   <Button
                     size="sm"
-                    className="min-h-11 sm:min-h-8"
+                    className="min-h-11 sm:min-h-8 pointer-coarse:min-h-11"
                     onClick={() => handlePublish(draft.id)}
                     disabled={actionsDisabled || !draft.text.trim()}
                   >
                     {saving === draft.id ? '发布中...' : '发布公告'}
                   </Button>
-                  <span className="ml-auto text-xs text-zinc-600">{draft.text.length} 字</span>
+                  <span className="ml-auto text-xs text-zinc-600">{Array.from(draft.text).length} 字</span>
                 </div>
+                {toast?.draftId === draft.id && <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm text-rose-800">
+                  <span>{toast.msg}</span>
+                  <Button size="sm" variant="ghost" onClick={() => setToast(null)}>关闭提示</Button>
+                </div>}
               </div>
             );
           })}

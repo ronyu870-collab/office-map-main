@@ -35,7 +35,8 @@ describe('Home collaboration structural contract', () => {
     expect(communication).toContain('safe-area-inset-bottom');
     expect(layout).toContain('viewportFit: "cover"');
 
-    expect(notice).toContain("BEIJING_TIME_ZONE = 'Asia/Shanghai'");
+    expect(notice).toContain('formatBeijingNoticeDate(notice.updated_at)');
+    expect(read('src/lib/time/beijingTime.ts')).toContain("BEIJING_TIME_ZONE = 'Asia/Shanghai'");
     expect(notice).toContain('whitespace-nowrap');
   });
 

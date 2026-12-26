@@ -87,9 +87,10 @@
 }
 
 .expand {
-  min-height: 36px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 4px 6px;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   color: #003e7e;
   text-underline-offset: 4px;

@@ -64,6 +64,7 @@
   --cd-header-height: 54px;
   --cd-control-height-sm: 32px;
   --cd-control-height-md: 36px;
+  --cd-touch-size: 44px;
 
   --cd-shadow-sm: 0 1px 2px rgb(23 32 51 / 0.05);
   --cd-shadow-panel: 0 4px 12px rgb(23 32 51 / 0.07);
@@ -71,11 +72,24 @@
   --cd-shadow-overlay: 0 12px 32px rgb(23 32 51 / 0.16);
   --cd-shadow-drawer: 0 16px 40px rgb(23 32 51 / 0.16);
 
+  /* Ordinary content < navigation < blocking tasks < notices. Map overlays
+     retain their own entry above the map SDK controls. */
   --cd-z-dropdown: 30;
   --cd-z-sticky: 40;
+  --cd-z-impersonation: 41;
+  --cd-z-session: 42;
+  --cd-z-popover: 43;
+  --cd-z-backdrop: 45;
+  --cd-z-mobile-nav: 48;
   --cd-z-drawer: 50;
+  --cd-z-drawer-menu: 51;
+  --cd-z-modal-backdrop: 59;
   --cd-z-modal: 60;
+  --cd-z-modal-menu: 61;
+  --cd-z-modal-child: 62;
   --cd-z-toast: 70;
+  --cd-z-map-modal: 1100;
+  --cd-z-progress: 1200;
 
   --cd-motion-fast: 120ms;
   --cd-motion-normal: 180ms;

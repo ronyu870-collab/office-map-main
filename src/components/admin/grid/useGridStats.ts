@@ -1,25 +1,30 @@
 'use client'
 import { useState, useMemo, useCallback } from 'react'
-import { gridRowKey } from './recordModel'
+import { gridRowKey, type GridRecord } from './recordModel'
 import type { TableConfig } from '../types'
 
 /**
  * 统计模式 hook — 选中行的求和/加权平均/派生指标
  */
-export function useGridStats(config: TableConfig, filtered: any[]) {
+export function useGridStats(config: TableConfig, filtered: GridRecord[]) {
   const [statsEnabled, setStatsEnabled] = useState(false)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [selection, setSelectedIds] = useState<Set<string>>(new Set())
+  const visibleIds = useMemo(() => new Set(filtered.map(row => gridRowKey(config, row))), [filtered, config])
+  // AG Grid keeps hidden selections. Count, aggregate, and select only the current results.
+  const selectedIds = useMemo(() => {
+    const visible = new Set([...selection].filter(id => visibleIds.has(id)))
+    return visible.size === selection.size ? selection : visible
+  }, [selection, visibleIds])
+  if (selection !== selectedIds) setSelectedIds(selectedIds)
 
   const toggleStats = useCallback(() => {
-    setStatsEnabled(prev => {
-      if (prev) setSelectedIds(new Set())
-      return !prev
-    })
+    setSelectedIds(new Set())
+    setStatsEnabled(prev => !prev)
   }, [])
 
   const selectAll = useCallback(() => {
-    setSelectedIds(new Set(filtered.map(r => gridRowKey(config, r))))
-  }, [filtered, config])
+    setSelectedIds(new Set(visibleIds))
+  }, [visibleIds])
 
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set())
@@ -62,6 +67,7 @@ export function useGridStats(config: TableConfig, filtered: any[]) {
       let totalWeight = 0
       let weightedSum = 0
       for (const r of selected) {
+        if (r[valueCol] == null || r[valueCol] === '') continue
         const val = Number(r[valueCol])
         const weight = Number(r[weightCol])
         if (!isNaN(val) && !isNaN(weight) && weight > 0) {
@@ -69,8 +75,7 @@ export function useGridStats(config: TableConfig, filtered: any[]) {
           totalWeight += weight
         }
       }
-      const avg = totalWeight > 0 ? weightedSum / totalWeight : 0
-      result.push({ label, value: avg.toFixed(1) })
+      result.push({ label, value: totalWeight > 0 ? (weightedSum / totalWeight).toFixed(1) : '—' })
     }
 
     // 派生指标

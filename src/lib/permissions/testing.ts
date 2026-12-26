@@ -19,10 +19,10 @@ export type ClientFixtureOptions = { accessToken?: () => Promise<string>; global
 export function isProjectedFixture(options?: ClientFixtureOptions) {
   return !!options?.accessToken && Object.entries(simulationFixture).every(([key, value]) => options.global?.headers?.[key] === value);
 }
-export function withProjectionFixture<T>(options: ClientFixtureOptions | undefined, rpc: (name: string) => T) {
-  return (name: string) => name === 'impersonation_target_v1'
+export function withProjectionFixture<T, Args extends unknown[]>(options: ClientFixtureOptions | undefined, rpc: (name: string, ...args: Args) => T) {
+  return (name: string, ...args: Args) => name === 'impersonation_target_v1'
     ? { abortSignal: async () => ({ data: isProjectedFixture(options) ? simulatedEmployee : null, error: null }) }
-    : rpc(name);
+    : rpc(name, ...args);
 }
 
 export const adminPermissions = { ...permissionFixture(), isImpersonating: false };
