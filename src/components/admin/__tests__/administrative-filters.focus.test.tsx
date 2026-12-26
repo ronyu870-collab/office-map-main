@@ -238,7 +238,8 @@ it('keeps user-directory search focused across a delayed response and a mid-word
   expect(screen.getByText('统计加载中…')).toBeVisible();
   expect(screen.queryByText('0 个存量')).toBeNull();
   await act(async () => {
-    finishCounts(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 3, future_assignment_count: 4 }] })));
+    finishCounts(new Response(JSON.stringify({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 3, future_assignment_count: 4 },
+      { user_id: 'b', review_version: 'b'.repeat(32), stock_assignment_count: 0, future_assignment_count: 0 }] })));
   });
   expect(screen.getByText('3 个存量')).toBeVisible();
   expect(input).toHaveFocus();
@@ -255,18 +256,18 @@ it('retries failed assignment counts without rereading the directory or discardi
     .mockImplementationOnce(() => new Promise(resolve => { finishCounts = resolve; }));
   vi.stubGlobal('fetch', vi.fn(async (path: string) =>
     path.includes('view=user_assignments')
-      ? new Response(JSON.stringify({ stockBuildings: [], futureSupplies: [] }))
+      ? new Response(JSON.stringify({ period: { year: 2026, quarter: 4 }, stockBuildings: [], futureSupplies: [] }))
       : path.endsWith('view=assignments') ? counts() : directory()));
   render(<UserManager />);
 
-  expect(await screen.findByText('已离职', { selector: 'td span' })).toBeVisible();
+  expect(await screen.findByText('临时停用', { selector: 'td span' })).toBeVisible();
   expect(await screen.findByText('任务统计加载失败')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重试统计' }));
   await waitFor(() => expect(counts).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button', { name: '管理' }));
   const name = screen.getByLabelText('中文名');
   fireEvent.change(name, { target: { value: '保留草稿' } });
-  await act(async () => finishCounts(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 8, future_assignment_count: 0 }] }))));
+  await act(async () => finishCounts(new Response(JSON.stringify({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 8, future_assignment_count: 0 }] }))));
   expect(name).toHaveValue('保留草稿');
   const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
   vi.stubGlobal('confirm', confirm);
@@ -303,22 +304,24 @@ it('checks the saved role from the directory even while old assignment counts ar
     render(<UserManager />);
     fireEvent.click(await screen.findByRole('button', { name: '管理' }));
     fireEvent.change(screen.getByLabelText('角色'), { target: { value: 'viewer' } });
+    expect(screen.getByRole('button', { name: /保存并设为/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('角色'), { target: { value: 'admin' } });
     fireEvent.click(screen.getByRole('button', { name: /保存并设为/ }));
 
     expect(await screen.findByText('用户资料和角色已更新')).toBeInTheDocument();
     expect(confirm).toHaveBeenCalledOnce();
-    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ action: 'update_profile', userId: 'a', expectedRole: 'editor', role: 'viewer' }));
-    expect(screen.getByLabelText('角色')).toHaveValue('viewer');
+    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ action: 'update_profile', userId: 'a', expectedRole: 'editor', role: 'admin' }));
+    expect(screen.getByLabelText('角色')).toHaveValue('admin');
     fireEvent.click(screen.getByRole('button', { name: '返回用户列表' }));
     const row = await screen.findByRole('row', { name: /Alpha User/ });
-    expect(within(row).getByText('查看用户')).toBeVisible();
+    expect(within(row).getByText('管理员')).toBeVisible();
     expect(within(row).getByText('统计加载中…')).toBeVisible();
     expect(fetchUsers.mock.calls.filter(([path]) => path.endsWith('view=directory'))).toHaveLength(2);
     expect(pendingCounts).toHaveLength(2);
     expect(pendingCounts[0].signal?.aborted).toBe(true);
-    await act(async () => pendingCounts[0].resolve(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 99, future_assignment_count: 0 }] }))));
+    await act(async () => pendingCounts[0].resolve(new Response(JSON.stringify({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 99, future_assignment_count: 0 }] }))));
     expect(screen.queryByText('99 个存量')).toBeNull();
-    await act(async () => pendingCounts[1].resolve(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 2, future_assignment_count: 0 }] }))));
+    await act(async () => pendingCounts[1].resolve(new Response(JSON.stringify({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 2, future_assignment_count: 0 }] }))));
     expect(within(row).getByText('2 个存量')).toBeVisible();
   } finally {
     confirm.mockRestore();

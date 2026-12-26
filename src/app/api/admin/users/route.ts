@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { assignmentImpactSchema, assignmentSnapshotSchema } from '@/src/components/admin/userDirectoryHelpers'
 import { managementClient } from '../managementAccess'
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import { NextRequest, NextResponse } from 'next/server'
@@ -51,27 +53,6 @@ function normalizeText(value: unknown, maxLength = 200) {
   if (value === null || value === undefined) return null
   const text = String(value).trim()
   return text ? text.slice(0, maxLength) : null
-}
-
-function currentQuarter() {
-  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
-  const [year, month] = day.split('-').map(Number)
-  return { year, quarter: Math.ceil(month / 3) }
-}
-
-async function assignmentRows(client: SupabaseClient, future: boolean) {
-  const rows: { user_id: string; record_year?: number; record_quarter?: number }[] = []
-  for (;;) {
-    const request = future
-      ? client.from('future_supply_assignments').select('user_id, record_year, record_quarter', { count: 'exact' })
-      : client.from('building_assignments').select('user_id', { count: 'exact' })
-    const { data, error, count } = await request
-      .order('id').range(rows.length, rows.length + 499)
-    if (error || !data) throw error ?? new Error('任务统计不完整')
-    if (!data.length) return rows
-    rows.push(...data)
-    if (count != null ? rows.length >= count : data.length < 500) return rows
-  }
 }
 
 type RequestTiming = ReturnType<typeof createIsolatedRequestTiming>
@@ -130,118 +111,29 @@ async function readUserDirectory(client: SupabaseClient, timing: RequestTiming) 
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-async function readUserAssignmentDetails(client: SupabaseClient, userId: string, timing: RequestTiming) {
-  const period = currentQuarter()
-  const [stockAssign, futureAssign] = await Promise.all([
-    timing.measure('stock-assignments', async () => {
-      const { data, error } = await client
-        .from('building_assignments')
-        .select('building_id, project_name, grade, submarket')
-        .eq('user_id', userId)
-        .order('submarket', { ascending: true, nullsFirst: false })
-        .order('project_name', { ascending: true, nullsFirst: false })
-        .limit(500)
-      if (error) throw error
-      return data ?? []
-    }),
-    timing.measure('future-assignments', async () => {
-      const { data, error } = await client
-        .from('future_supply_assignments')
-        .select('future_supply_id, record_year, record_quarter')
-        .eq('user_id', userId)
-        .order('record_year', { ascending: true })
-        .order('record_quarter', { ascending: true })
-        .limit(500)
-      if (error) throw error
-      return (data ?? []).filter(row =>
-        Number(row.record_year) > period.year
-        || (Number(row.record_year) === period.year && Number(row.record_quarter) >= period.quarter),
-      )
-    }),
-  ])
-
-  const buildingIds = [...new Set(stockAssign.map(row => row.building_id).filter(Boolean))]
-  const futureIds = [...new Set(futureAssign.map(row => row.future_supply_id).filter(Boolean))]
-
-  const [buildingRows, futureRows] = await Promise.all([
-    buildingIds.length ? timing.measure('database', async () => {
-      const result: Array<{ id: string; name: string | null; grade: string | null; submarket: string | null; district: string | null }> = []
-      for (let i = 0; i < buildingIds.length; i += 100) {
-        const { data, error } = await client
-          .from('buildings')
-          .select('id, name, grade, submarket, district')
-          .in('id', buildingIds.slice(i, i + 100))
-        if (error) throw error
-        if (data) result.push(...data)
-      }
-      return result
-    }) : Promise.resolve([]),
-    futureIds.length ? timing.measure('database', async () => {
-      const result: Array<{ id: string; name: string | null; grade: string | null; submarket: string | null; district: string | null }> = []
-      for (let i = 0; i < futureIds.length; i += 100) {
-        const { data, error } = await client
-          .from('future_supplies')
-          .select('id, name, grade, submarket, district')
-          .in('id', futureIds.slice(i, i + 100))
-        if (error) throw error
-        if (data) result.push(...data)
-      }
-      return result
-    }) : Promise.resolve([]),
-  ])
-
-  const buildingById = new Map(buildingRows.map(row => [row.id, row]))
-  const futureById = new Map(futureRows.map(row => [row.id, row]))
-
-  const stockBuildings = stockAssign.map(row => {
-    const live = buildingById.get(row.building_id)
-    return {
-      id: row.building_id,
-      name: live?.name || row.project_name || '未命名楼宇',
-      grade: live?.grade || row.grade || null,
-      submarket: live?.submarket || row.submarket || null,
-      district: live?.district || null,
-    }
-  }).sort((a, b) => (a.submarket ?? 'zzz').localeCompare(b.submarket ?? 'zzz', 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
-
-  const futureSupplies = futureAssign.map(row => {
-    const live = futureById.get(row.future_supply_id)
-    return {
-      id: row.future_supply_id,
-      name: live?.name || '未命名项目',
-      grade: live?.grade || null,
-      submarket: live?.submarket || null,
-      district: live?.district || null,
-      record_year: Number(row.record_year),
-      record_quarter: Number(row.record_quarter),
-    }
-  })
-
-  return { stockBuildings, futureSupplies }
+async function readAssignmentImpact(actor: SupabaseClient, userId: string | null = null) {
+  const { data, error } = await actor.rpc('admin_user_assignment_impact_v1', { p_target_user_id: userId })
+  if (error) throw new Error('无法核对负责项目')
+  const snapshot = assignmentSnapshotSchema.parse(data)
+  if (userId && (snapshot.assignments.length !== 1 || snapshot.assignments[0].user_id !== userId)) {
+    throw new Error('用户任务统计不完整')
+  }
+  return { ...snapshot, stockBuildings: data.stockBuildings, futureSupplies: data.futureSupplies }
 }
 
-async function readAssignmentCounts(client: SupabaseClient, timing: RequestTiming) {
-  const [stockResult, futureResult] = await Promise.all([
-    timing.measure('stock-assignments', () => assignmentRows(client, false)),
-    timing.measure('future-assignments', () => assignmentRows(client, true)),
-  ])
+const roleChangeSchema = z.strictObject({
+  action: z.literal('update_role'),
+  userId: z.string().trim().min(1),
+  role: z.enum(['viewer', 'editor']),
+  expectedRole: z.enum(['viewer', 'editor', 'admin']),
+})
 
-  const counts = new Map<string, { stock_assignment_count: number; future_assignment_count: number }>()
-  const period = currentQuarter()
-  function count(userId: string, field: 'stock_assignment_count' | 'future_assignment_count') {
-    const current = counts.get(userId) ?? { stock_assignment_count: 0, future_assignment_count: 0 }
-    current[field]++
-    counts.set(userId, current)
-  }
-  for (const row of stockResult) {
-    if (row.user_id) count(row.user_id, 'stock_assignment_count')
-  }
-  for (const row of futureResult) {
-    const isCurrentOrFuture = Number(row.record_year) > period.year
-      || (Number(row.record_year) === period.year && Number(row.record_quarter) >= period.quarter)
-    if (row.user_id && isCurrentOrFuture) count(row.user_id, 'future_assignment_count')
-  }
-  return counts
+function roleConflict(message?: string) {
+  return NextResponse.json({
+    error: message === 'ASSIGNMENT_HANDOVER_REQUIRED'
+      ? '名下仍有待交接项目，请完成交接后再设为查看用户'
+      : '用户角色或账号状态已变化，请刷新后重新核对',
+  }, { status: 409 })
 }
 
 export async function GET(request: NextRequest) {
@@ -257,30 +149,39 @@ export async function GET(request: NextRequest) {
   try {
     const context = await timing.measure('auth', () => requireAdmin(request))
     if (!isAdminContext(context)) return context
-    if (!await managementClient(request)) return denied()
+    const actor = await managementClient(request)
+    if (!actor) return denied()
     const { client } = context
 
     if (view === 'directory') return await respond({ users: await readUserDirectory(client, timing) })
     if (view === 'assignments') {
-      const counts = await readAssignmentCounts(client, timing)
-      return await respond({ assignments: Array.from(counts, ([user_id, values]) => ({ user_id, ...values })) })
+      const { period, assignments } = await timing.measure('database', () => readAssignmentImpact(actor))
+      return await respond({ period, assignments })
     }
     if (view === 'user_assignments') {
       const targetUserId = request.nextUrl.searchParams.get('userId')?.trim() ?? ''
       if (!UUID_RE.test(targetUserId)) return NextResponse.json({ error: '目标用户参数无效' }, { status: 400 })
-      return await respond(await readUserAssignmentDetails(client, targetUserId, timing))
+      const { period, assignments, stockBuildings, futureSupplies } = await timing.measure('database', () => readAssignmentImpact(actor, targetUserId))
+      if (!Array.isArray(stockBuildings) || !Array.isArray(futureSupplies)
+        || assignments[0].stock_assignment_count !== stockBuildings.length
+        || assignments[0].future_assignment_count !== futureSupplies.length) throw new Error('项目明细不完整')
+      return await respond({ period, stockBuildings, futureSupplies })
     }
     if (view !== null) return NextResponse.json({ error: '不支持的用户列表视图' }, { status: 400 })
 
     // Retain the full response for clients using the original GET contract.
-    const [directory, counts] = await Promise.all([readUserDirectory(client, timing), readAssignmentCounts(client, timing)])
-    const users = directory.map(user => ({
-      ...user,
-      ...(counts.get(user.user_id) ?? { stock_assignment_count: 0, future_assignment_count: 0 }),
-    }))
+    const [directory, snapshot] = await Promise.all([
+      readUserDirectory(client, timing), timing.measure('database', () => readAssignmentImpact(actor)),
+    ])
+    const counts = new Map(snapshot.assignments.map(row => [row.user_id, row]))
+    const users = directory.map(user => {
+      const row = counts.get(user.user_id)
+      if (!row) throw new Error('任务统计不完整')
+      return { ...user, stock_assignment_count: row.stock_assignment_count, future_assignment_count: row.future_assignment_count }
+    })
     return await respond({ users })
-  } catch (error) {
-    console.error('[admin/users] 获取用户失败:', error)
+  } catch {
+    console.error('[admin/users] 获取用户失败')
     return NextResponse.json({ error: view === 'assignments' ? '任务统计加载失败' : '用户列表加载失败' }, { status: 500 })
   }
 }
@@ -292,7 +193,10 @@ export async function PATCH(request: NextRequest) {
     const { client, caller, identity } = context
     const impersonationBlock = denyImpersonatedMutation(identity)
     if (impersonationBlock) return impersonationBlock
-    const body = await request.json() as Record<string, unknown>
+    const body = await request.json().catch(() => null) as Record<string, unknown> | null
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 })
+    }
     const action = String(body.action ?? '')
     const requestedId = String(body.userId ?? '').trim().toLowerCase()
     if (!requestedId) return NextResponse.json({ error: '缺少目标用户' }, { status: 400 })
@@ -314,13 +218,36 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: '已离职账号不可修改或重新启用' }, { status: 409 })
     }
     const execute = async () => {
+    if (action === 'update_role') {
+      const parsed = roleChangeSchema.safeParse(body)
+      if (!parsed.success) return NextResponse.json({ error: '请仅提交有效的新角色和原角色' }, { status: 400 })
+      if (userId === caller.id) return NextResponse.json({ error: '不能修改自己的角色' }, { status: 400 })
+      const { role, expectedRole } = parsed.data
+      const { data, error } = await actor.rpc('admin_update_user_role_v1', {
+        p_target_user_id: userId, p_role: role, p_expected_role: expectedRole,
+      })
+      if (error?.code === '42501') return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
+      if (error?.code === '40001' || error?.code === '55P03') return roleConflict(error.message)
+      if (error || data?.user_id !== userId || data?.role !== role) {
+        return NextResponse.json({ error: '未确认角色变更，请刷新核对' }, { status: 503 })
+      }
+      return NextResponse.json({ success: true, user: { user_id: userId, role } })
+    }
+
     if (action === 'offboard') {
+      const reviewed = assignmentImpactSchema.safeParse(body.expectedImpact)
+      if (!reviewed.success) return NextResponse.json({ error: '请先刷新并核对待释放项目' }, { status: 409 })
       try {
         const { data, error } = await actor.rpc('offboard_user_and_release_assignments_v1', {
           p_target_user_id: userId, p_reason: normalizeText(body.reason, 500), p_request_id: crypto.randomUUID(),
+          p_expected_impact: reviewed.data,
         })
+        if (error?.code === '40001' || error?.code === '55P03') {
+          return NextResponse.json({ error: '账号或项目分配已变化，请刷新并重新核对待释放数量' }, { status: 409 })
+        }
         if (error?.code === '42501') return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
-        if (error || !Number.isInteger(data?.stockCount) || !Number.isInteger(data?.futureCount)) {
+        if (error || data?.stockCount !== reviewed.data.stock_assignment_count
+          || data?.futureCount !== reviewed.data.future_assignment_count) {
           throw new Error('RELEASE_UNCONFIRMED')
         }
         return NextResponse.json({ success: true, ...data,
@@ -360,6 +287,14 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ error: '手机号必须为 11 位数字' }, { status: 400 })
       }
 
+      // Check before changing Auth. The database trigger repeats this check under
+      // the profile lock, including when a project was assigned in the meantime.
+      if (role === 'viewer' && expectedRole !== 'viewer') {
+        const { assignments } = await readAssignmentImpact(actor, userId)
+        if (assignments[0].stock_assignment_count || assignments[0].future_assignment_count) {
+          return roleConflict('ASSIGNMENT_HANDOVER_REQUIRED')
+        }
+      }
       const { data: authProfile, error: authProfileError } = await client.auth.admin.getUserById(userId)
       if (authProfileError || !authProfile.user) return NextResponse.json({ error: '找不到对应的登录账号' }, { status: 404 })
       const previousAuthEmail = authProfile.user.email ?? oldProfile.email
@@ -381,6 +316,7 @@ export async function PATCH(request: NextRequest) {
         if (emailChanged && previousAuthEmail) {
           await client.auth.admin.updateUserById(userId, { email: previousAuthEmail, email_confirm: true })
         }
+        if (profileError.code === '40001' || profileError.code === '55P03') return roleConflict(profileError.message)
         return NextResponse.json({ error: `资料保存失败：${profileError.message}` }, { status: 500 })
       }
       if (!savedProfile) {
@@ -430,8 +366,8 @@ export async function PATCH(request: NextRequest) {
     };
 
     return await withCriticalAudit(client,{user_id:caller.id,action_type:'ADMIN_DATA_OPERATION',module:'admin',target_table:'user_roles',target_id:userId,details:{operation:action,target_user_id:userId}},'admin/users',execute);
-  } catch (error) {
-    console.error('[admin/users] 操作失败:', error)
+  } catch {
+    console.error('[admin/users] 操作失败')
     return NextResponse.json({ error: '服务器内部错误' }, { status: 500 })
   }
 }

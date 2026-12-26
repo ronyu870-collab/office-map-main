@@ -5,6 +5,8 @@ import { RolePermissionPanel } from '../RolePermissionPanel'
 
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
+  paused: false,
+  exhausted: false,
 }))
 
 vi.mock('@/src/lib/system-config/client', () => ({
@@ -12,9 +14,15 @@ vi.mock('@/src/lib/system-config/client', () => ({
     role: 'admin',
     active: true,
     isImpersonating: false,
-    aiPaused: false,
-    budgetExhausted: false,
-    config: DEFAULT_SYSTEM_CONFIG,
+    aiPaused: mocks.paused,
+    budgetExhausted: mocks.exhausted,
+    config: {
+      ...DEFAULT_SYSTEM_CONFIG,
+      module_flags: { ...DEFAULT_SYSTEM_CONFIG.module_flags, ai_entry: 'role_based' },
+      role_ai_policy: { ...DEFAULT_SYSTEM_CONFIG.role_ai_policy, editor: {
+        ...DEFAULT_SYSTEM_CONFIG.role_ai_policy.editor, ai_chat: true,
+      } },
+    },
   }),
 }))
 
@@ -25,6 +33,7 @@ vi.mock('../useSettingsSave', () => ({
 afterEach(() => {
   cleanup()
   mocks.save.mockReset()
+  mocks.paused = mocks.exhausted = false
 })
 
 describe('RolePermissionPanel', () => {
@@ -40,4 +49,13 @@ describe('RolePermissionPanel', () => {
     expect(mocks.save).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(aiToggle)
   })
+})
+
+it.each(['paused', 'exhausted'] as const)('distinguishes configured AI access from actual availability when %s', key => {
+  mocks[key] = true
+  render(<RolePermissionPanel />)
+  const toggle = screen.getByRole('checkbox', { name: 'Colliers AI 对话' })
+  expect(toggle).toBeChecked()
+  expect(toggle.closest('label')).toHaveTextContent(key === 'paused' ? 'AI 全局急停已开启' : 'AI 预算已用尽')
+  expect(screen.queryByText('AI 已向全体编辑开放')).toBeNull()
 })
