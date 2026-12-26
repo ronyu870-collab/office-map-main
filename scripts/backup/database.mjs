@@ -40,8 +40,31 @@ export async function tableEvidence(client) {
   }
   return result;
 }
+// pg_dump uses a second connection. Keep the exporting transaction alive
+// without overlapping queries or letting a late failure race COMMIT.
+export async function withSnapshotKeepalive(client, controller, dump) {
+  let pending;
+  const ping = async () => {
+    try { await client.query('select 1'); }
+    catch (error) { controller.abort(error); }
+  };
+  const timer = setInterval(() => {
+    if (pending || controller.signal.aborted) return;
+    pending = ping().finally(() => { pending = undefined; });
+  }, 30_000);
+  timer.unref();
+  try { await dump(controller.signal); }
+  finally {
+    clearInterval(timer);
+    await pending;
+  }
+  controller.signal.throwIfAborted();
+}
 export async function exportDatabase(c, dir) {
   const client = await connection(c);
+  const controller = new AbortController();
+  const disconnect = error => controller.abort(error);
+  client.on('error', disconnect);
   try {
     const version = (await client.query("select current_setting('server_version_num')::integer as n")).rows[0].n;
     if (version < 170000 || version >= 180000 || !(await command(binary(c, 'pg_dump'), ['--version'])).includes(' 17.')) throw new Error('POSTGRES_17_REQUIRED');
@@ -52,9 +75,11 @@ export async function exportDatabase(c, dir) {
     const extensions = await extensionEvidence(client);
     const bootstrapRole = (await client.query('select rolname from pg_roles where oid=10')).rows[0].rolname;
     const archive = path.join(dir, 'database.dump'); const roles = path.join(dir, 'roles.sql');
-    await command(binary(c, 'pg_dump'), ['--format=custom', '--no-password', '--lock-wait-timeout=5s', `--snapshot=${snapshot}`, `--file=${archive}`], { env: pgEnvironment(c) });
+    await withSnapshotKeepalive(client, controller, signal => command(binary(c, 'pg_dump'), [
+      '--format=custom', '--no-password', '--lock-wait-timeout=5s', `--snapshot=${snapshot}`, `--file=${archive}`,
+    ], { env: pgEnvironment(c), signal }));
     await client.query('commit');
-    await command(binary(c, 'pg_dumpall'), ['--roles-only', '--no-role-passwords', '--no-password', `--file=${roles}`], { env: pgEnvironment(c) });
+    await command(binary(c, 'pg_dumpall'), ['--roles-only', '--no-role-passwords', '--no-password', `--file=${roles}`], { env: pgEnvironment(c), signal: controller.signal });
     await Promise.all([chmod(archive, 0o600), chmod(roles, 0o600)]);
     const schemas = [...new Set(evidence.map((x) => x.schema))];
     return { files: [{ file: archive, kind: 'database' }, { file: roles, kind: 'roles' }], evidence, bootstrapRole,
@@ -63,6 +88,12 @@ export async function exportDatabase(c, dir) {
         'Role passwords, platform Auth settings/API keys and external configuration require separate protected recovery.',
         ...(schemas.includes('vault') ? ['Vault/encrypted-column root-key recovery is not verified.'] : []),
       ], schemas, version, extensions };
-  } catch (error) { await client.query('rollback').catch(() => {}); throw error; }
-  finally { await client.end(); }
+  } catch (error) {
+    await client.query('rollback').catch(() => {});
+    if (controller.signal.aborted) throw new Error('BACKUP_SNAPSHOT_LOST', { cause: controller.signal.reason });
+    throw error;
+  } finally {
+    try { await client.end(); }
+    finally { client.off('error', disconnect); }
+  }
 }
