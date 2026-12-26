@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ENRICHABLE_FIELD_KEYS, type EnrichableFieldKey } from '@/src/lib/buildings/enrichment'
+import { ENRICHABLE_FIELD_KEYS, ENRICHABLE_FIELD_META, type EnrichableFieldKey } from '@/src/lib/buildings/enrichment'
 import { generateBuildingEnrichmentCandidates } from '@/src/lib/buildings/enrichmentAi'
 import { SALES_MATERIAL_BUCKET } from '@/src/lib/sales-materials/model'
 import { configClient } from '@/src/lib/system-config/service'
@@ -19,8 +19,26 @@ const reviewSchema = z.strictObject({
   action: z.enum(['accept', 'reject', 'mark_na', 'confirm_legacy']),
   building_id: z.guid(),
   fields: z.array(fieldKeyEnum).min(1).max(ENRICHABLE_FIELD_KEYS.length),
-  overrides: z.record(z.string(), z.string().trim().max(300)).optional(),
+  expected_versions: z.partialRecord(fieldKeyEnum, z.strictObject({
+    pending_value: z.string().max(300).nullable(),
+    pending_generated_at: z.iso.datetime({ offset: true }).nullable(),
+  })),
+  // Absent means unchanged. A blank or null edit explicitly skips this suggestion.
+  overrides: z.partialRecord(fieldKeyEnum, z.string().trim().max(300).nullable().transform(value => value ?? '')).optional(),
   note: z.string().trim().max(300).optional(),
+}).refine(({ action, fields, expected_versions: versions, overrides = {} }) => {
+  if (new Set(fields).size !== fields.length || Object.keys(versions).length !== fields.length) return false
+  if (Object.keys(overrides).some(key => action !== 'accept' || !fields.includes(key as EnrichableFieldKey))) return false
+  return fields.every(key => {
+    const expected = versions[key]
+    if (!expected) return false
+    if (['accept', 'reject'].includes(action) && (!expected.pending_value?.trim() || !expected.pending_generated_at)) return false
+    const value = overrides[key]
+    if (!value || ENRICHABLE_FIELD_META[key].type === 'text') return true
+    const number = Number(value)
+    if (!Number.isFinite(number) || number <= 0 || number > 1e8) return false
+    return ENRICHABLE_FIELD_META[key].type !== 'integer' || (Number.isInteger(number) && number <= 100000)
+  })
 })
 
 export async function POST(request: Request) {
@@ -138,19 +156,29 @@ export async function PATCH(request: Request) {
   const parsed = reviewSchema.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return invalid()
 
-  const { action, building_id, fields, overrides, note } = parsed.data
+  const { action, building_id, fields, overrides, note, expected_versions } = parsed.data
   const { data, error } = await client.rpc('admin_building_enrichment_review_v1', {
     p_building_id: building_id,
     p_action: action,
     p_fields: fields,
     p_overrides: overrides ?? {},
+    p_expected_versions: expected_versions,
     p_note: note ?? null,
   })
   if (error || data?.building_id !== building_id) {
+    if (error?.message === 'STALE_ENRICHMENT') {
+      return fail('建议已变更或已被他人核验，请刷新后重新核对。', 409)
+    }
     if (error?.message === 'INVALID_ENRICHMENT_VALUE') {
       return fail('待采纳的参数数值格式不正确，请修改后再采纳', 400)
     }
     return problem(error)
+  }
+  const processed = z.array(fieldKeyEnum).safeParse(data.fields)
+  if (!processed.success || data.action !== action || data.count !== processed.data.length
+    || new Set(processed.data).size !== data.count
+    || processed.data.some(key => !fields.includes(key) || overrides?.[key] === '')) {
+    return problem()
   }
   return response(data)
 }
