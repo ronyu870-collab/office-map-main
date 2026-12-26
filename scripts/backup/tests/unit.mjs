@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { mock } from 'node:test';
+import { setImmediate as flush } from 'node:timers/promises';
+import { withSnapshotKeepalive } from '../database.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { configuration } from '../config.mjs';
 import { temporary, command, safeCode } from '../common.mjs';
@@ -16,6 +19,60 @@ import { weeklyRegressions } from './weekly.mjs';
 
 let passed = 0;
 const test = async (name, action) => { await action(); console.log(`PASS UNIT ${++passed} ${name}`); };
+
+await test('slow dump keeps one snapshot query in flight and drains it before commit', async () => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const last = Promise.withResolvers(); const dump = Promise.withResolvers();
+    const queries = [];
+    const client = { query(sql) { queries.push(sql); if (queries.length === 4) return last.promise; } };
+    let finished = false;
+    const running = withSnapshotKeepalive(client, new AbortController(), () => dump.promise)
+      .then(() => { finished = true; });
+    mock.timers.tick(29_999);
+    assert.equal(queries.length, 0);
+    mock.timers.tick(1);
+    for (let i = 0; i < 4; i++) { await flush(); mock.timers.tick(30_000); }
+    assert.deepEqual(queries, Array(4).fill('select 1'));
+    dump.resolve(); await flush();
+    assert.equal(finished, false);
+    last.resolve(); await running;
+    mock.timers.tick(90_000);
+    assert.equal(queries.length, 4);
+  } finally { mock.timers.reset(); }
+});
+await test('snapshot failure stops the child and a late query error still prevents success', async () => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const failure = new Error('synthetic disconnect');
+    const broken = { query: async () => { throw failure; } };
+    const child = withSnapshotKeepalive(broken, new AbortController(), signal =>
+      command(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { signal }));
+    mock.timers.tick(30_000);
+    await assert.rejects(child, error => error === failure);
+
+    const last = Promise.withResolvers(); const dump = Promise.withResolvers();
+    const late = withSnapshotKeepalive({ query: () => last.promise }, new AbortController(), () => dump.promise);
+    mock.timers.tick(30_000);
+    dump.resolve(); await flush();
+    last.reject(failure);
+    await assert.rejects(late, error => error === failure);
+    assert.equal(safeCode(new Error('BACKUP_SNAPSHOT_LOST')), 'BACKUP_SNAPSHOT_LOST');
+  } finally { mock.timers.reset(); }
+});
+await test('failed dump stops snapshot keepalives', async () => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    let calls = 0;
+    const client = { query: async () => { calls++; } };
+    await assert.rejects(withSnapshotKeepalive(client, new AbortController(), async () => {
+      throw new Error('synthetic dump failure');
+    }), /synthetic dump failure/);
+    mock.timers.tick(90_000);
+    assert.equal(calls, 0);
+  } finally { mock.timers.reset(); }
+});
+
 await temporary('colliers-backup-unit-', async (dir) => {
   const identity = path.join(dir, 'identity'); await command('age-keygen', ['-o', identity]);
   const recipient = (await command('age-keygen', ['-y', identity])).trim();
