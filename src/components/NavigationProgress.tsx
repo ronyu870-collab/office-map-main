@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import NProgress from 'nprogress';
+import { navigationAnchor } from './ui/navigationIntent';
 
 const FEEDBACK_DELAY_MS = 80;
 const MAX_PENDING_MS = 10_000;
@@ -45,16 +46,10 @@ export function NavigationProgress() {
 
   useEffect(() => {
     const handleClick = (event: MouseEvent) => {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      if (!(event.target instanceof Element)) return;
-      const link = event.target.closest<HTMLAnchorElement>('a[href]');
-      if (!link || (link.target && link.target !== '_self') || link.hasAttribute('download')
-        || link.getAttribute('aria-disabled') === 'true') return;
-      if (!URL.canParse(link.href, window.location.href)) return;
-      const destination = new URL(link.href, window.location.href);
+      const destination = navigationAnchor(event)?.url;
+      if (!destination) return;
       // Hashes and in-page query changes do not commit a new workspace pathname.
-      if (destination.origin !== window.location.origin ||
-        pathKey(destination.pathname) === pathKey(window.location.pathname)) return;
+      if (pathKey(destination.pathname) === pathKey(window.location.pathname)) return;
 
       const state = pending.current;
       if (state.start !== null) clearTimeout(state.start);
@@ -78,11 +73,11 @@ export function NavigationProgress() {
       }, finishAttempt);
     };
 
-    // Observe before Next's handler prevents the browser's default navigation.
-    document.addEventListener('click', handleClick, true);
+    // Capture ahead of document-level edit guards, regardless of mount order.
+    window.addEventListener('click', handleClick, true);
     window.addEventListener('navigation-progress-guard', handleGuard);
     return () => {
-      document.removeEventListener('click', handleClick, true);
+      window.removeEventListener('click', handleClick, true);
       window.removeEventListener('navigation-progress-guard', handleGuard);
       finish();
     };

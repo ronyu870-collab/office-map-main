@@ -8,6 +8,7 @@ import { matchBaseline, readBaseline } from '@/src/lib/buildings/baselineImport'
 import { adminSubmission } from '@/src/services/adminSubmission'
 import { supabase } from '@/src/services/supabaseClient'
 import { fetchAllSubmissionPages } from './submissionReliability'
+import { useAdminDirtyGuard } from './AdminEditProtection'
 import { useSubmissionRead } from './useSubmissionRead'
 
 const button = 'min-h-11 rounded-lg px-3 text-sm font-medium text-[#003e7e] hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40'
@@ -15,7 +16,7 @@ const primary = 'min-h-11 rounded-lg bg-[#003e7e] px-4 font-medium text-white ho
 type Edit = { expectedOrderedIds: string[]; market: string; rows: BaselineBuilding[]; requestId: string }
 type Preview = ReturnType<typeof matchBaseline> & { requestId: string }
 
-export function BuildingSortManager() {
+export function BuildingSortManager({ onSaved }: { onSaved?: () => void } = {}) {
   const orders = useSystemConfig().submarket_order
   const operator = useAdminOperator()
   const directory = useSubmissionRead('baseline', signal => fetchAllSubmissionPages<BaselineBuilding>((from,to) =>
@@ -39,12 +40,8 @@ export function BuildingSortManager() {
     }
     return map
   },[directory.data,grade,orders])
-  React.useEffect(() => {
-    if (!edit && !busy) return
-    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-    window.addEventListener('beforeunload',guard)
-    return () => window.removeEventListener('beforeunload',guard)
-  },[edit,busy])
+  const dirty = Boolean(edit || list.trim() || preview || busy)
+  const discard = useAdminDirtyGuard(dirty, '楼宇排序、粘贴清单或导入预览尚未保存，确定放弃？', busy)
 
   function clear() {
     setMessage(''); setError(''); setPreview(undefined)
@@ -61,10 +58,12 @@ export function BuildingSortManager() {
       : { market, rows, expectedOrderedIds, requestId: crypto.randomUUID() })
   }
   async function inspect(input: File | string) {
-    setBusy(true); clear()
+    if (busy || (typeof input !== 'string' && dirty && !await discard())) return
+    setBusy(true); setError(''); setMessage('')
     try {
       const result = matchBaseline(await readBaseline(input), directory.data ?? [], baselineComparator(orders))
       if (!result.matched.length && !result.unmatched.length) throw new Error('清单为空')
+      if (typeof input !== 'string') setList('')
       setPreview({ ...result, requestId: crypto.randomUUID() })
     } catch {
       setError('无法读取清单，请检查内容或改用 5 MB 以内的 XLSX、CSV 文件')
@@ -83,6 +82,7 @@ export function BuildingSortManager() {
       setMessage(edit ? '本组顺序已保存' : '已导入 ' + preview!.matched.length + ' 栋楼宇')
       setEdit(undefined); setPreview(undefined); setImporting(false); setList('')
       directory.reload()
+      onSaved?.()
     } catch (e) {
       setError(e instanceof Error && !/fetch|network|json/i.test(e.message) ? e.message : '未能确认保存结果，请重试')
     } finally { setBusy(false) }
@@ -90,7 +90,7 @@ export function BuildingSortManager() {
 
   if (directory.error) return <div role="alert">楼宇读取失败<button className={button} onClick={directory.reload}>重新读取</button></div>
   if (!directory.data) return <p className="py-6 text-sm">正在读取楼宇…</p>
-  return <section className="space-y-4 text-sm text-slate-800" data-sort-dirty={edit || busy ? 'true' : undefined}>
+  return <section className="space-y-4 text-sm text-slate-800" data-sort-dirty={dirty ? 'true' : undefined}>
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap gap-1">
         {gradeGroups.map(key => <button key={key} aria-pressed={key === grade} disabled={busy || !!edit || importing}
@@ -98,7 +98,10 @@ export function BuildingSortManager() {
           {gradeLabels[key]}</button>)}
       </div>
       <button className={button+' border border-slate-300'} disabled={busy || !!edit}
-        onClick={() => { clear(); setList(''); setImporting(!importing) }}>{importing ? '取消导入' : '一键导入研究部基准顺序表'}</button>
+        onClick={async () => {
+          if (importing && !await discard()) return
+          clear(); setList(''); setImporting(!importing)
+        }}>{importing ? '取消导入' : '一键导入研究部基准顺序表'}</button>
     </header>
     {message && <p role="status" className="text-emerald-800">{message}</p>}
     {importing && <div className="space-y-3 border-y border-slate-200 py-4">
@@ -106,7 +109,7 @@ export function BuildingSortManager() {
         <input type="file" className="mt-2 block min-h-11 w-full file:mr-3 file:rounded-lg file:bg-blue-50 file:p-3 file:text-[#003e7e]"
           accept=".xlsx,.csv" disabled={busy} onChange={e => {
             const file = e.target.files?.[0]
-            if (file) { setList(''); void inspect(file) }
+            if (file) void inspect(file)
             e.target.value = ''
           }}/></label>
       <textarea aria-label="粘贴楼宇清单" placeholder="或粘贴楼宇清单，每行一个楼名" className="block min-h-24 w-full rounded-lg border border-slate-300 p-3"

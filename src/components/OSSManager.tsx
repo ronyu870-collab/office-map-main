@@ -26,6 +26,9 @@ import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { logAction } from '@/src/utils/audit';
 import { isResearchLibraryManager } from '@/src/utils/adminAccess';
 import { Button } from '@/src/components/ui/Button';
+import { businessError } from '@/src/components/ui/businessError';
+import { AdminEditProtection, useAdminDirtyGuard } from '@/src/components/admin/AdminEditProtection';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
 import { Dialog } from '@/src/components/ui/Dialog';
 import { Input } from '@/src/components/ui/Input';
 import { EmptyState, ErrorState, LoadingState } from '@/src/components/ui/State';
@@ -57,6 +60,22 @@ type DirectoryRequest = {
 };
 
 const MAX_SIMULTANEOUS_UPLOADS = 2;
+const MAX_UPLOAD_FILES = 100;
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+type MoveDirectory = {
+  prefix: string;
+  items: ResearchLibraryItem[];
+  marker: string | null;
+  loading?: boolean;
+  error?: string;
+};
+
+function validName(name: string, prefix: string, folder = false) {
+  return !!name && !['.', '..'].includes(name) && !/[\\/]/.test(name)
+    && !Array.from(name).some(char => char.charCodeAt(0) < 32)
+    && new TextEncoder().encode(prefix + name + (folder ? '/' : '')).length <= 1023;
+}
 
 const UPLOAD_STATUS_LABELS: Record<UploadStatus, string> = {
   queued: '等待上传',
@@ -98,10 +117,7 @@ function Modal({
 }
 
 function formatDate(value?: string) {
-  if (!value) return '—';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return '—';
-  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(parsed);
+  return formatBeijingTime(value, { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 function typeLabel(item: ResearchLibraryItem) {
@@ -128,7 +144,8 @@ function uploadToOSS(host: string, formData: FormData, onProgress: (progress: nu
     });
     xhr.addEventListener('load', () => {
       if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(`云端存储上传失败（状态码 ${xhr.status}）`));
+      else if (xhr.status === 409) reject(new Error('目录已有同名文件，请更换名称。'));
+      else reject(new Error('文件未上传成功，请检查网络后重试。'));
     });
     xhr.addEventListener('error', () => reject(new Error('云端存储上传网络错误')));
     xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
@@ -146,7 +163,9 @@ export function OSSManager({ userEmail }: { userEmail: string }) {
   }
   const userId = session.session.user.id;
   const scope = JSON.stringify([process.env.NEXT_PUBLIC_SUPABASE_URL, userId, session.user.id, session.role, targetUserId, targetRole]);
-  return <OSSWorkspace key={scope} scope={scope} userId={userId} token={token} userEmail={session.user.email || userEmail} role={session.role} targetUserId={targetUserId} />;
+  return <AdminEditProtection>
+    <OSSWorkspace key={scope} scope={scope} userId={userId} token={token} userEmail={session.user.email || userEmail} role={session.role} targetUserId={targetUserId} />
+  </AdminEditProtection>;
 }
 
 function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
@@ -188,13 +207,35 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const [targetItem, setTargetItem] = React.useState<ResearchLibraryItem | null>(null);
   const [newName, setNewName] = React.useState('');
   const [folderName, setFolderName] = React.useState('');
+  const [dialogError, setDialogError] = React.useState('');
+  const [destination, setDestination] = React.useState<MoveDirectory | null>(null);
+  const destinationRequest = React.useRef<AbortController | null>(null);
+  const mutationLock = React.useRef(false);
   const currentPrefixRef = React.useRef('');
   const listRequest = React.useRef<DirectoryRequest | null>(null);
   const mounted = React.useRef(true);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const uploadBatchActive = React.useRef(false);
   const [uploadWork] = React.useState(() => new Map<string, UploadWork>());
+  const nameErrorId = React.useId();
+  const sourcePrefix = targetItem ? researchDirectoryParent(targetItem.name) : '';
+  const targetPrefix = destination?.prefix ?? sourcePrefix;
+  const moving = sourcePrefix !== targetPrefix;
+  const renameChanged = Boolean(targetItem && (moving || itemDisplayName(targetItem) !== newName.trim()));
+  const validRename = validName(newName.trim(), targetPrefix);
+  const duplicate = renameChanged && isDuplicateUploadName(
+    (destination?.items ?? items).filter(item => item.name !== targetItem?.name), newName,
+  );
+  const renameError = dialogError || (duplicate ? '目标目录已有同名文件，请更换名称。'
+    : newName.trim() && !validRename ? '请只填写文件名，不要包含斜杠或目录名称。' : '');
+  const canRename = renameChanged && validRename && !duplicate && !operationInProgress && !destination?.loading && !destination?.error;
+  const protectRename = useAdminDirtyGuard(showRenameModal && renameChanged, '名称或目录尚未保存，确定放弃修改吗？', operationInProgress);
+  const protectFolder = useAdminDirtyGuard(showCreateFolderModal && !!folderName.trim(), '文件夹还未创建，确定放弃吗？', operationInProgress);
+  const activeUploads = uploading && uploads.some(item => ['queued', 'uploading', 'confirming'].includes(item.status));
+  useAdminDirtyGuard(activeUploads, '仍有文件正在上传或确认。离开会中断传输，确定离开吗？');
+
   React.useEffect(() => () => {
+    destinationRequest.current?.abort();
     for (const work of uploadWork.values()) work.controller.abort();
     uploadWork.clear();
   }, [uploadWork]);
@@ -281,6 +322,11 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     listRequest.current?.controller.abort();
     const request: DirectoryRequest = { controller: new AbortController(), prefix, rows: [], marker: null, seenMarkers: new Set(), paging: false, read: null };
     listRequest.current = request;
+    if (currentPrefixRef.current !== prefix) {
+      setQuery('');
+      setTypeFilter('all');
+      setFiltersOpen(false);
+    }
     currentPrefixRef.current = prefix;
     setLoading(true);
     setLoadError('');
@@ -304,7 +350,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     } catch (error) {
       if (!isCurrent(request)) return;
       setItems([]);
-      setLoadError(error instanceof Error ? error.message : '资料列表加载失败');
+      setLoadError(businessError(error, '资料列表加载失败，请重试。'));
     } finally {
       if (isCurrent(request)) setLoading(false);
     }
@@ -323,7 +369,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       if (!authorization) return denyDirectory('登录身份已变化，请重试');
       await readPage(request, authorization, marker);
     } catch (error) {
-      if (isCurrent(request)) setMoreError(error instanceof Error ? error.message : '更多资料加载失败');
+      if (isCurrent(request)) setMoreError(businessError(error, '更多资料加载失败，请重试。'));
     } finally {
       if (isCurrent(request)) {
         request.paging = false;
@@ -397,7 +443,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         popup.location.replace(result.url);
       } catch (error) {
         popup.close();
-        setNotice({ tone: 'error', text: error instanceof Error ? error.message : '资料访问失败' });
+        setNotice({ tone: 'error', text: businessError(error, '暂时无法访问该文件，请重试。') });
       }
     })();
   }, [denyDirectory]);
@@ -413,14 +459,21 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const openCreateFolder = () => {
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以创建文件夹。' });
     setFolderName('');
+    setDialogError('');
     setShowCreateFolderModal(true);
   };
 
   const createFolder = async () => {
-    if (!folderName.trim()) return setNotice({ tone: 'warning', text: '请输入文件夹名称。' });
+    if (!canManage || mutationLock.current || !folderName.trim()) return;
+    if (!validName(folderName.trim(), currentPrefix, true)) return setDialogError('请填写有效的文件夹名称，不能包含斜杠。');
+    if (items.some(item => item.type === 'folder' && itemDisplayName(item) === folderName.trim())) return setDialogError('已有同名文件夹，请更换名称。');
+    mutationLock.current = true;
+    setDialogError('');
     setOperationInProgress(true);
     try {
-      const headers = await authHeaders();
+      const authorization = await listAuthorization();
+      if (!authorization || !mounted.current) throw new Error('登录身份已变化，请刷新目录后重试。');
+      const { headers } = authorization;
       const response = await fetch('/api/oss?action=create-folder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
@@ -432,8 +485,9 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       setNotice({ tone: 'success', text: '文件夹已创建。' });
       await refreshDirectory(currentPrefix);
     } catch (error) {
-      setNotice({ tone: 'error', text: error instanceof Error ? error.message : '创建失败' });
+      setDialogError(businessError(error, '文件夹创建失败，请重试。'));
     } finally {
+      mutationLock.current = false;
       setOperationInProgress(false);
     }
   };
@@ -449,10 +503,10 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ operation_id: work.receipt }),
     });
-    if (response.ok) return true;
-    const error = await response.json().catch(() => ({}));
-    if (!work.transferred && error.code === 'OBJECT_ABSENT') return false;
-    throw new Error(error.message || '版本尚未确认，可重试确认。');
+    const result = await response.json().catch(() => ({}));
+    if (response.ok && result.status === 'success') return true;
+    if (!work.transferred && result.code === 'OBJECT_ABSENT') return false;
+    throw new Error(result.message || '版本尚未确认，可重试确认。');
   };
 
   const runUploads = async (jobs: UploadWork[], skipped = 0) => {
@@ -522,7 +576,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             } catch (error) {
               if (!controller.signal.aborted) {
                 failed++;
-                updateUpload(id, { status: 'error', message: error instanceof Error ? error.message : '上传失败' });
+                updateUpload(id, { status: 'error', message: businessError(error, '上传失败，请检查网络后重试。') });
               }
             }
           }
@@ -534,7 +588,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         setNotice(jobs.length + skipped > 1 ? { tone: failed || cancelled || skipped ? 'warning' : 'success', text: `成功 ${succeeded} 个，失败 ${failed} 个，未上传 ${cancelled + skipped} 个。` } : null);
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : '上传失败';
+      const message = businessError(error, '上传失败，请检查网络后重试。');
       if (mounted.current) {
         setNotice(null);
         for (const work of jobs) if (uploadWork.has(work.id) && !work.controller.signal.aborted)
@@ -550,14 +604,24 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const executeUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!files.length || loading || loadError || truncated || uploadBatchActive.current) return;
+    if (!files.length || loading || loadError || uploadBatchActive.current) return;
+    if (files.length > MAX_UPLOAD_FILES) {
+      return setNotice({ tone: 'warning', text: `本次选择了 ${files.length} 个文件，每次最多上传 ${MAX_UPLOAD_FILES} 个，请分批选择。` });
+    }
+    setNotice(null);
     if (!canManage) return setNotice({ tone: 'warning', text: isImpersonating ? '用户模拟期间为只读模式。' : '只有管理员可以上传文件。' });
 
     const namesInBatch = new Set<string>();
     const queue = files.map((file) => {
       const nameKey = file.name.trim().toLowerCase();
       const entry: UploadEntry = { id: crypto.randomUUID(), name: file.name, status: 'queued', progress: 0 };
-      if (!isSupportedResearchFile(file.name)) {
+      if (!file.size || file.size > MAX_UPLOAD_BYTES) {
+        entry.status = 'unsupported';
+        entry.message = !file.size ? '文件为空，无法上传。' : '单个文件不能超过 100 MB。';
+      } else if (!validName(file.name, currentPrefix)) {
+        entry.status = 'unsupported';
+        entry.message = '请缩短文件名并移除斜杠。';
+      } else if (!isSupportedResearchFile(file.name)) {
         entry.status = 'unsupported';
         entry.message = '不支持此文件类型';
       } else if (isDuplicateUploadName(items, file.name)) {
@@ -590,18 +654,68 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const openRename = (item: ResearchLibraryItem) => {
     if (!canManage) return setNotice({ tone: 'warning', text: '当前为只读模式。' });
     setTargetItem(item);
-    setNewName(item.name);
+    setNewName(itemDisplayName(item));
+    setDestination(null);
+    setDialogError('');
     setShowRenameModal(true);
   };
 
+  const browseDestination = async (prefix: string, marker?: string) => {
+    if (mutationLock.current) return;
+    destinationRequest.current?.abort();
+    const request = new AbortController();
+    destinationRequest.current = request;
+    const previous = marker && destination?.prefix === prefix ? destination.items : [];
+    setDestination({ prefix, items: previous, marker: marker ?? null, loading: true });
+    setDialogError('');
+    try {
+      const authorization = await listAuthorization();
+      if (!authorization) throw new Error('登录身份已变化，请关闭后重试。');
+      const params = new URLSearchParams({ action: 'get-list', prefix });
+      if (marker) params.set('marker', marker);
+      const response = await fetch(`/api/oss?${params}`, {
+        headers: authorization.headers, cache: 'no-store', signal: request.signal,
+      });
+      const result = await response.json();
+      if (request.signal.aborted) return;
+      if (!response.ok || result.status !== 'success' || !Array.isArray(result.data)) {
+        throw new Error(result.message || '目录暂时无法读取。');
+      }
+      const next = result.truncated ? result.nextMarker : null;
+      if (result.truncated && (typeof next !== 'string' || !next.startsWith(prefix) || next === marker)) {
+        throw new Error('无法加载更多目录，请重新选择。');
+      }
+      const rows = [...new Map([...previous, ...result.data as ResearchLibraryItem[]].map(item => [item.name, item])).values()];
+      setDestination({ prefix, items: rows, marker: next });
+    } catch (error) {
+      if (!request.signal.aborted) setDestination({
+        prefix, items: previous, marker: marker ?? null, error: businessError(error, '目录暂时无法读取。'),
+      });
+    }
+  };
+
+  const closeRename = async () => {
+    if (mutationLock.current || !await protectRename()) return;
+    destinationRequest.current?.abort();
+    setShowRenameModal(false);
+  };
+
+  const closeFolder = async () => {
+    if (!mutationLock.current && await protectFolder()) setShowCreateFolderModal(false);
+  };
+
   const renameItem = async () => {
-    if (!targetItem || !newName.trim() || newName.trim() === targetItem.name) return;
+    if (!canManage || mutationLock.current || !targetItem || !canRename) return;
+    mutationLock.current = true;
+    setDialogError('');
     const oldKey = targetItem.name;
-    const newKey = newName.trim();
+    const newKey = targetPrefix + newName.trim();
     const refreshMove = () => refreshDirectory(researchDirectoryParent(oldKey), [researchDirectoryParent(newKey)], oldKey.endsWith('/') ? [oldKey, newKey] : []);
     setOperationInProgress(true);
     try {
-      const headers = await authHeaders();
+      const authorization = await listAuthorization();
+      if (!authorization || !mounted.current) throw new Error('登录身份已变化，请刷新目录后重试。');
+      const { headers } = authorization;
       const response = await fetch('/api/oss?action=move', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
@@ -609,15 +723,21 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.status !== 'success') {
-        if (result.stats?.copied || result.stats?.deleted) await refreshMove();
-        throw new Error(result.message || '重命名失败');
+        if (result.stats?.copied || result.stats?.deleted) {
+          setShowRenameModal(false);
+          setNotice({ tone: 'warning', text: result.message || '已复制文件，但原文件仍在，请刷新目录后核对。' });
+          await refreshMove();
+          return;
+        }
+        throw new Error(result.message || result.error || '文件未能更新，请重试。');
       }
       setShowRenameModal(false);
       setNotice({ tone: 'success', text: result.message || '名称已更新。' });
       await refreshMove();
     } catch (error) {
-      setNotice({ tone: 'error', text: error instanceof Error ? error.message : '重命名失败' });
+      setDialogError(businessError(error, '文件未能更新，请重试。'));
     } finally {
+      mutationLock.current = false;
       setOperationInProgress(false);
     }
   };
@@ -625,28 +745,39 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   const openDelete = (item: ResearchLibraryItem) => {
     if (!canManage) return setNotice({ tone: 'warning', text: '当前为只读模式。' });
     setTargetItem(item);
+    setDialogError('');
     setShowDeleteModal(true);
   };
 
   const deleteOne = async () => {
-    if (!targetItem) return;
+    if (!canManage || !targetItem || mutationLock.current) return;
+    mutationLock.current = true;
+    setDialogError('');
     const key = targetItem.name;
     const refreshDelete = () => refreshDirectory(researchDirectoryParent(key), [], key.endsWith('/') ? [key] : []);
     setOperationInProgress(true);
     try {
-      const headers = await authHeaders();
+      const authorization = await listAuthorization();
+      if (!authorization || !mounted.current) throw new Error('登录身份已变化，请刷新目录后重试。');
+      const { headers } = authorization;
       const response = await fetch(`/api/oss?action=delete&file=${encodeURIComponent(key)}`, { method: 'POST', headers });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || result.status !== 'success') {
-        if (result.stats?.deleted) await refreshDelete();
-        throw new Error(result.message || '删除失败');
+        if (result.stats?.success > 0) {
+          setShowDeleteModal(false);
+          setNotice({ tone: 'warning', text: result.message || `已删除 ${result.stats.success} 项，部分项目未能删除，请核对目录。` });
+          await refreshDelete();
+          return;
+        }
+        throw new Error(result.message || result.error || '删除失败，请重试。');
       }
       setShowDeleteModal(false);
       setNotice({ tone: 'success', text: result.message || '项目已删除。' });
       await refreshDelete();
     } catch (error) {
-      setNotice({ tone: 'error', text: error instanceof Error ? error.message : '删除失败' });
+      setDialogError(businessError(error, '删除失败，请重试。'));
     } finally {
+      mutationLock.current = false;
       setOperationInProgress(false);
     }
   };
@@ -660,24 +791,29 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
   };
 
   const deleteSelected = async (targets: BatchDeleteTarget[]) => {
-    if (!canManage || operationInProgress || !targets.length) return;
+    if (!canManage || mutationLock.current || !targets.length) return;
+    mutationLock.current = true;
     const attempted = targets.length;
     const refreshSelection = () => refreshDirectory(currentPrefix, [], targets
       .filter(({ item }) => item.type === 'folder')
       .map(({ item }) => item.name));
     setOperationInProgress(true);
     let success = 0;
-    let failed = 0;
+    const failures: string[] = [];
     let sent = false;
     try {
       const authorization = await listAuthorization();
       if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要删除的项目。');
       const { headers } = authorization;
-      for (const { item: { name } } of targets) {
+      for (const { item } of targets) {
         sent = true;
-        const response = await fetch(`/api/oss?action=delete&batch=1&file=${encodeURIComponent(name)}`, { method: 'POST', headers });
-        if (response.ok) success += 1; else failed += 1;
+        const response = await fetch(`/api/oss?action=delete&batch=1&file=${encodeURIComponent(item.name)}`, { method: 'POST', headers });
+        const result = await response.json().catch(() => ({}));
+        if (response.ok && result.status === 'success') success += 1;
+        else failures.push(`${itemDisplayName(item)}（${result.message || '删除结果未确认'}）`);
+        if (response.status === 401 || response.status === 403) break;
       }
+      const failed = failures.length;
       if (success) {
         logAction(userEmail, 'OSS_BATCH_DELETE', {
           count: success,
@@ -688,39 +824,43 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         });
       }
       setSelectedItems(new Set());
-      setNotice({ tone: failed ? 'warning' : 'success', text: `批量删除完成：成功 ${success} 个，失败 ${failed} 个。` });
+      const stopped = attempted - success - failed;
+      setNotice({ tone: failed ? 'warning' : 'success',
+        text: `已删除 ${success} 项，失败 ${failed} 项。${stopped ? `权限已变化，另有 ${stopped} 项未处理。` : ''}${failures.join('、')}` });
       await refreshSelection();
     } catch (error) {
-      setNotice({ tone: 'error', text: error instanceof Error ? error.message : '批量删除失败' });
+      setNotice({ tone: 'error', text: businessError(error, `已确认删除 ${success} 项，其他结果请刷新目录后核对。`) });
       if (sent) await refreshSelection();
     } finally {
       setBatchDeleteTargets(null);
+      mutationLock.current = false;
       setOperationInProgress(false);
     }
   };
 
   const breadcrumbParts = currentPrefix.split('/').filter(Boolean);
+  const destinationFolders = destination?.items.filter(item => item.type === 'folder') ?? [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--cd-color-workspace)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-[var(--cd-color-workspace)] lg:overflow-hidden">
       <div className="shrink-0 border-b border-slate-200/90 bg-[#f8fafc] px-3 py-3 sm:px-4">
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
           <nav aria-label="资料库路径" className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-              <button type="button" onClick={() => void loadReports('')} className="font-semibold text-[var(--cd-color-brand)] transition hover:underline">全部资料</button>
+              <button type="button" onClick={() => void loadReports('')} className="min-h-11 font-semibold text-[var(--cd-color-brand)] transition hover:underline lg:min-h-8 pointer-coarse:min-h-11">全部资料</button>
               {breadcrumbParts.map((part, index) => {
                 const prefix = `${breadcrumbParts.slice(0, index + 1).join('/')}/`;
-                return <React.Fragment key={prefix}><span className="text-slate-300">/</span><button type="button" onClick={() => void loadReports(prefix)} className="max-w-40 truncate transition hover:text-[var(--cd-color-brand)]">{part}</button></React.Fragment>;
+                return <React.Fragment key={prefix}><span className="text-slate-300">/</span><button type="button" onClick={() => void loadReports(prefix)} className="min-h-11 min-w-11 max-w-40 truncate transition hover:text-[var(--cd-color-brand)] lg:min-h-8 pointer-coarse:min-h-11">{part}</button></React.Fragment>;
               })}
             </div>
           </nav>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 max-[359px]:[&_button]:px-2">
             {currentPrefix ? <Button variant="secondary" size="sm" onClick={goUp}><ArrowUp size={14} />上一级</Button> : null}
             <Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)} disabled={loading}><RefreshCw size={14} />刷新</Button>
             {canManage ? <>
               <Button variant="secondary" size="sm" onClick={openCreateFolder}><FolderPlus size={14} />新建文件夹</Button>
               <input ref={fileInputRef} type="file" multiple accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx" className="hidden" onChange={(event) => void executeUpload(event)} />
-              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError) || truncated}><Upload size={14} />上传文件</Button>
+              <Button size="sm" onClick={() => fileInputRef.current?.click()} loading={uploading} loadingLabel="上传中…" disabled={loading || Boolean(loadError)} title="每次最多 100 个文件，单个文件不超过 100 MB"><Upload size={14} />上传文件</Button>
             </> : null}
           </div>
         </div>
@@ -731,22 +871,22 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             <Search aria-hidden="true" size={14} className="pointer-events-none absolute left-2.5 top-1/2 z-10 -translate-y-1/2 text-slate-400" />
             <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索当前目录资料…" className="pl-8" />
           </label>
-          <button type="button" aria-expanded={filtersOpen} aria-controls="library-filters" className="justify-self-start text-sm text-slate-600 md:hidden" onClick={() => setFiltersOpen(!filtersOpen)}>筛选与排序{typeFilter !== 'all' ? '（已筛选）' : ''}</button>
+          <button type="button" aria-expanded={filtersOpen} aria-controls="library-filters" className="min-h-11 justify-self-start text-sm text-slate-600 md:hidden" onClick={() => setFiltersOpen(!filtersOpen)}>筛选与排序{typeFilter !== 'all' ? '（已筛选）' : ''}</button>
           <div id="library-filters" className={filtersOpen ? 'col-span-2 grid grid-cols-2 gap-2 md:contents' : 'hidden md:contents'}>
-          <select aria-label="资料类型" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as LibraryTypeFilter)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
+          <select aria-label="资料类型" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value as LibraryTypeFilter)} className="h-[var(--cd-control-height-md)] min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
             <option value="all">全部类型</option><option value="folder">文件夹</option><option value="pdf">PDF 文档</option><option value="presentation">演示文稿</option><option value="document">文字文档</option><option value="spreadsheet">电子表格</option><option value="other">其他文件</option>
           </select>
-          <select aria-label="排序" value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)} className="h-[var(--cd-control-height-md)] rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
+          <select aria-label="排序" value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)} className="h-[var(--cd-control-height-md)] min-w-0 max-md:min-h-11 pointer-coarse:min-h-11 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2.5 text-xs text-[var(--cd-color-text-primary)] outline-none transition focus:border-[var(--cd-color-brand)] focus:ring-2 focus:ring-[var(--cd-color-focus)]">
             <option value="modified-desc">最近修改优先</option><option value="modified-asc">最早修改优先</option><option value="name-asc">按名称升序</option><option value="size-desc">按文件大小</option>
           </select>
           </div>
           <div className="col-span-2 flex items-center justify-end gap-3 md:col-span-1">
-            {filtersActive ? <button type="button" onClick={clearFilters} className="text-xs font-semibold text-[var(--cd-color-brand)] hover:underline">清除筛选</button> : null}
+            {filtersActive ? <button type="button" onClick={clearFilters} className="min-h-11 text-xs font-semibold text-[var(--cd-color-brand)] hover:underline lg:min-h-8 pointer-coarse:min-h-11">清除筛选</button> : null}
           </div>
         </div>
       </div>
 
-      {notice ? <div className={`mx-3 mt-3 flex shrink-0 items-start justify-between gap-3 rounded-md border px-3 py-2 text-xs sm:mx-4 ${notice.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : notice.tone === 'warning' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-rose-200 bg-rose-50 text-rose-800'}`}><span>{notice.text}</span><button type="button" onClick={() => setNotice(null)} aria-label="关闭状态"><X size={14} /></button></div> : null}
+      {notice ? <div role={notice.tone === 'success' ? 'status' : 'alert'} className={`mx-3 mt-3 flex max-h-40 shrink-0 items-start justify-between gap-3 overflow-auto rounded-md border px-3 py-2 text-sm [overflow-wrap:anywhere] sm:mx-4 ${notice.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : notice.tone === 'warning' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-rose-200 bg-rose-50 text-rose-800'}`}><span>{notice.text}</span><button type="button" onClick={() => setNotice(null)} className="flex min-h-11 min-w-11 items-center justify-center" aria-label="关闭状态"><X size={14} /></button></div> : null}
       {truncated ? <div className="mx-3 mt-3 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:mx-4">
         <span>当前仅显示部分资料，搜索与全选限于已加载的项目。</span>
         {nextMarker ? <Button variant="secondary" size="sm" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? '加载中…' : '加载更多'}</Button> : null}
@@ -754,39 +894,96 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
       </div> : null}
 
       {uploads.length ? <div className="mx-3 mt-3 shrink-0 rounded-md border border-slate-200 bg-white p-3 shadow-[0_1px_3px_rgba(23,32,51,0.03)] sm:mx-4">
-        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => { setUploads([]); uploadWork.clear(); }} disabled={uploading} className="text-xs text-slate-500 transition hover:text-slate-800">清除</button></div>
+        <div className="mb-2 flex items-center justify-between"><span className="text-xs font-semibold text-slate-700">上传状态</span><button type="button" onClick={() => { setUploads([]); uploadWork.clear(); }} disabled={uploading} className="min-h-11 min-w-11 text-xs text-slate-600 transition hover:text-slate-800">清除</button></div>
         <div className={`grid max-h-40 gap-1.5 overflow-y-auto ${uploads.length > 1 ? 'lg:grid-cols-2' : ''}`}>
           {uploads.map((entry) => <div key={entry.id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-100 bg-slate-50/50 px-2 py-1.5 text-xs">
             {entry.status === 'success' ? <CheckCircle2 size={13} className="shrink-0 text-emerald-600" /> : entry.status === 'error' || entry.status === 'unsupported' || entry.status === 'duplicate' ? <XCircle size={13} className="shrink-0 text-rose-500" /> : <Upload size={13} className="shrink-0 text-[var(--cd-color-brand)]" />}
             <div className="min-w-0 flex-1 sm:max-w-[calc(100%_-_7rem)] sm:flex-initial"><div className="truncate font-medium text-slate-700">{entry.name}</div><div className={entry.status === 'error' ? 'text-rose-700' : 'text-slate-500'}>{entry.status === 'uploading' ? `${entry.progress}% · 正在上传` : entry.message || UPLOAD_STATUS_LABELS[entry.status]}</div></div>
-            {(entry.status === 'queued' || entry.status === 'uploading') && <button type="button" aria-label={'取消上传 ' + entry.name} className="min-h-8 px-2 text-xs text-slate-600" onClick={() => cancelUpload(entry.id)}>取消</button>}
-            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading} className="min-h-8 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => { const work = uploadWork.get(entry.id); if (work) void runUploads([work]); }}>{uploadWork.get(entry.id)?.transferred ? '重试确认' : '重试'}</button>}
+            {(entry.status === 'queued' || entry.status === 'uploading') && <button type="button" aria-label={'取消上传 ' + entry.name} className="min-h-11 min-w-11 px-2 text-xs text-slate-600" onClick={() => cancelUpload(entry.id)}>取消</button>}
+            {entry.status === 'error' && <button type="button" aria-label={'重试 ' + entry.name} disabled={uploading} className="min-h-11 min-w-11 px-2 text-xs text-[var(--cd-color-brand)] disabled:opacity-50" onClick={() => { const work = uploadWork.get(entry.id); if (work) void runUploads([work]); }}>{uploadWork.get(entry.id)?.transferred ? '重试确认' : '重试'}</button>}
             {entry.status === 'uploading' ? <div className="h-1 w-16 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[var(--cd-color-brand)]" style={{ width: `${entry.progress}%` }} /></div> : null}
           </div>)}
         </div>
       </div> : null}
 
-      <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-4">
+      <div className="shrink-0 p-3 sm:p-4 lg:min-h-0 lg:flex-1 lg:overflow-auto">
         {loading ? <LoadingState label="正在加载研究资料" /> : loadError ? <ErrorState title="资料库加载失败" description={loadError} action={<Button variant="secondary" size="sm" onClick={() => void loadReports(currentPrefix, true)}>重试</Button>} /> : visibleItems.length === 0 ? <EmptyState title={filtersActive ? '没有匹配的资料' : '当前目录为空'} description={filtersActive ? '请调整搜索词或文件类型筛选。' : '此目录暂时没有可浏览的研究资料。'} action={filtersActive ? <Button variant="secondary" size="sm" onClick={clearFilters}>清除筛选</Button> : undefined} /> : <>
-          <div className="hidden overflow-hidden rounded-md border border-slate-200 bg-white md:block">
+          <div className="hidden overflow-hidden rounded-md border border-slate-200 bg-white lg:block">
             <table className="w-full table-fixed text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-xs font-semibold text-slate-500"><tr>{canManage ? <th className="w-10 px-3 py-2.5"><input type="checkbox" aria-label="全选" checked={allVisibleSelected} onChange={toggleAllVisible} /></th> : null}<th className="px-3 py-2.5">名称</th><th className="w-28 px-3 py-2.5">类型</th><th className="w-28 px-3 py-2.5">大小</th><th className="w-32 px-3 py-2.5">修改时间</th><th className="w-52 px-3 py-2.5 text-right">操作</th></tr></thead>
-              <tbody className="divide-y divide-slate-100">{visibleItems.map((item) => <tr key={item.name} className="transition-colors hover:bg-slate-50/80">{canManage ? <td className="px-3 py-2.5"><input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /></td> : null}<td className="min-w-0 px-3 py-2.5"><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="flex max-w-full items-center gap-2 font-medium text-slate-800 transition hover:text-[var(--cd-color-brand)]"><span className="shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={15} /> : <File size={15} />}</span><span className="truncate" title={itemDisplayName(item)}>{itemDisplayName(item)}</span></button></td><td className="px-3 py-2.5 text-slate-500">{typeLabel(item)}</td><td className="px-3 py-2.5 tabular-nums text-slate-500">{item.type === 'folder' ? '—' : item.size || '—'}</td><td className="px-3 py-2.5 text-slate-500">{formatDate(item.lastModified)}</td><td className="px-3 py-2.5 text-right"><div className="flex justify-end gap-1">{item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></td></tr>)}</tbody>
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-xs font-semibold text-slate-500"><tr>{canManage ? <th className="w-10 px-3 py-2.5"><input type="checkbox" aria-label="全选" checked={allVisibleSelected} onChange={toggleAllVisible} /></th> : null}<th className="px-3 py-2.5">名称</th><th className="w-28 px-3 py-2.5">类型</th><th className="w-28 px-3 py-2.5 text-right">大小</th><th className="w-32 px-3 py-2.5">修改时间</th><th className="w-64 px-3 py-2.5 text-right">操作</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">{visibleItems.map((item) => <tr key={item.name} className="transition-colors hover:bg-slate-50/80">{canManage ? <td className="px-3 py-2.5"><input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /></td> : null}<td className="min-w-0 px-3 py-2.5"><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="flex max-w-full items-center gap-2 font-medium text-slate-800 transition hover:text-[var(--cd-color-brand)]"><span className="shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={15} /> : <File size={15} />}</span><span className="truncate" title={itemDisplayName(item)}>{itemDisplayName(item)}</span></button></td><td className="px-3 py-2.5 text-slate-500">{typeLabel(item)}</td><td className="px-3 py-2.5 text-right tabular-nums text-slate-600">{item.type === 'folder' ? '—' : item.size || '—'}</td><td className="px-3 py-2.5 text-slate-500">{formatDate(item.lastModified)}</td><td className="px-3 py-2.5 text-right"><div className="flex justify-end gap-1">{item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="ghost" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></td></tr>)}</tbody>
             </table>
           </div>
 
-          {canManage && <label className="flex min-h-11 items-center gap-2 text-sm md:hidden"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} />全选当前筛选结果</label>}
-          <div className="divide-y divide-slate-100 overflow-hidden rounded-md border border-slate-200 bg-white md:hidden">{visibleItems.map((item) => <div key={item.name} className="p-3"><div className="flex items-start gap-2"><span className="mt-0.5 shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={16} /> : <File size={16} />}</span><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="min-w-0 flex-1 text-left"><div className="break-words text-xs font-semibold text-slate-800">{itemDisplayName(item)}</div><div className="mt-1 text-xs text-slate-600">{typeLabel(item)} · {item.type === 'folder' ? '文件夹' : item.size || '—'} · {formatDate(item.lastModified)}</div></button>{canManage ? <input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /> : null}</div><div className="mt-2 flex flex-wrap justify-end gap-1">{item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></div>)}</div>
+          {canManage && <label className="flex min-h-11 items-center gap-2 text-sm lg:hidden"><input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} />全选当前筛选结果</label>}
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-md border border-slate-200 bg-white lg:hidden">{visibleItems.map((item) => <div key={item.name} className="p-3"><div className="flex items-start gap-2"><span className="mt-0.5 shrink-0 text-slate-400">{item.type === 'folder' ? <Folder size={16} /> : <File size={16} />}</span><button type="button" onClick={() => item.type === 'folder' ? void loadReports(item.name) : openLibraryFile(item, 'preview', 'name')} className="min-h-11 min-w-0 flex-1 text-left"><div className="text-sm font-semibold text-slate-800 [overflow-wrap:anywhere]">{itemDisplayName(item)}</div><div className="mt-1 text-xs text-slate-600">{typeLabel(item)} · {item.type === 'folder' ? '文件夹' : item.size || '—'} · {formatDate(item.lastModified)}</div></button>{canManage ? <label className="flex min-h-11 min-w-11 items-center justify-center"><input type="checkbox" aria-label={`选择 ${itemDisplayName(item)}`} checked={selectedItems.has(item.name)} onChange={() => toggleSelected(item.name)} /></label> : null}</div><div className="mt-2 flex flex-wrap justify-end gap-1">{item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openLibraryFile(item, 'download', 'download_button')}><Download size={13} />下载</Button> : null}{canManage && item.type === 'file' ? <Button variant="secondary" size="sm" onClick={() => openRename(item)}><Edit2 size={13} />重命名</Button> : null}{canManage ? <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => openDelete(item)}><Trash2 size={13} />删除</Button> : null}</div></div>)}</div>
         </>}
       </div>
 
-      {canManage && selectedItems.size ? <div className="shrink-0 border-t border-slate-200 bg-[#f8fafc] px-3 py-2 sm:px-4"><div className="flex items-center justify-between gap-3"><span className="text-xs text-slate-600">已选择 {selectedItems.size} 项</span><Button variant="danger" size="sm" disabled={operationInProgress} onClick={openBatchDelete}><Trash2 size={13} />删除选中</Button></div></div> : null}
+      {canManage && selectedItems.size ? <div className="sticky bottom-0 shrink-0 border-t border-slate-200 bg-[#f8fafc] px-3 py-2 sm:px-4"><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs text-slate-600">已选择 {selectedItems.size} 项</span><Button variant="ghost" size="sm" disabled={operationInProgress} onClick={() => setSelectedItems(new Set())}>取消选择</Button><Button variant="danger" size="sm" disabled={operationInProgress} onClick={openBatchDelete}><Trash2 size={13} />删除选中</Button></div></div> : null}
 
-      <Modal isOpen={showCreateFolderModal} onClose={() => !operationInProgress && setShowCreateFolderModal(false)} title="新建文件夹"><label className="block text-xs font-medium text-slate-700">文件夹名称<Input autoFocus value={folderName} onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void createFolder()} className="mt-1.5" /></label><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowCreateFolderModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button></div></Modal>
+      <Modal isOpen={showCreateFolderModal} onClose={() => void closeFolder()} title="新建文件夹" footer={<>
+        <Button variant="secondary" size="sm" onClick={() => void closeFolder()} disabled={operationInProgress}>取消</Button>
+        <Button size="sm" onClick={() => void createFolder()} disabled={operationInProgress || !folderName.trim()}>{operationInProgress ? '创建中…' : '创建'}</Button>
+      </>}>
+        <label className="block text-sm text-slate-700">文件夹名称
+          <Input autoFocus value={folderName} onChange={event => { setFolderName(event.target.value); setDialogError(''); }}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void createFolder(); }}
+            invalid={!!dialogError} aria-describedby={dialogError ? nameErrorId : undefined}
+            disabled={operationInProgress} className="mt-1.5" />
+        </label>
+        {dialogError && <p id={nameErrorId} role="alert" className="mt-2 text-sm text-rose-800">{dialogError}</p>}
+      </Modal>
 
-      <Modal isOpen={showRenameModal} onClose={() => !operationInProgress && setShowRenameModal(false)} title="重命名或移动"><label className="block text-xs font-medium text-slate-700">目标路径<Input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && void renameItem()} className="mt-1.5 font-mono" /></label><p className="mt-2 text-xs text-slate-500">修改完整云端存储路径可移动文件；服务端移动逻辑保持不变。</p><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowRenameModal(false)} disabled={operationInProgress}>取消</Button><Button size="sm" onClick={() => void renameItem()} disabled={operationInProgress || !newName.trim() || newName.trim() === targetItem?.name}>{operationInProgress ? '处理中…' : '确认'}</Button></div></Modal>
+      <Modal isOpen={showRenameModal} onClose={() => void closeRename()} title={moving ? '移动文件' : '重命名文件'} footer={<>
+        <Button variant="secondary" size="sm" onClick={() => void closeRename()} disabled={operationInProgress}>取消</Button>
+        <Button size="sm" onClick={() => void renameItem()} disabled={!canRename}>
+          {operationInProgress ? '处理中…' : moving ? '确认移动' : '确认重命名'}
+        </Button>
+      </>}>
+        <label className="block text-sm text-slate-700">文件名
+          <Input autoFocus value={newName} disabled={operationInProgress}
+            onChange={event => { setNewName(event.target.value); setDialogError(''); }}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void renameItem(); }}
+            invalid={!!renameError} aria-describedby={renameError ? nameErrorId : undefined} className="mt-1.5" />
+        </label>
+        {renameError && <p id={nameErrorId} role="alert" className="mt-2 text-sm text-rose-800">{renameError}</p>}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1 text-sm">
+          <span className="min-w-0 [overflow-wrap:anywhere]">保存到 {targetPrefix.split('/').filter(Boolean).join(' › ') || '全部资料'}</span>
+          <Button size="sm" variant="ghost" disabled={operationInProgress} aria-expanded={!!destination}
+            onClick={() => {
+              destinationRequest.current?.abort();
+              setDestination(destination ? null : { prefix: sourcePrefix, items, marker: nextMarker });
+              setDialogError('');
+            }}>{destination ? '留在原目录' : '移动到其他目录'}</Button>
+        </div>
+        {destination && <div aria-label="选择目标目录" role="group" className="mt-2 grid gap-1 rounded-md border border-slate-200 px-2 py-1">
+          {targetPrefix && <Button variant="ghost" size="sm" disabled={operationInProgress || destination.loading}
+            onClick={() => void browseDestination(researchDirectoryParent(targetPrefix))}><ArrowUp size={16} />上一级目录</Button>}
+          {destinationFolders.map(folder => <Button variant="ghost" size="sm" className="min-w-0 justify-start" key={folder.name}
+            disabled={operationInProgress || destination.loading} onClick={() => void browseDestination(folder.name)}>
+            <Folder size={16} className="shrink-0" /><span className="truncate">{itemDisplayName(folder)}</span>
+          </Button>)}
+          {destination.loading ? <p role="status" className="p-2 text-sm">正在读取目录…</p>
+            : destination.error ? <div role="alert" className="p-2 text-sm text-rose-800">
+              {destination.error}<Button variant="ghost" size="sm" onClick={() => void browseDestination(targetPrefix, destination.marker ?? undefined)}>重试</Button>
+            </div>
+              : destination.marker ? <Button variant="ghost" size="sm" disabled={operationInProgress}
+                onClick={() => void browseDestination(targetPrefix, destination.marker ?? undefined)}>加载更多目录</Button>
+                : !destinationFolders.length && <span className="p-2 text-sm text-slate-600">没有下级目录</span>}
+        </div>}
+      </Modal>
 
-      <Modal isOpen={showDeleteModal} onClose={() => !operationInProgress && setShowDeleteModal(false)} title="确认删除" danger><div className="rounded-md border border-rose-200 bg-rose-50 p-3"><p className="text-xs text-rose-900">确定删除以下{targetItem?.type === 'folder' ? '文件夹' : '文件'}？</p><p className="mt-2 break-all font-mono text-xs font-semibold text-rose-700">{targetItem ? itemDisplayName(targetItem) : ''}</p>{targetItem?.type === 'folder' ? <p className="mt-2 text-xs font-medium text-rose-700">文件夹删除会递归删除其中所有对象，无法撤销。</p> : null}</div><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" size="sm" onClick={() => setShowDeleteModal(false)} disabled={operationInProgress}>取消</Button><Button variant="danger" size="sm" onClick={() => void deleteOne()} disabled={operationInProgress}><Trash2 size={13} />{operationInProgress ? '删除中…' : '确认删除'}</Button></div></Modal>
+      <Modal isOpen={showDeleteModal} onClose={() => !operationInProgress && setShowDeleteModal(false)} title="确认删除" danger footer={<>
+        <Button variant="secondary" size="sm" onClick={() => setShowDeleteModal(false)} disabled={operationInProgress}>取消</Button>
+        <Button variant="danger" size="sm" onClick={() => void deleteOne()} disabled={operationInProgress}>
+          <Trash2 size={13} />{operationInProgress ? '删除中…' : '确认删除'}
+        </Button>
+      </>}>
+        <p className="text-sm text-slate-800">确定删除{targetItem?.type === 'folder' ? '文件夹及全部子内容' : '文件'}？删除后无法撤销。</p>
+        <p className="mt-2 text-sm font-semibold text-slate-800 [overflow-wrap:anywhere]">{targetItem ? itemDisplayName(targetItem) : ''}</p>
+        {dialogError && <p role="alert" className="mt-2 text-sm text-rose-800">{dialogError}</p>}
+      </Modal>
 
       {batchDeleteTargets && (
         <Modal

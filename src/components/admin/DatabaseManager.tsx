@@ -2,8 +2,11 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { Download, Maximize2, Minimize2 } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Maximize2, Minimize2 } from "lucide-react";
 
+import { useAdminOperator } from "@/src/app/admin/adminOperatorEmail";
+import { useAdminEditProtection } from "./AdminEditProtection";
+import { useWorkspaceSearch, writeWorkspaceLocation } from "@/src/components/ui/useWorkspaceSearch";
 import { IconButton } from "@/src/components/ui";
 import { supabase } from "@/src/services/supabaseClient";
 import { GridPanel } from "./grid/GridPanel";
@@ -17,18 +20,24 @@ import type { TableConfig, DictBundle } from "./types";
 const DICT_CACHE_KEY = "__db_manager_dicts";
 const DICT_CACHE_TTL = 30 * 60 * 1000; // 30分钟缓存（建筑名/用户名变化频率低）
 
-function getCachedDicts(): { dicts: DictBundle; timestamp: number } | null {
+function getCachedDicts(scope: string | null): DictBundle | null {
+  if (!scope) return null;
   try {
     const cached = sessionStorage.getItem(DICT_CACHE_KEY);
-    if (cached) return JSON.parse(cached);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (parsed?.scope === scope && parsed.dicts?.buildings && parsed.dicts?.user_roles &&
+          Date.now() - parsed.timestamp < DICT_CACHE_TTL) return parsed.dicts;
+    }
   } catch {}
   return null;
 }
 
-function setCachedDicts(dicts: DictBundle) {
+function setCachedDicts(dicts: DictBundle, scope: string | null) {
+  if (!scope) return;
   try {
     sessionStorage.setItem(DICT_CACHE_KEY, JSON.stringify({
-      dicts,
+      dicts, scope,
       timestamp: Date.now(),
     }));
   } catch {}
@@ -67,7 +76,7 @@ function TableSkeleton() {
           {[1, 2, 3, 4, 5, 6, 7, 8].map(row => (
             <div key={row} className="h-9 border-b border-zinc-100 flex items-center px-4 gap-4">
               {[1, 2, 3, 4, 5, 6].map(col => (
-                <div key={col} className="h-3.5 bg-zinc-100 rounded" style={{ width: `${60 + Math.random() * 80}px` }} />
+                <div key={col} className="h-3.5 bg-zinc-100 rounded" style={{ width: `${60 + 10 * ((row + col) % 8)}px` }} />
               ))}
             </div>
           ))}
@@ -79,26 +88,38 @@ function TableSkeleton() {
 
 // ─── 主组件 ──────────────────────────────────────────────────────────────────
 
+function viewId(config: TableConfig) {
+  return config.filterValue ? `${config.table}.${config.filterValue}` : config.table;
+}
+
 export function DatabaseManager() {
-  const [activeTab, setActiveTab] = React.useState(() => {
-    const table = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('repair');
-    return Math.max(0, CORE_TABLE_CONFIGS.findIndex(item => item.table === table));
-  });
-  const [dicts, setDicts] = React.useState<DictBundle>({});
+  const { requestNavigation } = useAdminEditProtection();
+  const query = useWorkspaceSearch();
+  const params = new URLSearchParams(query);
+  const requested = params.get("table") || params.get("repair");
+  const activeTab = Math.max(0, CORE_TABLE_CONFIGS.findIndex(item => viewId(item) === requested || item.table === requested));
+  const operator = useAdminOperator();
+  const scope = operator?.sessionId ? JSON.stringify([operator.userId, operator.sessionId]) : null;
+  const [dicts, setDicts] = React.useState<DictBundle>(() => getCachedDicts(scope) ?? {});
   const [autoTables, setAutoTables] = React.useState<TableConfig[]>([]);
   const [autoTableOpen, setAutoTableOpen] = React.useState(false);
   const autoTableBtnRef = React.useRef<HTMLButtonElement>(null);
   const autoTableDropdownRef = React.useRef<HTMLDivElement>(null);
-  const [autoTablePos, setAutoTablePos] = React.useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const [selectedAutoTable, setSelectedAutoTable] = React.useState<string | null>(null);
-  const [dictsReady, setDictsReady] = React.useState(false);
+  const [autoTablePos, setAutoTablePos] = React.useState<React.CSSProperties>({});
+  const activeTabRef = React.useRef<HTMLAnchorElement>(null);
+  const linksBar = React.useRef<HTMLDivElement>(null);
+  const links = React.useRef<HTMLDivElement>(null);
+  const [overflowing, setOverflowing] = React.useState(false);
+  const selectedAutoTable = autoTables.find(item => item.table === requested)?.table ?? null;
+  const dictsReady = Boolean(dicts.buildings && dicts.user_roles);
+  const [dictsFailed, setDictsFailed] = React.useState(false);
+  const [attempt, setAttempt] = React.useState(0);
 
-  // 新增/编辑/删除 buildings 后刷新字典
   const refreshDicts = React.useCallback(async () => {
-    const newDicts = await fetchBuildingDicts();
-    setDicts(prev => ({ ...prev, ...newDicts }));
-    setCachedDicts({ ...dicts, ...newDicts });
-  }, [dicts]);
+    const updated = { ...dicts, ...await fetchBuildingDicts() };
+    setDicts(updated);
+    setCachedDicts(updated, scope);
+  }, [dicts, scope]);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [backupOpen, setBackupOpen] = React.useState(false);
 
@@ -116,57 +137,112 @@ export function DatabaseManager() {
       if (active) setAutoTables(auto);
     }).catch(error => console.error('[DatabaseManager] table discovery failed:', error));
 
-    const cached = getCachedDicts();
-    if (cached && Date.now() - cached.timestamp < DICT_CACHE_TTL) {
-      setDicts(cached.dicts);
-      setDictsReady(true);
-    } else {
-      void Promise.all([fetchBuildingDicts(), fetchUserDict()]).then(([buildingDicts, userDict]) => {
-        if (!active) return;
-        const newDicts = { ...buildingDicts, user_roles: userDict };
-        setDicts(newDicts);
-        setCachedDicts(newDicts);
-        setDictsReady(true);
-      });
-    }
     return () => { active = false; };
   }, []);
 
-  // 点击外部关闭"更多表"下拉
   React.useEffect(() => {
-    if (!autoTableOpen) return;
-    const handler = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (autoTableBtnRef.current?.contains(target)) return;
-      if (autoTableDropdownRef.current?.contains(target)) return;
-      setAutoTableOpen(false);
+    let active = true;
+    if (dictsReady) return;
+    void Promise.all([fetchBuildingDicts(), fetchUserDict()]).then(([buildingDicts, userDict]) => {
+      if (!active) return;
+      const newDicts = { ...buildingDicts, user_roles: userDict };
+      setDicts(newDicts);
+      setCachedDicts(newDicts, scope);
+    }).catch(() => { if (active) setDictsFailed(true); });
+    return () => { active = false; };
+  }, [attempt, dictsReady, scope]);
+
+  React.useEffect(() => {
+    const sync = () => setAutoTableOpen(false);
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  // Keep table state mounted on both link clicks and history traversal.
+  if (selectedAutoTable && !visitedAutoTables.has(selectedAutoTable)) {
+    setVisitedAutoTables(new Set([...visitedAutoTables, selectedAutoTable]));
+  } else if (!selectedAutoTable && !visitedTabs.has(activeTab)) {
+    setVisitedTabs(new Set([...visitedTabs, activeTab]));
+  }
+
+  React.useLayoutEffect(() => {
+    const bar = linksBar.current;
+    const list = links.current;
+    if (!bar || !list || !dictsReady) return;
+    const measure = () => {
+      setOverflowing(list.scrollWidth > bar.clientWidth + 1);
+      activeTabRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [dictsReady, activeTab, selectedAutoTable, draftTabs]);
+
+  React.useLayoutEffect(() => {
+    if (!autoTableOpen) return;
+    const position = () => {
+      const rect = autoTableBtnRef.current?.getBoundingClientRect();
+      if (!rect || !rect.width) { setAutoTableOpen(false); return; }
+      const width = Math.min(288, window.innerWidth - 24);
+      const above = rect.top - 16;
+      const below = window.innerHeight - rect.bottom - 16;
+      const up = below < 288 && above > below;
+      setAutoTablePos({
+        width, left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)),
+        maxHeight: Math.max(0, Math.min(324, up ? above : below)),
+        ...(up ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+      });
+    };
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!autoTableBtnRef.current?.contains(target) && !autoTableDropdownRef.current?.contains(target)) setAutoTableOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setAutoTableOpen(false);
+      autoTableBtnRef.current?.focus();
+    };
+    position();
+    const popup = autoTableDropdownRef.current;
+    (popup?.querySelector<HTMLAnchorElement>('[aria-current="page"]') ?? popup?.querySelector("a"))?.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
   }, [autoTableOpen]);
 
-  const handleTabChange = React.useCallback((idx: number) => {
-    setActiveTab(idx);
-    setSelectedAutoTable(null);
-    setVisitedTabs(prev => new Set([...prev, idx]));
-  }, []);
+  function tableHref(id: string) {
+    const next = new URLSearchParams(query);
+    next.set("table", id);
+    next.delete("repair");
+    next.delete("name");
+    return "?" + next;
+  }
+  function choose(id: string, event?: React.MouseEvent<HTMLAnchorElement>) {
+    if (event && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
+    event?.preventDefault();
+    if (autoTableOpen) { setAutoTableOpen(false); autoTableBtnRef.current?.focus(); }
+    if (id === (selectedAutoTable || viewId(CORE_TABLE_CONFIGS[activeTab]))) return;
+    void requestNavigation(() => {
+      const href = tableHref(id);
+      writeWorkspaceLocation(href);
+    });
+  }
 
-  // 将配置按 group 字段分组，用于渲染带层级分隔的标签栏
-  const tabGroups = React.useMemo(() => {
-    const result: { groupKey: string; configs: TableConfig[]; startIdx: number }[] = [];
-    for (let i = 0; i < CORE_TABLE_CONFIGS.length; i++) {
-      const cfg = CORE_TABLE_CONFIGS[i];
-      const gk = cfg.group ?? `__nogroup_${cfg.table}`;
-      const last = result[result.length - 1];
-      if (last && last.groupKey === gk) {
-        last.configs.push(cfg);
-      } else {
-        result.push({ groupKey: gk, configs: [cfg], startIdx: i });
-      }
-    }
-    return result;
-  }, []);
-
+  if (dictsFailed) return <div role="alert" className="flex flex-wrap items-center gap-3 p-4 text-sm">
+    暂时无法读取楼宇或人员名称。请重新加载后再编辑。
+    <button type="button" className="grid-action-btn min-h-11" onClick={() => { setDictsFailed(false); setAttempt(n => n + 1); }}>重新加载</button>
+  </div>;
   // 初始加载：显示骨架屏
   if (!dictsReady) {
     return <TableSkeleton />;
@@ -175,167 +251,65 @@ export function DatabaseManager() {
   return (
     <div
       className={`flex flex-col h-full min-h-0 overflow-hidden w-full ${
-        isFullscreen ? "fixed inset-0 z-50 bg-zinc-50" : ""
+        isFullscreen ? "fixed inset-0 z-[var(--cd-z-sticky)] bg-[var(--cd-color-surface)]" : ""
       }`}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cd-color-border)] bg-white p-3 sm:hidden">
-        <label className="min-w-0 flex-1 text-sm">数据表
-          <select aria-label="选择数据表" className="grid-record-input mt-1" value={selectedAutoTable ? `auto:${selectedAutoTable}` : `core:${activeTab}`} onChange={event => {
-            const value = event.target.value;
-            if (value.startsWith('core:')) handleTabChange(Number(value.slice(5)));
-            else { const table = value.slice(5); setSelectedAutoTable(table); setVisitedAutoTables(previous => new Set([...previous, table])); }
-          }}>
-            {CORE_TABLE_CONFIGS.map((config, index) => <option key={index} value={`core:${index}`}>{config.label}{draftTabs[`core:${index}`] ? ' · 未保存' : ''}</option>)}
-            {autoTables.map(config => <option key={config.table} value={`auto:${config.table}`}>{config.label}{draftTabs[`auto:${config.table}`] ? ' · 未保存' : ''}</option>)}
+        <label className="min-w-0 flex-1 text-sm"><span className="sr-only">数据表</span>
+          <select aria-label="选择数据表" className="grid-record-input" value={selectedAutoTable ?? viewId(CORE_TABLE_CONFIGS[activeTab])}
+            onChange={event => choose(event.target.value)}>
+            {CORE_TABLE_CONFIGS.map((config, index) => <option key={viewId(config)} value={viewId(config)}>{config.label}{draftTabs[`core:${index}`] ? ' · 未保存' : ''}</option>)}
+            {autoTables.map(config => <option key={config.table} value={config.table}>{config.label}{draftTabs[`auto:${config.table}`] ? ' · 未保存' : ''}</option>)}
           </select>
         </label>
         <IconButton label={BUSINESS_TABLE_SNAPSHOT_LABEL} variant="ghost" onClick={() => setBackupOpen(true)} className="min-h-11 min-w-11"><Download size={16} /></IconButton>
       </div>
-      {/* Tab 栏 — 左右分栏：左=建筑类，右=数据类，竖线分隔 */}
-      <div className="hidden shrink-0 border-b border-zinc-200 bg-white px-4 py-2 sm:flex sm:items-center sm:gap-2">
-        {/* ── 左半区：项目台账 + 建筑三表 ── */}
-        <div className="flex items-center gap-1">
-          {(() => {
-            const PALETTE = [
-              { active: "bg-[var(--cd-color-brand)] text-white", inactive: "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]" },
-              { active: "bg-[var(--cd-color-brand)] text-white", inactive: "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]" },
-            ];
-            const leftGroups = tabGroups.slice(0, 2);
-            return leftGroups.map((group, gi) => {
-              const color = PALETTE[gi % PALETTE.length];
-              return (
-                <React.Fragment key={group.groupKey}>
-                  {gi > 0 && (
-                    <span className="inline-block w-px h-5 bg-zinc-200 self-center mx-1 shrink-0" />
-                  )}
-                  <div className={`flex items-center ${group.configs.length > 1 ? 'gap-0.5' : ''}`}>
-                    {group.configs.map((cfg) => {
-                      const idx = CORE_TABLE_CONFIGS.indexOf(cfg);
-                      const isActive = activeTab === idx && !selectedAutoTable;
-                      return (
-                        <button
-                          key={cfg.table}
-                          onClick={() => handleTabChange(idx)}
-                          className={`h-8 shrink-0 rounded-[var(--cd-radius-md)] px-3 text-xs font-medium transition-colors ${
-                            isActive ? color.active : color.inactive
-                          }`}
-                        >
-                          {cfg.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </React.Fragment>
-              );
-            });
-          })()}
+      <nav aria-label="数据库表" className="hidden min-w-0 shrink-0 items-center gap-2 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-1 sm:flex">
+        <div ref={linksBar} className="flex min-w-0 flex-1 items-center">
+          {overflowing && <IconButton label="向左浏览数据表" variant="ghost" size="sm" onClick={() => links.current?.scrollBy({ left: -280 })}>
+            <ChevronLeft size={16} />
+          </IconButton>}
+          <div ref={links} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overscroll-x-contain py-1">
+          {CORE_TABLE_CONFIGS.map((config, index) => {
+            const id = viewId(config);
+            const selected = activeTab === index && !selectedAutoTable;
+            return <React.Fragment key={id}>
+              {index > 0 && CORE_TABLE_CONFIGS[index - 1].group !== config.group && <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-[var(--cd-color-border)]" />}
+              <a data-admin-navigation ref={selected ? activeTabRef : undefined} href={tableHref(id)}
+                aria-current={selected ? "page" : undefined} onClick={event => choose(id, event)}
+                className={`inline-flex min-h-9 shrink-0 items-center rounded-[var(--cd-radius-md)] px-2 text-[length:var(--cd-font-size-sm)] font-medium pointer-coarse:min-h-11 ${selected
+                  ? "bg-[var(--cd-color-brand)] text-white" : "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]"}`}>
+                {config.label}{draftTabs[`core:${index}`] && ' · 未保存'}
+              </a>
+            </React.Fragment>;
+          })}
+          </div>
+          {overflowing && <IconButton label="向右浏览数据表" variant="ghost" size="sm" onClick={() => links.current?.scrollBy({ left: 280 })}>
+            <ChevronRight size={16} />
+          </IconButton>}
         </div>
-
-        {/* 左右分隔线 */}
-        <span className="inline-block w-px h-5 bg-zinc-300 self-center mx-1 shrink-0" />
-
-        {/* ── 右半区：数据表与租赁成交 ── */}
-        <div className="flex items-center gap-1">
-          {(() => {
-            const PALETTE = [
-              { active: "bg-[var(--cd-color-brand)] text-white", inactive: "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]" },
-              { active: "bg-[var(--cd-color-brand)] text-white", inactive: "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]" },
-              { active: "bg-[var(--cd-color-brand)] text-white", inactive: "text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]" },
-            ];
-            const rightGroups = tabGroups.slice(2);
-            return rightGroups.map((group, gi) => {
-              const color = PALETTE[gi % PALETTE.length];
-              return (
-                <React.Fragment key={group.groupKey}>
-                  {gi > 0 && (
-                    <span className="inline-block w-px h-5 bg-zinc-200 self-center mx-1 shrink-0" />
-                  )}
-                  <div className={`flex items-center ${group.configs.length > 1 ? 'gap-0.5' : ''}`}>
-                    {group.configs.map((cfg) => {
-                      const idx = CORE_TABLE_CONFIGS.indexOf(cfg);
-                      const isActive = activeTab === idx && !selectedAutoTable;
-                      return (
-                        <button
-                          key={cfg.table}
-                          onClick={() => handleTabChange(idx)}
-                          className={`h-8 shrink-0 rounded-[var(--cd-radius-md)] px-3 text-xs font-medium transition-colors ${
-                            isActive ? color.active : color.inactive
-                          }`}
-                        >
-                          {cfg.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </React.Fragment>
-              );
-            });
-          })()}
-
-          {/* 更多表下拉 */}
-          {autoTables.length > 0 && (
-            <div className="ml-1">
-              <button
-                ref={autoTableBtnRef}
-                onClick={() => {
-                  if (!autoTableOpen && autoTableBtnRef.current) {
-                    const rect = autoTableBtnRef.current.getBoundingClientRect();
-                    setAutoTablePos({ top: rect.bottom + 4, left: rect.left });
-                  }
-                  setAutoTableOpen((v) => !v);
-                }}
-                className={`h-8 rounded-[var(--cd-radius-md)] border px-3 text-xs font-medium transition-colors ${
-                  selectedAutoTable
-                    ? "bg-[#003e7e] text-white border-[#003e7e]"
-                    : "border-zinc-300 text-zinc-600 hover:bg-zinc-100"
-                }`}
-              >
-                {selectedAutoTable
-                  ? (autoTables.find((t) => t.table === selectedAutoTable)
-                      ?.label ?? selectedAutoTable)
-                  : `更多表 (${autoTables.length})`}
-                <svg
-                  className="inline-block ml-1 w-3 h-3"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                >
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
-              </button>
-              {autoTableOpen && createPortal(
-                <div
-                  ref={autoTableDropdownRef}
-                  style={{ position: "fixed", top: autoTablePos.top, left: autoTablePos.left, zIndex: 99999 }}
-                  className="max-h-72 w-64 overflow-auto rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)]"
-                >
-                  {autoTables.map((t) => (
-                    <button
-                      key={t.table}
-                      onClick={() => {
-                        setSelectedAutoTable(t.table);
-                        setVisitedAutoTables(previous => new Set([...previous, t.table]));
-                        setAutoTableOpen(false);
-                      }}
-                      className={`w-full text-left px-3 py-2 text-xs hover:bg-zinc-50 transition ${
-                        selectedAutoTable === t.table
-                          ? "bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)] font-medium"
-                          : "text-zinc-700"
-                      }`}
-                    >
-                      <span className="font-medium">{t.label}</span>
-                      <span className="ml-2 text-zinc-400 font-mono">
-                        {t.table}
-                      </span>
-                    </button>
-                  ))}
-                </div>,
-                document.body
-              )}
-            </div>
-          )}
-
+        <div className="flex shrink-0 items-center gap-1 border-l border-[var(--cd-color-border)] pl-2">
+          {autoTables.length > 0 && <>
+            <button type="button" ref={autoTableBtnRef} aria-expanded={autoTableOpen} aria-controls={autoTableOpen ? "db-other-tables" : undefined}
+              onClick={() => setAutoTableOpen(open => !open)}
+              className={`inline-flex min-h-9 max-w-40 items-center gap-1 rounded-[var(--cd-radius-md)] border px-3 text-sm pointer-coarse:min-h-11 ${selectedAutoTable
+                ? "border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]" : "border-[var(--cd-color-border)] hover:bg-[var(--cd-color-surface-alt)]"}`}>
+              <span className="truncate">{autoTables.find(t => t.table === selectedAutoTable)?.label ?? `更多表 (${autoTables.length})`}</span>
+              <ChevronDown size={14} className="shrink-0" />
+            </button>
+            {autoTableOpen && createPortal(
+              <nav id="db-other-tables" aria-label="更多数据表" ref={autoTableDropdownRef} style={autoTablePos}
+                className="fixed z-[var(--cd-z-popover)] overflow-y-auto overscroll-contain rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] py-1 shadow-[var(--cd-shadow-popover)]">
+                {autoTables.map(table => (
+                  <a key={table.table} data-admin-navigation href={tableHref(table.table)} onClick={event => choose(table.table, event)}
+                    aria-current={selectedAutoTable === table.table ? "page" : undefined}
+                    className="block min-h-11 break-all px-3 py-2 text-sm hover:bg-[var(--cd-color-surface-alt)] aria-[current=page]:bg-[var(--cd-color-brand-soft)]">
+                    {table.label}{draftTabs[`auto:${table.table}`] && ' · 未保存'}
+                    <span className="block font-mono text-xs text-[var(--cd-color-text-secondary)]">{table.table}</span>
+                  </a>
+                ))}
+              </nav>, document.body)}
+          </>}
           {/* 全屏切换 */}
           <IconButton
             onClick={() => setIsFullscreen((v) => !v)}
@@ -360,20 +334,20 @@ export function DatabaseManager() {
             <Download size={14} />
           </IconButton>
         </div>
-      </div>
+      </nav>
 
       {/* 表格内容 - 已访问的 tab 保持挂载（避免切标签重复加载数据） */}
       <div className="flex-1 min-h-0 p-3 sm:p-4 overflow-hidden w-full">
         {CORE_TABLE_CONFIGS.map((cfg, idx) => {
-          const tabKey = (cfg as any).tabKey ?? cfg.table;
-          if (!visitedTabs.has(idx)) return null;
+          const tabKey = viewId(cfg);
+          if (!visitedTabs.has(idx) && activeTab !== idx) return null;
           return (
             <div key={tabKey} style={{ display: activeTab === idx && !selectedAutoTable ? undefined : 'none', height: '100%' }}>
               <GridPanel config={cfg} dicts={dicts} onRefreshDicts={refreshDicts} active={activeTab === idx && !selectedAutoTable} onDraftChange={dirty => setDraft(`core:${idx}`, dirty)} />
             </div>
           );
         })}
-        {autoTables.filter(t => visitedAutoTables.has(t.table)).map(t => (
+        {autoTables.filter(t => visitedAutoTables.has(t.table) || selectedAutoTable === t.table).map(t => (
           <div key={t.table} style={{ display: selectedAutoTable === t.table ? undefined : 'none', height: '100%' }}>
             <GridPanel config={t} dicts={dicts} active={selectedAutoTable === t.table} onDraftChange={dirty => setDraft(`auto:${t.table}`, dirty)} />
           </div>
@@ -394,11 +368,12 @@ async function fetchBuildingDicts(): Promise<{
   active_building_ids: Record<string, string>;
   building_former_names: Record<string, string>;
 }> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("buildings")
     .select("id, name, submarket, grade, is_active, former_names")
     .eq("tracking_scope", "tracked")
     .limit(2000);
+  if (error || !Array.isArray(data)) throw error ?? new Error("名称字典返回格式异常");
   const GRADE_LABELS: Record<string, string> = {
     A: "甲级",
     P: "甲级",
@@ -429,10 +404,11 @@ async function fetchBuildingDicts(): Promise<{
 }
 
 async function fetchUserDict(): Promise<Record<string, string>> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("user_roles")
     .select("user_id, chinese_name, full_name")
     .limit(2000);
+  if (error || !Array.isArray(data)) throw error ?? new Error("名称字典返回格式异常");
   const dict: Record<string, string> = {};
   if (data)
     for (const r of data)

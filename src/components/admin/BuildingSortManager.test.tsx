@@ -1,8 +1,10 @@
 import * as React from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AdminEditProtection } from './AdminEditProtection'
 import { BuildingSortManager } from './BuildingSortManager'
 const mocks = vi.hoisted(()=>({save:vi.fn()}))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('@/src/services/adminSubmission',()=>({adminSubmission:mocks.save}))
 vi.mock('@/src/lib/system-config/client',async()=>{
   const {DEFAULT_SYSTEM_CONFIG}=await import('@/src/lib/system-config/defaults')
@@ -16,7 +18,8 @@ vi.mock('@/src/services/supabaseClient',()=>({supabase:{from:()=>{
 beforeEach(()=>{ mocks.save.mockReset().mockImplementation(async(_,body)=>({requestId:body.requestId})) })
 afterEach(cleanup)
 it('stages a whole group, retains adjustments after disconnection, retries with the same key',async()=>{
-  render(<BuildingSortManager/>)
+  const saved = vi.fn()
+  render(<BuildingSortManager onSaved={saved}/>)
   const move = await screen.findByRole('button',{name:'下移一号楼'})
   expect(screen.queryByRole('spinbutton')).toBeNull()
   fireEvent.click(move)
@@ -30,6 +33,24 @@ it('stages a whole group, retains adjustments after disconnection, retries with 
   fireEvent.click(screen.getByText('保存整组'))
   await screen.findByText('本组顺序已保存')
   expect(mocks.save.mock.calls[0]).toEqual(mocks.save.mock.calls[1])
+  expect(saved).toHaveBeenCalledOnce()
+})
+it('protects pasted text and imported previews even before sorting rows by hand',async()=>{
+  render(<AdminEditProtection><BuildingSortManager/></AdminEditProtection>)
+  fireEvent.click(await screen.findByText('一键导入研究部基准顺序表'))
+  expect(window.dispatchEvent(new Event('beforeunload',{cancelable:true}))).toBe(true)
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'二号楼'}})
+  expect(window.dispatchEvent(new Event('beforeunload',{cancelable:true}))).toBe(false)
+  fireEvent.click(screen.getByText('取消导入'))
+  fireEvent.click(await screen.findByText('继续编辑'))
+  expect(screen.getByRole('textbox')).toHaveValue('二号楼')
+  fireEvent.click(screen.getByText('预览匹配'))
+  await screen.findByText('已匹配 1 栋 · 未匹配 0 项')
+  fireEvent.click(screen.getByText('取消导入'))
+  fireEvent.click(await screen.findByText('放弃修改'))
+  await waitFor(()=>expect(screen.queryByRole('textbox')).toBeNull())
+  expect(window.dispatchEvent(new Event('beforeunload',{cancelable:true}))).toBe(true)
+  expect(mocks.save).not.toHaveBeenCalled()
 })
 it('imports only confirmed matches after preview',async()=>{
   render(<BuildingSortManager/>)

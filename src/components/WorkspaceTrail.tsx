@@ -2,12 +2,13 @@
 
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
+import { markHistoryEntry, navigationAnchor } from './ui/navigationIntent';
 import { useAppSession } from './SessionProvider';
 import { cleanResearchFilters } from '@/src/lib/quarterly-research/readingView';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 
 const destinations = new Map(Object.entries({
-  '/': '首页', '/map': '地图', '/oss': '资料库', '/search': '搜索', '/research': '研究报告中心',
+  '/admin': '系统管理', '/': '首页', '/map': '地图', '/oss': '资料库', '/search': '搜索', '/research': '研究报告中心',
   '/compare': '楼宇对比', '/intelligence/pitch': '客户提案',
   '/lease-submission/history': '成交记录', '/quarterly-research': '季度研报', '/quarterly-research/v2': '季度研报',
   '/quarterly-research/compare': '新老季报对照',
@@ -18,6 +19,11 @@ const workspaceKeys = new Set([
   'building', 'future', 'buildingId', 'buildingName', 'competitors', 'name', 'source', 'v', 'cap', 'district',
   'projectType', 'rentMinMonthly', 'rentMaxMonthly', 'project', 'caseProject', 'caseSubset', 'selected', 'ids', 'candidate', 'resume',
   'industry', 'strategy', 'check', 'exactCompany', 'view',
+]);
+const adminKeys = new Set([
+  'filter', 'userId', 'building_id', 'table', 'repair', 'requestId', 'mode', 'area', 'action', 'page', 'range', 'type',
+  'history', 'excludeAdmins', 'includeCodex', 'risk', 'module', 'minutes', 'tier', 'outcome', 'deviceType', 'object',
+  'targetTable', 'targetId', 'operationId', 'from', 'to', 'kind', 'grade', 'log', 'sort',
 ]);
 const eventName = 'workspace-trail-change';
 const fallback = { href: '/', label: '返回首页', mapHref: '/map' };
@@ -35,7 +41,7 @@ function sourceLocation() {
   const quarterly = url.pathname.startsWith('/quarterly-research');
   const reportFilters = quarterly ? cleanResearchFilters(url.searchParams) : {};
   for (const key of Array.from(url.searchParams.keys())) {
-    if (!workspaceKeys.has(key) && !Object.hasOwn(reportFilters, key)) url.searchParams.delete(key);
+    if (!workspaceKeys.has(key) && !(url.pathname === '/admin' && adminKeys.has(key)) && !Object.hasOwn(reportFilters, key)) url.searchParams.delete(key);
   }
   if (quarterly && url.searchParams.has('view')) {
     const nestedFilters = cleanResearchFilters(new URLSearchParams(url.searchParams.get('view') ?? ''));
@@ -88,6 +94,9 @@ export function WorkspaceTrail({ children }: { children: ReactNode }) {
   const stack = readStack(previous, scope, pathname);
   const pending = useRef<{ path: string; scope: string; stack: string[] } | null>(null);
   useEffect(() => {
+    // On browsers without navigation.currentEntry, a cancelled Forward may
+    // point at a reader route outside the admin layout.
+    markHistoryEntry();
     const next = pending.current;
     pending.current = null;
     if (next && next.path === pathname && next.scope === scope) {
@@ -95,12 +104,10 @@ export function WorkspaceTrail({ children }: { children: ReactNode }) {
       window.dispatchEvent(new Event(eventName));
     }
     function capture(event: MouseEvent) {
+      const target = navigationAnchor(event)?.url;
+      if (!scope || !target) return;
       pending.current = null;
-      if (!scope || event.button !== 0 || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
-      if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
-      const target = new URL(link.href, window.location.href);
-      if (target.origin !== window.location.origin || !workspaceLabel(target.pathname) || target.pathname === pathname) return;
+      if (!workspaceLabel(target.pathname) || target.pathname === pathname) return;
       const source = sourceLocation();
       if (!source) return;
       const ancestors = readStack(getSnapshot(), scope, pathname);
@@ -108,10 +115,17 @@ export function WorkspaceTrail({ children }: { children: ReactNode }) {
       pending.current = { scope, path: target.pathname, stack: ancestor >= 0 ? ancestors.slice(ancestor + 1) : [source, ...ancestors].slice(0, 8) };
     }
     const cancel = () => { pending.current = null; };
-    document.addEventListener('click', capture, true);
+    const observeGuard = (event: Event) => {
+      const attempt = pending.current;
+      const clear = () => { if (attempt === pending.current) cancel(); };
+      void (event as CustomEvent<Promise<boolean>>).detail.then(left => { if (!left) clear(); }, clear);
+    };
+    window.addEventListener('click', capture, true);
+    window.addEventListener('navigation-progress-guard', observeGuard);
     window.addEventListener('popstate', cancel);
     return () => {
-      document.removeEventListener('click', capture, true);
+      window.removeEventListener('click', capture, true);
+      window.removeEventListener('navigation-progress-guard', observeGuard);
       window.removeEventListener('popstate', cancel);
     };
   }, [pathname, scope]);

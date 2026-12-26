@@ -1,22 +1,24 @@
 'use client'
 import { useState, useCallback, useRef } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
+import { businessError, errorField } from '@/src/components/ui/businessError'
+import { usesVacancyRatio } from './columnMapper'
 import { logAction } from '@/src/utils/audit'
 import { getSession } from '@/src/services/Auth'
 import { clearMapReadCache } from '@/src/services/mapReadCache'
-import type { TableConfig, DictBundle, ColDef } from '../types'
-import { copyRecord, gridRowKey, recordIsDirty, recordPayload } from './recordModel'
+import type { TableConfig, DictBundle, ColDef, SpecialAction } from '../types'
+import { copyRecord, gridRowKey, recordIsDirty, recordPayload, type GridRecord } from './recordModel'
 
-function emptyRow(cols: ColDef[]): Record<string, any> {
-  const row: Record<string, any> = {}
+function emptyRow(cols: ColDef[]): GridRecord {
+  const row: GridRecord = {}
   for (const c of cols) {
     if (!c.readOnly) row[c.key] = ''
   }
   return row
 }
 
-function buildRowContext(row: Record<string, any>, cols: ColDef[], dicts: DictBundle): Record<string, any> {
-  const ctx: Record<string, any> = {}
+function buildRowContext(row: GridRecord, cols: ColDef[], dicts: DictBundle): GridRecord {
+  const ctx: GridRecord = {}
   for (const col of cols) {
     if (col.hidden || col.sourceKey || !row[col.key]) continue
     if (col.foreignKey && dicts[col.foreignKey]) {
@@ -53,36 +55,37 @@ const colLabels = (cols: ColDef[]) =>
 export function useGridCrud(
   config: TableConfig,
   dicts: DictBundle,
-  rows: any[],
-  fetchRows: () => Promise<void | boolean>,
+  rows: GridRecord[],
+  fetchRows: (force?: boolean) => Promise<void | boolean>,
   showToast: (msg: string, ok?: boolean) => void,
   onRefreshDicts?: () => Promise<void>,
 ) {
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [editBuf, rawSetEditBuf] = useState<Record<string, any>>({})
+  const [editBuf, rawSetEditBuf] = useState<GridRecord>({})
   const [adding, setAdding] = useState(false)
-  const [newRow, rawSetNewRow] = useState<Record<string, any>>({})
+  const [newRow, rawSetNewRow] = useState<GridRecord>({})
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [refreshFailed, setRefreshFailed] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [actionLoading, setActionLoading] = useState<string | null>(null)
-  const editingOriginalRef = useRef<Record<string, any>>({})
-  const editBufRef = useRef<Record<string, any>>({})
-  const newRowRef = useRef<Record<string, any>>({})
+  const editingOriginalRef = useRef<GridRecord>({})
+  const editBufRef = useRef<GridRecord>({})
+  const newRowRef = useRef<GridRecord>({})
   const addingRef = useRef(false)
   const savingRef = useRef(false)
-  const setEditBuf = useCallback((next: React.SetStateAction<Record<string, any>>) => {
+  const setEditBuf = useCallback((next: React.SetStateAction<GridRecord>) => {
     editBufRef.current = typeof next === 'function' ? next(editBufRef.current) : next
     rawSetEditBuf(editBufRef.current)
   }, [])
-  const setNewRow = useCallback((next: React.SetStateAction<Record<string, any>>) => {
+  const setNewRow = useCallback((next: React.SetStateAction<GridRecord>) => {
     newRowRef.current = typeof next === 'function' ? next(newRowRef.current) : next
     rawSetNewRow(newRowRef.current)
   }, [])
   const clearErrors = useCallback(() => { setSaveError(''); setFieldErrors({}) }, [])
-  const startEdit = useCallback((row: any) => {
-    if (savingRef.current) return
+  const startEdit = useCallback((row: GridRecord, confirmedLocked = false) => {
+    if (savingRef.current || (row.is_locked && !confirmedLocked)) return
     const snapshot = copyRecord(row)
     editingOriginalRef.current = snapshot
     setEditingId(gridRowKey(config, row))
@@ -105,15 +108,17 @@ export function useGridCrud(
   }, [setNewRow, clearErrors])
   const isDirty = useCallback(() => recordIsDirty(config, addingRef.current ? emptyRow(config.cols) : editingOriginalRef.current, addingRef.current ? newRowRef.current : editBufRef.current), [config])
 
-  const refreshAfterWrite = useCallback(async () => {
+  const refreshAfterWrite = useCallback(async (force = false) => {
     try {
-      const loaded = await fetchRows()
+      const loaded = await fetchRows(force)
       if (loaded === false) throw new Error('列表刷新失败')
       if (config.table === 'buildings') await onRefreshDicts?.()
       setRefreshFailed(false)
+      return true
     } catch {
       setRefreshFailed(true)
-      showToast('已保存，列表刷新失败，请重试刷新', false)
+      showToast('操作已完成，列表刷新失败，请重试刷新', false)
+      return false
     }
   }, [fetchRows, onRefreshDicts, config.table, showToast])
 
@@ -124,6 +129,10 @@ export function useGridCrud(
     try {
       const values = copyRecord(kind === 'edit' ? editBufRef.current : newRowRef.current)
       const checked = recordPayload(config, values)
+      const vacancy = checked.payload.vacancy_rate
+      if (vacancy != null && (!Number.isFinite(vacancy) || vacancy < 0 || vacancy > (usesVacancyRatio(config) ? 1 : 100))) {
+        checked.errors.vacancy_rate = '空置率应在 0% 至 100% 之间'
+      }
       if (Object.keys(checked.errors).length) {
         setFieldErrors(checked.errors)
         throw new Error(Object.values(checked.errors)[0])
@@ -179,7 +188,7 @@ export function useGridCrud(
         } else {
           query = supabase.from(config.table).update(payload)
           // Names are import lookup keys, not stable identities for an edit.
-          const keys = config.table === 'buildings' && original.id != null ? ['id'] : config.uploadMatchKeys?.length ? config.uploadMatchKeys : original.id != null ? ['id'] : original.user_id != null ? ['user_id'] : ['building_id']
+          const keys = original.id != null ? ['id'] : config.uploadMatchKeys?.length ? config.uploadMatchKeys : original.user_id != null ? ['user_id'] : ['building_id']
           for (const key of keys) {
             if (original[key] == null || original[key] === '') throw new Error('缺少记录定位信息，请刷新后重试')
             query = query.eq(key, original[key])
@@ -188,6 +197,11 @@ export function useGridCrud(
             if (original.name != null) query = query.eq('name', original.name)
             if (original.former_names === null) query = query.is('former_names', null)
             else if (original.former_names !== undefined) query = query.eq('former_names', JSON.stringify(original.former_names))
+          }
+          // One conditional update leaves the lock and its audit metadata intact, even on failure.
+          if (config.table === 'building_metrics' && original.is_locked != null) {
+            if (original.is_locked && (original.id == null || original.updated_at == null)) throw new Error('无法核对锁定版本，请刷新后重试')
+            query = query.eq('is_locked', original.is_locked)
           }
           // Use an existing version column only; no schema or permission changes.
           if (original.updated_at != null) query = query.eq('updated_at', original.updated_at)
@@ -203,7 +217,7 @@ export function useGridCrud(
       // A confirmed write is never retried because audit/readback failed.
       try {
         const session = await getSession()
-        const changes: Record<string, { from: any; to: any }> = {}
+        const changes: Record<string, { from: unknown; to: unknown }> = {}
         for (const [key, value] of Object.entries(payload)) {
           if (insert || JSON.stringify(original[key] ?? null) !== JSON.stringify(value ?? null)) changes[key] = { from: insert ? null : original[key] ?? null, to: value }
         }
@@ -219,7 +233,9 @@ export function useGridCrud(
       return true
     } catch (error) {
       if (committed) return true
-      const message = error instanceof Error ? error.message : String((error as any)?.message ?? '请求失败，请重试')
+      const message = businessError(error, '保存未完成，请核对填写内容后重试')
+      const field = errorField(error)
+      if (field && config.cols.some(col => col.key === field)) setFieldErrors({ [field]: message })
       setSaveError(message); showToast(`保存失败：${message}`, false)
       return false
     } finally {
@@ -231,91 +247,92 @@ export function useGridCrud(
 
   // ─── 删除 ───
 
-  const deleteRow = useCallback(async (id: string, name?: string, rowData?: any) => {
-    const resolvedId = id ?? rowData?.id ?? rowData?.building_id
-    const virtualRow = rows.find(r => r.id === resolvedId && r._virtual)
-    if (virtualRow) { showToast('未分配的楼宇无需删除', false); return }
-    if (config.table === 'lease_transactions') {
-      const reason = window.prompt(`作废「${name || resolvedId}」的原因`)?.trim()
-      if (!reason) return
-      const { error } = await supabase.rpc('void_lease_transaction_v1', {
-        p_id: resolvedId, p_reason: reason, p_request_id: crypto.randomUUID(),
-      })
-      if (error) { showToast('作废失败，请刷新后核对最新记录', false); return }
-      showToast('成交已作废')
-      invalidateLedgerCache(config.table)
-      await refreshAfterWrite()
-      return
-    }
-    if (!confirm(`确认删除「${name || resolvedId}」？此操作不可撤销。`)) return
-    const originalRow = rows.find(r => r.id === resolvedId) ?? rowData
-
-    // 删除前检查外键依赖（仅 buildings 表）
-    if (config.table === 'buildings') {
-      const depTables: { table: string; label: string }[] = [
-        { table: 'building_metrics', label: '季度更新数据' },
-        { table: 'building_current_data', label: '实时动态数据' },
-      ]
-      const depResults = await Promise.all(
-        depTables.map(t => supabase.from(t.table).select('id', { count: 'exact', head: true }).eq('building_id', resolvedId))
-      )
-      const deps = depTables
-        .map((t, i) => ({ ...t, count: depResults[i].count ?? 0 }))
-        .filter(d => d.count > 0)
-      if (deps.length > 0) {
-        const detail = deps.map(d => `${d.label}（${d.count} 条）`).join('、')
-        showToast(`无法删除：该项目在以下表中还有关联数据 → ${detail}，请先清空关联数据后再删除项目`, false)
-        return
+  // The confirmation dialog supplies the exact row and, for a lease, its mandatory reason.
+  const deleteRow = useCallback(async (id: string | number | undefined, rowData?: GridRecord, reason = '') => {
+    if (savingRef.current) return false
+    savingRef.current = true; setSaving(true); setDeleteError('')
+    try {
+      const original = rowData ?? (id != null ? rows.find(row => row.id === id) : undefined)
+      if (original?._virtual) throw new Error('未分配的楼宇无需删除')
+      if (original?.id != null && id != null && original.id !== id) throw new Error('记录已变更，请刷新后核对')
+      // Only known primary keys can authorize a delete. Excel lookup columns may not be unique.
+      const key = config.table === 'building_current_data' ? 'building_id'
+        : config.table === 'user_roles' ? 'user_id' : 'id'
+      const resolvedId = original?.[key] ?? (key === 'id' ? id : undefined)
+      if (resolvedId == null || String(resolvedId).trim() === '') throw new Error('缺少唯一编号，已停止删除，请刷新后重试')
+      if (config.table === 'lease_transactions') {
+        if (!reason.trim()) throw new Error('请填写作废原因')
+        const { error } = await supabase.rpc('void_lease_transaction_v1', {
+          p_id: resolvedId, p_reason: reason.trim(), p_request_id: crypto.randomUUID(),
+        })
+        if (error) throw new Error('作废失败，请刷新后核对最新记录')
+        showToast('成交已作废')
+        invalidateLedgerCache(config.table)
+        await refreshAfterWrite()
+        return true
       }
-    }
-
-    // 使用 uploadMatchKeys 构建 WHERE 条件（兼容无 id 列的表如 building_current_data）
-    let deleteQuery = supabase.from(config.table).delete()
-    if (config.uploadMatchKeys?.length && (originalRow || rowData)) {
-      const ref = originalRow ?? rowData
-      for (const mk of config.uploadMatchKeys) {
-        deleteQuery = deleteQuery.eq(mk, ref[mk])
+      if (config.table === 'buildings') {
+        const dependencies = [
+          { table: 'building_metrics', label: '季度更新数据' },
+          { table: 'building_current_data', label: '实时动态数据' },
+          { table: 'building_assignments', label: '项目分配' },
+          { table: 'quarterly_submissions', label: '季度填报' },
+          { table: 'building_display_overrides', label: '显示覆盖' },
+          { table: 'building_brochure_data', label: '楼书数据' },
+        ]
+        const counts = await Promise.all(dependencies.map(async ({ table, label }) => {
+          try {
+            const { count, error } = await supabase.from(table)
+              .select('building_id', { count: 'exact', head: true }).eq('building_id', resolvedId)
+            if (error || count == null || !Number.isInteger(count) || count < 0) throw new Error()
+            return count > 0 ? `${label}（${count} 条）` : ''
+          } catch {
+            throw new Error(`无法核对${label}的关联记录，已停止删除，请稍后重试`)
+          }
+        }))
+        if (counts.some(Boolean)) throw new Error(`该楼宇仍有关联记录，无法删除。请核对${counts.filter(Boolean).join('、')}`)
       }
-    } else {
-      deleteQuery = deleteQuery.eq('id', resolvedId)
-    }
-    const { data, error } = await deleteQuery.select()
-    if (error) { showToast(`删除失败: ${error.message}`, false) }
-    else if (!data || data.length === 0) {
-      showToast('删除失败：未找到匹配的记录或权限不足', false)
-    } else {
+
+      let query = supabase.from(config.table).delete().eq(key, resolvedId)
+      if (original?.updated_at != null) query = query.eq('updated_at', original.updated_at)
+      const { data, error } = await query.select()
+      if (error) throw error
+      if (data?.length !== 1) throw new Error('未删除，记录已变更或权限不足，请刷新后核对')
       showToast('已删除')
       invalidateLedgerCache(config.table)
-      if (config.table === 'buildings') await onRefreshDicts?.()
-      const session = await getSession()
-      const userId = session?.user?.email ?? session?.user?.id ?? 'admin'
-      const deleteChanges: Record<string, { from: any; to: any }> = {}
-      if (originalRow) {
-        for (const [key, val] of Object.entries(originalRow)) {
-          if (val !== null && val !== undefined && val !== '' && key !== 'id') {
-            deleteChanges[key] = { from: val, to: null }
-          }
-        }
-      }
-      const labels = colLabels(config.cols)
-      logAction(userId, 'ADMIN_DATA_OPERATION', {
-        operation: 'DELETE', table: config.table, table_label: config.label,
-        target_id: resolvedId ?? 'unknown', context: buildRowContext(originalRow ?? { id: resolvedId }, config.cols, dicts),
-        changes: deleteChanges, col_labels: labels,
-      })
-      await fetchRows()
+      try {
+        const session = await getSession()
+        const deleted = original ?? data[0]
+        const changes = Object.fromEntries(Object.entries(deleted)
+          .filter(([column, value]) => column !== key && value != null && value !== '')
+          .map(([column, value]) => [column, { from: value, to: null }]))
+        logAction(session?.user?.email ?? session?.user?.id ?? 'admin', 'ADMIN_DATA_OPERATION', {
+          operation: 'DELETE', table: config.table, table_label: config.label,
+          target_id: resolvedId, context: buildRowContext(deleted, config.cols, dicts),
+          changes, col_labels: colLabels(config.cols),
+        })
+      } catch { showToast('已删除，操作记录同步失败，请联系管理员核对', false) }
+      await refreshAfterWrite()
+      return true
+    } catch (error) {
+      const message = businessError(error, '删除未完成，请刷新后重试')
+      setDeleteError(message)
+      showToast(message, false)
+      return false
+    } finally {
+      savingRef.current = false; setSaving(false)
     }
-  }, [rows, config, dicts, fetchRows, showToast, onRefreshDicts, refreshAfterWrite])
+  }, [rows, config, dicts, showToast, refreshAfterWrite])
 
   // ─── 特殊操作 ───
 
-  const handleSpecialAction = useCallback(async (action: any, row: any) => {
+  const handleSpecialAction = useCallback(async (action: SpecialAction, row: GridRecord) => {
     const key = `${action.key}-${row.id}`
     setActionLoading(key)
     try {
       await action.handler(row, { fetchRows, showToast, dicts })
-    } catch (e: any) {
-      showToast(`操作失败: ${e.message}`, false)
+    } catch (e) {
+      showToast(businessError(e, '操作未完成，请稍后重试'), false)
     }
     setActionLoading(null)
   }, [fetchRows, showToast, dicts])
@@ -326,7 +343,7 @@ export function useGridCrud(
     saving, savingRef, actionLoading, saveError, fieldErrors, refreshFailed, isDirty, editingOriginalRef,
     startEdit, cancelEdit, saveEdit,
     startAdd, cancelAdd, saveAdd,
-    deleteRow, handleSpecialAction, forceSyncBuf,
+    deleteRow, deleteError, setDeleteError, refreshAfterWrite, handleSpecialAction, forceSyncBuf,
     getDraft: () => (addingRef.current || Object.keys(editingOriginalRef.current).length) ? {
       dirty: isDirty(),
       kind: addingRef.current ? 'add' as const : 'edit' as const,

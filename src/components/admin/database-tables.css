@@ -1,0 +1,46 @@
+.db-report-table th {
+  white-space: nowrap;
+}
+.db-report-table td {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 639px) {
+  .db-debug-panel :is(button, select, input:not([type="checkbox"]), label) {
+    min-height: 44px;
+  }
+  .db-debug-panel button {
+    min-width: 44px;
+  }
+  /* Preserve the headers for screen readers. Each visible record carries its own labels. */
+  .db-report-table,
+  .db-report-table tbody,
+  .db-report-table tbody tr {
+    display: block;
+    width: 100%;
+  }
+  .db-report-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .db-report-table tbody tr {
+    border-color: var(--cd-color-border);
+    padding: 8px 0;
+  }
+  .db-report-table td {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    padding: 3px 12px;
+    gap: 8px;
+    text-align: right;
+  }
+  .db-report-table td::before {
+    content: attr(data-label);
+    font: 400 var(--cd-font-size-sm)/1.6 var(--cd-font-family, sans-serif);
+    color: var(--cd-color-text-secondary);
+    text-align: left;
+  }
+}

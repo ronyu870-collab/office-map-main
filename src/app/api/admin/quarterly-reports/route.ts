@@ -1,22 +1,44 @@
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { isResearchEdition, researchEditions } from '@/src/config/quarterlyResearch';
+import { isResearchEdition, researchEditions, type ResearchEditionId } from '@/src/config/quarterlyResearch';
 import {
-  buildDynamicQuarterlyPayload, coverBucket, publicationColumns, publicationRowSchema, publicationTable,
-  publicationVisibility, quarterKeySchema, quarterlyHeaders, reportSourceSchema, toPublicationItem,
+  buildDynamicQuarterlyPayload, coverBucket, formatDynamicPublication, publicationColumns, publicationRowSchema, publicationTable,
+  quarterKeySchema, quarterlyHeaders, reportSourceSchema, toPublicationItem,
 } from '@/src/lib/quarterly-research/dynamicPublications';
 import { loadQuarterlyEditionSummaries } from '@/src/lib/quarterly-research/flagshipAdapter';
-import { reportTextLimits, type QuarterlyReportAdminPayload } from '@/src/lib/quarterly-research/publicationTypes';
+import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
+import { reportTextLimits, type QuarterlyReportAdminPayload, type QuarterlyReportPublication } from '@/src/lib/quarterly-research/publicationTypes';
 import { configClient, getSystemConfigKey } from '@/src/lib/system-config/service';
 import { managementClient } from '../managementAccess';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+const draftTable = 'quarterly_research_drafts';
+const revision = z.iso.datetime({ offset: true });
 const generateInput = z.strictObject({
   action: z.literal('generate_draft'),
   quarterKey: quarterKeySchema,
+  updatedAt: revision.optional(),
+});
+const releaseInput = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('publish'), quarterKey: quarterKeySchema, updatedAt: revision,
+    liveUpdatedAt: revision.nullable(), visibility: z.enum(['admin_only', 'all']) }),
+  z.strictObject({ action: z.literal('withdraw'), quarterKey: quarterKeySchema, updatedAt: revision, liveUpdatedAt: revision }),
+]);
+const previewInput = z.object({ quarterKey: quarterKeySchema, updatedAt: revision });
+const previewMetric = z.object({
+  rentDisplay: z.string(), rentQoqReported: z.string(), vacancyDisplay: z.string(), vacancyQoqReported: z.string(),
+});
+const previewPayload = z.object({
+  edition: quarterKeySchema,
+  citySummary: previewMetric,
+  metricGroups: z.array(z.object({ label: z.string(), rows: z.array(previewMetric.extend({ area: z.string() })) })).optional(),
+  representativeBuildings: z.array(z.object({ buildingName: z.string() })).optional(),
+});
+const previewRow = publicationRowSchema.extend({
+  snapshot_payload: z.custom<QuarterlyFlagshipPayload<ResearchEditionId>>(value => previewPayload.safeParse(value).success),
 });
 
 const coverUrl = z.string().max(2048).refine(raw => {
@@ -36,7 +58,6 @@ const patchInput = z.strictObject({
   executiveSummary: z.string().trim().max(reportTextLimits.executiveSummary).optional(),
   commentaryMarkdown: z.string().max(reportTextLimits.commentaryMarkdown).optional(),
   coverImageUrl: coverUrl.nullable().optional(),
-  visibility: publicationVisibility.optional(),
 });
 
 const availableSchema = z.array(z.object({ quarterKey: quarterKeySchema, publishedAt: z.iso.datetime({ offset: true }) }));
@@ -44,7 +65,8 @@ const maxCoverBytes = 4 * 1024 * 1024;
 const maxTextBytes = 128 * 1024;
 const response = (body: unknown, status = 200) => Response.json(body, { status, headers: quarterlyHeaders });
 const reject = (error: string, status: number) => response({ error }, status);
-const conflict = () => reject('该报告已被更新，请重新读取后再保存。', 409);
+const conflict = () => reject('季报已被其他操作更新，请重新读取后核对。', 409);
+const outdated = () => reject('本季或对比季度的楼宇数据已变化，请刷新季度数据，重新预览后再发布。', 409);
 
 async function asAdmin(request: Request, run: (client: SupabaseClient) => Promise<Response>) {
   if (!/^Bearer\s+\S+$/i.test(request.headers.get('authorization') ?? '')) return reject('请先登录平台账号。', 401);
@@ -53,6 +75,13 @@ async function asAdmin(request: Request, run: (client: SupabaseClient) => Promis
     if (!client) return reject('当前账号无权管理季报。', 403);
     return await run(client);
   } catch (error) {
+    if (error && typeof error === 'object') {
+      if ('message' in error && error.message === 'QUARTERLY_RESEARCH_SOURCE_CHANGED') return outdated();
+      if ('code' in error && (error.code === '40001' || error.code === '23505')) return conflict();
+      if ('code' in error && (error.code === '42P01' || error.code === 'PGRST205' || error.code === 'PGRST202')) {
+        return reject('季报草稿功能尚未就绪，请联系管理员核对数据库更新。', 503);
+      }
+    }
     const denied = typeof error === 'object' && error !== null && 'code' in error && error.code === '42501';
     return denied ? reject('当前账号无权管理季报。', 403) : reject('暂时无法处理季报，请稍后重试。', 503);
   }
@@ -60,15 +89,30 @@ async function asAdmin(request: Request, run: (client: SupabaseClient) => Promis
 
 export function GET(request: Request) {
   return asAdmin(request, async client => {
-    const [publications, available, summaries] = await Promise.all([
-      client.from(publicationTable).select(publicationColumns).order('quarter_key', { ascending: false }),
+    const query = new URL(request.url).searchParams;
+    if (query.has('preview')) {
+      const preview = previewInput.safeParse({ quarterKey: query.get('preview'), updatedAt: query.get('updatedAt') });
+      if (!preview.success || isResearchEdition(preview.data.quarterKey)) return reject('请选择可预览的季报草稿。', 400);
+      const { data, error } = await client.from(draftTable).select(publicationColumns + ',snapshot_payload')
+        .eq('quarter_key', preview.data.quarterKey).eq('updated_at', preview.data.updatedAt).maybeSingle();
+      if (error) throw error;
+      if (!data) return conflict();
+      const row = previewRow.parse(data);
+      if (row.snapshot_payload.edition !== row.quarter_key || row.visibility !== 'draft') return conflict();
+      return response({ payload: await formatDynamicPublication(row, configClient()), updatedAt: row.updated_at });
+    }
+    const [publications, drafts, available, summaries] = await Promise.all([
+      client.from(publicationTable).select(publicationColumns).in('visibility', ['admin_only', 'all']).order('quarter_key', { ascending: false }),
+      client.from(draftTable).select(publicationColumns).order('quarter_key', { ascending: false }),
       client.rpc('quarterly_research_available_quarters_v1'),
       loadQuarterlyEditionSummaries(),
     ]);
     if (publications.error) throw publications.error;
+    if (drafts.error) throw drafts.error;
     if (available.error) throw available.error;
     const storage = configClient();
-    const data: QuarterlyReportAdminPayload = {
+    const data: QuarterlyReportAdminPayload & { drafts: QuarterlyReportPublication[] } = {
+      drafts: await Promise.all(z.array(publicationRowSchema).parse(drafts.data).map(row => toPublicationItem(row, storage))),
       publications: await Promise.all(z.array(publicationRowSchema).parse(publications.data).map(row => toPublicationItem(row, storage))),
       availableQuarters: availableSchema.parse(available.data).filter(item => !isResearchEdition(item.quarterKey)),
       staticEditions: researchEditions.map(quarterKey => ({
@@ -83,7 +127,7 @@ async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateI
   if (isResearchEdition(input.quarterKey)) return reject('这期季报已归档，只可阅读。', 409);
   const [receipt, old, orders] = await Promise.all([
     client.rpc('quarterly_research_source_v1', { p_quarter_key: input.quarterKey }),
-    client.from(publicationTable).select(publicationColumns + ',previous_intro:snapshot_payload->>intro')
+    client.from(draftTable).select(publicationColumns + ',previous_intro:snapshot_payload->>intro')
       .eq('quarter_key', input.quarterKey).maybeSingle(),
     getSystemConfigKey('submarket_order', client),
   ]);
@@ -94,7 +138,7 @@ async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateI
   const current = old.data
     ? publicationRowSchema.extend({ previous_intro: z.string().nullable() }).parse(old.data)
     : null;
-  if (current && current.visibility !== 'draft') return reject('请将本期季报下架后再刷新报告数据。', 409);
+  if (current?.updated_at !== input.updatedAt) return conflict();
 
   const payload = buildDynamicQuarterlyPayload(input.quarterKey, source, orders);
   const refreshed = {
@@ -102,9 +146,8 @@ async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateI
     source_snapshot_id: source.sourceSnapshotId,
     ...(current && current.executive_summary === current.previous_intro && { executive_summary: payload.intro }),
   };
-  // The publication table stamps the authenticated actor and audits writes
-  // in the same transaction, including conditional refreshes.
-  const table = client.from(publicationTable);
+  // Database triggers check source revisions and audit the draft independently.
+  const table = client.from(draftTable);
   const query = current
     ? table.update(refreshed).eq('id', current.id).eq('updated_at', current.updated_at).eq('visibility', 'draft')
     : table.insert({
@@ -115,17 +158,36 @@ async function saveDraft(client: SupabaseClient, input: z.infer<typeof generateI
   if (error?.code === '23505') return conflict();
   if (error) throw error;
   if (!data) return conflict();
-  const publication = await toPublicationItem(publicationRowSchema.parse(data), configClient());
-  return response({ publication });
+  const draft = await toPublicationItem(publicationRowSchema.parse(data), configClient());
+  return response({ draft });
+}
+
+async function releaseReport(client: SupabaseClient, input: z.infer<typeof releaseInput>) {
+  if (isResearchEdition(input.quarterKey)) return reject('这期季报已归档，只可阅读。', 409);
+  const visibility = input.action === 'withdraw' ? 'draft' : input.visibility;
+  const { data, error } = await client.rpc('release_quarterly_research_v1', {
+    p_quarter_key: input.quarterKey, p_draft_updated_at: input.updatedAt,
+    p_live_updated_at: input.liveUpdatedAt, p_visibility: visibility,
+  });
+  if (error) throw error;
+  const row = publicationRowSchema.parse(data);
+  if (row.quarter_key !== input.quarterKey || row.visibility !== visibility
+    || (row.published_at === null) !== (visibility === 'draft')) {
+    return reject('未能确认发布结果，请重新读取季报状态。', 503);
+  }
+  return response({ publication: visibility === 'draft' ? null : await toPublicationItem(row, configClient()) });
 }
 
 export function POST(request: Request) {
   return asAdmin(request, async client => {
     const body = await readBoundedBody(request, maxTextBytes);
     if (!body) return reject('提交内容过长或无法读取。', 400);
-    const input = generateInput.safeParse(await body.json().catch(() => null));
-    if (!input.success) return reject('请选择需要生成季报的季度。', 400);
-    return saveDraft(client, input.data);
+    const raw = await body.json().catch(() => null);
+    const input = generateInput.safeParse(raw);
+    if (input.success) return saveDraft(client, input.data);
+    const release = releaseInput.safeParse(raw);
+    if (!release.success) return reject('请核对季度、草稿版本和发布范围。', 400);
+    return releaseReport(client, release.data);
   });
 }
 
@@ -190,9 +252,9 @@ async function parsePatch(request: Request) {
   }
 }
 
-async function editPublication(client: SupabaseClient, input: z.infer<typeof patchInput>, cover: File | null) {
+async function editDraft(client: SupabaseClient, input: z.infer<typeof patchInput>, cover: File | null) {
   if (isResearchEdition(input.quarterKey)) return reject('这期季报已归档，只可阅读。', 409);
-  const { data, error } = await client.from(publicationTable).select(publicationColumns)
+  const { data, error } = await client.from(draftTable).select(publicationColumns)
     .eq('quarter_key', input.quarterKey).maybeSingle();
   if (error) throw error;
   if (!data) return reject('请先为该季度生成草稿。', 404);
@@ -204,7 +266,6 @@ async function editPublication(client: SupabaseClient, input: z.infer<typeof pat
     ...(input.subtitle !== undefined && { subtitle: input.subtitle }),
     ...(input.executiveSummary !== undefined && { executive_summary: input.executiveSummary }),
     ...(input.commentaryMarkdown !== undefined && { commentary_markdown: input.commentaryMarkdown }),
-    ...(input.visibility !== undefined && { visibility: input.visibility }),
     ...(input.coverImageUrl !== undefined && { cover_image_url: input.coverImageUrl, cover_storage_path: null as string | null }),
   };
   const storage = configClient();
@@ -226,17 +287,12 @@ async function editPublication(client: SupabaseClient, input: z.infer<typeof pat
       // Storage cleanup does not change the saved report.
     }
   };
-  const saved = await client.from(publicationTable).update(changes)
+  const saved = await client.from(draftTable).update(changes)
     .eq('id', current.id).eq('updated_at', input.updatedAt).select(publicationColumns).maybeSingle();
   if (saved.error) {
     // Delete unused files on a definite database rejection. An interrupted
     // response may have committed, so leave the referenced file intact.
     if (uploadedPath && /^[0-9A-Z]{5}$/.test(saved.error.code ?? '')) await discard(uploadedPath);
-    if (saved.error.message === 'QUARTERLY_RESEARCH_SOURCE_CHANGED') {
-      return reject(current.visibility === 'draft'
-        ? '本季楼宇数据已变更，请刷新报告数据后再发布。'
-        : '本季楼宇数据已变更，请先下架季报，再刷新数据并发布。', 409);
-    }
     throw saved.error;
   }
   if (!saved.data) {
@@ -245,8 +301,9 @@ async function editPublication(client: SupabaseClient, input: z.infer<typeof pat
   }
 
   const row = publicationRowSchema.parse(saved.data);
-  if (current.cover_storage_path && current.cover_storage_path !== row.cover_storage_path) await discard(current.cover_storage_path);
-  return response({ publication: await toPublicationItem(row, storage) });
+  // The live edition may still reference an earlier cover. Only clean up a
+  // rejected new upload, never a previously shared object.
+  return response({ draft: await toPublicationItem(row, storage) });
 }
 
 export function PATCH(request: Request) {
@@ -257,6 +314,6 @@ export function PATCH(request: Request) {
     if (!input.success || (parsed.cover && input.data.coverImageUrl !== undefined)) {
       return reject('请核对季报内容，封面链接需以 https:// 开头。', 400);
     }
-    return editPublication(client, input.data, parsed.cover);
+    return editDraft(client, input.data, parsed.cover);
   });
 }
