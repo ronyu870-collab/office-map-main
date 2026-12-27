@@ -23,13 +23,13 @@ export async function waitForBlockedWriter(query, writer) {
 
 // The HTTP proxy checks each login before dispatch, and the admin browser
 // checks for a current binding on startup. Load the real RPCs and their
-// permissions in both disposable Auth stacks, before the PostgREST reload.
+// permissions in the isolated HTTP fixtures before starting PostgREST or reloading it.
 export async function installImpersonationChecks(db) {
   const sql = await read('20261227020100');
   await db.query([
     section(sql, 'create table if not exists private.impersonation_sessions', 'revoke update on public.user_roles'),
     section(sql, 'create or replace function private.login_bound_v1', '-- Preserve ordinary sessions'),
-    section(sql, '-- A failed receipt rolls back', '-- RLS reads inherit'),
+    section(sql, 'create or replace function public.bind_login_device_v1', '-- Management RPCs'),
     section(sql, '-- Control requests are authenticated', '-- Expiry is enforced'),
   ].join('\n'));
 }
