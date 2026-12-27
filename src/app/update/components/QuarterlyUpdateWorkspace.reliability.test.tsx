@@ -64,7 +64,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     };
     const query = {
       not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
-      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
+      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, limit: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
     return query;
@@ -1553,6 +1553,24 @@ describe('管理员代改与草稿隔离',()=>{
     expect(screen.getByText('返回填报管理')).toHaveAttribute('href','/admin?section=submissions&tab=review&returnYear=2026&returnQuarter=2');
     expect(screen.queryByLabelText('Synthetic Tower A 报价')).toBeNull();
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+  it('恢复旧版本后仅改备注不携带业主、物业或主档同步意图',async()=>{
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
+    state.formal=[{id:'restored',building_id:'synthetic-a',total_area:1000,owner:'历史业主',property_management:'历史物业'}];
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    render(<QuarterlyUpdateWorkspace/>);
+    fireEvent.change(await screen.findByLabelText('Synthetic Tower A 备注'),{target:{value:'仅改备注'}});
+    fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+    expect(screen.queryByText(/同步更新主档/)).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+    await waitFor(()=>expect(state.fetch.mock.calls.some(c=>c[0]==='/api/update/admin-override')).toBe(true));
+    const call=state.fetch.mock.calls.find(c=>c[0]==='/api/update/admin-override');
+    const row=JSON.parse(call![1].body).p_regular_rows[0];
+    expect(row).toMatchObject({building_id:'synthetic-a',expected_id:'restored',notes:'仅改备注'});
+    expect(row).not.toHaveProperty('owner');
+    expect(row).not.toHaveProperty('property_management');
+    expect(row).not.toHaveProperty('master_expected');
   });
   it('总面积原为空时补齐档案面积和空置率，保留已有净有效租金',async()=>{
     state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});

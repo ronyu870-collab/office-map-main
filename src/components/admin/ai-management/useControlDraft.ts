@@ -87,7 +87,7 @@ export function useControlDraft({ read, initial, budgetOnly, busy, onDirty, act 
     if (action === 'publish' && (outdated || !savedId || !reason.trim())) return;
     inFlight.current = true;
     setPending(true);
-    const payload = budgetOnly ? { scope: 'budget' as const, config: budgetFields(config) } : { config };
+    const payload = budgetOnly ? { scope: 'budget' as const, config: budgetFields(config) } : { scope: 'full' as const, config };
     try {
       if (action === 'validate') {
         const result = await act({ action, ...payload, expectedRevision }) as { diff: Preview; expectedRevision?: string };
@@ -99,7 +99,7 @@ export function useControlDraft({ read, initial, budgetOnly, busy, onDirty, act 
         setWorking({ ...editor, baseline: config, thresholds: config.budget.warningPercent.join(','),
           sourceId: draft.id, savedId: draft.id });
       } else {
-        const { state } = await act({ action, ...(budgetOnly && { scope: 'budget' as const }),
+        const { state } = await act({ action, scope: payload.scope,
           draftId: savedId!, expectedRevision, reason }) as { state: { revision: string } };
         setPublished({ replaces: read.state.revision, revision: state.revision, config });
         setWorking(null);

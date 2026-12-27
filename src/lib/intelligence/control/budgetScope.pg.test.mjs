@@ -118,7 +118,15 @@ it.runIf(socket)('keeps routing and budget drafts independent and guards their p
     expect((await manage('publish', publish)).allowed).toBe(false);
     await setCaps(rights);
     expect((await manage('publish', { ...publish, draftId: legacy.draft.id })).conflict).toBe(true);
-    expect((await manage('publish', { expectedRevision, draftId: saved.id, reason: 'wrong scope' })).conflict).toBe(true);
+    for (const body of [
+      { expectedRevision, config: malicious }, { scope:'full', expectedRevision, config: malicious },
+      { ...guarded, config: patch }, { expectedRevision, config: malicious, expectedDraftId: legacy.draft.id },
+    ]) expect((await manage('draft',body)).allowed).toBe(false);
+    for (const draftId of [legacy.draft.id,saved.id]) {
+      expect((await manage('publish',{ expectedRevision,draftId,reason:'legacy' })).allowed).toBe(false);
+    }
+    expect((await manage('publish', { scope:'full', expectedRevision, draftId: saved.id, reason: 'wrong scope' })).conflict).toBe(true);
+    expect((await manage('read')).budgetDraft.id).toBe(saved.id);
     expect((await manage('publish', { ...publish, disabledTools: [] })).allowed).toBe(false);
     await setup.query('update private.ai_control_drafts set config=$1 where id=$2', [malicious, saved.id]);
     expect((await manage('publish', publish)).allowed).toBe(false);
@@ -132,7 +140,7 @@ it.runIf(socket)('keeps routing and budget drafts independent and guards their p
     expect(after.budgetDraft).toBeNull();
     expect(after.drafts[0].id).toBe(legacy.draft.id);
     expect((await manage('publish', publish)).conflict).toBe(true);
-    expect((await manage('publish', { expectedRevision: result.state.revision,
+    expect((await manage('publish', { scope:'full', expectedRevision: result.state.revision,
       draftId: legacy.draft.id, reason: 'stale' })).conflict).toBe(true);
     const snapshot = await setup.query('select models from private.ai_control_versions where version=$1', [result.state.version]);
     expect(snapshot.rows[0].models).toEqual([model]);

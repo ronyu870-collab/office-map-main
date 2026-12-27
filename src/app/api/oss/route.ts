@@ -23,7 +23,7 @@ type VerifiedUser = {
 type DeleteStats = { total: number; success: number; failed: number };
 type MoveStats = { total: number; copied: number; deleted: number; failed: number };
 type MoveStage = 'complete' | 'copy' | 'delete-source';
-type MoveResult = { success: boolean; message: string; stats: MoveStats; stage: MoveStage };
+type MoveResult = { success: boolean; message: string; stats: MoveStats; stage: MoveStage; conflict?: boolean };
 type OSSListObject = { name: string; size: number; lastModified?: string | Date };
 type OssAuditOutcome = 'success' | 'partial' | 'failed';
 type OssRequestMode = 'single' | 'batch';
@@ -158,16 +158,71 @@ async function destinationExists(client: OSSClient, key: string) {
     await client.head(key);
     return true;
   } catch (error) {
-    const failure = error as { status?: number; code?: string } | null;
-    if (failure?.code === 'NoSuchKey' || (failure?.status === 404 && !failure.code)) return false;
+    if (isMissingObject(error)) return false;
     throw error;
   }
 }
 
 // Use a fresh options object for each call. ali-oss mutates request headers.
-// This also rejects a concurrent writer between the directory check and copy.
+// Keep the service's no-overwrite check in addition to the destination preflight.
 function forbidOverwrite() {
   return { headers: { 'x-oss-forbid-overwrite': 'true' } };
+}
+
+// Moves require OSS bucket versioning, GetObjectVersion and DeleteObjectVersion.
+// A missing or "null" version (including pre-versioning objects) is mutable:
+// never copy or delete it by name. ali-oss accepts versionId on both operations,
+// although the installed type definitions omit it. A versioned deletion can
+// reveal an older revision, so check the old location before reporting success.
+class MoveConflict extends Error {}
+type MoveSource = { key: string; versionId: string };
+type CopiedObject = { source: MoveSource; destination: MoveSource };
+
+function requireVersion(headers: object): string {
+  const id = (headers as Record<string, unknown>)['x-oss-version-id'];
+  if (typeof id !== 'string' || !id || id.toLowerCase() === 'null' || /[\s?#&]/.test(id)) {
+    throw new MoveConflict('无法核实文件版本，请确认存储桶已启用版本控制。');
+  }
+  return id;
+}
+
+async function moveSource(client: OSSClient, key: string): Promise<MoveSource> {
+  const result = await client.head(key);
+  return { key, versionId: requireVersion(result.res.headers) };
+}
+
+async function copyVersion(client: OSSClient, source: MoveSource, newKey: string): Promise<CopiedObject> {
+  const options = { ...forbidOverwrite(), versionId: source.versionId };
+  const { res } = await client.copy(newKey, source.key, options);
+  if (res.status !== 200) throw new MoveConflict('复制结果未确认，原文件已保留。');
+  const copiedVersion = (res.headers as Record<string, unknown>)['x-oss-copy-source-version-id'];
+  if (copiedVersion !== undefined && copiedVersion !== source.versionId) {
+    throw new MoveConflict('复制版本不一致，原文件已保留。');
+  }
+  return { source, destination: { key: newKey, versionId: requireVersion(res.headers) } };
+}
+
+async function deleteCopiedVersion(client: OSSClient, { source, destination }: CopiedObject) {
+  for (const current of [destination, source]) {
+    if ((await moveSource(client, current.key)).versionId !== current.versionId) {
+      throw new MoveConflict('复制后文件已更新，原文件已保留，请刷新核对。');
+    }
+  }
+  // A replacement between the checks and DELETE still cannot be selected.
+  const options = { versionId: source.versionId, headers: {} };
+  await client.delete(source.key, options);
+  try {
+    await client.head(source.key);
+  } catch (error) {
+    if (isMissingObject(error)) return;
+    throw error;
+  }
+  throw new MoveConflict('已复制，原位置还有其他版本，请刷新核对。');
+}
+
+function isMissingObject(error: unknown) {
+  const failure = error as { status?: number; code?: string } | null;
+  return failure?.code === 'NoSuchKey' || (failure?.status === 404 && !failure.code);
 }
 
 async function listAllObjects(client: OSSClient, prefix: string): Promise<string[]> {
@@ -246,21 +301,33 @@ async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPr
   }
 
   const objects = await listAllObjects(client, oldPrefix);
-  const sourceKeys = [oldPrefix, ...objects];
+  const sources: MoveSource[] = [];
+  try {
+    // Prefixes need no marker. A marker that appears *after* this snapshot
+    // belongs to another writer and is never included in this operation.
+    try { sources.push(await moveSource(client, oldPrefix)); }
+    catch (error) { if (!isMissingObject(error)) throw error; }
+    for (const key of objects) sources.push(await moveSource(client, key));
+    if (!sources.length) throw new MoveConflict('原目录已变化，请刷新后重试。');
+  } catch (error) {
+    return {
+      success: false, stage: 'copy', conflict: error instanceof MoveConflict,
+      stats: { total: Math.max(1, objects.length), copied: 0, deleted: 0, failed: 1 },
+      message: error instanceof MoveConflict ? error.message : '无法核实原目录全部版本，尚未复制，请刷新后重试。',
+    };
+  }
   let copied = 0;
   let deleted = 0;
   let failed = 0;
-  const copiedPairs: Array<{ oldKey: string; newKey: string }> = [];
-
-  for (const oldKey of sourceKeys) {
-    const suffix = oldKey.slice(oldPrefix.length);
-    const newKey = `${newPrefix}${suffix}`;
+  let conflict = false;
+  const copiedPairs: CopiedObject[] = [];
+  for (const source of sources) {
+    const newKey = newPrefix + source.key.slice(oldPrefix.length);
     try {
-      if (oldKey === oldPrefix) await client.put(newKey, Buffer.from(''), forbidOverwrite());
-      else await client.copy(newKey, oldKey, forbidOverwrite());
+      copiedPairs.push(await copyVersion(client, source, newKey));
       copied += 1;
-      copiedPairs.push({ oldKey, newKey });
-    } catch {
+    } catch (error) {
+      conflict ||= error instanceof MoveConflict || isOssConflict(error);
       failed += 1;
     }
   }
@@ -270,31 +337,49 @@ async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPr
     return {
       success: false,
       message: `重命名未完成：${failed} 个对象复制失败，原目录已保留`,
-      stats: { total: sourceKeys.length, copied, deleted, failed },
-      stage: 'copy',
+      stats: { total: sources.length, copied, deleted, failed },
+      stage: 'copy', conflict,
     };
   }
 
   for (const pair of copiedPairs.reverse()) {
     try {
-      await client.delete(pair.oldKey);
+      await deleteCopiedVersion(client, pair);
       deleted += 1;
-    } catch {
+    } catch (error) {
+      conflict ||= error instanceof MoveConflict;
       failed += 1;
     }
   }
 
+  if (!failed) {
+    // An object added after enumeration was not part of this move. Report it
+    // without ever appending a new key to the set approved for deletion.
+    try {
+      conflict = await destinationExists(client, oldPrefix);
+    } catch {
+      conflict = true;
+    }
+    if (conflict) return {
+      success: false,
+      conflict: true,
+      message: '已移动所选文件，但无法确认原目录已清空，请刷新核对新增内容。',
+      stats: { total: sources.length, copied, deleted, failed },
+      stage: 'delete-source',
+    };
+  }
   return failed
     ? {
         success: false,
-        message: `新目录已创建，但 ${failed} 个旧对象未能删除`,
-        stats: { total: sourceKeys.length, copied, deleted, failed },
+        conflict,
+        message: `新目录已创建，原位置有 ${failed} 个对象需核对，请刷新后查看。`,
+        stats: { total: sources.length, copied, deleted, failed },
         stage: 'delete-source',
       }
     : {
         success: true,
         message: `已重命名文件夹及 ${objects.length} 个子对象`,
-        stats: { total: sourceKeys.length, copied, deleted, failed },
+        stats: { total: sources.length, copied, deleted, failed },
         stage: 'complete',
       };
 }
@@ -582,12 +667,13 @@ export async function POST(request: Request) {
         }, target_name: oldKey });
         return NextResponse.json(
           { status: result.success ? 'success' : 'error', message: result.message, stats: result.stats },
-          { status: result.success ? 200 : 500 },
+          { status: result.success ? 200 : result.conflict ? 409 : 500 },
         );
       }
 
+      let pair: CopiedObject;
       try {
-        await client.copy(newKey, oldKey, forbidOverwrite());
+        pair = await copyVersion(client, await moveSource(client, oldKey), newKey);
       } catch (error) {
         const stats: MoveStats = { total: 1, copied: 0, deleted: 0, failed: 1 };
         recordResult({ ...{
@@ -599,16 +685,16 @@ export async function POST(request: Request) {
           stats,
           error_message: errorMessage(error),
         }, target_name: oldKey });
-        const conflict = isOssConflict(error);
-        const message = conflict ? '目标目录已有同名文件，原文件已保留。' : '文件复制失败，原文件已保留。';
+        const conflict = error instanceof MoveConflict || isOssConflict(error);
+        const message = error instanceof MoveConflict ? error.message : conflict ? '目标目录已有同名文件，原文件已保留。' : '文件复制失败，原文件已保留。';
         return NextResponse.json({ status: 'error', message, stats }, { status: conflict ? 409 : 500 });
       }
 
       try {
-        await client.delete(oldKey);
+        await deleteCopiedVersion(client, pair);
       } catch (error) {
         const stats: MoveStats = { total: 1, copied: 1, deleted: 0, failed: 1 };
-        const message = '新文件已创建，但旧文件未能删除';
+        const message = error instanceof MoveConflict ? error.message : '新文件已创建，但原位置状态未确认，请刷新核对。';
         recordResult({ ...{
           fileName: oldKey,
           targetPath: newKey,
@@ -619,7 +705,7 @@ export async function POST(request: Request) {
           message,
           error_message: errorMessage(error),
         }, target_name: oldKey });
-        return NextResponse.json({ status: 'error', message, stats }, { status: 500 });
+        return NextResponse.json({ status: 'error', message, stats }, { status: error instanceof MoveConflict ? 409 : 500 });
       }
 
       const stats: MoveStats = { total: 1, copied: 1, deleted: 1, failed: 0 };

@@ -13,6 +13,11 @@ insert into public.user_roles(user_id,role,session_id,chinese_name) values
 on conflict(user_id) do update set role=excluded.role,session_id=excluded.session_id,chinese_name=excluded.chinese_name;
 set local role authenticated;
 set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","session_id":"00000000-0000-4000-8000-000000000011","role":"authenticated"}';
+reset role;
+update public.user_roles set phone='13000000000' where user_id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select public.bind_login_device_v1('13000000000');
+
 do $$
 declare
   employee uuid := '00000000-0000-4000-8000-000000000002';
@@ -22,10 +27,12 @@ declare
   h jsonb;
 begin
   if public.impersonation_readonly_v1() or not private.is_admin() then raise exception 'admin blocked before starting'; end if;
-  sid := (public.impersonation_control_v1('start',employee)->>'session_id')::uuid;
+  sid := (public.impersonation_control_v1('start',employee,null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   if sid is null or not public.impersonation_readonly_v1() then raise exception 'missing session'; end if;
   begin
-    perform public.impersonation_control_v1('start',viewer);
+    perform public.impersonation_control_v1('start',viewer,null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid());
     raise exception 'double start succeeded';
   exception when serialization_failure then null; end;
   begin
@@ -58,11 +65,13 @@ begin
     raise exception 'forged audit succeeded';
   exception when insufficient_privilege then null; end;
   begin
-    perform public.impersonation_control_v1('switch',gen_random_uuid(),sid);
+    perform public.impersonation_control_v1('switch',gen_random_uuid(),sid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid());
     raise exception 'unknown target accepted';
   exception when insufficient_privilege then null; end;
   if public.impersonation_target_v1() is distinct from employee then raise exception 'failed switch changed session'; end if;
-  sid2 := (public.impersonation_control_v1('switch',viewer,sid)->>'session_id')::uuid;
+  sid2 := (public.impersonation_control_v1('switch',viewer,sid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   if sid2 is null or sid2=sid then raise exception 'switch failed'; end if;
   begin
     perform public.impersonation_target_v1();
@@ -109,10 +118,12 @@ do $$
 declare
   employee uuid := '00000000-0000-4000-8000-000000000002';
   viewer uuid := '00000000-0000-4000-8000-000000000003';
-  sid uuid := (public.impersonation_control_v1('start',employee)->>'session_id')::uuid;
+  sid uuid := (public.impersonation_control_v1('start',employee,null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
 begin
   begin
-    perform public.impersonation_control_v1('switch',viewer,sid);
+    perform public.impersonation_control_v1('switch',viewer,sid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid());
     raise exception 'partial switch committed';
   exception when check_violation then null; end;
   if public.impersonation_control_v1('current',employee,sid)->>'role' is distinct from 'editor'
@@ -199,7 +210,8 @@ end $$;
 -- An unscheduled installation can close an expired binding before the
 -- management preflight, but never end an unexpired session via this action.
 set local role authenticated;
-select public.impersonation_control_v1('start','00000000-0000-4000-8000-000000000002');
+select public.impersonation_control_v1('start','00000000-0000-4000-8000-000000000002',null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid());
 do $$ begin
   if public.impersonation_control_v1('expire')->>'expired' is distinct from 'false'
     or not public.impersonation_readonly_v1() then raise exception 'closed active session prematurely'; end if;
@@ -219,7 +231,8 @@ reset role;
 -- An operator who is demoted while viewing an employee can recover the
 -- binding and end precisely that simulation, but can no longer see data.
 set local role authenticated;
-select public.impersonation_control_v1('start','00000000-0000-4000-8000-000000000002');
+select public.impersonation_control_v1('start','00000000-0000-4000-8000-000000000002',null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid());
 reset role;
 set local request.jwt.claims='{}';
 update public.user_roles set role='viewer' where user_id='00000000-0000-4000-8000-000000000001';
@@ -228,7 +241,7 @@ set local request.jwt.claims='{"sub":"00000000-0000-4000-8000-000000000001","ses
 do $$
 declare pair jsonb := public.impersonation_control_v1('binding');
 begin
-  if pair->>'session_id' is null or (pair-'session_id'-'user_id') <> '{}' then raise exception 'unexpected recovery metadata'; end if;
+  if pair->>'session_id' is null or (pair-'session_id'-'user_id'-'operation_seq') <> '{}' then raise exception 'unexpected recovery metadata'; end if;
   begin
     perform public.impersonation_control_v1('current');
     raise exception 'demoted operator retained access';

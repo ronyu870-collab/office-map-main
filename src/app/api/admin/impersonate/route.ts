@@ -52,12 +52,14 @@ async function verifyTarget(client: SupabaseClient, targetId: unknown, callerId:
   return null;
 }
 
-async function control(token: string, action: 'binding' | 'current' | 'directory' | 'start' | 'switch' | 'end',
-  target: string | null, sessionId: string | null) {
+async function control(token: string, action: 'binding' | 'current' | 'directory' | 'start' | 'switch' | 'end' | 'cancel',
+  target: string | null, sessionId: string | null, operation?: { seq: number; id: string }) {
   const { data, error } = await configClient(token).rpc('impersonation_control_v1', {
     p_action: action, p_target: target, p_session: sessionId,
+    ...(operation && { p_operation_seq: operation.seq, p_operation_id: operation.id }),
   });
   if (error?.code === '40001' || error?.code === '23505') return failed('模拟会话已变化，请刷新后再试。', 409);
+  if (error?.message === 'LOGIN_REVOKED') return failed('当前设备登录已失效，请重新登录后再模拟。', 403);
   if (error?.code === '42501') return failed('模拟权限已变化、账号不可用或会话已到期。', 403);
   if (error?.code === '22023') return failed('请选择其他可用员工。', 400);
   if (error || !data) return unavailable();
@@ -106,9 +108,17 @@ export async function POST(req: NextRequest) {
     const { caller, supabaseAdmin, token } = login;
     const body = await req.json().catch(() => null);
     const action = body?.action === 'impersonate_start' ? 'start' : body?.action === 'impersonate_switch' ? 'switch'
-      : body?.action === 'impersonate_end' ? 'end' : null;
+      : body?.action === 'impersonate_end' ? 'end' : body?.action === 'impersonate_cancel' ? 'cancel' : null;
     const target = body?.target_user_id;
     const sid = body?.session_id ?? null;
+    const operation = action === 'end' ? undefined : { seq: body?.operation_seq, id: body?.operation_id };
+    if (operation && (!Number.isSafeInteger(operation.seq) || operation.seq <= 0 || !isUuid(operation.id))) {
+      return failed('模拟操作已过期，请刷新后重试。', 409);
+    }
+    if (action === 'cancel') {
+      if (sid !== null && !isUuid(sid)) return failed('无效的会话。', 400);
+      return await control(token, action, null, sid, operation);
+    }
     if (!action || !isUuid(target)) return failed('模拟操作参数无效。', 400);
     // Only the exact, previously authorized owner may close a session.
     // Every action that could expose data still needs a current administrator.
@@ -141,6 +151,6 @@ export async function POST(req: NextRequest) {
     }
     // The authenticated RPC checks the current login, changed roles, account
     // status and target again in the same transaction as both audit receipts.
-    return await control(token, action, target, sid);
+    return await control(token, action, target, sid, operation);
   } catch { return unavailable(); }
 }

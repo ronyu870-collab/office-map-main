@@ -50,7 +50,13 @@ try {
           const row = { role: admin ? 'admin' : 'viewer', user_id: user.id, session_id: user.id, full_name: '隔离账号', is_offboarded: false };
           return route.fulfill({ headers, json: request.headers().accept?.includes('vnd.pgrst.object') ? row : [row] });
         }
-        if (url.pathname === '/rest/v1/admin_issues') return route.fulfill({ headers, json: issues });
+        if (url.pathname === '/rest/v1/admin_issues') {
+          if (!admin && !baseline) {
+            assert.equal(url.searchParams.get('user_id'), `eq.${user.id}`);
+            assert.equal(url.searchParams.has('created_by'), false);
+          }
+          return route.fulfill({ headers, json: issues });
+        }
         const mode = url.pathname.split('/').at(-1);
         if (!['feedback_open_thread', 'feedback_mark_read', 'admin_issue_comments'].includes(mode)) return route.fulfill({ headers, json: [] });
         assert.equal(request.headers().authorization, `Bearer ${token}`);

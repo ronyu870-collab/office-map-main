@@ -13,7 +13,7 @@ beforeEach(()=>{
  for(const [key,value]of Object.entries({NEXT_PUBLIC_SUPABASE_URL:'https://example.supabase.co',SUPABASE_SECRET_KEY:'synthetic',NEW_OSS_AK:'synthetic',NEW_OSS_SK:'synthetic'}))vi.stubEnv(key,value);
  f.list.mockReset().mockResolvedValue({objects:[]});f.copy.mockReset().mockResolvedValue({});f.deleteMulti.mockReset();
  f.complete.mockResolvedValue({data:true,error:null});f.put.mockResolvedValue({});f.remove.mockResolvedValue({});
- f.head.mockResolvedValue({res:{headers:{'content-length':'8','last-modified':new Date().toUTCString(),etag:'synthetic-version'}}});
+ f.head.mockReset().mockResolvedValue({res:{headers:{'x-oss-version-id':'source-rev','content-length':'8','last-modified':new Date().toUTCString(),etag:'synthetic-version'}}});
 });
 it.each(['viewer', 'editor', 'super_admin'])('denies OSS writes by %s before creating receipts', async role => {
  f.role = role;
@@ -95,11 +95,89 @@ it('protects the gap between destination check and copy from a concurrent upload
   const conflict = await move();
   expect(conflict.status).toBe(409);
   expect((await conflict.json()).message).toContain('同名');
-  expect(f.copy).toHaveBeenCalledWith('报告/新.pdf', '资料/旧.pdf', { headers: { 'x-oss-forbid-overwrite': 'true' } });
+  expect(f.copy).toHaveBeenCalledWith('报告/新.pdf', '资料/旧.pdf', { versionId: 'source-rev', headers: { 'x-oss-forbid-overwrite': 'true' } });
   expect(f.remove).not.toHaveBeenCalled();
-  f.head.mockRejectedValueOnce(missing);
+  const versions = fakeBucket({ '资料/旧.pdf':'v1' });
   expect((await move()).status).toBe(200);
-  expect(f.remove).toHaveBeenCalledExactlyOnceWith('资料/旧.pdf');
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith('资料/旧.pdf',{versionId:'v1',headers:{}});
+  expect([...versions.keys()]).toEqual(['报告/新.pdf']);
+});
+
+function fakeBucket(seed: Record<string,string>) {
+  const versions = new Map(Object.entries(seed));
+  f.head.mockImplementation(async key => {
+    if (!versions.has(key)) throw missing;
+    return {res:{headers:{'x-oss-version-id':versions.get(key)}}};
+  });
+  f.copy.mockImplementation(async (key, source, options) => {
+    if (versions.has(key)) throw {status:409};
+    if (versions.get(source) !== options.versionId) throw {status:412};
+    versions.set(key,'copied-'+options.versionId);
+    return {res:{status:200,headers:{'x-oss-copy-source-version-id':options.versionId,'x-oss-version-id':versions.get(key)}}};
+  });
+  f.remove.mockImplementation(async (key, options) => {
+    if (options?.versionId === versions.get(key)) versions.delete(key);
+  });
+  return versions;
+}
+
+it.each(['null','', 'NULL'])('fails closed for an unversioned source (%s)', async id => {
+  fakeBucket({ '资料/旧.pdf':id });
+  expect((await move()).status).toBe(409);
+  expect(f.copy).not.toHaveBeenCalled();
+  expect(f.remove).not.toHaveBeenCalled();
+});
+
+it('a concurrent same-name upload between HEAD and DELETE cannot be selected for deletion', async () => {
+  const versions = fakeBucket({ '资料/旧.pdf':'copied-source' });
+  f.remove.mockImplementationOnce(async (key,options) => {
+    versions.set(key,'new-source');
+    if (!options.versionId || options.versionId === versions.get(key)) versions.delete(key);
+  });
+  const response = await move();
+  expect(response.status).toBe(409);
+  expect(versions.get('资料/旧.pdf')).toBe('new-source');
+  expect(f.remove).toHaveBeenCalledWith('资料/旧.pdf',expect.objectContaining({versionId:'copied-source'}));
+  expect(await response.json()).toMatchObject({ stats:{ copied:1,failed:1 } });
+});
+
+it('preserves a replaced child and never deletes a newly created directory marker', async () => {
+  const versions = fakeBucket({ '旧/甲':'one', '旧/乙':'two' });
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'旧/甲'},{name:'旧/乙'}]});
+  const copy = f.copy.getMockImplementation()!;
+  f.copy.mockImplementation(async (...args) => {
+    const result = await copy(...args);
+    if (args[1] === '旧/乙') { versions.set('旧/甲','replacement');versions.set('旧/','new-marker'); }
+    return result;
+  });
+  expect((await move('旧/','新/')).status).toBe(409);
+  expect([...versions.entries()]).toEqual([['旧/甲','replacement'],['新/甲','copied-one'],['新/乙','copied-two'],['旧/','new-marker']]);
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith('旧/乙',expect.objectContaining({versionId:'two'}));
+});
+
+it('reports a concurrent addition at the old prefix without adopting it into the move', async () => {
+  fakeBucket({ '旧/甲':'one' });
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'旧/甲'}]})
+    .mockResolvedValueOnce({objects:[{name:'旧/补充文件'}]});
+  expect((await move('旧/','新/')).status).toBe(409);
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith('旧/甲',expect.objectContaining({versionId:'one'}));
+  expect(f.list).toHaveBeenLastCalledWith({prefix:'旧/', 'max-keys':1}, {});
+});
+
+it('copies a real directory marker by version, then removes only that version', async () => {
+  fakeBucket({ '旧/':'marker','旧/甲':'one' });
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'旧/'},{name:'旧/甲'}]});
+  expect((await move('旧/','新/')).status).toBe(200);
+  expect(f.copy).toHaveBeenCalledWith('新/','旧/',expect.objectContaining({versionId:'marker'}));
+  expect(f.remove).toHaveBeenLastCalledWith('旧/',expect.objectContaining({versionId:'marker'}));
+});
+
+it('does not mutate any object when one directory member lacks an immutable version', async () => {
+  fakeBucket({ '旧/':'marker','旧/甲':'one','旧/乙':'null' });
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'旧/甲'},{name:'旧/乙'}]});
+  expect((await move('旧/','新/')).status).toBe(409);
+  expect(f.copy).not.toHaveBeenCalled();
+  expect(f.remove).not.toHaveBeenCalled();
 });
 
 it('does not merge a folder with an existing prefix, even when that prefix has no marker', async () => {

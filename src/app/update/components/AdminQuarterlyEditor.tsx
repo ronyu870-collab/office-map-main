@@ -4,6 +4,7 @@ import * as React from 'react'
 import { AlertCircle, AlertTriangle, Building2, CheckCircle2, ChevronDown, ChevronRight, History, User } from 'lucide-react'
 import { AppHeader, Button, Dialog, LoadingState } from '@/src/components/ui'
 import { supabase } from '@/src/services/supabaseClient'
+import { masterConfirmation, stockMasterColumns, type MasterSource } from '@/src/components/admin/quarterly-report/quarterlyMasterPatch'
 import { adminSubmission } from '@/src/services/adminSubmission'
 import { useSystemConfig } from '@/src/lib/system-config/client'
 import { quarterlyAnomalies } from '@/src/lib/system-config/defaults'
@@ -164,7 +165,7 @@ export function AdminScope({
   )
 }
 
-type Project = {
+type Project = MasterSource & {
   sort_order?: number | null
   id: string
   name: string
@@ -268,7 +269,10 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     readQuarterlyPages<Project>((from, to) =>
       supabase
         .from('buildings')
-        .select('id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management')
+        .select(`id,name,grade,submarket,sort_order,total_area:leasable_area,owner,property_management,${stockMasterColumns}`)
+        .order('created_at', { referencedTable: 'brochures', ascending: false })
+        .order('id', { referencedTable: 'brochures', ascending: false })
+        .limit(1, { referencedTable: 'brochures' })
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
@@ -279,7 +283,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
     readQuarterlyPages<Project>((from, to) =>
       supabase
         .from('future_supplies')
-        .select('id,name,grade,submarket,total_area,owner,property_management,launch_year,launch_quarter')
+        .select('id,name,grade,submarket,total_area,owner,property_management,master_version,launch_year,launch_quarter')
         .not('is_entered_market', 'is', true)
         .eq('quarterly_reporting_enabled', true)
         .order('id')
@@ -686,20 +690,29 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const payload = (r: Row, draft: QuarterlyDraftRow) =>
     buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea: r.total_area })
 
+  function masterPatch(r: Row) {
+    const edited = payload(r, edits[r.key])
+    const original = payload(r, r.baseline)
+    return masterConfirmation(r, r.future, {
+      ...(edited.owner !== original.owner && { owner: String(edited.owner ?? '').trim() || null }),
+      ...(edited.property_management !== original.property_management && { property_management: String(edited.property_management ?? '').trim() || null }),
+    })
+  }
+
   function patch(r: Row) {
     const edited = payload(r, edits[r.key])
     const original = payload(r, r.baseline)
     // Compare with the stored submission before applying project defaults.
     // Preserve existing rent and vacancy on unrelated note-only changes.
     const fields = Object.entries(edited).filter(([field, value]) => {
-      if (['user_id', 'user_name', 'record_year', 'record_quarter'].includes(field)) return false
+      if (['user_id', 'user_name', 'record_year', 'record_quarter', 'owner', 'property_management'].includes(field)) return false
       if (!r.prior || value !== original[field as keyof typeof original]) return true
       if (value == null) return false
       if (field === 'total_area') return Number(r.prior.total_area) !== value
       if (field === 'vacancy_rate' && !(Number(r.prior.total_area) > 0)) return true
       return r.prior[field] == null && ['vacancy_rate', 'net_effective_rent'].includes(field)
     })
-    return { ...Object.fromEntries(fields), [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
+    return { ...Object.fromEntries(fields), ...masterPatch(r).fields, [r.future ? 'future_supply_id' : 'building_id']: r.id, expected_id: r.expected }
   }
 
   function edit(r: Row, field: string, value: string) {
@@ -1533,6 +1546,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                 <span className="ml-auto text-xs font-normal text-slate-500">负责人：{r.assigned}</span>
               </div>
               <div className="mt-1.5 space-y-1 text-xs text-slate-700">
+                {masterPatch(r).notice && <p className="font-medium text-amber-900">{masterPatch(r).notice}</p>}
                 {draftFields
                   .filter(c => String(r.baseline[c.field] ?? '') !== String(edits[r.key][c.field] ?? ''))
                   .map(c => (

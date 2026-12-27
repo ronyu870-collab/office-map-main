@@ -22,6 +22,12 @@ insert into public.lease_expiry_reviews(source_kind,source_id,revision,status,no
    '{"id":"13000000-0000-4000-8000-000000000031","company":"海帆合成已核验有限公司","building":"合成楼宇"}',
    repeat('a',32),'13000000-0000-4000-8000-000000000002','13000000-0000-4000-8000-000000000002','13000000-0000-4000-8000-000000000002');
 set local request.jwt.claims='{"sub":"13000000-0000-4000-8000-000000000001","session_id":"13000000-0000-4000-8000-000000000010","role":"authenticated"}';
+reset role;
+update public.user_roles set phone='13000000000' where user_id='13000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select public.bind_login_device_v1('13000000000');
+reset role;
+
 set local request.headers='{}';
 update public.site_system_config set value=value || '{"lease_expiry":"role_based","company_lookup":"role_based"}' where key='module_flags';
 set local role authenticated;
@@ -37,7 +43,8 @@ begin
     perform public.impersonation_business_read_v1('company_registry','海帆合成');
     raise exception 'missing session accepted';
   exception when insufficient_privilege then null; end;
-  sid := (public.impersonation_control_v1('start',editor)->>'session_id')::uuid;
+  sid := (public.impersonation_control_v1('start',editor,null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   perform set_config('request.headers',jsonb_build_object('x-colliers-impersonate-user',editor,
     'x-colliers-impersonate-session',sid)::text,true);
   result := public.impersonation_business_read_v1('company_registry','海帆合成');
@@ -62,7 +69,8 @@ begin
     perform public.impersonation_business_read_v1('stacking_plan');
     raise exception 'operator stacking rights leaked to editor';
   exception when insufficient_privilege then null; end;
-  sid := (public.impersonation_control_v1('switch',viewer,sid)->>'session_id')::uuid;
+  sid := (public.impersonation_control_v1('switch',viewer,sid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   begin
     perform public.impersonation_business_read_v1('company_registry','海帆合成');
     raise exception 'old session accepted after switch';
@@ -76,7 +84,8 @@ begin
     perform public.impersonation_lease_expiry_v1('timeline',1,'live');
     raise exception 'viewer read disabled module';
   exception when insufficient_privilege then null; end;
-  sid := (public.impersonation_control_v1('switch',manager,sid)->>'session_id')::uuid;
+  sid := (public.impersonation_control_v1('switch',manager,sid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   perform set_config('request.headers',jsonb_build_object('x-colliers-impersonate-user',manager,
     'x-colliers-impersonate-session',sid)::text,true);
   result := public.impersonation_business_read_v1('stacking_plan');

@@ -107,3 +107,10 @@ it('两个公开入口都把数据库频率及停留限额映射为 429，响应
     expect(await response.text()).toBe('');
   }
 });
+
+it('模拟标识不完整或缺登录时禁止公开分享写入', async () => {
+  const headers = { 'x-colliers-impersonate-user': visitId };
+  expect((await telemetry(send('shared/id/telemetry',pulse,headers),context())).status).toBe(403);
+  expect((await booking(send('shared/id/tour-request',tour,headers),context())).status).toBe(403);
+  expect(mock.rpc).not.toHaveBeenCalled();
+});

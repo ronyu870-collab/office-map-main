@@ -19,6 +19,8 @@ it('requires validated preview, saved draft and reason; successful publication a
  await waitFor(()=>expect(screen.getByRole('button',{name:'发布配置'})).toBeEnabled());fireEvent.click(screen.getByRole('button',{name:'发布配置'}));
  await waitFor(()=>expect(screen.getByLabelText('发布原因')).toBeEnabled());
  expect(screen.getByRole('button',{name:'发布配置'})).toBeDisabled();expect(dirty).toHaveBeenCalledWith(false);
+ expect(act).toHaveBeenCalledWith(expect.objectContaining({action:'draft',scope:'full',expectedDraftId:null}));
+ expect(act).toHaveBeenCalledWith(expect.objectContaining({action:'publish',scope:'full',draftId}));
  fireEvent.change(screen.getAllByLabelText('最多模型尝试')[0],{target:{value:'3'}});fireEvent.click(screen.getByRole('button',{name:'校验并预览'}));
  await waitFor(()=>expect(act).toHaveBeenLastCalledWith(expect.objectContaining({action:'validate',expectedRevision:next})));
 });

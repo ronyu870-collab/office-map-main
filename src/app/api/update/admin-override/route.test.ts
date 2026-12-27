@@ -8,10 +8,10 @@ vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: () =>
 const project = '11111111-1111-4111-8111-111111111111'
 const period = { p_request_id: 'restore-test', p_year: 2026, p_quarter: 4, p_tab: 'GradeA' }
 const restore = {
-  ...period, p_restore_version_id: 'old',
+  ...period, p_restore_version_id: 'old', p_sync_master: false, p_expected_master: null,
   p_regular_rows: [{ building_id: project, expected_id: 'latest', owner: '旧业主' }], p_future_rows: [],
 }
-const snapshot = { owner: '当前业主', property_management: null }
+const snapshot = { master_version: project, owner: '当前业主', property_management: null }
 const send = (body: object) => POST(new Request('https://example.test/api/update/admin-override', {
   method: 'POST', body: JSON.stringify(body),
 }))
@@ -20,14 +20,25 @@ beforeEach(() => {
   rpc.mockReset().mockResolvedValue({ data: { regular_count: 1, future_count: 0, submitted_at: '2026-10-10T01:00:00Z' } })
 })
 
-it('defaults restores to isolated quarterly rows and keeps direct override requests unchanged', async () => {
+it('requires explicit restore intent and a reviewed master version on direct changes', async () => {
   expect((await send(restore)).status).toBe(200)
   expect(rpc).toHaveBeenCalledWith('submit_quarterly_admin_override_v1', {
     ...restore, p_reason: null, p_sync_master: false, p_expected_master: null,
   })
-  const direct = { ...period, p_regular_rows: [{ building_id: project, owner: '业主' }], p_future_rows: [] }
+  const direct = { ...period, p_regular_rows: [{ building_id: project, expected_id: 'v1', owner: '业主', master_expected: snapshot }], p_future_rows: [] }
   expect((await send(direct)).status).toBe(200)
   expect(rpc).toHaveBeenLastCalledWith('submit_quarterly_admin_override_v1', direct)
+  for (const legacy of [
+    { ...restore, p_sync_master: undefined }, { ...restore, p_expected_master: undefined },
+    { ...restore, p_sync_master: true, p_expected_master: { ...snapshot, master_version: undefined } },
+    { ...direct, p_regular_rows: [{ building_id: project, expected_id:'v1', notes:'旧恢复', owner:'业主' }] },
+    { ...direct, p_regular_rows: [{ ...direct.p_regular_rows[0], property_management:'其他物业' }] },
+  ]) {
+    const response = await send(legacy)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('刷新') })
+  }
+  expect(rpc).toHaveBeenCalledTimes(2)
 })
 
 it('requires a single historical target, latest ID and a master snapshot before accepting opt-in sync', async () => {
@@ -52,7 +63,7 @@ it('requires a checked latest brochure or explicit absence only for a stock prop
   expect((await send(sync)).status).toBe(400)
   expect((await send({ ...sync, p_expected_master: { ...snapshot, latest_brochure: {} } })).status).toBe(400)
   expect(rpc).not.toHaveBeenCalled()
-  for (const latest_brochure of [null, { id: project, property_management: '楼书现物业' }]) {
+  for (const latest_brochure of [null, { id: project, master_version: project, property_management: '楼书现物业' }]) {
     const payload = { ...sync, p_expected_master: { ...snapshot, latest_brochure } }
     expect((await send(payload)).status).toBe(200)
     expect(rpc).toHaveBeenLastCalledWith('submit_quarterly_admin_override_v1', { ...payload, p_reason: null })

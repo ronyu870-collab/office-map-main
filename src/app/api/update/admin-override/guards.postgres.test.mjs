@@ -148,6 +148,22 @@ async function verifyGuards(db, concurrent) {
   await query(source('20261227010200'))
   await login()
   assert.deepEqual(await direct(), baseline)
+  const readVersion = (id, table = 'buildings') => adminQuery(
+    `select owner,property_management,master_version from ${table} where id=$1`,[id])
+  const edit = (key,entry) => value("select public.submit_quarterly_admin_override_v1($1,2026,4,'GradeA',$2,$3,'编辑')",
+    [key,entry.building_id ? JSON.stringify([entry]) : '[]',entry.future_supply_id ? JSON.stringify([entry]) : '[]'])
+  const firstStock = randomUUID(), firstFuture = randomUUID()
+  await concurrent.query("insert into buildings(id,name,grade,owner,property_management) values ($1,'首填甲','A','现业主','现物业')",[firstStock])
+  await concurrent.query("insert into future_supplies(id,name,grade,owner,property_management,location_lng,location_lat) values ($1,'首填乙','A','现业主','现物业',117,40)",[firstFuture])
+  for (const [entity, field, table, projects] of [[firstStock, 'building_id', 'quarterly_submissions', 'buildings'],
+    [firstFuture, 'future_supply_id', 'future_supply_submissions', 'future_supplies']]) {
+    const snapshot = await readVersion(entity, projects)
+    await edit(`first-${field}`, { [field]: entity, expected_id: null, notes: '首次仅改备注' })
+    assert.deepEqual(await adminQuery(`select owner,property_management from ${table} where ${field}=$1`,[entity]), expected)
+    assert.deepEqual(await readVersion(entity, projects), snapshot)
+  }
+  const stockVersion = await readVersion(regular)
+  await assert.rejects(edit('legacy-restore',{ ...stockHistory,expected_id:(await historyIds())[0] }),/quarterly_master_intent_required/)
   await assert.rejects(value("select public.admin_building_enrichment_review_v1($1,'accept',array['owner'],'{}',null)", [legacy]), { code: '42501' })
   const [latest, old] = await historyIds()
   const [futureLatest, futureOld] = await futureIds()
@@ -172,7 +188,7 @@ async function verifyGuards(db, concurrent) {
   assert.deepEqual(await versions(regular, ['owner', 'property_management']), priorPending)
   assert.equal((await adminQuery("select property_management from building_brochure_data where building_id=$1", [regular])).property_management, '现物业')
   assert.deepEqual((await adminQuery("select details from audit_logs where details->>'request_id'='stock-default'")).details.master_synced_fields, {})
-  const [saved] = await historyIds()
+  let [saved] = await historyIds()
   const reflected = await adminQuery('select user_id,actual_operator_id,asking_rent,net_effective_rent,owner,property_management from quarterly_submissions where id=$1', [saved])
   assert.deepEqual(reflected, { user_id: operator, actual_operator_id: admin, asking_rent: '0', net_effective_rent: '43.270000000000000001', owner: '历史业主', property_management: '历史物业' })
   await assert.rejects(restore('stale', stockHistory, old, latest), /quarterly_override_conflict/)
@@ -180,15 +196,31 @@ async function verifyGuards(db, concurrent) {
   await assert.rejects(restore('wrong-values', { ...stockHistory, owner: '假冒业主' }, old, saved, true, expected), /quarterly_restore_source_conflict/)
   assert.equal((await historyIds()).length, 3)
 
+  const note = { building_id:regular, expected_id:saved, notes:'仅改备注' }
+  await edit('notes-stock',note)
+  saved = (await historyIds())[0]
+  assert.deepEqual(await readVersion(regular),stockVersion)
+  assert.deepEqual(await adminQuery('select owner,property_management,notes from quarterly_submissions where id=$1',[saved]),
+    {owner:'历史业主',property_management:'历史物业',notes:'仅改备注'})
+  await assert.rejects(edit('notes-stock',{...note,owner:'不同意图',master_expected:stockVersion}),/payload_mismatch/)
+  await edit('stock-owner', {building_id:regular, expected_id:saved, owner:'仅更新业主', master_expected:stockVersion})
+  saved = (await historyIds())[0]
+  assert.deepEqual(await readMaster(),{owner:'仅更新业主',property_management:'现物业'})
+  assert.equal((await adminQuery('select property_management from building_brochure_data where building_id=$1',[regular])).property_management,'现物业')
+  await concurrent.query("update buildings set owner='现业主' where id=$1",[regular])
+  await assert.rejects(edit('stale-version', {building_id:regular,expected_id:saved,owner:'禁止覆盖',master_expected:stockVersion}),/quarterly_master_conflict/)
+  await stage(regular,{owner:'候选业主'})
+  const pendingBeforeFailure = await versions(regular,['owner','property_management'])
+  const beforeChange = await readVersion(regular)
   // Opt-in sync must check both the stock master and the brochure after the concurrent writer commits.
   await concurrent.query('begin')
   await concurrent.query("update buildings set owner='并发修改' where id=$1", [regular])
-  const conflict = await proveBlocking(restore('stale-master', stockHistory, old, saved, true, expected))
+  const conflict = await proveBlocking(restore('stale-master', stockHistory, old, saved, true, beforeChange))
   assert.equal(conflict, 'quarterly_master_conflict')
-  assert.equal((await historyIds()).length, 3)
-  const beforeSync = { ...expected, owner: '并发修改' }
+  assert.equal((await historyIds()).length, 5)
+  const beforeSync = await readVersion(regular)
   const readBrochure = () => adminQuery(
-    'select id, property_management from building_brochure_data where building_id = $1 order by created_at desc, id desc limit 1',
+    'select id, property_management, master_version from building_brochure_data where building_id = $1 order by created_at desc, id desc limit 1',
     [regular],
   )
   await assert.rejects(restore('no-brochure-snapshot', stockHistory, old, saved, true, beforeSync), /quarterly_master_conflict/)
@@ -197,13 +229,18 @@ async function verifyGuards(db, concurrent) {
   await concurrent.query("update building_brochure_data set property_management='楼书刚更新' where building_id=$1", [regular])
   assert.equal(await proveBlocking(restore('stale-brochure', stockHistory, old, saved, true, checked)),
     'quarterly_master_conflict')
-  assert.equal((await historyIds()).length, 3)
-  assert.deepEqual(await readMaster(), beforeSync)
-  assert.deepEqual(await versions(regular, ['owner', 'property_management']), priorPending)
+  assert.equal((await historyIds()).length, 5)
+  assert.deepEqual(await readVersion(regular), beforeSync)
+  assert.deepEqual(await versions(regular, ['owner', 'property_management']), pendingBeforeFailure)
+  const then = { ...beforeSync, latest_brochure: await readBrochure() }
+  await concurrent.query('begin')
+  await concurrent.query("insert into building_brochure_data(building_id,property_management) values ($1,'楼书刚更新')",[regular])
+  assert.equal(await proveBlocking(edit('new-brochure', {building_id:regular,expected_id:saved,property_management:'新物业',master_expected:then})),
+    'quarterly_master_conflict')
   const latestBrochure = await readBrochure()
   await restore('sync-opt-in', stockHistory, old, saved, true, { ...beforeSync, latest_brochure: latestBrochure })
   assert.deepEqual(await readMaster(), { owner: '历史业主', property_management: '历史物业' })
-  assert.equal((await adminQuery("select property_management from building_brochure_data where building_id=$1", [regular])).property_management, '历史物业')
+  assert.equal((await adminQuery("select property_management from building_brochure_data where id=$1", [latestBrochure.id])).property_management, '历史物业')
   assert.equal((await versions(regular, ['owner'])).owner.pending_value, null)
   const audit = (await adminQuery("select details from audit_logs where details->>'request_id'='sync-opt-in'")).details
   assert.deepEqual(audit.master_synced_fields.owner, { old: '并发修改', new: '历史业主' })
@@ -216,10 +253,14 @@ async function verifyGuards(db, concurrent) {
   // Future supply has no brochure, and a blank PM should never clear the current value.
   await restore('future-default', futureHistory, futureOld, futureLatest)
   assert.deepEqual(await adminQuery('select owner,property_management from future_supplies where id=$1', [future]), expected)
+  const futureVersion = await readVersion(future,'future_supplies')
+  await edit('notes-future',{future_supply_id:future,expected_id:(await futureIds())[0],notes:'仅改未来备注'})
   const [futureNext] = await futureIds()
-  await restore('future-sync', futureHistory, futureOld, futureNext, true, expected)
+  assert.deepEqual(await readVersion(future,'future_supplies'),futureVersion)
+  await restore('future-sync', futureHistory, futureOld, futureNext, true, futureVersion)
   assert.deepEqual(await adminQuery('select owner,property_management from future_supplies where id=$1', [future]), { owner: '历史业主', property_management: '现物业' })
-  await value("select public.submit_quarterly_admin_override_v1('direct',2026,4,'GradeA',$1,'[]')", [JSON.stringify([{ building_id: legacy, owner: '常规编辑' }])])
+  await edit('direct',{ building_id: legacy, expected_id:(await historyIds('quarterly_submissions','building_id',legacy))[0],
+    owner: '常规编辑',master_expected:await readVersion(legacy) })
   assert.equal((await adminQuery('select owner from buildings where id=$1', [legacy])).owner, '常规编辑')
 
   // Explicitly checked absence is allowed for a stock project without a brochure.
@@ -229,7 +270,7 @@ async function verifyGuards(db, concurrent) {
   const [current] = await historyIds('quarterly_submissions', 'building_id', legacy)
   const historical = Object.fromEntries(Object.keys(oldHistory).map(key => [key, null]))
   await restore('without-brochure', { ...historical, building_id: legacy, property_management: '曾用物业' }, archived, current, true,
-    { owner: '常规编辑', property_management: '现物业', latest_brochure: null })
+    { ...await readVersion(legacy), latest_brochure: null })
   assert.equal((await adminQuery('select property_management from buildings where id=$1', [legacy])).property_management, '曾用物业')
   assert.equal(await adminQuery('select id from building_brochure_data where building_id=$1', [legacy]), undefined)
 
@@ -241,7 +282,7 @@ async function verifyGuards(db, concurrent) {
   assert.equal(mixed.count, 2)
   assert.deepEqual(mixed.fields, ['property_management', 'building_height'])
   assert.deepEqual(await readMaster(), { owner: '历史业主', property_management: '人工物业' })
-  assert.equal((await adminQuery('select building_height from building_brochure_data where building_id=$1', [regular])).building_height, '155')
+  assert.equal((await adminQuery('select building_height from building_brochure_data where id=$1', [latestBrochure.id])).building_height, '155')
   assert.equal((await versions(regular, ['owner'])).owner.pending_value, '候选业主')
   const one = { owner: snapshot.owner }
   const skip = await review(['owner'], one, { owner: null })
@@ -272,6 +313,17 @@ async function verifyGuards(db, concurrent) {
   assert.equal((await readMaster()).owner, '历史业主')
   assert.deepEqual(await versions(regular, invalidFields), next)
   const metaOnly = { metro_access: { pending_value: null, pending_generated_at: null } }
+  const leed = { leed_certification: {pending_value:null,pending_generated_at:null} }
+  await assert.rejects(review(['owner'],await versions(regular,['owner']),{},'mark_na'),/INVALID_REVIEW_FIELDS/)
+  await concurrent.query('begin')
+  await concurrent.query("update building_brochure_data set metro_access='刚录入' where id=$1",[latestBrochure.id])
+  assert.equal(await proveBlocking(review(['metro_access'],metaOnly,{},'mark_na')),'STALE_ENRICHMENT')
+  await concurrent.query("update buildings set leed_certification='已认证' where id=$1",[regular])
+  await assert.rejects(review(['leed_certification'],leed,{},'mark_na'),/STALE_ENRICHMENT/)
+  await concurrent.query("update buildings set leed_certification='' where id=$1",[regular])
+  await concurrent.query('begin')
+  await concurrent.query("insert into building_brochure_data(building_id,green_building_standard,metro_access) values($1,'认证后备',' 　')",[regular])
+  assert.equal(await proveBlocking(review(['leed_certification'],leed,{},'mark_na')),'STALE_ENRICHMENT')
   assert.equal((await review(['metro_access'], metaOnly, {}, 'mark_na')).count, 1)
 }
 

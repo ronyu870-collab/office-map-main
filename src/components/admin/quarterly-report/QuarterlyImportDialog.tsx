@@ -274,6 +274,9 @@ export function QuarterlyImportControl({
                               ))}
                             </div>
 
+                            {row.master.notice && (
+                              <p className="mt-1.5 text-xs font-medium text-amber-900">{row.master.notice}</p>
+                            )}
                             {/* Recomputed preview */}
                             {!hasErrors && (row.computedRent !== null || row.computedVacancyRate !== null) ? (
                               <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-slate-600">

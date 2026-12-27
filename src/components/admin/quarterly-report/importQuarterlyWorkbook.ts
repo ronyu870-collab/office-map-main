@@ -2,6 +2,7 @@ import { createWorkbook } from '@/src/lib/excel';
 import { DEFAULT_SYSTEM_CONFIG, quarterlyAnomalies } from '@/src/lib/system-config/defaults';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
+import { masterConfirmation, stockMasterColumns, type MasterSource } from './quarterlyMasterPatch';
 import { adminSubmission } from '@/src/services/adminSubmission';
 import { fetchAllSubmissionPages } from '../submissionReliability';
 import { restoreQuarterlyNotes } from '@/src/app/update/quarterlyBatch';
@@ -25,6 +26,7 @@ export interface ParsedEditableRow {
   kind: 'stock' | 'future';
   id: string;
   expectedId: string | null;
+  exportedMaster: { owner:string; property_management:string };
   excelRowNumber: number;
   owner: string;
   property_management: string;
@@ -46,7 +48,7 @@ export interface ParsedQuarterlyWorkbook {
   futureRows: ParsedEditableRow[];
 }
 
-export interface LiveImportProject {
+export interface LiveImportProject extends MasterSource {
   id: string;
   name: string;
   grade: string | null;
@@ -94,7 +96,7 @@ export interface LiveImportState {
 }
 
 export interface ImportFieldDiff {
-  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber'>;
+  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber' | 'exportedMaster'>;
   label: string;
   before: string;
   after: string;
@@ -111,6 +113,7 @@ export interface ImportCandidateRow {
   isNewSubmission: boolean;
   conflict: boolean;
   liveExpectedId: string | null;
+  master: ReturnType<typeof masterConfirmation>;
   exportedExpectedId: string | null;
   totalArea: number;
   diffs: ImportFieldDiff[];
@@ -239,6 +242,10 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
+        exportedMaster: {
+          owner: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.originalOwner).value),
+          property_management: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.originalManager).value),
+        },
         owner: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.asking_rent).value),
@@ -262,6 +269,10 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
+        exportedMaster: {
+          owner: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.originalOwner).value),
+          property_management: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.originalManager).value),
+        },
         owner: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.asking_rent).value),
@@ -350,6 +361,10 @@ export function diffQuarterlyWorkbook(
     for (const spec of EDITABLE_FIELD_SPECS) {
       const before = liveBaseline[spec.key];
       const after = row[spec.key];
+      // A new master edit since export does not make an untouched spreadsheet
+      // cell an instruction to put the old value back, even with no submission.
+      if ((spec.key === 'owner' || spec.key === 'property_management')
+        && valuesEqual(row.exportedMaster[spec.key], after, false)) continue;
       if (!valuesEqual(before, after, spec.numeric)) {
         diffs.push({
           field: spec.key,
@@ -437,6 +452,10 @@ export function diffQuarterlyWorkbook(
       isNewSubmission: !latest,
       conflict,
       liveExpectedId,
+      master: masterConfirmation(project, isFuture, {
+        ...(diffs.some(d => d.field === 'owner') && { owner: row.owner.trim() || null }),
+        ...(diffs.some(d => d.field === 'property_management') && { property_management: row.property_management.trim() || null }),
+      }),
       exportedExpectedId: row.expectedId,
       totalArea,
       diffs,
@@ -469,7 +488,10 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('buildings')
-        .select('id,name,grade,submarket,leasable_area,owner,property_management')
+        .select(`id,name,grade,submarket,leasable_area,owner,property_management,${stockMasterColumns}`)
+        .order('created_at', { referencedTable: 'brochures', ascending: false })
+        .order('id', { referencedTable: 'brochures', ascending: false })
+        .limit(1, { referencedTable: 'brochures' })
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
@@ -480,7 +502,7 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('future_supplies')
-        .select('id,name,grade,submarket,total_area,owner,property_management,notes')
+        .select('id,name,grade,submarket,total_area,owner,property_management,master_version,notes')
         .not('is_entered_market', 'is', true)
         .eq('quarterly_reporting_enabled', true)
         .order('id')
@@ -578,8 +600,7 @@ export async function commitQuarterlyImport(
         face_rent: payload.face_rent,
         rent_free_period: payload.rent_free_period,
         net_effective_rent: payload.net_effective_rent,
-        owner: payload.owner,
-        property_management: payload.property_management,
+        ...row.master.fields,
         notes: payload.notes,
         // Always lock against the latest live DB submission ID we just reviewed
         expected_id: row.liveExpectedId,

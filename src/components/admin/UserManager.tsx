@@ -365,7 +365,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const originalForm = profileBase ? toForm(profileBase) : EMPTY_FORM
   const profileDirty = profileBase !== null && !sameForm(editForm, originalForm)
   const profileConflict = profileBase !== null && (!latestProfile || latestProfile.role !== profileBase.role
-    || !sameForm(toForm(latestProfile), originalForm))
+    || latestProfile.profile_version !== profileBase.profile_version || !sameForm(toForm(latestProfile), originalForm))
   const roleOnly = editForm.role !== 'admin' && editForm.role !== originalForm.role
     && sameForm(editForm, { ...originalForm, role: editForm.role })
   const [busy, setBusy] = React.useState('')
@@ -685,7 +685,8 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         method: 'PATCH',
         body: JSON.stringify(roleOnly
           ? { action: 'update_role', ...change }
-          : { action: 'update_profile', ...change, ...profileFields, phone }),
+          : { action: 'update_profile', ...change, ...profileFields, phone,
+              expectedProfileVersion: profileBase.profile_version, expectedEmail: profileBase.email }),
       })
       const refreshedUsers = await fetchUsers()
       const savedUser = refreshedUsers.find((row) => row.user_id === selected.user_id)

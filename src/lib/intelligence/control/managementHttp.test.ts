@@ -151,13 +151,24 @@ describe('budget-only control requests', () => {
     }
   });
 
+  it('denies legacy payloads before any RPC, even for dual-role accounts', async () => {
+    const deps = dependencies(() => live);
+    for (const input of [
+      { ...base, action:'draft', config:patch },
+      { action:'draft', scope:'full', config:routed, expectedRevision:state.revision },
+      { action:'draft', config:routed, expectedDraftId:draft.id, expectedRevision:state.revision },
+      { action:'publish', draftId:draft.id, expectedRevision:state.revision, reason:'旧预算页' },
+    ]) expect((await handleManagement(request(input),deps)).status).toBe(400);
+    expect(deps.client.rpc).not.toHaveBeenCalled();
+  });
+
   it('requires a budget scope for budget-only editors even when an unscoped draft would leave routes unchanged', async () => {
     const only = { ...live, capabilities: ['budgets:write'], drafts: [{ ...draft, config: changed }] };
     const expectedRevision = state.revision;
     for (const input of [
       { action: 'validate', config: changed, expectedRevision },
       { action: 'draft', scope: 'full', config: changed, expectedRevision, expectedDraftId: draft.id },
-      { action: 'publish', draftId: draft.id, expectedRevision, reason: 'synthetic' },
+      { action: 'publish', scope: 'full', draftId: draft.id, expectedRevision, reason: 'synthetic' },
       { action: 'rollback', version: crypto.randomUUID(), expectedRevision, reason: 'synthetic' },
     ]) {
       const deps = dependencies(() => only);

@@ -314,7 +314,7 @@ function FeedbackPanelContent({
     setIssuesLoading(true);
     setIssuesError('');
     try {
-      const data = await getMyFeedback(userEmail, userId, readOnly);
+      const data = await getMyFeedback(userId, readOnly);
       if (generation !== listGeneration.current) return;
       setIssues(readOnly ? data : current => {
         const readByIssue = new Map(current.map(issue => [issue.id, issue.last_read_at]));
@@ -332,7 +332,7 @@ function FeedbackPanelContent({
     } finally {
       if (generation === listGeneration.current) setIssuesLoading(false);
     }
-  }, [readOnly, userEmail, userId]);
+  }, [readOnly, userId]);
 
   React.useEffect(() => {
     void loadIssues();

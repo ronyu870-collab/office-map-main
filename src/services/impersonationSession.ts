@@ -34,7 +34,10 @@ export function rememberSimulation(state: ImpersonationState, broadcast = true) 
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     // Share only an opaque change marker between tabs on this Auth login.
     // The receiving tab must fetch the owner and role from the server.
-    if (broadcast) localStorage.setItem(simulationKey(state.loginId), state.sessionId || 'pending');
+    const marker = state.operationId
+      ? ['pending', state.operationSeq, state.operationId, state.previousSessionId].join(':')
+      : state.sessionId || 'pending';
+    if (broadcast) localStorage.setItem(simulationKey(state.loginId), marker);
   } catch { throw new Error(storageError); }
 }
 
@@ -52,6 +55,17 @@ export function pendingSimulation(credential: Session, targetUserId = 'pending')
   };
 }
 
+export function simulationMarker(credential: Session, value: string | null) {
+  const state = pendingSimulation(credential);
+  const [kind, seq, id, previous] = (value ?? '').split(':');
+  if (kind === 'pending' && Number.isSafeInteger(Number(seq)) && Number(seq) > 0 && isUuid(id)) {
+    state.operationSeq = Number(seq);
+    state.operationId = id;
+    if (isUuid(previous)) state.previousSessionId = previous;
+  }
+  return state;
+}
+
 /** Never reuse a tab's employee state for a new Auth login, even by the same admin. */
 export function simulationForLogin(credential: Session): ImpersonationState | null {
   if (typeof window === 'undefined') return null;
@@ -66,7 +80,7 @@ export function simulationForLogin(credential: Session): ImpersonationState | nu
     try { marker = localStorage.getItem(simulationKey(loginId)); }
     catch { return state; }
     if (marker && marker !== state?.sessionId) {
-      state = pendingSimulation(credential);
+      state = simulationMarker(credential, marker);
       rememberSimulation(state, false);
     }
   }
@@ -123,6 +137,7 @@ function verifiedState(data: Record<string, unknown>, credential: Session): Impe
     targetUserId: data.user_id, targetEmail: data.email, targetRole: role,
     targetDisplayName: typeof data.displayName === 'string' && data.displayName.trim() || data.email,
     sessionId: data.session_id, startedAt, expiresAt,
+    operationSeq: typeof data.operation_seq === 'number' ? data.operation_seq : undefined,
   };
 }
 
@@ -130,6 +145,9 @@ export async function currentSimulation(credential: Session, expected?: Imperson
   const data = await control(credential, '?view=current', expected, undefined, signal);
   if (data?.active === false) return null;
   const state = verifiedState(data, credential);
+  if (expected?.operationId && (!state.operationSeq || state.operationSeq < (expected.operationSeq ?? 0))) {
+    throw new SimulationRequestError('上次操作仍在核验，请重试或退出模拟。', 409);
+  }
   if (expected?.sessionId && (expected.sessionId !== state.sessionId || expected.targetUserId !== state.targetUserId)) {
     throw new SimulationRequestError('模拟会话已变化，请重新核验。', 409);
   }
@@ -144,13 +162,30 @@ export async function simulationDirectory(state: ImpersonationState, signal: Abo
     && row.user_id !== state.targetUserId && typeof row.email === 'string' && typeof row.displayName === 'string' && parseUserRole(row.role));
 }
 
-export async function changeSimulation(credential: Session, target: string, previous: ImpersonationState | null, signal: AbortSignal) {
+export async function prepareSimulation(credential: Session, target: string, previous: ImpersonationState | null, signal: AbortSignal) {
+  const lastSeq = previous?.operationSeq ?? (await control(credential, '?view=binding', null, undefined, signal))?.operation_seq;
+  if (!Number.isSafeInteger(lastSeq) || lastSeq < 0) throw new Error('无法核验模拟操作顺序，请刷新后重试。');
+  return { ...pendingSimulation(credential, target), operationSeq: lastSeq + 1, operationId: crypto.randomUUID(),
+    previousSessionId: previous?.sessionId };
+}
+
+export async function cancelSimulation(credential: Session, pending: ImpersonationState) {
+  const data = await control(credential, '', null, {
+    action: 'impersonate_cancel', session_id: pending.previousSessionId ?? null,
+    operation_seq: pending.operationSeq, operation_id: pending.operationId,
+  });
+  if (data?.ended !== true || data.operation_id !== pending.operationId) throw new Error('尚未确认退出，请重试。');
+}
+
+export async function changeSimulation(credential: Session, pending: ImpersonationState, previous: ImpersonationState | null, signal: AbortSignal) {
+  const target = pending.targetUserId;
   const data = await control(credential, '', previous, {
     action: previous ? 'impersonate_switch' : 'impersonate_start',
     target_user_id: target, session_id: previous?.sessionId ?? null,
+    operation_seq: pending.operationSeq, operation_id: pending.operationId,
   }, signal);
   const state = verifiedState(data, credential);
-  if (state.targetUserId !== target || state.sessionId === previous?.sessionId) throw new Error('模拟用户与选择不一致，请重新核验。');
+  if (state.operationSeq !== pending.operationSeq || state.targetUserId !== target || state.sessionId === previous?.sessionId) throw new Error('模拟用户与选择不一致，请重新核验。');
   return state;
 }
 

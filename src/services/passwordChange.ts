@@ -1,5 +1,5 @@
 import type { Session } from '@supabase/supabase-js';
-import { clearSessionCache } from './Auth';
+import { bindLoginDevice, clearSessionCache } from './Auth';
 import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { supabase } from './supabaseClient';
@@ -61,6 +61,11 @@ export async function completePasswordChange(password: string): Promise<Session>
     ) {
       throw new PasswordChangedSessionError();
     }
+    const { data: profile, error: profileError } = await supabase.from('user_roles')
+      .select('phone').eq('user_id', data.user.id).single();
+    if (profileError || !profile?.phone) throw new PasswordChangedSessionError();
+    await bindLoginDevice(profile.phone);
+    clearSessionCache();
     return data.session;
   } catch {
     // Saving succeeded. Recovery must not ask the user to change the password

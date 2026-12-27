@@ -16,9 +16,12 @@ test('managed ordinary summaries need no awaited network write while reliable ef
 test('simulation start, switch and exit require the awaited transaction and error handling', () => {
   const path = 'src/app/api/admin/impersonate/route.ts';
   const source = "await configClient(token).rpc('impersonation_control_v1',p); if (error || !data) return unavailable();" +
-    "['impersonate_start','impersonate_switch','impersonate_end']; return await control(token, action, target, sid)";
+    "['impersonate_start','impersonate_switch','impersonate_end','impersonate_cancel']; " +
+    'p_operation_seq: operation.seq, p_operation_id: operation.id; ' +
+    'return await control(token, action, target, sid, operation); return await control(token, action, null, sid, operation)';
   assert.deepEqual(reliableSourceGaps(path, source), []);
-  for (const marker of ['await configClient', 'if (error || !data)', 'impersonate_switch', 'return await control']) {
+  for (const marker of ['await configClient', 'if (error || !data)', 'impersonate_switch', 'impersonate_cancel',
+    'p_operation_seq', 'p_operation_id', 'return await control', 'null, sid, operation', 'target, sid, operation']) {
     assert.ok(reliableSourceGaps(path, source.replace(marker, '')).length);
   }
 });

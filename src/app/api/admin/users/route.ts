@@ -59,7 +59,7 @@ type RequestTiming = ReturnType<typeof createIsolatedRequestTiming>
 
 async function directoryProfiles(client: SupabaseClient) {
   const page = (offset: number) => client.from('user_roles')
-    .select('user_id, role, chinese_name, full_name, email, phone, gender, title, internal_number, created_at, is_offboarded, offboarded_at, session_id', { count: 'exact' })
+    .select('user_id, role, chinese_name, full_name, email, phone, gender, title, internal_number, created_at, is_offboarded, offboarded_at, session_id, profile_version', { count: 'exact' })
     .order('created_at', { ascending: false }).order('user_id').range(offset, offset + 499)
   const rows: NonNullable<Awaited<ReturnType<typeof page>>['data']> = []
   for (;;) {
@@ -264,7 +264,8 @@ export async function PATCH(request: NextRequest) {
       const expectedRole = toDatabaseRole(expectedRequestedRole)
       const email = normalizeText(body.email, 320)
       if (!role) return NextResponse.json({ error: '无效的用户角色' }, { status: 400 })
-      if (!expectedRole) return NextResponse.json({ error: '页面数据已过期，请刷新用户列表后再保存' }, { status: 409 })
+      if (typeof body.expectedProfileVersion !== 'string' || !UUID_RE.test(body.expectedProfileVersion)
+        || typeof body.expectedEmail !== 'string' || !body.expectedEmail || !expectedRole) return NextResponse.json({ error: '页面数据已过期，请刷新用户列表后再保存' }, { status: 409 })
       if (!email || !email.includes('@')) return NextResponse.json({ error: '邮箱格式不正确' }, { status: 400 })
       if (userId === caller.id && role !== 'admin') {
         return NextResponse.json({ error: '不能取消自己的管理员权限' }, { status: 400 })
@@ -272,12 +273,12 @@ export async function PATCH(request: NextRequest) {
 
       const { data: oldProfile, error: oldProfileError } = await client
         .from('user_roles')
-        .select('role, email, chinese_name, full_name, phone, gender, title, internal_number')
+        .select('role, profile_version')
         .eq('user_id', userId)
         .maybeSingle()
       if (oldProfileError || !oldProfile) return NextResponse.json({ error: '目标用户不存在' }, { status: 404 })
       const currentRole = String(oldProfile.role ?? '').trim().toLowerCase()
-      if (currentRole !== expectedRole) {
+      if (currentRole !== expectedRole || oldProfile.profile_version !== body.expectedProfileVersion) {
         return NextResponse.json({ error: '该用户资料已在其他页面更新，请刷新用户列表后再保存' }, { status: 409 })
       }
 
@@ -295,55 +296,64 @@ export async function PATCH(request: NextRequest) {
           return roleConflict('ASSIGNMENT_HANDOVER_REQUIRED')
         }
       }
-      const { data: authProfile, error: authProfileError } = await client.auth.admin.getUserById(userId)
-      if (authProfileError || !authProfile.user) return NextResponse.json({ error: '找不到对应的登录账号' }, { status: 404 })
-      const previousAuthEmail = authProfile.user.email ?? oldProfile.email
-      const emailChanged = previousAuthEmail !== email
-      if (emailChanged) {
-        const { error: authUpdateError } = await client.auth.admin.updateUserById(userId, { email, email_confirm: true })
-        if (authUpdateError) return NextResponse.json({ error: `邮箱修改失败：${authUpdateError.message}` }, { status: 400 })
-      }
-
-      const { data: savedProfile, error: profileError } = await client
-        .from('user_roles')
-        .update(profileUpdate)
-        .eq('user_id', userId)
-        .eq('role', expectedRole)
-        .eq('is_offboarded', false)
-        .select('user_id, role')
-        .maybeSingle()
-      if (profileError) {
-        if (emailChanged && previousAuthEmail) {
-          await client.auth.admin.updateUserById(userId, { email: previousAuthEmail, email_confirm: true })
-        }
-        if (profileError.code === '40001' || profileError.code === '55P03') return roleConflict(profileError.message)
-        return NextResponse.json({ error: `资料保存失败：${profileError.message}` }, { status: 500 })
-      }
-      if (!savedProfile) {
-        if (emailChanged && previousAuthEmail) {
-          await client.auth.admin.updateUserById(userId, { email: previousAuthEmail, email_confirm: true })
-        }
-        return NextResponse.json({ error: '该用户资料已在其他页面更新，请刷新用户列表后再保存' }, { status: 409 })
-      }
-
-      return NextResponse.json({
-        success: true,
-        message: '用户资料和角色已更新',
-        user: { ...savedProfile, role: toDatabaseRole(savedProfile.role) },
+      const conflict = () => NextResponse.json({ error: '用户资料已变化，请刷新用户列表后再保存' }, { status: 409 })
+      const { data: claim, error: claimError } = await actor.rpc('admin_claim_user_profile_v1', {
+        p_target: userId, p_revision: body.expectedProfileVersion, p_expected_role: expectedRole, p_expected_email: body.expectedEmail,
       })
+      if (claimError?.code === '42501') return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
+      if (claimError || typeof claim !== 'string' || !UUID_RE.test(claim)) return conflict()
+
+      const changeClaim = (release: boolean) => client.rpc('admin_profile_claim_cleanup_v1', {
+        p_target: userId, p_claim: claim, p_release: release,
+      })
+      const previousEmail = body.expectedEmail
+      const emailChanged = previousEmail !== email
+      const uncertain = () => NextResponse.json({
+        error: '尚未确认用户资料和登录邮箱是否一致，请刷新核对后再操作。',
+      }, { status: 503 })
+      const persist = async () => {
+        if (emailChanged) {
+          const { error } = await client.auth.admin.updateUserById(userId, { email, email_confirm: true })
+          if (error) return NextResponse.json({ error: '邮箱修改失败，请刷新并核对邮箱' }, { status: 400 })
+        }
+        const { data, error } = await actor.rpc('admin_save_user_profile_v1', {
+          p_target: userId, p_claim: claim, p_profile: profileUpdate,
+        })
+        if (error?.message === 'ASSIGNMENT_HANDOVER_REQUIRED') return roleConflict(error.message)
+        if (error?.code === '42501') return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
+        if (error || data?.user_id !== userId || data.role !== role) return conflict()
+        return NextResponse.json({ success: true, message: '用户资料和角色已更新', user: data })
+      }
+      const outcome = await persist().catch(uncertain)
+      if (outcome.ok) return outcome
+      try {
+        if (emailChanged) {
+          // A timeout may hide a committed save. Atomically fence any late RPC
+          // before touching Auth. Never release an unconfirmed or newer claim.
+          const compensation = await changeClaim(false)
+          if (compensation.error || compensation.data !== true) return uncertain()
+          const { data: current, error } = await client.auth.admin.getUserById(userId)
+          if (error || !current?.user?.email) return uncertain()
+          const actual = current.user.email.toLowerCase()
+          if (actual === email.toLowerCase()) {
+            const restored = await client.auth.admin.updateUserById(userId, { email: previousEmail, email_confirm: true })
+            if (restored.error) return uncertain()
+          } else if (actual !== previousEmail.toLowerCase()) return uncertain()
+        }
+        const released = await changeClaim(true)
+        if (released.error || released.data !== true) return uncertain()
+        return outcome
+      } catch {
+        return uncertain()
+      }
     }
 
     if (action === 'force_logout') {
       if (userId === caller.id) return NextResponse.json({ error: '不能将自己强制下线' }, { status: 400 })
-      const { data: cleared, error: clearError } = await client
-        .from('user_roles')
-        .update({ session_id: null })
-        .eq('user_id', userId)
-        .eq('is_offboarded', false)
-        .select('user_id')
-        .maybeSingle()
-      if (clearError) return NextResponse.json({ error: '强制下线失败，请稍后重试' }, { status: 500 })
-      if (!cleared) return NextResponse.json({ error: '账号已离职或不存在' }, { status: 409 })
+      const { data: cleared, error: clearError } = await actor.rpc('admin_revoke_login_v1', { p_target: userId })
+      if (clearError?.code === '42501') return NextResponse.json({ error: '当前账号无管理权限' }, { status: 403 })
+      if (clearError?.code === '40001') return roleConflict()
+      if (clearError || cleared !== true) return NextResponse.json({ error: '强制下线失败，请稍后重试' }, { status: 500 })
       return NextResponse.json({ success: true, message: '已强制下线，对方下次操作需重新登录' })
     }
 

@@ -20,7 +20,11 @@ begin
   if needed is null or not (needed=any(caps) or p_action='read' and cardinality(caps)>0
     or p_action='history' and ('models:write'=any(caps) or 'budgets:write'=any(caps))
     or requested_scope='budget' and p_action in ('draft','publish') and 'budgets:write'=any(caps)) then return jsonb_build_object('allowed',false);end if;
-  if requested_scope not in ('full','budget') or (p_input ? 'scope' and p_input->>'scope' is null)
+  -- Legacy budget clients sent an entire routing config without a scope or
+  -- draft version. Even a dual-role operator must explicitly choose the draft.
+  if (p_action in ('draft','publish') and (p_input->>'scope') is null)
+    or (p_action='draft' and not (p_input ? 'expectedDraftId'))
+    or requested_scope not in ('full','budget') or (p_input ? 'scope' and p_input->>'scope' is null)
      or (requested_scope='budget' and (p_action not in ('draft','publish') or not 'budgets:write'=any(caps)))
      then return jsonb_build_object('allowed',false); end if;
   if p_action='read' and p_input->>'admit'='true' then
@@ -54,7 +58,7 @@ begin
       return jsonb_build_object('allowed',false);
     end if;
     if p_action='draft' then
-      if p_input ? 'expectedDraftId' and (p_input->>'expectedDraftId')::uuid is distinct from
+      if (p_input->>'expectedDraftId')::uuid is distinct from
         (select d.id from private.ai_control_drafts d where d.actor_id=p_actor and d.scope=requested_scope) then
         return jsonb_build_object('allowed',true,'conflict',true);
       end if;

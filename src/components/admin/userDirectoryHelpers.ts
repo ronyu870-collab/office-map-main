@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { getUserRoleLabel } from '@/src/types/auth'
 
 export type DirectoryUserRow = {
+  profile_version?: string
   user_id: string
   role: string | null
   chinese_name: string | null

@@ -1,5 +1,6 @@
 'use client';
 
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { calculateClientTrial, contiguousClientFloors, trialLimits, type ClientFloors, type CostInteraction } from '@/src/lib/pitch-v2/client-interactions';
 import { tourRequestSchema, tourSlotLabels, tourSlots } from '@/src/lib/pitch-v2/client-share';
@@ -113,7 +114,7 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
   const visit = useRef<string>(undefined);
   const remainder = useRef(new Map<number, number>());
   useEffect(() => {
-    if (!shareId || expired) return;
+    if (!shareId || expired || isImpersonationReadOnly()) return;
     let visitId: string;
     try { visitId = visit.current ??= crypto.randomUUID(); }
     catch { return; }
@@ -121,7 +122,9 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
     let recorded = false;
 
     function report() {
-      if (start === undefined) return;
+      // Recheck on every heartbeat, pagehide and effect cleanup, including
+      // the unmount caused by another tab starting a simulation.
+      if (start === undefined || isImpersonationReadOnly()) return;
       const now = performance.now();
       const elapsed = Math.max(0, now - start) + (remainder.current.get(page) ?? 0);
       const seconds = Math.min(3600, Math.floor(elapsed / 1000));
@@ -178,7 +181,7 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current) return;
+    if (pending.current || isImpersonationReadOnly()) return;
     setError('');
     const form = new FormData(event.currentTarget);
     const payload = { buildings: [...selected].sort(), slot: form.get('slot'),

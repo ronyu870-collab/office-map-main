@@ -19,6 +19,7 @@ const tooLarge = () => pitchJson({ error: '草稿内容超出同步大小。' },
 const metadata = 'draft_id,revision,updated_at';
 
 function draftFailure({ code, message }: { code?: string; message?: string }) {
+  if (message === 'LOGIN_REVOKED') return pitchJson({ error: '当前设备登录已失效，请重新登录后再同步草稿。' }, 403);
   if (code === '42501') return denied();
   if (code === '22023') return invalid();
   if (code === '23505') return pitchJson({ error: '草稿已有更新，当前编辑仍已保留。', code: 'PITCH_DRAFT_CONFLICT' }, 409);
@@ -125,7 +126,9 @@ const getOwnDrafts = withPitchDraftSession(async ({ client, getUserClient, actor
 });
 
 export const PUT = withPitchDraftSession(async ({ client, actor, request, sourceRevision, permissions }) => {
-  if (!evaluatePermission(permissions, 'draft_write')) return denied();
+  // Only the verified login crosses the service boundary. The SQL writer
+  // serializes this late autosave against start, switch, cancel and exit.
+  if (!z.uuid().safeParse(actor.sessionId).success || !evaluatePermission(permissions, 'draft_write')) return denied();
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
@@ -147,6 +150,7 @@ export const PUT = withPitchDraftSession(async ({ client, actor, request, source
 });
 
 export const DELETE = withPitchDraftSession(async ({ client, actor, request, permissions }) => {
+  if (!z.uuid().safeParse(actor.sessionId).success) return denied();
   const owner = request.headers.get(draftOwnerHeader);
   if (!owner || !z.uuid().safeParse(owner).success || !canDeleteDraft(permissions, actor.actorId, owner)) return denied();
   const { input, failure } = await readInput(request, draftMutationSchema, 4096);

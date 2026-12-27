@@ -49,7 +49,7 @@ export function BuildingDetailDrawer({
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSection, setActiveSection] = useState<BuildingFormSection>(initialSection)
-  // Freeze both revisions and the uncontrolled form defaults while local edits exist.
+  // Freeze building, brochure and assignment revisions and the uncontrolled form defaults while local edits exist.
   // A late directory refresh must not replace the draft or advance its write lock.
   const [draftBase, setDraftBase] = useState<Building | null>(null)
   const dirty = draftBase !== null
@@ -215,7 +215,7 @@ export function BuildingDetailDrawer({
             </p>
           )}
           <BuildingForm
-            key={[formBuilding.id, formBuilding.revision, formBuilding.brochure_revision].join(':')}
+            key={[formBuilding.id, formBuilding.revision, formBuilding.brochure_revision, formBuilding.assignment_version].join(':')}
             row={formBuilding}
             aiBusy={aiOp.busy}
             onReviewNotice={setAiNotice}

@@ -6,9 +6,10 @@ import { managementClient } from '../managementAccess';
 const period = z.object({ year: z.int().min(2000).max(2100), quarter: z.int().min(1).max(4) });
 const ids = z.array(z.guid().toLowerCase()).min(1).max(100000).refine(list => new Set(list).size === list.length);
 const reason = z.string().trim().min(1).max(500);
+const metricsFingerprint = z.string().regex(/^[0-9a-f]{64}$/);
 const input = z.discriminatedUnion('action', [
-  period.extend({ action: z.literal('publish'), expectedIds: ids }).strict(),
-  period.extend({ action: z.literal('rollback'), snapshotId: z.guid(), expectedEventId: z.guid(), reason }).strict(),
+  period.extend({ action: z.literal('publish'), expectedIds: ids, expectedEventId: z.guid().nullable(), expectedMetricsFingerprint: metricsFingerprint }).strict(),
+  period.extend({ action: z.literal('rollback'), snapshotId: z.guid(), expectedEventId: z.guid(), expectedMetricsFingerprint: metricsFingerprint, reason }).strict(),
   period.extend({
     action: z.literal('patch_buildings'), buildingIds: ids, expectedIds: ids, snapshotId: z.guid(),
     expectedRevisions: z.array(z.string().regex(/^\d{1,10}:(?:\d{1,10}|-)$/)).min(1).max(100000),
@@ -38,7 +39,7 @@ const change = z.object({
   before: z.number().nullable(), after: z.number().nullable(),
 });
 const status = z.object({
-  summary,
+  summary, metricsFingerprint,
   published: z.boolean(), snapshotId: z.guid().nullable(), publishedAt: z.iso.datetime({ offset: true }).nullable(),
   snapshots: z.array(z.looseObject({ id: z.guid(), snapshot_kind: snapshotKind, published_at: timestamp,
     building_count: z.int().nonnegative() })),
@@ -70,7 +71,7 @@ export async function GET(request: Request) {
     const { data, error } = await client.rpc(compact ? 'quarterly_status_summary_v1' : 'quarterly_publish_status_v2', {
       p_year: parsed.data.year, p_quarter: parsed.data.quarter,
     });
-    if (error) return error.code === '42501' ? denied() : unavailable();
+    if (error) return error.code === '42501' ? denied() : error.code === '40001' ? failure('发布状态已变动，请刷新后重新核查', 409) : unavailable();
     const result = (compact ? summary : status).safeParse(data);
     if (!result.success) return unavailable();
     const selected = 'summary' in result.data ? result.data.summary : result.data;
@@ -92,7 +93,9 @@ export async function POST(request: Request) {
       p_snapshot_id: body.action === 'publish' ? null : body.snapshotId,
       p_reason: body.action === 'publish' ? null : body.reason ?? '发布后修订',
       p_building_ids: body.action === 'patch_buildings' ? body.buildingIds : null,
-      p_expected_ids: body.action === 'rollback' ? [body.expectedEventId] : body.expectedIds,
+      p_expected_ids: body.action === 'rollback' ? null : body.expectedIds,
+      p_expected_event_id: body.action === 'patch_buildings' ? null : body.expectedEventId,
+      p_expected_metrics_fingerprint: body.action === 'patch_buildings' ? null : body.expectedMetricsFingerprint,
       p_expected_revisions: body.action === 'patch_buildings' ? body.expectedRevisions : null,
     });
     if (error) {

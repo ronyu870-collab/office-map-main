@@ -96,7 +96,8 @@ describe('password change through actual page, route, SDK, storage and session p
     expect(changed?.user.app_metadata.must_change_password).toBe(false);
     expect(fixture.required).toBe(false);
     expect(fixture.audits.filter(row => row.action_type === 'CHANGE_PASSWORD')).toHaveLength(1);
-    expect(fixture.customSessionId).toBe('fixture-device-session');
+    expect(fixture.customSessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fixture.requests.some(url => url.endsWith('/rpc/bind_login_device_v1'))).toBe(true);
     expect(fixture.requests.filter(url => url.includes('grant_type=refresh_token'))).toHaveLength(0);
 
     // Remount with browser storage preserved, including a fresh Auth module cache.

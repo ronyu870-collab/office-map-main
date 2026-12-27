@@ -39,10 +39,10 @@ insert into public.update_drafts(user_id,user_name,tab,record_year,record_quarte
   select id,email,'office',2026,4,'{}'::jsonb from auth.users
     where id in ('13000000-0000-4000-8000-000000000001','13000000-0000-4000-8000-000000000002');
 
-insert into public.admin_issues(id,title,source,created_by,images) values
-  ('13000000-0000-4000-8000-000000000031','员工反馈','user_feedback','t13-editor@example.invalid',array['issue.png']),
-  ('13000000-0000-4000-8000-000000000032','同事反馈','user_feedback','t13-viewer@example.invalid','{}'),
-  ('13000000-0000-4000-8000-000000000033','内部事项','admin','t13-editor@example.invalid','{}');
+insert into public.admin_issues(id,title,source,created_by,user_id,images) values
+  ('13000000-0000-4000-8000-000000000031','员工反馈','user_feedback','t13-editor@example.invalid','13000000-0000-4000-8000-000000000002',array['issue.png']),
+  ('13000000-0000-4000-8000-000000000032','同事反馈','user_feedback','t13-editor@example.invalid','13000000-0000-4000-8000-000000000003','{}'),
+  ('13000000-0000-4000-8000-000000000033','内部事项','admin','t13-editor@example.invalid',null,'{}');
 do $$ begin
   if (select count(*) from public.user_notifications where category='admin_feedback'
       and user_id='13000000-0000-4000-8000-000000000001'
@@ -76,10 +76,57 @@ insert into public.user_notifications(user_id,category,title,target_href,source_
 grant select,insert,update,delete on storage.objects to authenticated;
 insert into storage.objects(bucket_id,name) values ('issue-images','admin/private.png');
 
+update public.user_roles set phone='13000000000' where user_id='13000000-0000-4000-8000-000000000002';
+-- Only auth.uid() can stamp new tickets; a current email holder cannot
+-- access an earlier owner's thread, receipt, reply or reopen operation.
+set local role authenticated;
+set local request.jwt.claims='{"sub":"13000000-0000-4000-8000-000000000002","session_id":"13000000-0000-4000-8000-000000000002","role":"authenticated","email":"t13-editor@example.invalid"}';
+select public.bind_login_device_v1('13000000000');
+do $$
+declare issue uuid:='13000000-0000-4000-8000-000000000032'; statement text; author uuid;
+begin
+  if exists(select from public.admin_issues where id=issue) then raise exception 'Email reassignment leaked ticket'; end if;
+  foreach statement in array array[
+    'select public.feedback_mark_read('''||issue||''')',
+    'select public.feedback_reopen('''||issue||''')',
+    'insert into public.admin_issue_comments(issue_id,content,created_by) values('''||issue||''',''denied'',''t13-editor@example.invalid'')',
+    'insert into public.admin_issue_reads(issue_id,user_id) values('''||issue||''',auth.uid())',
+    'insert into public.admin_issues(source,title,description,user_id) values(''user_feedback'',''denied'',''no'',gen_random_uuid())'
+  ] loop
+    begin
+      execute statement;
+      raise exception 'Accepted a foreign feedback operation';
+    exception when insufficient_privilege then null; end;
+  end loop;
+  begin
+    insert into public.admin_issues(source,title,description,created_by)
+      values('user_feedback','synthetic new','typed text','forged@example.invalid') returning user_id into author;
+    if author is distinct from auth.uid() then raise exception 'Wrong new owner'; end if;
+    raise sqlstate 'Z1234';
+  exception when sqlstate 'Z1234' then null; end;
+end $$;
+reset role;
+set local request.jwt.claims='{}';
+do $$ begin
+  begin
+    update public.admin_issues set user_id=gen_random_uuid() where id='13000000-0000-4000-8000-000000000031';
+    raise exception 'Changed owner';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.admin_issues set source='admin' where id='13000000-0000-4000-8000-000000000031';
+    raise exception 'Relabelled ticket';
+  exception when insufficient_privilege then null; end;
+end $$;
+
 -- A real administrator replies and closes the issue before starting the
 -- simulation. Capture the post-reply state, including both users' receipts.
 set local role authenticated;
 set local request.jwt.claims='{"sub":"13000000-0000-4000-8000-000000000001","session_id":"13000000-0000-4000-8000-000000000001","role":"authenticated","email":"t13-admin@example.invalid"}';
+reset role;
+update public.user_roles set phone='13000000000' where user_id='13000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select public.bind_login_device_v1('13000000000');
+
 do $$ begin
   if (select count(*) from jsonb_array_elements(public.user_inbox_v1()->'notifications') n
       where n->>'target_href' in (
@@ -126,7 +173,8 @@ declare
   board jsonb;
   attempt text;
 begin
-  session_id := (public.impersonation_control_v1('start',actor)->>'session_id')::uuid;
+  session_id := (public.impersonation_control_v1('start',actor,null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   saved_headers := jsonb_build_object('x-colliers-impersonate-user',actor,'x-colliers-impersonate-session',session_id)::text;
   perform set_config('request.headers',saved_headers,true);
   if (select count(*) from public.building_assignments) <> 2
@@ -197,7 +245,8 @@ begin
     raise exception 'operator fallback with missing headers';
   exception when insufficient_privilege then null; end;
 
-  session_id := (public.impersonation_control_v1('switch',other_actor,session_id)->>'session_id')::uuid;
+  session_id := (public.impersonation_control_v1('switch',other_actor,session_id,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id')::uuid;
   perform set_config('request.headers',saved_headers,true);
   begin
     perform public.impersonation_user_inbox_v1();
@@ -206,7 +255,7 @@ begin
   perform set_config('request.headers',jsonb_build_object(
     'x-colliers-impersonate-user',other_actor,'x-colliers-impersonate-session',session_id)::text,true);
   feedback := public.impersonation_feedback_list_v1();
-  if feedback#>>'{0,title}' is distinct from '同事反馈' or feedback#>>'{0,last_read_at}' is not null
+  if jsonb_array_length(feedback)<>1 or feedback#>>'{0,title}' is distinct from '同事反馈' or feedback#>>'{0,last_read_at}' is not null
     or public.impersonation_user_inbox_v1()->>'unreadCount' is distinct from '0'
     or public.impersonation_market_board_v1()->>'unreadMentions' is distinct from '0'
     or exists(select from public.building_assignments)
@@ -262,7 +311,8 @@ end $$;
 -- The service-role send received before start must also fail if its RPC
 -- executes after the same login has begun a simulation.
 set local request.jwt.claims='{"sub":"13000000-0000-4000-8000-000000000001","session_id":"13000000-0000-4000-8000-000000000001","role":"authenticated"}';
-do $$ begin perform public.impersonation_control_v1('start','13000000-0000-4000-8000-000000000002'); end $$;
+do $$ begin perform public.impersonation_control_v1('start','13000000-0000-4000-8000-000000000002',null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid()); end $$;
 reset role;
 set local request.jwt.claims='{"role":"service_role"}';
 set local role service_role;

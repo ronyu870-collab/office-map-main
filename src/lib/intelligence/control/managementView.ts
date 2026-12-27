@@ -36,13 +36,13 @@ export function applyBudget(live: ControlConfig, patch: BudgetConfig): ControlCo
   return { ...live, budget: patch.budget, modes: { quick: mode('quick'), professional: mode('professional'), deep: mode('deep') } };
 }
 
-const expectedDraftId = z.uuid().nullable().optional();
+const expectedDraftId = z.uuid().nullable();
 const generalInput = z.discriminatedUnion('action', [
   ...operationsInputs, ...administrationInputs,
   z.strictObject({ action: z.literal('read') }), z.strictObject({ action: z.literal('history') }),
   z.strictObject({ action: z.literal('validate'), scope: z.literal('full').optional(), config: controlConfigSchema, expectedRevision }),
-  z.strictObject({ action: z.literal('draft'), scope: z.literal('full').optional(), expectedDraftId, config: controlConfigSchema, expectedRevision }),
-  z.strictObject({ action: z.literal('publish'), scope: draftScope.optional(), draftId: z.uuid(), expectedRevision, reason }),
+  z.strictObject({ action: z.literal('draft'), scope: z.literal('full'), expectedDraftId, config: controlConfigSchema, expectedRevision }),
+  z.strictObject({ action: z.literal('publish'), scope: draftScope, draftId: z.uuid(), expectedRevision, reason }),
   z.strictObject({ action: z.literal('rollback'), version: z.uuid(), expectedRevision, reason }),
   z.strictObject({ action: z.literal('emergency'), expectedRevision, reason, paused: z.boolean(), disabledProviders: z.array(z.enum(['deepseek','openai'])).max(2),
     disabledModels: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/)).max(100) }),

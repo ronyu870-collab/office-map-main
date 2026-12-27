@@ -31,7 +31,8 @@ function snapshot(overrides:Partial<MetricRow>={},limits=DEFAULT_SYSTEM_CONFIG.a
 }
 const summary={quarterKey:'2026Q4',lockedCount:12,fullSnapshotId:null,fullPublishedAt:null,rolledBack:false,live:null,draft:null};
 const live={updatedAt:stamp,sourceSnapshotId:'full',sourceSnapshotAt:stamp,sourceKind:'full_publish',visibility:'all',sourceChanged:false};
-const empty={published:false,summary,snapshotId:null,publishedAt:null,history:[],pending:[],snapshots:[]};
+const fingerprint='d'.repeat(64);
+const empty={metricsFingerprint:fingerprint,published:false,summary,snapshotId:null,publishedAt:null,history:[],pending:[],snapshots:[]};
 const full={id:'full',snapshot_kind:'full_publish',published_at:stamp,building_count:1};
 const lastPatch={...full,id:'patch',snapshot_kind:'single_patch'};
 const published={...empty,snapshots:[full],published:true,snapshotId:'full',publishedAt:stamp,summary:{...summary,fullSnapshotId:'full',fullPublishedAt:stamp,live}};
@@ -83,7 +84,7 @@ describe('quarterly review workflow',()=>{
     expect(await screen.findByText('2026 Q4 已发布')).toBeTruthy();
     expect(screen.getByRole('link', { name: '去生成/发布本季季报 →' }))
       .toHaveAttribute('href', '/admin?section=buildings-materials&tab=quarterly-reports&quarter=2026Q4');
-    expect(JSON.parse(api.mock.calls.find(([,options])=>options.method==='POST')![1].body)).toEqual({...period,action:'publish',expectedIds:['first']});
+    expect(JSON.parse(api.mock.calls.find(([,options])=>options.method==='POST')![1].body)).toEqual({...period,action:'publish',expectedIds:['first'],expectedEventId:null,expectedMetricsFingerprint:fingerprint});
   });
   it.each(['同步此栋','一键增量同步至正式地图与看板'])('clears one post-publish correction through %s and rolls back the full snapshot',async label=>{
     api.mockImplementationOnce(async()=>Response.json({...published,pending:[pending]}))
@@ -112,7 +113,7 @@ describe('quarterly review workflow',()=>{
     expect(screen.getByText('已回滚')).toBeTruthy();
     expect(screen.getByText('12 栋')).toBeTruthy();
     expect(screen.getByRole('link',{name:'处理本季季报'})).toHaveAttribute('href',expect.stringContaining('quarter=2026Q4'));
-    expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',expectedEventId:'patch',reason:'核对原值'});
+    expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',expectedEventId:'patch',expectedMetricsFingerprint:fingerprint,reason:'核对原值'});
   });
   it('keeps the original rollback confirmation and reason when a newer correction arrives', async () => {
     api.mockImplementationOnce(async()=>Response.json(published))

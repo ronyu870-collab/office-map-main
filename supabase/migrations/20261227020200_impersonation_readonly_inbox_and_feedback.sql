@@ -20,29 +20,166 @@ begin
   end loop;
 end $$;
 
+-- HTTP admission can precede the start of a simulation. The service role
+-- must carry the verified login through to the final write transaction.
+create or replace function private.assert_live_writer_v1(p_actor uuid,p_login uuid)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+  if p_actor is null or p_login is null then raise exception 'LOGIN_REQUIRED' using errcode='42501'; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_login::text,13));
+  perform 1 from public.user_roles where user_id=p_actor for share;
+  if not private.login_bound_v1(p_actor,p_login) then raise exception 'LOGIN_REVOKED' using errcode='42501'; end if;
+  if exists(select from private.impersonation_sessions where admin_id=p_actor and login_id=p_login and ended_at is null)
+    or not exists(select from auth.users u where u.id=p_actor
+      and coalesce(u.raw_app_meta_data->>'must_change_password','false')<>'true') then
+    raise exception 'IMPERSONATION_READ_ONLY' using errcode='42501';
+  end if;
+end $$;
+revoke all on function private.assert_live_writer_v1(uuid,uuid) from public,anon,authenticated,service_role;
+
+-- Guard all three draft mutations at their common implementation, before
+-- taking its quota/receipt lock. Keep the original validation and replay rules.
+do $patch$
+declare definition text:=pg_get_functiondef(
+  'private.pitch_v2_draft_write(uuid,uuid,text,text,uuid,integer,jsonb,uuid)'::regprocedure);
+begin
+  if position('private.assert_live_writer_v1' in definition)=0 then
+    definition:=replace(definition,'  if p_org is null or p_owner is null',
+      '  perform private.assert_live_writer_v1(p_actor,p_session);
+  if p_org is null or p_owner is null');
+    if position('private.assert_live_writer_v1' in definition)=0 then raise exception 'DRAFT_GUARD_MISSING'; end if;
+    execute definition;
+  end if;
+end $patch$;
+revoke all on function private.pitch_v2_draft_write(uuid,uuid,text,text,uuid,integer,jsonb,uuid)
+  from public,anon,authenticated,service_role;
+
+create or replace function public.transfer_lease_submission_v1(
+  p_request_id uuid,p_actor_id uuid,p_submission_id uuid,p_target_user_id uuid,
+  p_expected_submitter_id text,p_expected_updated_at timestamptz,p_login_id uuid
+) returns jsonb language plpgsql security definer set search_path='' set lock_timeout='2s' as $$
+begin
+  perform private.assert_live_writer_v1(p_actor_id,p_login_id);
+  return public.transfer_lease_submission_v1(p_request_id,p_actor_id,p_submission_id,p_target_user_id,
+    p_expected_submitter_id,p_expected_updated_at);
+end $$;
+revoke all on function public.transfer_lease_submission_v1(uuid,uuid,uuid,uuid,text,timestamptz),
+  public.transfer_lease_submission_v1(uuid,uuid,uuid,uuid,text,timestamptz,uuid)
+  from public,anon,authenticated,service_role;
+grant execute on function public.transfer_lease_submission_v1(uuid,uuid,uuid,uuid,text,timestamptz,uuid) to service_role;
+
 -- Serialize an in-flight normal send with start/switch/end on the same
 -- verified login. The service client has no caller JWT in its own request.
 create or replace function public.post_market_message(
   p_actor_user_id uuid, p_segments jsonb, p_reply_to_id bigint, p_login_id uuid
 ) returns bigint language plpgsql security definer set search_path='' as $$
 begin
-  if p_actor_user_id is null or p_login_id is null then
-    raise exception 'LOGIN_REQUIRED' using errcode='42501';
-  end if;
-  perform pg_advisory_xact_lock(hashtextextended(p_login_id::text,13));
-  if not exists(select from auth.sessions a join public.user_roles r on r.user_id=a.user_id
-      join auth.users u on u.id=r.user_id
-      where a.id=p_login_id and a.user_id=p_actor_user_id and r.session_id is not null
-      and not r.is_offboarded and (a.not_after is null or a.not_after > clock_timestamp())
-      and coalesce(u.raw_app_meta_data->>'must_change_password','false') <> 'true')
-    or exists(select from private.impersonation_sessions s where s.admin_id=p_actor_user_id
-      and s.login_id=p_login_id and s.ended_at is null) then
-    raise exception 'IMPERSONATION_READ_ONLY' using errcode='42501';
-  end if;
+  perform private.assert_live_writer_v1(p_actor_user_id,p_login_id);
   return public.post_market_message(p_actor_user_id,p_segments,p_reply_to_id);
 end $$;
-revoke all on function public.post_market_message(uuid,jsonb,bigint,uuid) from public, anon, authenticated;
+revoke all on function public.post_market_message(uuid,jsonb,bigint),
+  public.post_market_message(uuid,jsonb,bigint,uuid) from public,anon,authenticated,service_role;
 grant execute on function public.post_market_message(uuid,jsonb,bigint,uuid) to service_role;
+
+-- Email is a display snapshot, never an ownership key. Backfill once,
+-- only from a unique, committed row-insert record with an immutable actor.
+-- A client FEEDBACK_SUBMITTED event, old email or read receipt is not proof.
+-- Unattributable legacy rows stay NULL and visible to administrators only.
+do $$
+begin
+  if not exists(select from pg_attribute where attrelid='public.admin_issues'::regclass
+      and attname='user_id' and not attisdropped) then
+    alter table public.admin_issues add column user_id uuid;
+    with evidence as (
+      select i.id,min(a.user_id) as actor from public.admin_issues i
+        join public.audit_logs a on a.target_id=i.id::text and a.target_table='admin_issues'
+      where i.source='user_feedback' and a.request_source='database_trigger' and a.action_type='DB_INSERT'
+        and a.details->>'evidence'='transaction_committed' and a.details->>'outcome'='success'
+        and a.new_values->>'source'=i.source and a.new_values->>'created_by'=i.created_by
+        and a.new_values->>'id'=i.id::text and a.new_values->>'created_at'=(to_jsonb(i.created_at)#>>'{}')
+      group by i.id having count(*)=1
+    )
+    update public.admin_issues i set user_id=u.id from evidence e
+      join auth.users u on u.id::text=e.actor where i.id=e.id;
+  end if;
+end $$;
+alter table public.admin_issue_comments add column if not exists user_id uuid;
+create index if not exists admin_issues_user_activity_idx on public.admin_issues(user_id,last_activity_at desc)
+  where source='user_feedback';
+
+create or replace function private.stamp_feedback_author_v1()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare actor uuid:=auth.uid();
+begin
+  if tg_op='UPDATE' then
+    if new.user_id is distinct from old.user_id or new.created_by is distinct from old.created_by then
+      raise exception 'FEEDBACK_AUTHOR_IMMUTABLE' using errcode='42501';
+    end if;
+    if tg_table_name='admin_issues' then
+      if new.source is distinct from old.source then raise exception 'FEEDBACK_SOURCE_IMMUTABLE' using errcode='42501'; end if;
+    elsif new.issue_id is distinct from old.issue_id then
+      raise exception 'FEEDBACK_ISSUE_IMMUTABLE' using errcode='42501';
+    end if;
+    return new;
+  end if;
+  if actor is not null then
+    if new.user_id is not null and new.user_id<>actor then raise exception 'FEEDBACK_AUTHOR_MISMATCH' using errcode='42501'; end if;
+    new.user_id:=actor;
+    select u.email into new.created_by from auth.users u where u.id=actor;
+  elsif current_setting('role',true) in ('anon','authenticated') then
+    raise exception 'FEEDBACK_AUTH_REQUIRED' using errcode='42501';
+  end if;
+  return new;
+end $$;
+revoke all on function private.stamp_feedback_author_v1() from public,anon,authenticated,service_role;
+create or replace trigger stamp_feedback_author before insert or update on public.admin_issues
+  for each row execute function private.stamp_feedback_author_v1();
+create or replace trigger stamp_feedback_author before insert or update on public.admin_issue_comments
+  for each row execute function private.stamp_feedback_author_v1();
+
+drop policy if exists "users read own feedback" on public.admin_issues;
+create policy "users read own feedback" on public.admin_issues for select to authenticated
+  using (source='user_feedback' and user_id=(select auth.uid()));
+drop policy if exists "users create own feedback" on public.admin_issues;
+create policy "users create own feedback" on public.admin_issues for insert to authenticated with check (
+  source='user_feedback' and user_id=(select auth.uid()) and status='open' and priority='medium'
+  and resolved_at is null and coalesce(resolved_by,'')='' and reopened_at is null
+  and char_length(trim(title)) between 1 and 120 and char_length(trim(coalesce(description,''))) between 1 and 4000
+  and cardinality(coalesce(images,'{}'::text[]))<=3);
+drop policy if exists "users read comments on own feedback" on public.admin_issue_comments;
+create policy "users read comments on own feedback" on public.admin_issue_comments for select to authenticated
+  using (exists(select from public.admin_issues i where i.id=issue_id and i.source='user_feedback' and i.user_id=(select auth.uid())));
+drop policy if exists "users comment on own feedback" on public.admin_issue_comments;
+create policy "users comment on own feedback" on public.admin_issue_comments for insert to authenticated with check (
+  user_id=(select auth.uid()) and is_admin=false and char_length(coalesce(content,''))<=2000
+  and (char_length(trim(coalesce(content,'')))>0 or cardinality(coalesce(images,'{}'::text[]))>0)
+  and cardinality(coalesce(images,'{}'::text[]))<=3
+  and exists(select from public.admin_issues i where i.id=issue_id and i.source='user_feedback' and i.user_id=(select auth.uid())));
+drop policy if exists "users manage own issue reads" on public.admin_issue_reads;
+create policy "users manage own issue reads" on public.admin_issue_reads for all to authenticated
+  using (user_id=(select auth.uid()) and ((select private.is_admin()) or exists(
+    select from public.admin_issues i where i.id=issue_id and i.source='user_feedback' and i.user_id=(select auth.uid()))))
+  with check (user_id=(select auth.uid()) and ((select private.is_admin()) or exists(
+    select from public.admin_issues i where i.id=issue_id and i.source='user_feedback' and i.user_id=(select auth.uid()))));
+
+create or replace function public.feedback_reopen(p_issue_id uuid,p_message text default '')
+returns public.admin_issues language plpgsql security definer set search_path='' as $$
+declare result public.admin_issues;
+begin
+  if public.impersonation_readonly_v1() then raise exception 'FEEDBACK_DENIED' using errcode='42501'; end if;
+  perform 1 from public.admin_issues where id=p_issue_id and source='user_feedback' and status='resolved'
+    and user_id=auth.uid() for update;
+  if not found then raise exception 'feedback_not_reopenable' using errcode='42501'; end if;
+  if nullif(btrim(p_message),'') is not null then
+    insert into public.admin_issue_comments(issue_id,content,images,is_admin,kind,metadata)
+      values(p_issue_id,btrim(p_message),'{}',false,'comment','{}');
+  end if;
+  update public.admin_issues set status='open' where id=p_issue_id returning * into result;
+  perform public.feedback_mark_read(p_issue_id);
+  return result;
+end $$;
+revoke all on function public.feedback_reopen(uuid,text) from public,anon,authenticated,service_role;
+grant execute on function public.feedback_reopen(uuid,text) to authenticated;
 
 -- The old administrator and owner policies are permissive (OR). Intersect them
 -- with one fence. Simulations can only use the narrowly scoped readers below.
@@ -103,7 +240,7 @@ begin
           as has_unread_admin_activity
       from public.admin_issues i
       left join public.admin_issue_reads r on r.issue_id=i.id and r.user_id=owner.actor
-      where i.source='user_feedback' and lower(i.created_by)=owner.email
+      where i.source='user_feedback' and i.user_id=owner.actor
     ) item
   );
 end $$;
@@ -124,7 +261,7 @@ begin
     ),'[]'::jsonb)
   ) into result
   from public.admin_issues i left join public.admin_issue_reads r on r.issue_id=i.id and r.user_id=owner.actor
-  where i.id=p_issue_id and i.source='user_feedback' and lower(i.created_by)=owner.email;
+  where i.id=p_issue_id and i.source='user_feedback' and i.user_id=owner.actor;
   if not found then raise exception 'FEEDBACK_NOT_FOUND' using errcode='42501'; end if;
   return result;
 end $$;
@@ -138,7 +275,7 @@ begin
   if actor is null or public.impersonation_readonly_v1() is not false
     or (private.is_admin() is not true and not exists (
       select from public.admin_issues i where i.id=p_issue_id and i.source='user_feedback'
-        and lower(i.created_by)=lower(nullif(auth.jwt()->>'email',''))
+        and i.user_id=actor
     )) then raise exception 'FEEDBACK_DENIED' using errcode='42501'; end if;
   insert into public.admin_issue_reads(issue_id,user_id,last_read_at)
     values (p_issue_id,actor,now())

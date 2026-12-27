@@ -45,6 +45,7 @@ try {
     const heldCounts = new Promise(resolve => { releaseCounts = resolve; });
     try {
       let active = null;
+      let sequence = 0;
       let failStart = false;
       let failDirectory = false;
       const calls = { directory: 0, assignments: 0, combined: 0, writes: 0, simulations: [], grants: [], audit: [] };
@@ -70,7 +71,7 @@ try {
           assert.equal(request.headers().authorization, `Bearer ${token}`);
           if (request.method() === 'GET') {
             if (url.searchParams.get('view') === 'binding') {
-              return route.fulfill({ json: { session_id: active?.session_id ?? null, user_id: active?.user_id ?? null } });
+              return route.fulfill({ json: { session_id: active?.session_id ?? null, user_id: active?.user_id ?? null, operation_seq: sequence } });
             }
             if (url.searchParams.get('view') === 'directory') {
               assert.equal(request.headers()['x-colliers-impersonate-session'], active.session_id);
@@ -83,7 +84,11 @@ try {
             assert.equal(url.searchParams.get('view'), 'current');
             return route.fulfill({ json: active ?? { active: false } });
           }
-          const { action, target_user_id, session_id } = request.postDataJSON();
+          const { action, target_user_id, session_id, operation_seq, operation_id } = request.postDataJSON();
+          if (action !== 'impersonate_end') {
+            assert.equal(operation_seq, sequence + 1);
+            assert.match(operation_id, /^[0-9a-f-]{36}$/);
+          }
           calls.simulations.push(action);
           if (action === 'impersonate_start') {
             assert.equal(target_user_id, beta);
@@ -93,7 +98,7 @@ try {
               return route.fulfill({ status: 403, json: { error: '该账号当前不可模拟，请刷新重试。' } });
             }
             assert.equal(session_id, null);
-            active = { ...users[1], active: true, admin_user_id: user.id, session_id: simulationId,
+            active = { ...users[1], active: true, operation_seq: ++sequence, admin_user_id: user.id, session_id: simulationId,
               displayName: 'Beta 用户', started_at: new Date().toISOString(), expires_at: new Date(Date.now() + 1800000).toISOString() };
             return route.fulfill({ json: active });
           }
@@ -102,7 +107,7 @@ try {
           assert.equal(request.headers()['x-colliers-impersonate-user'], active.user_id);
           if (action === 'impersonate_switch') {
             assert.equal(target_user_id, alternate.user_id);
-            active = { ...active, ...alternate, session_id: switchedId };
+            active = { ...active, ...alternate, session_id: switchedId, operation_seq: ++sequence };
             return route.fulfill({ json: active });
           }
           assert.equal(action, 'impersonate_end');

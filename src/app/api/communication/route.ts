@@ -137,6 +137,7 @@ export async function POST(request: NextRequest) {
       p_reply_to_id: replyToId,
     });
     if (error) {
+      if (error.message === 'LOGIN_REVOKED') return response({ error: '请重新登录后再发消息。' }, 403);
       const inputError = error.code === '22023';
       const forbidden = error.code === '42501';
       console.warn('[communication] send rejected', error.code);

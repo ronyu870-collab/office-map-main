@@ -72,6 +72,7 @@ export const STOCK_EDITABLE_COLUMNS = {
   notes: 34, // AH
   buildingId: 48, // AV
   expectedId: 49, // AW
+  originalOwner: 50, originalManager: 51, // AX, AY
   rowType: 58, // BF
 } as const;
 
@@ -87,6 +88,7 @@ export const FUTURE_EDITABLE_COLUMNS = {
   notes: 21, // U
   futureSupplyId: 30, // AD
   expectedId: 31, // AE
+  originalOwner: 32, originalManager: 33, // AF, AG
 } as const;
 
 // 0-based colId indices inside autoFilter whose dropdown buttons should be hidden (spacer columns)

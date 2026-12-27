@@ -15,10 +15,11 @@ export interface VersionFieldDiff {
 }
 
 export interface MasterSnapshot {
+  master_version?: string;
   owner: string | null;
   property_management: string | null;
   /** null means no linked brochure. An unavailable read must never be treated as no brochure. */
-  latest_brochure?: { id: string; property_management: string | null } | null;
+  latest_brochure?: { id: string; master_version: string; property_management: string | null } | null;
 }
 
 export interface BuildingVersionHistoryBundle {
@@ -123,13 +124,13 @@ async function loadLatestBrochure(entityId: string): Promise<MasterSnapshot['lat
   // A failed supplementary read disables only the sync which would overwrite this brochure.
   try {
     const { data, error } = await supabase.from('building_brochure_data')
-      .select('id, property_management')
+      .select('id, master_version, property_management')
       .eq('building_id', entityId)
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(1).maybeSingle();
     if (error) return undefined;
-    return data && { id: data.id, property_management: data.property_management ?? null };
+    return data && { id: data.id, master_version: data.master_version, property_management: data.property_management ?? null };
   } catch {
     return undefined;
   }
@@ -204,7 +205,7 @@ export async function loadBuildingVersionHistory(
   const idColumn = kind === 'future' ? 'future_supply_id' : 'building_id';
 
   const [projectRes, versionsRes, latestBrochure] = await Promise.all([
-    supabase.from(projectTable).select('id, name, grade, owner, property_management').eq('id', entityId).maybeSingle(),
+    supabase.from(projectTable).select('id, name, grade, owner, property_management, master_version').eq('id', entityId).maybeSingle(),
     supabase
       .from(submissionTable)
       .select('*')
@@ -228,6 +229,7 @@ export async function loadBuildingVersionHistory(
     entityId,
     projectName: project.name?.trim() || fallbackName || entityId,
     master: {
+      master_version: project.master_version,
       owner: project.owner ?? null, property_management: project.property_management ?? null,
       latest_brochure: latestBrochure,
     },
@@ -274,6 +276,7 @@ export async function commitRestoreVersion(options: {
       p_restore_version_id: String(targetRow.id),
       p_sync_master: Boolean(options.syncMasterFrom),
       p_expected_master: expected ? {
+        master_version: expected.master_version,
         owner: expected.owner, property_management: expected.property_management,
         ...(syncBrochure ? { latest_brochure: expected.latest_brochure } : {}),
       } : null,

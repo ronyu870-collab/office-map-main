@@ -206,7 +206,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       clearBrowserSessionResidue();
       clearSessionCache();
       try {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
       } finally {
         setSession(null);
         setStatus('unauthenticated');
@@ -231,7 +231,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         clearBrowserSessionResidue();
         clearSessionCache();
         try {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
         } catch (error) {
           console.error('自动退出失败:', error);
         }

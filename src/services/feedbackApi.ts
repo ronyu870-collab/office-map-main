@@ -81,7 +81,7 @@ function isLater(value: string | null, baseline: string | null): boolean {
   return new Date(value).getTime() > new Date(baseline).getTime();
 }
 
-export async function getMyFeedback(userEmail: string, userId: string, readOnly = false): Promise<FeedbackIssue[]> {
+export async function getMyFeedback(userId: string, readOnly = false): Promise<FeedbackIssue[]> {
   if (readOnly || isImpersonationReadOnly()) {
     // The server derives the owner and their receipt from the validated session, never these arguments.
     const { data, error } = await supabase.rpc('impersonation_feedback_list_v1', {}, { get: true });
@@ -94,7 +94,7 @@ export async function getMyFeedback(userEmail: string, userId: string, readOnly 
       .from('admin_issues')
       .select(ISSUE_SELECT)
       .eq('source', 'user_feedback')
-      .eq('created_by', userEmail)
+      .eq('user_id', userId)
       .order('last_activity_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: false }),
     supabase

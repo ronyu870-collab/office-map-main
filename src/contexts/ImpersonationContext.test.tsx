@@ -37,7 +37,7 @@ const aiKey = 'colliers-ai-v2:drafts:synthetic-admin';
 const quarterKey = 'quarterly-draft:v1:synthetic-admin:2026:Q4:GradeA';
 const adminPath = '/admin?tab=users&userId=' + target + '&filter=editor&sort=desc#feedback';
 const live = (id = target, sessionId = sid, role = 'editor') => ({
-  active: true, user_id: id, admin_user_id: mocks.admin.id, session_id: sessionId,
+  active: true, operation_seq: id === target ? 1 : 2, user_id: id, admin_user_id: mocks.admin.id, session_id: sessionId,
   displayName: '员工 ' + id, email: id + '@example.invalid', role,
   started_at: new Date(Date.now() - 60_000).toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
 });
@@ -81,10 +81,11 @@ beforeEach(() => {
   mocks.refresh.mockImplementation(async () => sessionSnapshot());
   mocks.fetch.mockImplementation(async (_url: string, request?: RequestInit) => {
     const body = JSON.parse(String(request?.body ?? '{}'));
+    if (body.action === 'impersonate_cancel') return Response.json({ ended: true, operation_id: body.operation_id });
     if (body.action === 'impersonate_end') return Response.json({ ended: true, session_id: body.session_id });
     return Response.json(body.action === 'impersonate_switch' ? live(other, otherSid, 'viewer') : live());
   });
-  mocks.verify.mockImplementation(async () => Response.json({ session_id: null, user_id: null }));
+  mocks.verify.mockImplementation(async () => Response.json({ session_id: null, user_id: null, operation_seq: 0 }));
   vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
     url.endsWith('view=binding') && !readImpersonationState() ? mocks.verify() : mocks.fetch(url, init));
 });
@@ -126,6 +127,7 @@ it('switches in one controlled request, isolates the old tree and keeps the orig
   expect(mocks.fetch).toHaveBeenCalledTimes(3);
   expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toEqual({
     action: 'impersonate_switch', target_user_id: other, session_id: sid,
+    operation_seq: 2, operation_id: expect.any(String),
   });
   expect(readImpersonationState()).toMatchObject({ sessionId: otherSid, targetUserId: other, targetRole: 'viewer' });
   expect(mocks.clear.mock.calls.length).toBeGreaterThan(clears);
@@ -159,19 +161,28 @@ it('never trusts a stored role, also while a remote switch, revocation or remote
   expect(mocks.fetch.mock.calls.filter(([, options]) => options.method === 'POST')).toHaveLength(1);
 });
 
-it('keeps an uncertain start read-only and closes only the expired binding returned for this login', async () => {
+it('persists an uncertain start and cancels it even when no live binding exists', async () => {
   mocks.fetch.mockRejectedValueOnce(new Error('lost response'));
   mount();
   fireEvent.click(await screen.findByRole('button', { name: 'enter' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('已暂停访问');
   expect(isImpersonationReadOnly()).toBe(true);
-  expect(localStorage.getItem(simulationKey(mocks.login))).toBe('pending');
+  expect(localStorage.getItem(simulationKey(mocks.login))).toMatch(/^pending:/);
   expect(screen.queryByText('owner')).not.toBeInTheDocument();
-  mocks.fetch.mockResolvedValueOnce(Response.json({ session_id: sid, user_id: target }));
+  const start = JSON.parse(mocks.fetch.mock.calls[0][1].body);
+  expect(start.operation_seq).toBe(1);
+  expect(readImpersonationState()?.operationId).toBe(start.operation_id);
+  mocks.fetch.mockRejectedValueOnce(new Error('exit offline'));
+  fireEvent.click(screen.getByRole('button', { name: '退出模拟' }));
+  await waitFor(() => expect(mocks.fetch).toHaveBeenCalledTimes(2));
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(readImpersonationState()?.operationId).toBe(start.operation_id);
   fireEvent.click(screen.getByRole('button', { name: '退出模拟' }));
   await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(adminPath));
-  expect(mocks.fetch.mock.calls[1][0]).toMatch(/view=binding/);
-  expect(JSON.parse(mocks.fetch.mock.calls[2][1].body).session_id).toBe(sid);
+  for (const [, request] of mocks.fetch.mock.calls.slice(1)) {
+    expect(JSON.parse(request.body)).toEqual({ action: 'impersonate_cancel', operation_seq: 1,
+      operation_id: start.operation_id, session_id: null });
+  }
 });
 
 it('keeps failed revalidation read-only and requires fresh server information before recovery', async () => {
@@ -232,7 +243,7 @@ it('broadcasts uncertainty about a switch so a second tab must verify the server
   mocks.fetch.mockRejectedValueOnce(new Error('response lost'));
   fireEvent.click(screen.getByRole('button', { name: 'switch' }));
   await screen.findByRole('alert');
-  expect(localStorage.getItem(simulationKey(mocks.login))).toBe('pending');
+  expect(localStorage.getItem(simulationKey(mocks.login))).toMatch(/^pending:/);
   expect(screen.queryByText(target + ':editor')).not.toBeInTheDocument();
   mocks.fetch.mockResolvedValueOnce(Response.json(live(other, otherSid, 'viewer')));
   fireEvent.click(screen.getByRole('button', { name: '重新核验' }));

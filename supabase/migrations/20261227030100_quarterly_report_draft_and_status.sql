@@ -210,6 +210,18 @@ begin
 end;
 $$;
 
+-- Protect the entire rollback image, including unlocked, draft and newly
+-- inserted rows. Hash a deterministic ordering and a fixed time zone. xmin
+-- detects delete + insert of the same values by another transaction.
+create or replace function private.quarterly_metrics_fingerprint_v1(p_year int,p_quarter int)
+returns text language sql stable set search_path = '' set timezone = 'UTC' as $$
+  select encode(sha256(convert_to(coalesce(string_agg(
+    m.xmin::text || ':' || to_jsonb(m)::text, E'\n' order by m.id
+  ),''),'UTF8')),'hex')
+  from public.building_metrics m where m.record_year=p_year and m.record_quarter=p_quarter
+$$;
+revoke all on function private.quarterly_metrics_fingerprint_v1(int,int) from public,anon,authenticated,service_role;
+
 -- Keep v1's authoritative active snapshot and attribution. Compare the eight
 -- metrics actually written by write_quarterly_metrics_v1, in submission units.
 create or replace function public.quarterly_publish_status_v2(p_year int, p_quarter int)
@@ -218,8 +230,13 @@ declare
   base jsonb := public.quarterly_publish_status_v1(p_year,p_quarter);
   summary jsonb;
   pending jsonb;
+  last_event uuid;
+  fingerprint text;
 begin
   select public.quarterly_status_summary_v1(p_year,p_quarter),
+    (select id from public.quarterly_publish_snapshots where record_year=p_year and record_quarter=p_quarter
+     order by published_at desc,id desc limit 1),
+    private.quarterly_metrics_fingerprint_v1(p_year,p_quarter),
     coalesce(jsonb_agg(item || jsonb_build_object(
       'revision', s.xmin::text || ':' || coalesce(m.xmin::text, '-'),
       'changes', (
@@ -232,25 +249,26 @@ begin
           ('net_effective_rent',m.net_effective_rent,s.net_effective_rent)
         ) diff(field,prior,proposed) where prior is distinct from proposed
       )
-    ) order by ord), '[]') into summary, pending
+    ) order by ord), '[]') into summary, last_event, fingerprint, pending
   from jsonb_array_elements(base->'pending') with ordinality as items(item,ord)
   join public.quarterly_submissions s on s.id = (item->>'submission_id')::uuid
   left join public.building_metrics m on m.building_id = s.building_id
     and m.record_year = p_year and m.record_quarter = p_quarter;
-  if summary->'fullSnapshotId' is distinct from base->'snapshotId' or
+  if last_event is distinct from (base#>>'{snapshots,0,id}')::uuid or
+     summary->'fullSnapshotId' is distinct from base->'snapshotId' or
      jsonb_array_length(pending) <> jsonb_array_length(base->'pending') then
     raise exception 'REVIEW_CHANGED' using errcode = '40001';
   end if;
-  return base || jsonb_build_object('summary',summary,'pending',pending);
+  return base || jsonb_build_object('summary',summary,'pending',pending,'metricsFingerprint',fingerprint);
 end;
 $$;
 
--- Add a required revision parameter to the audited review API. The previous
--- seven-argument entry is now only callable internally. Compare row versions
--- under the same locks as v1 before applying a single or batch correction.
+-- The old signatures cannot express the administrator's confirmation.
+drop function if exists public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[],text[]);
 create or replace function public.apply_quarterly_review_v1(
   p_year int, p_quarter int, p_action text, p_snapshot_id uuid, p_reason text,
-  p_building_ids uuid[], p_expected_ids uuid[], p_expected_revisions text[]
+  p_building_ids uuid[], p_expected_ids uuid[], p_expected_revisions text[],
+  p_expected_event_id uuid, p_expected_metrics_fingerprint text
 ) returns jsonb language plpgsql security definer set search_path = '' as $$
 begin
   perform private.require_assignment_admin_v1();
@@ -262,16 +280,12 @@ begin
   if p_action <> 'rollback' and coalesce(cardinality(p_expected_ids),0) = 0 then
     raise exception 'REVIEW_CHANGED' using errcode = '40001';
   end if;
-  if p_action in ('rollback','patch_buildings') then
-    perform pg_advisory_xact_lock(71405,p_year*10+p_quarter);
-    lock table public.quarterly_submissions in share mode;
-    lock table public.building_metrics in share row exclusive mode;
-  end if;
-  if p_action = 'rollback' then
-    -- v1 validates the full snapshot. Also require the last event the admin saw,
-    -- including single-building corrections that may have landed since then.
-    if cardinality(p_expected_ids) is distinct from 1 or p_expected_ids[1] is null
-      or p_expected_ids[1] is distinct from (
+  perform pg_advisory_xact_lock(71405,p_year*10+p_quarter);
+  lock table public.quarterly_submissions in share mode;
+  lock table public.building_metrics in share row exclusive mode;
+  if p_action in ('publish','rollback') then
+    if p_expected_metrics_fingerprint is distinct from private.quarterly_metrics_fingerprint_v1(p_year,p_quarter)
+      or p_expected_event_id is distinct from (
         select id from public.quarterly_publish_snapshots where record_year = p_year and record_quarter = p_quarter
         order by published_at desc, id desc limit 1
       ) then
@@ -296,13 +310,13 @@ begin
 end;
 $$;
 
-revoke execute on function public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[]) from authenticated;
+revoke all on function public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[]) from public,anon,authenticated,service_role;
 revoke all on function public.release_quarterly_research_v1(text,timestamptz,timestamptz,text),
   public.quarterly_status_summary_v1(int,int), public.quarterly_publish_status_v2(int,int),
-  public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[],text[])
+  public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[],text[],uuid,text)
   from public, anon, authenticated, service_role;
 grant execute on function public.release_quarterly_research_v1(text,timestamptz,timestamptz,text),
   public.quarterly_status_summary_v1(int,int), public.quarterly_publish_status_v2(int,int),
-  public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[],text[])
+  public.apply_quarterly_review_v1(int,int,text,uuid,text,uuid[],uuid[],text[],uuid,text)
   to authenticated;
 commit;

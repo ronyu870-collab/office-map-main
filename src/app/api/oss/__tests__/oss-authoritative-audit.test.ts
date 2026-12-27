@@ -30,7 +30,9 @@ describe('OSS authoritative audit contract', () => {
 
   it('treats file copy success plus source-delete failure as a partial move', () => {
     expect(route).toContain("const stats: MoveStats = { total: 1, copied: 1, deleted: 0, failed: 1 }");
-    expect(route).toContain("const message = '新文件已创建，但旧文件未能删除'");
+    expect(route).toContain('新文件已创建，但原位置状态未确认');
+    expect(route).toContain('await deleteCopiedVersion(client, pair)');
+    expect(route).toContain('versionId: source.versionId');
     expect(route).toContain("outcome: 'partial'");
     expect(route).toContain("target_name: oldKey");
   });

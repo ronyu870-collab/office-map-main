@@ -80,7 +80,10 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/transfer-submission/route.ts',["await client.rpc('transfer_lease_submission_v1'",'if (error)',"'TRANSFER_UNCONFIRMED'"]],
   ['src/app/api/admin/impersonate/route.ts', [
     "await configClient(token).rpc('impersonation_control_v1'", 'if (error || !data) return unavailable()',
-    "'impersonate_start'", "'impersonate_switch'", "'impersonate_end'", 'return await control(token, action, target, sid)',
+    "'impersonate_start'", "'impersonate_switch'", "'impersonate_end'", "'impersonate_cancel'",
+    'p_operation_seq: operation.seq', 'p_operation_id: operation.id',
+    'return await control(token, action, target, sid, operation)',
+    'return await control(token, action, null, sid, operation)',
   ]],
   ['src/app/api/communication/route.ts',[".rpc('post_market_message'"]],
   ['src/app/api/stacking-plan/[buildingId]/route.ts',[".rpc('stacking_plan_space_save'",".rpc('stacking_plan_source_attach'",'withCriticalAudit(',"action_type:'STACKING_PLAN_EXPORT'","action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD'"]],

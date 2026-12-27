@@ -156,6 +156,7 @@ it('rejects missing versions, unselected edits, duplicate fields and mismatched 
   const base = { action: 'accept', building_id: buildingId, fields: ['building_height'], expected_versions: { building_height: version } }
   for (const payload of [
     { ...base, expected_versions: undefined },
+    { ...base, action: 'mark_na' },
     { ...base, expected_versions: { building_height: { ...version, pending_generated_at: null } } },
     { ...base, fields: ['building_height', 'building_height'] },
     { ...base, overrides: { owner: '无关改动' } },
@@ -167,6 +168,8 @@ it('rejects missing versions, unselected edits, duplicate fields and mismatched 
     ? { data: permissionFixture() }
     : { error: { message: 'STALE_ENRICHMENT', code: '40001' } })
   expect((await route.PATCH(req('PATCH', base))).status).toBe(409)
+  expect((await route.PATCH(req('PATCH', { ...base, action:'mark_na', fields:['metro_access'],
+    expected_versions: { metro_access: { pending_value: null, pending_generated_at: null } } }))).status).toBe(409)
   mock.rpc.mockImplementation((name: string) => name === 'unified_permission_context'
     ? { data: permissionFixture() }
     : { data: { building_id: buildingId, action: 'accept', fields: ['owner'], count: 1 } })

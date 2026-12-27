@@ -71,12 +71,13 @@ export async function handleManagement(request: Request, dependencies: { client:
       if(input.action==='emergency') {
         if(!current.capabilities.includes('emergency:write'))throw new Error('CONTROL_DENIED');
       } else {
-        const scope = 'scope' in input ? input.scope ?? 'full' : 'full';
+        const scope = input.action === 'draft' || input.action === 'publish'
+          ? input.scope : input.action === 'validate' && input.scope === 'budget' ? 'budget' : 'full';
         if (scope === 'budget'
           ? !current.config || !current.capabilities.includes('budgets:write')
           : !current.capabilities.includes('models:write')) throw new Error('CONTROL_DENIED');
         const draft = scope === 'budget' ? current.budgetDraft : current.drafts[0];
-        if (input.action === 'draft' && input.expectedDraftId !== undefined && input.expectedDraftId !== (draft?.id ?? null)) {
+        if (input.action === 'draft' && input.expectedDraftId !== (draft?.id ?? null)) {
           return fail(reply({ status: 'conflict' }, 409));
         }
         if (input.action === 'publish' && (draft?.id !== input.draftId || draft.base_revision !== current.state.revision

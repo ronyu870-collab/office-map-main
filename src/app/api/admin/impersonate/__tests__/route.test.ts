@@ -32,7 +32,7 @@ function post(id: string, action = 'impersonate_start', binding?: string, projec
     method: 'POST', headers: { Authorization: 'Bearer test-token', ...(binding && {
       'X-Colliers-Impersonate-Session': binding, 'X-Colliers-Impersonate-User': projected,
     }) },
-    body: JSON.stringify({ action, target_user_id: id, session_id: binding, target_email: 'ignored@example.invalid' }),
+    body: JSON.stringify({ action, operation_id: admin, operation_seq: 1, target_user_id: id, session_id: binding, target_email: 'ignored@example.invalid' }),
   }))
 }
 
@@ -83,10 +83,28 @@ it('keeps the role gate and requires a successful audit before starting', async 
   expect(getUserById).not.toHaveBeenCalled()
   expect((await post(other)).status).toBe(200)
   expect(getUser).toHaveBeenCalledWith('test-token')
-  expect(control).toHaveBeenCalledWith('impersonation_control_v1', { p_action: 'start', p_session: null, p_target: other })
+  expect(control).toHaveBeenCalledWith('impersonation_control_v1', { p_action: 'start', p_operation_id: admin, p_operation_seq: 1, p_session: null, p_target: other })
   expect(insert).not.toHaveBeenCalled()
   control.mockResolvedValueOnce({ error: { message: 'database unavailable' } })
   expect((await post(other)).status).toBe(503)
+})
+
+it('passes an interrupted operation through the same awaited transaction even before a session exists', async () => {
+  control.mockResolvedValueOnce({ data: { ended: true, operation_id: admin } })
+  expect(await (await post(other, 'impersonate_cancel')).json()).toEqual({ ended: true, operation_id: admin })
+  expect(control).toHaveBeenCalledWith('impersonation_control_v1', {
+    p_action: 'cancel', p_operation_id: admin, p_operation_seq: 1, p_session: null, p_target: null,
+  })
+  control.mockResolvedValueOnce({ error: { code: '40001' } })
+  expect((await post(other, 'impersonate_cancel', session)).status).toBe(409)
+  expect(getUserById).not.toHaveBeenCalled()
+})
+
+it('tells a pre-upgrade login to sign in again when the trusted device is missing', async () => {
+  control.mockResolvedValueOnce({ error: { code: '42501', message: 'LOGIN_REVOKED' } })
+  const result = await post(other)
+  expect(result.status).toBe(403)
+  expect((await result.json()).error).toContain('重新登录')
 })
 
 it('requires the old target and session before switching and reports concurrent changes', async () => {
@@ -96,7 +114,7 @@ it('requires the old target and session before switching and reports concurrent 
   expect(control).not.toHaveBeenCalled()
   expect((await post(next, 'impersonate_switch', session)).status).toBe(200)
   expect(control).toHaveBeenNthCalledWith(1, 'impersonation_control_v1', { p_action: 'current', p_session: session, p_target: other })
-  expect(control).toHaveBeenNthCalledWith(2, 'impersonation_control_v1', { p_action: 'switch', p_session: session, p_target: next })
+  expect(control).toHaveBeenNthCalledWith(2, 'impersonation_control_v1', { p_action: 'switch', p_operation_id: admin, p_operation_seq: 1, p_session: session, p_target: next })
   control.mockResolvedValueOnce({ error: { code: '40001' } })
   expect((await post(next, 'impersonate_switch', session)).status).toBe(409)
   expect(control).toHaveBeenCalledTimes(3)

@@ -30,6 +30,7 @@ const reviewSchema = z.strictObject({
   if (new Set(fields).size !== fields.length || Object.keys(versions).length !== fields.length) return false
   if (Object.keys(overrides).some(key => action !== 'accept' || !fields.includes(key as EnrichableFieldKey))) return false
   return fields.every(key => {
+    if (action === 'mark_na' && key !== 'metro_access' && key !== 'leed_certification') return false
     const expected = versions[key]
     if (!expected) return false
     if (['accept', 'reject'].includes(action) && (!expected.pending_value?.trim() || !expected.pending_generated_at)) return false

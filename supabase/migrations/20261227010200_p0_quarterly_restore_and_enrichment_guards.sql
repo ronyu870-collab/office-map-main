@@ -2,9 +2,29 @@ begin;
 set local lock_timeout = '5s';
 set local statement_timeout = '45s';
 
--- The seven-argument entry point below remains for ordinary edits and workbook imports.
--- Restores always name the historical source and use this distinct, non-defaulted
--- signature. A server without this migration cannot silently execute the old sync.
+-- The same owner can be changed away and back. A value comparison alone is
+-- insufficient, so issue a fresh revision on every master or brochure write.
+create or replace function private.stamp_quarterly_master_version_v1()
+returns trigger language plpgsql set search_path='' as $$
+begin
+  new.master_version := gen_random_uuid();
+  return new;
+end $$;
+revoke all on function private.stamp_quarterly_master_version_v1() from public,anon,authenticated,service_role;
+do $$
+declare relation regclass;
+begin
+  foreach relation in array array['public.buildings'::regclass,'public.future_supplies'::regclass,
+      'public.building_brochure_data'::regclass] loop
+    execute format('alter table %s add column if not exists master_version uuid not null default gen_random_uuid()',relation);
+    execute format('drop trigger if exists quarterly_master_revision on %s',relation);
+    execute format('create trigger quarterly_master_revision before insert or update on %s
+      for each row execute function private.stamp_quarterly_master_version_v1()',relation);
+  end loop;
+end $$;
+
+-- Restores name their source and explicitly opt into a master change. Normal
+-- edits and Excel imports bind each changed row to its own reviewed snapshot.
 create or replace function public.submit_quarterly_admin_override_v1(
  p_request_id text,p_year int,p_quarter int,p_tab text,p_regular_rows jsonb,p_future_rows jsonb,p_reason text,
  p_restore_version_id text,p_sync_master boolean,p_expected_master jsonb
@@ -18,6 +38,7 @@ declare
  entity uuid; title text; assigned uuid; assigned_name text; changed jsonb; master_synced jsonb; previous jsonb; saved jsonb;
  stamp timestamptz; receipt jsonb; item public.quarterly_submissions;
  current_master jsonb; current_brochure jsonb; historical jsonb;
+ expected_master jsonb; sync_owner text; sync_pm text;
 begin
  perform private.require_assignment_admin_v1();
  if nullif(trim(p_request_id),'') is null or length(p_request_id)>256 or p_tab is null or p_tab not in ('GradeA','GradeB','BP')
@@ -29,7 +50,7 @@ begin
    end if;
    -- The same request id may never be retried with a different synchronization choice.
    payload := payload || jsonb_build_array(p_restore_version_id,p_sync_master,p_expected_master);
- elsif p_sync_master is distinct from true or p_expected_master is not null then
+ elsif p_sync_master is distinct from false or p_expected_master is not null then
    raise exception 'invalid_submission_request' using errcode='22023';
  end if;
  perform pg_advisory_xact_lock_shared(71402,1);
@@ -105,7 +126,7 @@ begin
      end if;
      entity:=(v_row->>v_id_key)::uuid;
      if v_kind=0 then
-       select name,jsonb_build_object('owner',owner,'property_management',property_management)
+       select name,jsonb_build_object('owner',owner,'property_management',property_management,'master_version',master_version)
          into title,current_master from public.buildings where id=entity and is_active and tracking_scope='tracked'
          and project_type='stock' and quarterly_reporting_enabled
          and private.quarterly_category_for_grade(grade)=p_tab for no key update;
@@ -118,7 +139,7 @@ begin
        select to_jsonb(s) into previous from public.quarterly_submissions s
          where building_id=entity and record_year=p_year and record_quarter=p_quarter order by created_at desc,id desc limit 1;
      else
-       select name,jsonb_build_object('owner',owner,'property_management',property_management)
+       select name,jsonb_build_object('owner',owner,'property_management',property_management,'master_version',master_version)
          into title,current_master from public.future_supplies where id=entity and is_entered_market is not true
          and quarterly_reporting_enabled
          and private.quarterly_category_for_grade(grade)=p_tab for no key update;
@@ -137,9 +158,6 @@ begin
      if p_restore_version_id is not null then
        if previous is null or previous->>'id' = p_restore_version_id or not (v_row ? 'expected_id') then
          raise exception 'quarterly_override_conflict' using errcode='40001';
-       end if;
-       if p_sync_master and current_master is distinct from (p_expected_master - 'latest_brochure') then
-         raise exception 'quarterly_master_conflict' using errcode='40001';
        end if;
        -- Never apply a snapshot from another building, quarter or source version.
        if v_kind = 0 then
@@ -169,22 +187,49 @@ begin
            raise exception 'quarterly_restore_source_conflict' using errcode='40001';
          end if;
        end loop;
-       -- The existing stock sync also updates the latest brochure if the master PM changes.
-       -- Lock the parent against a new FK insert and the brochure against concurrent edits.
-       current_brochure := null;
-       if p_sync_master and v_kind=0 and v_row->>'property_management' is not null
-          and v_row->>'property_management' is distinct from nullif(btrim(current_master->>'property_management'),'') then
-         perform 1 from public.buildings where id=entity for update;
-         select jsonb_build_object('id',h.id,'property_management',h.property_management)
-           into current_brochure from public.building_brochure_data h
-           where h.building_id=entity order by h.created_at desc,h.id desc limit 1 for update;
-         if coalesce(current_brochure,'null'::jsonb) is distinct from p_expected_master->'latest_brochure' then
-           raise exception 'quarterly_master_conflict' using errcode='40001';
-         end if;
+     end if;
+
+     -- Derive master intent ONLY from this request, before filling omitted
+     -- quarterly values from previous. A missing key is never a master change.
+     current_brochure := null;
+     sync_owner := nullif(btrim(v_row->>'owner'),'');
+     sync_pm := nullif(btrim(v_row->>'property_management'),'');
+     if p_restore_version_id is not null then
+       if v_row ? 'master_expected' then raise exception 'invalid_restore_request' using errcode='22023'; end if;
+       expected_master := p_expected_master;
+       if not p_sync_master then sync_owner := null; sync_pm := null; end if;
+     else
+       expected_master := nullif(v_row->'master_expected','null'::jsonb);
+       if (v_row ?| array['owner','property_management']) and
+          (not (v_row ?& array['expected_id','master_expected']) or
+           (sync_owner is not null or sync_pm is not null) and expected_master is null) then
+         raise exception 'quarterly_master_intent_required' using errcode='40001';
+       end if;
+       -- A full row echo (for example from Excel) is not an instruction to
+       -- republish the previous quarter's owner or manager into the master.
+       if sync_owner is not distinct from nullif(btrim(previous->>'owner'),'') then sync_owner := null; end if;
+       if sync_pm is not distinct from nullif(btrim(previous->>'property_management'),'') then sync_pm := null; end if;
+     end if;
+     if expected_master is not null and (jsonb_typeof(expected_master) is distinct from 'object'
+         or current_master is distinct from (expected_master - 'latest_brochure')) then
+       raise exception 'quarterly_master_conflict' using errcode='40001';
+     end if;
+     if sync_pm is not null and v_kind=0
+        and sync_pm is distinct from nullif(btrim(current_master->>'property_management'),'') then
+       -- A new brochure requires an FK lock on this parent. Re-read the latest
+       -- one after acquiring that lock, even if the preview showed no brochure.
+       perform 1 from public.buildings where id=entity for update;
+       select jsonb_build_object('id',h.id,'property_management',h.property_management,'master_version',h.master_version)
+         into current_brochure from public.building_brochure_data h
+         where h.building_id=entity order by h.created_at desc,h.id desc limit 1 for update;
+       if coalesce(current_brochure,'null'::jsonb) is distinct from expected_master->'latest_brochure' then
+         raise exception 'quarterly_master_conflict' using errcode='40001';
        end if;
      end if;
+     -- Preserve the initial quarterly owner/manager snapshot without turning
+     -- inherited values into master edits. An explicit null still clears it.
      item:=jsonb_populate_record(null::public.quarterly_submissions,
-       (coalesce(previous,'{}')||v_row)-array['id','user_id','owner_user_id','actual_operator_id','record_year','record_quarter','created_at','updated_at','building_id']);
+       (coalesce(previous,current_master - 'master_version')||v_row)-array['id','user_id','owner_user_id','actual_operator_id','record_year','record_quarter','created_at','updated_at','building_id']);
      if item.vacant_area>item.total_area then raise exception 'vacant_area_exceeds_total' using errcode='22023'; end if;
      if v_kind=0 then
        insert into public.quarterly_submissions as s(building_id,record_year,record_quarter,user_id,user_name,
@@ -209,15 +254,14 @@ begin
      end if;
 
      master_synced := '{}'::jsonb;
-     if p_sync_master then
+     if sync_owner is not null or sync_pm is not null then
        master_synced := private.sync_quarterly_owner_pm_to_master_v1(
          case when v_kind = 0 then 'stock' else 'future' end,
-         entity,item.owner,item.property_management,actor.user_id
+         entity,sync_owner,sync_pm,actor.user_id
        );
-       if p_restore_version_id is not null and current_brochure is not null
-          and current_brochure->>'property_management' is distinct from item.property_management then
+       if current_brochure is not null and current_brochure->>'property_management' is distinct from sync_pm then
          master_synced := master_synced || jsonb_build_object('brochure_property_management',
-           jsonb_build_object('id',current_brochure->'id','old',current_brochure->'property_management','new',item.property_management));
+           jsonb_build_object('id',current_brochure->'id','old',current_brochure->'property_management','new',sync_pm));
        end if;
      end if;
 
@@ -232,7 +276,7 @@ begin
        previous,saved,jsonb_build_object('request_id',p_request_id,'is_admin_override',true,'owner_user_id',assigned,
        'owner_user_name',assigned_name,'actual_operator_id',actor.user_id,'actual_operator_name',actor_name,
        'reason',p_reason,'year',p_year,'quarter',p_quarter,'changed_fields',changed,
-       'restore_version_id',p_restore_version_id,'sync_master',p_sync_master,
+       'restore_version_id',p_restore_version_id,'sync_master',expected_master is not null,'master_version',expected_master->'master_version',
        'master_synced_fields',master_synced),gen_random_uuid()::text,stamp);
    end loop;
  end loop;
@@ -246,7 +290,7 @@ create or replace function public.submit_quarterly_admin_override_v1(
   p_request_id text,p_year int,p_quarter int,p_tab text,p_regular_rows jsonb,p_future_rows jsonb,p_reason text default null
 ) returns jsonb language sql security invoker set search_path = '' as $$
   select public.submit_quarterly_admin_override_v1(
-    p_request_id,p_year,p_quarter,p_tab,p_regular_rows,p_future_rows,p_reason,null::text,true,null::jsonb
+    p_request_id,p_year,p_quarter,p_tab,p_regular_rows,p_future_rows,p_reason,null::text,false,null::jsonb
   );
 $$;
 
@@ -272,6 +316,8 @@ declare
   v_key text;
   v_expected jsonb;
   v_row public.building_field_provenance;
+  v_leed text;
+  v_brochure public.building_brochure_data;
   v_value text;
   v_fields text[] := array[]::text[];
   v_overrides jsonb := '{}'::jsonb;
@@ -291,11 +337,15 @@ begin
   end if;
 
   -- Serialize against generation (FOR SHARE), master edits and competing reviews.
-  perform 1 from public.buildings
+  select leed_certification into v_leed from public.buildings
     where id=p_building_id and merged_into_id is null and is_active and tracking_scope='tracked'
     for update;
   if not found then raise exception 'INVALID_BUILDING'; end if;
 
+  if p_action='mark_na' then
+    select * into v_brochure from public.building_brochure_data where building_id=p_building_id
+      order by created_at desc,id desc limit 1 for update;
+  end if;
   foreach v_key in array p_fields loop
     v_expected := p_expected_versions->v_key;
     if jsonb_typeof(v_expected) is distinct from 'object'
@@ -312,6 +362,16 @@ begin
       raise exception 'STALE_ENRICHMENT' using errcode='40001';
     end if;
 
+    if p_action='mark_na' then
+      if v_key not in ('metro_access','leed_certification') then
+        raise exception 'INVALID_REVIEW_FIELDS' using errcode='22023';
+      end if;
+      if (v_key='metro_access' and v_brochure.metro_access ~ '[^[:space:]　]')
+        or (v_key='leed_certification' and
+          concat_ws('',v_brochure.leed_certification,v_leed,v_brochure.green_building_standard) ~ '[^[:space:]　]') then
+        raise exception 'STALE_ENRICHMENT' using errcode='40001';
+      end if;
+    end if;
     if p_action='accept' then
       if p_overrides ? v_key then
         if jsonb_typeof(p_overrides->v_key) not in ('string','null') then

@@ -5,7 +5,7 @@ import type { MetricRow } from './model';
 
 const mocks = vi.hoisted(() => ({
   adminSubmission: vi.fn(),
-  project: { id: '11111111-1111-4111-8111-111111111111', name: '国贸测试座', grade: 'P', owner: '主档现业主', property_management: '主档现物业' },
+  project: { id: '11111111-1111-4111-8111-111111111111', name: '国贸测试座', grade: 'P', owner: '主档现业主', property_management: '主档现物业', master_version: '11111111-1111-4111-8111-111111111115' },
   versions: [] as MetricRow[],
   brochure: vi.fn(),
 }));
@@ -181,7 +181,7 @@ it('uses the actual master snapshot, never clears it for blank history, and requ
   expect(mocks.adminSubmission.mock.calls[0][1]).toMatchObject({
     p_restore_version_id: 'first',
     p_sync_master: true,
-    p_expected_master: { owner: '主档现业主', property_management: '主档现物业' },
+    p_expected_master: { owner: '主档现业主', property_management: '主档现物业', master_version: '11111111-1111-4111-8111-111111111115' },
     p_regular_rows: [expect.objectContaining({ expected_id: 'last', owner: '历史业主', property_management: null })],
   });
 });
@@ -245,7 +245,7 @@ it('retains the pending restore explanation across parent renders and ignores an
 
 it('shows and locks a separate brochure value before synchronizing a historical property manager', async () => {
   const target = { ...historicalRow('first', '历史业主'), property_management: '历史物业' };
-  const brochure = { id: '44444444-4444-4444-8444-444444444444', property_management: '最新楼书物业公司' };
+  const brochure = { master_version:'11111111-1111-4111-8111-111111111116', id: '44444444-4444-4444-8444-444444444444', property_management: '最新楼书物业公司' };
   mocks.versions = [historicalRow('last', '最新填报业主'), target];
   mocks.brochure.mockResolvedValue({ data: brochure, error: null });
   mocks.adminSubmission.mockResolvedValue({ regular_count: 1, future_count: 0 });
@@ -261,7 +261,7 @@ it('shows and locks a separate brochure value before synchronizing a historical 
   fireEvent.click(screen.getByRole('button', { name: '确认恢复并同步主档' }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(mocks.adminSubmission.mock.calls[0][1].p_expected_master).toEqual({
-    owner: '主档现业主', property_management: '主档现物业', latest_brochure: brochure,
+    owner: '主档现业主', property_management: '主档现物业', master_version: '11111111-1111-4111-8111-111111111115', latest_brochure: brochure,
   });
 });
 

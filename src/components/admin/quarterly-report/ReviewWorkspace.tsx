@@ -37,8 +37,8 @@ export function useQuarterQuery() {
 const endpoint = '/api/admin/quarterly-publish';
 type Pending = Publication['pending'][number] & { revision: string; changes: MetricChange[] };
 type ReviewStatus = Omit<Publication, 'pending'> & { pending: Pending[]; summary: QuarterlySummary };
-type Confirm = { action: 'publish' }
-  | { action: 'rollback'; snapshotId: string; latest: Publication['snapshots'][number] }
+type Confirm = { action: 'publish'; expectedIds: string[]; expectedEventId: string | null; expectedMetricsFingerprint: string }
+  | { action: 'rollback'; snapshotId: string; expectedMetricsFingerprint: string; latest: Publication['snapshots'][number] }
   | { action: 'patch_buildings'; rows: Pending[] };
 
 export function useQuarterlySummary(key: string, revision = '', enabled = true) {
@@ -243,10 +243,10 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   const state = useSubmissionRead(key, async (signal) => {
     const value: ReviewStatus = await authFetch(endpoint + '?year=' + year + '&quarter=' + quarter,
       { method: 'GET', cache: 'no-store', signal });
-    if (value.summary?.quarterKey !== key || !Array.isArray(value.pending)) throw new Error('未能核对本季发布状态');
+    if (value.summary?.quarterKey !== key || !Array.isArray(value.pending) || !value.metricsFingerprint) throw new Error('未能核对本季发布状态');
     return value;
   });
-  const [confirm, setConfirm] = React.useState<Confirm>();
+  const [confirm, setConfirm] = React.useState<Confirm & { periodKey: string }>();
   const [reason, setReason] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -290,7 +290,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   };
 
   function ask(next: Confirm) {
-    setConfirm(next);
+    setConfirm({ ...next, periodKey: key });
     setReason('');
     setError('');
   }
@@ -303,14 +303,15 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   }
 
   async function apply() {
-    if (!confirm || running.current) return;
-    let body: PublishAction | (PublishAction & { snapshotId: string; expectedRevisions: string[] })
-      | { action: 'rollback'; snapshotId: string; expectedEventId: string; reason: string };
+    if (!confirm || confirm.periodKey !== key || running.current) return;
+    let body: PublishAction;
     if (confirm.action === 'publish') {
-      body = { action: 'publish', expectedIds: report.latest.map((d) => String(d.source.id)) };
+      const { action, expectedIds, expectedEventId, expectedMetricsFingerprint } = confirm;
+      body = { action, expectedIds, expectedEventId, expectedMetricsFingerprint };
     } else if (confirm.action === 'rollback') {
       if (!snapshotId || !reason.trim()) return;
-      body = { action: 'rollback', snapshotId: confirm.snapshotId, expectedEventId: confirm.latest.id, reason: reason.trim() };
+      body = { action: 'rollback', snapshotId: confirm.snapshotId, expectedEventId: confirm.latest.id,
+        expectedMetricsFingerprint: confirm.expectedMetricsFingerprint, reason: reason.trim() };
     } else {
       if (!snapshotId || confirm.rows.some(blocked)) return;
       body = {
@@ -346,7 +347,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
   return (
     <div className="mb-4 space-y-3 text-sm">
       <QuarterlyStatusBar data={status.summary} reload={refresh} />
-      {confirm && (
+      {confirm?.periodKey === key && (
         <Dialog open title={label + ' · ' + ({ rollback: '回滚地图', publish: '发布地图', patch_buildings: '同步正式指标' })[confirm.action]}
           dismissible={!busy} onOpenChange={open => { if (!open) void cancel(); }}
           footer={<>
@@ -357,7 +358,7 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
             </Button>
           </>}>
           <div className="space-y-3 text-sm text-slate-800">
-            {confirm.action === 'publish' && <p>将 {report.latest.length} 栋楼宇发布至地图与看板，保留发布前快照，可整季回滚。</p>}
+            {confirm.action === 'publish' && <p>将 {confirm.expectedIds.length} 栋楼宇发布至地图与看板，保留发布前快照，可整季回滚。</p>}
             {confirm.action === 'rollback' && <>
               <p>恢复至 {snapshotLabel(status.publishedAt!)} 发布前的整季快照，同时撤销这次发布后的勘误。</p>
               {confirm.latest.snapshot_kind === 'single_patch' && (
@@ -427,14 +428,18 @@ export function PublishQuarter({ report, refresh, onErrors }: { report: Report; 
                 去生成/发布本季季报 →
               </a>
               <Button variant="secondary" size="sm" disabled={busy || !snapshotId || !latestEvent}
-                onClick={() => snapshotId && latestEvent && ask({ action: 'rollback', snapshotId, latest: latestEvent })}>
+                onClick={() => snapshotId && latestEvent && ask({ action: 'rollback', snapshotId, latest: latestEvent,
+                  expectedMetricsFingerprint: status.metricsFingerprint })}>
                 回滚至发布前快照
               </Button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               {invalid > 0 && <button type="button" className={styles.primary} onClick={onErrors}>查看错误</button>}
-              <Button size="sm" aria-label="一键正式发布至地图与看板" disabled={busy || !!invalid || !report.latest.length} onClick={() => ask({ action: 'publish' })}>
+              <Button size="sm" aria-label="一键正式发布至地图与看板" disabled={busy || !!invalid || !report.latest.length} onClick={() => ask({
+                action: 'publish', expectedIds: report.latest.map(d => String(d.source.id)),
+                expectedEventId: latestEvent?.id ?? null, expectedMetricsFingerprint: status.metricsFingerprint,
+              })}>
                 发布至地图与看板
               </Button>
             </div>

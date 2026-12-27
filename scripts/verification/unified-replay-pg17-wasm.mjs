@@ -33,5 +33,22 @@ export async function openWasmDatabase(path) {
     db = new PGlite({ extensions: { vector, pg_trgm }, loadDataDir });
     await db.waitReady;
   }
-  return { sql, reconnect, close: () => db.close() };
+  async function verifyBackup(check) {
+    // Use an independent snapshot for the reader. Switching authorization
+    // on the migration connection can change the role seen by the WASM VM.
+    const loadDataDir = await db.dumpDataDir('none');
+    const reader = new PGlite({ extensions: { vector, pg_trgm }, loadDataDir });
+    await reader.waitReady;
+    try {
+      await reader.exec(`set session authorization candidate_backup;
+        set search_path=pg_catalog; set default_transaction_read_only=on;`);
+      await check({ query: async (text, values) => {
+        const { rows } = await reader.query(text, values);
+        return { rows, rowCount: rows.length };
+      } });
+    } finally {
+      await reader.close();
+    }
+  }
+  return { sql, reconnect, verifyBackup, close: () => db.close() };
 }

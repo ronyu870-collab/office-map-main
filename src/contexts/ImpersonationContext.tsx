@@ -1,13 +1,14 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { ShareReadOnlyContext } from './ShareReadOnlyContext';
 import { SWRConfig } from 'swr';
 import { clearImpersonationCache, clearSessionCache } from '@/src/services/Auth';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { readImpersonationState, isImpersonationReadOnly, isImpersonationTransition, type ImpersonationState } from '@/src/services/impersonationHeaders';
 import {
-  assertSimulationStorage, bindingForExit, changeSimulation, currentSimulation, endSimulation, forgetSimulation,
-  operatorSession, pendingSimulation, rememberSimulation, simulationDirectory, simulationKey,
+  assertSimulationStorage, bindingForExit, cancelSimulation, changeSimulation, prepareSimulation, simulationMarker, currentSimulation, endSimulation, forgetSimulation,
+  operatorSession, rememberSimulation, simulationDirectory, simulationKey,
   SimulationRequestError, withSimulationLock, type SimulationEmployee,
 } from '@/src/services/impersonationSession';
 import { adminReturnUrl, rememberAdminLocation, navigateSimulation } from '@/src/services/impersonationReturn';
@@ -65,7 +66,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   // Session storage and the tab marker can both be lost. Never mount a
   // recovered administrator over an active server-side projection.
   const checkingLogin = !!login && login !== confirmedLogin && status === 'authenticated'
-    && session?.role === 'admin' && session.user.id === operator && !session.user.app_metadata?.must_change_password;
+    && session && (session.role === 'admin' || !session.sessionId) && session.user.id === operator && !session.user.app_metadata?.must_change_password;
   const finish = useCallback((loginId: string, broadcast: boolean) => {
     version.current++;
     checking.current?.abort();
@@ -90,7 +91,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     try {
       const actor = await operatorSession(operator, login ?? undefined);
       if (ticket !== version.current) return;
-      let binding = mode === 'load' || mode === 'refresh' ? expected : null;
+      let binding = mode === 'load' || mode === 'refresh' || expected?.operationId ? expected : null;
       if (mode === 'probe') {
         binding = await bindingForExit(actor, controller.signal);
         if (ticket !== version.current) return;
@@ -152,7 +153,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     const onStorage = (event: StorageEvent) => {
       if (event.key !== simulationKey(login) || event.newValue === event.oldValue) return;
       // Switches in another tab must hide the previous tree before any fetch.
-      const marker = pendingSimulation(credential);
+      const marker = simulationMarker(credential, event.newValue);
       if (event.newValue && !event.oldValue && !readImpersonationState() && window.location.pathname === '/admin') {
         try { rememberAdminLocation(login); } catch { /* preserve the read-only gate even without a return point */ }
       }
@@ -175,7 +176,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
   const transition = useCallback(async (target: string, operatorId: string, signal: AbortSignal, previous: ImpersonationState | null) => {
     await withSimulationLock(async () => {
       const actor = await operatorSession(operatorId, previous?.loginId);
-      const marker = pendingSimulation(actor, target);
+      const marker = await prepareSimulation(actor, target, previous, signal);
       signal.throwIfAborted();
       if ((readImpersonationState()?.sessionId ?? null) !== (previous?.sessionId ?? null)) {
         throw new Error('模拟会话已变化，请刷新后重试。');
@@ -185,7 +186,10 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       version.current++;
       checking.current?.abort();
       try {
-        const next = await changeSimulation(actor, target, previous, signal);
+        // Persist before dispatch: reloading or losing the response cannot
+        // discard the sequence needed to fence a late start or switch.
+        rememberSimulation(marker);
+        const next = await changeSimulation(actor, marker, previous, signal);
         version.current++;
         checking.current?.abort();
         rememberSimulation(next);
@@ -206,6 +210,10 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
           setState(marker);
           setPhase('paused');
           setError(messageFor(failure));
+        } else if (previous) {
+          rememberSimulation(previous);
+        } else {
+          forgetSimulation(marker.loginId);
         }
         throw failure;
       }
@@ -230,8 +238,12 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
         setIsStopping(true);
         try {
           const actor = await operatorSession(state?.adminUserId ?? operator, state?.loginId || login || undefined);
-          const live = state?.sessionId ? state : await bindingForExit(actor);
-          if (live) await endSimulation(actor, live);
+          if (state?.operationId) {
+            await cancelSimulation(actor, state);
+          } else {
+            const live = state?.sessionId ? state : await bindingForExit(actor);
+            if (live) await endSimulation(actor, live);
+          }
           finish(getSessionIdFromAccessToken(actor.access_token)!, true);
         } finally { setIsStopping(false); }
       });
@@ -284,6 +296,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
     || session.role !== state.targetRole || state.adminUserId !== operator);
   return (
     <ImpersonationContext.Provider value={value}>
+      <ShareReadOnlyContext.Provider value={active || status === 'loading'}>
       {blocked ? (
         <main className="grid min-h-dvh place-items-center bg-[var(--cd-color-canvas)] p-6">
           <div className="max-w-sm space-y-4 text-sm text-[var(--cd-color-text-primary)]">
@@ -302,6 +315,7 @@ export function ImpersonationProvider({ children }: { children: React.ReactNode 
       ) : state?.sessionId ? (
         <SWRConfig key={state.sessionId} value={{ provider: () => new Map() }}>{children}</SWRConfig>
       ) : children}
+      </ShareReadOnlyContext.Provider>
     </ImpersonationContext.Provider>
   );
 }

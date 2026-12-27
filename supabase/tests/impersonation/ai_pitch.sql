@@ -12,6 +12,12 @@ insert into public.user_roles(user_id,role,session_id,chinese_name) values
   ('13450000-0000-4000-8000-000000000003','viewer',null,'只读员工')
   on conflict(user_id) do update set role=excluded.role,session_id=excluded.session_id,chinese_name=excluded.chinese_name;
 set local request.jwt.claims='{"sub":"13450000-0000-4000-8000-000000000001","session_id":"13450000-0000-4000-8000-000000000010","role":"authenticated"}';
+reset role;
+update public.user_roles set phone='13000000000' where user_id='13450000-0000-4000-8000-000000000001';
+set local role authenticated;
+select public.bind_login_device_v1('13000000000');
+reset role;
+
 set local request.headers='{}';
 update public.site_system_config set value=value||'{"ai_entry":"role_based","lease_expiry":"role_based","ppt_studio":"role_based"}'
   where key='module_flags';
@@ -54,6 +60,13 @@ begin
   insert into private.ai_document_chunks(id,document_id,ordinal,text,location,page,tokens)
     values('13450000-0000-4000-8000-000000000032',doc,0,'合成引用','第 1 页',1,'{}');
 
+  insert into public.lease_transaction_drafts(user_id,draft_data) values(auth.uid(),'{"private":"operator"}');
+  insert into public.pitch_source_documents(id,filename,mime,storage_path,sha256,size_bytes,language,visibility,
+    created_by,updated_by,organization_id,region,city,business_line,data_as_of)
+    values(doc,'operator.pdf','application/pdf','synthetic/operator',repeat('a',64),5,'zh','private',
+      auth.uid(),auth.uid(),'colliers-china','华北','北京','办公',current_date);
+  insert into public.pitch_source_pages(document_id,ordinal,locator,extracted_text,parser_version)
+    values(doc,1,'page 1','operator-only text','1');
   select * into strict theme from public.pitch_theme_versions limit 1;
   insert into public.pitch_projects(id,title,theme_id,theme_version,is_test_data,created_by,updated_by,
     organization_id,region,city,business_line,data_as_of)
@@ -73,15 +86,35 @@ begin
 end $seed$;
 
 set local role authenticated;
-select set_config('t13.history_test_id',public.impersonation_control_v1('start','13450000-0000-4000-8000-000000000002')->>'session_id',true);
+do $$ begin
+  if not exists(select from public.lease_transaction_drafts where user_id=auth.uid())
+    or not exists(select from public.pitch_source_pages where extracted_text='operator-only text')
+    then raise exception 'Owner control read failed'; end if;
+end $$;
+select set_config('t13.history_test_id',public.impersonation_control_v1('start','13450000-0000-4000-8000-000000000002',null,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id',true);
 do $untrusted$
+declare tab regclass; leaked boolean;
 begin
+  foreach tab in array array['public.lease_transaction_drafts'::regclass,'public.pitch_source_documents'::regclass,
+      'public.pitch_source_pages'::regclass] loop
+    begin
+      execute format('select exists(select from %s)',tab) into leaked;
+      if leaked then raise exception 'Owner data leaked with missing headers'; end if;
+    exception when insufficient_privilege then null; end;
+  end loop;
+  perform set_config('request.headers',jsonb_build_object('x-colliers-impersonate-user','13450000-0000-4000-8000-000000000002',
+    'x-colliers-impersonate-session',current_setting('t13.history_test_id'))::text,true);
+  if exists(select from public.user_roles) or exists(select from public.lease_transaction_drafts)
+    or exists(select from public.pitch_source_documents) or exists(select from public.pitch_source_pages)
+    then raise exception 'Direct owner data exposed during simulation'; end if;
   if exists(select from public.pitch_v2_drafts where draft_id='operator') then raise exception 'operator leaked'; end if;
   if has_function_privilege('authenticated','public.impersonation_history_read_v1(uuid,uuid,uuid,uuid,text,jsonb)','execute')
     or has_function_privilege('anon','public.impersonation_history_read_v1(uuid,uuid,uuid,uuid,text,jsonb)','execute')
     or has_function_privilege('authenticated','private.ih_pitch_project_visible(jsonb,uuid,uuid,uuid,text)','execute')
     then raise exception 'history privileges leaked'; end if;
 end $untrusted$;
+set local request.headers='{}';
 reset role;
 set local request.jwt.claims='{"role":"service_role"}';
 set local role service_role;
@@ -161,7 +194,8 @@ end $$;
 set local request.jwt.claims='{"sub":"13450000-0000-4000-8000-000000000001","session_id":"13450000-0000-4000-8000-000000000010","role":"authenticated"}';
 set local role authenticated;
 select set_config('t13.viewer_test_id',public.impersonation_control_v1('switch',
-  '13450000-0000-4000-8000-000000000003',current_setting('t13.history_test_id')::uuid)->>'session_id',true);
+  '13450000-0000-4000-8000-000000000003',current_setting('t13.history_test_id')::uuid,
+    (public.impersonation_control_v1('binding')->>'operation_seq')::bigint+1,gen_random_uuid())->>'session_id',true);
 reset role;
 set local request.jwt.claims='{"role":"service_role"}';
 set local role service_role;

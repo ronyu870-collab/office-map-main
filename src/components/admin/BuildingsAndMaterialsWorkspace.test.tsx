@@ -662,19 +662,20 @@ it('batch review keeps cleared suggestions pending, edited values explicit, and 
 it('keeps the original edit revision and values if a late AI refresh changes the directory', async () => {
   const form = (building: Building) => (
     <AdminEditProtection>
-      <BuildingDetailDrawer building={building} people={[]} gap="" onClose={vi.fn()} onDirtyChange={vi.fn()} onSave={vi.fn()} />
+      <BuildingDetailDrawer building={building} people={[{ id:'second', name:'替换负责人' }]} gap="" onClose={vi.fn()} onDirtyChange={vi.fn()} onSave={vi.fn()} />
     </AdminEditProtection>
   )
-  const initial = pendingRow
+  const initial = { ...pendingRow, assignment_version: '17' }
   const { rerender } = render(form(initial))
   fireEvent.change(screen.getByLabelText('业主'), { target: { value: '未保存业主' } })
-  rerender(form({ ...initial, revision: '11', brochure_revision: '5', owner: '另一管理员', field_provenance: {} }))
+  fireEvent.change(screen.getByLabelText('填报负责人'), { target: { value: 'second' } })
+  rerender(form({ ...initial, assignment_version: '18', revision: '11', brochure_revision: '5', owner: '另一管理员', field_provenance: {} }))
   expect(screen.getByLabelText('业主')).toHaveValue('未保存业主')
   mock.fetch.mockRejectedValueOnce(new Error('记录已变化'))
   fireEvent.click(screen.getByRole('button', { name: '保存档案' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('记录已变化')
   expect(JSON.parse(mock.fetch.mock.calls[0][1].body)).toMatchObject({
-    revision: '10', brochure_revision: '4', owner: '未保存业主',
+    revision: '10', brochure_revision: '4', owner: '未保存业主', assignment_version: '17', assignee_id: 'second',
   })
   expect(screen.getByLabelText('业主')).toHaveValue('未保存业主')
 })

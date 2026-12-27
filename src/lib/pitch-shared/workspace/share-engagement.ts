@@ -1,4 +1,5 @@
 import 'server-only';
+import { projectionDenial } from '@/src/lib/server/impersonationGuard';
 import { randomBytes } from 'node:crypto';
 import { readQueryBody } from '@/src/lib/intelligence/query/httpBody';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
@@ -12,7 +13,7 @@ const empty = (status: number) => new Response(null, { status, headers: noStore 
 
 export async function postShareEngagement(request: Request, shareId: string, kind: 'telemetry' | 'tour-request') {
   if (!pitchSharePath(shareId)) return empty(404);
-  if (!isQuerySameOrigin(request)) return empty(403);
+  if (!isQuerySameOrigin(request) || await projectionDenial(request)) return empty(403);
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') ?? '')) return empty(415);
   try {
     const body = await readQueryBody(request, randomBytes(32), 3500, 2048);

@@ -390,7 +390,16 @@ export function BuildingForm({
         })
         body.quarterly_reporting_enabled = reportingEnabled
         if (!reportingEnabled) body.assignee_id = null
-        if (row) Object.assign(body, { id: row.id, revision: row.revision })
+        if (row) {
+          Object.assign(body, { id: row.id, revision: row.revision })
+          if (body.assignee_id) {
+            if (!row.assignment_version) {
+              setInvalid({ name: 'assignee_id', message: '负责人版本缺失，请刷新后重新核对。' })
+              return
+            }
+            body.assignment_version = row.assignment_version
+          }
+        }
         if (!promote) {
           if (row) body.brochure_revision = row.brochure_revision
           body.former_names = cleanAliases(String(form.get('former_names') ?? ''), String(body.name ?? ''))

@@ -4,6 +4,9 @@ export const STORAGE_KEY = '__impersonation_state';
 
 export interface ImpersonationState {
   sessionId: string;
+  operationSeq?: number;
+  operationId?: string;
+  previousSessionId?: string;
   loginId: string;
   adminUserId: string;
   adminEmail: string;

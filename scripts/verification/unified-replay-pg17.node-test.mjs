@@ -1,3 +1,5 @@
+import pg from 'pg';
+import { verifyBackupIdentity } from '../backup/permissions.mjs';
 import { seedAliasesV20to30 } from './replay-aliases-v20-30.mjs';
 import { referenceGaps, rowProjectFixture, seedLaterAliases } from './replay-history-fixtures.mjs';
 import assert from 'node:assert/strict';
@@ -59,6 +61,19 @@ for (const round of [1, 2]) {
 }
 
 test('T15 admin integration: T13 impersonation permissions, receipts and read-only projections', () => replay(true));
+
+async function preflight(socket, wasm) {
+  if (wasm) return wasm.verifyBackup(verifyBackupIdentity);
+  assert.match(socket, /^\/tmp\/colliers-replay-pg17-[a-zA-Z0-9]+$/);
+  const reader = new pg.Client({ host: socket, port: 5432, database: 'postgres', user: 'candidate_backup',
+    ssl: false, password: 'synthetic-only', statement_timeout: 10000 });
+  try {
+    await reader.connect();
+    await verifyBackupIdentity(reader);
+  } finally {
+    await reader.end();
+  }
+}
 
 async function replay(impersonation = false) {
   const wasm = process.env.PGLITE_MODULE
@@ -156,19 +171,45 @@ async function replay(impersonation = false) {
     apply(baseline.slice(afterImport));
     console.log(`${version}: schema baseline ${baseline.length}/${baseline.length} migrations (synthetic import fixtures)`);
     if (impersonation) {
-      apply(all.filter(name => name >= '20261215' && name < '20261227'));
-      if (cron) sql('create extension pg_cron');
-      const changes = all.filter(name => /^202612270[123]0[123]00_/.test(name));
+      const upgrades = all.filter(name => name >= '20261215' && name < '20261227');
+      apply(upgrades);
+      sql(`create role candidate_backup login inherit bypassrls;
+        grant pg_read_all_data to candidate_backup;
+        alter role candidate_backup set default_transaction_read_only=on;
+        alter role candidate_backup set search_path=pg_catalog;`);
+      // First reproduce the actual inherited privilege on the as-committed
+      // historical schema. Do not seed the unrelated drift until it fails.
+      await assert.rejects(preflight(socket, wasm), /BACKUP_CALLABLE_DEFINER_REJECTED/);
+      console.log('Rejected historical backup privileges before the ACL upgrade');
+      if (cron) {
+        sql('create extension pg_cron');
+        if (sql("select has_table_privilege('candidate_backup','cron.job_run_details','DELETE')") === 't') {
+          await assert.rejects(preflight(socket, wasm), /BACKUP_ROLE_PRIVILEGES_REJECTED/);
+          console.log('Rejected inherited pg_cron DELETE before the ACL upgrade');
+        }
+      }
+      sql(`grant execute on function public.unified_permission_context(),
+          private.resolve_unified_role_permission(text),
+          private.lease_expiry_list_v2(uuid,date,integer,text,text,text,boolean,text),
+          private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to public;`);
+      sql(readFileSync('supabase/tests/impersonation/legacy_feedback.sql','utf8'));
+      sql(readFileSync('supabase/tests/impersonation/legacy_assignments.sql','utf8'));
+      const changes = all.filter(name => name >= '20261227');
+      assert.deepEqual([...baseline, ...upgrades, ...changes], all);
       assert.deepEqual(changes.map(name => name.slice(8, 14)),
-        ['010100', '010200', '010300', '020100', '020200', '020300', '030100']);
+        ['010100', '010200', '010300', '020100', '020200', '020300', '030100', '040100', '040200']);
       for (const round of [1, 2]) {
         apply(changes);
+        if (round === 1) console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
         // The second session migration would silently install protection on
         // tables created later in round one. Verify the first deployment too.
         sql(readFileSync('supabase/tests/impersonation/admin_integration.sql', 'utf8'));
-        console.log('Admin migration round ' + round + ': ' + changes.length + '/7');
+        if (cron) assert.equal(sql("select has_table_privilege('candidate_backup','cron.job_run_details','DELETE')"), 'f');
+        await preflight(socket, wasm);
+        console.log('Backup identity preflight passed, round ' + round);
+        console.log('Admin migration round ' + round + ': ' + changes.length + '/9');
       }
-      for (const name of ['session', 'inbox', 'business', 'ai_pitch']) {
+      for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
         const fixture = join('supabase/tests/impersonation', name + '.sql');
         try {
           sql(readFileSync(fixture, 'utf8'));

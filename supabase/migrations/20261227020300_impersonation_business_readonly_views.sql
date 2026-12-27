@@ -79,6 +79,11 @@ begin
   execute list_sql;
   execute context_sql;
 end $patch$;
+revoke all on function private.lease_expiry_list_v2(uuid,date,integer,text,text,text,boolean,text),
+  private.lease_expiry_context_list(uuid,date,integer,text,boolean,text)
+  from public, anon, authenticated, service_role;
+grant execute on function private.lease_expiry_list_v2(uuid,date,integer,text,text,text,boolean,text),
+  private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to service_role;
 
 -- Only paged reads of today's data are exposed. Resolve the date at the
 -- database boundary, matching chinaToday(), and never accept actor/export flags.
@@ -397,16 +402,24 @@ revoke all on function public.impersonation_history_read_v1(uuid,uuid,uuid,uuid,
   from public,anon,authenticated,service_role;
 grant execute on function public.impersonation_history_read_v1(uuid,uuid,uuid,uuid,text,jsonb) to service_role;
 
--- Prevent direct owner-RLS queries from leaking the operator's own projects.
-drop policy if exists simulation_owner_guard on public.pitch_v2_drafts;
-create policy simulation_owner_guard on public.pitch_v2_drafts as restrictive for select to authenticated
-  using (not (select public.impersonation_readonly_v1()));
-drop policy if exists simulation_owner_guard on public.pitch_projects;
-create policy simulation_owner_guard on public.pitch_projects as restrictive for select to authenticated
-  using (not (select public.impersonation_readonly_v1()));
-drop policy if exists simulation_owner_guard on public.pitch_project_slides;
-create policy simulation_owner_guard on public.pitch_project_slides as restrictive for select to authenticated
-  using (not (select public.impersonation_readonly_v1()));
+-- Direct owner policies refer to auth.uid(), i.e. the operator, never the
+-- employee. Only the scoped, read-only projections above may show personal
+-- data, even when the selected employee is also an administrator.
+do $$
+declare t regclass;
+begin
+  for t in select c.oid::regclass from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where c.relkind in ('r','p') and c.relrowsecurity and (
+      (n.nspname in ('public','private') and left(c.relname,6)='pitch_')
+      or (n.nspname='public' and c.relname in
+        ('lease_transaction_drafts','quarterly_draft_history','quarterly_submission_provenance',
+         'user_roles','audit_operation_receipts','audit_logs')))
+  loop
+    execute format('drop policy if exists simulation_owner_guard on %s',t);
+    execute format('create policy simulation_owner_guard on %s as restrictive for select to authenticated
+      using ((select public.impersonation_readonly_v1()) is false)',t);
+  end loop;
+end $$;
 
 notify pgrst,'reload schema';
 commit;

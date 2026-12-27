@@ -66,12 +66,60 @@ end $$;
 
 -- Check the reviewed snapshot after locking the user and the same period used
 -- by the release routine. Revoke its unguarded public entry point below.
+-- Admission must happen after the previous account mutation has committed.
+-- In particular two admins cannot disable, demote or offboard one another.
+create or replace function private.lock_account_change_v1(p_target uuid,p_reduces boolean)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+  perform pg_advisory_xact_lock(71412,1);
+  perform private.require_assignment_admin_v1();
+  if not exists(select from auth.users u join public.user_roles r on r.user_id=u.id
+    where u.id=auth.uid() and r.role='admin' and not r.is_offboarded and u.deleted_at is null
+      and (u.banned_until is null or u.banned_until<=clock_timestamp())
+      and coalesce(to_jsonb(u)->'raw_app_meta_data'->>'must_change_password','false')<>'true') then
+    raise exception 'ADMIN_REQUIRED' using errcode='42501';
+  end if;
+  if p_reduces and p_target=auth.uid() then raise exception 'SELF_ROLE_FORBIDDEN' using errcode='42501'; end if;
+  if p_reduces and not exists(select from public.user_roles r join auth.users u on r.user_id=u.id
+    where r.user_id<>p_target and r.role='admin' and not r.is_offboarded and u.deleted_at is null
+      and (u.banned_until is null or u.banned_until<=clock_timestamp())
+      and coalesce(to_jsonb(u)->'raw_app_meta_data'->>'must_change_password','false')<>'true') then
+    raise exception 'LAST_ACTIVE_ADMIN' using errcode='40001';
+  end if;
+end $$;
+revoke all on function private.lock_account_change_v1(uuid,boolean) from public,anon,authenticated,service_role;
+
+create or replace function public.set_user_status_v1(p_target_user_id uuid, p_disabled boolean)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare departed boolean;
+begin
+  perform private.lock_account_change_v1(p_target_user_id,p_disabled);
+  if p_target_user_id=auth.uid() or p_disabled is null then
+    raise exception 'INVALID_STATUS_CHANGE' using errcode='22023';
+  end if;
+  select is_offboarded into departed from public.user_roles where user_id=p_target_user_id for update;
+  if not found then raise exception 'USER_NOT_FOUND'; end if;
+  if departed then raise exception 'USER_OFFBOARDED' using errcode='40001'; end if;
+  update auth.users set banned_until=case when p_disabled then now()+interval '100 years' end
+    where id=p_target_user_id and deleted_at is null;
+  if not found then raise exception 'USER_NOT_FOUND'; end if;
+  if p_disabled then
+    update public.user_roles set session_id=null where user_id=p_target_user_id;
+  end if;
+  insert into public.audit_logs(user_id,action_type,module,request_source,target_table,target_id,details)
+    values(auth.uid()::text,'ADMIN_DATA_OPERATION','admin','server','user_roles',p_target_user_id::text,
+      jsonb_build_object('operation','set_status','disabled',p_disabled));
+  return jsonb_build_object('disabled',p_disabled);
+end $$;
+revoke all on function public.set_user_status_v1(uuid,boolean) from public,anon,service_role;
+grant execute on function public.set_user_status_v1(uuid,boolean) to authenticated;
+
 create or replace function public.offboard_user_and_release_assignments_v1(
   p_target_user_id uuid,p_reason text,p_request_id text,p_expected_impact jsonb
 ) returns jsonb language plpgsql security definer set search_path = '' as $$
 declare y integer; q integer; departed boolean; impact jsonb; result jsonb;
 begin
-  perform private.require_assignment_admin_v1();
+  perform private.lock_account_change_v1(p_target_user_id,true);
   if p_target_user_id=auth.uid() then raise exception 'SELF_OFFBOARD_FORBIDDEN' using errcode='42501'; end if;
   perform pg_catalog.pg_advisory_xact_lock_shared(71402,1);
   select is_offboarded into departed from public.user_roles where user_id=p_target_user_id for update;
@@ -118,7 +166,7 @@ create or replace function public.admin_update_user_role_v1(p_target_user_id uui
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare profile public.user_roles%rowtype;
 begin
-  perform private.require_assignment_admin_v1();
+  perform private.lock_account_change_v1(p_target_user_id,true);
   if p_target_user_id=auth.uid() then raise exception 'SELF_ROLE_FORBIDDEN' using errcode='42501'; end if;
   if p_role is null or p_role not in ('viewer','editor') or p_expected_role is null
     or p_expected_role not in ('viewer','editor','admin') then
@@ -139,6 +187,96 @@ begin
       jsonb_build_object('operation','update_role','previous_role',p_expected_role,'role',p_role));
   return jsonb_build_object('user_id',p_target_user_id,'role',p_role);
 end $$;
+
+-- The profile revision covers the editable fields only. A new device login
+-- must not invalidate a form, but a self-service phone edit must.
+alter table public.user_roles add column if not exists profile_version uuid not null default gen_random_uuid();
+create or replace function private.bump_user_profile_revision_v1()
+returns trigger language plpgsql set search_path='' as $$
+begin
+  if (new.role,new.email,new.phone,new.chinese_name,new.full_name,new.gender,new.title,new.internal_number,new.is_offboarded)
+    is distinct from
+     (old.role,old.email,old.phone,old.chinese_name,old.full_name,old.gender,old.title,old.internal_number,old.is_offboarded)
+  then new.profile_version:=gen_random_uuid(); else new.profile_version:=old.profile_version; end if;
+  return new;
+end $$;
+revoke all on function private.bump_user_profile_revision_v1() from public,anon,authenticated,service_role;
+create or replace trigger bump_user_profile_revision before update on public.user_roles
+  for each row execute function private.bump_user_profile_revision_v1();
+
+-- Supabase Auth email confirmation uses the Admin SDK outside Postgres.
+-- Reserve the exact reviewed version before that call. A competing editor
+-- cannot touch Auth or invalidate a newer save with a compensating email.
+create table if not exists private.profile_edit_claims (
+  target uuid primary key, actor uuid not null, revision uuid not null,
+  claim uuid not null default gen_random_uuid(), expires_at timestamptz not null
+);
+alter table private.profile_edit_claims add column if not exists compensating boolean not null default false;
+alter table private.profile_edit_claims enable row level security;
+revoke all on private.profile_edit_claims from public,anon,authenticated,service_role;
+create or replace function public.admin_claim_user_profile_v1(
+  p_target uuid, p_revision uuid, p_expected_role text, p_expected_email text
+) returns uuid language plpgsql security definer set search_path='' as $$
+declare nonce uuid;
+begin
+  perform private.lock_account_change_v1(p_target,false);
+  perform 1 from public.user_roles r join auth.users u on u.id=r.user_id
+    where r.user_id=p_target and not r.is_offboarded and r.profile_version=p_revision
+      and r.role=p_expected_role and u.deleted_at is null and u.email=p_expected_email for update of r;
+  if not found then raise exception 'PROFILE_CHANGED' using errcode='40001'; end if;
+  insert into private.profile_edit_claims(target,actor,revision,expires_at)
+    values (p_target,auth.uid(),p_revision,clock_timestamp()+interval '5 minutes')
+    on conflict(target) do update set actor=excluded.actor,revision=excluded.revision,claim=excluded.claim,
+      expires_at=excluded.expires_at,compensating=false where profile_edit_claims.expires_at<clock_timestamp()
+    returning claim into nonce;
+  if nonce is null then raise exception 'PROFILE_CHANGED' using errcode='40001'; end if;
+  return nonce;
+end $$;
+
+create or replace function public.admin_save_user_profile_v1(p_target uuid,p_claim uuid,p_profile jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare tier text:=p_profile->>'role'; v_revision uuid; saved public.user_roles%rowtype;
+begin
+  perform private.lock_account_change_v1(p_target,tier<>'admin');
+  if tier is null or tier not in ('admin','editor','viewer') or (auth.uid()=p_target and tier<>'admin')
+    or coalesce(p_profile->>'phone','')!~'^[0-9]{11}$'
+    or not (p_profile ?& array['email','phone','chinese_name','full_name','gender','title','internal_number'])
+  then raise exception 'INVALID_PROFILE' using errcode='22023'; end if;
+  select revision into v_revision from private.profile_edit_claims
+    where target=p_target and actor=auth.uid() and claim=p_claim and not compensating and expires_at>clock_timestamp() for update;
+  if not found then raise exception 'PROFILE_CHANGED' using errcode='40001'; end if;
+  update public.user_roles r set role=tier, email=u.email, phone=p_profile->>'phone',
+    chinese_name=p_profile->>'chinese_name',full_name=p_profile->>'full_name',gender=p_profile->>'gender',
+    title=p_profile->>'title',internal_number=p_profile->>'internal_number'
+    from auth.users u where r.user_id=p_target and r.profile_version=v_revision and not r.is_offboarded
+      and u.id=p_target and u.deleted_at is null and lower(u.email)=lower(p_profile->>'email')
+    returning r.* into saved;
+  if not found then raise exception 'PROFILE_CHANGED' using errcode='40001'; end if;
+  delete from private.profile_edit_claims where target=p_target and claim=p_claim;
+  return jsonb_build_object('user_id',saved.user_id,'role',saved.role,'profile_version',saved.profile_version);
+end $$;
+
+-- A lost RPC response may conceal a committed save. Only a still-held
+-- claim may compensate the Auth change, then release that same nonce.
+create or replace function public.admin_profile_claim_cleanup_v1(p_target uuid,p_claim uuid,p_release boolean)
+returns boolean language plpgsql security definer set search_path='' as $$
+begin
+  if p_release then
+    delete from private.profile_edit_claims where target=p_target and claim=p_claim;
+  else
+    -- The save and the compensator compete for the same row. Whichever
+    -- acquires it first fences the other, even if a prior HTTP call timed out.
+    update private.profile_edit_claims set compensating=true,expires_at=clock_timestamp()+interval '5 minutes'
+      where target=p_target and claim=p_claim and not compensating and expires_at>clock_timestamp();
+  end if;
+  return found;
+end $$;
+revoke all on function public.admin_claim_user_profile_v1(uuid,uuid,text,text),
+  public.admin_save_user_profile_v1(uuid,uuid,jsonb), public.admin_profile_claim_cleanup_v1(uuid,uuid,boolean)
+  from public,anon,authenticated,service_role;
+grant execute on function public.admin_claim_user_profile_v1(uuid,uuid,text,text),
+  public.admin_save_user_profile_v1(uuid,uuid,jsonb) to authenticated;
+grant execute on function public.admin_profile_claim_cleanup_v1(uuid,uuid,boolean) to service_role;
 
 -- Keep the existing transactional write/archive implementation, but expose
 -- only the checked signature. The five-argument helper is used internally by
@@ -267,8 +405,13 @@ begin
 
   if batch.kind='stock' then
     delete from public.building_assignments where building_id=any(batch.project_ids);
-    insert into public.building_assignments select *
-      from jsonb_populate_recordset(null::public.building_assignments,batch.before_rows);
+    -- Undo only the owner. An audited rename/grade change in the same
+    -- building save must not be undone by restoring stale cached labels.
+    insert into public.building_assignments
+      select (jsonb_populate_record(null::public.building_assignments,entry ||
+        jsonb_build_object('project_name',b.name,'grade',b.grade,'submarket',b.submarket))).*
+      from jsonb_array_elements(batch.before_rows) as rows(entry)
+      join public.buildings b on b.id=(entry->>'building_id')::uuid;
   else
     delete from public.future_supply_assignments where future_supply_id=any(batch.project_ids)
       and record_year=batch.record_year and record_quarter=batch.record_quarter;

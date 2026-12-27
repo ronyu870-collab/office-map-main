@@ -20,7 +20,7 @@ export function ledgerReadPath(buildingId?: string | null) {
 }
 export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' } as const
 export type Building = {
-  id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
+  id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string; assignment_version?: string
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
   quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
