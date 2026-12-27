@@ -95,6 +95,13 @@ export async function buildOfficialReport(
     review, metrics,
     submarketLevels: rankSubmarketLevels(metrics, edition, 'desc', pack.areas),
     cityComparison,
+    regionalAbsorption: {
+      period: edition, unit: '千㎡',
+      rows: [...pack.areas, '其他'].map(area => {
+        const matches = report.demand_comparison?.q2?.filter(([name]) => name === area);
+        return { area, value: matches?.length === 1 ? matches[0][1] : null };
+      }),
+    },
     stock: {
       source: stock.source, unit: '万㎡', total: stock.total ?? null,
       gradeA: stock.grade_a ?? null, premium: stock.premium ?? null, regular: stock.regular ?? null,

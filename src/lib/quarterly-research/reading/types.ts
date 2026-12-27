@@ -86,6 +86,11 @@ export type OfficialReport = Readonly<{
   rentDefinition: string;
   metrics: readonly OfficialMetric[];
   submarketLevels: readonly SubmarketLevel[];
+  regionalAbsorption: {
+    period: ResearchEdition;
+    unit: '千㎡';
+    rows: readonly { area: string; value: number | null }[];
+  };
   review: EditionReview;
   cityComparison: {
     current: CityObservation;

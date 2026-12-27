@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncE
 import { usePathname, useRouter } from 'next/navigation';
 import { hubHref, hubReaderId, parseHubState, readHubSelection, type HubSelection } from '@/src/app/research/hubCatalogState';
 import { useAppSession } from './SessionProvider';
+import { cleanReadingHref } from '@/src/lib/research-studio/readingState';
 import { cleanResearchFilters } from '@/src/lib/quarterly-research/readingView';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 
@@ -12,6 +13,9 @@ const destinations = new Map(Object.entries({
   '/compare': '楼宇对比', '/intelligence/pitch': '客户提案',
   '/lease-submission/history': '成交记录', '/quarterly-research': '季度研报', '/quarterly-research/v2': '季度研报',
   '/quarterly-research/compare': '新老季报对照',
+  '/quarterly-research/v3': '季度研报', '/quarterly-research/v3/history': '历史走势示意',
+  '/quarterly-research/compare/readings': '季报对照',
+  '/occupier-insights/v3': '企业选址洞察', '/occupier-insights/compare': '专题对照',
   '/occupier-insights': '企业选址洞察', '/occupier-insights/v2': '企业选址洞察', '/research/submarkets': '子市场图鉴',
 }));
 const workspaceKeys = new Set([
@@ -40,6 +44,8 @@ function sourceLocation(link: HTMLAnchorElement) {
     const section = link.closest('main section[id]')?.id;
     return hubHref(parseHubState(url.searchParams, section ? '#' + section : url.hash));
   }
+  const reading = cleanReadingHref(url);
+  if (reading) return reading;
   // Keep only workspace parameters; authentication callbacks and nested return links never travel with a reader.
   const quarterly = url.pathname.startsWith('/quarterly-research');
   const reportFilters = quarterly ? cleanResearchFilters(url.searchParams) : {};

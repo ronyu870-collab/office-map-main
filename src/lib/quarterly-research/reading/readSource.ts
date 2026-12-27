@@ -43,6 +43,10 @@ const editionSchema = z.object({
       source: text, absorption: amount, absorption_previous: amount, absorption_ytd: amount,
       absorption_halfyear: amount, supply: amount, new_projects: amount,
     }),
+    // 原表用 q2 表示“本期”、q1 表示“上期”，两者不是日历季度。
+    demand_comparison: z.object({
+      q2: z.array(z.tuple([text, z.number().nullable()])).optional(),
+    }).optional(),
     stock: z.object({
       source: text, total: amount, grade_a: amount, premium: amount, regular: amount, grade_b: amount,
     }),

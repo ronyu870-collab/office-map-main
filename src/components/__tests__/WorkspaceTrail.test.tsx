@@ -55,6 +55,29 @@ it('returns through the real module chain with the selected buildings and report
   expect(screen.getByText('地图核验')).toHaveAttribute('href', '/map');
 });
 
+it.each([
+  ['/quarterly-research/v3?project=' + encodeURIComponent('cbd:Z-3:中金、普洛斯、香港置地'), '返回季度研报',
+    '/quarterly-research/v3?zone=cbd&project=' + encodeURIComponent('cbd:Z-3:中金、普洛斯、香港置地')],
+  ['/quarterly-research/v3/history?edition=2026Q2&from=scene-matrix&point=2020Q1', '返回历史走势示意',
+    '/quarterly-research/v3/history?edition=2026Q2&from=scene-matrix&point=2020Q1'],
+  ['/quarterly-research/compare/readings?view=other&against=classic', '返回季报对照',
+    '/quarterly-research/compare/readings?view=other&against=classic'],
+  ['/occupier-insights/v3?check=visit-1#checklist', '返回企业选址洞察', '/occupier-insights/v3?check=visit-1#checklist'],
+  ['/occupier-insights/compare?view=reading#sources', '返回专题对照',
+    '/occupier-insights/compare?appendix=1&view=reading#scene-appendix'],
+])('恢复 %s 的独立阅读位置，过滤临时地址', (path, label, expected) => {
+  app.account = 'alice';
+  app.path = path.split('?')[0];
+  history.replaceState(null, '', path.replace('?', '?preview=1&photo=blob:temporary&'));
+  const tree = () => <WorkspaceTrail><Screen /></WorkspaceTrail>;
+  const view = render(tree());
+  fireEvent.click(screen.getByRole('link', { name: '资料库' }));
+  history.pushState(null, '', '/oss');
+  app.path = '/oss';
+  view.rerender(tree());
+  expect(screen.getByText(label)).toHaveAttribute('href', expected);
+});
+
 it('keeps the selected quarterly chart in the return link and drops unrelated query parameters', () => {
   app.account = 'alice';
   app.path = '/quarterly-research/v2';
@@ -72,6 +95,11 @@ it.each([
   '/quarterly-research/v2?edition=2026Q2',
   '/quarterly-research/compare?edition=2026Q2',
   '/occupier-insights/v2',
+  '/quarterly-research/v3?edition=2026Q2',
+  '/quarterly-research/v3/history?edition=2026Q2',
+  '/quarterly-research/compare/readings?edition=2026Q2',
+  '/occupier-insights/v3',
+  '/occupier-insights/compare',
   '/research/ai/benchmark-cbd-vs-wangjing',
   '/research/submarkets?submarket=CBD',
 ])('从 %s 返回时保留筛选、期次、对照与展开项，只保留目录参数和实际点击区段', target => {

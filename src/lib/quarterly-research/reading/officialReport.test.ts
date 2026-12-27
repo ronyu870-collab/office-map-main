@@ -106,6 +106,27 @@ describe('正式季报的来源边界', () => {
     expect(report.macro.items[0].observationPeriod).toBe('2026Q1');
   });
 
+  it.each([
+    ['2026Q2', 44, 0, -11, 146],
+    ['2026Q3', 25, 17, -3, 151],
+  ] as const)('%s 分区净吸纳取当期原表，按区名保留零、负值和其他', async (edition, cbd, wangjing, yansha, total) => {
+    const { regionalAbsorption } = await buildOfficialReport(edition);
+    expect(regionalAbsorption).toMatchObject({ period: edition, unit: '千㎡' });
+    expect(regionalAbsorption.rows.map(row => row.area)).not.toContain('全市');
+    expect(regionalAbsorption.rows).toContainEqual({ area: 'CBD', value: cbd });
+    expect(regionalAbsorption.rows).toContainEqual({ area: '望京-酒仙桥', value: wangjing });
+    expect(regionalAbsorption.rows).toContainEqual({ area: '燕莎', value: yansha });
+    expect(regionalAbsorption.rows.reduce((sum, row) => sum + (row.value ?? 0), 0)).toBe(total);
+  });
+
+  it('缺项或重名的分区净吸纳不按位置或上期数代填', async () => {
+    await editQ3(({ report }) => {
+      report.demand_comparison = { q2: [['丽泽', 0], ['CBD', 2], ['CBD', 3]] };
+    });
+    const { regionalAbsorption } = await buildOfficialReport('2026Q3');
+    expect(regionalAbsorption.rows.filter(row => row.value !== null)).toEqual([{ area: '丽泽', value: 0 }]);
+  });
+
   it('Q3 对照 Q2 原报告，保留本季与累计指标，八区只按正式水平排名', async () => {
     const report = await buildOfficialReport('2026Q3');
     expect(report.cityComparison).toMatchObject({
