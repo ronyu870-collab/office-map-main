@@ -19,7 +19,7 @@ async function until(check, limit, message) {
 }
 
 // Called only from the freshly initialized, loopback-disabled replay cluster.
-export async function verifyAdminTransactions(socket, cron) {
+export async function verifyAdminTransactions(socket, cron, verifyBackup) {
   assert.match(socket, /^\/tmp\/colliers-replay-pg17-[a-zA-Z0-9]+$/);
   const options = { host: socket, port: 5432, database: 'postgres', user: 'postgres', ssl: false,
     password: 'synthetic-only', statement_timeout: 10000 };
@@ -91,7 +91,7 @@ export async function verifyAdminTransactions(socket, cron) {
     await verifyQuarterlyReview(setup, first, second, actor);
     await verifyBuildingAssignments(setup, first, second, actor, target);
 
-    await verifyManagedGrants(setup, cron);
+    await verifyManagedGrants(setup, cron, verifyBackup);
     if (cron) {
       assert.equal(await value(setup, `select count(*) from cron.job
         where jobname='close-expired-impersonations-v1' and active and schedule='* * * * *'`), '1');
@@ -108,8 +108,9 @@ export async function verifyAdminTransactions(socket, cron) {
 }
 
 // Run the checked-in blocks under restricted roles, independently of the
-// superuser replay. Catalog changes and synthetic ACLs always roll back.
-async function verifyManagedGrants(db, cron) {
+// superuser replay. The final grantor case commits the actual migration so
+// the independent backup connection can see both the fix and the residual ACL.
+async function verifyManagedGrants(db, cron, verifyBackup) {
   const sessions = readFileSync('supabase/migrations/20261227020100_true_impersonation_session_and_rls.sql','utf8');
   const permissions = readFileSync('supabase/migrations/20261227040100_backup_definer_permissions.sql','utf8');
   const schedule = sessions.match(/do \$schedule\$[\s\S]+?end \$schedule\$;/)[0];
@@ -177,10 +178,41 @@ async function verifyManagedGrants(db, cron) {
       await db.query(logGuard);
       assert.equal(await value(db,`select has_table_privilege('absent_backup','cron.job_run_details','DELETE')`),true);
     });
+    await db.query(`create role hosted_grantor;
+      grant usage on schema cron to hosted_grantor;
+      grant delete on cron.job_run_details to hosted_grantor with grant option;
+      set role hosted_grantor;
+      grant delete on cron.job_run_details to public, colliers_backup;
+      reset role;
+      grant execute on function private.ledger_source_v1(), private.pitch_personal_org(uuid,uuid) to public`);
+    const callable = () => value(db,`select count(*) from unnest(array[
+      'private.ledger_source_v1()'::regprocedure,'private.pitch_personal_org(uuid,uuid)'::regprocedure
+    ]) f where has_function_privilege('colliers_backup',f,'EXECUTE')`);
+    assert.equal(await callable(),'2');
+    messages.length = 0;
+    await db.query(permissions);
+    assert.equal(await callable(),'0');
+    assert.equal(await canDelete(),true);
+    for (const grantee of ['PUBLIC','colliers_backup']) {
+      assert.ok(messages.some(([level,text]) => level==='WARNING' && text.includes('hosted_grantor')
+        && text.includes(`REVOKE DELETE ON cron.job_run_details FROM ${grantee};`)),JSON.stringify(messages));
+    }
+    await assert.rejects(verifyBackup(),/BACKUP_ROLE_PRIVILEGES_REJECTED/);
+    await db.query(`set role hosted_grantor;
+      revoke delete on cron.job_run_details from public, colliers_backup;
+      reset role;
+      revoke delete on cron.job_run_details from hosted_grantor`);
+    await verifyBackup();
+    console.log('Verified third-party grants warn without rolling back both function ACLs; backup blocked until grantor cleanup');
     await check(`create role inherited_delete;
       grant delete on cron.job_run_details to inherited_delete;
       grant inherited_delete to colliers_backup`,
-    () => assert.rejects(db.query(logGuard),/colliers_backup.*DELETE/));
+    async () => {
+      await db.query(logGuard);
+      assert.equal(await canDelete(),true);
+      assert.ok(messages.some(([level,text]) => level==='WARNING' && text.includes('colliers_backup')
+        && text.includes('REVOKE DELETE ON cron.job_run_details FROM inherited_delete;')));
+    });
     console.log('Validated restricted scheduler, missing overload, 42501/42883 and owner-only log ACL recovery');
   } finally { db.off('notice',collect); }
 }

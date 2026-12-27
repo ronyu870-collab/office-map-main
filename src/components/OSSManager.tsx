@@ -64,6 +64,7 @@ type DirectoryRequest = {
 };
 
 const MAX_SIMULTANEOUS_UPLOADS = 2;
+const UPLOAD_RENEW_MS = 4 * 60_000;
 const MAX_UPLOAD_FILES = 100;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
@@ -139,13 +140,34 @@ function isLiveUploadPermit(permit?: UploadPermit): permit is UploadPermit {
   return !!permit && permit.expires_at > Date.now();
 }
 
-function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    if (signal.aborted) { reject(new Error('上传已取消')); return; }
-    const abort = () => xhr.abort();
+async function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void,
+  signal: AbortSignal, renew: () => Promise<boolean>, expiresAt: number): Promise<void> {
+  const lost = '上传位置无法继续保留，已停止传输，请刷新目录后重试。';
+  // Leave room for two heartbeats (including one transient failure) when
+  // a queued transfer starts late. Only the path lease is renewed.
+  if (expiresAt && expiresAt <= Date.now() + 2 * UPLOAD_RENEW_MS && !await renew()) throw new Error(lost);
+  if (expiresAt && expiresAt <= Date.now()) throw new Error('上传凭据已过期，请重试。');
+  if (signal.aborted) throw new Error('上传已取消');
+  const xhr = new XMLHttpRequest();
+  const abort = () => xhr.abort();
+  let active = true;
+  let renewing = false;
+  let misses = 0;
+  let timer: number | undefined;
+  return new Promise<void>((resolve, reject) => {
     signal.addEventListener('abort', abort, { once: true });
-    xhr.addEventListener('loadend', () => signal.removeEventListener('abort', abort), { once: true });
+    timer = window.setInterval(async () => {
+      if (!active || renewing) return;
+      renewing = true;
+      try {
+        if (await renew()) { misses = 0; return; }
+      } catch {
+        // The 12-minute lease tolerates a missed heartbeat. A definite
+        // rejection or two successive outages must stop the transfer.
+        if (++misses < 2) return;
+      } finally { renewing = false; }
+      if (active) { reject(new Error(lost)); abort(); }
+    }, UPLOAD_RENEW_MS);
     xhr.open('POST', host);
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
@@ -158,6 +180,10 @@ function uploadToOSS(host: string, formData: FormData, onProgress: (progress: nu
     xhr.addEventListener('error', () => reject(new Error('云端存储上传网络错误')));
     xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
     xhr.send(formData);
+  }).finally(() => {
+    active = false;
+    window.clearInterval(timer);
+    signal.removeEventListener('abort', abort);
   });
 }
 
@@ -504,6 +530,18 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
   };
 
+  const updateUploadLease = async (action: 'renew-upload' | 'release-upload', operationId: string) => {
+    const authorization = await listAuthorization();
+    if (!authorization) return false;
+    const response = await fetch('/api/oss?action=' + action, {
+      method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operation_id: operationId }), keepalive: action === 'release-upload',
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (response.status >= 500) throw new Error('暂时无法核对上传位置');
+    return response.ok && (await response.json()).status === 'success';
+  };
+
   const confirmTransfer = async (work: UploadWork) => {
     const authorization = await listAuthorization();
     if (!mounted.current || !authorization) throw new Error('登录身份已变化，请重新核对文件版本。');
@@ -515,6 +553,19 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     if (response.ok && result.status === 'success') return true;
     if (!work.transferred && result.code === 'OBJECT_ABSENT') return false;
     throw new Error(result.message || '版本尚未确认，可重试确认。');
+  };
+
+  const prepareUploads = async (jobs: UploadWork[]): Promise<UploadPermit> => {
+    const authorization = await listAuthorization();
+    if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
+    const response = await fetch('/api/oss?action=prepare-upload', {
+      method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version_evidence: 1, files: jobs.map(({file,prefix}) => ({file_name:prefix+file.name, size:file.size})) }),
+      cache: 'no-store',
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : result.message || '暂时无法开始上传。');
+    return result;
   };
 
   const runUploads = async (jobs: UploadWork[], skipped = 0) => {
@@ -543,34 +594,42 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
         pending.push(work);
       }
       if (pending.length) {
-        const authorization = await listAuthorization();
-        if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
-        // A failed transfer is retried one file at a time, after the server
-        // confirmed OBJECT_ABSENT above. Reuse the existing path reservation
-        // and expiry in this tab only, never request a competing signed upload.
-        let signature = pending.length === 1 ? pending[0].retry : undefined;
-        if (!isLiveUploadPermit(signature)) {
-          const response = await fetch('/api/oss?action=prepare-upload', {
-            method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ version_evidence: 1, files: pending.map(({ file, prefix }) => ({ file_name: prefix + file.name, size: file.size })) }), cache: 'no-store',
-          });
-          const result = await response.json().catch(() => ({}));
-          if (!response.ok || result.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : result.message || '暂时无法开始上传。');
-          signature = result as UploadPermit;
-        }
-        const batch = signature;
+        // Only retry a live permit after OBJECT_ABSENT was confirmed above.
+        const retry = pending.length === 1 ? pending[0].retry : undefined;
+        const initial = isLiveUploadPermit(retry) ? retry : await prepareUploads(pending);
+        // Queued files hold claims too, including cancellations during signing.
+        const queue = pending.map(work => {
+          const key = work.prefix + work.file.name;
+          const slot = { batch: initial, permit: initial.files?.find(item => item.file_name === key) };
+          const release = () => {
+            if (!work.transferred && slot.permit) {
+              void updateUploadLease('release-upload', slot.permit.operation_id).catch(() => undefined);
+            }
+          };
+          if (work.controller.signal.aborted) release();
+          else work.controller.signal.addEventListener('abort', release, { once: true });
+          return { work, key, slot, release };
+        });
         let next = 0;
         const uploadNext = async () => {
-          while (next < pending.length && mounted.current) {
-            const work = pending[next++];
-            const { id, controller, file, prefix } = work;
+          while (next < queue.length && mounted.current) {
+            const { work, key, slot, release } = queue[next++];
+            const { id, controller, file } = work;
             if (controller.signal.aborted) continue;
             try {
               const current = await listAuthorization();
               if (!current || !mounted.current) throw new Error('登录身份已变化，文件未上传。');
               if (controller.signal.aborted) continue;
-              const key = prefix + file.name;
-              const permit = batch.files?.find(item => item.file_name === key);
+              // Long transfers can outlive a queued file's policy. Only
+              // replace an unused permit, never one with an uncertain upload.
+              if (!work.receipt && slot.permit && slot.batch.expires_at && !isLiveUploadPermit(slot.batch)) {
+                if (!await updateUploadLease('release-upload', slot.permit.operation_id)) throw new Error('上传位置已变化，请刷新目录。');
+                if (controller.signal.aborted) continue;
+                slot.batch = await prepareUploads([work]);
+                slot.permit = slot.batch.files?.find(item => item.file_name === key);
+                if (controller.signal.aborted) { release(); continue; }
+              }
+              const { batch, permit } = slot;
               if (!permit) throw new Error('上传凭据缺失');
               const formData = new FormData();
               formData.append('key', key);
@@ -584,7 +643,8 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               work.receipt = permit.operation_id;
               updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
               if (isLiveUploadPermit(batch)) work.retry = { ...batch, files: [permit] };
-              await uploadToOSS(batch.host, formData, progress => updateUpload(id, { progress }), controller.signal);
+              await uploadToOSS(batch.host, formData, progress => updateUpload(id, { progress }), controller.signal,
+                () => updateUploadLease('renew-upload', permit.operation_id), batch.expires_at);
               work.transferred = true;
               work.retry = undefined;
               updateUpload(id, { status: 'confirming', progress: 100 });
@@ -600,7 +660,11 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             }
           }
         };
-        await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, pending.length) }, uploadNext));
+        try {
+          await Promise.all(Array.from({ length: Math.min(MAX_SIMULTANEOUS_UPLOADS, pending.length) }, uploadNext));
+        } finally {
+          for (const {work,release} of queue) work.controller.signal.removeEventListener('abort', release);
+        }
       }
       if (mounted.current) {
         const cancelled = jobs.filter(work => work.controller.signal.aborted).length;

@@ -221,7 +221,7 @@ async function replay(impersonation = false) {
       }
       if (!wasm) {
         const { verifyAdminTransactions } = await import('./admin-integration-pg17.mjs');
-        await verifyAdminTransactions(socket, cron);
+        await verifyAdminTransactions(socket, cron, () => preflight(socket, wasm));
       }
       return;
     }

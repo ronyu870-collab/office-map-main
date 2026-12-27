@@ -357,13 +357,15 @@ it('reuses the live path reservation only after a failed upload is confirmed abs
 
 it('rechecks the original receipt when an in-flight upload finishes during the expiry grace period', async () => {
   let prepared = 0, sends = 0, confirmed = 0;
+  const now = Date.now();
+  using clock = vi.spyOn(Date,'now').mockReturnValue(now);
   vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
     upload = new EventTarget(); open() {} abort() {}
-    send() { sends++; queueMicrotask(() => this.dispatchEvent(new Event('error'))); }
+    send() { sends++; clock.mockReturnValue(now+11*60_000); queueMicrotask(() => this.dispatchEvent(new Event('error'))); }
   });
   fetchMock.mockImplementation(async (url: string) => {
     if (url.includes('prepare-upload')) return ++prepared === 1
-      ? Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()-1,
+      ? Response.json({status:'success',host:'https://example.invalid',expires_at:now+10*60_000,
         files:[{file_name:'A.pdf',operation_id:'late-job'}]})
       : Response.json({status:'error',message:'同名文件仍在处理中'}, {status:409});
     if (url.includes('confirm-upload')) return ++confirmed === 1
@@ -383,9 +385,98 @@ it('rechecks the original receipt when an in-flight upload finishes during the e
   expect([prepared,confirmed,sends]).toEqual([2,2,1]);
 });
 
+it.each(['confirm','cancel','lost'])('renews a slow upload every four minutes and stops on %s',async end => {
+  const calls: string[] = [];
+  let finish: (() => void) | undefined;
+  let aborts = 0;
+  vi.stubGlobal('XMLHttpRequest',class extends EventTarget {
+    status=200; upload=new EventTarget(); open() {}
+    send(){ finish=()=>this.dispatchEvent(new Event('load')); }
+    abort(){ aborts++; this.dispatchEvent(new Event('abort')); }
+  });
+  fetchMock.mockImplementation(async (url:string,init:RequestInit)=>{
+    const action=new URL(url,'http://localhost').searchParams.get('action');
+    if (action==='prepare-upload') return Response.json({status:'success',host:'https://example.invalid',
+      expires_at:Date.now()+10*60_000,files:[{file_name:'slow.pdf',operation_id:'slow'}]});
+    if (action?.endsWith('-upload')) {
+      calls.push(action+'/'+JSON.parse(String(init.body)).operation_id);
+      if (end==='lost' && calls.length===4) return Response.json({status:'error'},{status:409});
+      return Response.json({status:'success'});
+    }
+    return response([folder]);
+  });
+  const view=render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','Date']});
+  const advance = async (minutes:number) => act(async()=>{ await vi.advanceTimersByTimeAsync(minutes*60_000); });
+  try {
+    await act(async()=>{fireEvent.change(view.container.querySelector('input[type=file]')!,
+      {target:{files:[new File(['test'],'slow.pdf')]}});});
+    expect(finish).toBeDefined();
+    await advance(3);
+    expect(calls).toEqual([]);
+    await advance(13);
+    const renewals=Array(4).fill('renew-upload/slow');
+    expect(calls).toEqual(renewals);
+    await act(async()=>{
+      if (end==='confirm') finish!();
+      if (end==='cancel') fireEvent.click(screen.getByRole('button',{name:'取消上传 slow.pdf'}));
+    });
+    await advance(12);
+    expect(calls).toEqual(end==='lost' ? renewals : [...renewals,end==='cancel' ? 'release-upload/slow' : 'confirm-upload/slow']);
+    expect(aborts).toBe(end==='confirm' ? 0 : 1);
+    if (end==='lost') expect(screen.getByText(/上传位置无法继续保留/)).toBeVisible();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([5,13])('protects a queued file after waiting %i minutes behind two slow uploads', async minutes => {
+  const transfers = new Map<string,EventTarget>();
+  const events: string[] = [];
+  vi.stubGlobal('XMLHttpRequest',class extends EventTarget {
+    status=200; upload=new EventTarget(); open() {} abort(){this.dispatchEvent(new Event('abort'));}
+    send(body: FormData) {
+      const id=String(body.get('x-oss-meta-operation-id'));
+      transfers.set(id,this);
+      events.push('send/'+id);
+    }
+  });
+  const names=['A.pdf','B.pdf','C.pdf'];
+  fetchMock.mockImplementation(async (url:string,init:RequestInit)=>{
+    if (url.includes('prepare-upload')) {
+      const files = JSON.parse(String(init.body)).files as {file_name:string}[];
+      return Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()+10*60_000,
+        files:files.map(({file_name})=>({file_name,operation_id:files.length===1?'fresh':file_name}))});
+    }
+    if (url.includes('-upload')) {
+      const id=JSON.parse(String(init.body)).operation_id;
+      events.push(new URL(url,'http://localhost').searchParams.get('action')+'/'+id);
+      return Response.json({status:'success'});
+    }
+    return response([folder]);
+  });
+  const view=render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','Date']});
+  try {
+    await act(async()=>{fireEvent.change(view.container.querySelector('input[type=file]')!,
+      {target:{files:names.map(name=>new File(['test'],name))}});});
+    await act(async()=>{await vi.advanceTimersByTimeAsync(minutes*60_000);});
+    expect([...transfers.keys()]).toEqual(['A.pdf','B.pdf']);
+    await act(async()=>{transfers.get('A.pdf')!.dispatchEvent(new Event('load'));});
+    expect(events.slice(-2)).toEqual(minutes===5
+      ? ['renew-upload/C.pdf','send/C.pdf'] : ['release-upload/C.pdf','send/fresh']);
+    await act(async()=>{
+      transfers.get('B.pdf')!.dispatchEvent(new Event('load'));
+      transfers.get(minutes===5?'C.pdf':'fresh')!.dispatchEvent(new Event('load'));
+    });
+    expect(screen.getAllByText('上传完成')).toHaveLength(3);
+  } finally {vi.useRealTimers();}
+});
+
 it('cancels queued and in-flight files individually and completes the other upload', async () => {
   const active = new Map<string, EventTarget>();
   const confirmations: string[] = [];
+  const releases: string[] = [];
   vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
     status = 200; upload = new EventTarget(); open() {}
     send(body: FormData) { active.set(String(body.get('key')), this); }
@@ -393,6 +484,7 @@ it('cancels queued and in-flight files individually and completes the other uplo
   });
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
     if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',files:['A.pdf','B.pdf','C.pdf'].map(name=>({file_name:name,operation_id:name}))});
+    if (url.includes('release-upload')) { releases.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
     if (url.includes('confirm-upload')) { confirmations.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
     return response([folder]);
   });
@@ -407,6 +499,7 @@ it('cancels queued and in-flight files individually and completes the other uplo
   expect(screen.getByText('已取消')).toBeVisible();
   expect(screen.getByText('已停止传输')).toBeVisible();
   expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
+  expect(releases.sort()).toEqual(['A.pdf','C.pdf']);
 });
 
 describe('资料库目录和文件安全', () => {

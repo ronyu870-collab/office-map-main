@@ -153,6 +153,7 @@ function isOssConflict(error: unknown) {
 const activePaths = new Set<string>();
 const RESERVATION_MS = 15 * 60_000;
 const UPLOAD_GRACE_MS = 2 * 60_000;
+const UPLOAD_LEASE_MS = 12 * 60_000;
 
 // Stop issuing writes before a pending receipt can age out. Leave a minute
 // for the last OSS request (seven-second SDK timeout) and clock skew.
@@ -173,24 +174,88 @@ function busyPath() {
   return NextResponse.json({ status: 'error', message: '同名文件或目录正在处理中，请稍后刷新目录。' }, { status: 409 });
 }
 
-// Each worker commits its pending audit receipt BEFORE looking for other
-// writers and BEFORE HEAD. Two overlapping workers cannot both observe an
-// empty set. Direct-upload receipts stay pending until confirm or policy
-// expiry plus a grace period for uploads already in flight. The time bound
-// also releases abandoned operations after a crash.
-async function verifyReservation(admin: SupabaseClient, keys: string[], reservation: string) {
-  const { data, error, count } = await admin.from('audit_operation_receipts')
-    .select('target_id,details', { count: 'exact' }).eq('target_table','oss_objects').eq('state','pending')
-    .gte('created_at', new Date(Date.now() - RESERVATION_MS).toISOString());
-  if (error || !data || data.length !== count || !data.some(row => row.details?.reservation === reservation)) {
-    return NextResponse.json({ status: 'error', message: '暂时无法核对目录中的其他操作，请刷新后重试。' }, { status: 503 });
-  }
+type UploadReceipt = {
+  id: string; actor_id: string; target_id: string;
+  details: { upload_expires_at: number; upload_lease_until?: number };
+};
+
+function uploadDeadline(receipt: UploadReceipt) {
+  return receipt.details.upload_lease_until ?? receipt.details.upload_expires_at + UPLOAD_GRACE_MS;
+}
+
+function reservationUnavailable() {
+  return NextResponse.json({ status:'error', message:'暂时无法核对目录中的其他操作，请刷新后重试。' }, {status:503});
+}
+
+// Changing the lease must never extend the signed OSS policy or change the
+// original audit timestamp. Zero releases only the path, not the evidence.
+// An explicit cancel wins over concurrent heartbeats. Expiry cleanup and
+// renewal must match the observed lease so neither can undo the other.
+async function setUploadLease(admin: SupabaseClient, receipt: UploadReceipt, until: number, cancel = false) {
+  const previous = receipt.details.upload_lease_until;
+  let query = admin.from('audit_operation_receipts')
+    .update({ details:{ ...receipt.details, upload_lease_until:until } })
+    .eq('id',receipt.id).eq('actor_id',receipt.actor_id).eq('action_type','OSS_UPLOAD').eq('state','pending');
+  if (!cancel) query = previous == null
+    ? query.is('details->>upload_lease_until',null)
+    : query.eq('details->>upload_lease_until',String(previous));
+  const { data, error } = await query.select('id').maybeSingle();
+  if (error) return reservationUnavailable();
+  if (!data) return busyPath();
+}
+
+async function checkExpiredUpload(admin: SupabaseClient, client: OSSClient, receipt: UploadReceipt) {
+  // An upload accepted before the policy expired may have just landed.
+  // Do not let a stale directory view move or remove that new object.
+  const exists = await objectExists(client, receipt.target_id).catch(() => null);
+  if (exists === null) return reservationUnavailable();
+  const changed = await setUploadLease(admin, receipt, 0);
+  if (changed) return changed;
+  if (exists) return NextResponse.json({
+    status:'error', message:'上传位置已有文件或版本已更新，请刷新目录核对。',
+  }, {status:409});
+}
+
+// Every worker commits its claim before checking for other writers and
+// before HEAD. In-flight uploads can outlive both the signed policy and the
+// 15-minute window used for ordinary operations. Include old uploads until
+// confirmation, cancellation or an explicit HEAD check releases the claim.
+async function verifyReservation(admin: SupabaseClient, client: OSSClient, keys: string[], reservation: string) {
+  const since = new Date(Date.now() - RESERVATION_MS).toISOString();
   const requested = keys.map(key => sanitizeAuditText(key)!);
-  for (const { target_id, details } of data) {
-    if (details?.reservation === reservation) continue;
-    if (typeof details?.upload_expires_at === 'number' && details.upload_expires_at + UPLOAD_GRACE_MS <= Date.now()) continue;
-    const occupied = [sanitizeAuditText(target_id), details?.targetPath];
-    if (occupied.some(path => typeof path === 'string' && requested.some(key => overlaps(key, path)))) return busyPath();
+  const expired: UploadReceipt[] = [];
+  let ownClaim = false;
+  let cursor: string | undefined;
+  // Pending uploads may span multiple PostgREST pages. A keyset cursor
+  // does not skip rows if another worker finishes an earlier receipt.
+  for (;;) {
+    const page = admin.from('audit_operation_receipts')
+      .select('id,actor_id,action_type,target_id,details', {count:'exact'}).eq('target_table','oss_objects').eq('state','pending')
+      .or(`created_at.gte.${since},details->>upload_lease_until.gt.0,and(details->>upload_lease_until.is.null,details->>upload_expires_at.gt.0)`)
+      .order('id').limit(250);
+    if (cursor) page.gt('id',cursor);
+    const {data,error,count} = await page;
+    if (error || !data || count == null) return reservationUnavailable();
+    for (const row of data) {
+      const { target_id, details } = row;
+      if (details?.reservation === reservation) { ownClaim = true; continue; }
+      const occupied = [sanitizeAuditText(target_id), details?.targetPath];
+      if (!occupied.some(path => typeof path === 'string' && requested.some(key => overlaps(key, path)))) continue;
+      if (row.action_type !== 'OSS_UPLOAD' || typeof details?.upload_expires_at !== 'number') return busyPath();
+      const until = uploadDeadline(row);
+      if (until === 0) continue;
+      if (until > Date.now()) return busyPath();
+      expired.push(row);
+    }
+    if (data.length === count) break;
+    const last = data.at(-1)?.id;
+    if (!last || (cursor && last <= cursor)) return reservationUnavailable();
+    cursor = last;
+  }
+  if (!ownClaim) return reservationUnavailable();
+  for (const row of expired) {
+    const blocked = await checkExpiredUpload(admin, client, row);
+    if (blocked) return blocked;
   }
 }
 
@@ -641,7 +706,7 @@ export async function POST(request: Request) {
       if(error)return NextResponse.json({status:'error',message:'上传凭据暂时无法保存，请稍后重试'},{status:503});
       let signed = false;
       try {
-        const blocked = await verifyReservation(verified.admin, keys, reservation);
+        const blocked = await verifyReservation(verified.admin, client, keys, reservation);
         if (blocked) return blocked;
         for (let i = 0; i < keys.length; i += 8) {
           const exists = await Promise.all(keys.slice(i, i + 8).map(key => objectExists(client, key))).catch(() => null);
@@ -672,11 +737,28 @@ export async function POST(request: Request) {
         })));
       }
     }
-    if (action === 'confirm-upload') {
+    if (action === 'confirm-upload' || action === 'renew-upload' || action === 'release-upload') {
       const parsed=z.object({operation_id:z.uuid()}).safeParse(body);
       if(!parsed.success)return NextResponse.json({status:'error',message:'上传凭据无效'},{status:400});
       const {data:receipt,error}=await verified.admin.from('audit_operation_receipts').select('id,actor_id,action_type,target_id,details,state,created_at').eq('id',parsed.data.operation_id).eq('actor_id',verified.user.id).eq('action_type','OSS_UPLOAD').maybeSingle();
-      if(error||!receipt)return NextResponse.json({status:'error',message:'上传凭据不存在'},{status:404});
+      if (error) return reservationUnavailable();
+      if (!receipt) return NextResponse.json({status:'error',message:'上传凭据不存在'},{status:404});
+      if (action !== 'confirm-upload') {
+        const cancel = action === 'release-upload';
+        if (receipt.state !== 'pending' || uploadDeadline(receipt) === 0) {
+          return cancel ? NextResponse.json({status:'success'}) : busyPath();
+        }
+        if (typeof receipt.details.upload_expires_at !== 'number' || !receipt.details.reservation) return busyPath();
+        const now = Date.now();
+        if (uploadDeadline(receipt) <= now) {
+          const blocked = await checkExpiredUpload(verified.admin, client, receipt);
+          if (blocked) return blocked;
+          return cancel ? NextResponse.json({status:'success'}) : busyPath();
+        }
+        const until = cancel ? 0 : Math.max(uploadDeadline(receipt), now + UPLOAD_LEASE_MS);
+        const changed = await setUploadLease(verified.admin, receipt, until, cancel);
+        return changed ?? NextResponse.json({status:'success'});
+      }
       if(receipt.state==='success')return NextResponse.json({status:'success'});
       if(receipt.state!=='pending')return NextResponse.json({status:'error',message:'上传凭据已关闭'},{status:409});
       const head=await client.head(receipt.target_id).catch((error: { status?: number; code?: string }) => {
@@ -706,7 +788,7 @@ export async function POST(request: Request) {
     return await withCriticalAudit(verified.admin, {user_id:verified.user.id,action_type:mutationAction,module:'oss',target_table:'oss_objects',
       target_id:typeof target==='string'?target.slice(0,1023):undefined,
       details:{request_mode:requestMode, reservation, targetPath}}, 'oss/'+action, async recordResult => {
-    const blocked = await verifyReservation(verified.admin, keys, reservation);
+    const blocked = await verifyReservation(verified.admin, client, keys, reservation);
     if (blocked) return blocked;
     if (action === 'create-folder') {
       if (!validObjectKey(folder)) return NextResponse.json({ status: 'error', message: '请填写有效的文件夹名称。' }, { status: 400 });

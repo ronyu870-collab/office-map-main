@@ -2,14 +2,49 @@ import { beforeEach,expect,it,vi } from 'vitest';
 const f=vi.hoisted(()=>({role:'admin',impersonating:false,intentFail:false,queryFail:false,head:vi.fn(),put:vi.fn(),remove:vi.fn(),list:vi.fn(),copy:vi.fn(),deleteMulti:vi.fn(),complete:vi.fn(),receipts:[] as Record<string,unknown>[],filters:[] as unknown[][]}));
 vi.mock('ali-oss',()=>({default:class{options={bucket:'fixture',region:'fixture'};head=f.head;put=f.put;delete=f.remove;list=f.list;copy=f.copy;deleteMulti=f.deleteMulti;}}));
 vi.mock('@/src/lib/server/impersonationAuth',()=>({resolveEffectiveRequestIdentity:async()=>({identity:{caller:{id:'verified'},effectiveRole:f.role,isImpersonating:f.impersonating}})}));
-vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>({
- insert:async(value:Record<string,unknown>|Record<string,unknown>[])=>{f.receipts.push(...(Array.isArray(value)?value:[value]));return {error:f.intentFail?{code:'offline'}:null};},
- select(){return this;},eq(...args:unknown[]){f.filters.push(args);return this;},maybeSingle:async()=>({data:f.receipts[0],error:null}),
- gte:async()=> {
-   const data = f.receipts.filter(row => row.state === 'pending' || !row.state);
-   return { data, count:data.length, error:f.queryFail ? {message:'offline'} : null };
- },
-}),rpc:f.complete})}));
+vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>{
+  const conditions: [string, unknown][] = [];
+  let patch: Record<string,unknown> | undefined;
+  let cursor = '', filter = '', limit = 250;
+  return {
+    insert:async (value:Record<string,unknown>|Record<string,unknown>[])=>{
+      for (const row of Array.isArray(value) ? value : [value]) {
+        f.receipts.push({state:'pending',created_at:new Date(Date.now()).toISOString(),...row});
+      }
+      return {error:f.intentFail?{code:'offline'}:null};
+    },
+    select(){return this;},
+    eq(key:string, value:unknown){f.filters.push([key,value]);conditions.push([key,value]);return this;},
+    is(key:string, value:unknown){return this.eq(key,value);},
+    update(value:Record<string,unknown>){ patch=value;return this; },
+    async maybeSingle(){
+      const row = f.receipts.find(item => conditions.every(([key,value]) => {
+        if (key === 'details->>upload_lease_until') {
+          const until = (item.details as Record<string,unknown>).upload_lease_until;
+          return (until == null ? null : String(until)) === value;
+        }
+        return item[key] === value;
+      }));
+      if (patch && row) Object.assign(row,patch);
+      return {data:row ? structuredClone(row) : null,error:null};
+    },
+    or(value:string) { filter=value;return this; },
+    order(){return this;},
+    limit(value:number){limit=value;return this;},
+    gt(key:string,id:string){ f.filters.push([key,'gt',id]);cursor=id;return this; },
+    then(resolve:(result:unknown)=>void) {
+      const since = filter.match(/created_at\.gte\.([^,]+)/)?.[1] ?? '';
+      const data = f.receipts.filter(row => {
+        const details = row.details as Record<string,unknown>;
+        return (!cursor || String(row.id)>cursor) && (row.state === 'pending' || !row.state) && (!row.created_at || String(row.created_at) >= since
+          || (filter.includes('upload_lease_until.gt.0') && Number(details.upload_lease_until) > 0)
+          || (filter.includes('upload_expires_at.gt.0') && details.upload_lease_until == null && Number(details.upload_expires_at) > 0));
+      });
+      data.sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+      resolve({ data:structuredClone(data.slice(0,limit)), count:data.length, error:f.queryFail ? {message:'offline'} : null });
+    },
+  };
+},rpc:f.complete})}));
 import { POST } from '../route';
 const request=(action:string,body:unknown={})=>new Request('http://localhost/api/oss?action='+action,{method:'POST',headers:{authorization:'Bearer synthetic'},body:JSON.stringify(body)});
 beforeEach(()=>{
@@ -316,6 +351,121 @@ it('covers direct uploads between signing and confirmation, across workers and f
   expect((await move()).status).toBe(409); // A transfer may have begun just before expiry.
   Object.assign(f.receipts[0].details as object, { upload_expires_at:Date.now()-3*60_000 });
   expect((await move()).status).toBe(200);
+});
+
+const lease = (id: unknown, action = 'renew-upload') => POST(request(action, {operation_id:id}));
+it('keeps a slow direct upload reserved across workers past 12 minutes and the 15-minute receipt window', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date,'now').mockReturnValue(now);
+  try {
+    fakeBucket({[oldPath]:'original'});
+    const permit = await (await upload(newPath)).json();
+    const id = permit.files[0].operation_id;
+    const created = f.receipts[0].created_at;
+    const tick = (minutes:number) => clock.mockReturnValue(now + minutes*60_000);
+    for (const minute of [4,8,12,16,20]) {
+      tick(minute);
+      expect((await lease(id)).status).toBe(200);
+      if (minute >= 12) {
+        tick(minute+1);
+        expect((await move()).status).toBe(409);
+        expect((await move('资料/','报告/')).status).toBe(409);
+        expect((await upload(newPath)).status).toBe(409);
+      }
+    }
+    expect(f.copy).not.toHaveBeenCalled();
+    expect(f.receipts[0]).toMatchObject({created_at:created,details:{upload_expires_at:permit.expires_at}});
+    expect(f.complete).not.toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_id:id}));
+    expect((await lease(id,'release-upload')).status).toBe(200);
+    expect((await lease(id)).status).toBe(409);
+    expect((await move()).status).toBe(200);
+  } finally {clock.mockRestore();}
+});
+
+it('does not renew, release or grant storage rights for an unrelated actor or a completed receipt',async()=>{
+  fakeBucket({});
+  const id = (await (await upload(newPath)).json()).files[0].operation_id;
+  expect((await lease('invalid')).status).toBe(400);
+  const row=f.receipts[0];
+  row.actor_id='another';
+  for(const action of ['renew-upload','release-upload']) expect((await lease(id,action)).status).toBe(404);
+  row.actor_id='verified';
+  f.impersonating=true;
+  expect((await lease(id)).status).toBe(403);
+  f.impersonating=false;
+  row.state='success';
+  expect((await lease(id)).status).toBe(409);
+  expect(row.details).not.toHaveProperty('upload_lease_until');
+});
+
+it('rechecks storage before rejecting an expired renewal and cannot resurrect a released path',async()=>{
+  fakeBucket({[oldPath]:'source'});
+  const id = (await (await upload(newPath)).json()).files[0].operation_id;
+  using clock = vi.spyOn(Date,'now');
+  clock.mockReturnValue(Date.now()+13*60_000);
+  f.head.mockClear();
+  expect((await lease(id)).status).toBe(409);
+  expect(f.head).toHaveBeenCalledExactlyOnceWith(newPath);
+  expect(f.receipts[0].details).toMatchObject({upload_lease_until:0});
+  expect((await lease(id)).status).toBe(409);
+  expect((await move()).status).toBe(200);
+});
+
+it('checks an expired upload before a source move and refuses a late object, an uncertain HEAD or a late heartbeat',async()=>{
+  const versions = fakeBucket({});
+  const id = (await (await upload(oldPath)).json()).files[0].operation_id;
+  const now = Date.now();
+  const clock = vi.spyOn(Date,'now').mockReturnValue(now + 4*60_000);
+  try {
+    expect((await lease(id)).status).toBe(200);
+    clock.mockReturnValue(now + 32*60_000);
+    f.head.mockClear().mockRejectedValueOnce({status:503});
+    expect((await move()).status).toBe(503);
+    expect(f.head).toHaveBeenCalledExactlyOnceWith(oldPath);
+    versions.set(oldPath,'newly-arrived');
+    const conflict = await move();
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({message:expect.stringContaining('刷新')});
+    expect(f.copy).not.toHaveBeenCalled();
+    expect(f.remove).not.toHaveBeenCalled();
+    expect((await lease(id)).status).toBe(409);
+    expect((await move()).status).toBe(200);
+  } finally {clock.mockRestore();}
+});
+
+it('checks an orphaned upload with HEAD and does not drop a concurrently extended lease',async()=>{
+  fakeBucket({[oldPath]:'original'});
+  const id = (await (await upload(newPath)).json()).files[0].operation_id;
+  const now = Date.now();
+  const clock = vi.spyOn(Date,'now').mockReturnValue(now + 18*60_000);
+  try {
+    f.head.mockImplementationOnce(async () => {
+      Object.assign(f.receipts[0].details as object,{upload_lease_until:Date.now()+600_000});
+      throw missing;
+    });
+    expect((await move()).status).toBe(409);
+    expect(f.copy).not.toHaveBeenCalled();
+    expect(f.receipts[0].details).toMatchObject({upload_lease_until:Date.now()+600_000});
+    clock.mockReturnValue(now+40*60_000);
+    f.head.mockClear();
+    expect((await move()).status).toBe(200);
+    expect(f.head.mock.calls.slice(0,2)).toEqual([[newPath],[newPath]]);
+    expect((await lease(id)).status).toBe(409);
+  } finally {clock.mockRestore();}
+});
+
+it('checks later pages of live leases without blocking unrelated paths on old receipts',async()=>{
+  fakeBucket({[oldPath]:'source'});
+  for(let i=0;i<260;i++) f.receipts.push({
+    id:`00000000-0000-4000-8000-${String(i).padStart(12,'0')}`,action_type:'OSS_UPLOAD',state:'pending',
+    target_id:`其他/${i}`,details:{upload_expires_at:Date.now()-60*60_000},
+  });
+  f.receipts.push({id:'ffffffff-ffff-4fff-8fff-ffffffffffff',action_type:'OSS_UPLOAD',state:'pending',
+    target_id:newPath,details:{upload_expires_at:Date.now()+60_000}});
+  expect((await move()).status).toBe(409);
+  expect(f.filters).toContainEqual(['id','gt',expect.any(String)]);
+  expect(f.head).not.toHaveBeenCalled();
+  expect((await upload('其他/安全.pdf')).status).toBe(200);
 });
 
 it('blocks an upload into a pending directory move on a different worker even before the first object exists',async()=>{

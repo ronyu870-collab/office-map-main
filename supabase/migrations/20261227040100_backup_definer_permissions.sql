@@ -38,7 +38,8 @@ do $cron_log$
 declare
   backup_id oid := to_regrole('colliers_backup');
   log_id oid;
-  guidance constant text := '请在 Supabase 托管控制台 SQL Editor 中由 pg_cron 所有者执行 REVOKE DELETE ON cron.job_run_details FROM PUBLIC, colliers_backup; 核查继承授权并重新运行备份权限预检，通过前暂停备份。';
+  reason text := '撤权后仍存在其他授权';
+  commands text;
 begin
   if backup_id is null then return; end if;
   select c.oid into log_id from pg_class c
@@ -48,19 +49,29 @@ begin
     join pg_extension e on e.oid=d.refobjid
     where e.extname='pg_cron' and n.nspname='cron' and c.relname='job_run_details';
   if log_id is null or not has_table_privilege(backup_id,log_id,'DELETE') then return; end if;
-  if not has_table_privilege(current_user,log_id,'DELETE WITH GRANT OPTION') then
-    raise warning '当前角色无权撤销 colliers_backup 对 cron.job_run_details 的 DELETE 权限。%', guidance;
-    return;
+  if has_table_privilege(current_user,log_id,'DELETE WITH GRANT OPTION') then
+    begin
+      revoke delete on cron.job_run_details from public, colliers_backup;
+    exception when insufficient_privilege or dependent_objects_still_exist then
+      reason := '托管扩展或下游授权限制了撤权';
+    end;
+  else
+    reason := '当前角色无权撤销该授权';
   end if;
-  begin
-    revoke delete on cron.job_run_details from public, colliers_backup;
-  exception when insufficient_privilege then
-    raise warning '托管扩展限制了撤权，colliers_backup 仍可能拥有 DELETE 权限。%', guidance;
-    return;
-  end;
-  if has_table_privilege(backup_id,log_id,'DELETE') then
-    raise exception 'colliers_backup 仍拥有 cron.job_run_details 的 DELETE 权限。%', guidance;
-  end if;
+  if not has_table_privilege(backup_id,log_id,'DELETE') then return; end if;
+
+  -- REVOKE only removes grants made by the issuing grantor. Report each
+  -- remaining source, without rolling back the two strict definer fixes.
+  select string_agg(format('请由授权方 %I 执行 REVOKE DELETE ON cron.job_run_details FROM %s;',
+           pg_get_userbyid(a.grantor),
+           case when a.grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(a.grantee)) end),
+           ' ' order by a.grantor,a.grantee)
+    into commands
+    from pg_class c cross join lateral aclexplode(c.relacl) a
+    where c.oid=log_id and a.privilege_type='DELETE'
+      and (a.grantee=0 or a.grantee=backup_id or pg_has_role(backup_id,nullif(a.grantee,0::oid),'USAGE'));
+  raise warning 'colliers_backup 仍拥有 cron.job_run_details 的 DELETE 权限（%）。请在 Supabase 托管控制台 SQL Editor 核对授权。% 检查继承授权并重新运行备份权限预检，通过前暂停备份。',
+    reason,coalesce(commands,'请联系托管方核查表所有权和继承权限。');
 end $cron_log$;
 
 commit;
