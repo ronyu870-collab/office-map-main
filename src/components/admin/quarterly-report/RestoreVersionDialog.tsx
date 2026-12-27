@@ -3,12 +3,15 @@
 import * as React from 'react';
 import { AlertCircle, CheckCircle2, History, RotateCcw } from 'lucide-react';
 import { Button, Dialog } from '@/src/components/ui';
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError';
+import { formatArea } from '@/src/app/update/quarterlyArea';
 import { snapshotLabel, type Period } from './model';
 import {
   commitRestoreVersion,
   defaultRestoreReason,
   diffSubmissionVersions,
   loadBuildingVersionHistory,
+  previewRestore,
   type BuildingVersionHistoryBundle,
   type VersionEntityKind,
   type VersionSubmissionRow,
@@ -89,10 +92,10 @@ export function RestoreVersionDialog({
 
   const latest = bundle?.versions[0] ?? null;
   const isTargetAlreadyLatest = Boolean(latest && selectedTarget && String(latest.id) === String(selectedTarget.id));
-  const diffs = React.useMemo(
-    () => (latest && selectedTarget && !isTargetAlreadyLatest ? diffSubmissionVersions(latest, selectedTarget) : []),
-    [latest, selectedTarget, isTargetAlreadyLatest],
-  );
+  const preview = bundle && selectedTarget && !isTargetAlreadyLatest
+    ? previewRestore(bundle.kind, selectedTarget, bundle.masterArea) : null;
+  const diffs = latest && preview && !preview.error ? diffSubmissionVersions(latest, preview.row) : [];
+  const rateLabel = (row: VersionSubmissionRow) => row.vacancy_rate == null ? '—' : row.vacancy_rate + '%';
 
   const selectVersion = (row: VersionSubmissionRow) => {
     setSubmitError('');
@@ -113,7 +116,8 @@ export function RestoreVersionDialog({
         tab: bundle.tab,
         period,
         targetRow: selectedTarget,
-        latestRowId: latest.id,
+        latest,
+        masterArea: bundle.masterArea,
         reason,
         actorId,
       });
@@ -122,9 +126,11 @@ export function RestoreVersionDialog({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '恢复失败，请重试。';
       setSubmitError(
-        msg.includes('quarterly_override_conflict')
-          ? '期间有他人提交了更新的版本，请关闭弹窗刷新列表后再试。'
-          : msg,
+        isMasterAreaChanged(err) || (err instanceof Error && isMasterAreaChanged(err.cause))
+          ? '主档面积已变化，请重新打开历史版本，核对面积和空置率后再恢复。'
+          : msg.includes('quarterly_override_conflict')
+            ? '期间有他人提交了更新的版本，请关闭弹窗刷新列表后再试。'
+            : msg,
       );
     } finally {
       setSubmitting(false);
@@ -190,6 +196,15 @@ export function RestoreVersionDialog({
             </div>
           </div>
 
+          {isOpenPeriod && preview && !preview.error && bundle.kind === 'stock' && (
+            <div className="space-y-1 rounded-lg bg-blue-50 px-3 py-2 text-sm tabular-nums text-slate-800">
+              <p className="font-medium">{bundle.masterArea ? '按当前主档面积恢复' : '主档面积无效，沿用历史记录'}（历史值 → 恢复后）</p>
+              <p>总面积　{formatArea(selectedTarget.total_area)} ㎡ → {formatArea(preview.row.total_area)} ㎡</p>
+              <p>空置率　{rateLabel(selectedTarget)} → {rateLabel(preview.row)}</p>
+              {preview.row.vacancy_rate == null && selectedTarget.vacancy_rate != null && <p>历史记录缺少空置面积，无法重算，恢复后空置率留空。</p>}
+            </div>
+          )}
+
           {!isOpenPeriod ? (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
               当前查看的 {period.year} Q{period.quarter} 已不是开放填报季度，仅可浏览历史版本，不支持恢复写入。
@@ -199,10 +214,12 @@ export function RestoreVersionDialog({
               <CheckCircle2 size={16} className="shrink-0" aria-hidden="true" />
               <span>该版本已是当前最新生效记录，无需恢复。</span>
             </div>
+          ) : preview?.error ? (
+            <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-rose-800">{preview.error}</p>
           ) : diffs.length === 0 ? (
             <div className="rounded-lg border border-slate-200 bg-white px-4 py-6 text-center text-slate-600">
               <p className="font-medium text-slate-800">字段内容与当前最新版本完全一致</p>
-              <p className="mt-1 text-xs text-slate-500">该历史版本的各项数值、业主、物业与备注与当前最新提交相同，无需重复恢复。</p>
+              <p className="mt-1 text-xs text-slate-500">无需重复恢复。</p>
             </div>
           ) : (
             <>
@@ -280,7 +297,8 @@ export function RestoreVersionDialog({
             {bundle.versions.map((ver, index) => {
               const isLatest = index === 0;
               const isAdmin = ver.submission_source === 'admin_override';
-              const versionDiffCount = !isLatest && latest ? diffSubmissionVersions(latest, ver).length : 0;
+              const result = previewRestore(bundle.kind, ver, bundle.masterArea);
+              const unchanged = latest != null && !result.error && diffSubmissionVersions(latest, result.row).length === 0;
               return (
                 <div
                   key={String(ver.id)}
@@ -310,12 +328,12 @@ export function RestoreVersionDialog({
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={versionDiffCount === 0}
+                        disabled={unchanged}
                         onClick={() => selectVersion(ver)}
                         className="gap-1"
                       >
                         <RotateCcw size={13} aria-hidden="true" />
-                        {versionDiffCount === 0 ? '与当前一致' : '恢复此版本'}
+                        {unchanged ? '与当前一致' : '恢复此版本'}
                       </Button>
                     ) : null}
                   </div>

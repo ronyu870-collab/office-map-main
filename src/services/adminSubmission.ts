@@ -1,3 +1,4 @@
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError'
 import { getSessionFast } from '@/src/services/Auth'
 import { withImpersonationHeaders } from './impersonationHeaders'
 
@@ -11,6 +12,11 @@ export async function adminSubmission<T>(path:string,body?:unknown,actorId?:stri
     body:body?JSON.stringify(body):undefined,
   })
   const result=await response.json()
-  if (!response.ok) throw new Error(result.error || '操作未确认，请刷新核对。')
+  if (!response.ok) {
+    const error = new Error(result.error || '操作未确认，请刷新核对。')
+    const rejection = { code: result.code, message: result.reason }
+    if (isMasterAreaChanged(rejection)) throw Object.assign(error, { cause: rejection })
+    throw error
+  }
   return result
 }

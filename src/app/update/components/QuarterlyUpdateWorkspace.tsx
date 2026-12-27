@@ -17,6 +17,8 @@ import { supabase } from '@/src/services/supabaseClient';
 import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
 import { logAction } from '@/src/utils/audit';
 import { canWriteBusinessData } from '@/src/utils/accessControl';
+import { changedMasterAreas, formatArea, resolveStockArea, validArea } from '../quarterlyArea';
+import { readSubmissionAreas } from '../readAssignedBuildings';
 import { useAssignedBuildings } from './useAssignedBuildings';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { handleDataFetchError } from '@/src/utils/errorHandler';
@@ -49,9 +51,14 @@ import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, t
 import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
 import { readQuarterlyPages } from '../quarterlyReadPages';
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError';
 import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt } from '../quarterlySubmissionAttempt';
 import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
+
+function hasDraftContent(row: QuarterlyDraftRow) {
+  return Object.entries(row).some(([field, value]) => !field.startsWith('__') && value !== '' && value != null);
+}
 
 const TAB_LABELS = {
   GradeA: '甲级',
@@ -290,6 +297,7 @@ export function QuarterlyUpdateWorkspace() {
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
   const [showIncompleteDialog, setShowIncompleteDialog] = React.useState(false);
+  const [areaReview, setAreaReview] = React.useState<{ scope: string; before: Map<string, number>; checkCompleteness: boolean } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [completionNotice, setCompletionNotice] = React.useState<CompletionNotice | null>(null);
@@ -381,21 +389,14 @@ export function QuarterlyUpdateWorkspace() {
           copy['上季度净有效租金'] = reference.net_effective_rent;
           copy['上季度空置面积'] = reference.vacant_area;
           copy['上季度空置率'] = reference.vacancy_rate;
-          copy['总面积'] = reference.total_area;
         }
         copy['写字楼名称'] = building.name;
         copy['子市场'] = building.submarket;
         copy['业主'] = building.owner ?? building.landlord ?? '';
         copy['物业'] = building.property_management ?? '';
-        if (!copy['总面积']) {
-          const catalogArea = Number(building.total_area);
-          const area = catalogArea > 0 ? building.total_area : history.find((metric: any) => (
-            Number(metric.total_area) > 0 && (
-              metric.record_year < lastYear || (metric.record_year === lastYear && metric.record_quarter < lastQuarter)
-            )
-          ))?.total_area;
-          copy['总面积'] = area ?? 0;
-        }
+        const area = resolveStockArea(building.total_area, history, lastYear, lastQuarter);
+        copy['总面积'] = area.totalArea;
+        copy._differentPreviousArea = area.differentPreviousArea;
         copy._category = categoryForGrade(building.grade);
         return copy;
       });
@@ -414,6 +415,18 @@ export function QuarterlyUpdateWorkspace() {
     }
     return result.sort(baselineComparator(orders));
   }, [orders, protectedBuildings, assignedBuildingIds, metricsMap, futureSupplyAssignments, futureSupplyData, lastYear, lastQuarter, comparisonPeriods]);
+
+  // A reconnect can refresh the display cache while a draft is open. Keep
+  // the first visible master until the user reviews a change for that row.
+  const openedAreas = React.useRef(new Map<string, number>());
+  React.useEffect(() => {
+    if (!scopeReady || !periodReady || referencePending || allMode) return;
+    for (const row of myBuildings) {
+      if (!row._isFutureSupply && !openedAreas.current.has(row.id)) {
+        openedAreas.current.set(row.id, validArea(row.total_area));
+      }
+    }
+  }, [myBuildings, scopeReady, periodReady, referencePending, allMode]);
 
   const targetId = searchParams.get('buildingId');
   const targetKind = searchParams.get('kind');
@@ -449,6 +462,8 @@ export function QuarterlyUpdateWorkspace() {
     setShowPeriodLag(false);
     setSubmitError(null);
     setShowRecovery(false);
+    openedAreas.current.clear();
+    setAreaReview(null);
     setShowIncompleteDialog(false);
     setReady(true);
 
@@ -761,10 +776,23 @@ export function QuarterlyUpdateWorkspace() {
     return draftStore.flush();
   }, [periodMismatch, allMode, conflictPending, overrideScanPending, formalWriteBlocked, draftStore, draftUserId, editingAcknowledged, isDraftOperator, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
 
+  const reconnectScope = React.useRef<typeof draftStores | null>(null);
   React.useEffect(() => {
-    if (!scopeReady || !periodReady || periodMismatch || allMode || referencePending || formalWriteBlocked || conflictPending
+    if (!scopeReady || !periodReady || periodMismatch || allMode || referencePending || conflictPending
       || overrideScanPending || !editingAcknowledged || !draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return;
     const scopeStores = Object.values(draftStores);
+    if (formalWriteBlocked) {
+      // Reconnect may restart verification, but only the verified effect can flush.
+      const verifyOnReconnect = () => {
+        if (!isDraftOperator(draftUserId) || navigator.onLine === false) return;
+        if (!scopeStores.some(store => (store === draftStore || queuedDraftSaves.current.has(store))
+          && (store.getSnapshot().dirty || store.getSnapshot().error))) return;
+        reconnectScope.current = draftStores;
+        if (formalError) setFormalRefresh(value => value + 1);
+      };
+      window.addEventListener('online', verifyOnReconnect);
+      return () => window.removeEventListener('online', verifyOnReconnect);
+    }
     const nextAttempt = new Map<QuarterlyDraftStore, number>();
     let ticks = 0;
     let stopped = false;
@@ -802,12 +830,16 @@ export function QuarterlyUpdateWorkspace() {
         }
       }));
     };
+    if (reconnectScope.current === draftStores) {
+      reconnectScope.current = null;
+      void retry(true);
+    }
     // Stable cadence: typing must not keep postponing autosave indefinitely.
     const timer = window.setInterval(() => { if (++ticks >= 2) void retry(); }, 1_000);
     const online = () => { void retry(true); };
     window.addEventListener('online', online);
     return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', online); };
-  }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
+  }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalError, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
 
   React.useEffect(() => {
     const hasUnsaved = () => Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving);
@@ -841,9 +873,11 @@ export function QuarterlyUpdateWorkspace() {
     } finally { tabSwitchLock.current = false; }
   };
 
-  const updateRegularField = (buildingId: string, field: string, value: string) => {
+  const updateRegularField = (building: typeof filteredBuildings[number], field: string, value: string) => {
     if (readOnly || submissionLock.current) return;
-    draftStore.edit('regular', buildingId, field, value);
+    const fallback = field === 'qOwner' ? getVal(building, ['业主', 'Landlord'])
+      : field === 'qPropMan' ? getVal(building, ['物业', '物业公司', 'Property Management']) : '';
+    draftStore.edit('regular', building.id, field, value, undefined, String(fallback || ''));
     setCompletionNotice(null);
   };
   const updateFutureField = (futureSupplyId: string, legacyAssignmentId: string, field: string, value: string) => {
@@ -933,7 +967,10 @@ export function QuarterlyUpdateWorkspace() {
     const rows = legacyReference.payload[kind];
     const row = rows[building.id] ?? (building._isFutureSupply ? rows[building._assignmentId] : undefined);
     if (!row) return [];
-    historicalPayload[kind][building.id] = row;
+    const restored = { ...row };
+    delete restored.__ownerBeforeEdit;
+    delete restored.__pmBeforeEdit;
+    historicalPayload[kind][building.id] = restored;
     return [{ building, row }];
   }) : [];
   const mobileSelectionScope = JSON.stringify([mobileScope, targetKey]);
@@ -956,11 +993,23 @@ export function QuarterlyUpdateWorkspace() {
   const totalAreaFor = (building: any) => building._isFutureSupply
     ? safeNum(building.total_area)
     : referencePending ? 0 : safeNum(getVal(building, ['总面积', 'Total Area']));
+  const areaLabel = (building: { _differentPreviousArea?: number | null }, mobile = false) => {
+    if (rowNeedsReference(building)) return '确认中';
+    const total = totalAreaFor(building);
+    if (!total) return '未知';
+    if (!building._differentPreviousArea) return formatArea(total) + (mobile ? ' ㎡' : '');
+    return <>
+      <span className="whitespace-nowrap text-zinc-800">主档 {formatArea(total)} ㎡</span>
+      <span className="block whitespace-nowrap text-[13px] text-amber-800">上季 {formatArea(building._differentPreviousArea)} ㎡</span>
+    </>;
+  };
+  const reviewRows = areaReview?.scope === mobileScope
+    ? filteredBuildings.filter(building => !building._isFutureSupply && areaReview.before.has(building.id)) : [];
   const rowIssuesFor = (building: any) => rowNeedsReference(building)
     ? [] : getQuarterlyRowIssues(rowState(building), totalAreaFor(building));
 
   const filledDraftCount = filteredBuildings.filter((building) =>
-    Object.values(rowState(building)).some((value) => value !== '' && value !== null && value !== undefined),
+    hasDraftContent(rowState(building)),
   ).length;
   const submittedCount = categoryFormalRows.length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
@@ -1041,7 +1090,7 @@ export function QuarterlyUpdateWorkspace() {
     && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
     rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
-      ? [{ index, field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
+      ? [{ index, areaLimit: !building._isFutureSupply && issue.code === 'vacant_area_exceeds_total', field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
   const revealErrors = () => {
     if (hasPendingSubmission || !validationErrors.length) return false;
     setValidationScope(mobileScope);
@@ -1067,9 +1116,13 @@ export function QuarterlyUpdateWorkspace() {
     const snapshot = draftStore.getSnapshot().payload;
     for (const building of filteredBuildings) {
       const draft = building._isFutureSupply ? snapshot.future[building.id] || snapshot.future[building._assignmentId] || {} : snapshot.regular[building.id] || {};
-      if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
+      if (!hasDraftContent(draft)) continue;
       const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
       const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
+      Object.assign(payload, {
+        owner_edited: draft.__ownerBeforeEdit != null,
+        property_management_edited: draft.__pmBeforeEdit != null,
+      });
       const override = categoryFormalRows.find(r => r.submission_source === 'admin_override' && (building._isFutureSupply ? r.future_supply_id : r.building_id) === building.id);
       if (override) {
         const acknowledged = snapshot.acknowledgedOverrideIds?.[building.id];
@@ -1083,6 +1136,29 @@ export function QuarterlyUpdateWorkspace() {
     return { p_user_id: currentUser.id, p_user_name: matchName, p_year: submitYear, p_quarter: submitQuarter, p_tab: currentTab, p_regular_rows: regularRows, p_future_rows: futureRows };
   };
 
+  const verifyMasterAreas = async (regularRows: QuarterlyBatch['p_regular_rows'], checkCompleteness = false) => {
+    const ids = new Set(regularRows.map(row => String(row.building_id)));
+    if (!ids.size) return true;
+    const submitted = filteredBuildings.filter(b => !b._isFutureSupply && ids.has(b.id));
+    const latest = await readSubmissionAreas([...ids]);
+    if (!isDraftOperator(draftUserId)) throw new Error('当前登录身份已变化，请重新打开任务。');
+    const changes = changedMasterAreas(submitted, latest, openedAreas.current);
+    if (!changes.length) return true;
+
+    const areas = new Map(latest.map(row => [row.id, validArea(row.total_area)]));
+    const before = new Map<string, number>();
+    for (const row of changes) {
+      const opened = openedAreas.current.get(row.id);
+      const previous = opened !== undefined && opened !== areas.get(row.id) ? opened : row.total_area;
+      before.set(row.id, resolveStockArea(previous, metricsMap[row.id] ?? [], lastYear, lastQuarter).totalArea);
+      openedAreas.current.set(row.id, areas.get(row.id)!);
+    }
+    await mutate(rows => (rows ?? protectedBuildings)?.map(row => areas.has(row.id)
+      ? { ...row, total_area: areas.get(row.id) } : row), { revalidate: false });
+    setAreaReview({ scope: mobileScope, before, checkCompleteness });
+    return false;
+  };
+
   const executeSubmit = async () => {
     const retryPending = hasPendingSubmission && canRetrySubmission;
     if (submissionLock.current || formalWriteBlocked || (readOnly && !retryPending) || revealErrors()) return;
@@ -1091,15 +1167,33 @@ export function QuarterlyUpdateWorkspace() {
     setSubmitting(true);
     setSubmitError(null);
     setCompletionNotice(null);
+    let sentRows: QuarterlyBatch['p_regular_rows'] = [];
     try {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
       const batch = retryPending ? null : await prepareSubmission();
+      // Verify before persisting a new request. A lost receipt must keep its
+      // original idempotency key and frozen payload.
+      if (batch && !await verifyMasterAreas(batch.p_regular_rows)) return;
+      let submitted = batch ?? attemptState.attempt.getPendingBatch();
       const { receipt, reused } = await attemptState.attempt.submitWithOutcome(batch, async (pendingBatch, requestId) => {
+        // A second window may have left a different request pending.
+        submitted = pendingBatch;
+        sentRows = pendingBatch.p_regular_rows;
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
       });
+      if (submitted) {
+        const regularCleared = draftStore.acknowledgeMasterEdits('regular', submitted.p_regular_rows);
+        const futureCleared = draftStore.acknowledgeMasterEdits('future', submitted.p_future_rows);
+        if (regularCleared || futureCleared) {
+          // Both sets of markers are cleared before a single revision-checked save.
+          // Keep the receipt independent of network latency and retry unsynced edits on reconnect.
+          if (!queuedDraftSaves.current.has(draftStore)) queuedDraftSaves.current.set(draftStore, 'save');
+          void manualSave();
+        }
+      }
       const total = receipt.regular_count + receipt.future_count;
       logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', {
         count: total,
@@ -1123,6 +1217,16 @@ export function QuarterlyUpdateWorkspace() {
       });
       if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
+      if (isMasterAreaChanged(error)) {
+        try {
+          if (await verifyMasterAreas(sentRows)) {
+            setSubmitError('提交时主档面积发生变化，草稿已保留。请核对当前面积和空置率后重新提交。');
+          }
+        } catch {
+          setSubmitError('主档面积已变化，暂时无法读取最新面积。草稿已保留，请重试复核。');
+        }
+        return;
+      }
       if ((error as {message?:string})?.message === 'quarterly_override_conflict') {
         setFormalRefresh(value=>value+1);
         setSubmitError('管理员已更新本楼数据，请核对新版后重新提交。');
@@ -1135,6 +1239,25 @@ export function QuarterlyUpdateWorkspace() {
 
   const submitData = async () => {
     if (readOnly || formalWriteBlocked || submissionLock.current) return;
+    // The old denominator can prevent even building the payload. Check
+    // only these stock rows before treating an upper bound as final.
+    if (!hasPendingSubmission && validationErrors.length && validationErrors.every(issue => issue.areaLimit)) {
+      submissionLock.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+      setCompletionNotice(null);
+      try {
+        const rows = validationErrors.map(({ index }) => ({ building_id: filteredBuildings[index].id }));
+        setValidationScope(mobileScope);
+        if (await verifyMasterAreas(rows, true)) revealErrors();
+      } catch {
+        setSubmitError('无法核实最新主档面积，请检查网络后重试。草稿已保留。');
+      } finally {
+        submissionLock.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
     if (revealErrors()) return;
     setValidationScope('');
     if (incompleteBuildings.length > 0 && !hasPendingSubmission) { setShowIncompleteDialog(true); return; }
@@ -1211,6 +1334,10 @@ export function QuarterlyUpdateWorkspace() {
   </QuarterlyStateShell>;
   if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
     actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
+  const refreshAfterImport = () => {
+    setFormalRefresh(value => value + 1);
+    void mutate();
+  };
   if (admin && noTasks) {
     return (
       <div className="flex min-h-dvh flex-col bg-[#f4f6f9]">
@@ -1219,7 +1346,7 @@ export function QuarterlyUpdateWorkspace() {
             title={<span className="flex flex-wrap items-center gap-2"><span>季度数据填报</span><Badge tone="brand">{submitYear} Q{submitQuarter}</Badge></span>}
             homeHref="/"
           />
-          <AdminScope year={submitYear} quarter={submitQuarter} />
+          <AdminScope year={submitYear} quarter={submitQuarter} actorId={draftUserId} onImported={refreshAfterImport} />
         </header>
         <main className="flex flex-1 items-center justify-center p-4">
           <div className="w-full max-w-lg">
@@ -1273,7 +1400,7 @@ export function QuarterlyUpdateWorkspace() {
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {admin && <AdminScope year={submitYear} quarter={submitQuarter} />}
+        {admin && <AdminScope year={submitYear} quarter={submitQuarter} actorId={draftUserId} onImported={refreshAfterImport} />}
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
       <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"
@@ -1316,7 +1443,7 @@ export function QuarterlyUpdateWorkspace() {
             value={String(rowState(notedBuilding)[cellNoteKey(note.field)] ?? '')} onChange={event => {
               if (readOnly) return;
               if (notedBuilding._isFutureSupply) updateFutureField(notedBuilding.id, notedBuilding._assignmentId, cellNoteKey(note.field), event.target.value);
-              else updateRegularField(notedBuilding.id, cellNoteKey(note.field), event.target.value);
+              else updateRegularField(notedBuilding, cellNoteKey(note.field), event.target.value);
             }} /></label>
         </div>
       </Dialog>}
@@ -1420,7 +1547,7 @@ export function QuarterlyUpdateWorkspace() {
         {draftSnapshot.localError && !isPreview && !isImpersonating && <div role="alert" className="mt-1 text-rose-700">{draftSnapshot.localError}</div>}
         {attemptState.error && <div role="alert" className="mt-1 text-rose-700">{attemptState.error}</div>}
         {hasPendingSubmission && <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-800">
-          <span role="alert">有一笔提交尚未确认。</span>
+          <span role="alert">有一笔提交尚未确认。核验会沿用原提交的面积和内容。</span>
           {canRetrySubmission && <button type="button" className="min-h-8 rounded border border-amber-300 px-2 font-semibold disabled:opacity-50" disabled={submitting} onClick={() => { void executeSubmit(); }}>核验原提交</button>}
         </div>}
       </section>}
@@ -1548,7 +1675,7 @@ export function QuarterlyUpdateWorkspace() {
                   const name = isFuture ? building.name : getVal(building, ['写字楼名称', 'Project Name CN', 'name']) || '-';
                   const submarket = isFuture ? building.submarket || '-' : getVal(building, ['子市场', 'SUBMARKET']) || '-';
                   const presentation = quarterlyPresentation(draft, totalArea, building._referenceData, isFuture);
-                  const change = (field: string, value: string) => isFuture ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building.id, field, value);
+                  const change = (field: string, value: string) => isFuture ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building, field, value);
                   const defaultOwner = isFuture ? '' : String(getVal(building, ['业主', 'Landlord']) || '');
                   const defaultPm = isFuture ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || '');
 
@@ -1561,7 +1688,7 @@ export function QuarterlyUpdateWorkspace() {
                       <td className={`sticky left-0 z-10 min-w-44 border-r border-zinc-200 px-2 py-1.5 font-semibold ${isFuture ? 'bg-amber-50 text-amber-800' : 'bg-white text-[#003e7e]'}`}><div className="truncate" title={String(name)}>{String(name)}</div>{referenceNote && <span className="block font-normal text-zinc-600">{referenceNote}</span>}{issues.length > 0 && <span className="mt-0.5 inline-flex items-center gap-1 text-[13px] font-medium text-amber-700"><AlertTriangle size={10} /> 待检查</span>}</td>
                       <td className="px-2 py-1.5 text-zinc-600">{String(submarket)}</td>
                       <td className="min-w-40 px-1 py-1"><div className="grid grid-cols-2 gap-1"><RowField value={draft.qOwner ?? defaultOwner} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline /><RowField value={draft.qPropMan ?? defaultPm} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline /></div></td>
-                      <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? Math.round(totalArea).toLocaleString() : '未知'}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600">{areaLabel(building)}</td>
                       {expandedThreeQuarters ? (
                         <ThreeQuarterCells
                           periods={comparisonPeriods}
@@ -1613,7 +1740,7 @@ export function QuarterlyUpdateWorkspace() {
               const totalArea = totalAreaFor(building);
               const issues = rowIssuesFor(building);
               const issueFor = (field: string) => issues.find((issue) => issue.field === field && issue.severity === 'error') ?? issues.find((issue) => issue.field === field);
-              const change = (field: string, value: string) => building._isFutureSupply ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building.id, field, value);
+              const change = (field: string, value: string) => building._isFutureSupply ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building, field, value);
               const name = building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '-';
               const reference = building._referenceData;
               const presentation = quarterlyPresentation(draft, totalArea, reference, building._isFutureSupply === true);
@@ -1626,7 +1753,7 @@ export function QuarterlyUpdateWorkspace() {
                     <label><span className="mb-1 block text-[13px] font-medium text-slate-500">业主</span><RowField value={draft.qOwner ?? (building._isFutureSupply ? '' : String(getVal(building, ['业主', 'Landlord']) || ''))} onChange={(value) => change('qOwner', value)} field="qOwner" readOnly={readOnly} multiline appearance="mobile" /></label>
                     <label><span className="mb-1 block text-[13px] font-medium text-slate-500">物业</span><RowField value={draft.qPropMan ?? (building._isFutureSupply ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || ''))} onChange={(value) => change('qPropMan', value)} field="qPropMan" readOnly={readOnly} multiline appearance="mobile" /></label>
                   </div>
-                  <div className="my-2 flex items-center justify-between text-[13px] leading-5 text-slate-500"><span>总面积</span><span className="tabular-nums">{rowNeedsReference(building) ? '确认中' : totalArea > 0 ? `${Math.round(totalArea).toLocaleString()} ㎡` : '未知'}</span></div>
+                  <div className="my-2 flex items-center justify-between text-[13px] leading-5 text-slate-500"><span>总面积</span><span className="text-right tabular-nums">{areaLabel(building, true)}</span></div>
                   {expandedThreeQuarters && !building._isFutureSupply && (
                     <MobileThreeQuarterComparison
                       periods={comparisonPeriods}
@@ -1722,6 +1849,36 @@ export function QuarterlyUpdateWorkspace() {
           <div><strong>本地修改</strong><pre className="whitespace-pre-wrap text-[13px]">{JSON.stringify(packDraft(draftSnapshot.payload), null, 2)}</pre></div>
           <div><strong>云端草稿</strong><pre className="whitespace-pre-wrap text-[13px]">{draftSnapshot.conflict ? JSON.stringify(packDraft(draftSnapshot.conflict.payload), null, 2) : '草稿已被删除'}</pre></div>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={reviewRows.length > 0}
+        onOpenChange={open => { if (!open) setAreaReview(null); }}
+        title="主档面积已变化"
+        description="本次尚未提交。请核对更新后的总面积和空置率，已填内容保留。"
+        footer={<>
+          <Button variant="secondary" onClick={() => setAreaReview(null)}>返回核对</Button>
+          <Button disabled={readOnly || formalWriteBlocked || validationErrors.length > 0}
+            onClick={() => {
+              setAreaReview(null);
+              if (areaReview?.checkCompleteness) void submitData();
+              else void executeSubmit();
+            }}>{areaReview?.checkCompleteness && incompleteBuildings.length ? '确认并继续' : '确认并提交'}</Button>
+        </>}
+      >
+        <ul className="max-h-64 divide-y divide-slate-200 overflow-y-auto text-sm leading-6">
+          {reviewRows.map(building => {
+            const area = totalAreaFor(building);
+            const issue = rowIssuesFor(building).find(item => item.severity === 'error');
+            return <li key={building.id} className="py-2">
+              <strong>{projectLabel(building)}</strong>
+              <p className="tabular-nums">{formatArea(areaReview?.before.get(building.id))} → {formatArea(area)} ㎡
+                {!validArea(building.total_area) && (area ? '（采用历史面积）' : '（暂无有效面积）')}
+                {' · 空置率 '}{quarterlyPresentation(rowState(building), area, null).current.vacancy}</p>
+              {issue && <p className="text-rose-700">{issue.message}</p>}
+            </li>;
+          })}
+        </ul>
       </Dialog>
 
       <Dialog

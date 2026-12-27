@@ -1,3 +1,4 @@
+import { quarterlyArea } from './quarterlyArea.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { read, section } from './fixture.mjs'
@@ -156,6 +157,7 @@ export async function adminOverride({query, value, login, actor, owner, viewer, 
     owner: { old: '同事新业主', new: '管理员同步业主' },
     property_management: { old: '同事新物业', new: '管理员同步物业' },
   })
+  await quarterlyArea({ query, value, login, actor, owner, a, f })
   console.log('PASS quarterly owner/property_management syncs back to buildings & future_supplies without blanking master fields')
   console.log('PASS real admin, unassigned/assigned stock and future, dual attribution, progress, stale draft lock, retry, diffs and family access')
 }
