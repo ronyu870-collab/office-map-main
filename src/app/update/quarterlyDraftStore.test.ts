@@ -52,6 +52,26 @@ describe('QuarterlyDraftStore recovery and concurrency', () => {
     expect(() => unpackDraft({__acknowledgedOverrideIds__:{甲:true}})).toThrow(InvalidDraftPayloadError);
   });
 
+  it('保存和重载保留逐字段修改来源，旧回执不清除新编辑，同步正式版本重置来源', async () => {
+    const { storage } = memoryStorage();
+    const api = transport();
+    const store = new QuarterlyDraftStore(identity, api, storage);
+    await store.load();
+    store.edit('regular', '甲', 'qOwner', '新业主', undefined, '原业主');
+    store.edit('future', '旧分配', 'qPropMan', '原物业');
+    store.edit('future', '项目', 'qPropMan', '新物业', '旧分配');
+    const restored = new QuarterlyDraftStore(identity, api, storage);
+    const saved = unpackDraft(packDraft(restored.getSnapshot().payload));
+    expect(saved.regular.甲).toEqual({ qOwner: '新业主', __ownerBeforeEdit: '原业主' });
+    expect(saved.future.项目).toEqual({ qPropMan: '新物业', __pmBeforeEdit: '' });
+    expect(saved.future.旧分配).toBeUndefined();
+    restored.edit('regular', '甲', 'qOwner', '再改业主');
+    restored.acknowledgeMasterEdits('regular', [{ building_id: '甲', owner: '新业主', owner_edited: true }]);
+    expect(restored.getSnapshot().payload.regular.甲.__ownerBeforeEdit).toBe('原业主');
+    restored.acknowledgeOverride('regular', '甲', '新版', { qOwner: '历史业主', qPropMan: '历史物业' });
+    expect(restored.getSnapshot().payload.regular.甲).toEqual({ qOwner: '历史业主', qPropMan: '历史物业' });
+  });
+
   it('persists an edit synchronously, survives offline save, reload, and a new controller restart', async () => {
     const { storage } = memoryStorage();
     const api = transport();

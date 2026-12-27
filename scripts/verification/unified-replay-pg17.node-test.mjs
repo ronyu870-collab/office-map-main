@@ -197,8 +197,9 @@ async function replay(impersonation = false) {
       sql(readFileSync('supabase/tests/impersonation/legacy_assignments.sql','utf8'));
       const changes = all.filter(name => name >= '20261227');
       assert.deepEqual([...baseline, ...upgrades, ...changes], all);
-      assert.deepEqual(changes.map(name => name.slice(8, 14)),
-        ['010100', '010200', '010300', '020100', '020200', '020300', '030100', '040100', '040200']);
+      assert.deepEqual(changes.map(name => name.slice(0, 14)),
+        ['20261227010100', '20261227010200', '20261227010300', '20261227020100', '20261227020200',
+          '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000']);
       for (const round of [1, 2]) {
         apply(changes);
         if (round === 1) console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
@@ -208,7 +209,7 @@ async function replay(impersonation = false) {
         if (cron) assert.equal(sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')"), 'f');
         await preflight(socket, wasm);
         console.log('Backup identity preflight passed, round ' + round);
-        console.log('Admin migration round ' + round + ': ' + changes.length + '/9');
+        console.log('Admin migration round ' + round + ': ' + changes.length + '/11');
       }
       for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
         const fixture = join('supabase/tests/impersonation', name + '.sql');

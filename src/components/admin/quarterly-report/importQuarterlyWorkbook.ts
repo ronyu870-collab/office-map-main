@@ -1,4 +1,4 @@
-import { createWorkbook } from '@/src/lib/excel';
+import { createWorkbook, type Worksheet } from '@/src/lib/excel';
 import { DEFAULT_SYSTEM_CONFIG, quarterlyAnomalies } from '@/src/lib/system-config/defaults';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
@@ -26,8 +26,8 @@ export interface ParsedEditableRow {
   kind: 'stock' | 'future';
   id: string;
   expectedId: string | null;
-  exportedMaster: { owner:string; property_management:string };
   excelRowNumber: number;
+  originals?: { owner?: string; property_management?: string };
   owner: string;
   property_management: string;
   asking_rent: string;
@@ -96,7 +96,7 @@ export interface LiveImportState {
 }
 
 export interface ImportFieldDiff {
-  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber' | 'exportedMaster'>;
+  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber' | 'originals'>;
   label: string;
   before: string;
   after: string;
@@ -133,6 +133,7 @@ export interface QuarterlyImportAnalysis {
   scannedFuture: number;
   candidates: ImportCandidateRow[];
   skippedMissingCount: number;
+  workbookId?: string;
 }
 
 const EDITABLE_FIELD_SPECS: readonly {
@@ -175,6 +176,20 @@ function readCellText(raw: unknown): string {
     }
   }
   return '';
+}
+
+function masterOriginalsReader(sheet: Worksheet, headerRow: number) {
+  let owner: number | undefined;
+  let property: number | undefined;
+  sheet.getRow(headerRow).eachCell((cell, column) => {
+    if (cell.value === '__orig_owner') owner = column;
+    if (cell.value === '__orig_prop') property = column;
+  });
+  // A blank original is meaningful. Only missing headers fall back to the live comparison.
+  return (row: ReturnType<Worksheet['getRow']>) => ({
+    owner: owner ? readCellText(row.getCell(owner).value) : undefined,
+    property_management: property ? readCellText(row.getCell(property).value) : undefined,
+  });
 }
 
 function normalizeNumText(val: unknown): string {
@@ -232,6 +247,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   const stockRows: ParsedEditableRow[] = [];
   if (stockSheet) {
+    const readOriginals = masterOriginalsReader(stockSheet, 5);
     for (let r = 6; r <= stockSheet.rowCount; r++) {
       const row = stockSheet.getRow(r);
       const rowType = readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.rowType).value);
@@ -242,10 +258,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
-        exportedMaster: {
-          owner: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.originalOwner).value),
-          property_management: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.originalManager).value),
-        },
+        originals: readOriginals(row),
         owner: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.asking_rent).value),
@@ -260,6 +273,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   const futureRows: ParsedEditableRow[] = [];
   if (futureSheet) {
+    const readOriginals = masterOriginalsReader(futureSheet, 13);
     for (let r = 14; r <= futureSheet.rowCount; r++) {
       const row = futureSheet.getRow(r);
       const id = readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.futureSupplyId).value);
@@ -269,10 +283,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
-        exportedMaster: {
-          owner: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.originalOwner).value),
-          property_management: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.originalManager).value),
-        },
+        originals: readOriginals(row),
         owner: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.asking_rent).value),
@@ -352,7 +363,7 @@ export function diffQuarterlyWorkbook(
       face_rent: normalizeNumText(latest?.face_rent),
       rent_free_period: normalizeNumText(latest?.rent_free_period),
       vacant_area: normalizeNumText(latest?.vacant_area),
-      owner: (latest?.owner || project.owner || prior?.owner || '').trim(),
+      owner: (latest?.owner || project.owner || '').trim(),
       property_management: (latest?.property_management || project.property_management || '').trim(),
       notes: (latest?.notes || (isFuture ? project.notes : '') || '').trim(),
     };
@@ -361,10 +372,10 @@ export function diffQuarterlyWorkbook(
     for (const spec of EDITABLE_FIELD_SPECS) {
       const before = liveBaseline[spec.key];
       const after = row[spec.key];
-      // A new master edit since export does not make an untouched spreadsheet
-      // cell an instruction to put the old value back, even with no submission.
-      if ((spec.key === 'owner' || spec.key === 'property_management')
-        && valuesEqual(row.exportedMaster[spec.key], after, false)) continue;
+      if (spec.key === 'owner' || spec.key === 'property_management') {
+        const original = row.originals?.[spec.key];
+        if (original !== undefined && valuesEqual(original, after, false)) continue;
+      }
       if (!valuesEqual(before, after, spec.numeric)) {
         diffs.push({
           field: spec.key,
@@ -381,9 +392,9 @@ export function diffQuarterlyWorkbook(
     const conflict = (row.expectedId || null) !== liveExpectedId;
 
     const areaCandidates = [
+      isFuture ? null : finite(project.leasable_area),
       finite(latest?.total_area),
       finite(prior?.total_area),
-      finite(project.leasable_area),
       finite(project.total_area),
     ];
     const totalArea = areaCandidates.find((v): v is number => v !== null && v > 0) ?? 0;
@@ -561,7 +572,12 @@ export async function analyzeQuarterlyWorkbookImport(
     );
   }
   const live = await loadLiveImportState(openPeriod);
-  return diffQuarterlyWorkbook(parsed, live, openPeriod, config);
+  const analysis = diffQuarterlyWorkbook(parsed, live, openPeriod, config);
+  if (globalThis.crypto?.subtle) {
+    const hash = await crypto.subtle.digest('SHA-256', buffer);
+    analysis.workbookId = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return analysis;
 }
 
 export async function commitQuarterlyImport(
@@ -569,6 +585,7 @@ export async function commitQuarterlyImport(
   period: Period,
   reason: string,
   actorId?: string,
+  onSaved?: (tab: ImportTab, rows: ImportCandidateRow[]) => void,
 ): Promise<{ savedCount: number }> {
   const validRows = rows.filter(r => r.errors.length === 0);
   if (validRows.length === 0) throw new Error('没有可提交的有效变更。');
@@ -617,7 +634,7 @@ export async function commitQuarterlyImport(
         ? crypto.randomUUID()
         : `excel-import-${Date.now()}-${tab}-${Math.random().toString(36).slice(2, 8)}`;
 
-    await adminSubmission(
+    const receipt = await adminSubmission<{ regular_count: number; future_count: number }>(
       'update/admin-override',
       {
         p_request_id: requestId,
@@ -630,7 +647,11 @@ export async function commitQuarterlyImport(
       },
       actorId,
     );
+    if (receipt?.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
+      throw new Error('导入数量未确认，请刷新核对。');
+    }
     savedCount += tabRows.length;
+    onSaved?.(tab, tabRows);
   }
 
   return { savedCount };

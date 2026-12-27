@@ -104,6 +104,21 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('clearing acknowledged master edits reuses the receipt, changing the quote submits again', async () => {
+    const { storage } = memoryStorage();
+    const send = vi.fn().mockResolvedValue(receipt);
+    const attempt = new QuarterlySubmissionAttempt(identity, storage);
+    const edited = batch();
+    Object.assign(edited.p_regular_rows[0], { owner: '新业主', owner_edited: true });
+    await attempt.submit(edited, send);
+    edited.p_regular_rows[0].owner_edited = false;
+    expect((await attempt.submitWithOutcome(edited, send)).reused).toBe(true);
+    edited.p_regular_rows[0].asking_rent = 101;
+    expect((await attempt.submitWithOutcome(edited, send)).reused).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][0].p_regular_rows[0].owner_edited).toBe(true);
+  });
+
   it('finishes the unresolved old batch before allowing new edits as a new request', async () => {
     const { storage } = memoryStorage(); const send = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(receipt);
     const attempt = new QuarterlySubmissionAttempt(identity, storage);
@@ -198,6 +213,21 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     await new QuarterlySubmissionAttempt(identity, storage).submit(batch(200), send);
     expect(send.mock.calls[1][1]).not.toBe(firstId);
     expect(JSON.parse(values.get(`${draftCacheKey(identity)}:submission:request:${firstId}`)!)).toMatchObject({ rejected: failure, batch: batch(100) });
+  });
+
+  it.each([
+    ['22023', 'quarterly_master_area_changed', false],
+    ['22023', 'quarterly_master_area_changed_extra', true],
+    ['XX000', 'quarterly_master_area_changed', true],
+  ] as const)('only retires an exact area rejection %s %s', async (code, message, pending) => {
+    const { storage } = memoryStorage();
+    const failure = { code, message };
+    const send = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(receipt);
+    await expect(new QuarterlySubmissionAttempt(identity, storage).submit(batch(), send)).rejects.toEqual(failure);
+    const retry = new QuarterlySubmissionAttempt(identity, storage);
+    expect(retry.hasPending()).toBe(pending);
+    await retry.submit(batch(), send);
+    expect(send.mock.calls[0][1] === send.mock.calls[1][1]).toBe(pending);
   });
 
   it('retains a generic authorization 42501 as unresolved and reuses its original request after reload', async () => {

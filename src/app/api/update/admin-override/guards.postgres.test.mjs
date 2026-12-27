@@ -58,6 +58,7 @@ async function seed(query) {
     ${section('20261215060000', 'create or replace function private.can_write_business_data', 'create or replace function private.service_business_write')}
     ${section('20261215100000', 'create or replace function private.is_admin', '-- The legacy dictionary policy')}
     create function private.is_current_submission_period(int,int) returns boolean language sql as $$ select $1=2026 and $2=4 $$;
+    ${section('20261008075610', 'create table private.quarterly_submission_requests', '-- Classify only')}
     ${section('20261008075610', 'create function private.quarterly_category_for_grade', '-- Expansion does not')}
     ${section('20261215063000', 'create or replace function private.foundation_actor_v1', 'create table if not exists public.quarterly_publish_snapshots')}
     ${section('20261215100000', 'create or replace function private.require_assignment_admin_v1', '-- Status changes')}
@@ -146,6 +147,9 @@ async function verifyGuards(db, concurrent) {
   await query('reset role')
   await query(source('20261227010200'))
   await query(source('20261227010200'))
+  await query(source('20261228001000'))
+  await query(source('20261228002000'))
+  await query(source('20261228002000'))
   await login()
   assert.deepEqual(await direct(), baseline)
   const readVersion = (id, table = 'buildings') => adminQuery(
@@ -249,6 +253,19 @@ async function verifyGuards(db, concurrent) {
   })
   assert.equal(audit.restore_version_id, old)
   assert.equal(audit.sync_master, true)
+
+  const beforeArea = (await historyIds())[0]
+  await concurrent.query('update buildings set leasable_area=120 where id=$1', [regular])
+  await assert.rejects(edit('area-notes', {building_id:regular,expected_id:beforeArea,notes:'仅改备注'}), /quarterly_master_area_changed/)
+  await assert.rejects(restore('area-stale', stockHistory, old, beforeArea), /quarterly_master_area_changed/)
+  const recomputed = { ...stockHistory, total_area:120, vacancy_rate:3.33 }
+  await assert.rejects(restore('area-forged', { ...recomputed, vacancy_rate:4 }, old, beforeArea), /quarterly_restore_source_conflict/)
+  const areaReceipt = await restore('area-current', recomputed, old, beforeArea)
+  const areaRow = await adminQuery('select total_area,vacancy_rate from quarterly_submissions where id=$1', [(await historyIds())[0]])
+  assert.equal(Number(areaRow.total_area), 120)
+  assert.equal(Number(areaRow.vacancy_rate), 3.33)
+  await concurrent.query('update buildings set leasable_area=130 where id=$1', [regular])
+  assert.deepEqual(await restore('area-current', recomputed, old, beforeArea), areaReceipt)
 
   // Future supply has no brochure, and a blank PM should never clear the current value.
   await restore('future-default', futureHistory, futureOld, futureLatest)

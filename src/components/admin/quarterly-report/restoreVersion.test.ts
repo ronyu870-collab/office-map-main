@@ -114,6 +114,20 @@ describe('single-building historical version restore', () => {
     expect(futurePayload.owner).toBe('未来业主');
   });
 
+  it('重算存量空置率，主档无效时回退历史面积，超限阻止提交', () => {
+    const row = baseStock({ vacancy_rate: 9 });
+    const restore = (area: number) => buildRestoreOverrideRow('stock', row.building_id, row, 'latest', area);
+    expect(restore(12000)).toMatchObject({ total_area: 12000, vacancy_rate: 8.33 });
+    expect(buildRestoreOverrideRow('stock', row.building_id, { ...row, vacant_area: null }, 'latest', 12000))
+      .toMatchObject({ total_area: 12000, vacancy_rate: null });
+    expect(buildRestoreOverrideRow('stock', row.building_id, { ...row, vacant_area: 201 }, 'latest', 20000))
+      .toMatchObject({ total_area: 20000, vacancy_rate: 1.01 });
+    expect(restore(-1)).toMatchObject({ total_area: 10000, vacancy_rate: 10 });
+    expect(restore(1000)).toMatchObject({ total_area: 1000, vacancy_rate: 100 });
+    expect(() => restore(999)).toThrow(/超过主档面积/);
+    expect(buildRestoreOverrideRow('future', 'f', row, 'latest', 80)).toMatchObject({ total_area: 10000, vacancy_rate: 9 });
+  });
+
   it('identifies latest row per building/future project cleanly regardless of input order', () => {
     const ids = computeLatestRowIds(
       [
