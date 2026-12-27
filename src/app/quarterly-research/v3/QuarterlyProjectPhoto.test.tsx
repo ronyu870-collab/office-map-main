@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { STORAGE_KEY } from '@/src/services/impersonationHeaders';
 import { QuarterlyProjectPhoto } from './QuarterlyProjectPhoto';
 
 const account = vi.hoisted(() => ({
@@ -9,9 +10,6 @@ const account = vi.hoisted(() => ({
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => account }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: account.impersonating }) }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => account.session }));
-vi.mock('@/src/services/impersonationHeaders', () => ({
-  getImpersonationTargetUserId: () => null, withImpersonationHeaders: (headers: HeadersInit) => headers,
-}));
 
 const http = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 const create = vi.fn(() => 'blob:local-preview');
@@ -36,7 +34,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('URL', class extends URL { static createObjectURL = create; static revokeObjectURL = release; });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); sessionStorage.removeItem(STORAGE_KEY); vi.unstubAllGlobals(); });
 
 it('点击才通过原服务加载 WebP，展示署名，切原图走 JSON 并释放预览', async () => {
   http.mockResolvedValueOnce(webp()).mockResolvedValueOnce(json());
@@ -46,9 +44,11 @@ it('点击才通过原服务加载 WebP，展示署名，切原图走 JSON 并�
   open();
   expect(await screen.findByAltText('入口')).toHaveAttribute('src', 'blob:local-preview');
   expect(http).toHaveBeenCalledWith('/api/map/building-photos?building_id=office&photo_id=one&preview=1',
-    expect.objectContaining({ cache: 'no-store', headers: expect.objectContaining({
-      Accept: 'image/webp', 'x-reading-entry': 'quarterly_research',
-    }) }));
+    expect.objectContaining({ cache: 'no-store', headers: expect.any(Headers) }));
+  const headers = new Headers(http.mock.calls[0][1].headers);
+  expect(headers.get('Accept')).toBe('image/webp');
+  expect(headers.get('x-reading-entry')).toBe('quarterly_research');
+  expect(headers.has('X-Colliers-Impersonate-Session')).toBe(false);
   expect(screen.getByText('余先生')).toBeVisible();
   expect(screen.getByText('CC BY 4.0')).toBeVisible();
   click('查看原图');
@@ -95,4 +95,23 @@ it.each(['session', 'role', 'impersonation', 'building', 'logout'])('%s 变化�
   expect(release).toHaveBeenCalledTimes(1);
   expect(http.mock.calls[0][1].signal?.aborted).toBe(true);
   expect(http).toHaveBeenCalledTimes(1);
+});
+
+it('请求期间仅模拟会话发生变化也丢弃返回的预览', async () => {
+  const selectSession = (sessionId: string) =>
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ targetUserId: 'same-viewer', sessionId }));
+  selectSession('original');
+  http.mockImplementationOnce(async () => {
+    selectSession('changed');
+    return webp();
+  });
+  render(view());
+  open();
+  expect(await screen.findByRole('button', { name: '重试' })).toBeVisible();
+  expect(http).toHaveBeenCalledTimes(1);
+  const headers = new Headers(http.mock.calls[0][1].headers);
+  expect(headers.get('X-Colliers-Impersonate-User')).toBe('same-viewer');
+  expect(headers.get('X-Colliers-Impersonate-Session')).toBe('original');
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(create).not.toHaveBeenCalled();
 });
