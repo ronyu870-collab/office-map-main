@@ -155,5 +155,7 @@ export async function quarterlyArea({ query, value, login, actor, owner, a, f })
   assert.equal(await value("select future_count from submit_quarterly_batch_v2($1,$2,'原同事',2026,4,'GradeA','[]',$3)",
     [randomUUID(), owner, JSON.stringify([{ future_supply_id: f, total_area: 1234, seen_override_id: futureSeen }])]), 1)
   await query('reset role')
+  await query('delete from quarterly_submissions where building_id = any($1)', [[first, gradeA, gradeB]])
+  await query('delete from buildings where id = any($1)', [[first, gradeA, gradeB]])
   console.log('PASS missing/nonpositive master permits historical area and future supply stays independent')
 }
