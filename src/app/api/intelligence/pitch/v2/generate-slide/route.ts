@@ -21,7 +21,7 @@ import { generatePitchSlide, pitchJson, pitchWriting, withPitchRequest } from '@
 import { plannedSlideRequest, preparePitchRegenerationRequest, slideRequest } from '@/src/lib/pitch-v2/per-slide-runner';
 
 export const runtime = 'nodejs';
-export const maxDuration = 75;
+export const maxDuration = 80;
 const decompress = promisify(gunzip);
 
 export const POST = withPitchRequest(async context => {
