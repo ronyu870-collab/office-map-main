@@ -183,6 +183,44 @@ describe('quarterly workbook round-trip import', () => {
     else expect(row).not.toHaveProperty('owner');
   });
 
+  it('导出后、分析前主档和未来供应更新，未动的原值不产生差异也不回写', async () => {
+    const { period, report, future, live } = fixtureData();
+    const wb = createWorkbook();
+    await wb.xlsx.load(new Uint8Array(await reportBytes(report, future)).buffer);
+    const stock = wb.getWorksheet('全部楼宇最新汇总')!;
+    stock.getCell('T9').value = 260;
+    const supply = wb.getWorksheet('未来供应')!;
+    supply.getCell('J14').value = '手改物业';
+    const parsed = await parseQuarterlyWorkbook(new Uint8Array(await wb.xlsx.writeBuffer()));
+    Object.assign(live.stockProjects[1], { owner: '期间新业主', property_management: '期间新物业' });
+    Object.assign(live.futureSubmissions[0], { owner: '最新业主', property_management: '最新物业' });
+    const { candidates } = diffQuarterlyWorkbook(parsed, live, period);
+    expect(candidates.map(c => c.diffs.map(d => d.field))).toEqual([['asking_rent'], ['property_management']]);
+    expect(candidates[1].diffs[0].before).toBe('最新物业');
+    send.mockReset().mockResolvedValue({ regular_count: 1, future_count: 1 });
+    await commitQuarterlyImport(candidates, period, '复核');
+    const { p_regular_rows, p_future_rows } = send.mock.calls[0][1];
+    expect(p_regular_rows[0]).not.toHaveProperty('owner');
+    expect(p_regular_rows[0]).not.toHaveProperty('property_management');
+    expect(p_future_rows[0]).not.toHaveProperty('owner');
+    expect(p_future_rows[0].property_management).toBe('手改物业');
+  });
+
+  it('空白原值也能保护主档，缺列时仅该字段回退到实时比对', async () => {
+    const { period, report, future, live } = fixtureData();
+    const wb = createWorkbook();
+    await wb.xlsx.load(new Uint8Array(await reportBytes(report, future, 'grade_a')).buffer);
+    const stock = wb.getWorksheet('甲级楼宇最新汇总')!;
+    stock.getCell('H9').value = null;
+    stock.getCell('AX9').value = null;
+    stock.getCell('AY5').value = null;
+    live.stockProjects[1].property_management = '主档新物业';
+    const parsed = await parseQuarterlyWorkbook(new Uint8Array(await wb.xlsx.writeBuffer()));
+    const { candidates } = diffQuarterlyWorkbook(parsed, live, period);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0].diffs.map(d => d.field)).toEqual(['property_management']);
+  });
+
   it('flags concurrency conflicts as unchecked by default and blocks hard numeric errors', async () => {
     const { period, report, future, live } = fixtureData();
     const bytes = await reportBytes(report, future);

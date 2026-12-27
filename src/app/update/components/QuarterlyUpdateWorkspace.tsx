@@ -1168,8 +1168,14 @@ export function QuarterlyUpdateWorkspace() {
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
       });
       if (submitted) {
-        draftStore.acknowledgeMasterEdits('regular', submitted.p_regular_rows);
-        draftStore.acknowledgeMasterEdits('future', submitted.p_future_rows);
+        const regularCleared = draftStore.acknowledgeMasterEdits('regular', submitted.p_regular_rows);
+        const futureCleared = draftStore.acknowledgeMasterEdits('future', submitted.p_future_rows);
+        if (regularCleared || futureCleared) {
+          // Both sets of markers are cleared before a single revision-checked save.
+          // Keep the receipt independent of network latency and retry unsynced edits on reconnect.
+          if (!queuedDraftSaves.current.has(draftStore)) queuedDraftSaves.current.set(draftStore, 'save');
+          void manualSave();
+        }
       }
       const total = receipt.regular_count + receipt.future_count;
       logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', {
@@ -1311,6 +1317,10 @@ export function QuarterlyUpdateWorkspace() {
   </QuarterlyStateShell>;
   if (allMode) return <AdminQuarterlyEditor key={draftUserId+submitYear+submitQuarter} year={submitYear} quarter={submitQuarter}
     actorId={draftUserId} target={searchParams.get('buildingId')} returnTo={editReturnPath(searchParams)} lag={periodLag.isLagging}/>;
+  const refreshAfterImport = () => {
+    setFormalRefresh(value => value + 1);
+    void mutate();
+  };
   if (admin && noTasks) {
     return (
       <div className="flex min-h-dvh flex-col bg-[#f4f6f9]">
@@ -1319,7 +1329,7 @@ export function QuarterlyUpdateWorkspace() {
             title={<span className="flex flex-wrap items-center gap-2"><span>季度数据填报</span><Badge tone="brand">{submitYear} Q{submitQuarter}</Badge></span>}
             homeHref="/"
           />
-          <AdminScope year={submitYear} quarter={submitQuarter} />
+          <AdminScope year={submitYear} quarter={submitQuarter} actorId={draftUserId} onImported={refreshAfterImport} />
         </header>
         <main className="flex flex-1 items-center justify-center p-4">
           <div className="w-full max-w-lg">
@@ -1373,7 +1383,7 @@ export function QuarterlyUpdateWorkspace() {
           homeHref="/"
           actions={saveState !== 'idle' && <SaveStatus state={saveState} onRetry={() => { if (draftSnapshot.quarantined) void draftStore.load(); else void manualSave(); }} />}
         />
-        {admin && <AdminScope year={submitYear} quarter={submitQuarter} />}
+        {admin && <AdminScope year={submitYear} quarter={submitQuarter} actorId={draftUserId} onImported={refreshAfterImport} />}
         {isPreview && <div className="border-t border-amber-200 bg-amber-50 px-4 py-1.5 text-[13px] text-amber-700">{userRole === 'admin' || isImpersonating ? '管理员预览模式' : '只读预览'}：正在查看 {previewUserName} 的分配与草稿，不允许写入。</div>}
       </header>
       <Dialog open={periodLag.isLagging && showPeriodLag} onOpenChange={setShowPeriodLag} title="填报季度待切换"

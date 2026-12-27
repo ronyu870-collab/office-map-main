@@ -30,6 +30,40 @@ function analysis(area: number): QuarterlyImportAnalysis {
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.resetAllMocks(); });
 
 describe('Excel 跨分类导入', () => {
+  it('甲级只勾选一项、乙级失败，重新分析保留同分类未勾选项并可补选', async () => {
+    const result = analysis(100);
+    const first = result.candidates[0];
+    result.candidates.push({ ...first, id: 'other', key: 'stock:other', name: '甲级另一栋' },
+      { ...first, kind: 'future', key: 'future:' + first.id, name: '同编号未来供应' });
+    analyze.mockResolvedValue(result);
+    send.mockResolvedValueOnce({ regular_count: 1, future_count: 0 })
+      .mockRejectedValueOnce(new Error('面积变化'))
+      .mockResolvedValueOnce({ regular_count: 1, future_count: 1 })
+      .mockResolvedValueOnce({ regular_count: 1, future_count: 0 });
+    render(<QuarterlyImportControl openPeriod={period} actorId="admin" />);
+    fireEvent.change(screen.getByLabelText('选择要导入的季度总表 Excel 文件'), {
+      target: { files: [new File(['data'], '测试.xlsx')] },
+    });
+    const other = () => screen.getByRole('checkbox', { name: /甲级另一栋/ });
+    const supply = () => screen.getByRole('checkbox', { name: /同编号未来供应/ });
+    await screen.findByText('甲级另一栋');
+    fireEvent.click(other());
+    fireEvent.click(supply());
+    fireEvent.click(screen.getByRole('button', { name: '确认导入（2 项）' }));
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: '刷新并重新分析' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(screen.queryByText('甲楼')).toBeNull();
+    expect(other()).not.toBeChecked();
+    expect(supply()).not.toBeChecked();
+    fireEvent.click(other());
+    fireEvent.click(supply());
+    fireEvent.click(screen.getByRole('button', { name: '重试导入（3 项）' }));
+    await screen.findByText('已导入更新 4 个项目的数据。');
+    expect(send.mock.calls[2][1].p_regular_rows).toMatchObject([{ building_id: 'other' }]);
+    expect(send.mock.calls[2][1].p_future_rows).toMatchObject([{ future_supply_id: first.id }]);
+  });
+
   it.each(['直接重试', '刷新并重新分析', '重新打开同一文件'])('%s 只提交乙级，甲级成功即通知刷新', async action => {
     const refreshed = vi.fn();
     const receipt = { regular_count: 1, future_count: 0 };

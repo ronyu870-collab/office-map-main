@@ -33,10 +33,13 @@ function saveProgress(key: string | null, saved: SavedTab[]) {
   } catch { /* The open dialog still retains each receipt in memory. */ }
 }
 
-function remaining(result: QuarterlyImportAnalysis, saved: SavedTab[]) {
-  const tabs = new Set(saved.map(item => item.tab));
+function pendingRows(rows: ImportCandidateRow[], saved: SavedTab[]) {
   const keys = new Set(saved.flatMap(item => item.keys));
-  return { ...result, candidates: result.candidates.filter(row => !tabs.has(row.tab) && !keys.has(row.key)) };
+  return rows.filter(row => !keys.has(row.key));
+}
+
+function remaining(result: QuarterlyImportAnalysis, saved: SavedTab[]) {
+  return { ...result, candidates: pendingRows(result.candidates, saved) };
 }
 
 interface Props {
@@ -164,7 +167,7 @@ export function QuarterlyImportControl({
       setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
     } catch (err) {
       setRetrying(true);
-      const pending = selectedRows.filter(row => !completed.some(item => item.tab === row.tab));
+      const pending = pendingRows(selectedRows, completed);
       const failed = (['GradeA', 'GradeB', 'BP'] as const).find(tab => pending.some(row => row.tab === tab));
       const message = err instanceof Error ? err.message : '导入提交未确认，请刷新核对。';
       setCommitError(failed ? `${tabNames[failed]}导入未完成，待重试。${message}` : message);

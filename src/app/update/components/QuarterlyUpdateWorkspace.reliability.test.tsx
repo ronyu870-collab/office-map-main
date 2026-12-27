@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   impersonating: false, year: 2026, quarter: 4,
   authCallback: null as ((event: string, session: { user: { id: string } } | null) => void) | null,
   router: { replace: vi.fn() }, rpc: vi.fn(),
+  analyze: vi.fn(), refreshBuildings: vi.fn(),
   draftRead: vi.fn<(tab: string) => Promise<{ data: unknown; error: unknown }>>(),
   assignmentRead: vi.fn<() => Promise<void>>(),
   metricRead: vi.fn<() => Promise<void>>(),
@@ -32,10 +33,17 @@ vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => state.logged
   role: state.role,
   displayName: 'Synthetic Person',
 }) : null }));
+vi.mock('@/src/components/admin/quarterly-report/importQuarterlyWorkbook', async importOriginal => ({
+  ...await importOriginal<typeof import('@/src/components/admin/quarterly-report/importQuarterlyWorkbook')>(),
+  analyzeQuarterlyWorkbookImport: state.analyze,
+}));
 vi.mock('./useAssignedBuildings', () => ({
   useAssignedBuildings: () => ({
     buildings: state.buildings, error: null,
-    mutate: (update: (rows: typeof state.buildings) => typeof state.buildings) => { state.buildings = update(state.buildings); },
+    mutate: (update?: (rows: typeof state.buildings) => typeof state.buildings) => {
+      if (update) state.buildings = update(state.buildings);
+      else state.refreshBuildings();
+    },
   }),
 }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating, targetUserId: state.simulationTarget }) }));
@@ -661,6 +669,74 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(screen.queryByRole('button', { name: '提交当前分类' })).not.toBeInTheDocument();
     expect(state.router.replace).toHaveBeenCalledWith('/login');
     expect(window.localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA')).toBe(localBeforeSignOut);
+  });
+
+  it.each([false, true])('管理员从我的楼宇导入，甲级成功后刷新主档和正式记录（无分配 %s）', async noTasks => {
+    state.role = 'admin';
+    state.noTasks = noTasks;
+    state.refreshBuildings.mockClear();
+    state.analyze.mockResolvedValueOnce({
+      period: { year: 2026, quarter: 4 }, scope: 'all',
+      candidates: ['GradeA', 'GradeB'].map((tab, index) => ({
+        tab, kind: 'stock', key: 'stock:' + state.buildings[index].id, id: state.buildings[index].id,
+        name: state.buildings[index].name, defaultSelected: true, errors: [], warnings: [],
+        draft: { qQuote: '350' }, diffs: [{ field: 'asking_rent', label: '报价', before: '', after: '350' }],
+        totalArea: 1000, computedRent: null, computedVacancyRate: null,
+      })),
+    });
+    state.fetch.mockImplementationOnce(async () => {
+      state.formal = [{ id: 'saved', building_id: 'synthetic-a', asking_rent: 350, created_at: '2026-12-25T00:00:00Z' }];
+      return Response.json({ regular_count: 1, future_count: 0 });
+    }).mockResolvedValueOnce(Response.json({ error: '乙级面积有变化' }, { status: 409 }));
+    render(<QuarterlyUpdateWorkspace />);
+    const file = await screen.findByLabelText('选择要导入的季度总表 Excel 文件');
+    await waitFor(() => expect(state.formalRead).toHaveBeenCalled());
+    const readsBeforeImport = state.reads.length;
+    fireEvent.change(file, { target: { files: [new File(['data'], '测试.xlsx')] } });
+    fireEvent.click(await screen.findByRole('button', { name: '确认导入（2 项）' }));
+    await screen.findByText(/乙级导入未完成/);
+    expect(state.refreshBuildings).toHaveBeenCalledTimes(1);
+    const refreshes = () => state.reads.slice(readsBeforeImport).filter(read => read.table === 'quarterly_submissions' && read.from === 0);
+    expect(refreshes()).toHaveLength(1);
+    expect(state.fetch.mock.calls.map(([, request]) => JSON.parse(request.body).p_tab)).toEqual(['GradeA', 'GradeB']);
+    if (!noTasks) await screen.findByText('本季已提交 1/1');
+    state.fetch.mockResolvedValueOnce(Response.json({ regular_count: 1, future_count: 0 }));
+    fireEvent.click(screen.getByRole('button', { name: '重试导入（1 项）' }));
+    await screen.findByText('已导入更新 2 个项目的数据。');
+    expect(state.refreshBuildings).toHaveBeenCalledTimes(2);
+    expect(refreshes()).toHaveLength(2);
+  });
+
+  it('提交后立即清除云端编辑标记，断网不阻塞成功回执，重连后按原版本补存', async () => {
+    let failSave!: () => void;
+    const offline = new Promise(resolve => { failSave = () => resolve({ error: new Error('offline') }); });
+    state.rpc.mockResolvedValueOnce({ data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }] })
+      .mockResolvedValueOnce({ data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' }] })
+      .mockReturnValueOnce(offline);
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    for (const [field, value] of [['qOwner', '新业主'], ['qPropMan', '新物业'], ['qQuote', '360']]) {
+      fireEvent.change(document.querySelector(`[data-quarterly-field="${field}"]`)!, { target: { value } });
+    }
+    fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+    fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+    await screen.findByText('提交成功');
+    expect(state.rpc.mock.calls.map(([name]) => name)).toEqual([
+      'save_quarterly_draft_v2', 'submit_quarterly_batch_v2', 'save_quarterly_draft_v2',
+    ]);
+    const cleaned = { qOwner: '新业主', qPropMan: '新物业', qQuote: '360' };
+    const save = state.rpc.mock.calls[2][1];
+    expect(save.p_expected_revision).toBe(1);
+    expect(save.p_draft_data['synthetic-a']).toEqual(cleaned);
+    state.draftRead.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { failSave(); });
+    const cached = () => JSON.parse(localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA')!);
+    expect(cached().dirty).toBe(true);
+    expect(cached().payload.regular['synthetic-a']).toEqual(cleaned);
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(state.rpc).toHaveBeenCalledTimes(4);
+    expect(state.rpc).toHaveBeenLastCalledWith('save_quarterly_draft_v2', save);
+    expect(cached().dirty).toBe(false);
   });
 
   it('includes owner and property-management fields on the mobile card and preserves numeric zeros in submission', async () => {

@@ -170,6 +170,7 @@ export class QuarterlyDraftStore {
   }
 
   acknowledgeMasterEdits(kind: 'regular' | 'future', rows: Record<string, unknown>[]) {
+    if (this.snapshot.quarantined) return false;
     // A newer edit made while the receipt was pending must survive.
     const cells = rows.flatMap(row => {
       const id = String(kind === 'regular' ? row.building_id : row.future_supply_id);
@@ -184,6 +185,7 @@ export class QuarterlyDraftStore {
       return cleared.map(field => ({ kind, id, field, value: undefined }));
     });
     this.editCells(cells);
+    return cells.length > 0;
   }
 
   editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: QuarterlyDraftRow[string]; legacyId?: string }>) {

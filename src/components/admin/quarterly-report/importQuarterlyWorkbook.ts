@@ -1,4 +1,4 @@
-import { createWorkbook } from '@/src/lib/excel';
+import { createWorkbook, type Worksheet } from '@/src/lib/excel';
 import { DEFAULT_SYSTEM_CONFIG, quarterlyAnomalies } from '@/src/lib/system-config/defaults';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
@@ -26,6 +26,7 @@ export interface ParsedEditableRow {
   id: string;
   expectedId: string | null;
   excelRowNumber: number;
+  originals?: { owner?: string; property_management?: string };
   owner: string;
   property_management: string;
   asking_rent: string;
@@ -94,7 +95,7 @@ export interface LiveImportState {
 }
 
 export interface ImportFieldDiff {
-  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber'>;
+  field: keyof Omit<ParsedEditableRow, 'kind' | 'id' | 'expectedId' | 'excelRowNumber' | 'originals'>;
   label: string;
   before: string;
   after: string;
@@ -175,6 +176,20 @@ function readCellText(raw: unknown): string {
   return '';
 }
 
+function masterOriginalsReader(sheet: Worksheet, headerRow: number) {
+  let owner: number | undefined;
+  let property: number | undefined;
+  sheet.getRow(headerRow).eachCell((cell, column) => {
+    if (cell.value === '__orig_owner') owner = column;
+    if (cell.value === '__orig_prop') property = column;
+  });
+  // A blank original is meaningful. Only missing headers fall back to the live comparison.
+  return (row: ReturnType<Worksheet['getRow']>) => ({
+    owner: owner ? readCellText(row.getCell(owner).value) : undefined,
+    property_management: property ? readCellText(row.getCell(property).value) : undefined,
+  });
+}
+
 function normalizeNumText(val: unknown): string {
   const n = finite(val);
   return n === null ? '' : String(n);
@@ -230,6 +245,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   const stockRows: ParsedEditableRow[] = [];
   if (stockSheet) {
+    const readOriginals = masterOriginalsReader(stockSheet, 5);
     for (let r = 6; r <= stockSheet.rowCount; r++) {
       const row = stockSheet.getRow(r);
       const rowType = readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.rowType).value);
@@ -240,6 +256,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
+        originals: readOriginals(row),
         owner: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(STOCK_EDITABLE_COLUMNS.asking_rent).value),
@@ -254,6 +271,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
 
   const futureRows: ParsedEditableRow[] = [];
   if (futureSheet) {
+    const readOriginals = masterOriginalsReader(futureSheet, 13);
     for (let r = 14; r <= futureSheet.rowCount; r++) {
       const row = futureSheet.getRow(r);
       const id = readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.futureSupplyId).value);
@@ -263,6 +281,7 @@ export async function parseQuarterlyWorkbook(buffer: ArrayBuffer | Uint8Array): 
         id,
         expectedId: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.expectedId).value) || null,
         excelRowNumber: r,
+        originals: readOriginals(row),
         owner: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.owner).value),
         property_management: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.property_management).value),
         asking_rent: readCellText(row.getCell(FUTURE_EDITABLE_COLUMNS.asking_rent).value),
@@ -351,6 +370,10 @@ export function diffQuarterlyWorkbook(
     for (const spec of EDITABLE_FIELD_SPECS) {
       const before = liveBaseline[spec.key];
       const after = row[spec.key];
+      if (spec.key === 'owner' || spec.key === 'property_management') {
+        const original = row.originals?.[spec.key];
+        if (original !== undefined && valuesEqual(original, after, false)) continue;
+      }
       if (!valuesEqual(before, after, spec.numeric)) {
         diffs.push({
           field: spec.key,
