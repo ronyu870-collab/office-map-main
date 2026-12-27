@@ -28,6 +28,7 @@ import { isResearchLibraryManager } from '@/src/utils/adminAccess';
 import { Button } from '@/src/components/ui/Button';
 import { businessError } from '@/src/components/ui/businessError';
 import { AdminEditProtection, useAdminDirtyGuard } from '@/src/components/admin/AdminEditProtection';
+import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { formatBeijingTime } from '@/src/lib/time/beijingTime';
 import { Dialog } from '@/src/components/ui/Dialog';
 import { Input } from '@/src/components/ui/Input';
@@ -140,49 +141,87 @@ function isLiveUploadPermit(permit?: UploadPermit): permit is UploadPermit {
   return !!permit && permit.expires_at > Date.now();
 }
 
+// Use request start, not response arrival, so clock skew and network delay
+// cannot extend a server deadline. Older prepare responses used absolute time.
+function localUploadDeadline(until: number, serverNow: number | undefined, requestedAt: number) {
+  if (!Number.isFinite(until)) return 0;
+  return serverNow === undefined ? until : requestedAt + (until - serverNow);
+}
+
 async function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void,
-  signal: AbortSignal, renew: () => Promise<boolean>, expiresAt: number): Promise<void> {
+  signal: AbortSignal, renew: (signal: AbortSignal) => Promise<{transferUntil: number} | null>,
+  expiresAt: number, onSend: () => void): Promise<void> {
   const lost = '上传位置无法继续保留，已停止传输，请刷新目录后重试。';
-  // Leave room for two heartbeats (including one transient failure) when
-  // a queued transfer starts late. Only the path lease is renewed.
-  if (expiresAt && expiresAt <= Date.now() + 2 * UPLOAD_RENEW_MS && !await renew()) throw new Error(lost);
-  if (expiresAt && expiresAt <= Date.now()) throw new Error('上传凭据已过期，请重试。');
+  // The initial policy expires two minutes before the path claim does.
+  // Only a successful renewal may move the transfer deadline.
+  let deadline = expiresAt;
+  if (!(expiresAt > Date.now())) throw new Error('上传凭据已过期，请重试。');
+  if (expiresAt <= Date.now() + 2 * UPLOAD_RENEW_MS) {
+    const renewed = await renew(signal);
+    if (!renewed || !(renewed.transferUntil > Date.now())) throw new Error(lost);
+    deadline = renewed.transferUntil;
+  }
+  if (expiresAt <= Date.now()) throw new Error('上传凭据已过期，请重试。');
   if (signal.aborted) throw new Error('上传已取消');
   const xhr = new XMLHttpRequest();
   const abort = () => xhr.abort();
+  const heartbeats = new AbortController();
   let active = true;
   let renewing = false;
-  let misses = 0;
   let timer: number | undefined;
+  let watchdog: number | undefined;
   return new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      reject(new Error(lost));
+      abort();
+    };
     signal.addEventListener('abort', abort, { once: true });
+    xhr.open('POST', host);
+    const startedAt = Date.now();
+    const armWatchdog = () => {
+      window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(stop, deadline - Date.now());
+      // XHR measures timeout from send(), including after a renewal. This
+      // also bounds the native request when background JS timers are delayed.
+      xhr.timeout = deadline - startedAt;
+    };
     timer = window.setInterval(async () => {
       if (!active || renewing) return;
+      if (Date.now() >= deadline) return stop();
       renewing = true;
       try {
-        if (await renew()) { misses = 0; return; }
+        const renewed = await renew(heartbeats.signal);
+        if (!active) return;
+        if (!renewed || Date.now() >= deadline || !(renewed.transferUntil > Date.now())) return stop();
+        deadline = renewed.transferUntil;
+        armWatchdog();
       } catch {
-        // The 12-minute lease tolerates a missed heartbeat. A definite
-        // rejection or two successive outages must stop the transfer.
-        if (++misses < 2) return;
+        // A transient failure never shifts the last confirmed deadline.
       } finally { renewing = false; }
-      if (active) { reject(new Error(lost)); abort(); }
     }, UPLOAD_RENEW_MS);
-    xhr.open('POST', host);
     xhr.upload.addEventListener('progress', (event) => {
+      if (Date.now() >= deadline) return stop();
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
     });
     xhr.addEventListener('load', () => {
+      if (Date.now() >= deadline) return stop();
       if (xhr.status >= 200 && xhr.status < 300) resolve();
       else if (xhr.status === 409) reject(new Error('目录已有同名文件，请更换名称。'));
       else reject(new Error('文件未上传成功，请检查网络后重试。'));
     });
+    xhr.addEventListener('timeout', stop);
     xhr.addEventListener('error', () => reject(new Error('云端存储上传网络错误')));
     xhr.addEventListener('abort', () => reject(new Error('上传已取消')));
+    armWatchdog();
     xhr.send(formData);
+    onSend();
   }).finally(() => {
     active = false;
+    heartbeats.abort();
     window.clearInterval(timer);
+    window.clearTimeout(watchdog);
     signal.removeEventListener('abort', abort);
   });
 }
@@ -319,8 +358,11 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
 
   const activeToken = React.useRef(token);
   React.useLayoutEffect(() => { activeToken.current = token; }, [token]);
-  const listAuthorization = React.useCallback(async () => {
-    const { data: { session }, error } = await supabase.auth.getSession();
+  const listAuthorization = React.useCallback(async (signal?: AbortSignal) => {
+    // Lease updates have one outer timeout. Other lookups (notably the
+    // directory refresh after abort) must also finish if the SDK hangs.
+    const lookup = () => supabase.auth.getSession();
+    const { data: { session }, error } = await (signal ? lookup() : withRequestTimeout(12_000, undefined, lookup));
     const impersonationHeaders = getImpersonationRequestHeaders();
     const expiresAt = (session?.expires_at ?? 0) * 1000;
     if (error || !session || session.access_token !== activeToken.current || session.user.id !== userId || expiresAt <= Date.now()
@@ -530,17 +572,25 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     if (mounted.current) setUploads(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
   };
 
-  const updateUploadLease = async (action: 'renew-upload' | 'release-upload', operationId: string) => {
-    const authorization = await listAuthorization();
-    if (!authorization) return false;
-    const response = await fetch('/api/oss?action=' + action, {
-      method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ operation_id: operationId }), keepalive: action === 'release-upload',
-      signal: AbortSignal.timeout(12_000),
+  const updateUploadLease = (action: 'renew-upload' | 'release-upload', operationId: string,
+    parent?: AbortSignal, unused = action === 'release-upload') =>
+    withRequestTimeout(12_000, parent, async signal => {
+      // Session lookup cannot itself be aborted. Never send a late heartbeat.
+      const authorization = await listAuthorization(signal);
+      signal.throwIfAborted();
+      if (!authorization) return null;
+      const requestedAt = Date.now();
+      const response = await fetch('/api/oss?action=' + action, {
+        method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation_id: operationId, unused: unused || undefined }),
+        keepalive: action === 'release-upload', signal,
+      });
+      if (response.status >= 500) throw new Error('暂时无法核对上传位置');
+      if (!response.ok) return null;
+      const result = await response.json();
+      if (result.status !== 'success' || result.released === false) return null;
+      return { transferUntil: localUploadDeadline(result.transfer_until, result.server_now, requestedAt) };
     });
-    if (response.status >= 500) throw new Error('暂时无法核对上传位置');
-    return response.ok && (await response.json()).status === 'success';
-  };
 
   const confirmTransfer = async (work: UploadWork) => {
     const authorization = await listAuthorization();
@@ -555,9 +605,10 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     throw new Error(result.message || '版本尚未确认，可重试确认。');
   };
 
-  const prepareUploads = async (jobs: UploadWork[]): Promise<UploadPermit> => {
+  const prepareUploads = React.useCallback(async (jobs: UploadWork[]): Promise<UploadPermit> => {
     const authorization = await listAuthorization();
     if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
+    const requestedAt = Date.now();
     const response = await fetch('/api/oss?action=prepare-upload', {
       method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ version_evidence: 1, files: jobs.map(({file,prefix}) => ({file_name:prefix+file.name, size:file.size})) }),
@@ -565,8 +616,8 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || result.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : result.message || '暂时无法开始上传。');
-    return result;
-  };
+    return { ...result, expires_at: localUploadDeadline(result.expires_at, result.server_now, requestedAt) };
+  }, [listAuthorization]);
 
   const runUploads = async (jobs: UploadWork[], skipped = 0) => {
     if (uploadBatchActive.current || !jobs.length) return;
@@ -602,7 +653,8 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
           const key = work.prefix + work.file.name;
           const slot = { batch: initial, permit: initial.files?.find(item => item.file_name === key) };
           const release = () => {
-            if (!work.transferred && slot.permit) {
+            // abort() cannot prove a sent request will not land in OSS.
+            if (slot.permit && work.receipt !== slot.permit.operation_id) {
               void updateUploadLease('release-upload', slot.permit.operation_id).catch(() => undefined);
             }
           };
@@ -640,11 +692,13 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               formData.append('x-oss-meta-operation-id', permit.operation_id);
               formData.append('success_action_status', '200');
               formData.append('file', file);
-              work.receipt = permit.operation_id;
-              updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
-              if (isLiveUploadPermit(batch)) work.retry = { ...batch, files: [permit] };
               await uploadToOSS(batch.host, formData, progress => updateUpload(id, { progress }), controller.signal,
-                () => updateUploadLease('renew-upload', permit.operation_id), batch.expires_at);
+                signal => updateUploadLease('renew-upload', permit.operation_id, signal, work.receipt !== permit.operation_id),
+                batch.expires_at, () => {
+                  work.receipt = permit.operation_id;
+                  work.retry = { ...batch, files: [permit] };
+                  updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
+                });
               work.transferred = true;
               work.retry = undefined;
               updateUpload(id, { status: 'confirming', progress: 100 });
@@ -654,6 +708,7 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               uploadWork.delete(id);
             } catch (error) {
               if (!controller.signal.aborted) {
+                release();
                 failed++;
                 updateUpload(id, { status: 'error', message: businessError(error, '上传失败，请检查网络后重试。') });
               }

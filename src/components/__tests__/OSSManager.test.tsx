@@ -13,7 +13,8 @@ vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => auth.t
   ? { status: 'authenticated', session: { role: auth.role, user: { id: auth.userId }, session: sdkSession() } }
   : { status: 'unauthenticated', session: null } }));
 vi.mock('@/src/services/impersonationHeaders', () => ({ getImpersonationRequestHeaders: () => ({}) }));
-vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: auth.token ? sdkSession() : null } }) } } }));
+const getSession = vi.hoisted(() => vi.fn());
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: { auth: { getSession } } }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 
 function deferred<T>() {
@@ -28,6 +29,7 @@ function response(data: ResearchLibraryItem[] = [], truncated = false, nextMarke
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   auth.role = 'admin'; auth.token = 'synthetic-test'; auth.userId = 'synthetic-user';
+  getSession.mockReset().mockImplementation(async () => ({ data: { session: auth.token ? sdkSession() : null } }));
   sessionStorage.clear(); fetchMock = vi.fn().mockResolvedValue(response([folder])); vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -288,7 +290,7 @@ it('finishes a queued upload with the renewed credentials in its original direct
   expect(await screen.findByText('等待上传')).toBeVisible();
   auth.token = 'renewed';
   await act(async () => view.rerender(<OSSManager userEmail="admin@example.test" />));
-  await act(async () => prepare.resolve(Response.json({ status: 'success', host: 'https://example.invalid',
+  await act(async () => prepare.resolve(Response.json({ status: 'success', host: 'https://example.invalid', expires_at: Date.now()+600_000,
     files: [{ file_name: folder.name + fileName, operation_id: 'fixture' }] })));
   await waitFor(() => expect(finishUpload).toBeTypeOf('function'));
   await act(async () => finishUpload());
@@ -306,7 +308,7 @@ it('retries just the failed version confirmation with its original receipt and z
     send() { sent++; queueMicrotask(() => this.dispatchEvent(new Event('load'))); }
   });
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
-    if (url.includes('prepare-upload')) { prepared++; return Response.json({status:'success',host:'https://example.invalid',files:[{file_name:'A.pdf',operation_id:'r1'}]}); }
+    if (url.includes('prepare-upload')) { prepared++; return Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()+600_000,files:[{file_name:'A.pdf',operation_id:'r1'}]}); }
     if (url.includes('confirm-upload')) {
       receipts.push(JSON.parse(String(init.body)).operation_id);
       return ++confirmations === 1 ? Response.json({}, {status:503}) : Response.json({status:'success'});
@@ -401,7 +403,7 @@ it.each(['confirm','cancel','lost'])('renews a slow upload every four minutes an
     if (action?.endsWith('-upload')) {
       calls.push(action+'/'+JSON.parse(String(init.body)).operation_id);
       if (end==='lost' && calls.length===4) return Response.json({status:'error'},{status:409});
-      return Response.json({status:'success'});
+      return Response.json({status:'success',server_now:Date.now(),transfer_until:Date.now()+600_000});
     }
     return response([folder]);
   });
@@ -423,10 +425,100 @@ it.each(['confirm','cancel','lost'])('renews a slow upload every four minutes an
       if (end==='cancel') fireEvent.click(screen.getByRole('button',{name:'取消上传 slow.pdf'}));
     });
     await advance(12);
-    expect(calls).toEqual(end==='lost' ? renewals : [...renewals,end==='cancel' ? 'release-upload/slow' : 'confirm-upload/slow']);
+    expect(calls).toEqual(end==='confirm' ? [...renewals,'confirm-upload/slow'] : renewals);
     expect(aborts).toBe(end==='confirm' ? 0 : 1);
     if (end==='lost') expect(screen.getByText(/上传位置无法继续保留/)).toBeVisible();
   } finally { vi.useRealTimers(); }
+});
+
+it.each([false,true])('aborts at the last confirmed deadline when login lookup stalls (renewed=%s)', async renewed => {
+  const minute = 60_000;
+  const lookups = [deferred<unknown>(),deferred<unknown>()];
+  const abort = vi.fn();
+  let xhr!: XMLHttpRequest;
+  vi.stubGlobal('XMLHttpRequest',class extends EventTarget {
+    upload = new EventTarget(); open() {}
+    send() { xhr = this as unknown as XMLHttpRequest; }
+    abort() { abort(); this.dispatchEvent(new Event('abort')); }
+  });
+  const actions: string[] = [];
+  fetchMock.mockImplementation(async (url:string) => {
+    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',
+      expires_at:Date.now()+10*minute,files:[{file_name:'slow.pdf',operation_id:'slow'}]});
+    if (url.includes('-upload')) {
+      actions.push(new URL(url,'http://localhost').searchParams.get('action')!);
+      // The server clock is ahead. The deadline must not be measured from response arrival.
+      const serverNow = Date.now()+5*minute;
+      await new Promise(resolve => setTimeout(resolve, 8_000));
+      return Response.json({status:'success',server_now:serverNow,transfer_until:serverNow+10*minute});
+    }
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','setTimeout','clearTimeout','Date']});
+  const advance = async (ms:number) => act(async()=>{ await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    await act(async()=>{fireEvent.change(view.container.querySelector('input[type=file]')!,
+      {target:{files:[new File(['test'],'slow.pdf')]}});});
+    expect(xhr).toBeDefined();
+    if (renewed) await advance(4*minute+8_000);
+    getSession.mockClear().mockReturnValueOnce(lookups[0].promise).mockReturnValueOnce(lookups[1].promise)
+      .mockReturnValueOnce(new Promise(() => {})); // The post-abort directory refresh also stalls.
+    await advance(10*minute-(renewed ? 8_000 : 0)-1);
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect(abort).not.toHaveBeenCalled();
+    expect(xhr.timeout).toBe((renewed ? 14 : 10)*minute);
+    await advance(1);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(screen.getByText(/上传位置无法继续保留/)).toBeVisible();
+    for (const lookup of lookups) lookup.resolve({data:{session:sdkSession()}});
+    await advance(12*minute);
+    expect(actions).toEqual(renewed ? ['renew-upload'] : []);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button',{name:'重试 slow.pdf'})).toBeEnabled();
+  } finally {vi.useRealTimers();}
+});
+
+it('uses a single 12-second budget for login and renewal, then retries the next heartbeat',async()=>{
+  const lookup = deferred<unknown>();
+  let request: AbortSignal | undefined;
+  let attempts = 0;
+  const abort = vi.fn();
+  vi.stubGlobal('XMLHttpRequest',class extends EventTarget {
+    upload = new EventTarget(); open() {} send() {}
+    abort() { abort(); this.dispatchEvent(new Event('abort')); }
+  });
+  fetchMock.mockImplementation(async (url:string,init:RequestInit)=>{
+    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',
+      expires_at:Date.now()+600_000,files:[{file_name:'slow.pdf',operation_id:'slow'}]});
+    if (url.includes('renew-upload') && ++attempts===1) {
+      request=init.signal!;
+      return new Promise<Response>(()=>{});
+    }
+    if (url.includes('renew-upload')) return Response.json({status:'success',server_now:Date.now(),transfer_until:Date.now()+600_000});
+    return response([folder]);
+  });
+  const view=render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  vi.useFakeTimers({toFake:['setInterval','clearInterval','setTimeout','clearTimeout','Date']});
+  const advance = async (ms:number) => act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+  try {
+    await act(async()=>{fireEvent.change(view.container.querySelector('input[type=file]')!,
+      {target:{files:[new File(['test'],'slow.pdf')]}});});
+    getSession.mockReturnValueOnce(lookup.promise);
+    await advance(250_000);
+    await act(async()=>{lookup.resolve({data:{session:sdkSession()}});});
+    expect(request?.aborted).toBe(false);
+    await advance(2_000);
+    expect(request?.aborted).toBe(true);
+    await advance(360_000);
+    expect(attempts).toBe(2);
+    expect(abort).not.toHaveBeenCalled();
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'取消上传 slow.pdf'}));});
+    expect(abort).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.some(([url])=>url.includes('release-upload'))).toBe(false);
+  } finally {vi.useRealTimers();}
 });
 
 it.each([5,13])('protects a queued file after waiting %i minutes behind two slow uploads', async minutes => {
@@ -450,7 +542,7 @@ it.each([5,13])('protects a queued file after waiting %i minutes behind two slow
     if (url.includes('-upload')) {
       const id=JSON.parse(String(init.body)).operation_id;
       events.push(new URL(url,'http://localhost').searchParams.get('action')+'/'+id);
-      return Response.json({status:'success'});
+      return Response.json({status:'success',server_now:Date.now(),transfer_until:Date.now()+600_000});
     }
     return response([folder]);
   });
@@ -473,18 +565,45 @@ it.each([5,13])('protects a queued file after waiting %i minutes behind two slow
   } finally {vi.useRealTimers();}
 });
 
+it.each(['cancel','throw'])('releases only the unused permit when a pre-send renewal ends in %s',async mode=>{
+  const renewal = deferred<Response>();
+  const send = vi.fn(() => {throw new Error('send failed');});
+  vi.stubGlobal('XMLHttpRequest',class extends EventTarget {
+    upload = new EventTarget(); open() {} send = send;
+  });
+  const requests: unknown[] = [];
+  fetchMock.mockImplementation(async (url:string,init:RequestInit)=>{
+    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',
+      expires_at:Date.now()+300_000,files:[{file_name:'waiting.pdf',operation_id:'waiting'}]});
+    if (url.includes('-upload')) {
+      requests.push([new URL(url,'http://localhost').searchParams.get('action'),JSON.parse(String(init.body))]);
+      return url.includes('renew-upload') ? renewal.promise : Response.json({status:'success',released:true});
+    }
+    return response([folder]);
+  });
+  const view=render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  await act(async()=>{fireEvent.change(view.container.querySelector('input[type=file]')!,
+    {target:{files:[new File(['test'],'waiting.pdf')]}});});
+  if (mode==='cancel') await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'取消上传 waiting.pdf'}));});
+  await act(async()=>{renewal.resolve(Response.json({status:'success',server_now:Date.now(),transfer_until:Date.now()+600_000}));});
+  expect(send).toHaveBeenCalledTimes(mode==='cancel' ? 0 : 1);
+  const unused = {operation_id:'waiting',unused:true};
+  expect(requests).toEqual([['renew-upload',unused],['release-upload',unused]]);
+});
+
 it('cancels queued and in-flight files individually and completes the other upload', async () => {
   const active = new Map<string, EventTarget>();
   const confirmations: string[] = [];
-  const releases: string[] = [];
+  const releases: unknown[] = [];
   vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
     status = 200; upload = new EventTarget(); open() {}
     send(body: FormData) { active.set(String(body.get('key')), this); }
     abort() { this.dispatchEvent(new Event('abort')); }
   });
   fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
-    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',files:['A.pdf','B.pdf','C.pdf'].map(name=>({file_name:name,operation_id:name}))});
-    if (url.includes('release-upload')) { releases.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
+    if (url.includes('prepare-upload')) return Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()+600_000,files:['A.pdf','B.pdf','C.pdf'].map(name=>({file_name:name,operation_id:name}))});
+    if (url.includes('release-upload')) { releases.push(JSON.parse(String(init.body))); return Response.json({status:'success'}); }
     if (url.includes('confirm-upload')) { confirmations.push(JSON.parse(String(init.body)).operation_id); return Response.json({status:'success'}); }
     return response([folder]);
   });
@@ -499,7 +618,8 @@ it('cancels queued and in-flight files individually and completes the other uplo
   expect(screen.getByText('已取消')).toBeVisible();
   expect(screen.getByText('已停止传输')).toBeVisible();
   expect([...active.keys()]).toEqual(['A.pdf','B.pdf']); expect(confirmations).toEqual(['B.pdf']);
-  expect(releases.sort()).toEqual(['A.pdf','C.pdf']);
+  // A.pdf may still land in storage after xhr.abort(). Only C.pdf was never sent.
+  expect(releases).toEqual([{operation_id:'C.pdf',unused:true}]);
 });
 
 describe('资料库目录和文件安全', () => {

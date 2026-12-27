@@ -176,7 +176,7 @@ function busyPath() {
 
 type UploadReceipt = {
   id: string; actor_id: string; target_id: string;
-  details: { upload_expires_at: number; upload_lease_until?: number };
+  details: { upload_expires_at: number; upload_lease_until?: number; upload_renewed_in_flight?: boolean };
 };
 
 function uploadDeadline(receipt: UploadReceipt) {
@@ -189,14 +189,17 @@ function reservationUnavailable() {
 
 // Changing the lease must never extend the signed OSS policy or change the
 // original audit timestamp. Zero releases only the path, not the evidence.
-// An explicit cancel wins over concurrent heartbeats. Expiry cleanup and
-// renewal must match the observed lease so neither can undo the other.
-async function setUploadLease(admin: SupabaseClient, receipt: UploadReceipt, until: number, cancel = false) {
+// A delayed queue cancellation or expiry check cannot undo a renewal.
+async function setUploadLease(admin: SupabaseClient, receipt: UploadReceipt, until: number, unused = false) {
   const previous = receipt.details.upload_lease_until;
+  const evidence = until > 0 && !unused ? { upload_renewed_in_flight:true } : {};
   let query = admin.from('audit_operation_receipts')
-    .update({ details:{ ...receipt.details, upload_lease_until:until } })
+    .update({ details:{ ...receipt.details, ...evidence, upload_lease_until:until } })
     .eq('id',receipt.id).eq('actor_id',receipt.actor_id).eq('action_type','OSS_UPLOAD').eq('state','pending');
-  if (!cancel) query = previous == null
+  // Cancellation can supersede a racing pre-send renewal but never a
+  // heartbeat from an active transfer. Expiry cleanup must match the lease.
+  if (unused && until === 0) query = query.is('details->>upload_renewed_in_flight',null);
+  else query = previous == null
     ? query.is('details->>upload_lease_until',null)
     : query.eq('details->>upload_lease_until',String(previous));
   const { data, error } = await query.select('id').maybeSingle();
@@ -205,7 +208,8 @@ async function setUploadLease(admin: SupabaseClient, receipt: UploadReceipt, unt
 }
 
 async function checkExpiredUpload(admin: SupabaseClient, client: OSSClient, receipt: UploadReceipt) {
-  // An upload accepted before the policy expired may have just landed.
+  // Transfers stop UPLOAD_GRACE_MS before this check. Even an aborted
+  // browser request can finish in storage during that settling period.
   // Do not let a stale directory view move or remove that new object.
   const exists = await objectExists(client, receipt.target_id).catch(() => null);
   if (exists === null) return reservationUnavailable();
@@ -728,7 +732,7 @@ export async function POST(request: Request) {
           const signature=crypto.createHmac('sha1',process.env.NEW_OSS_SK!.trim()).update(policy).digest('base64');
           return {file_name:file.file_name,operation_id:receipts[index].id,policy,signature};
         });
-        const response = NextResponse.json({status:'success',expires_at:expiration.getTime(),host:`https://${client.options.bucket}.${client.options.region}.aliyuncs.com`,accessid:process.env.NEW_OSS_AK!.trim(),files},{headers:{'Cache-Control':'private, no-store'}});
+        const response = NextResponse.json({status:'success',expires_at:expiration.getTime(),server_now:Date.now(),host:`https://${client.options.bucket}.${client.options.region}.aliyuncs.com`,accessid:process.env.NEW_OSS_AK!.trim(),files},{headers:{'Cache-Control':'private, no-store'}});
         signed = true;
         return response;
       } finally {
@@ -738,7 +742,7 @@ export async function POST(request: Request) {
       }
     }
     if (action === 'confirm-upload' || action === 'renew-upload' || action === 'release-upload') {
-      const parsed=z.object({operation_id:z.uuid()}).safeParse(body);
+      const parsed=z.object({operation_id:z.uuid(),unused:z.boolean().optional()}).safeParse(body);
       if(!parsed.success)return NextResponse.json({status:'error',message:'上传凭据无效'},{status:400});
       const {data:receipt,error}=await verified.admin.from('audit_operation_receipts').select('id,actor_id,action_type,target_id,details,state,created_at').eq('id',parsed.data.operation_id).eq('actor_id',verified.user.id).eq('action_type','OSS_UPLOAD').maybeSingle();
       if (error) return reservationUnavailable();
@@ -755,9 +759,20 @@ export async function POST(request: Request) {
           if (blocked) return blocked;
           return cancel ? NextResponse.json({status:'success'}) : busyPath();
         }
-        const until = cancel ? 0 : Math.max(uploadDeadline(receipt), now + UPLOAD_LEASE_MS);
-        const changed = await setUploadLease(verified.admin, receipt, until, cancel);
-        return changed ?? NextResponse.json({status:'success'});
+        // Only a never-sent queue slot is safe to release immediately.
+        // Legacy cancels and in-flight uploads must wait for the expiry HEAD.
+        if (cancel) {
+          if (!parsed.data.unused || receipt.details.upload_renewed_in_flight) {
+            return NextResponse.json({status:'success',released:false});
+          }
+          const blocked = await setUploadLease(verified.admin, receipt, 0, true);
+          return blocked ?? NextResponse.json({status:'success',released:true});
+        }
+        const until = Math.max(uploadDeadline(receipt), now + UPLOAD_LEASE_MS);
+        const changed = await setUploadLease(verified.admin, receipt, until, parsed.data.unused);
+        return changed ?? NextResponse.json({
+          status:'success', server_now:Date.now(), transfer_until:until - UPLOAD_GRACE_MS,
+        });
       }
       if(receipt.state==='success')return NextResponse.json({status:'success'});
       if(receipt.state!=='pending')return NextResponse.json({status:'error',message:'上传凭据已关闭'},{status:409});

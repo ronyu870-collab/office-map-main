@@ -19,9 +19,9 @@ vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>{
     update(value:Record<string,unknown>){ patch=value;return this; },
     async maybeSingle(){
       const row = f.receipts.find(item => conditions.every(([key,value]) => {
-        if (key === 'details->>upload_lease_until') {
-          const until = (item.details as Record<string,unknown>).upload_lease_until;
-          return (until == null ? null : String(until)) === value;
+        if (key.startsWith('details->>')) {
+          const field = (item.details as Record<string,unknown>)[key.slice('details->>'.length)];
+          return (field == null ? null : String(field)) === value;
         }
         return item[key] === value;
       }));
@@ -365,7 +365,9 @@ it('keeps a slow direct upload reserved across workers past 12 minutes and the 1
     const tick = (minutes:number) => clock.mockReturnValue(now + minutes*60_000);
     for (const minute of [4,8,12,16,20]) {
       tick(minute);
-      expect((await lease(id)).status).toBe(200);
+      const renewal = await lease(id);
+      expect(renewal.status).toBe(200);
+      expect(await renewal.json()).toMatchObject({server_now:Date.now(),transfer_until:Date.now()+10*60_000});
       if (minute >= 12) {
         tick(minute+1);
         expect((await move()).status).toBe(409);
@@ -376,10 +378,42 @@ it('keeps a slow direct upload reserved across workers past 12 minutes and the 1
     expect(f.copy).not.toHaveBeenCalled();
     expect(f.receipts[0]).toMatchObject({created_at:created,details:{upload_expires_at:permit.expires_at}});
     expect(f.complete).not.toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_id:id}));
+    // A legacy cancel or a stale unused notification must not free an in-flight claim.
     expect((await lease(id,'release-upload')).status).toBe(200);
-    expect((await lease(id)).status).toBe(409);
+    await POST(request('release-upload',{operation_id:id,unused:true}));
+    tick(31);
+    expect((await move()).status).toBe(409);
+    expect(f.copy).not.toHaveBeenCalled();
+    tick(33);
     expect((await move()).status).toBe(200);
+    expect((await lease(id)).status).toBe(409);
   } finally {clock.mockRestore();}
+});
+
+it('releases an explicitly unused queue slot, but protects a cancelled transfer until a delayed object is checked', async()=>{
+  const objects = fakeBucket({[oldPath]:'source'});
+  const now = Date.now();
+  using clock = vi.spyOn(Date,'now').mockReturnValue(now);
+  const queued = (await (await upload(newPath)).json()).files[0].operation_id;
+  expect((await POST(request('renew-upload',{operation_id:queued,unused:true}))).status).toBe(200);
+  expect((await POST(request('release-upload',{operation_id:queued,unused:true}))).status).toBe(200);
+  expect((await lease(queued)).status).toBe(409);
+  const sent = (await (await upload(newPath)).json()).files[0].operation_id;
+  expect((await lease(sent,'release-upload')).status).toBe(200);
+  f.head.mockClear();
+  expect((await move()).status).toBe(409);
+  clock.mockReturnValue(now+11*60_000);
+  expect((await move()).status).toBe(409);
+  expect(f.head).not.toHaveBeenCalled();
+  objects.set(newPath,'late-object');
+  clock.mockReturnValue(now+13*60_000);
+  const result = await move();
+  expect(result.status).toBe(409);
+  expect(await result.json()).toMatchObject({message:expect.stringContaining('刷新')});
+  expect(f.head).toHaveBeenCalledExactlyOnceWith(newPath);
+  expect(f.copy).not.toHaveBeenCalled();
+  expect(f.remove).not.toHaveBeenCalled();
+  expect(objects.get(newPath)).toBe('late-object');
 });
 
 it('does not renew, release or grant storage rights for an unrelated actor or a completed receipt',async()=>{
