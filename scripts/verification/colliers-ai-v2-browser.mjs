@@ -133,6 +133,9 @@ try {
               { id: 'other', role: 'assistant', parts: [{ type: 'text', text: '这是另一条历史会话。' }] },
             ], evidence: [] } });
           }
+          if (url.pathname === '/api/admin/impersonate' && url.search === '?view=binding' && route.request().method() === 'GET') {
+            return route.fulfill({ json: { session_id: null, user_id: null, operation_seq: 0 } });
+          }
           if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [] } });
           return route.continue();

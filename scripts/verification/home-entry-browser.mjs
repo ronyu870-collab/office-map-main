@@ -39,6 +39,9 @@ try {
       const req = route.request(); const u = new URL(req.url()); calls.push({ path: u.pathname, method: req.method() });
       if (u.origin === new URL(base).origin) {
         if (u.pathname === '/api/v2/ai/status') return route.fulfill({ json: { enabled: false, examples: [] } });
+        if (u.pathname === '/api/admin/impersonate' && u.search === '?view=binding' && route.request().method() === 'GET') {
+          return route.fulfill({ json: { session_id: null, user_id: null, operation_seq: 0 } });
+        }
         if (u.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
         if (u.pathname.startsWith('/api/')) return route.fulfill({ json: { issues: [], data: [] } });
         return route.continue();

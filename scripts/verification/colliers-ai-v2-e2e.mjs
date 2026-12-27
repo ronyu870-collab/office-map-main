@@ -307,7 +307,7 @@ async function seed(db) {
   const sql = db.setup;
   const apply = async file => sql.query(await migrations(file));
   await sql.query(`alter table public.user_roles add column full_name text, add column email text,
-    add column session_id text, add column phone text;
+    add column session_id uuid, add column phone text;
     grant select on public.user_roles to service_role;`);
   for (const { id, sessionId, session } of actors) {
     const role = id === ADMIN ? 'editor' : id === VIEWER ? 'viewer' : 'admin';
@@ -562,7 +562,7 @@ async function startGateway(db, postgrest, directory) {
     const identity = service ? undefined : await authenticate(db.setup, token);
     if (!service && !identity) return json(res, 401, { message: 'Invalid session' });
     const data = await readBody(req);
-    const event = { path: target.pathname };
+    const event = { path: target.pathname, method: req.method };
     if (['/rpc/ai_query_authority', '/rpc/ai_model_budget'].includes(event.path)) {
       const input = JSON.parse(data);
       Object.assign(event, { actor: input.p_actor, action: input.p_action, requestId: input.p_request_id });
@@ -1029,7 +1029,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       await rejected(apiRequest(app, null, path, method, body), 401, 'UNAUTHENTICATED');
       await rejected(apiRequest(app, denied, path, method, body), 403, 'FORBIDDEN');
     }
-    const rpcs = calls.slice(requestStart);
+    const requests = calls.slice(requestStart);
+    const probes = requests.filter(event => event.path === '/rpc/impersonation_target_v1');
+    assert.equal(probes.length, 3);
+    assert.ok(probes.every(event => event.method === 'GET' && event.status === 200));
+    const rpcs = requests.filter(event => event.path !== '/rpc/impersonation_target_v1');
     assert.equal(rpcs.filter(event => event.path === '/rpc/ai_query_authority' && event.actor === OTHER
       && event.status === 200 && event.allowed === false).length, 3);
     assert.ok(rpcs.every(event => ['/user_roles', '/rpc/ai_query_authority'].includes(event.path)));

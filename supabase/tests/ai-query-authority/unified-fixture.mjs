@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { installImpersonationChecks } from '../phase0-foundations/fixture.mjs';
 
 const load = file => readFile(new URL('../../migrations/' + file, import.meta.url), 'utf8');
 
@@ -49,6 +50,9 @@ export async function installUnifiedPermissionContext(sql, { pitch = false, unif
 export async function installScopedBrowserAuthority(sql, { pitch = false } = {}) {
   const unified = await load('20261215060000_unified_system_config_and_role_permissions.sql');
   await installUnifiedPermissionContext(sql, { pitch, unified });
+  // The browser proxy checks the authenticated login before dispatching any AI request.
+  await sql.query('alter table auth.sessions add column created_at timestamptz not null default now()');
+  await installImpersonationChecks(sql);
   await sql.query(`alter function private.ai_query_authority(uuid,uuid,uuid) rename to fixture_scoped_authority;
     revoke all on function private.fixture_scoped_authority(uuid,uuid,uuid) from public,anon,authenticated,service_role`);
   await installDataAuthority(sql, unified, pitch);
