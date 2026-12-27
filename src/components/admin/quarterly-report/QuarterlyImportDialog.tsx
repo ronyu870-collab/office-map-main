@@ -9,8 +9,42 @@ import {
   analyzeQuarterlyWorkbookImport,
   commitQuarterlyImport,
   type ImportCandidateRow,
+  type ImportTab,
   type QuarterlyImportAnalysis,
 } from './importQuarterlyWorkbook';
+
+const tabNames = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
+type SavedTab = { tab: ImportTab; count: number; keys: string[] };
+
+function readProgress(key: string | null): { completed: SavedTab[]; selected: Set<string> | null } {
+  const empty = { completed: [], selected: null };
+  if (!key) return empty;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    // Older receipts have no selection history. Require explicit selection on resume.
+    const completed = Array.isArray(saved) ? saved : saved?.completed;
+    if (!Array.isArray(completed) || !completed.length || !completed.every(item => item && Object.hasOwn(tabNames, item.tab)
+      && Number.isInteger(item.count) && Array.isArray(item.keys))) return empty;
+    return { completed, selected: new Set(Array.isArray(saved.selected) ? saved.selected : []) };
+  } catch { return empty; }
+}
+
+function saveProgress(key: string | null, completed: SavedTab[], selected: Set<string>) {
+  if (!key) return;
+  try {
+    if (completed.length) sessionStorage.setItem(key, JSON.stringify({ completed, selected: [...selected] }));
+    else sessionStorage.removeItem(key);
+  } catch { /* The open dialog still retains each receipt in memory. */ }
+}
+
+function pendingRows(rows: ImportCandidateRow[], saved: SavedTab[]) {
+  const keys = new Set(saved.flatMap(item => item.keys));
+  return rows.filter(row => !keys.has(row.key));
+}
+
+function remaining(result: QuarterlyImportAnalysis, saved: SavedTab[]) {
+  return { ...result, candidates: pendingRows(result.candidates, saved) };
+}
 
 interface Props {
   openPeriod: Period | null;
@@ -30,6 +64,9 @@ export function QuarterlyImportControl({
   const config = useSystemConfig();
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
+  const source = React.useRef<{ file: File; key: string | null } | null>(null);
+  const [saved, setSaved] = React.useState<SavedTab[]>([]);
+  const [retrying, setRetrying] = React.useState(false);
   const [parsing, setParsing] = React.useState(false);
   const [parseError, setParseError] = React.useState('');
   const [analysis, setAnalysis] = React.useState<QuarterlyImportAnalysis | null>(null);
@@ -42,16 +79,23 @@ export function QuarterlyImportControl({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !openPeriod) return;
+    if (!file || !openPeriod || committing || parsing) return;
 
     setParseError('');
     setCommitError('');
     setNotice('');
     setParsing(true);
     try {
-      const result = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
+      const analyzed = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
+      const key = analyzed.workbookId
+        ? `quarterly-import:${actorId ?? ''}:${openPeriod.year}:${openPeriod.quarter}:${analyzed.workbookId}` : null;
+      source.current = { file, key };
+      const { completed, selected } = readProgress(key);
+      setSaved(completed);
+      setRetrying(completed.length > 0);
+      const result = remaining(analyzed, completed);
       setAnalysis(result);
-      setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected).map(c => c.key)));
+      setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected && (!selected || selected.has(c.key))).map(c => c.key)));
       setReason('Excel 总表批量导入');
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Excel 解析失败，请核对文件格式。');
@@ -62,16 +106,16 @@ export function QuarterlyImportControl({
 
   const toggleRow = (row: ImportCandidateRow) => {
     if (row.errors.length > 0) return;
-    setSelectedKeys(prev => {
-      const next = new Set(prev);
-      if (next.has(row.key)) next.delete(row.key);
-      else next.add(row.key);
-      return next;
-    });
+    const next = new Set(selectedKeys);
+    if (next.has(row.key)) next.delete(row.key);
+    else next.add(row.key);
+    setSelectedKeys(next);
+    if (saved.length) saveProgress(source.current?.key ?? null, saved, next);
   };
 
   const handleClose = () => {
-    if (committing) return;
+    if (committing || parsing) return;
+    source.current = null;
     setAnalysis(null);
     setCommitError('');
   };
@@ -81,17 +125,57 @@ export function QuarterlyImportControl({
     [analysis, selectedKeys],
   );
 
+  const refreshPending = async () => {
+    if (!analysis || !source.current || committing || parsing) return;
+    setParsing(true);
+    try {
+      const fresh = await analyzeQuarterlyWorkbookImport(source.current.file, analysis.period, config);
+      const previous = new Map(analysis.candidates.map(row => [row.key, row]));
+      const result = remaining(fresh, saved);
+      // Re-reading the master cannot turn a previously untouched default into an edit.
+      result.candidates = result.candidates.flatMap(row => {
+        const prior = previous.get(row.key);
+        if (!prior) return [];
+        const diffs = row.diffs.filter(diff => !['owner', 'property_management'].includes(diff.field)
+          || prior.diffs.some(old => old.field === diff.field));
+        return diffs.length ? [{ ...row, diffs }] : [];
+      });
+      setAnalysis(result);
+      const next = new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key));
+      setSelectedKeys(next);
+      if (saved.length) saveProgress(source.current.key, saved, next);
+      setCommitError('');
+    } catch (err) {
+      setCommitError(err instanceof Error ? err.message : '暂时无法刷新，请重试。');
+    } finally {
+      setParsing(false);
+    }
+  };
+
   const handleCommit = async () => {
-    if (!analysis || selectedRows.length === 0 || committing) return;
+    if (!analysis || selectedRows.length === 0 || committing || parsing) return;
     setCommitting(true);
     setCommitError('');
+    const completed = [...saved];
+    const key = source.current?.key ?? null;
     try {
-      const { savedCount } = await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId);
+      await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows) => {
+        completed.push({ tab, count: rows.length, keys: rows.map(row => row.key) });
+        saveProgress(key, completed, selectedKeys);
+        setSaved([...completed]);
+        setAnalysis(remaining(analysis, completed));
+        onCommitted?.(completed.reduce((sum, item) => sum + item.count, 0));
+      });
+      saveProgress(key, [], selectedKeys);
+      source.current = null;
       setAnalysis(null);
-      setNotice(`已导入更新 ${savedCount} 个项目的数据。`);
-      onCommitted?.(savedCount);
+      setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
     } catch (err) {
-      setCommitError(err instanceof Error ? err.message : '导入提交未确认，请刷新核对。');
+      setRetrying(true);
+      const pending = pendingRows(selectedRows, completed);
+      const failed = (['GradeA', 'GradeB', 'BP'] as const).find(tab => pending.some(row => row.tab === tab));
+      const message = err instanceof Error ? err.message : '导入提交未确认，请刷新核对。';
+      setCommitError(failed ? `${tabNames[failed]}导入未完成，待重试。${message}` : message);
     } finally {
       setCommitting(false);
     }
@@ -176,6 +260,19 @@ export function QuarterlyImportControl({
       >
         {analysis ? (
           <div className="space-y-4 text-sm">
+            {saved.length > 0 && (
+              <p role="status" className="font-medium text-emerald-800">
+                已导入 {saved.map(item => `${tabNames[item.tab]}（${item.count} 项）`).join('、')}
+              </p>
+            )}
+            {retrying && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>待导入 {[...new Set(analysis.candidates.map(row => tabNames[row.tab]))].join('、') || '无'}</span>
+                <Button size="sm" variant="secondary" disabled={committing || parsing} onClick={() => void refreshPending()}>
+                  {parsing ? '正在刷新…' : '刷新并重新分析'}
+                </Button>
+              </div>
+            )}
             {/* Summary strip */}
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
               <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
@@ -210,7 +307,7 @@ export function QuarterlyImportControl({
               <div className="rounded-lg border border-slate-200 bg-white px-4 py-8 text-center text-slate-600">
                 <p className="font-medium text-slate-800">未检测到任何字段改动</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  这份表格中的可编辑字段与系统当前数据完全一致，无需写入。
+                  {retrying ? '剩余项目没有需要导入的改动。' : '这份表格中的可编辑字段与系统当前数据完全一致，无需写入。'}
                 </p>
               </div>
             ) : (
@@ -236,7 +333,7 @@ export function QuarterlyImportControl({
                           <input
                             type="checkbox"
                             checked={checked}
-                            disabled={hasErrors}
+                            disabled={hasErrors || committing || parsing}
                             onChange={() => toggleRow(row)}
                             className="mt-1 h-4 w-4 rounded border-slate-300 text-[#003e7e]"
                           />
@@ -254,7 +351,7 @@ export function QuarterlyImportControl({
                               {row.conflict ? (
                                 <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
                                   <AlertTriangle size={12} aria-hidden="true" />
-                                  导出后线上有新提交（勾选即覆盖）
+                                  导出后有新提交（勾选即覆盖）
                                 </span>
                               ) : null}
                             </div>
@@ -311,6 +408,7 @@ export function QuarterlyImportControl({
                   本次导入说明（记入操作留痕）
                   <input
                     type="text"
+                    disabled={committing || parsing}
                     value={reason}
                     onChange={e => setReason(e.target.value)}
                     placeholder="如：Excel 总表核查修订"
@@ -327,20 +425,20 @@ export function QuarterlyImportControl({
             ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
-              <span className="text-xs text-slate-500">
-                已勾选 <strong className="text-slate-900">{selectedRows.length}</strong> / {analysis.candidates.length} 项准备入库
+              <span className="text-xs text-slate-600">
+                已勾选 <strong className="text-slate-900">{selectedRows.length}</strong> / {analysis.candidates.length} 项
               </span>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="secondary" disabled={committing} onClick={handleClose}>
+                <Button size="sm" variant="secondary" disabled={committing || parsing} onClick={handleClose}>
                   取消
                 </Button>
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={committing || selectedRows.length === 0}
+                  disabled={committing || parsing || selectedRows.length === 0}
                   onClick={() => void handleCommit()}
                 >
-                  {committing ? '正在写入…' : `确认导入（${selectedRows.length} 项）`}
+                  {committing ? '正在写入…' : `${retrying ? '重试导入' : '确认导入'}（${selectedRows.length} 项）`}
                 </Button>
               </div>
             </div>

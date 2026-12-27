@@ -1,3 +1,4 @@
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError';
 import { draftCacheKey, type DraftIdentity, type DraftStorage } from './quarterlyDraftStore';
 
 export interface QuarterlyBatch {
@@ -14,6 +15,7 @@ export interface SubmissionOutcome { receipt: SubmissionReceipt; reused: boolean
 interface Attempt { requestId: string; batch: QuarterlyBatch; receipt?: SubmissionReceipt; rejected?: { code: string; message: string } }
 
 export function isDefiniteSubmissionRejection(error: unknown): error is { code: string; message: string } {
+  if (isMasterAreaChanged(error)) return true;
   const value = error as { code?: string; message?: string };
   if (value?.code === '42501' && /^(regular|future)_submission_assignment_or_category_mismatch$/.test(value.message ?? '')) return true;
   return value?.code === '22023' && /^(invalid_submission_(numeric|numeric_range|payload|row|row_id|tab|period)|quarterly_override_conflict|duplicate_submission_row|vacant_area_exceeds_total|regular_submission_assignment_or_category_mismatch|future_submission_assignment_or_category_mismatch|submission_period_changed)(:|$)/.test(value.message ?? '');
@@ -72,8 +74,17 @@ export class QuarterlySubmissionAttempt {
       this.refreshPending();
       // A recovery click may race with another tab confirming the same request.
       if (!batch && pendingId && this.attempt?.requestId === pendingId && this.attempt.receipt) return { receipt: this.attempt.receipt, reused: false };
-      const sameBatch = this.attempt && JSON.stringify(this.attempt.batch) === JSON.stringify(batch);
-      if (sameBatch && this.attempt?.receipt) return { receipt: this.attempt.receipt, reused: true };
+      if (batch && this.attempt?.receipt) {
+        // Acknowledging master edits clears only their intent flags. Compare
+        // against that state too, without changing the frozen retry payload.
+        const confirmed = this.attempt.batch;
+        const incoming = JSON.stringify(batch);
+        const acknowledged = JSON.stringify(confirmed, (key, value) =>
+          key === 'owner_edited' || key === 'property_management_edited' ? false : value);
+        if (incoming === acknowledged || incoming === JSON.stringify(confirmed)) {
+          return { receipt: this.attempt.receipt, reused: true };
+        }
+      }
       if (!this.hasPending()) {
         if (!batch) throw new Error('当前没有待核验的提交，请查看提交记录。');
         this.attempt = { requestId: crypto.randomUUID(), batch: JSON.parse(JSON.stringify(batch)) as QuarterlyBatch };

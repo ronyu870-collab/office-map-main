@@ -47,6 +47,32 @@ it('成交日期与季度不一致时不发起修订，季末当天可提交',as
   expect(rpc.mock.calls.every(([name])=>name==='unified_permission_context')).toBe(true)
   expect((await send('2026-06-30')).status).toBe(200)
 })
+it('管理员只纠正面积时将新总面积和重算空置率原样交给季度代改函数', async () => {
+  const payload = {
+    p_request_id: 'area-only', p_year: 2026, p_quarter: 4, p_tab: 'GradeA',
+    p_regular_rows: [{ building_id: id, expected_id: id, total_area: 100000, vacancy_rate: 11 }],
+    p_future_rows: [],
+  }
+  expect((await override(req(payload))).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('submit_quarterly_admin_override_v1', payload)
+})
+
+it.each([
+  ['22023', 'quarterly_master_area_changed', 409],
+  ['22023', 'invalid_submission_numeric', 400],
+  ['XX000', 'quarterly_master_area_changed', 503],
+] as const)('只透传明确的主档面积拒绝 %s %s', async (code, message, status) => {
+  rpc.mockResolvedValueOnce({data:permissionFixture()}).mockResolvedValueOnce({error:{code,message}})
+  const response = await override(req({
+    p_request_id:'race', p_year:2026, p_quarter:4, p_tab:'GradeA',
+    p_regular_rows:[{building_id:id,total_area:100}], p_future_rows:[],
+  }))
+  expect(response.status).toBe(status)
+  const body = await response.json()
+  if (status === 409) expect(body).toMatchObject({code, reason:message})
+  else expect(body).not.toHaveProperty('reason')
+})
+
 it('使用同一登录客户端调用五个受保护的 RPC',async()=>{
   const key={p_request_id:'req'}
   for (const [action,payload,name] of [
