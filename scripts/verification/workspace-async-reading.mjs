@@ -21,6 +21,12 @@ export async function verifyAsyncReading(page,{base,width}){
  });
  const finish=async()=>{await page.evaluate(()=>new Promise(resolve=>{const until=performance.now()+600;const check=()=>performance.now()>=until?resolve():requestAnimationFrame(check);requestAnimationFrame(check);}));return page.evaluate(()=>window.__asyncReadingStop());};
  await ensureWorkspacePhotoOpen(detail);await detail.locator('[data-building-photo-status]').filter({hasText:'正在加载图片'}).waitFor({state:'visible'});
+ // Keep the photo gated until the workspace entrance has finished. Otherwise
+ // the fullscreen transition moves the panel and canvas before the first response.
+ await page.waitForFunction(()=>{
+  const pane=document.querySelector('.map-workspace-layout[data-map-layout-ready="true"] > .map-workspace-right[data-open]');
+  return pane&&!pane.getAnimations().some(animation=>animation.pending||animation.playState==='running');
+ });
  await detail.locator('.building-pilot-photo-stage').scrollIntoViewIfNeeded();await begin();
  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));releasePhoto();
  await page.waitForFunction(()=>document.querySelector('[data-building-photo]:not([hidden])')?.naturalWidth>0);

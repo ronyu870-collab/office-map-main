@@ -2,6 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PitchHandoffProvider, readPitchHandoff } from '@/src/components/pitch-shared/PitchHandoffLink';
 import type { AiWebReportPayload, ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
+import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
+import { resolvePublicationVersion } from '@/src/lib/research-studio/publicationVersions';
+import { WorkspaceTrail } from '@/src/components/WorkspaceTrail';
 import { ResearchHubPage } from './ResearchHubPage';
 import { AiWebReportPage } from './ai/[id]/AiWebReportPage';
 
@@ -14,6 +17,12 @@ const ctx = {
   },
 };
 
+const router = { push: vi.fn() };
+vi.mock('next/navigation', async importOriginal => ({
+  ...await importOriginal<typeof import('next/navigation')>(),
+  usePathname: () => window.location.pathname,
+  useRouter: () => router,
+}));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ctx }));
 vi.mock('@/src/services/impersonationHeaders', () => ({
   withImpersonationHeaders: (headers: Record<string, string>) => headers,
@@ -169,8 +178,10 @@ let activeHubFixture: ResearchHubPayload = hubAdminFixture;
 let activeReport: AiWebReportPayload = aiReportFixture;
 
 beforeEach(() => {
+  history.replaceState(null, '', '/research');
   ctx.status = 'authenticated';
   ctx.session.role = 'admin';
+  ctx.session.session.access_token = 'synthetic-token';
   activeHubFixture = hubAdminFixture;
   activeReport = aiReportFixture;
   ctx.session.user.id = 'admin-1';
@@ -186,6 +197,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  history.replaceState(null, '', '/');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -247,8 +259,14 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(within(portalNav).getByRole('link', { name: '楼宇地图' })).toHaveAttribute('href', '/map');
     expect(screen.queryByRole('link', { name: /AI 选址|用 AI 生成新研报/ })).not.toBeInTheDocument();
 
-    // Switch quarterly edition to 2026 Q2 and verify live KPIs + href update
+    // 封面随期次切换，进入目录列表时应沿用相同的选图。
+    const lead = screen.getByRole('region', { name: '本期焦点刊物' });
+    const q3Cover = within(lead).getByRole('img').getAttribute('src');
     fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
+    const q2Cover = within(lead).getByRole('img').getAttribute('src');
+    expect(q2Cover).toBeTruthy();
+    expect(q2Cover).not.toBe(q3Cover);
+    expect(within(lead).getByText('2026 年第二季度')).toBeVisible();
     expect(screen.getByText('17.5%')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /阅读 2026 Q2 季报/ })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q2');
 
@@ -256,17 +274,29 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.queryByRole('link', { name: /老版演示稿/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /历史版本与对照/ }));
     expect(screen.getByRole('link', { name: /2026 Q2 新老版本对照/ })).toHaveAttribute('href', '/quarterly-research/compare?edition=2026Q2');
-    expect(screen.getByRole('link', { name: /2026 Q3 老版演示稿/ })).toHaveAttribute('href', '/quarterly-research?edition=2026Q3');
+    expect(screen.getByRole('link', { name: /2026 Q2 原版演示稿/ })).toHaveAttribute('href', '/quarterly-research/compare?reader=classic&edition=2026Q2');
+    expect(screen.queryByRole('link', { name: /2026 Q3/ })).toBeNull();
 
     // Default "全部研报" tab unifies publications, featured AI reports, and personal AI reports
     expect(screen.getByText('CBD 与望京-酒仙桥核心指标对标')).toBeInTheDocument();
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '科技总部 5,000 ㎡ 选址建议' })).toHaveAttribute('href', '/research/ai/conv-uuid-1');
-    expect(screen.getAllByText('2026 Q3 实时数据').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('最新正式季度 · 2026 年第三季度')).toHaveLength(1);
+    expect(screen.getByRole('tab', { name: '全部研报（5）' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('北京未来办公供应区域与时间结构').closest('article')).not.toHaveTextContent(/季度|实时/);
+    expect(screen.getByRole('group', { name: '常用子市场' })).toBeVisible();
 
     // Filter to 正式刊物 tab (includes spotlight publication as well)
     fireEvent.click(screen.getByRole('tab', { name: /正式刊物/ }));
-    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v2');
+    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q2');
+    expect(screen.getByText('2026 年第二季度')).toBeVisible();
+    const selectedCard = screen.getByText('2026 年第二季度').closest('article')!;
+    expect(within(selectedCard).getByRole('img')).toHaveAttribute('src', q2Cover);
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    expect(within(selectedCard).getByRole('img')).toHaveAttribute('src', q2Cover);
+    expect(screen.getByText('17.5%')).toBeVisible();
+    expect(screen.getByRole('link', { name: /2026 Q2 新老版本对照/ })).toBeVisible();
+    expect(screen.queryByText('56.9 万㎡')).toBeNull();
     expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v2');
     expect(screen.queryByText('CBD 与望京-酒仙桥核心指标对标')).not.toBeInTheDocument();
 
@@ -331,8 +361,15 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     fireEvent.click(screen.getByRole('button', { name: '画廊视图' }));
     expect(screen.getByRole('button', { name: '画廊视图' })).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.click(screen.getByRole('button', { name: /展开其余 4 篇研报/ }));
+    const length = history.length;
+    fireEvent.click(screen.getByRole('button', { name: /再显示 4 项/ }));
     expect(screen.getByText('拓展研报条目 12')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /再显示/ })).toBeNull();
+    expect(history.length).toBe(length);
+    expect(location.search).toContain('expanded=18');
+    cleanup();
+    render(<ResearchHubPage />);
+    expect(await screen.findByText('拓展研报条目 12')).toBeVisible();
   });
 
   it('promotes Occupier Insights to the flagship lead without a locked placeholder for non-admin users', async () => {
@@ -353,9 +390,9 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
   });
 
   it('keeps the hub search input focused with caret and IME across filtering, empty results, and clear', async () => {
-    render(<ResearchHubPage />);
+    const { rerender } = render(<ResearchHubPage />);
 
-    const searchInput = await screen.findByRole('searchbox', { name: '搜索研报或商圈' }) as HTMLInputElement;
+    const searchInput = await screen.findByRole('searchbox', { name: '搜索研报或子市场' }) as HTMLInputElement;
     searchInput.focus();
     expect(searchInput).toHaveFocus();
 
@@ -371,11 +408,34 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeInTheDocument();
     expect(screen.queryByText('CBD 与望京-酒仙桥核心指标对标')).not.toBeInTheDocument();
 
+    // 保留上一轮已提交的筛选，输入新拼音时不能暂时展示全部结果。
+    const committedHref = location.href;
+    fireEvent.compositionStart(searchInput);
+    fireEvent.change(searchInput, { target: { value: 'zhong' } });
+    searchInput.setSelectionRange(1, 4);
+    fireEvent.keyDown(searchInput, { key: 'Escape', isComposing: true });
+    rerender(<ResearchHubPage />);
+    expect(searchInput).toHaveValue('zhong');
+    expect(screen.getByRole('searchbox')).toBe(searchInput);
+    expect(searchInput).toHaveFocus();
+    expect([searchInput.selectionStart, searchInput.selectionEnd]).toEqual([1, 4]);
+    expect(screen.getByText('北京未来办公供应区域与时间结构')).toBeVisible();
+    expect(screen.queryByText('CBD 与望京-酒仙桥核心指标对标')).toBeNull();
+    expect(location.href).toBe(committedHref);
+    fireEvent.compositionEnd(searchInput, { target: { value: '中关村' } });
+    expect(screen.getByText('2026 年第三季度')).toBeVisible();
+    expect(screen.getByRole('button', { name: '2026 Q2' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: '2026 Q3' })).toHaveAttribute('aria-pressed', 'true');
+    expect(new URLSearchParams(location.search).get('q')).toBe('中关村');
+    expect(screen.getByRole('searchbox')).toBe(searchInput);
+    expect(searchInput).toHaveFocus();
+
     // Switch to 精选专题 tab and search for an item that only exists in 我的 AI 研报
     fireEvent.click(screen.getByRole('tab', { name: /精选专题/ }));
     searchInput.focus();
     fireEvent.change(searchInput, { target: { value: '科技总部' } });
     searchInput.setSelectionRange(2, 2);
+    rerender(<ResearchHubPage />);
     expect(searchInput).toHaveFocus();
     expect(searchInput.selectionStart).toBe(2);
     expect(screen.getByText(/当前分类下没有找到与“科技总部”匹配的研报/)).toBeInTheDocument();
@@ -389,6 +449,324 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect(searchInput.value).toBe('');
     expect(searchInput).toHaveFocus();
+    expect(screen.getByRole('searchbox')).toBe(searchInput);
+    expect(new URLSearchParams(location.search).has('q')).toBe(false);
+  });
+
+  it('按正式接口返回的各期版本切换，搜索退回原选，画廊与列表始终只有一份完整期次', async () => {
+    activeHubFixture = {
+      ...hubAdminFixture,
+      publications: buildResearchPublications({
+        canAccessQuarterly: true, quarterlyEditions: hubAdminFixture.quarterlyEditions,
+        resolveVersion: request => resolvePublicationVersion(request, { canRead: true, canReview: true }),
+      }),
+    };
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
+    const length = history.length;
+    fireEvent.change(input, { target: { value: '集中供应' } });
+    expect(history.length).toBe(length);
+    expect(screen.getByText('56.9 万㎡')).toBeVisible();
+    expect(screen.queryByText('17.5%')).toBeNull();
+    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q3');
+    expect(screen.getByRole('tab', { name: '全部研报（1）' })).toBeVisible();
+    fireEvent.change(input, { target: { value: '季报' } });
+    expect(screen.getByRole('button', { name: '2026 Q2' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByRole('heading', { name: '北京写字楼市场季度研究' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q3' }));
+    expect(screen.getByText('56.9 万㎡')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    fireEvent.click(screen.getByRole('button', { name: '历史版本与对照' }));
+    expect(screen.getByRole('link', { name: '2026 Q3 版本对照' })).toHaveAttribute('href', '/quarterly-research/compare/readings?edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 传统演示稿' })).toHaveAttribute('href', '/quarterly-research/compare?reader=classic&edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 最新阅读版' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 历史阅读版' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q3');
+    expect(document.body).not.toHaveTextContent(/实时数据|旗舰版|原生版|V2|V3|新版阅读稿|商圈/);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.getByRole('link', { name: '2026 Q2 最新阅读版' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q2');
+    expect(screen.getByText('17.5%')).toBeVisible();
+    expect(screen.queryByText('56.9 万㎡')).toBeNull();
+  });
+
+  it.each(['2026Q3', '2026Q2'])('%s 版本菜单按选中期次直达阅读、历史、演示和新版对照页', async edition => {
+    activeHubFixture = {
+      ...hubAdminFixture,
+      publications: buildResearchPublications({
+        canAccessQuarterly: true, quarterlyEditions: hubAdminFixture.quarterlyEditions,
+        resolveVersion: request => resolvePublicationVersion(request, { canRead: true, canReview: true }),
+      }),
+    };
+    history.replaceState({}, '', '/research?series=beijing-office-quarterly&edition=' + edition + '&archive=1');
+    render(<ResearchHubPage />);
+    const lead = within(await screen.findByRole('region', { name: '本期焦点刊物' }));
+    const prefix = edition.replace('Q', ' Q') + ' ';
+    for (const [label, url] of [
+      ['最新阅读版', '/quarterly-research/v3?edition='],
+      ['历史阅读版', '/quarterly-research/v2?edition='],
+      ['传统演示稿', '/quarterly-research/compare?reader=classic&edition='],
+      ['版本对照', '/quarterly-research/compare/readings?edition='],
+    ]) expect(lead.getByRole('link', { name: prefix + label })).toHaveAttribute('href', url + edition);
+    expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v3');
+    expect(document.body.textContent).not.toMatch(/v[23]|审阅稿|新版阅读稿|现有网页版/i);
+  });
+
+  it('已发布的企业专题向普通读者开放新旧阅读版和对照，不附带受限季报或演示稿', async () => {
+    activeHubFixture = {
+      ...hubAdminFixture, userRole: 'viewer', canAccessQuarterly: false, quarterlyEditions: [],
+      publications: buildResearchPublications({
+        canAccessQuarterly: false, resolveVersion: request => resolvePublicationVersion(request, { canRead: true, canReview: false }),
+      }),
+    };
+    render(<ResearchHubPage />);
+    const lead = within(await screen.findByRole('region', { name: '本期焦点刊物' }));
+    expect(lead.getByRole('link', { name: '最新阅读版' })).toHaveAttribute('href', '/occupier-insights/v3');
+    fireEvent.click(lead.getByRole('button', { name: '历史版本与对照' }));
+    expect(lead.getByRole('link', { name: /历史阅读版/ })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(lead.getByRole('link', { name: '版本对照' })).toHaveAttribute('href', '/occupier-insights/compare');
+    expect(document.querySelector('a[href*="quarterly-research"]')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/v[23]|传统演示稿|审阅稿|新版阅读稿|现有网页版/i);
+  });
+
+  it('动态季报置顶时，搜索链接可直接展开命中的旧期对照，并在清空后恢复动态期', async () => {
+    activeHubFixture = {
+      ...hubAdminFixture,
+      quarterlyEditions: [{
+        edition: '2027Q1', periodLabel: '2027 Q1', publicationSource: 'dynamic', title: '一季度片区观察',
+        headline: '一季度片区观察', summary: '北部产业园租金回落。', metrics: [{ label: '空置率', value: '12.6%' }],
+      }, ...(hubAdminFixture.quarterlyEditions ?? [])],
+    };
+    history.replaceState({ colliersTrail: 'workspace', __NA: true }, '', '/research?q=Q2&archive=1&extra=drop');
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    expect(screen.getByRole('link', { name: '2026 Q2 新老版本对照' })).toBeVisible();
+    expect(location.search).toBe('?q=Q2&archive=1');
+    expect(history.state.colliersTrail).toBe('workspace');
+    expect(history.state.__NA).toBeUndefined();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.getByRole('link', { name: '阅读本期季报' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2027Q1');
+    expect(screen.getByText('12.6%')).toBeVisible();
+    expect(screen.queryByText('历史版本与对照')).toBeNull();
+    expect(location.search).toBe('');
+  });
+
+  it('分类键盘循环、首尾定位和 ARIA 面板配对在空结果下也有效', async () => {
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.change(input, { target: { value: '未有报告' } });
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(4);
+    expect(screen.getByText(/未找到匹配的子市场/)).toBeVisible();
+    for (const tab of tabs) {
+      const panel = document.getElementById(tab.getAttribute('aria-controls')!);
+      expect(panel).toHaveAttribute('role', 'tabpanel');
+      expect(panel).toHaveAttribute('aria-labelledby', tab.id);
+    }
+    tabs[0].focus();
+    for (const [key, index] of [['ArrowLeft', 3], ['ArrowRight', 0], ['End', 3], ['Home', 0], ['ArrowRight', 1]] as const) {
+      fireEvent.keyDown(document.activeElement!, { key });
+      expect(tabs[index]).toHaveFocus();
+      expect(tabs[index]).toHaveAttribute('aria-selected', 'true');
+      expect(tabs.filter(tab => tab.tabIndex === 0)).toEqual([tabs[index]]);
+      expect(screen.getByRole('tabpanel')).toHaveAttribute('id', tabs[index].getAttribute('aria-controls'));
+      expect(screen.getByRole('tabpanel')).toHaveTextContent('当前分类下没有找到');
+    }
+  });
+
+  it('恢复地址中的分类、搜索、列表、期次、对照与锚点，连续输入替换历史，前进后退不重新请求', async () => {
+    const entry = '/research?q=Q2&tab=publications&view=list&series=beijing-office-quarterly&edition=2026Q2&archive=1&expanded=18#hub-catalog';
+    history.replaceState({ colliersTrail: 'workspace', __NA: true }, '', entry);
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    expect(input).toHaveValue('Q2');
+    expect(screen.getByRole('button', { name: '列表视图' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('tab', { name: '正式刊物（1）' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('link', { name: '2026 Q2 新老版本对照' })).toBeVisible();
+    expect(location.search).toContain('expanded=18');
+    expect(location.hash).toBe('#hub-catalog');
+    const length = history.length;
+    fireEvent.click(screen.getByRole('tab', { name: /我的 AI 研报/ }));
+    expect(history.length).toBe(length + 1);
+    // jsdom 不会补写 Next 内部字段，可验证没有把框架标记传回 pushState。
+    expect(history.state.__NA).toBeUndefined();
+    history.replaceState({ ...history.state, __NA: true }, '', location.href);
+    fireEvent.change(input, { target: { value: '科' } });
+    expect(history.state.__NA).toBeUndefined();
+    fireEvent.change(input, { target: { value: '科技' } });
+    expect(history.length).toBe(length + 1);
+    expect(history.state.colliersTrail).toBe('workspace');
+    const next = location.href;
+    const restore = (href: string) => {
+      history.replaceState({ colliersTrail: 'workspace' }, '', href);
+      fireEvent.popState(window);
+    };
+    restore(entry);
+    expect(screen.getByRole('searchbox')).toBe(input);
+    expect(input).toHaveValue('Q2');
+    expect(screen.getByText('17.5%')).toBeVisible();
+    expect(screen.getByRole('link', { name: '2026 Q2 新老版本对照' })).toBeVisible();
+    restore(next);
+    expect(input).toHaveValue('科技');
+    expect(screen.getByRole('tab', { name: '我的 AI 研报（1）' })).toHaveAttribute('aria-selected', 'true');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('只有锚点时也能回到原区段，切换主推系列时将键盘焦点移到新位置', async () => {
+    history.replaceState(null, '', '/research#hub-catalog');
+    render(<ResearchHubPage />);
+    await screen.findByRole('searchbox');
+    expect(location.hash).toBe('#hub-catalog');
+    history.replaceState(null, '', '/research?series=occupier-insights#hub-catalog');
+    fireEvent.popState(window);
+    expect(screen.getByRole('link', { name: '阅读洞察报告' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '历史版本与对照' }));
+    expect(location.hash).toBe('#hub-spotlight');
+    expect(screen.getByRole('button', { name: '历史版本与对照' })).toHaveFocus();
+    expect(screen.getByRole('link', { name: /2026 Q3 新老版本对照/ })).toBeVisible();
+  });
+
+  it('普通读者的非法深链不保留受限期次、对照或提示，检索同义词仍显示专题正式措辞', async () => {
+    ctx.session.role = 'viewer';
+    activeHubFixture = {
+      ...hubAdminFixture, userRole: 'viewer', canAccessQuarterly: false,
+      publications: buildResearchPublications({ canAccessQuarterly: true, quarterlyEditions: hubAdminFixture.quarterlyEditions }),
+    };
+    history.replaceState(null, '', '/research?series=beijing-office-quarterly&edition=2026Q2&archive=1&view=oops&other=drop#unknown');
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    expect(location.search + location.hash).toBe('');
+    expect(screen.getByRole('link', { name: '阅读洞察报告' })).toBeVisible();
+    expect(screen.getByRole('tab', { name: '全部研报（4）' })).toBeVisible();
+    fireEvent.change(input, { target: { value: '去化加快' } });
+    expect(screen.getByRole('tab', { name: '全部研报（0）' })).toBeVisible();
+    expect(screen.queryByText(/查看全部匹配/)).toBeNull();
+    expect(document.body).not.toHaveTextContent(/2026 Q2|17.5%|季度研究/);
+    fireEvent.change(input, { target: { value: '办公整合' } });
+    expect(screen.getByText('受访企业中，71.6% 处于优化或整合阶段。报告另列三类行业在北京看楼时的核查要点。')).toBeVisible();
+    expect(screen.getByText('整合阶段')).toBeVisible();
+    expect(screen.getByText('北京看楼建议')).toBeVisible();
+    expect(document.body).not.toHaveTextContent('办公整合');
+  });
+
+  it('从子市场图鉴进入报告中心，顶部保留实际来源和所选子市场', async () => {
+    history.replaceState(null, '', '/research/submarkets?submarket=CBD');
+    const view = render(
+      <WorkspaceTrail><a href="/research" onClick={event => event.preventDefault()}>打开报告中心</a></WorkspaceTrail>,
+    );
+    fireEvent.click(screen.getByText('打开报告中心'));
+    history.pushState(null, '', '/research');
+    view.rerender(<WorkspaceTrail><ResearchHubPage /></WorkspaceTrail>);
+    await screen.findByRole('searchbox');
+    expect(screen.getByRole('link', { name: '返回子市场图鉴' })).toHaveAttribute('href', '/research/submarkets?submarket=CBD');
+    expect(document.body).not.toHaveTextContent('返回商圈研究');
+  });
+
+  it.each([401, 403])('同一账号刷新后目录返回 %s，立刻移除旧期次、搜索和计数', async status => {
+    const selected = 'series=beijing-office-quarterly&edition=2026Q2&archive=1';
+    history.replaceState(null, '', '/research?tab=publications&view=list&' + selected + '#hub-catalog');
+    const { rerender } = render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.change(input, { target: { value: '2026' } });
+    expect(screen.getByText('17.5%')).toBeVisible();
+    expect(history.state.colliersHubSelection).toMatchObject({ edition: '2026Q2', archive: true });
+    const oldHref = location.href;
+    const oldState = { ...history.state, series: 'beijing-office-quarterly', edition: '2026Q2', archive: true };
+    history.replaceState(oldState, '', oldHref);
+    fetcher.mockResolvedValueOnce(new Response(null, { status }));
+    ctx.session.session.access_token = 'synthetic-renewed';
+    rerender(<ResearchHubPage />);
+    expect(await screen.findByRole('status')).toHaveTextContent('当前账号无权访问研究报告中心。');
+    expect(screen.queryByText('17.5%')).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+    const expectClean = () => {
+      expect(window.location.search).toBe('?q=2026&tab=publications&view=list');
+      expect(window.location.hash).toBe('#hub-catalog');
+      for (const key of ['series', 'edition', 'archive', 'colliersHubSelection']) {
+        expect(window.history.state ?? {}).not.toHaveProperty(key);
+      }
+    };
+    expectClean();
+    // 已拒绝时，浏览器退回旧记录也不能恢复选期。
+    history.replaceState(oldState, '', oldHref);
+    fireEvent.popState(window);
+    expectClean();
+  });
+
+  it('等待身份和目录时保留合法深链，首次拒绝时才清掉选期', async () => {
+    ctx.status = 'loading';
+    const search = '?series=beijing-office-quarterly&edition=2026Q2&archive=1';
+    history.replaceState(null, '', '/research' + search);
+    const { rerender } = render(<ResearchHubPage />);
+    expect(location.search).toBe(search);
+    expect(fetcher).not.toHaveBeenCalled();
+    ctx.status = 'authenticated';
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    rerender(<ResearchHubPage />);
+    expect(location.search).toBe(search);
+    expect(await screen.findByText('当前账号无权访问研究报告中心。')).toBeVisible();
+    expect(window.location.search).toBe('');
+  });
+
+  it.each(['切换账号', '切换角色', '登出'])('%s 立即移除上一位读者的选期记忆', async action => {
+    history.replaceState(null, '', '/research?series=beijing-office-quarterly&edition=2026Q2&archive=1');
+    const { rerender } = render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.change(input, { target: { value: '季报' } });
+    expect(history.state.colliersHubSelection.edition).toBe('2026Q2');
+    if (action === '切换账号') ctx.session.user.id = 'admin-2';
+    if (action === '切换角色') ctx.session.role = 'viewer';
+    if (action === '登出') ctx.status = 'unauthenticated';
+    rerender(<ResearchHubPage />);
+    expect(history.state ?? {}).not.toHaveProperty('colliersHubSelection');
+    if (action === '登出') {
+      expect(location.search).not.toMatch(/series|edition|archive/);
+    } else {
+      await screen.findByRole('searchbox');
+      expect(history.state ?? {}).not.toHaveProperty('colliersHubSelection');
+    }
+  });
+
+  it('清空时按最新获准目录验证选期，任何一次地址写入都不带已撤下的季度', async () => {
+    history.replaceState(null, '', '/research?series=beijing-office-quarterly&edition=2026Q2&archive=1');
+    const { rerender } = render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    fireEvent.change(input, { target: { value: '季报' } });
+    const remembered = history.state.colliersHubSelection;
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q3' }));
+    activeHubFixture = { ...hubAdminFixture, quarterlyEditions: hubAdminFixture.quarterlyEditions?.slice(0, 1) };
+    ctx.session.session.access_token = 'renewed';
+    rerender(<ResearchHubPage />);
+    await screen.findByText('2026 年第三季度');
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: '2026 Q2' })).toBeNull();
+    history.replaceState({ ...history.state, colliersHubSelection: remembered }, '', location.href);
+    const replace = vi.spyOn(history, 'replaceState');
+    try {
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(replace).toHaveBeenCalled();
+      for (const [data, , href] of replace.mock.calls) {
+        expect(String(href)).not.toContain('2026Q2');
+        expect(data).not.toHaveProperty('colliersHubSelection');
+      }
+      expect(location.search).not.toContain('2026Q2');
+      expect(screen.getByText('56.9 万㎡')).toBeVisible();
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
+  it('检索净有效租金时，卡片在三个指标内展示本期租金，清空后恢复原序', async () => {
+    render(<ResearchHubPage />);
+    const input = await screen.findByRole('searchbox');
+    expect(screen.queryByText('净有效租金')).toBeNull();
+    fireEvent.change(input, { target: { value: '净有效租金' } });
+    expect(screen.getByText('199.66 元/㎡/月')).toBeVisible();
+    expect(screen.getAllByRole('term')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: '2026 Q2' }));
+    expect(screen.getByText('208.2 元/㎡/月')).toBeVisible();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByText('净有效租金')).toBeNull();
   });
 
   it('renders AiWebReportPage with adaptive chart, view toggle, building dossier links, source navigation, and Pitch handoff', async () => {

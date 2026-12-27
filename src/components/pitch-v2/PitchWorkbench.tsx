@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, CheckCircle2, ChevronLeft, House } from 'lucide-react';
 import { ZodError } from 'zod';
-import type { PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
+import { isPublicationHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
 import { canRegeneratePitchSlide, preserveEditedPages, retainsRegeneratedPitchSource, retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
 import { orderPitchRegeneration, runPitchDeckPages } from '@/src/lib/pitch-v2/per-slide-runner';
@@ -148,6 +148,9 @@ function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, l
     : source?.kind === 'stacking-plan' ? [source.buildingId] : undefined;
   const aiEvidence = source?.kind === 'ai-evidence' && !source.turnId ? source : undefined;
   const prompt = pitchHandoffPrompt(handoff, projectId, language);
+  if (isPublicationHandoff(handoff)) return { id: crypto.randomUUID(), title: '季报单图', prompt,
+    scenario: 'quarterly-brief', selectedScenario: 'quarterly-brief', pageCount: 1, mode: 'guided',
+    step: 'brief', handoff: handoff ?? undefined, projectId, language };
   return { id: crypto.randomUUID(), title: '未命名演示', scenario: pinnedBuildingIds?.length || aiEvidence || projectId || handoff ? 'site-selection' : pitchIntent(prompt).scenario, mode: 'guided', step: 'brief', prompt,
     pinnedBuildingIds, aiEvidence, handoff: handoff ?? undefined, projectId, language };
 }
@@ -352,7 +355,16 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
           openDraft(active, store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存', active.updatedAt);
         } else if (incoming) {
           let initial = entry.current;
-          if (handoff?.source.kind === 'ai-evidence' && handoff.source.turnId) {
+          if (isPublicationHandoff(handoff)) {
+            try {
+              const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', { ...briefSource(initial), authoring: 'guided' }));
+              if (cancelled) return;
+              initial = { ...initial, plan, step: 'outline', title: plan.title, language: plan.language };
+            } catch {
+              if (cancelled) return;
+              setError('暂时无法读取季报单图，请确认权限后重试。');
+            }
+          } else if (handoff?.source.kind === 'ai-evidence' && handoff.source.turnId) {
             try {
               const preview = await pitchRequest<Pick<PitchDraftContent, 'prompt' | 'pinnedBuildingIds' | 'selectedScenario'>>(
                 'plan', { previewHandoff: handoff });

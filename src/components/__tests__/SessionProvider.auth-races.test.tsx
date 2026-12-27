@@ -111,6 +111,13 @@ it('removes a previous account before the new account profile finishes loading',
 
 it.each([
   ['/occupier-insights', false],
+  ['/occupier-insights/v2', false],
+  ['/occupier-insights/v3', false],
+  ['/occupier-insights/compare', false],
+  ['/occupier-insights/compare/missing', true],
+  ['/quarterly-research/v3', true],
+  ['/quarterly-research/v3/history', true],
+  ['/quarterly-research/compare/readings', true],
   ['/', true],
   ['/map', true],
 ])('clears an ended session and only redirects protected path %s', async (pathname, redirects) => {
@@ -124,8 +131,9 @@ it.each([
   else expect(state.push).not.toHaveBeenCalled();
 });
 
-it('keeps the report open after inactivity clears an active session', async () => {
-  state.pathname = '/occupier-insights';
+const readingPages = ['/occupier-insights', '/occupier-insights/v3', '/occupier-insights/compare'];
+it.each(readingPages)('keeps %s open after inactivity clears an active session', async path => {
+  state.pathname = path;
   state.getSessionFast.mockResolvedValueOnce({ ...session(false), session: { access_token: 'synthetic' } });
   render(<SessionProvider><Consumer /></SessionProvider>);
   await screen.findByText('authenticated:false');
@@ -136,8 +144,8 @@ it('keeps the report open after inactivity clears an active session', async () =
   expect(state.push).not.toHaveBeenCalled();
 });
 
-it('keeps the report open after a trusted session expires', async () => {
-  state.pathname = '/occupier-insights';
+it.each(readingPages)('keeps %s open after a trusted session expires', async path => {
+  state.pathname = path;
   state.trustedMs = 50;
   state.getSessionFast.mockResolvedValueOnce({ ...session(false), session: { access_token: 'synthetic' } });
   vi.useFakeTimers();

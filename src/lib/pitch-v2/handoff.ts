@@ -1,3 +1,4 @@
+import { describeResearchView } from '@/src/lib/quarterly-research/readingView';
 import { readPitchHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { planRequestSchema } from './outline-types';
 import { pitchCopy, pitchLanguageSchema, type PitchLanguage } from './locale';
@@ -19,7 +20,10 @@ export function pitchHandoffPrompt(handoff: PitchHandoffNavigation | null | unde
       ? copy('比较地图选中的楼宇，保留已选指标与各楼季度。', 'Compare the selected buildings using the matched fields and reporting periods.')
       : copy(`请比较所选的 ${source.buildingIds.length} 栋楼，整理租赁成本与带看建议。`, `Compare the ${source.buildingIds.length} selected buildings and recommend tours.`);
     case 'submarket': return copy(`为 ${source.key} 做季度市场简报，比较租金与空置率。`, `Prepare a quarterly market brief for ${source.key}, focusing on rent and vacancy.`);
-    case 'quarterly-research': return copy(`用 ${source.edition} 研究口径制作季度市场简报。`, `Prepare a quarterly market brief using the ${source.edition} research edition.`);
+    case 'quarterly-research': return source.view?.reader === 'publication'
+      ? copy(`将 ${source.edition} 季报的「${describeResearchView(source.view)}」作为单页加入内部提案。`,
+        `Create one internal slide from the selected ${source.edition} research chart.`)
+      : copy(`用 ${source.edition} 研究口径制作季度市场简报。`, `Prepare a quarterly market brief using the ${source.edition} research edition.`);
     case 'analysis-result': return copy('沿用分析结果和查询口径，制作办公选址提案。', 'Prepare an office proposal from the original analysis and scope.');
     case 'ai-evidence': return source.turnId ? copy('沿用本轮问答的结论、数据和图表。', 'Use the findings and figures from this answer.') : copy('请用这次对话中的研究结果，做一份四页的选址简报。', 'Turn the research from this conversation into a four-page office brief.');
     case 'lease-search': return copy('沿用成交检索范围，整理租赁议价参照。', 'Summarize the selected transactions as lease negotiation benchmarks.');

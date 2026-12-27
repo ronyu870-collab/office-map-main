@@ -203,6 +203,20 @@ describe('楼宇图片授权访问', () => {
     expect(mocks.from).not.toHaveBeenCalled();
     expect(mocks.sign).not.toHaveBeenCalled();
   });
+  it('records a quarterly reader origin without changing the photo access decision', async () => {
+    const read = () => {
+      const input = request('&preview=1');
+      input.headers.set('x-reading-entry', 'quarterly_research');
+      return route.GET(input);
+    };
+    expect((await read()).status).toBe(200);
+    expect(mocks.audit.mock.calls[0][1]).toMatchObject({
+      page_url: '/quarterly-research/v3', details: { entry: 'quarterly_research', building_id: buildingId, photo_id: photoId },
+    });
+    mocks.canRead.mockResolvedValue(false);
+    expect((await read()).status).toBe(403);
+    expect(mocks.audit).toHaveBeenCalledOnce();
+  });
   it('shows the existing image without download, extra audit writes or a billed transform during simulation', async () => {
     mocks.identity.mockResolvedValue({ identity: identity('viewer', true) });
     vi.stubGlobal('fetch', vi.fn());

@@ -1,6 +1,7 @@
 'use client';
 
 import ui from './studio.module.css';
+import { describeResearchView, quarterlyReadingHref } from '@/src/lib/quarterly-research/readingView';
 import { layoutGuide, pitchLayoutCatalog } from '@/src/lib/pitch-v2/layout-catalog';
 import { designSpec, themeIds } from '@/src/lib/shared-intelligence/design/spec';
 import { visionReadinessMessage, visionSetupMessage } from '@/src/lib/intelligence/control/visionReadiness';
@@ -1879,6 +1880,9 @@ export function PitchStudioV2Preview({
   }</p>;
 
   if (navigation && !personal) {
+    const source = downloadPlan?.handoff?.source;
+    const publication = source?.kind === 'quarterly-research' && source.view?.reader === 'publication'
+      ? { edition: source.edition, view: source.view } : null;
     const restricted = Boolean(downloadPlan?.handoff || downloadPlan?.handoffFingerprint || downloadPlan?.projectId
       || downloadPlan?.candidates.length || requiresPitchSourceReplay(deck));
     const movable = (from:number,to:number) => to>=0 && to<deck.slides.length && !busy &&
@@ -1978,7 +1982,7 @@ export function PitchStudioV2Preview({
         </section>
         <aside className={ui.panel} ref={refineBar}>
           <div className={ui.tabs} role="group" aria-label="编辑工具">
-            <button type="button" aria-pressed={!dataPanel} onClick={()=>setDataPanel(false)}>AI 改稿</button>
+            <button type="button" aria-pressed={!dataPanel} onClick={()=>setDataPanel(false)}>{publication ? '引用来源' : 'AI 改稿'}</button>
             <button type="button" aria-pressed={dataPanel} onClick={()=>setDataPanel(true)}>版式与数据</button>
           </div>
           {dataPanel ? <>
@@ -2066,7 +2070,13 @@ export function PitchStudioV2Preview({
                   onChange={e=>updateSlide({...active,speakerNotes:e.target.value||undefined})}/>
               </label>
             </section>
-          </> : <>
+          </> : publication ? <section className={ui.panelCard} aria-label="季报引用">
+            <div className={ui.panelCardHead}><strong>北京写字楼季报 · {publication.edition}</strong></div>
+            <p>{describeResearchView(publication.view)}</p>
+            <p>仅限内部使用。下载时将复核数据和权限。更改期次或筛选条件后，请从季报重新引用。</p>
+            <a className={ui.outlineBtn} target="_blank" rel="noopener noreferrer"
+              href={quarterlyReadingHref(publication.edition, publication.view)}>查看季报原图</a>
+          </section> : <>
             <div className={ui.scope} role="group" aria-label="改稿范围">
               <button type="button" aria-pressed={refineScope==='slide'} onClick={()=>setRefineScope('slide')}>改当前页</button>
               <button type="button" aria-pressed={refineScope==='deck'} onClick={()=>setRefineScope('deck')}>改整套</button>

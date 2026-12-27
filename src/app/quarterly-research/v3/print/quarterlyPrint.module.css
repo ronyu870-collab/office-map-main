@@ -1,0 +1,38 @@
+@media print {
+  p.lead { color: #003e7e; font-size: 15pt; margin-block: 5mm; }
+  dl.facts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    margin-block: 7mm;
+    border-top: 1pt solid #326a78;
+  }
+  .facts div { padding: 4mm 0; border-bottom: .6pt solid #afc2cb; }
+  .facts dd { color: #003e7e; font-weight: 600; font-size: 15pt; }
+}
+
+@media print {
+  .levels :is(th, td):nth-child(2), .roster div:last-child :is(th, td):nth-child(2) { text-align: left; }
+  .bar { display: grid; grid-template-columns: 1fr 3.6em; align-items: center; min-width: 46mm; }
+  .bar > span { height: 2.6mm; background: #eaf1f6; }
+  .bar i { display: block; height: 100%; background: #326a78; }
+  .plot svg { display: block; margin-top: 4mm; font-size: 10.5pt; }
+  .roster { display: grid; grid-template-columns: .94fr 1.06fr; gap: 6mm; }
+  .roster th:first-child { white-space: nowrap; }
+  .roster :is(td, th) { padding: 1.35mm 1mm; }
+  .roster div:first-child table:first-child :is(td, th) { text-align: left; }
+  .roster div:last-child :is(th, td):last-child { width: 26mm; }
+  .tables table :is(td, th) { padding: .6mm 1mm; line-height: 1.2; }
+  .tables table:first-child { table-layout: fixed; }
+  .tables table:first-child th:first-child { width: 17%; }
+  .tables table:first-child thead th span { display: block; font-size: 9.8pt; white-space: nowrap; }
+  .tables caption { margin-top: 4mm; }
+  .tables table:first-child caption { margin-top: 0; }
+  .sources div {
+    display: grid;
+    grid-template-columns: 13em 1fr;
+    gap: 3mm;
+    border-bottom: .5pt solid #ccd6db;
+    padding-block: 1.6mm;
+    font-size: 10pt;
+  }
+}

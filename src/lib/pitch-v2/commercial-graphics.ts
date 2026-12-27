@@ -25,7 +25,7 @@ export const isNativeVectorChart = (chart: PitchChart) =>
   ['area', 'radar', 'bubble', 'scatter'].includes(chart.type) || Boolean(chart.changes || chart.budgetLabel || chart.labelStyle);
 export const isAdvancedChart = (chart: PitchChart) => isNativeVectorChart(chart) || chart.type !== 'line' && chart.type !== 'bar';
 
-export const pitchChartFocusTypes: readonly PitchChart['type'][] = ['bar', 'horizontal-bar', 'stacked-bar', 'combo', 'donut'];
+export const pitchChartFocusTypes: readonly PitchChart['type'][] = ['bar', 'horizontal-bar', 'stacked-bar', 'combo', 'donut', 'scatter'];
 export const supportsPitchChartFocus = (type: PitchChart['type']) => pitchChartFocusTypes.includes(type);
 
 export function pitchBarSeriesColor(chart: PitchChart, { palette, chartColors }: CommercialColors, series: number) {
@@ -475,11 +475,14 @@ function layoutPositionChart(chart: PitchChart, { x, y, w, h }: PitchBox, colors
     i, x: px(xValues[i]), y: py(yValues[i]), r: sizes ? Math.sqrt(sizes[i] / largest) * Math.min(24, (right - left) * .085) : 5,
   }));
   const drawn = locations.toSorted((a, b) => b.r - a.r);
+  const focus = chart.focusIndex ?? 0;
+  const others = chart.focusIndex === undefined ? chartColors : chartColors.filter(color => color !== palette.accent);
   for (const item of drawn) {
-    const color = item.i === 0 ? palette.accent : chartColors[(item.i - 1) % chartColors.length];
+    const index = item.i < focus ? item.i : item.i - 1;
+    const color = item.i === focus ? palette.accent : others[index % others.length] ?? palette.secondary;
     if (item.r > 0) p.dot(item.x, item.y, item.r, color);
     const labelY = top + item.i * step;
-    p.text(`${item.i + 1}  ${chart.categories[item.i]}`, right + 15, labelY, labelsWidth, 'left', item.i === 0, color, step);
+    p.text(`${item.i + 1}  ${chart.categories[item.i]}`, right + 15, labelY, labelsWidth, 'left', item.i === focus, color, step);
   }
   const annotation = new Map<string, number>();
   for (const item of drawn) {

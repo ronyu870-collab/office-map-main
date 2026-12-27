@@ -1,8 +1,7 @@
 import { projectContextSchema } from '../../pitch-shared/data/project-context';
 export { projectContextSchema, type ProjectContext } from '../../pitch-shared/data/project-context';
 import { aiEvidenceSourceSchema } from '../../pitch-shared/contracts/ai-evidence';
-import { researchEditions } from '@/src/config/quarterlyResearch';
-import { researchViewSchema } from '@/src/lib/quarterly-research/readingView';
+import { quarterlyHandoffSourceSchema } from '../../pitch-shared/handoff-navigation';
 import { z } from "zod";
 import { scopeSchema, slideContentSchema } from "../contracts/content";
 import {
@@ -165,7 +164,7 @@ const handoffSchema = z.strictObject({
   source: z.discriminatedUnion("kind", [
     buildingHandoffSchema,
     z.strictObject({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
-    z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions), view: researchViewSchema.optional() }),
+    quarterlyHandoffSourceSchema,
     z.strictObject({ kind: z.literal("analysis-result"), id, resultId: id.optional() }),
     aiEvidenceSourceSchema,
     leaseHandoffSourceSchema,

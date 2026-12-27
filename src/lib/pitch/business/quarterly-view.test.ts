@@ -1,10 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import {
-  researchView,
+  researchView, publicationView, researchViewSchema,
   quarterlyReadingHref,
   type ResearchView,
 } from '@/src/lib/quarterly-research/readingView';
+import * as official from '@/src/lib/quarterly-research/reading/officialReport';
+import { readSource } from '@/src/lib/quarterly-research/reading/readSource';
+import { resolveForecastPeriods } from '@/src/lib/quarterly-research/reading/forecast';
+import { projectQuarterlyChart } from '@/src/lib/pitch-v2/quarterly-chart';
 import { assetInputSchema, slideContentSchema } from '../contracts/content';
 import { DEFAULT_THEME } from '../design/theme';
 import type { PitchContext } from '../../pitch-shared/data/store';
@@ -12,6 +16,8 @@ import { layoutSlides } from '../layout/engine';
 import { quarterlyViewSlides } from './quarterly-view';
 
 vi.mock('server-only', () => ({}));
+const grant = vi.hoisted(() => vi.fn(async () => ({ grants: ['query:quarter', 'export:internal'] })));
+vi.mock('@/src/lib/business-core/authority/serverAuthority', () => ({ loadDataAuthority: grant }));
 function fixture(role = 'admin', mustChange = false, effectiveUserId = 'audit'): PitchContext {
   const client = {
     from: () => ({
@@ -51,8 +57,9 @@ describe('季度图表移交与正式数据口径', () => {
       ),
     ).rejects.toThrow('QUERY_DENIED');
   });
-  it('正式研报引用只允许内部引用，禁止客户导出与外部 AI', async () => {
-    const { slides } = await render(researchView('flagship', '?section=scene-spatial'));
+  it.each([researchView('flagship', '?section=scene-spatial'), publicationView('vacancy')])(
+    '正式研报 $reader 只允许内部引用，禁止客户导出与外部 AI', async view => {
+    const { slides } = await render(view);
     const content = slides[0];
     expect(slideContentSchema.safeParse({ ...content, disclosure: 'client_approved' }).success).toBe(false);
     const asset = {
@@ -72,6 +79,67 @@ describe('季度图表移交与正式数据口径', () => {
     expect(assetInputSchema.safeParse(asset).success).toBe(true);
     expect(assetInputSchema.safeParse({ ...asset, allowExternalAi: true }).success).toBe(false);
     expect(assetInputSchema.safeParse({ ...asset, allowClientExport: true }).success).toBe(false);
+  });
+  it('单图只能传正式视图筛选，重新核验本人、PPT 与内部导出权限', async () => {
+    const view = publicationView('scatter', { peer: 'CBD', area: '金融街' });
+    expect(researchView('publication', '?section=scene-matrix&unit=scatter&area=金融街&peer=CBD')).toEqual(view);
+    expect(quarterlyReadingHref('2026Q3', view)).toContain('/quarterly-research/v3?');
+    for (const change of [{ unit: 'history' }, { section: 'scene-spatial' }, { filters: { mode: 'illustrative' } },
+      { filters: { area: 'CBD', peer: 'CBD' } }, { chart: { values: [123] } }]) {
+      expect(researchViewSchema.safeParse({ ...view, ...change }).success).toBe(false);
+    }
+    for (const denied of [fixture('viewer'), fixture('admin', true), fixture('admin', false, 'other')]) {
+      await expect(quarterlyViewSlides(denied, { year: 2026, quarter: 3 }, view, '2026-09-30', 'zh')).rejects.toThrow('QUERY_DENIED');
+    }
+    for (const grants of [['query:quarter'], ['export:internal']]) {
+      grant.mockResolvedValueOnce({ grants });
+      await expect(render(view)).rejects.toThrow('QUERY_DENIED');
+    }
+    const result = await render(view);
+    expect(grant).toHaveBeenCalledWith(context.client, context.identity, context.signal, 'pitch');
+    expect(result.slides).toHaveLength(1);
+    const [slide] = result.slides;
+    expect(slide).toMatchObject({ disclosure: 'internal', sources: [{ version: result.version, quarterly: { edition: '2026Q3', view } }],
+      blocks: [{ kind: 'chart', chartType: 'scatter', emphasis: { kind: 'target', category: 2 } }] });
+    expect((await render(view)).version).toBe(result.version);
+    expect((await render(publicationView('scatter', { area: 'CBD', peer: '金融街' }))).version).not.toBe(result.version);
+    expect(slideContentSchema.safeParse({ ...slide, blocks: [...slide.blocks, ...slide.blocks] }).success).toBe(false);
+  });
+  it('已核定的缺值年保留并转表，真零保留，待核的 43 万㎡不参与投影', async () => {
+    const report = await official.buildOfficialReport('2026Q3');
+    const source = await readSource('2026Q3');
+    source.report.forecast.ab['2026Q3'] = [43, null, 0];
+    const forecast = resolveForecastPeriods(source);
+    expect(forecast.appendix).toMatchObject([{ period: 'unconfirmed', data: 43, outputs: [] }]);
+    const view = publicationView('forecast', { scope: 'ab' });
+    const read = vi.spyOn(official, 'buildOfficialReport').mockResolvedValueOnce({ ...report, forecast });
+    try {
+      const { slides: [slide] } = await render(view);
+      expect(slide.sources[0].label).not.toMatch(/20\d{2}Q[1-4][:：]|P\d+\/S\d+/i);
+      const chart = slide.blocks[0];
+      if (chart.kind !== 'chart') throw new Error('missing chart');
+      expect(chart.categories).toEqual(['2027 年全年', '2028 年全年']);
+      expect(chart.series[0].values).toEqual([null, 0]);
+      const page = projectQuarterlyChart({ edition: '2026Q3', view, title: slide.title, chart, sourceLabel: slide.sources[0].label });
+      expect(page).toMatchObject({ kind: 'comparison', variant: 'matrix-table', options: [
+        { name: '2027 年全年', values: { '0-0': '—' } }, { name: '2028 年全年', values: { '0-0': 0 } },
+      ] });
+      expect(JSON.stringify(page)).not.toContain('43');
+    } finally {
+      read.mockRestore();
+    }
+  });
+  it('两期、当期与供应预测均按正式报告口径读取，甲乙合计不带本年待核项目', async () => {
+    const chart = async (view: ResearchView) => {
+      const block = (await render(view)).slides[0].blocks[0];
+      if (block.kind !== 'chart') throw new Error('missing chart');
+      return block;
+    };
+    expect((await chart(publicationView('supply'))).series.map(row => row.values)).toEqual([[null, 56.9], [14.6, 15.1]]);
+    expect((await chart(publicationView('current-supply'))).series.map(row => row.values)).toEqual([[56.9], [15.1]]);
+    expect((await chart(publicationView('forecast', { scope: 'a' }))).series[0].values).toEqual([38, 53, 17]);
+    expect((await chart(publicationView('forecast', { scope: 'ab' }))).series[0].values).toEqual([53, 17]);
+    expect((await chart(publicationView('industry'))).categories).toHaveLength(9);
   });
   it('本期披露分别引用正式供需和分区环比，并保留旧版走势链接', async () => {
     const selected = researchView('flagship', '?section=scene-history&mode=reported&chart=regional&area=金融街&point=2020Q2');

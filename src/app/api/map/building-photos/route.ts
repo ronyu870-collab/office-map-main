@@ -71,12 +71,15 @@ export async function GET(request: Request): Promise<Response> {
       can_download: canDownload, source_url: sourceUrl, source_name: String(photo.source_name || ''),
       attribution_text: photo.attribution_text ?? null, license_url: licenseUrl,
     };
+    const reading = readingAuditContext(request, identity, 'map_gallery');
+    const page = reading.entry === 'quarterly_research' ? '/quarterly-research/v3'
+      : reading.entry === 'ai_query' ? '/' : '/map';
     const audit = {
       user_id: identity.caller.id,
-      action_type: download ? 'BUILDING_PHOTO_DOWNLOAD' : 'BUILDING_PHOTO_ACCESS', target_table:'building_photos',target_id:photoId, module: 'map', page_url:request.headers.get('x-reading-entry')==='ai_query'?'/':'/map',
+      action_type: download ? 'BUILDING_PHOTO_DOWNLOAD' : 'BUILDING_PHOTO_ACCESS', target_table:'building_photos',target_id:photoId, module: 'map', page_url: page,
       target_name: building.name, request_source: 'server',
       details: {
-        ...readingAuditContext(request,identity,'map_gallery'), phase:download?'download_requested':'resource_access_issued',source_sha256:photo.sha256,version_recorded_at:photo.created_at,authority: 'server', building_id: buildingId, photo_id: photoId,
+        ...reading, phase:download?'download_requested':'resource_access_issued',source_sha256:photo.sha256,version_recorded_at:photo.created_at,authority: 'server', building_id: buildingId, photo_id: photoId,
         access_mode: download ? 'download' : 'view',
         effective_user_id: identity.effectiveUserId, is_impersonating: identity.isImpersonating,
       },

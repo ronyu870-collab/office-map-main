@@ -5,6 +5,8 @@ import { createPitchDraftStore } from '@/src/lib/pitch-v2/draft-store';
 import { createPitchDraftCloud, type PitchDraftCloud } from '@/src/lib/pitch-v2/draft-cloud';
 import { createPitchPreset, createSampleSiteSelectionDeck, pitchPresets } from '@/src/lib/pitch-v2/sample-deck';
 import { PitchWorkbench } from '../PitchWorkbench';
+import { publicationView } from '@/src/lib/quarterly-research/readingView';
+import { projectQuarterlyChart } from '@/src/lib/pitch-v2/quarterly-chart';
 import { interviewQuestion } from '@/src/lib/pitch-v2/interview-questions';
 import { pitchRequest } from '../client';
 
@@ -300,6 +302,48 @@ it('需求编辑 800ms 后自动保存，刷新恢复，并在保存前保护当
   render(<PitchWorkbench userId="owner" />);
   expect(await screen.findByRole('textbox', { name: '演示需求' })).toHaveValue('给国际律所做 1,500 平米选址');
   expect(screen.queryByRole('heading', { name: '继续草稿' })).not.toBeInTheDocument();
+});
+
+it('季报单图直接进入新草稿的单页大纲，生成时不会扩成整套或覆盖已有提案', async () => {
+  const store = createPitchDraftStore('report-owner');
+  const { deck: existing, plan: oldPlan } = createPitchPreset(pitchPresets[0].id, undefined, undefined, mediaSnapshot);
+  const original = await store.saveDraft({ id: 'previous', title: existing.title, step: 'deck',
+    prompt: oldPlan.prompt, scenario: 'site-selection', plan: oldPlan, generatedFrom: oldPlan, deck: existing });
+  const view = publicationView('current-supply');
+  const handoff = { source: { kind: 'quarterly-research' as const, edition: '2026Q3' as const, view } };
+  const title = '本季新增供应与净吸纳量';
+  const slide = projectQuarterlyChart({ edition: '2026Q3', view, title, sourceLabel: '2026Q3:P09/S09',
+    chart: { chartType: 'column', categories: ['2026Q3'], series: [
+      { name: '新增供应', values: [56.9], unit: '万㎡' }, { name: '净吸纳量', values: [15.1], unit: '万㎡' },
+    ] } });
+  const { id, kind, variant } = slide;
+  const plan = { handoff, handoffFingerprint: 'b'.repeat(64), title, prompt: '季度研究', clientSummary: title,
+    themeId: 'pine-editorial', engineMode: 'structured', scenario: 'quarterly-brief', pageCount: 1, modelWithheld: true,
+    candidates: [], dataNotes: [], assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
+    slides: [{ id, kind, variant, title, purpose: title, handoffEvidence: true }] };
+  vi.mocked(pitchRequest).mockImplementation(async path => {
+    if (path === 'plan') return plan;
+    if (path === 'generate-slide') return { title, themeId: plan.themeId, scenario: plan.scenario,
+      slides: [slide], restrictedSource: true, modelWithheld: true, handoffFingerprint: plan.handoffFingerprint };
+    throw Error(path);
+  });
+  render(<PitchWorkbench userId="report-owner" handoff={handoff} />);
+  const button = await screen.findByRole('button', { name: '生成 PPT' });
+  expect(vi.mocked(pitchRequest).mock.calls[0][1]).toMatchObject({ handoff, pageCount: 1, scenario: 'quarterly-brief' });
+  fireEvent.click(button);
+  await screen.findByRole('group', { name: '编辑工具' }, { timeout: 5000 });
+  expect(vi.mocked(pitchRequest).mock.calls.filter(([path]) => path === 'generate-slide')).toHaveLength(1);
+  expect(screen.queryByRole('button', { name: 'AI 改稿' })).toBeNull();
+  expect(screen.getByRole('region', { name: '季报引用' })).toHaveTextContent('仅限内部使用');
+  expect(screen.getByRole('link', { name: '查看季报原图' })).toHaveAttribute('href',
+    '/quarterly-research/v3?edition=2026Q3&section=scene-overview&unit=current-supply');
+  expect(document.body.textContent).not.toMatch(/20\d{2}Q[1-4][:：]|P\d+\/S\d+/i);
+  await waitFor(async () => {
+    const current = await store.getActiveDraftId();
+    expect(current).not.toBe(original.id);
+    expect((await store.loadDraft(current!))?.deck?.slides).toHaveLength(1);
+  }, { timeout: 2000 });
+  expect(await store.loadDraft(original.id)).toMatchObject({ deck: { title: existing.title } });
 });
 
 it('恢复成稿并保存编辑，地图导入另起草稿', async () => {
