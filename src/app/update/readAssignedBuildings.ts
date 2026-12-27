@@ -42,3 +42,21 @@ export async function readAssignedBuildings(assignedIds: readonly string[]): Pro
     vacancy_area: null,
   })) as BuildingRow[];
 }
+
+/** Bypass the display cache and fetch only the submitted stock projects. */
+export async function readSubmissionAreas(ids: readonly string[]) {
+  const reads = [];
+  const signal = AbortSignal.timeout(15000);
+  for (let start = 0; start < ids.length; start += 100) {
+    reads.push(supabase.from('buildings').select('id,total_area:leasable_area')
+      .eq('is_active', true).eq('tracking_scope', 'tracked').eq('quarterly_reporting_enabled', true)
+      .in('id', ids.slice(start, start + 100)).abortSignal(signal));
+  }
+  const pages = await Promise.all(reads);
+  return pages.flatMap(({ data, error }) => {
+    if (error || !Array.isArray(data) || data.some(row => row.total_area !== null && !Number.isFinite(Number(row.total_area)))) {
+      throw new Error('无法核实最新主档面积，请检查网络后重试。');
+    }
+    return data;
+  });
+}

@@ -17,6 +17,7 @@ import { createUserNameResolver, type User as ReportUser } from '@/src/component
 import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
+import { formatArea, resolveAdminArea } from '../quarterlyArea'
 import { quarterlyPresentation } from '../quarterlyPresentation'
 import {
   MobileThreeQuarterComparison,
@@ -204,6 +205,7 @@ type Snapshot = { projects: { id: string; owners: string[] }[]; people: { id: st
 type StatusKind = 'submitted' | 'draft' | 'untouched'
 
 type Row = Project & {
+  correctArea: boolean
   prior?: Formal
   priorMetric?: PriorMetric | null
   priorMetricsByPeriod: Record<string, PriorMetric | undefined>
@@ -430,12 +432,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
           : '未分配'
       const key = (future ? 'future:' : 'stock:') + project.id
       const status: StatusKind = prior ? 'submitted' : draftSet.has(key) ? 'draft' : 'untouched'
-      const areaCandidates = [
-        parseNum(prior?.total_area),
-        parseNum(priorMetric?.total_area),
-        parseNum(project.total_area),
-      ]
-      const totalArea = areaCandidates.find((v): v is number => v !== null && v > 0) ?? 0
+      const { totalArea, correctArea } = resolveAdminArea(project.total_area, prior, priorMetric, future)
       const rawOperatorId = prior ? String(prior.actual_operator_id || prior.user_id || '') : ''
       const rawOperatorName = prior ? String(prior.actual_operator_name || prior.user_name || '') : ''
       return {
@@ -452,6 +449,7 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
         baseline: formalDraft(prior ?? project),
         expected: prior?.id ?? null,
         total_area: totalArea,
+        correctArea,
         lastOperator: prior ? (userResolver.resolve(rawOperatorId, rawOperatorName) || rawOperatorName) : '',
         lastSubmittedAt: prior?.created_at ? String(prior.created_at) : '',
         isAdminOverride: prior?.submission_source === 'admin_override',
@@ -683,18 +681,27 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   }
 
   const label = '仅提交已修改的 ' + dirty + ' 栋'
-  const payload = (r: Row, draft: QuarterlyDraftRow) =>
-    buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea: r.total_area })
+  const payload = (draft: QuarterlyDraftRow, totalArea: number) =>
+    buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea })
+
+  // Compare editable values without deriving a rate. The old vacancy can
+  // exceed the new area, and must still be editable until validation passes.
+  const sameInputs = (a: QuarterlyDraftRow, b: QuarterlyDraftRow) =>
+    JSON.stringify(payload(a, 0)) === JSON.stringify(payload(b, 0))
 
   function patch(r: Row) {
-    const edited = payload(r, edits[r.key])
-    const original = payload(r, r.baseline)
+    const edited = payload(edits[r.key], r.total_area)
+    const areaOnly = r.correctArea && sameInputs(edits[r.key], r.baseline)
+    const original = payload(r.baseline, r.correctArea ? 0 : r.total_area)
     // Compare with the stored submission before applying project defaults.
     // Preserve existing rent and vacancy on unrelated note-only changes.
     const fields = Object.entries(edited).filter(([field, value]) => {
       if (['user_id', 'user_name', 'record_year', 'record_quarter'].includes(field)) return false
+      // The baseline already uses the master. Persist the new denominator
+      // and its rate together, even when vacant area was left untouched.
+      if (r.correctArea && (field === 'total_area' || field === 'vacancy_rate')) return true
       if (!r.prior || value !== original[field as keyof typeof original]) return true
-      if (value == null) return false
+      if (value == null || areaOnly) return false
       if (field === 'total_area') return Number(r.prior.total_area) !== value
       if (field === 'vacancy_rate' && !(Number(r.prior.total_area) > 0)) return true
       return r.prior[field] == null && ['vacancy_rate', 'net_effective_rent'].includes(field)
@@ -707,9 +714,36 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     setError('')
     setEdits(prev => {
       const next = { ...prev, [r.key]: { ...(prev[r.key] ?? r.baseline), [field]: value } }
-      if (JSON.stringify(payload(r, next[r.key])) === JSON.stringify(payload(r, r.baseline))) delete next[r.key]
+      if (sameInputs(next[r.key], r.baseline)) delete next[r.key]
       return next
     })
+  }
+
+  function areaCorrection(r: Row) {
+    if (!r.correctArea) return null
+    const selected = Boolean(edits[r.key])
+    const fieldsEdited = selected && !sameInputs(edits[r.key], r.baseline)
+    return (
+      <div className="mt-1 text-[13px] leading-5 tabular-nums text-amber-900">
+        <p>原提交 {formatArea(r.prior?.total_area)} ㎡，空置率按主档 {formatArea(r.total_area)} ㎡ 计算。</p>
+        {!fieldsEdited && (
+          <button type="button" disabled={busy} aria-pressed={selected}
+            className="min-h-9 font-semibold text-[#003e7e] hover:underline"
+            onClick={() => {
+              setSaved(0)
+              setError('')
+              setEdits(prev => {
+                const next = { ...prev }
+                if (selected) delete next[r.key]
+                else next[r.key] = r.baseline
+                return next
+              })
+            }}>
+            {selected ? '取消面积纠正' : '仅纠正面积'}
+          </button>
+        )}
+      </div>
+    )
   }
 
   function handleCellKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -879,6 +913,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                 <ChevronDown size={12} aria-hidden="true" className={`transition-transform duration-150 ${isMetaOpen ? 'rotate-180' : ''}`} />
               </button>
             </div>
+            {areaCorrection(r)}
             {hasError ? (
               <p className="mt-1 flex items-center gap-1 text-xs font-medium text-rose-700">
                 <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
@@ -893,7 +928,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
             ) : null}
           </td>
           <td className="border-r border-slate-200 px-2 py-1.5 text-right tabular-nums text-slate-700">
-            {r.total_area > 0 ? Math.round(r.total_area).toLocaleString('zh-CN') : '—'}
+            {r.total_area > 0 ? formatArea(r.total_area) : '—'}
           </td>
 
           {/* Previous quarter 7 columns or 3-quarter 24 columns */}
@@ -1059,7 +1094,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               ) : null}
             </div>
             <p className="mt-0.5 text-xs text-slate-600">
-              {r.submarket || '未分类'} · {r.assigned} · 总面积 {r.total_area > 0 ? `${Math.round(r.total_area).toLocaleString('zh-CN')} ㎡` : '未知'}
+              {r.submarket || '未分类'} · {r.assigned} · 总面积 {r.total_area > 0 ? `${formatArea(r.total_area)} ㎡` : '未知'}
             </p>
           </div>
           <span className={`shrink-0 rounded border px-2 py-0.5 text-xs font-medium ${statusBadge.className}`}>
@@ -1067,6 +1102,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           </span>
         </div>
 
+        {areaCorrection(r)}
         {hasError ? (
           <p className="mt-2 rounded bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700">
             {hardErrors.map(e => e.message).join('；')}
@@ -1533,6 +1569,11 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
                 <span className="ml-auto text-xs font-normal text-slate-500">负责人：{r.assigned}</span>
               </div>
               <div className="mt-1.5 space-y-1 text-xs text-slate-700">
+                {r.correctArea && (
+                  <p className="text-[13px] tabular-nums">
+                    总面积 {formatArea(r.prior?.total_area)} → {formatArea(r.total_area)} ㎡ · 空置率 {quarterlyPresentation(edits[r.key], r.total_area, null).current.vacancy}
+                  </p>
+                )}
                 {draftFields
                   .filter(c => String(r.baseline[c.field] ?? '') !== String(edits[r.key][c.field] ?? ''))
                   .map(c => (

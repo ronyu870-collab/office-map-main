@@ -116,6 +116,59 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AdminQuarterlyEditor workbench', () => {
+  it.each([false, true])('仅纠正选中楼宇的面积并同步提交重算空置率，手机模式 %s', async mobile => {
+    vi.stubGlobal('matchMedia', () => ({ matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    try {
+      mockState.buildings[0].total_area = 100000;
+      Object.assign(mockState.stockFormal[0], { total_area: 120000, vacant_area: 11000, vacancy_rate: 9.17 });
+      mockState.stockFormal.push({ id: 'sub-b1', building_id: 'stock-b1', total_area: 7000 });
+      mockState.futureFormal.push({ id: 'sub-f1', future_supply_id: 'future-a1', total_area: 40000 });
+      render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+      await screen.findByText('原提交 120,000 ㎡，空置率按主档 100,000 ㎡ 计算。');
+      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
+      fireEvent.click(screen.getByRole('button', { name: '取消面积纠正' }));
+      expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
+      fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+      expect(await screen.findByText('总面积 120,000 → 100,000 ㎡ · 空置率 11.0%')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+      await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledTimes(1));
+      expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+        { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 100000, vacancy_rate: 11 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('主档缩小后允许修正超出新总面积的原空置面积', async () => {
+    mockState.buildings[0].total_area = 1500;
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    const vacancy = await screen.findByLabelText('国贸一期 空置面积');
+    expect(vacancy).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(vacancy, { target: { value: '150' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
+    expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+      { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 1500, vacant_area: 150, vacancy_rate: 10 },
+    ]);
+  });
+
+  it('修改其他字段时也一并修正面积和空置率', async () => {
+    mockState.stockFormal[0].total_area = 12000;
+    mockState.stockFormal[0].vacancy_rate = 16.67;
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.change(await screen.findByLabelText('国贸一期 报价'), { target: { value: '450' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
+    expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+      { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 10000, vacancy_rate: 20, asking_rent: 450 },
+    ]);
+  });
+
   it('places future supply at the bottom of its grade category with tag, shows prior comparison and live deltas, and submits across tabs', async () => {
     render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
 

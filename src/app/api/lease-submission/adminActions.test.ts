@@ -47,6 +47,16 @@ it('成交日期与季度不一致时不发起修订，季末当天可提交',as
   expect(rpc.mock.calls.every(([name])=>name==='unified_permission_context')).toBe(true)
   expect((await send('2026-06-30')).status).toBe(200)
 })
+it('管理员只纠正面积时将新总面积和重算空置率原样交给季度代改函数', async () => {
+  const payload = {
+    p_request_id: 'area-only', p_year: 2026, p_quarter: 4, p_tab: 'GradeA',
+    p_regular_rows: [{ building_id: id, expected_id: id, total_area: 100000, vacancy_rate: 11 }],
+    p_future_rows: [],
+  }
+  expect((await override(req(payload))).status).toBe(200)
+  expect(rpc).toHaveBeenLastCalledWith('submit_quarterly_admin_override_v1', payload)
+})
+
 it('使用同一登录客户端调用五个受保护的 RPC',async()=>{
   const key={p_request_id:'req'}
   for (const [action,payload,name] of [

@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   assignmentRead: vi.fn<() => Promise<void>>(),
   metricRead: vi.fn<() => Promise<void>>(),
   formalRead: vi.fn<() => Promise<void>>(),
+  latestArea: undefined as number | null | 'missing' | 'offline' | undefined,
   extraAssignments: [] as string[],
   futureAssignments: [] as { id: string; future_supply_id: string }[],
   futureSupplies: [] as { id: string; name: string; grade: string; total_area: number }[],
@@ -31,7 +32,12 @@ vi.mock('@/src/services/Auth', () => ({ getSessionFast: async () => state.logged
   role: state.role,
   displayName: 'Synthetic Person',
 }) : null }));
-vi.mock('./useAssignedBuildings', () => ({ useAssignedBuildings: () => ({ buildings: state.buildings, error: null, mutate: vi.fn() }) }));
+vi.mock('./useAssignedBuildings', () => ({
+  useAssignedBuildings: () => ({
+    buildings: state.buildings, error: null,
+    mutate: (update: (rows: typeof state.buildings) => typeof state.buildings) => { state.buildings = update(state.buildings); },
+  }),
+}));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating, targetUserId: state.simulationTarget }) }));
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }));
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
@@ -52,7 +58,12 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       if (table === 'quarterly_submissions' && state.formalReadFailure) return { data: null, error: new Error('formal records unavailable') };
       let data: unknown = [];
       if (table === 'user_roles') data = filters.user_id === state.userId ? { role: state.role } : { full_name: 'Synthetic Preview' };
-      if (table === 'buildings') data = state.buildings;
+      if (table === 'buildings') {
+        if (state.latestArea === 'offline') return { data: null, error: new Error('offline') };
+        data = state.latestArea === 'missing' ? [] : state.buildings
+          .filter(row => !filters.id || (filters.id as string[]).includes(row.id))
+          .map(row => state.latestArea === undefined ? row : { ...row, total_area: state.latestArea });
+      }
       if (table === 'building_assignments') data = state.noTasks ? [] : [...state.buildings.map((building) => building.id), ...state.extraAssignments].map(building_id => ({ building_id }));
       if (table === 'future_supply_assignments') data = state.futureAssignments;
       if (table === 'future_supplies') data = state.futureSupplies;
@@ -63,7 +74,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       return { data, error: null };
     };
     const query = {
-      not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
+      abortSignal: () => query, not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
       in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
@@ -116,6 +127,112 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
+  describe('存量面积复核', () => {
+    const original = state.buildings;
+    beforeEach(() => {
+      state.buildings = [{ ...original[0], total_area: 100000 }, ...original.slice(1)];
+      state.metrics[0].total_area = 120000;
+      state.rpc.mockImplementation(async (name: string) => name === 'submit_quarterly_batch_v2'
+        ? { data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' }], error: null }
+        : { data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }], error: null });
+    });
+    afterEach(() => { state.buildings = original; state.latestArea = undefined; });
+    const submissions = () => state.rpc.mock.calls.filter(([name]) => name === 'submit_quarterly_batch_v2');
+    async function submitVacancy() {
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      expect(await screen.findAllByText('主档 100,000 ㎡')).toHaveLength(2);
+      expect(screen.getAllByText('上季 120,000 ㎡')).toHaveLength(2);
+      fireEvent.change(document.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '11000' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+    }
+
+    it('仅填未来供应时不读取存量主档，保留供应自身面积', async () => {
+      state.futureAssignments = [{ id: 'assignment', future_supply_id: 'future' }];
+      state.futureSupplies = [{ id: 'future', name: '未来供应项目', grade: 'A', total_area: 50000 }];
+      state.latestArea = 'offline';
+      state.rpc.mockResolvedValueOnce({ data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }], error: null })
+        .mockResolvedValue({ data: [{ regular_count: 0, future_count: 1, submitted_at: '2026-12-25T06:52:00Z' }], error: null });
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      const futureRow = within(document.querySelector('table')!).getByText('未来供应项目').closest('tr')!;
+      fireEvent.change(futureRow.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '5000' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText('提交成功');
+      expect(state.reads.some(read => read.table === 'buildings')).toBe(false);
+      expect(submissions()[0][1].p_future_rows[0]).toMatchObject({ total_area: 50000, vacancy_rate: 10 });
+    });
+
+    it('按主档提交，复核只查本次有内容的楼宇', async () => {
+      await submitVacancy();
+      await screen.findByText('提交成功');
+      expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({ total_area: 100000, vacancy_rate: 11 });
+      expect(state.reads.filter(read => read.table === 'buildings').map(read => read.filters.id)).toEqual([['synthetic-a']]);
+    });
+
+    it('网络恢复后即使页面已自动更新面积，仍需核对打开时的面积', async () => {
+      const view = render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      await screen.findAllByText('主档 100,000 ㎡');
+      fireEvent.change(document.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '11000' } });
+      state.buildings = [{ ...state.buildings[0], total_area: 110000 }, ...state.buildings.slice(1)];
+      view.rerender(<QuarterlyUpdateWorkspace />);
+      await screen.findAllByText('主档 110,000 ㎡');
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText(/100,000 → 110,000 ㎡ · 空置率 10.0%/);
+      expect(submissions()).toHaveLength(0);
+    });
+
+    it('首次复核和确认后再次复核都能拦截，最终按最新主档重算', async () => {
+      state.latestArea = 110000;
+      await submitVacancy();
+      await screen.findByText(/100,000 → 110,000 ㎡ · 空置率 10.0%/);
+      expect(submissions()).toHaveLength(0);
+      expect(window.localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission')).toBeNull();
+      state.latestArea = 88000;
+      fireEvent.click(screen.getByRole('button', { name: '确认并提交' }));
+      await screen.findByText(/110,000 → 88,000 ㎡ · 空置率 12.5%/);
+      expect(submissions()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: '确认并提交' }));
+      await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(1);
+      expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({ total_area: 88000, vacant_area: 11000, vacancy_rate: 12.5 });
+    });
+
+    it('主档失效时列明历史回退面积，保留填报内容供核对', async () => {
+      state.latestArea = null;
+      await submitVacancy();
+      await screen.findByText(/100,000 → 120,000 ㎡（采用历史面积） · 空置率 9.2%/);
+      fireEvent.click(screen.getByRole('button', { name: '返回核对' }));
+      expect(document.querySelector('[data-quarterly-field="qVacArea"]')).toHaveValue(11000);
+      expect(submissions()).toHaveLength(0);
+    });
+
+    it('新面积低于空置面积时禁止确认', async () => {
+      state.latestArea = 10000;
+      await submitVacancy();
+      expect(await screen.findByRole('button', { name: '确认并提交' })).toBeDisabled();
+      expect(screen.getByRole('dialog')).toHaveTextContent('空置面积高于已知项目总面积');
+      expect(submissions()).toHaveLength(0);
+    });
+
+    it.each(['offline', 'missing'] as const)('复核失败 %s 时保留草稿，可重新核验', async failure => {
+      state.latestArea = failure;
+      await submitVacancy();
+      await screen.findByText(/提交未完成.*核实.*草稿已保留/);
+      expect(submissions()).toHaveLength(0);
+      expect(document.querySelector('[data-quarterly-field="qVacArea"]')).toHaveValue(11000);
+      state.latestArea = 100000;
+      fireEvent.click(screen.getByRole('button', { name: '重试提交' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText('提交成功');
+      expect(submissions()).toHaveLength(1);
+    });
+  });
+
   it('only stages the latest edit after the browser writes it', async () => {
     render(<QuarterlyUpdateWorkspace />); await ready();
     const quote = quoteInputs()[0];
