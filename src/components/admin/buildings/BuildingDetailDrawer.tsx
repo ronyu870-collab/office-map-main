@@ -54,7 +54,9 @@ export function BuildingDetailDrawer({
   const [draftBase, setDraftBase] = useState<Building | null>(null)
   const dirty = draftBase !== null
   const formBuilding = draftBase ?? building
-  const [busy, setBusy] = useState(false)
+  const [formBusy, setFormBusy] = useState(false)
+  const [mediaBusy, setMediaBusy] = useState(false)
+  const busy = formBusy || mediaBusy
   const [aiNotice, setAiNotice] = useState('')
   const aiOp = useOperation()
   const formId = useId()
@@ -187,6 +189,7 @@ export function BuildingDetailDrawer({
                 type="button"
                 aria-current={selected ? 'page' : undefined}
                 className={selected ? s.drawerTabActive : s.drawerTab}
+                disabled={mediaBusy || (section.id === 'media' && (formBusy || aiOp.busy))}
                 onClick={() => setActiveSection(section.id)}
               >
                 <Icon size={15} aria-hidden="true" />
@@ -227,14 +230,14 @@ export function BuildingDetailDrawer({
             }}
             onRefresh={onRefresh}
             onDirty={handleDirty}
-            onBusyChange={setBusy}
+            onBusyChange={setFormBusy}
           />
-          {activeSection === 'media' && <BuildingMedia key={building.id} id={building.id} />}
+          {activeSection === 'media' && <BuildingMedia key={building.id} id={building.id} onBusyChange={setMediaBusy} />}
         </div>
 
         <footer className={s.drawerFooter}>
           <div className={s.drawerFooterStatus}>
-            {dirty ? (
+            {mediaBusy ? <span role="status">正在更新照片或附件…</span> : dirty ? (
               <span className={s.dirtyHint}>有未保存的修改，保存后可使用 AI 补齐和核验。</span>
             ) : feedback ? <span role="status">{feedback}</span> : (
               <span className={s.mutedMeta}>
@@ -248,7 +251,7 @@ export function BuildingDetailDrawer({
             </button>
             {(activeSection !== 'media' || dirty) && (
               <button type="submit" form={formId} className={s.primaryBtn} disabled={busy || aiOp.busy || !dirty}>
-                {busy ? '正在保存…' : '保存档案'}
+                {formBusy ? '正在保存…' : '保存档案'}
               </button>
             )}
           </div>

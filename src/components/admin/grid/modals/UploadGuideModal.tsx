@@ -9,6 +9,13 @@ interface UploadGuideModalProps {
 }
 
 export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
+  const isLease = config.table === 'lease_transactions'
+  const periodNotes: Record<string, string> = isLease ? {
+    transaction_date: '优先用于匹配。留空时须同时填写成交年份和成交季度',
+    transaction_year: '无成交日期时必填，与成交季度一起匹配',
+    transaction_quarter: '无成交日期时必填，与成交年份一起匹配',
+  } : {}
+  const requiredKeys = config.uploadMatchKeys?.filter(key => !periodNotes[key])
   const writableCols = config.cols.filter(c => !c.readOnly && !c.hidden)
 
   return (
@@ -38,9 +45,9 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
           {/* 匹配规则 */}
           <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
             <p className="font-semibold text-blue-800 mb-2">系统如何找到记录</p>
-            <p className="text-blue-700">以下字段用于判断 Excel 中的一行对应哪条数据库记录，必须填写：</p>
+            <p className="text-blue-700">以下字段用于匹配已有记录，请务必填写。</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {config.uploadMatchKeys?.map(mk => {
+              {requiredKeys?.map(mk => {
                 const col = config.cols.find(c => c.key === mk)
                 return (
                   <span key={mk} className="inline-flex items-center rounded-md bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800">
@@ -50,7 +57,8 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
               })}
             </div>
             <div className="mt-3 space-y-1 text-xs text-blue-700">
-              <p><strong>已存在</strong>（匹配字段全部相同）→ 只更新这一行中<strong>实际填写的字段</strong></p>
+              {isLease && <p className="font-semibold">优先按成交日期匹配，无日期时按年份与季度匹配。若同时填写，日期与年份、季度须一致。</p>}
+              <p><strong>已存在</strong>{isLease ? '（唯一匹配）' : '（匹配字段全部相同）'}→ 只更新这一行中<strong>实际填写的字段</strong></p>
               <p><strong>不存在</strong>（匹配字段无对应）→ <span className="text-blue-800 font-semibold">新增一条</span>记录</p>
             </div>
           </div>
@@ -91,7 +99,7 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
             <p className="font-semibold text-amber-800 mb-2">注意事项</p>
             <ul className="list-disc list-inside space-y-1 text-amber-700 text-xs">
-              <li>匹配字段（上方高亮的列）始终必填；新增记录时，模板中标注为必填的字段也必须填写</li>
+              <li>{isLease ? '成交日期和“成交年份＋成交季度”至少填写一组。' : '上方列出的匹配字段始终必填。'}新增记录还须填写模板中标注为必填的字段。</li>
               <li>外键列（如项目名称、用户姓名）填写中文名称即可，系统会自动匹配</li>
               <li>所有类型的空白字段都不会覆盖数据库原值</li>
               <li>批量上传不能清空字段；如需清空，请使用表格中的单条编辑</li>
@@ -113,7 +121,7 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
                   {writableCols.map(col => {
-                    const isMatchKey = config.uploadMatchKeys?.includes(col.key)
+                    const isMatchKey = requiredKeys?.includes(col.key)
                     return (
                       <tr key={col.key} className={isMatchKey ? 'bg-blue-50' : ''}>
                         <td className="px-3 py-1.5 font-medium">
@@ -124,11 +132,11 @@ export function UploadGuideModal({ config, onClose }: UploadGuideModalProps) {
                           {col.type === 'text' ? '文本' : col.type === 'number' ? '数字' : col.type === 'boolean' ? '是/否' : col.type === 'date' ? '日期' : col.type}
                         </td>
                         <td className="px-3 py-1.5 text-zinc-500">
-                          {isMatchKey
+                          {periodNotes[col.key] ?? (isMatchKey
                             ? '用于匹配已有记录（必填）'
                             : col.foreignKey
                               ? '填写名称则更新；留空保留原值'
-                              : '填写则更新；留空保留原值'}
+                              : '填写则更新；留空保留原值')}
                         </td>
                       </tr>
                     )

@@ -145,6 +145,22 @@ it('rejects a target restricted to password change and disallows cross-origin re
   expect(control).not.toHaveBeenCalled()
 })
 
+it('can close only a timed-out binding before rechecking management and starting again', async () => {
+  management.mockResolvedValueOnce(null).mockResolvedValueOnce({})
+  control.mockResolvedValueOnce({ data: { expired: true } })
+  expect((await post(other)).status).toBe(200)
+  expect(management).toHaveBeenCalledTimes(2)
+  expect(control.mock.calls.map(([, args]) => args.p_action)).toEqual(['expire', 'start'])
+})
+
+it('cannot use expiry to bypass lost management access', async () => {
+  management.mockResolvedValue(null)
+  control.mockResolvedValueOnce({ data: { expired: true } })
+  expect((await post(other)).status).toBe(403)
+  expect(getUserById).not.toHaveBeenCalled()
+  expect(control).toHaveBeenCalledExactlyOnceWith('impersonation_control_v1', { p_action: 'expire', p_target: null, p_session: null })
+})
+
 it('blocks delivery and simulation if manage is removed for an otherwise active admin', async () => {
   management.mockResolvedValueOnce({}).mockResolvedValue(null)
   expect((await get(other)).status).toBe(403)

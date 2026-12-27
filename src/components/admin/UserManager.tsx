@@ -52,6 +52,7 @@ import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { Button, Dialog, EmptyState, ErrorState, LoadingState } from '@/src/components/ui'
 import { authFetch } from './adminRequest'
 import { RolePermissionPanel } from './RolePermissionPanel'
+import { useUserDirectoryLocation, type RoleFilter, type StatusFilter } from './useUserDirectoryLocation'
 import { useStartUserSimulation } from './useStartUserSimulation'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission, explainPermission } from '@/src/lib/permissions'
@@ -59,8 +60,6 @@ import { getUserRoleLabel } from '@/src/types/auth'
 
 type UserRole = 'admin' | 'editor' | 'viewer'
 type DirectoryTab = 'directory' | 'permissions'
-type StatusFilter = 'all' | 'active' | 'disabled' | 'offboarded' | 'dormant' | 'pending_password'
-type RoleFilter = 'all' | UserRole
 
 type UserRow = DirectoryUserRow
 type AssignmentCounts = AssignmentCountRecord
@@ -262,7 +261,7 @@ function GenderField({
   return (
     <fieldset className="block">
       <legend className="text-[12px] font-medium text-[#4b5563]">性别</legend>
-      <div className="mt-1 grid h-9 grid-cols-3 rounded-lg bg-[#f3f5f8] p-0.5">
+      <div className="mt-1 grid min-h-9 grid-cols-3 rounded-lg bg-[#f3f5f8] p-0.5">
         {GENDER_OPTIONS.map(option => {
           const active = current === option.value
           return (
@@ -320,11 +319,6 @@ function SortableHeader({
 
 export function UserManager({ initialDormant = false, initialUserId = null }: { initialDormant?: boolean; initialUserId?: string | null } = {}) {
   const [activeTab, setActiveTab] = React.useState<DirectoryTab>('directory')
-  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>(initialDormant ? 'dormant' : 'all')
-  const [roleFilter, setRoleFilter] = React.useState<RoleFilter>('all')
-  const [sortField, setSortField] = React.useState<SortField>('smart')
-  const [sortDirection, setSortDirection] = React.useState<SortDirection>('desc')
-  const [offboardedExpanded, setOffboardedExpanded] = React.useState(false)
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set())
   const [rowMenu, setRowMenu] = React.useState<{ user: UserRow; top: number; right: number } | null>(null)
   const [copiedCell, setCopiedCell] = React.useState<string>('')
@@ -337,20 +331,17 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const batchPending = React.useRef(false)
   const directoryRequest = React.useRef<AbortController | null>(null)
   const assignmentRequest = React.useRef<AbortController | null>(null)
-  const autoOpenedUserRef = React.useRef<string | null>(null)
   const operator = useAdminOperator()
   const permissions = usePermissionContext()
   const canManage = evaluatePermission(permissions, 'manage')
-  const { simulate, entering: simulatingId, isImpersonating } = useStartUserSimulation(operator?.userId)
-
-  const searchKey = operator ? 'admin:user-search:' + operator.userId : null
-  const [search, setSearch] = React.useState(() => {
-    try { return !initialDormant && searchKey ? sessionStorage.getItem(searchKey) ?? '' : '' } catch { return '' }
-  })
+  const { simulate, entering: simulatingId, isImpersonating, error: simulationError, clearError } = useStartUserSimulation(operator?.userId)
+  const searchKey = operator ? `admin:user-search:${operator.userId}:${operator.sessionId}` : null
+  const { userId: linkedUser, statusFilter, roleFilter, sortField, sortDirection, offboardedExpanded,
+    search, changeText, update } = useUserDirectoryLocation(initialDormant, initialUserId, searchKey)
   const changeSearch = (text: string) => {
-    setSearch(text)
+    changeText(text)
+    update({ search: text ? 'local' : null })
     setSelectedIds(new Set())
-    try { if (searchKey) sessionStorage.setItem(searchKey, text) } catch { /* Search remains usable. */ }
   }
   const [showCreate, setShowCreate] = React.useState(false)
   const [createForm, setCreateForm] = React.useState<UserForm>(EMPTY_FORM)
@@ -433,14 +424,6 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         const next = new Set([...prev].filter(id => valid.has(id)))
         return next.size === prev.size ? prev : next
       })
-      if (initialUserId && autoOpenedUserRef.current !== initialUserId) {
-        const target = users.find((row) => row.user_id === initialUserId)
-        if (target) {
-          autoOpenedUserRef.current = initialUserId
-          setExpandProfileOnOpen(false)
-          loadProfile(target)
-        }
-      }
       return users
     } catch (fetchError) {
       if (controller.signal.aborted) return []
@@ -450,7 +433,23 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [fetchAssignmentCounts, initialUserId, loadProfile])
+  }, [fetchAssignmentCounts])
+
+  // A new URL selects a profile without re-fetching the directory. Refreshes
+  // of the same profile must never replace an in-progress edit.
+  React.useEffect(() => {
+    if (linkedUser === (selectedId ?? null)) return
+    const target = rows.find(row => row.user_id === linkedUser)
+    let cancelled = false
+    queueMicrotask(() => {
+      if (cancelled) return
+      if (target) {
+        setExpandProfileOnOpen(window.innerWidth >= 768)
+        loadProfile(target)
+      } else setProfileBase(null)
+    })
+    return () => { cancelled = true }
+  }, [linkedUser, selectedId, rows, loadProfile])
 
   React.useEffect(() => {
     let cancelled = false
@@ -558,18 +557,18 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   }, [selectedId])
 
   const toggleSort = (field: SortField) => {
-    if (sortField === field) {
-      if (sortDirection === 'desc') setSortDirection('asc')
-      else setSortField('smart')
+    if (sortField === field && sortDirection === 'asc') {
+      update({ sort: null, direction: null })
     } else {
-      setSortField(field)
-      setSortDirection(field === 'name' || field === 'role' ? 'asc' : 'desc')
+      update({ sort: field, direction: sortField === field || field === 'name' || field === 'role' ? 'asc' : 'desc' })
     }
   }
 
   const openManager = (row: UserRow) => {
     if (row.user_id === selectedId || busy) return
     if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并切换用户？')) return
+    clearError()
+    update({ userId: row.user_id })
     setRowMenu(null)
     setExpandProfileOnOpen(window.innerWidth >= 768)
     loadProfile(row)
@@ -595,6 +594,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   const closeManager = () => {
     if (busy) return
     if (profileDirty && !window.confirm('用户资料尚未保存，放弃修改并关闭？')) return
+    update({ userId: null })
     setProfileBase(null)
     requestAnimationFrame(() => directorySearch.current?.querySelector('input')?.focus({ preventScroll: true }))
   }
@@ -898,11 +898,9 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
   }
 
   const resetAllFilters = () => {
-    setStatusFilter('all')
-    setRoleFilter('all')
-    setSortField('smart')
-    setSortDirection('desc')
-    changeSearch('')
+    update({ filter: null, role: null, sort: null, direction: null, search: null, expanded: null })
+    changeText('')
+    setSelectedIds(new Set())
   }
 
   const adminAi = explainPermission({ ...permissions, role: 'admin' }, 'ai_chat')
@@ -1101,16 +1099,17 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 aria-label={`模拟 ${userDisplayName(row)}`}
                 disabled={Boolean(busy) || Boolean(simulatingId)}
                 onClick={() => void simulate({ id: row.user_id, name: userDisplayName(row), disabled: row.disabled })}
-                className="hidden h-7 w-7 items-center justify-center rounded-md text-[#9ca3af] transition hover:bg-[#eef4fb] hover:text-[#003e7e] group-hover:text-[#6b7280] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] disabled:opacity-40 md:inline-flex"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[13px] font-medium text-[#003e7e] transition hover:bg-[#eef4fb] hover:text-[#003e7e] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] disabled:opacity-40 md:h-7 md:w-7 md:text-slate-500"
               >
-                <ScanEye size={14} aria-hidden="true" />
+                <ScanEye className="hidden md:block" size={14} aria-hidden="true" />
+                <span className="md:hidden">模拟</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => openManager(row)}
               disabled={Boolean(busy)}
-              className="inline-flex min-h-10 items-center justify-center rounded-md px-2 text-[12.5px] font-medium text-[#003e7e] transition hover:bg-[#eef4fb] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] md:min-h-0 md:h-7"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 text-[12.5px] font-medium text-[#003e7e] transition hover:bg-[#eef4fb] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] md:min-h-0 md:h-7"
             >
               管理
             </button>
@@ -1228,6 +1227,24 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
         </div>
       )}
 
+      {!selected && activeTab === 'directory' && linkedUser && !loading && !error && !rows.some(row => row.user_id === linkedUser) && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 text-sm text-amber-900">
+          <span>当前目录中未找到该用户，请核对链接或刷新列表。</span>
+          <button type="button" onClick={() => update({ userId: null })} className="min-h-11 px-2 font-medium underline">
+            返回用户列表
+          </button>
+        </div>
+      )}
+
+      {!selected && activeTab === 'directory' && simulationError && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded-lg bg-red-50 px-3 py-1.5 text-sm text-red-800">
+          <span>未能进入模拟。{simulationError}</span>
+          <button type="button" aria-label="关闭模拟错误" onClick={clearError} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {!selected && activeTab === 'permissions' ? (
         <div className="min-h-0 flex-1 overflow-y-auto pb-2">
           <RolePermissionPanel />
@@ -1238,7 +1255,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
           tabIndex={-1}
           aria-labelledby="selected-user-name"
           onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented) closeManager() }}
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 outline-none"
+          className="flex min-h-0 min-w-0 w-full max-w-[1680px] flex-1 flex-col gap-2.5 self-center outline-none [&_button]:min-h-11 [&_button]:min-w-11 [&_summary]:min-h-11 [&_a]:min-h-11 [&_form_input]:min-h-12 [&_form_select]:min-h-12"
         >
           <div className="flex shrink-0 items-center gap-2 rounded-xl border border-[#e8ecf2] bg-white px-3 py-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <button
@@ -1313,7 +1330,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto pr-0.5" key={selected.user_id}>
+          <div data-user-profile-scroll className="min-h-0 flex-1 overflow-y-auto pr-0.5" key={selected.user_id}>
             <div className="space-y-3 pb-4">
               <UserProfileHeader
                 id={selected.user_id}
@@ -1553,7 +1570,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                       aria-pressed={active}
                       onClick={() => {
                         setSelectedIds(new Set())
-                        setStatusFilter(current => item.id === 'dormant' && current === 'dormant' ? 'all' : item.id)
+                        update({ filter: item.id === 'all' || (item.id === 'dormant' && active) ? null : item.id })
                       }}
                       className={`inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] transition focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] ${
                         active
@@ -1574,7 +1591,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 })}
               </div>
 
-              <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="flex flex-wrap items-center gap-1.5 max-md:[&_select]:min-h-11 max-md:[&_input]:min-h-11 max-md:[&_button]:min-h-11">
                 <label ref={directorySearch} className="relative w-full min-w-0 sm:w-56 lg:w-64">
                   <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9ca3af]" />
                   <input
@@ -1588,13 +1605,35 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                 <select
                   aria-label="按角色筛选"
                   value={roleFilter}
-                  onChange={event => { setSelectedIds(new Set()); setRoleFilter(event.target.value as RoleFilter) }}
+                  onChange={event => { setSelectedIds(new Set()); update({ role: event.target.value === 'all' ? null : event.target.value as RoleFilter }) }}
                   className="h-8 rounded-lg border border-transparent bg-[#f4f6f9] pl-2.5 pr-7 text-[12.5px] text-[#374151] outline-none transition hover:bg-[#eef1f6] focus:border-[#003e7e]/35 focus:bg-white"
                 >
                   <option value="all">全部角色</option>
                   <option value="admin">管理员</option>
                   <option value="editor">编辑用户</option>
                   <option value="viewer">查看用户</option>
+                </select>
+
+                <select
+                  aria-label="目录排序"
+                  value={sortField === 'smart' ? 'smart' : `${sortField}:${sortDirection}`}
+                  onChange={event => {
+                    const [field, direction] = event.target.value.split(':')
+                    update(field === 'smart'
+                      ? { sort: null, direction: null }
+                      : { sort: field as SortField, direction: direction === 'asc' ? 'asc' : 'desc' })
+                  }}
+                  className="min-w-0 flex-1 rounded-lg border border-transparent bg-[#f4f6f9] px-2 text-[13px] text-slate-700 md:hidden"
+                >
+                  <option value="smart">默认排序</option>
+                  <option value="name:asc">姓名升序</option>
+                  <option value="name:desc">姓名降序</option>
+                  <option value="role:asc">角色升序</option>
+                  <option value="role:desc">角色降序</option>
+                  <option value="buildings:desc">项目从多到少</option>
+                  <option value="buildings:asc">项目从少到多</option>
+                  <option value="last_login:desc">最近登录优先</option>
+                  <option value="last_login:asc">较早登录优先</option>
                 </select>
 
                 {hasActiveFilters && (
@@ -1675,7 +1714,7 @@ export function UserManager({ initialDormant = false, initialUserId = null }: { 
                       <td colSpan={10} className="block px-3.5 py-1.5 text-[12px] md:table-cell">
                         <button
                           type="button"
-                          onClick={() => setOffboardedExpanded(v => !v)}
+                          onClick={() => update({ expanded: offboardedExpanded ? null : 'departed' })}
                           className="inline-flex items-center gap-1.5 font-medium text-[#6b7280] transition hover:text-[#111827]"
                         >
                           <ChevronDown size={13} className={`transition-transform ${offboardedExpanded ? '' : '-rotate-90'}`} aria-hidden="true" />

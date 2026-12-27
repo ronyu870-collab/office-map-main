@@ -26,7 +26,7 @@ vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }))
 vi.mock('../useXlsxImport', () => ({ useXlsxImport: () => ({
   uploading: excel.uploading, importErrors: [], fileInputRef: { current: null }, setImportErrors: vi.fn(),
   downloadTemplate: vi.fn(), triggerUpload: vi.fn(), handleFileSelect: vi.fn(), cancelImport: excel.cancel,
-  preview: excel.count < 0 ? null : { inserted: excel.count, updated: 0, invalid: 0, errors: [],
+  preview: excel.count < 0 ? null : { inserted: excel.count, updated: 0, invalid: 0, errors: [], reviews: [], quarters: [],
     entries: excel.count ? [{ row: { name: '测试' }, line: 2 }] : [] },
 }) }))
 vi.mock('../useExcelExport', () => ({ useExcelExport: (_config: unknown, _dicts: unknown, rows: GridRecord[]) => ({ exportToExcel: () => { db.exported = rows } }) }))

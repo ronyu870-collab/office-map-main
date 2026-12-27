@@ -12,6 +12,11 @@ create table if not exists public.quarterly_research_drafts (
   check (visibility = 'draft' and published_at is null and published_by is null)
 );
 alter table public.quarterly_research_drafts enable row level security;
+-- This table is newer than the session migration's scan. Guard direct
+-- statements and SECURITY DEFINER callers from the very first deployment.
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on public.quarterly_research_drafts
+  for each statement execute function private.reject_impersonation_writes_v1();
 revoke all on public.quarterly_research_drafts from public, anon, authenticated, service_role;
 grant select, insert, update on public.quarterly_research_drafts to authenticated;
 drop policy if exists quarterly_research_draft_manage on public.quarterly_research_drafts;

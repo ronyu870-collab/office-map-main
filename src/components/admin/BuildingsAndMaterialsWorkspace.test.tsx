@@ -1,3 +1,5 @@
+import { BuildingMedia } from './buildings/BuildingMedia'
+import { KnowledgeLedger } from './buildings/KnowledgeLedger'
 import { buildingReceipt } from './buildings/identity'
 import { BuildingDetailDrawer } from './buildings/BuildingDetailDrawer'
 import { DataEnrichmentDashboard } from './buildings/DataEnrichmentDashboard'
@@ -68,6 +70,118 @@ beforeEach(() => {
       people: [{ name: '张经理', id: 'owner' }],
     }
   })
+})
+
+it('keeps health filters, browser history and reset in sync without clearing unrelated state', async () => {
+  const base = '/admin?section=buildings-materials&tab=buildings&quarter=2026Q2'
+  history.replaceState(null, '', base + '&filter=area#health')
+  try {
+    workspace('buildings', 'area')
+    await screen.findByRole('button', { name: /中心楼/ })
+    const search = screen.getByPlaceholderText(/楼宇名称、曾用名/)
+    fireEvent.change(search, { target: { value: '中' } })
+    fireEvent.click(screen.getByRole('button', { name: /缺坐标/ }))
+    await screen.findByRole('button', { name: /中环大厦/ })
+    expect(location.pathname + location.search + location.hash).toBe(base + '&filter=missing_coords#health')
+    act(() => {
+      history.replaceState(null, '', base + '&filter=missing_area#health')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(screen.getByRole('button', { name: /缺面积/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: /中环大厦/ })).toBeNull()
+    expect(search).toHaveValue('中')
+    fireEvent.click(screen.getByRole('button', { name: '重置' }))
+    await screen.findByRole('button', { name: /中环大厦/ })
+    expect(location.pathname + location.search + location.hash).toBe(base + '#health')
+    expect(search).toHaveValue('')
+  } finally { history.replaceState(null, '', '/') }
+})
+
+it('counts only actionable additions, with the same search and eligibility rules as the pending list', async () => {
+  const items = [{}, { ai_index_status: 'failed' }, { linked: false }, { status: 'archived' },
+    { ai_enabled: false }, { original_location: 'local' }, { ai_index_status: 'indexed' },
+    { ai_index_status: 'indexing' }, { status: 'pending' }].map((extra, index) => ({
+      ...material, ...extra, id: String(index), original_name: '测试文件' + index + '.pdf',
+    }))
+  const read = mock.fetch.getMockImplementation()!
+  mock.fetch.mockImplementation((url, init) => url.includes('knowledge-ledger') ? Promise.resolve({ items }) : read(url, init))
+  workspace('library')
+  const pending = await screen.findByRole('button', { name: /待入库\s*2/ })
+  expect(screen.getAllByRole('button', { name: '加入知识库' })).toHaveLength(2)
+  expect(screen.getByRole('button', { name: '重新入库' })).toBeEnabled()
+  fireEvent.click(pending)
+  expect(screen.getAllByRole('article')).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: '重新入库' })).toBeNull()
+  fireEvent.change(screen.getByLabelText('查找资料'), { target: { value: '文件1' } })
+  expect(pending).toHaveTextContent('待入库1')
+  expect(screen.getByRole('button', { name: '加入知识库' })).toBeEnabled()
+})
+
+it('keeps a pending attachment update visible through Escape, backdrop and section changes', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const pending = Promise.withResolvers<void>()
+  const read = mock.fetch.getMockImplementation()!
+  mock.fetch.mockImplementation((url, init) => init?.body ? pending.promise : read(url, init))
+  try {
+    workspace('buildings')
+    fireEvent.click(await screen.findByRole('button', { name: /中环大厦/ }))
+    const dialog = await screen.findByRole('dialog')
+    const drawer = within(dialog)
+    fireEvent.click(drawer.getByRole('button', { name: '照片与附件' }))
+    fireEvent.click(await drawer.findByRole('button', { name: '下架' }))
+    const close = drawer.getByRole('button', { name: '关闭楼宇档案' })
+    const basic = drawer.getByRole('button', { name: /基础信息/ })
+    expect(close).toBeDisabled()
+    expect(basic).toBeDisabled()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.mouseDown(dialog.parentElement!)
+    fireEvent.click(basic)
+    expect(drawer.getByText('正在更新照片或附件…')).toBeVisible()
+    await act(async () => pending.reject(new Error('附件下架未完成')))
+    expect(await drawer.findByText('附件下架未完成')).toBeVisible()
+    expect(close).toBeEnabled()
+    expect(basic).toBeEnabled()
+    fireEvent.click(close)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } finally { confirm.mockRestore() }
+})
+
+it('confirms media unpublishing, then updates the building and aggregate ledger in both directions', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  let current = material
+  const read = mock.fetch.getMockImplementation()!
+  mock.fetch.mockImplementation(async (url, init) => {
+    if (!url.includes('knowledge-ledger')) return read(url, init)
+    if (!init?.body) return { items: [current] }
+    const { published } = JSON.parse(init.body)
+    current = { ...material, status: published ? 'ready' : 'archived' }
+    return { id: current.id }
+  })
+  try {
+    render(<SWRConfig value={{ provider: () => new Map() }}>
+      <AdminOperatorContext.Provider value={{ userId: 'admin', sessionId: 'session', email: 'admin@example.test' }}>
+        <section aria-label="附件面板"><BuildingMedia id="stock" /></section>
+        <KnowledgeLedger buildings={[]} />
+      </AdminOperatorContext.Provider>
+    </SWRConfig>)
+    const media = within(screen.getByRole('region', { name: '附件面板' }))
+    const remove = await media.findByRole('button', { name: '下架' })
+    await screen.findByRole('button', { name: /待入库\s*1/ })
+    fireEvent.click(remove)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(material.original_name))
+    expect(mock.fetch.mock.calls.some(([, init]) => init?.body)).toBe(false)
+    fireEvent.click(remove)
+    await media.findByRole('button', { name: '上架' })
+    expect(screen.getByRole('button', { name: /待入库\s*0/ })).toBeVisible()
+    const publish = within(screen.getByRole('group', { name: '资料发布管理' })).getByRole('button', { name: '上架' })
+    fireEvent.click(publish)
+    await media.findByRole('button', { name: '下架' })
+    expect(screen.getByRole('button', { name: /待入库\s*1/ })).toBeVisible()
+    expect(mock.fetch.mock.calls.filter(([, init]) => init?.body).map(([, init]) => JSON.parse(init.body))).toEqual([
+      { action: 'publish', id: 'doc', revision: '21', published: false },
+      { action: 'publish', id: 'doc', revision: '21', published: true },
+    ])
+  } finally { confirm.mockRestore() }
 })
 
 it('drills into the health gaps via status filter strip and saves the geocoded fields from the create wizard', async () => {

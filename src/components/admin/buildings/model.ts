@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission } from '@/src/lib/permissions'
@@ -87,6 +87,16 @@ export function useRead<T>(path: string | null) {
   const allowed = evaluatePermission(usePermissionContext(), 'manage') && !!operator
   return useSWR<T>(allowed && path ? [path, operator.userId, operator.sessionId] : null, () => authFetch(path!),
     { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false, revalidateOnMount: true })
+}
+// Invalidate both views, including an unmounted tab in the same login's cache.
+export function useRefreshLedger() {
+  const operator = useAdminOperator()
+  const { mutate } = useSWRConfig()
+  return async (buildingId: string) => {
+    if (!operator) return
+    await Promise.all([ledger, ledgerReadPath(buildingId)].map(path =>
+      mutate([path, operator.userId, operator.sessionId], undefined, { revalidate: true })))
+  }
 }
 export function useOperation() {
   const [busy, setBusy] = useState(false)

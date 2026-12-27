@@ -5,15 +5,18 @@ import { expect, it } from 'vitest';
 
 // Use the repository's PG17 bootstrap with its synthetic historical imports.
 // No network, environment file, Supabase URL or external database is used here.
-it('replays the three migrations twice and verifies the session, receipts and business projections in PostgreSQL 17', () => {
+it('replays the seven admin migrations twice and verifies the session, receipts and business projections in PostgreSQL 17', () => {
   const result = spawnSync(process.execPath, [
-    '--test', '--test-name-pattern=T13 impersonation', 'scripts/verification/unified-replay-pg17.node-test.mjs',
+    '--test', '--test-name-pattern=T15 admin', 'scripts/verification/unified-replay-pg17.node-test.mjs',
   ], {
     encoding: 'utf8', timeout: 110_000,
     env: { NODE_ENV: 'test', PGLITE_MODULE: join(process.cwd(), 'node_modules/@electric-sql/pglite/dist/index.js') },
   });
   if (result.error) throw result.error;
   expect(result.status, result.stdout + result.stderr).toBe(0);
+  for (const round of [1, 2]) {
+    expect(result.stdout).toContain('Admin migration round ' + round + ': 7/7');
+  }
   for (const name of ['session', 'inbox', 'business', 'ai_pitch']) {
     expect(result.stdout).toContain('Validated supabase/tests/impersonation/' + name + '.sql');
   }

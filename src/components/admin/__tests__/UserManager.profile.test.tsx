@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
+import { adminReturnUrl, rememberAdminLocation } from '@/src/services/impersonationReturn'
 import { UserManager } from '../UserManager'
 
 vi.mock('@/src/lib/system-config/client', async () => {
@@ -104,7 +105,92 @@ beforeEach(() => {
     return Response.json({ users: rows })
   }))
 })
-afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); history.replaceState(null, '', '/'); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it('shows a dismissible error and allows a second simulation from the directory', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  mocks.start.mockRejectedValueOnce(new Error('当前会话已过期')).mockRejectedValueOnce(new Error('请重试'))
+  mount()
+  const quick = await screen.findByRole('button', { name: '模拟 周青' })
+  fireEvent.click(quick)
+  expect(await screen.findByRole('alert')).toHaveTextContent('当前会话已过期')
+  fireEvent.click(screen.getByRole('button', { name: '关闭模拟错误' }))
+  expect(screen.queryByRole('alert')).toBeNull()
+  fireEvent.click(quick)
+  expect(await screen.findByRole('alert')).toHaveTextContent('请重试')
+  expect(mocks.start).toHaveBeenCalledTimes(2)
+})
+
+it('restores a profile or list with private search, filters and ordering after leaving simulation', async () => {
+  history.replaceState(null, '', '/admin?section=users#directory')
+  const view = mount()
+  await screen.findByText('周青')
+  fireEvent.click(screen.getByRole('button', { name: /^在职/ }))
+  fireEvent.change(screen.getByLabelText('按角色筛选'), { target: { value: 'editor' } })
+  fireEvent.click(screen.getByRole('button', { name: '姓名' }))
+  const search = screen.getByPlaceholderText(/搜索姓名/)
+  fireEvent.change(search, { target: { value: '2@example.test' } })
+  expect(location.href).not.toContain('example.test')
+  expect(screen.queryByText('李航')).toBeNull()
+  await select('周青')
+  const params = new URLSearchParams(location.search)
+  expect(Object.fromEntries(params)).toMatchObject({
+    filter: 'active', role: 'editor', sort: 'name', direction: 'asc', userId: ids.alpha, search: 'local',
+  })
+  rememberAdminLocation(ids.operator, ids.alpha)
+  view.unmount()
+  history.replaceState(null, '', adminReturnUrl(ids.operator))
+  const restored = mount()
+  await screen.findByRole('article', { name: '周青' })
+  fireEvent.click(screen.getByRole('button', { name: '返回用户列表' }))
+  expect(location.search).not.toContain('userId')
+  rememberAdminLocation(ids.operator, ids.alpha)
+  restored.unmount()
+  history.replaceState(null, '', adminReturnUrl(ids.operator))
+  mount()
+  await screen.findByText('周青')
+  expect(screen.queryByRole('article')).toBeNull()
+  expect(screen.getByPlaceholderText(/搜索姓名/)).toHaveValue('2@example.test')
+  expect(screen.getByLabelText('按角色筛选')).toHaveValue('editor')
+  expect(screen.getByRole('button', { name: /^在职/ })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('button', { name: '姓名' })).toHaveClass('text-[#003e7e]')
+  fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+  expect(location.search + location.hash).toBe('?section=users#directory')
+  expect(screen.getByText('李航')).toBeVisible()
+})
+
+it('keeps a previously restored private search after a new filter is applied', async () => {
+  history.replaceState(null, '', '/admin?section=users')
+  sessionStorage.setItem(`admin:user-search:${ids.operator}:${ids.operator}`, '周青')
+  mount()
+  await screen.findByText('周青')
+  fireEvent.click(screen.getByRole('button', { name: /^在职/ }))
+  expect(new URLSearchParams(location.search).get('search')).toBe('local')
+  expect(screen.getByPlaceholderText(/搜索姓名/)).toHaveValue('周青')
+  expect(screen.queryByText('李航')).toBeNull()
+})
+
+it('keeps the mobile sorting control and desktop table on the same URL state', async () => {
+  history.replaceState(null, '', '/admin?section=users')
+  mount()
+  await screen.findByText('周青')
+  const sorting = screen.getByLabelText('目录排序')
+  fireEvent.change(sorting, { target: { value: 'buildings:desc' } })
+  expect(location.search).toContain('sort=buildings&direction=desc')
+  fireEvent.click(screen.getByRole('button', { name: '姓名' }))
+  expect(sorting).toHaveValue('name:asc')
+  fireEvent.change(sorting, { target: { value: 'smart' } })
+  expect(location.search).toBe('?section=users')
+})
+
+it('offers a way back when a linked account no longer exists', async () => {
+  history.replaceState(null, '', '/admin?section=users&role=editor&userId=missing')
+  mount()
+  await screen.findByText(/当前目录中未找到该用户/)
+  fireEvent.click(screen.getByRole('button', { name: '返回用户列表' }))
+  expect(location.search).toBe('?section=users&role=editor')
+  expect(screen.queryByText(/当前目录中未找到该用户/)).toBeNull()
+})
 
 it('keeps the English name and a labelled details control with the user row', async () => {
   mount()

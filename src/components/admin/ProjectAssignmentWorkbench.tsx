@@ -8,6 +8,8 @@ import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/c
 import { supabase } from '@/src/services/supabaseClient'
 import { authorizeCriticalExport } from '@/src/utils/criticalExport'
 import { closedPeriod, readHandover, type AssignmentPeriod } from './assignmentOwners'
+import { useWorkspaceSearch, writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch'
+import { useAdminDirtyGuard } from './AdminEditProtection'
 import { useSubmissionRead } from './useSubmissionRead'
 import { assignmentModel, categories, gapWorkbook, snapshotSchema, assignmentReceiptSchema, type AssignmentKind, type Snapshot } from './projectAssignments'
 
@@ -21,39 +23,64 @@ const filters = { grade: '', market: '', status: '', owner: '', search: '' }
 const columns = styles.load
 
 export function ProjectAssignmentWorkbench({ year, quarter, activePeriod, historicalNames }: Props) {
-  const [handover, setHandover] = React.useState(() => readHandover(typeof window === 'undefined' ? '' : window.location.search))
-  const [kind, setKind] = React.useState<AssignmentKind>(handover?.kind ?? 'stock')
-  const [writing, setWriting] = React.useState(false)
+  const handover = readHandover(useWorkspaceSearch())
+  const [localKind, setKind] = React.useState<AssignmentKind>('stock')
+  const kind = handover?.kind ?? localKind
   const historical = closedPeriod({ year, quarter }, activePeriod)
+  const scopeKey = (owner = '') => JSON.stringify([kind, year, quarter, historical, owner])
+  const requestKey = scopeKey(handover?.owner)
+  // Retain only filters applied by the operator on this transition. Following
+  // another link starts a clean view, even if the previous owner is revisited.
+  const [carry, setCarry] = React.useState<{ key: string; value: typeof filters } | null>(null)
+  if (carry && carry.key !== requestKey) setCarry(null)
+  const [writing, setWriting] = React.useState(false)
+  useAdminDirtyGuard(writing, undefined, writing)
+  function changeHandover(owner?: string, scope: AssignmentKind = kind) {
+    setKind(scope)
+    if (!handover) return
+    const url = new URL(window.location.href)
+    if (owner) {
+      url.searchParams.set('ownerId', owner)
+      url.searchParams.set('kind', scope)
+    } else {
+      for (const key of ['ownerId', 'kind', 'returnYear', 'returnQuarter']) url.searchParams.delete(key)
+      url.searchParams.set('quarter', year + 'Q' + quarter)
+    }
+    writeWorkspaceLocation(url.pathname + url.search + url.hash, true)
+  }
   const period = handover?.period
   const handoverError = handover?.error ?? (period && (period.year !== year || period.quarter !== quarter)
     ? `交接链接指定 ${period.year}Q${period.quarter}，当前为 ${year}Q${quarter}。请切回指定季度或清空交接条件。`
     : '')
   if (handoverError) return <p role="alert" className="text-red-800">
-    {handoverError} <button type="button" className="underline" onClick={() => setHandover(null)}>清空交接条件</button>
+    {handoverError} <button type="button" className="underline" onClick={() => changeHandover()}>清空交接条件</button>
   </p>
   return <section aria-label="项目分配工作台" className={styles.desk}>
     <div data-scope>
       {(['stock','future'] as const).map(key => <button type="button" key={key} aria-pressed={key === kind}
-        disabled={writing} onClick={() => setKind(key)}>
+        disabled={writing} onClick={() => changeHandover(handover?.owner, key)}>
         {key === 'stock' ? '存量楼宇' : '未来供应'}
       </button>)}
       {kind === 'future' && <span>{year} Q{quarter}</span>}
     </div>
-    <Assignments key={`${kind}:${year}:${quarter}:${historical}`} kind={kind} year={year} quarter={quarter}
-      ownerId={handover?.owner ?? ''} clearHandover={() => setHandover(null)} onWriting={setWriting}
+    <Assignments key={requestKey} kind={kind} year={year} quarter={quarter}
+      ownerId={handover?.owner ?? ''} initialFilter={carry?.key === requestKey ? carry.value : undefined}
+      onOwnerChange={value => {
+        setCarry({ key: scopeKey(value.owner), value })
+        changeHandover(value.owner)
+      }} onWriting={setWriting}
       historical={historical} historicalNames={historical ? historicalNames : undefined}
       periodUnavailable={kind === 'future' && !activePeriod} />
   </section>
 }
 
-function Assignments({ kind, year, quarter, historical, historicalNames, periodUnavailable, ownerId, clearHandover, onWriting }:
+function Assignments({ kind, year, quarter, historical, historicalNames, periodUnavailable, ownerId, initialFilter, onOwnerChange, onWriting }:
   AssignmentPeriod & Pick<Props, 'historicalNames'> & { kind: AssignmentKind; historical: boolean; periodUnavailable: boolean
-    ownerId: string; clearHandover: () => void; onWriting: (writing: boolean) => void }) {
+    ownerId: string; initialFilter?: typeof filters; onOwnerChange: (value: typeof filters) => void; onWriting: (writing: boolean) => void }) {
   const orders = useSystemConfig().submarket_order
   const permissions = usePermissionContext()
   const allowed = evaluatePermission(permissions, 'manage')
-  const [filter, setFilter] = React.useState(() => ({ ...filters, owner: ownerId, status: !ownerId && kind === 'stock' && typeof window !== 'undefined'
+  const [filter, setFilter] = React.useState(() => initialFilter ?? ({ ...filters, owner: ownerId, status: !ownerId && kind === 'stock' && typeof window !== 'undefined'
     && new URLSearchParams(window.location.search).get('filter') === 'unassigned' ? '未分配' : '' }))
   const [expanded, setExpanded] = React.useState(Boolean(ownerId))
   const [selected, setSelected] = React.useState<string[]>([])
@@ -105,7 +132,10 @@ function Assignments({ kind, year, quarter, historical, historicalNames, periodU
   const latestBatch = read.data?.latestBatch?.batchId === undoneBatchId ? null : read.data?.latestBatch
   function change(next: Partial<typeof filters>) {
     if (inFlight.current) return
-    if ('owner' in next && next.owner !== ownerId) clearHandover()
+    if (ownerId && 'owner' in next && next.owner !== ownerId) {
+      onOwnerChange({ ...filter, ...next })
+      return
+    }
     setReview(null)
     setRecipient('')
     setFilter(current => ({ ...current, ...next }))

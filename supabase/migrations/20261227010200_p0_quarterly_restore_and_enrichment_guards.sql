@@ -345,4 +345,27 @@ revoke all on function public.admin_building_enrichment_review_v1(uuid,text,text
   from public,anon,authenticated,service_role;
 grant execute on function public.admin_building_enrichment_review_v1(uuid,text,text[],jsonb,text,jsonb)
   to authenticated;
+-- The grid's preflight counts are only a preview. Check once the DELETE owns
+-- the parent row lock: FK inserts must finish before it or wait behind it.
+-- The last two sources are not readable by the browser. Do not disclose them.
+create or replace function private.guard_building_delete_links_v1()
+returns trigger language plpgsql volatile security definer set search_path='' as $$
+begin
+  if exists (select from public.building_metrics where building_id=old.id)
+    or exists (select from public.building_current_data where building_id=old.id)
+    or exists (select from public.building_assignments where building_id=old.id)
+    or exists (select from public.quarterly_submissions where building_id=old.id)
+    or exists (select from public.building_display_overrides where building_id=old.id)
+    or exists (select from public.building_brochure_data where building_id=old.id)
+    or exists (select from public.building_field_provenance where building_id=old.id)
+    or exists (select from private.ai_public_research_subjects where building_id=old.id)
+  then
+    raise exception using errcode='23503', message='该楼宇仍有关联记录，无法删除。请先核对关联数据。';
+  end if;
+  return old;
+end $$;
+revoke all on function private.guard_building_delete_links_v1() from public,anon,authenticated,service_role;
+create or replace trigger guard_building_delete_links_v1 before delete on public.buildings
+  for each row execute function private.guard_building_delete_links_v1();
+
 commit;

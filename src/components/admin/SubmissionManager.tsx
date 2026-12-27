@@ -1457,7 +1457,8 @@ function useSelectedQuarter() {
   const { year, quarter } = selected ?? base.configured.data ?? getShanghaiCalendarParts();
   function setPeriod(nextYear: number, nextQuarter: number) {
     navigate({ section: 'submissions', quarter: nextYear + 'Q' + nextQuarter,
-      year: null, returnYear: null, returnQuarter: null });
+      year: null, returnYear: null, returnQuarter: null,
+      ...(query.get('tab') === 'assign' && { ownerId: null, kind: null }) });
   }
   return {
     ...base, year, quarter, ready: !!selected || !base.configured.loading,
@@ -1484,7 +1485,7 @@ export function SubmissionManager() {
   const [importNonce, setImportNonce] = React.useState(0);
   const [reviewNonce, setReviewNonce] = React.useState(0);
   const tabChanges = (tab: MainTabKey) => ({
-    section: 'submissions', tab, view: null, kind: null, log: null, sort: null, ...clearFilters,
+    section: 'submissions', tab, view: null, kind: null, ownerId: null, log: null, sort: null, ...clearFilters,
   });
   const assignmentChanges = { ...tabChanges('assign'), filter: query.get('kind') === 'future' ? null : 'unassigned' };
   function closeSortDialog() {

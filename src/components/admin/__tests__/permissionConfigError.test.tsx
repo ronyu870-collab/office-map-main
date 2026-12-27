@@ -24,7 +24,8 @@ vi.mock('@/src/app/admin/adminOperatorEmail', () => ({
   useAdminOperator: () => ({ userId: 'u1', sessionId: 's1', email: 'admin@colliers.com' }),
 }));
 
-vi.mock('../AdminEditProtection', () => ({
+vi.mock('../AdminEditProtection', async load => ({
+  ...await load<typeof import('../AdminEditProtection')>(),
   useAdminEditProtection: () => ({ requestNavigation: (fn: () => void) => fn(), register: () => () => {} }),
 }));
 

@@ -137,6 +137,17 @@ describe('NotificationBell', () => {
       expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ id: quarter.id }) }));
   });
 
+  it('acknowledges an administrator notification and preserves the exact feedback ID', async () => {
+    const href = '/admin?section=operations&tab=feedback&issueId=13000000-0000-4000-8000-000000000031';
+    rows = [{ ...feedback, target_href: href }];
+    mount();
+    const dialog = await openInbox();
+    fireEvent.click(within(dialog).getByRole('link', { name: /收到用户反馈/ }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(href));
+    expect(request).toHaveBeenLastCalledWith('/api/notifications',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ id: feedback.id }) }));
+  });
+
   it.each(['viewer', 'editor'])('hides admin feedback and its unread indicator for %s', async role => {
     mocks.role = role;
     rows = [feedback, { ...quarter, is_read: true }];

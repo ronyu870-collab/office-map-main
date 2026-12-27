@@ -49,7 +49,7 @@ vi.mock('@/src/components/admin/adminRequest', () => ({ authFetch: vi.fn() }));
 vi.mock('@/src/components/admin/DataDebugPanel', () => ({ DataDebugPanel: () => <div>口径核查内容</div> }));
 vi.mock('@/src/components/admin/DisplayOverridesPanel', () => ({ DisplayOverridesPanel: () => <div>覆盖规则列表</div> }));
 vi.mock('@/src/components/admin/SchemaMap', () => ({ default: () => <div>数据字典内容</div> }));
-vi.mock('@/src/components/admin/IssueManager', () => ({ default: () => <div>反馈列表</div> }));
+vi.mock('@/src/components/admin/IssueManager', () => ({ default: ({ issueId }: { issueId?: string }) => <div>反馈列表{issueId}</div> }));
 vi.mock('@/src/services/apiClient', () => ({
   MAX_ACTIVE_NOTICES: 3,
   getActiveNoticeSummaries: async () => [],
@@ -217,6 +217,15 @@ it('keeps sidebar navigation available when a content panel fails and retries it
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
     expect(await screen.findByText('账号列表')).toBeVisible();
   } finally { error.mockRestore(); }
+});
+
+it('forwards each feedback notification target without leaving the workspace', async () => {
+  routing.query = 'section=operations&tab=feedback&issueId=one';
+  const view = render(workspace());
+  expect(await screen.findByText('反馈列表one')).toBeVisible();
+  routing.query = 'section=operations&tab=feedback&issueId=two';
+  view.rerender(workspace());
+  expect(await screen.findByText('反馈列表two')).toBeVisible();
 });
 
 it('provides a clean user-directory address when leaving a health deep link', async () => {

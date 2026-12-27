@@ -94,7 +94,7 @@ export function AdminHealthCheckCard({ filter, quarter }: { filter?: string | nu
     <div id={controlsId} className={`flex min-w-0 flex-wrap items-center gap-x-3 sm:flex-1 ${expanded ? '' : 'max-sm:hidden'}`}>
       {error ? <p role="alert">体检读取失败</p> : issues && data && <>
         {issues.map(([label, count, target]) => {
-          const selected = !!selectedFilter && target.endsWith('&filter=' + selectedFilter)
+          const selected = target.startsWith('buildings-materials&') && !!selectedFilter && target.endsWith('&filter=' + selectedFilter)
           const href = '/admin?section=' + (selected ? target.split('&filter=')[0] : target) + (target.startsWith('users') ? '' : currentQuarter)
           return <Link key={label} href={href} prefetch={false} className={link} aria-current={selected ? 'page' : undefined}>
             {label}<strong className={count ? 'text-amber-900' : ''}>{count}</strong>{selected && ' · 取消筛选'}

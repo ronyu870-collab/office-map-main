@@ -58,7 +58,7 @@ for (const round of [1, 2]) {
   test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, () => replay());
 }
 
-test('T13 impersonation permissions, receipts and read-only projections', () => replay(true));
+test('T15 admin integration: T13 impersonation permissions, receipts and read-only projections', () => replay(true));
 
 async function replay(impersonation = false) {
   const wasm = process.env.PGLITE_MODULE
@@ -67,6 +67,8 @@ async function replay(impersonation = false) {
   assert.match(version, /PostgreSQL\)? 17\./);
   const socket = wasm ? '' : mkdtempSync('/tmp/colliers-replay-pg17-');
   const data = join(socket, 'db');
+  const cron = impersonation && !wasm && process.env.T15_PG_CRON === '1';
+  const preload = cron ? ' -c shared_preload_libraries=pg_cron -c cron.use_background_workers=on' : '';
   const psql = ['-XAtq', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
   const sql = wasm?.sql ?? (input => run('psql', psql, input));
   const all = readdirSync(migrations).filter(name => /^\d{14}_.+\.sql$/.test(name)).sort();
@@ -80,7 +82,7 @@ async function replay(impersonation = false) {
   try {
     if (!wasm) {
       run('initdb', ['-D', data, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust']);
-      run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}`,
+      run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}${preload}`,
         '-l', join(socket, 'postgres.log'), '-w', 'start']);
       started = true;
     } else console.log('WASM PG17: no pgcrypto package, omitting only the unused extension installation in the baseline');
@@ -155,10 +157,17 @@ async function replay(impersonation = false) {
     console.log(`${version}: schema baseline ${baseline.length}/${baseline.length} migrations (synthetic import fixtures)`);
     if (impersonation) {
       apply(all.filter(name => name >= '20261215' && name < '20261227'));
-      const changes = all.filter(name => /^20261227020[123]00_/.test(name));
-      assert.equal(changes.length, 3);
-      apply(changes);
-      apply(changes);
+      if (cron) sql('create extension pg_cron');
+      const changes = all.filter(name => /^202612270[123]0[123]00_/.test(name));
+      assert.deepEqual(changes.map(name => name.slice(8, 14)),
+        ['010100', '010200', '010300', '020100', '020200', '020300', '030100']);
+      for (const round of [1, 2]) {
+        apply(changes);
+        // The second session migration would silently install protection on
+        // tables created later in round one. Verify the first deployment too.
+        sql(readFileSync('supabase/tests/impersonation/admin_integration.sql', 'utf8'));
+        console.log('Admin migration round ' + round + ': ' + changes.length + '/7');
+      }
       for (const name of ['session', 'inbox', 'business', 'ai_pitch']) {
         const fixture = join('supabase/tests/impersonation', name + '.sql');
         try {
@@ -167,6 +176,10 @@ async function replay(impersonation = false) {
         } catch (error) {
           throw new Error(fixture, { cause: error });
         }
+      }
+      if (!wasm) {
+        const { verifyAdminTransactions } = await import('./admin-integration-pg17.mjs');
+        await verifyAdminTransactions(socket, cron);
       }
       return;
     }

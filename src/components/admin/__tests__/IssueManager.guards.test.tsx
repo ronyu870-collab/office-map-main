@@ -99,6 +99,37 @@ it('locks the pending reply, keeps failed drafts, and never clears a different t
   expect(api.reply).toHaveBeenCalledTimes(2);
 });
 
+it('fetches once for a just-arrived notification and keeps the previous draft', async () => {
+  api.list.mockResolvedValueOnce([first])
+  const view = render(<IssueManager {...props} issueId="one" />)
+  await detail().findByRole('heading', { name: first.title })
+  type('待发')
+  view.rerender(<IssueManager {...props} issueId="two" />)
+  expect(await detail().findByRole('heading', { name: other.title })).toBeVisible()
+  expect(api.list).toHaveBeenCalledTimes(2)
+  expect(input()).toHaveValue('')
+  await select(first)
+  expect(input()).toHaveValue('待发')
+})
+
+it('keeps manual search after the updated selection returns through the router', async () => {
+  window.history.replaceState({}, '', '/admin?section=operations&tab=feedback');
+  const view = render(<IssueManager {...props} />);
+  const search = screen.getByPlaceholderText('搜索反馈');
+  fireEvent.change(search, { target: { value: '西楼' } });
+  await select(other);
+  const selected = new URLSearchParams(location.search).get('issueId');
+  expect(selected).toBe(other.id);
+  view.rerender(<IssueManager {...props} issueId={selected} />);
+  expect(await detail().findByRole('heading', { name: other.title })).toBeVisible();
+  expect(search).toHaveValue('西楼');
+  expect(api.open).toHaveBeenCalledTimes(1);
+  view.rerender(<IssueManager {...props} issueId={first.id} />);
+  expect(await detail().findByRole('heading', { name: first.title })).toBeVisible();
+  expect(search).toHaveValue('');
+  expect(api.open).toHaveBeenCalledTimes(2);
+});
+
 it('opens a URL target once, reacts to a new prop, and blocks hidden or missing targets', async () => {
   window.history.replaceState({}, '', '/admin?section=operations&tab=feedback&issueId=two');
   const view = render(<IssueManager {...props} />);
@@ -119,6 +150,17 @@ it('opens a URL target once, reacts to a new prop, and blocks hidden or missing 
   view.rerender(<IssueManager {...props} issueId="two" />);
   expect(await detail().findByRole('heading', { name: other.title })).toBeVisible();
   expect(input()).toHaveValue('');
+});
+
+it('removes only the current feedback id from the URL after a confirmed deletion', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  window.history.replaceState({}, '', '/admin?section=operations&tab=feedback&issueId=one#detail');
+  render(<IssueManager {...props} />);
+  await detail().findByRole('heading', { name: first.title });
+  api.list.mockResolvedValue([other]);
+  fireEvent.click(detail().getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(location.search + location.hash).toBe('?section=operations&tab=feedback#detail'));
+  expect(api.remove).toHaveBeenCalledTimes(1);
 });
 
 it('serializes status, priority and delete, clears stale errors, and respects a switch while deleting', async () => {

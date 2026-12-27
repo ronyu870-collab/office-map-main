@@ -117,7 +117,15 @@ export async function POST(req: NextRequest) {
       if (admin.error) return admin.error;
     }
     if (action === 'start') {
-      if (sid !== null || hasImpersonationHeaders(req.headers) || !await managementClient(req)) return failed('请先结束当前模拟。', 403);
+      if (sid !== null || hasImpersonationHeaders(req.headers)) return failed('请先结束当前模拟。', 403);
+      if (!await managementClient(req)) {
+        // Without a scheduler an expired binding can still fence this login.
+        // Verify management access again before resolving any target.
+        const { data, error } = await configClient(token).rpc('impersonation_control_v1', {
+          p_action: 'expire', p_target: null, p_session: null,
+        });
+        if (error || data?.expired !== true || !await managementClient(req)) return failed('请先结束当前模拟。', 403);
+      }
     } else if (!isUuid(sid) || req.headers.get(IMPERSONATION_SESSION_HEADER) !== sid ||
       !isUuid(req.headers.get(IMPERSONATION_REQUEST_HEADER)) ||
       (action === 'end' && req.headers.get(IMPERSONATION_REQUEST_HEADER) !== target)) {

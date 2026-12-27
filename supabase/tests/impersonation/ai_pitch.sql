@@ -83,6 +83,7 @@ begin
     then raise exception 'history privileges leaked'; end if;
 end $untrusted$;
 reset role;
+set local request.jwt.claims='{"role":"service_role"}';
 set local role service_role;
 do $observe$
 declare
@@ -97,6 +98,9 @@ declare
   evidence jsonb:=jsonb_build_object('p_document_id','13450000-0000-4000-8000-000000000031',
     'p_chunk_id','13450000-0000-4000-8000-000000000032','p_expected_source_sha256',repeat('a',64));
 begin
+  if public.ai_control_manage(actor,login,'read','{"admit":true}')->>'allowed' is distinct from 'false'
+    or public.ai_control_manage(actor,login,'draft','{"scope":"budget"}')->>'allowed' is distinct from 'false'
+    then raise exception 'Service-side budget management remained available during simulation'; end if;
   foreach operation in array array['ai_query_authority','pitch_query_authority'] loop
     result:=public.impersonation_history_read_v1(actor,login,sid,employee,operation);
     if result->>'allowed' is distinct from 'true' or result->>'actor_id' is distinct from employee::text
@@ -149,10 +153,17 @@ begin
   exception when insufficient_privilege then null; end;
 end $observe$;
 reset role;
+do $$ begin
+  if exists(select from private.ai_management_windows where actor_id='13450000-0000-4000-8000-000000000001')
+    or exists(select from private.ai_control_drafts where actor_id='13450000-0000-4000-8000-000000000001')
+    then raise exception 'Simulation polluted quota or budget drafts'; end if;
+end $$;
+set local request.jwt.claims='{"sub":"13450000-0000-4000-8000-000000000001","session_id":"13450000-0000-4000-8000-000000000010","role":"authenticated"}';
 set local role authenticated;
 select set_config('t13.viewer_test_id',public.impersonation_control_v1('switch',
   '13450000-0000-4000-8000-000000000003',current_setting('t13.history_test_id')::uuid)->>'session_id',true);
 reset role;
+set local request.jwt.claims='{"role":"service_role"}';
 set local role service_role;
 do $switched$
 declare

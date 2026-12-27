@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fixture, installAdminSession, systemConfig } from './admin-browser-fixture.mjs';
 
 const base = new URL(process.argv[2]);
 const baseline = process.argv.includes('--baseline');
@@ -36,12 +37,19 @@ try {
       await context.route('**/*', async route => {
         const request = route.request();
         const url = new URL(request.url());
+        if (url.origin === base.origin && url.pathname === '/api/system-config') return route.fulfill({ json: systemConfig });
+        if (url.origin === base.origin && url.pathname === '/api/admin/impersonate' && request.method() === 'GET') {
+          return route.fulfill({ json: { session_id: null, user_id: null } });
+        }
         if (url.origin === base.origin) return url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
-        if (url.origin !== 'https://example.supabase.co') return route.abort();
+        if (url.origin !== fixture.origin) return route.abort();
         const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS', 'access-control-allow-headers': '*' };
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         if (url.pathname === '/auth/v1/user') return route.fulfill({ headers, json: user });
-        if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role: admin ? 'admin' : 'viewer', user_id: user.id, session_id: user.id, full_name: '隔离账号' }] });
+        if (url.pathname === '/rest/v1/user_roles') {
+          const row = { role: admin ? 'admin' : 'viewer', user_id: user.id, session_id: user.id, full_name: '隔离账号', is_offboarded: false };
+          return route.fulfill({ headers, json: request.headers().accept?.includes('vnd.pgrst.object') ? row : [row] });
+        }
         if (url.pathname === '/rest/v1/admin_issues') return route.fulfill({ headers, json: issues });
         const mode = url.pathname.split('/').at(-1);
         if (!['feedback_open_thread', 'feedback_mark_read', 'admin_issue_comments'].includes(mode)) return route.fulfill({ headers, json: [] });
@@ -63,12 +71,9 @@ try {
           if (!/closed|handled|Invalid InterceptionId/i.test(error.message)) throw error;
         });
       });
-      await context.addInitScript(({ origin, session }) => {
-        if (location.origin !== origin) return;
-        localStorage.setItem('colliers_trusted_device_until', String(Date.now() + 86_400_000));
-        localStorage.setItem('sb-example-auth-token', JSON.stringify(session));
-      }, { origin: base.origin, session });
+      await installAdminSession(context, base, session);
       const page = await context.newPage();
+      page.setDefaultTimeout(12_000);
       await page.goto(new URL(admin ? '/admin?section=issues' : '/', base).href);
       if (!admin) {
         await page.getByLabel('2 条新动态').waitFor();
@@ -87,8 +92,10 @@ try {
       const initial = [...calls];
       await back();
       holdAlpha = true;
-      await choose(0);
-      await held;
+      // Reselecting the same admin row is a no-op. Refresh its thread before switching.
+      if (admin && !baseline) await page.getByRole('button', { name: '刷新', exact: true }).click();
+      else await choose(0);
+      await Promise.race([held, delay(12_000, null, { ref: false }).then(() => assert.fail('First thread was not reloaded'))]);
       await back();
       await choose(1);
       if (!baseline && !legacy) {
@@ -108,6 +115,7 @@ try {
         if (legacy) assert.equal(calls.filter(call => call === 'feedback_open_thread').length, 1, 'known missing migration is probed only once');
       }
       if (admin && !baseline) {
+        await page.waitForURL(url => url.searchParams.get('issueId') === issueIds[1]);
         const source = page.locator('select').filter({ has: page.locator('option').filter({ hasText: '全部来源' }) });
         await source.selectOption('user_feedback');
         const search = page.getByPlaceholder('搜索反馈');

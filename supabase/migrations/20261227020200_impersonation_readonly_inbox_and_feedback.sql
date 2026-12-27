@@ -228,6 +228,21 @@ begin
     on conflict(user_id,dedupe_key) do nothing;
 end $$;
 
+-- Only the feedback trigger changes. Other producers keep their own routes.
+create or replace function private.notify_feedback_v1() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if new.source='user_feedback' then
+    perform public.enqueue_user_notification_v1(r.user_id,'admin_feedback','收到新的用户反馈',left(new.title,160),
+      '/admin?section=operations&tab=feedback&issueId='||new.id,'feedback:'||new.id)
+    from public.user_roles r where r.role='admin';
+  end if;
+  return new;
+end $$;
+revoke all on function private.notify_feedback_v1() from public,anon,authenticated,service_role;
+create or replace trigger notify_feedback after insert on public.admin_issues
+  for each row execute function private.notify_feedback_v1();
+
 -- The bell and the board must agree after a linked message is removed.
 -- The transfer and mention categories share a name, but have distinct keys.
 create or replace function private.inbox_visible_v1(n public.user_notifications,p_admin boolean,p_expiry boolean)
@@ -248,7 +263,12 @@ returns jsonb language sql stable security definer set search_path='' as $$
   ), visible as (
     select n.id,n.category,n.title,
       case when n.category='quarter_open' then q.summary else n.summary end as summary,
-      case when n.category='quarter_open' then coalesce(q.target_href,'/update') else n.target_href end as target_href,
+      case when n.category='quarter_open' then coalesce(q.target_href,'/update')
+        -- Resolve older generic links on read, without altering any receipts.
+        when n.category='admin_feedback' and n.target_href='/admin?section=operations&tab=feedback'
+          and n.dedupe_key ~ '^feedback:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
+          then n.target_href||'&issueId='||substring(n.dedupe_key from 10)
+        else n.target_href end as target_href,
       case when n.category='quarter_open' then coalesce(q.quarter_buildings,'[]'::jsonb) else n.quarter_buildings end as quarter_buildings,
       (n.is_read or (n.category='quarter_open' and coalesce(q.pending,0)=0)) as is_read,
       n.read_at,n.created_at

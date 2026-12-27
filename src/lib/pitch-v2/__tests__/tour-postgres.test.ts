@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it } from 'vitest';
 
-// Isolated local cluster. Only the project access decision and identity are test fixtures.
+// Isolated cluster with synthetic project access, identity and empty media catalog.
 const setup = `
 create role anon;
 create role authenticated;
@@ -17,6 +17,14 @@ create table public.pitch_projects(id uuid primary key, created_by uuid, version
 create table private.pitch_events(actor_id uuid,session_id uuid,action text,target_id text,after_value jsonb);
 create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
 create function private.pitch_session() returns uuid language sql as $$ select null::uuid $$;
+-- The bridge wraps the prior delivery gate and checks media independently.
+create table public.pitch_source_documents(id uuid primary key, library_managed boolean, upload_state text,
+  allow_client_export boolean, is_test_data boolean, state text, valid_from date, valid_until date);
+create table public.pitch_source_pages(id uuid primary key, document_id uuid, hidden boolean);
+create table public.pitch_media_assets(id uuid primary key, version integer, source_page_id uuid,
+  state text, valid_from date, valid_until date);
+create function private.pitch_delivery_blockers(p_actor uuid,p_session uuid,audience text,dependencies jsonb)
+  returns text[] language sql as $$ select '{}'::text[] $$;
 create function private.pitch_project_visible(uuid,uuid,uuid,text) returns boolean language sql as $$ select true $$;
 create function private.pitch_studio_access(uuid,uuid,jsonb) returns jsonb language sql as $$ select '{"projectVersion":1,"audienceAllowed":true,"pages":[{"id":"1","reasons":[]}]}'::jsonb $$;
 `;
@@ -24,6 +32,8 @@ const verify = `
 do $$
 declare actor uuid:=gen_random_uuid(); pr uuid:=gen_random_uuid(); link uuid; req uuid:=gen_random_uuid();
 begin
+assert 'media_permission'=any(private.pitch_delivery_blockers(actor,gen_random_uuid(),'client',
+  jsonb_build_object('media',jsonb_build_array(jsonb_build_object('id',gen_random_uuid(),'version',1)))));
 insert into auth.users values(actor);
 insert into public.pitch_projects values(pr,actor,1);
 link:=(public.pitch_workspace_v2_share_create(actor,gen_random_uuid(),gen_random_uuid(),pr,1,7,

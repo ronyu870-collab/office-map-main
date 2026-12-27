@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { createRequire, registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { trackRouteCallbacks } from './route-callback-drain.mjs';
+import { fixture, installAdminSession, systemConfig } from './admin-browser-fixture.mjs';
 
 const base = new URL(process.argv[2]);
 assert.ok(['127.0.0.1', 'localhost'].includes(base.hostname));
@@ -44,6 +45,12 @@ try {
       const url = new URL(request.url());
       const reply = json => route.fulfill({ json });
       if (url.origin === base.origin) {
+        if (url.origin === base.origin && url.pathname === '/api/system-config') {
+          return route.fulfill({ json: systemConfig });
+        }
+        if (url.origin === base.origin && url.pathname === '/api/admin/impersonate' && request.method() === 'GET') {
+          return route.fulfill({ json: { session_id: null, user_id: null } });
+        }
         if (url.pathname === '/api/admin/project-roadmap') {
           assert.equal(request.headers().authorization, `Bearer ${access_token}`);
           if (request.method() === 'PATCH') {
@@ -70,17 +77,32 @@ try {
           plans[0] = { ...plans[0], status: 'in_progress', updated_at: new Date().toISOString() };
           return reply(plans[0]);
         }
-        if (url.pathname === '/api/admin/users') return reply({ assignments: [], users: [
+        if (url.pathname === '/api/admin/users') return reply({ period: { year: 2026, quarter: 4 }, assignments: [
+          { user_id: actor.id, stock_assignment_count: 0, future_assignment_count: 0, review_version: 'a'.repeat(32) },
+        ], users: [
           { user_id: actor.id, email: actor.email, chinese_name: '合成管理员', role: 'admin', disabled: false, last_sign_in_at: now },
         ] });
-        if (url.pathname === '/api/oss') return reply({ status: 'success', data: [] });
+        if (url.pathname === '/api/admin/quarterly-publish') return reply({
+          quarterKey: url.searchParams.get('year') + 'Q' + url.searchParams.get('quarter'), lockedCount: 0,
+          fullSnapshotId: null, fullPublishedAt: null, rolledBack: false, lastPatchAt: null, releaseUpdatedAt: null,
+          live: null, draft: null, archived: false,
+        });
+        if (url.pathname === '/api/admin/knowledge-ledger') return reply({ items: [] });
         if (url.pathname === '/api/intelligence/management') {
           const input = request.postDataJSON();
           aiActions.push(input);
           const shape = {
-            read: { allowed: true, capabilities: ['grants:write'], state: { version: null, revision: actor.id, paused: false, disabled_providers: [], disabled_models: [], changed_at: now },
-              models: [], config: null, drafts: [], environment: { models: [], limits: null, providers: { deepseek: { credentials: false, enabled: false }, openai: { credentials: false, enabled: false } }, fallback: false } },
-            grants: { allowed: true, users: [{ id: target, name: '合成同事', role: 'admin', management: null, query: null, audit_read: null, audit_export: null, lease: null, business: null, knowledge: null }] },
+            read: { allowed: true, capabilities: ['operations:read'], state: { version: null, revision: actor.id, paused: false, disabled_providers: [], disabled_models: [], changed_at: now },
+              models: [], config: null, drafts: [], environment: { models: [], limits: { tokens: 60000, usd: .25, outputTokens: 1800, timeoutMs: 18000 }, providers: { deepseek: { credentials: false, enabled: false }, openai: { credentials: false, enabled: false } }, fallback: false } },
+            overview: { allowed: true, asOf: now, from: now, to: now, bucket: 'hour',
+              metrics: { requests: 0, completed: 0, partial: 0, failed: 0, cancelled: 0, denied: 0, clarification: 0,
+                running: 0, possiblyInterrupted: 0, p95Ms: null, formalResults: 0, fileTasks: 0, fileTasksCompleted: 0 },
+              usage: { calls: 0, notSent: 0, unknownUsage: 0, inputTokens: null, outputTokens: null, cachedInputTokens: null,
+                reasoningTokens: null, estimatedUsd: null, reservedUnknownUsd: null, actualBilledUsd: null, billingStatus: 'not_reconciled' },
+              routes: [], models: [], trend: [], coverage: { firstProjectedAt: null, projectedRequests: 0, auditRequests: 0, missingEvents: 0 } },
+            budget: { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 },
+            diagnostics: { allowed: true, asOf: now, rules: [], alerts: [] },
+            history: { allowed: true, versions: [] },
             registry: { allowed: true, models: [], tests: [] },
             evaluations: { allowed: true, runs: [] },
           };
@@ -88,15 +110,25 @@ try {
         }
         return route.fulfill({ status: 204 });
       }
-      if (url.origin !== 'https://example.supabase.co') return route.abort();
+      if (url.origin !== fixture.origin) return route.abort();
       const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
         'access-control-allow-headers': '*', 'access-control-expose-headers': 'content-range' };
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
       if (url.pathname === '/auth/v1/user') return route.fulfill({ headers, json: actor });
+      // A capped page may be shorter than requested. Clients keep reading until an empty result.
+      if (Number(url.searchParams.get('offset')) > 0) return route.fulfill({ headers, json: [] });
       if (url.pathname === '/rest/v1/user_roles') {
-        const row = { user_id: actor.id, role: 'admin', session_id: actor.id, full_name: '合成管理员' };
+        const row = { user_id: actor.id, role: 'admin', session_id: actor.id, full_name: '合成管理员', is_offboarded: false };
         return route.fulfill({ headers, json: request.headers().accept?.includes('vnd.pgrst.object') ? row : [row] });
       }
+      if (url.pathname === '/rest/v1/rpc/project_assignment_snapshot_v1') {
+        assert.equal(request.postDataJSON().p_kind, 'people');
+        return route.fulfill({ headers, json: { people: [{ id: actor.id, name: '合成管理员' }], projects: [] } });
+      }
+      if (url.pathname === '/rest/v1/app_settings') return route.fulfill({ headers, json: [
+        { key: 'current_submission_year', value: '2026' }, { key: 'current_submission_quarter', value: '4' },
+      ] });
+      if (url.pathname === '/rest/v1/rpc/get_quarterly_rollout_status') return route.fulfill({ headers, json: [{ quarter_configuration_frozen: false }] });
       if (url.pathname === '/rest/v1/buildings') return route.fulfill({ headers, json: [{
         id: target, name: '合成办公楼', grade: 'A', submarket: 'CBD', is_active: true, tracking_scope: 'tracked',
       }] });
@@ -113,11 +145,7 @@ try {
     try {
       await context.routeWebSocket(url => url.host !== base.host, socket => socket.close());
       await context.route(url => url.origin !== base.origin || url.pathname.startsWith('/api/'), routes.handle);
-      await context.addInitScript(({ origin, session }) => {
-        if (location.origin !== origin) return;
-        localStorage.setItem('colliers_trusted_device_until', String(Date.now() + 86400000));
-        localStorage.setItem('sb-example-auth-token', JSON.stringify(session));
-      }, { origin: base.origin, session });
+      await installAdminSession(context, base, session);
       const page = await context.newPage();
       page.setDefaultTimeout(12_000);
       const open = async path => page.goto(new URL(path, base).href, { waitUntil: 'domcontentloaded' });
@@ -162,12 +190,14 @@ try {
       await page.getByRole('link', { name: /核心方案 PPT的开发计划，2 条进行中/ }).waitFor();
 
       await open(`/admin?section=ai-management&tab=grants&q=${target}`);
-      await page.getByText('合成同事 的独立资格', { exact: true }).waitFor();
-      assert.equal(await page.getByLabel('姓名或完整用户 ID').inputValue(), target);
-      assert.equal(await page.getByLabel('统计范围').count(), 0);
+      // Retired grants links open the overview without querying individual grants.
+      await page.getByText('AI 请求', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: '运行总览' }).getAttribute('aria-current'), 'page');
+      assert.equal(await page.getByLabel('姓名或完整用户 ID').count(), 0);
+      assert.ok(await page.getByLabel('统计范围').isVisible());
       await observe('AI 管理');
       const primary = page.getByRole('navigation', { name: 'AI 管理标签' }).locator('.cc-tabs');
-      assert.deepEqual(await primary.getByRole('button').allTextContents(), ['运行总览','模型与路由','用量与预算','任务监控','权限管理','更多设置']);
+      assert.deepEqual(await primary.getByRole('button').allTextContents(), ['运行总览','模型与路由','用量与预算','任务监控','追踪与差评复盘','更多设置']);
       await primary.getByRole('button', { name: '模型与路由' }).click();
       await page.getByRole('button', { name: '路由策略', exact: true }).click();
       assert.equal(await page.getByRole('button', { name: '路由策略', exact: true }).getAttribute('aria-pressed'), 'true');
@@ -176,24 +206,40 @@ try {
         await page.getByRole('button', { name: option, exact: true }).click();
         assert.equal(await page.getByRole('button', { name: option, exact: true }).getAttribute('aria-pressed'), 'true');
       }
-      assert.ok(aiActions.some(action => action.action === 'grants' && action.search === target));
+      assert.ok(aiActions.some(action => action.action === 'overview'));
+      assert.ok(!aiActions.some(action => action.action === 'grants'));
 
       const widths = [1440, 390];
       const sections = [
-        ['users', '用户管理', () => page.getByRole('button', { name: '管理', exact: true })],
+        ['users', '用户与权限', () => page.getByRole('button', { name: '管理', exact: true })],
         ['database', '数据库管理', () => page.getByPlaceholder('搜索', { exact: true })],
-        ['submissions', '填报管理', () => page.getByRole('button', { name: '导出 Excel', exact: true })],
-        ['oss', '资料库管理', () => page.getByText('当前目录为空', { exact: true })],
+        ['submissions', '填报管理', () => page.getByRole('button', { name: '导出总表', exact: true })],
+        ['oss', '楼宇与资料', () => page.getByText('没有符合条件的资料', { exact: true })],
         ['logs', '审计中心', () => page.getByText(/近 24 小时未发现上述异常/)],
         ['operations', '运营与反馈', () => page.getByRole('heading', { name: '用户反馈', exact: true })],
       ];
       if (widths.includes(width)) for (const [section, label, control] of sections) {
         await open('/admin?section=' + section);
+        if (section === 'submissions' && width === 390) {
+          await page.getByRole('button', { name: '导出等操作', exact: true }).click();
+        }
         const ready = control();
         await ready.waitFor();
         if (section === 'submissions' && width === 390) {
           assert.ok(await ready.evaluate(node => node.getBoundingClientRect().height >= 44 && getComputedStyle(node).whiteSpace === 'nowrap'));
         }
+        if (section === 'submissions') {
+          await ready.click();
+          const menu = page.getByRole('menu', { name: '选择导出范围' });
+          await menu.getByRole('menuitem', { name: /导出全部楼宇总表/ }).waitFor();
+          await menu.getByRole('menuitem', { name: /仅导出甲级/ }).waitFor();
+          assert.ok(await menu.evaluate(node => node.getBoundingClientRect().left >= 0 && node.getBoundingClientRect().right <= innerWidth));
+          await page.keyboard.press('Escape');
+          await menu.waitFor({ state: 'hidden' });
+          await page.getByLabel('正在读取填报进度').waitFor({ state: 'hidden' });
+          assert.equal(await page.getByText(/读取失败|有效负责人读取失败/).count(), 0);
+        }
+        if (section === 'oss') await page.waitForURL('**/admin?section=buildings-materials&tab=library');
         await observe(label);
       }
       report.push({ width, entries: widths.includes(width) ? 8 : 2, savedProgress: stored.progress, linkedPlanStatus: plans[0].status });

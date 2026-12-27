@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createWorkbook, workbookBytes } from '@/src/lib/excel'
 import { SUBMARKET_ORDER } from '@/src/lib/system-config/defaults'
@@ -202,6 +202,61 @@ it('keeps future assignments read-only when the open quarter could not be confir
 })
 
 const handoverProps = { year: 2027, quarter: 1, activePeriod: { year: 2026, quarter: 4 } }
+
+it('reloads an in-place handover by owner and kind, dropping the previous confirmation', async () => {
+  const link = (owner: string, kind: string) =>
+    '/admin?section=submissions&tab=assign&ownerId=' + owner + '&kind=' + kind + '&returnYear=2027&returnQuarter=1'
+  window.history.replaceState(null, '', link('a', 'stock'))
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  fireEvent.change(await screen.findByLabelText('项目0负责人'), { target: { value: 'b' } })
+  expect(screen.getByRole('dialog', { name: '确认项目改派' })).toBeVisible()
+  function go(owner: string, kind: string) {
+    act(() => {
+      history.replaceState(null, '', link(owner, kind))
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+  }
+  go('inactive', 'stock')
+  expect(await screen.findByLabelText('负责人')).toHaveValue('inactive')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('项目0')).toBeNull()
+  expect(screen.getByText('项目3')).toBeVisible()
+  go('a', 'future')
+  expect(await screen.findByLabelText('负责人')).toHaveValue('a')
+  expect(screen.getByRole('button', { name: '未来供应' })).toHaveAttribute('aria-pressed', 'true')
+  expect(mocks.rpc).toHaveBeenLastCalledWith('project_assignment_snapshot_v1', { p_kind: 'future', p_year: 2027, p_quarter: 1 })
+  expect(mocks.rpc).toHaveBeenCalledTimes(3)
+  fireEvent.click(screen.getByText('清空筛选'))
+  expect(location.search).toBe('?section=submissions&tab=assign&quarter=2027Q1')
+  await screen.findByText('项目3')
+})
+
+it('keeps manual filters while changing owners and never expands a gap selection to all projects', async () => {
+  const link = '/admin?section=submissions&tab=assign&ownerId=a&kind=stock&returnYear=2027&returnQuarter=1'
+  history.replaceState(null, '', link)
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  fireEvent.change(await screen.findByLabelText('搜索项目'), { target: { value: '项目' } })
+  fireEvent.change(screen.getByLabelText('商圈'), { target: { value: '东城' } })
+  fireEvent.change(screen.getByLabelText('负责人'), { target: { value: 'b' } })
+  expect(await screen.findByLabelText('负责人')).toHaveValue('b')
+  expect(screen.getByLabelText('商圈')).toHaveValue('东城')
+  expect(screen.getByLabelText('搜索项目')).toHaveValue('项目')
+  expect(location.search).not.toContain('东城')
+  fireEvent.click(screen.getByRole('button', { name: '未分配 3 栋' }))
+  expect(await screen.findByRole('button', { name: '未分配 3 栋' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByText('项目0')).toBeNull()
+  expect(screen.queryByText('项目1')).toBeNull()
+  expect(screen.getByText('项目4')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('全选'))
+  expect(screen.getByText('全选（3/3）')).toBeVisible()
+  act(() => {
+    history.replaceState(null, '', link)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  expect(await screen.findByLabelText('负责人')).toHaveValue('a')
+  expect(screen.getByLabelText('搜索项目')).toHaveValue('')
+  expect(screen.getByLabelText('全选')).not.toBeChecked()
+})
 
 it('prefills future handovers, distinguishes duplicate names and cancels single changes without a write', async () => {
   window.history.replaceState(null, '', '/admin?section=submissions&tab=assign&ownerId=a&kind=future&returnYear=2027&returnQuarter=1')

@@ -147,7 +147,7 @@ export function UserProfileHeader({
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="grid w-full min-w-0 max-w-full grid-cols-2 items-center gap-1.5 max-sm:[&>*]:justify-center sm:flex sm:w-auto sm:flex-wrap">
           <button
             type="button"
             onClick={() => void copyContact()}
@@ -161,7 +161,7 @@ export function UserProfileHeader({
               type="button"
               variant="secondary"
               size="sm"
-              className="h-8 border-[#e2e7ef] bg-white text-[12.5px] font-medium text-[#1f2937] shadow-none hover:bg-[#f8fafc]"
+              className="h-8 border-[#e2e7ef] bg-white text-[12.5px] font-medium text-[#1f2937] shadow-none hover:bg-[#f8fafc] max-sm:order-first max-sm:col-span-2"
               disabled={busy || Boolean(entering)}
               onClick={() => void requestNavigation(() => { void simulate({ id, name, disabled }) })}
             >

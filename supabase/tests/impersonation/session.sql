@@ -42,6 +42,16 @@ begin
     or public.unified_permission_context()->>'role' is distinct from 'editor'
     or private.has_unified_permission('business_write') or not private.has_unified_permission('business_read')
     then raise exception 'bad projection'; end if;
+  begin
+    update public.quarterly_research_drafts set title='blocked' where false;
+    raise exception 'Draft writes were not rejected at statement level';
+  exception when insufficient_privilege then
+    if sqlerrm <> 'IMPERSONATION_READ_ONLY' then raise; end if;
+  end;
+  begin
+    perform public.admin_user_assignment_impact_v1(employee);
+    raise exception 'Simulated user saw assignment impact';
+  exception when insufficient_privilege then null; end;
   if jsonb_array_length(public.impersonation_control_v1('directory',null,sid)->'users') < 1 then raise exception 'directory unavailable'; end if;
   begin
     insert into public.audit_logs(user_id,action_type) values(auth.uid()::text,'impersonate_start');
@@ -76,6 +86,12 @@ begin
   if (select count(*) from public.audit_logs where auth_session_id='00000000-0000-4000-8000-000000000011'
     and action_type in ('impersonate_start','impersonate_end')) <> 4 then raise exception 'mispaired receipts'; end if;
   if (select count(*) from public.audit_logs where details->>'reason'='switch' and auth_session_id='00000000-0000-4000-8000-000000000011') <> 1 then raise exception 'missing switch receipt'; end if;
+end $$;
+do $$ begin
+  if exists(select from private.impersonation_sessions where login_id='00000000-0000-4000-8000-000000000011'
+      and abs(extract(epoch from (expires_at-started_at))-1800)>1) then
+    raise exception 'Unexpected simulation lifetime';
+  end if;
 end $$;
 -- A receipt failure after ending the old session must roll back both changes.
 create function pg_temp.fail_impersonation_receipt() returns trigger language plpgsql as $$
@@ -179,6 +195,26 @@ begin
        or count(*) filter (where a.action_type='impersonate_end') <> 1
   ) then raise exception 'each simulation must have exactly one receipt pair'; end if;
 end $$;
+
+-- An unscheduled installation can close an expired binding before the
+-- management preflight, but never end an unexpired session via this action.
+set local role authenticated;
+select public.impersonation_control_v1('start','00000000-0000-4000-8000-000000000002');
+do $$ begin
+  if public.impersonation_control_v1('expire')->>'expired' is distinct from 'false'
+    or not public.impersonation_readonly_v1() then raise exception 'closed active session prematurely'; end if;
+end $$;
+reset role;
+update private.impersonation_sessions
+   set started_at=clock_timestamp()-interval '31 minutes', expires_at=clock_timestamp()-interval '1 minute'
+ where ended_at is null and login_id='00000000-0000-4000-8000-000000000011';
+set local role authenticated;
+do $$ begin
+  if public.impersonation_control_v1('expire')->>'expired' is distinct from 'true' then raise exception 'expiry preflight failed'; end if;
+  if public.impersonation_control_v1('expire')->>'expired' is distinct from 'false' or not private.is_admin()
+    then raise exception 'repeated expiry or permission restoration failed'; end if;
+end $$;
+reset role;
 
 -- An operator who is demoted while viewing an employee can recover the
 -- binding and end precisely that simulation, but can no longer see data.

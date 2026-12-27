@@ -233,6 +233,13 @@ it('locates invalid threshold values before submitting a request', async () => {
   expect(rent).toHaveAttribute('aria-invalid', 'true')
   expect(mocks.fetch).not.toHaveBeenCalled()
 })
+it('keeps the unassigned health shortcut scoped to the assignment workbench', async () => {
+  mount(<AdminHealthCheckCard filter="unassigned" quarter="2026Q3" />)
+  const link = await screen.findByRole('link', { name: /未分配负责人/ })
+  expect(link).toHaveAttribute('href', '/admin?section=submissions&tab=assign&filter=unassigned&quarter=2026Q3')
+  expect(link).not.toHaveTextContent('取消筛选')
+})
+
 it('removes only the selected health filter and keeps the reporting quarter', async () => {
   mount(<AdminHealthCheckCard filter="coordinates" quarter="2026Q3" />)
   expect(await screen.findByRole('link', { name: /缺地图坐标.*取消筛选/ })).toHaveAttribute('href',

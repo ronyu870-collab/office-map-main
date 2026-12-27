@@ -43,6 +43,15 @@ insert into public.admin_issues(id,title,source,created_by,images) values
   ('13000000-0000-4000-8000-000000000031','员工反馈','user_feedback','t13-editor@example.invalid',array['issue.png']),
   ('13000000-0000-4000-8000-000000000032','同事反馈','user_feedback','t13-viewer@example.invalid','{}'),
   ('13000000-0000-4000-8000-000000000033','内部事项','admin','t13-editor@example.invalid','{}');
+do $$ begin
+  if (select count(*) from public.user_notifications where category='admin_feedback'
+      and user_id='13000000-0000-4000-8000-000000000001'
+      and target_href='/admin?section=operations&tab=feedback&issueId='||substring(dedupe_key from 10)) <> 2 then
+    raise exception 'Feedback producer lost the issue link or notified on an internal issue';
+  end if;
+end $$;
+update public.user_notifications set target_href='/admin?section=operations&tab=feedback'
+  where dedupe_key='feedback:13000000-0000-4000-8000-000000000032';
 insert into public.admin_issue_comments(issue_id,content,created_by,is_admin,images,created_at) values
   ('13000000-0000-4000-8000-000000000031','编辑补充','t13-editor@example.invalid',false,'{}',now()-interval '3 days'),
   ('13000000-0000-4000-8000-000000000031','已修复','t13-admin@example.invalid',true,array['reply.png'],now()-interval '2 days');
@@ -72,6 +81,12 @@ insert into storage.objects(bucket_id,name) values ('issue-images','admin/privat
 set local role authenticated;
 set local request.jwt.claims='{"sub":"13000000-0000-4000-8000-000000000001","session_id":"13000000-0000-4000-8000-000000000001","role":"authenticated","email":"t13-admin@example.invalid"}';
 do $$ begin
+  if (select count(*) from jsonb_array_elements(public.user_inbox_v1()->'notifications') n
+      where n->>'target_href' in (
+        '/admin?section=operations&tab=feedback&issueId=13000000-0000-4000-8000-000000000031',
+        '/admin?section=operations&tab=feedback&issueId=13000000-0000-4000-8000-000000000032')) <> 2 then
+    raise exception 'New or legacy feedback notification did not open the exact issue';
+  end if;
   perform public.feedback_admin_reply('13000000-0000-4000-8000-000000000031','地图坐标已核实，今天的修复已经生效。','{}','resolved');
 end $$;
 reset role;

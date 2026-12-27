@@ -147,11 +147,11 @@ function AdminPageContent() {
       <main aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cd-color-canvas)]">
         {tab && <AdminSectionTabs section={section} tabs={tabs} activeTab={tab} href={href} query={query} />}
         <MigrationNotice key={href} message={notice} />
-        {section === 'users' && (filter === 'dormant' || searchParams.get('userId')) && (
+        {section === 'users' && filter === 'dormant' && !searchParams.get('userId') && (
           <div className="flex shrink-0 items-center justify-between gap-2 bg-[var(--cd-color-brand-soft)] px-3 text-sm text-[var(--cd-color-text-secondary)] sm:px-5">
-            <span>{filter === 'dormant' ? '体检 · 超 180 天未登录' : '已从链接定位到用户'}</span>
+            <span>体检 · 超 180 天未登录</span>
             <AdminNavigationLink className="inline-flex min-h-11 shrink-0 items-center font-medium text-[var(--cd-color-brand)]" href={adminDestination('users')}>
-              {filter === 'dormant' ? '清除体检筛选' : '返回全部用户'}
+              清除体检筛选
             </AdminNavigationLink>
           </div>
         )}
@@ -168,7 +168,7 @@ function AdminPageContent() {
             {tab === 'tables' && <DatabaseManager />}
             {section === 'users' && <UserManager initialDormant={searchParams.get('filter') === 'dormant'}
               initialUserId={searchParams.get('userId')}
-              key={JSON.stringify([operator?.userId, operator?.sessionId, searchParams.get('filter'), searchParams.get('userId')])} />}
+              key={JSON.stringify([operator?.userId, operator?.sessionId])} />}
             {section === 'settings' && <SystemSettingsWorkspace tab={active} />}
             {section === 'submissions' && <div className="flex h-full min-h-0 flex-col">
               <div className="flex min-h-0 flex-1 flex-col"><SubmissionManager /></div>
@@ -177,13 +177,13 @@ function AdminPageContent() {
               <div className="flex h-full min-h-0 flex-col">
                 {tab === 'buildings' && <AdminHealthCheckCard filter={filter} quarter={searchParams.get('quarter')} />}
                 <div className="min-h-0 flex-1">
-                  <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, filter, ledgerBuildingId])}
+                  <BuildingsAndMaterialsWorkspace key={JSON.stringify([operator?.userId, operator?.sessionId, tab, ledgerBuildingId])}
                     tab={tab} filter={tab === 'buildings' ? filter : null} quarter={reportQuarter} ledgerBuildingId={ledgerBuildingId} />
                 </div>
               </div>}
             {tab === 'schema' && <SchemaMap />}
             {tab === 'notice' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><NoticeManager key={noticeStorageKey ?? adminEmail} adminEmail={adminEmail} draftStorageKey={noticeStorageKey} /></div>}
-            {tab === 'feedback' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} /></div>}
+            {tab === 'feedback' && <div className="h-full min-h-0 w-full overflow-auto p-4 sm:p-6"><IssueManager key={adminEmail} adminEmail={adminEmail} issueId={searchParams.get('issueId')} /></div>}
             {tab === 'pitch-shares' && <div className="h-full min-h-0 w-full overflow-y-auto">
               <ShareAndBookingManager requestId={searchParams.get('requestId')} />
             </div>}

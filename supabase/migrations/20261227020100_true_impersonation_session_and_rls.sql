@@ -159,6 +159,25 @@ language sql stable security definer set search_path = '' as $$
     jsonb_build_object('isImpersonating',public.impersonation_readonly_v1()),p_capability)
 $$;
 
+-- Management RPCs are called by the service role with the verified actor
+-- and login as arguments. An HTTP check can precede an overlapping start.
+-- Serialize the final check with start/switch/end, including rate admission.
+create or replace function private.ai_management_authority(p_actor uuid,p_session uuid) returns text[]
+language plpgsql security definer set search_path='' as $$
+begin
+  if p_actor is null or p_session is null then return null; end if;
+  perform pg_advisory_xact_lock(hashtextextended(p_session::text,13));
+  if exists(select from private.impersonation_sessions
+      where admin_id=p_actor and login_id=p_session and ended_at is null) then
+    return null;
+  end if;
+  if private.unified_allowed(private.unified_context(p_actor,p_session),'manage') then
+    return array['operations:read','models:write','budgets:write','tests:run','emergency:write'];
+  end if;
+  return null;
+end $$;
+revoke all on function private.ai_management_authority(uuid,uuid) from public,anon,authenticated,service_role;
+
 -- Control requests are authenticated as the real operator. Never accept
 -- operator ids, emails, roles, timestamps or session ownership from the body.
 create or replace function public.impersonation_control_v1(
@@ -177,14 +196,23 @@ begin
   if actor is null or login is null or p_action is null or
      not exists(select from auth.sessions a where a.id=login and a.user_id=actor
        and (a.not_after is null or a.not_after>statement_timestamp())) or
-     p_action not in ('start','switch','end','current','directory','binding') then
+     p_action not in ('start','switch','end','current','directory','binding','expire') then
     raise exception 'INVALID_IMPERSONATION' using errcode='42501';
   end if;
-  if p_action in ('start','switch','end') then
+  if p_action in ('start','switch','end','expire') then
     perform pg_advisory_xact_lock(hashtextextended(login::text,13));
   end if;
   select * into live from private.impersonation_sessions
     where admin_id=actor and login_id=login and ended_at is null;
+
+  -- The ordinary permission check cannot resolve a stale projection. Only
+  -- the caller's own expired binding can be closed, never a newer live one.
+  if p_action='expire' then
+    update private.impersonation_sessions set ended_at=expires_at,end_reason='timeout'
+      where session_id=live.session_id and ended_at is null and expires_at<=clock_timestamp()
+        and p_session is null and p_target is null;
+    return jsonb_build_object('expired',found);
+  end if;
 
   -- No profile or data access here. A tab with a lost response may retrieve
   -- only the two ids needed to close its own expired or revoked simulation.

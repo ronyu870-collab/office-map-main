@@ -17,6 +17,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
+import { writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch';
 
 import {
   adminReplyToFeedback,
@@ -67,18 +69,16 @@ const CATEGORY_LABEL: Record<AdminFeedbackCategory, string> = {
 const MODULE_OPTIONS = Object.entries(DEV_PLAN_MODULES).map(([value, label]) => ({ value, label }));
 
 const MODULE_LABEL = Object.fromEntries(MODULE_OPTIONS.map((item) => [item.value, item.label]));
-const BEIJING_TIME_ZONE = 'Asia/Shanghai';
 
 function formatTime(value: string | null) {
   if (!value) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: BEIJING_TIME_ZONE,
+  return formatBeijingTime(value, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date(value));
+  });
 }
 
 function StatusBadge({ status }: { status: AdminFeedbackStatus }) {
@@ -307,7 +307,13 @@ export default function IssueManager({ adminEmail, issueId }: { adminEmail: stri
     setSourceFilter('all');
   };
 
-  const openIssue = (issue: AdminFeedbackIssue) => {
+  const lastRequest = React.useRef(requestedId);
+  const openIssue = (issue: AdminFeedbackIssue, fromLink = false) => {
+    const url = new URL(window.location.href);
+    if (!fromLink && url.pathname === '/admin' && url.searchParams.get('tab') === 'feedback') {
+      url.searchParams.set('issueId', issue.id);
+      writeWorkspaceLocation(url.pathname + url.search + url.hash, true);
+    }
     setHandledLink(requestedId);
     if (thread.current()?.issueId === issue.id) return;
     if (detailRef.current) detailRef.current.scrollTop = 0;
@@ -318,11 +324,21 @@ export default function IssueManager({ adminEmail, issueId }: { adminEmail: stri
 
   // Consume a deep link once. A refresh must not jump back after a manual selection.
   const locate = React.useEffectEvent((id?: string) => {
+    const changed = lastRequest.current !== id;
+    lastRequest.current = id;
     if (!id) { setHandledLink(undefined); return; }
+    // A notification can arrive while an older list is already open.
+    if (changed && (error || !issues.some(item => item.id === id))) {
+      void loadIssues();
+      return;
+    }
     const target = issues.find(item => item.id === id);
     if (target) {
+      // Next echoes our own replaceState through searchParams. Only a new
+      // external selection should reveal a row hidden by the current filters.
+      if (thread.current()?.issueId === id) { setHandledLink(id); return; }
       clearFilters();
-      void openIssue(target);
+      void openIssue(target, true);
     } else {
       setHandledLink(undefined);
       thread.clear();
@@ -331,11 +347,11 @@ export default function IssueManager({ adminEmail, issueId }: { adminEmail: stri
     }
   });
   React.useEffect(() => {
-    if (requestedId && (loading || error || !locating)) return;
+    if (requestedId && (loading || !locating)) return;
     let active = true;
     queueMicrotask(() => { if (active) locate(requestedId); });
     return () => { active = false; };
-  }, [requestedId, loading, error, locating]);
+  }, [requestedId, loading, error, locating, issues]);
 
   async function runAction(action: IssueAction, fallback: string, perform: (issue: AdminFeedbackIssue) => Promise<void>) {
     if (!selected || !inResults || thread.current()?.issueId !== selected.id || activeRequests.current.has(selected.id)) return;
@@ -406,6 +422,11 @@ export default function IssueManager({ adminEmail, issueId }: { adminEmail: stri
       await deleteAdminFeedback(issue.id, issue);
       logAction(adminEmail, 'ADMIN_DATA_OPERATION', { operation: 'DELETE', table: 'admin_issues', target_id: issue.id });
       if (thread.current()?.issueId === issue.id) {
+        const url = new URL(window.location.href);
+        if (url.pathname === '/admin' && url.searchParams.get('tab') === 'feedback' && url.searchParams.get('issueId') === issue.id) {
+          url.searchParams.delete('issueId');
+          writeWorkspaceLocation(url.pathname + url.search + url.hash, true);
+        }
         thread.clear();
         setSelectedId(null);
       }
