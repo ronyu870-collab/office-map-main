@@ -1,3 +1,4 @@
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/src/utils/criticalExport', () => ({ authorizeCriticalExport: vi.fn().mockResolvedValue(undefined) }));
 import * as React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -43,6 +44,7 @@ function Panel({ quarter = 3 }: { quarter?: number }) {
   );
 }
 beforeEach(() => {
+  history.replaceState(null, '', '/admin?section=submissions&tab=review');
   vi.clearAllMocks();
   vi.mocked(loadReport).mockReset().mockImplementation(async p => report(p.quarter));
   vi.mocked(loadFutureSupply).mockReset().mockImplementation(async p => futureBundle(p.quarter));
@@ -61,13 +63,15 @@ describe('quarterly report panel', () => {
     for (const [index, button] of controls.entries()) {
       fireEvent.click(button);
       expect(button).toHaveAttribute('aria-pressed', 'true');
+      expect(new URLSearchParams(window.location.search).has('grade')).toBe(true);
       expect(screen.getByRole('columnheader', { name: '2026 Q2租金' })).toBeTruthy();
       expect(screen.getByRole('columnheader', { name: '2026 Q3租金' })).toBeTruthy();
       expect(screen.getByRole('rowheader', { name: '整体' }).closest('tr')?.children[1].textContent).toBe(index === 0 ? '1' : '0');
     }
     fireEvent.click(screen.getByRole('tab', { name: '提交流水与修改痕迹' }));
     expect(screen.getByText('原始记录及操作日志')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '未来供应记录' }));
+    expect(new URLSearchParams(window.location.search).has('grade')).toBe(false);
+    fireEvent.click(screen.getByRole('link', { name: '未来供应记录' }));
     expect(screen.getByText('未来供应原始记录')).toBeTruthy();
   });
   it('blocks export while data is loading and never presents an error as zero market figures', async () => {
@@ -117,6 +121,9 @@ describe('quarterly report panel', () => {
     view.rerender(<Panel quarter={4} />);
     await act(async () => { resolveBytes(new Uint8Array([80, 75])); });
     expect(saveAs).not.toHaveBeenCalled(); expect(logAction).not.toHaveBeenCalled();
+    view.rerender(<Panel quarter={3} />);
+    await screen.findByText('甲级写字楼');
+    expect(screen.getByRole('button', { name: /导出总表/ })).toBeEnabled();
   });
   it('does not log a successful export when file generation fails', async () => {
     vi.mocked(unifiedWorkbookBytes).mockRejectedValue(new Error('文件生成失败测试'));

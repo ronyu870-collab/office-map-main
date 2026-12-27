@@ -3,12 +3,12 @@ import { randomInt } from 'node:crypto'
 import { evaluatePermission } from '@/src/lib/permissions'
 import { resolvePermissionContext } from '@/src/lib/permissions/server'
 import { configClient } from '@/src/lib/system-config/service'
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders'
+import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders'
 
 // Always call RPCs with the operator's JWT, never the service key used for Auth.
 export async function managementClient(request: Request) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]
-  if (!token || request.headers.has(IMPERSONATION_REQUEST_HEADER)) return null
+  if (!token || hasImpersonationHeaders(request.headers)) return null
   const client = configClient(token)
   const { data, error } = await client.rpc('unified_permission_context')
   if (error || !data?.active || !evaluatePermission(resolvePermissionContext(data), 'manage')) return null

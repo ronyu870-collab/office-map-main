@@ -5,7 +5,7 @@ const fixture = vi.hoisted(() => ({ list: vi.fn(), getUser: vi.fn(), permission:
 vi.mock('ali-oss', () => ({ default: class { list = fixture.list; signatureUrl = fixture.sign; } }));
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({
   auth: { getUser: fixture.getUser },
-  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'viewer' } }) }) }) }),
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'viewer', session_id: 'reader-session', is_offboarded: false } }) }) }) }),
   rpc: () => ({ abortSignal: fixture.permission }),
 }) }));
 vi.mock('@/src/lib/serverAudit', () => ({ scheduleAuditBestEffort: fixture.audit }));

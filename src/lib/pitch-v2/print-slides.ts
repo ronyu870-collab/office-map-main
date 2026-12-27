@@ -10,7 +10,11 @@ import { createPitchRemoteImageBudget, pitchEmbeddedImage, preparePitchImageMark
 import type { PitchDeck } from './types';
 import { layoutPitchExportPage, type PitchExportOptions } from './export-content';
 
-export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0}' +
+// Chrome on macOS maps some PingFang glyphs to radicals in the PDF text
+// layer. Prefer a searchable CJK face for print and keep Latin letters separate.
+const printFonts = pitchTypography.fonts.web.replace('"PingFang SC"', '"Arial", "STHeiti", "PingFang SC"');
+
+export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0;font-variant-ligatures:none}' +
   'article{position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
   '.mark,.copy{position:absolute;overflow:hidden}.copy{white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
   'article img,article>svg{position:absolute;inset:0;width:100%;height:100%}img{object-fit:contain}' +
@@ -59,7 +63,7 @@ function frame(page: PresentationDeck['slides'][number], charts = '') {
       + (mark.showHeader === false ? '' : '<thead>' + row(mark.columns.map(c => c.label), -1) + '</thead>')
       + '<tbody>' + mark.rows.map(row).join('') + '</tbody></table></div>';
   }).join('');
-  return '<article style="font-family:' + escape(pitchTypography.fonts.web) + ';background:' + palette.canvas + ';color:' + palette.ink
+  return '<article style="font-family:' + escape(printFonts) + ';background:' + palette.canvas + ';color:' + palette.ink
     + ';--page-rule:' + palette.line + ';--page-accent:' + palette.accent + '">' + html + charts + '</article>';
 }
 

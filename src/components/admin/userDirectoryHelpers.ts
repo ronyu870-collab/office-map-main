@@ -1,6 +1,8 @@
+import { z } from 'zod'
 import { getUserRoleLabel } from '@/src/types/auth'
 
 export type DirectoryUserRow = {
+  profile_version?: string
   user_id: string
   role: string | null
   chinese_name: string | null
@@ -21,10 +23,22 @@ export type DirectoryUserRow = {
   last_sign_in_at: string | null
 }
 
-export type AssignmentCountRecord = {
-  user_id: string
-  stock_assignment_count: number
-  future_assignment_count: number
+export const assignmentImpactSchema = z.strictObject({
+  stock_assignment_count: z.int().nonnegative(),
+  future_assignment_count: z.int().nonnegative(),
+  review_version: z.string().regex(/^[0-9a-f]{32}$/),
+})
+export const assignmentCountSchema = assignmentImpactSchema.extend({ user_id: z.string().min(1) })
+export const assignmentPeriodSchema = z.object({ year: z.int().min(2000).max(2100), quarter: z.int().min(1).max(4) })
+export const assignmentSnapshotSchema = z.object({
+  period: assignmentPeriodSchema,
+  assignments: z.array(assignmentCountSchema).refine(rows => new Set(rows.map(row => row.user_id)).size === rows.length),
+})
+export type AssignmentCountRecord = z.infer<typeof assignmentCountSchema>
+
+export function reviewedImpact(row: AssignmentCountRecord) {
+  const { stock_assignment_count, future_assignment_count, review_version } = row
+  return { stock_assignment_count, future_assignment_count, review_version }
 }
 
 export type SortField = 'smart' | 'name' | 'role' | 'buildings' | 'last_login'
@@ -37,11 +51,20 @@ export function userDisplayName(row: Pick<DirectoryUserRow, 'chinese_name' | 'fu
 }
 
 export function isUserDeparted(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>): boolean {
-  return Boolean(row.is_offboarded || row.disabled)
+  return Boolean(row.is_offboarded)
 }
 
 export function statusTier(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>): number {
-  return isUserDeparted(row) ? 1 : 0
+  return row.is_offboarded ? 2 : row.disabled ? 1 : 0
+}
+
+export function accountStatus(row: Pick<DirectoryUserRow, 'disabled' | 'is_offboarded'>) {
+  return row.is_offboarded ? '已离职' : row.disabled ? '临时停用' : '在职'
+}
+
+export function canBatchManage(row: DirectoryUserRow, operatorId?: string) {
+  return Boolean(operatorId && row.user_id !== operatorId && !row.disabled && !row.is_offboarded
+    && ['viewer', 'editor', 'admin'].includes(row.role ?? ''))
 }
 
 export function assignmentTotal(countsByUser: Map<string, AssignmentCountRecord> | null, userId: string): number {
@@ -59,13 +82,13 @@ export function sortUsers(
   const dir = direction === 'asc' ? 1 : -1
 
   list.sort((a, b) => {
-    // 始终保持：在职 -> 已离职（离职永远沉底）
+    // 始终保持：在职 -> 临时停用 -> 已离职（离职永远沉底）
     const tierDiff = statusTier(a) - statusTier(b)
     if (tierDiff !== 0) return tierDiff
 
     if (field === 'smart') {
       // 已离职分组内：如仍有遗留楼宇则排前面，方便优先交接
-      if (statusTier(a) === 1) {
+      if (isUserDeparted(a)) {
         const assignDiff = assignmentTotal(countsByUser, b.user_id) - assignmentTotal(countsByUser, a.user_id)
         if (assignDiff !== 0) return assignDiff
       }
@@ -124,20 +147,19 @@ export function buildUserRosterCsv(
   const lines = [headers.map(csvCell).join(',')]
   for (const row of rows) {
     const counts = countsByUser?.get(row.user_id)
-    const departed = isUserDeparted(row)
-    const statusText = departed ? '已离职' : '正常'
+    if (!counts) throw new Error('任务统计尚未完成，请刷新后再导出')
     lines.push([
       row.chinese_name ?? '',
       row.full_name ?? '',
       row.title ?? '',
       row.internal_number ?? '',
       getUserRoleLabel(row.role),
-      statusText,
-      row.must_change_password && !departed ? '是' : '否',
+      accountStatus(row),
+      row.must_change_password && !row.disabled && !row.is_offboarded ? '是' : '否',
       row.email ?? '',
       row.phone ?? '',
-      counts?.stock_assignment_count ?? 0,
-      counts?.future_assignment_count ?? 0,
+      counts.stock_assignment_count,
+      counts.future_assignment_count,
       formatFullDate(row.last_sign_in_at),
       row.created_at ? formatFullDate(row.created_at) : '',
     ].map(csvCell).join(','))

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { denyImpersonatedMutation, IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { canWriteBusinessData } from '@/src/utils/accessControl';
 
 export const dynamic = 'force-dynamic';
@@ -49,12 +50,14 @@ export async function POST(req: NextRequest) {
       || !timestamp(expectedUpdatedAt)) {
       return failure('转交参数无效，请刷新记录后重试', 'INVALID_TRANSFER_REQUEST', 400);
     }
+    const login = getSessionIdFromAccessToken(req.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]);
+    if (!login) return failure('登录已失效，请重新登录', 'TRANSFER_ACTOR_FORBIDDEN', 403);
     // The service-only RPC revalidates the current actor/recipient and atomically
     // commits the lease row, audit_logs and request receipt. It preserves the
     // existing UPDATE audit trigger; no second best-effort event is emitted here.
     const { data, error } = await client.rpc('transfer_lease_submission_v1', {
       p_request_id: requestId,
-      p_actor_id: identity.caller.id,
+      p_actor_id: identity.caller.id, p_login_id: login,
       p_submission_id: submissionId,
       p_target_user_id: targetUserId,
       p_expected_submitter_id: expectedSubmitterId,
@@ -62,6 +65,10 @@ export async function POST(req: NextRequest) {
       p_expected_updated_at: expectedUpdatedAt,
     });
     if (error) {
+      if (error.message === 'LOGIN_REVOKED') return failure('请重新登录后再次核对转交记录', 'TRANSFER_ACTOR_FORBIDDEN', 403);
+      if (error.code === '42501' && !error.message?.startsWith('TRANSFER_')) {
+        return failure('登录状态已变更或当前为只读模式', 'TRANSFER_ACTOR_FORBIDDEN', 403);
+      }
       const known: Record<string, [string, number]> = {
         TRANSFER_ACTOR_FORBIDDEN: ['账号当前不可执行转交，请重新登录并核对权限', 403],
         TRANSFER_OWNER_FORBIDDEN: ['只能赠与自己提交的记录', 403],

@@ -1,0 +1,58 @@
+.reader {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: calc(100dvh - var(--simulation-height, 0px));
+  --ink: #1f3748;
+  --quiet: #506879;
+  --rule: #d6dfe4;
+  --active: #075883;
+  color: var(--ink);
+  background: #f4f6f7;
+  font-size: .9375rem;
+  line-height: 1.6;
+}
+
+.reader header, .reader nav, .reader label, .reader a, .reader button { display: flex; align-items: center; }
+.reader header {
+  flex-wrap: wrap;
+  gap: .25rem 2rem;
+  padding: .65rem clamp(1rem, 3vw, 3rem);
+  border-bottom: 1px solid var(--rule);
+  background: white;
+}
+.reader header h1, .reader h2 { margin: 0; font-weight: 600; font-size: 1.25rem; overflow-wrap: anywhere; }
+.reader a { gap: .35rem; color: var(--active); margin-left: auto; min-height: 2.75rem; }
+.reader button { min-height: 2.75rem; padding: .5rem .75rem; background: transparent; color: inherit; cursor: pointer; }
+.reader button:disabled { opacity: .4; cursor: default; }
+.reader button:not(:disabled):hover { background: #eaf1f6; }
+.reader header button { border-bottom: 2px solid transparent; }
+.reader header button[aria-pressed=true] { border-color: var(--active); color: var(--active); font-weight: 600; }
+.body { display: grid; grid-template-columns: clamp(16rem, 24vw, 22rem) minmax(0, 1fr); flex: 1 1 0; min-height: 0; }
+.body aside { display: flex; flex-direction: column; min-height: 0; gap: 1rem; padding: 1rem; background: white; border-right: 1px solid var(--rule); }
+.body label { gap: .5rem; border: 1px solid var(--rule); border-radius: .4rem; padding: 0 .75rem; }
+.body input { width: 100%; min-width: 0; min-height: 2.75rem; font-size: 1rem; }
+.list { overflow-y: auto; min-height: 0; }
+.list button { width: 100%; align-items: start; text-align: start; flex-direction: column; overflow-wrap: anywhere; border-radius: .35rem; }
+.list button[aria-current] { background: #e4eef6; color: var(--active); }
+.reader aside p, .reader time { font-size: .8125rem; color: var(--quiet); }
+.reader aside p { margin-top: auto; }
+.detail { padding: clamp(1rem, 3vw, 2.5rem); overflow-y: auto; }
+.detail > * { max-width: 82rem; margin: 0 auto 1rem; }
+.detail nav { justify-content: center; gap: .5rem; }
+.detail select { min-width: 0; max-width: 34rem; min-height: 2.75rem; border: 1px solid var(--rule); padding-inline: .5rem; }
+.preview { display: block; width: 100%; height: auto; }
+.detail details { border-top: 1px solid var(--rule); padding-block: 1rem; }
+.detail summary { cursor: pointer; font-weight: 600; }
+.detail p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: .75rem; }
+.detail ol { list-style: decimal; padding-left: 1.5rem; }
+
+@media (max-width: 48rem) {
+  .reader { overflow-y: auto; max-height: none; }
+  .reader header nav { order: 2; flex-basis: 100%; }
+  .body { display: block; }
+  .body aside { border: 0; border-bottom: 1px solid var(--rule); gap: .5rem; }
+  .list { max-height: 10rem; }
+  .detail { overflow-y: visible; }
+}

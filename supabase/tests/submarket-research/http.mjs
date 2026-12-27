@@ -4,6 +4,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { installUnifiedPermissionContext, section } from '../ai-query-authority/unified-fixture.mjs';
+import { installImpersonationChecks } from '../phase0-foundations/fixture.mjs';
 import { ADMIN, OWNER, VIEWER } from '../lease-change-history/database.mjs';
 
 async function listen(server) {
@@ -29,10 +30,13 @@ async function waitFor(url, accepts, child) {
 
 async function installResearchSessions(sql, source) {
   await sql.query(`
-    create table auth.users(id uuid primary key, banned_until timestamptz, deleted_at timestamptz);
-    create table auth.sessions(id uuid primary key, user_id uuid not null references auth.users(id), not_after timestamptz);
-    alter table public.user_roles add column session_id uuid;
-    insert into auth.users(id) select user_id from public.user_roles;
+    create table auth.users(id uuid primary key, email text, raw_app_meta_data jsonb, banned_until timestamptz, deleted_at timestamptz);
+    create table auth.sessions(id uuid primary key, user_id uuid not null references auth.users(id),
+      created_at timestamptz default now(), not_after timestamptz);
+    alter table public.user_roles add column session_id uuid, add column phone text;
+    alter table public.audit_logs add column auth_session_id uuid;
+    update public.user_roles set phone=repeat('1',11) where role='admin';
+    insert into auth.users(id,email) select user_id,user_id::text || '@example.org' from public.user_roles;
     insert into auth.sessions(id,user_id) select gen_random_uuid(),id from auth.users;
     update public.user_roles r set session_id=s.id from auth.sessions s where s.user_id=r.user_id;
   `);
@@ -42,6 +46,7 @@ async function installResearchSessions(sql, source) {
   await sql.query(section(await source('20261125152942_ai_control_center.sql'),
     'create table private.ai_control_versions', 'create table private.ai_control_drafts'));
   await installUnifiedPermissionContext(sql);
+  await installImpersonationChecks(sql);
   const { rows } = await sql.query('select user_id, id from auth.sessions');
   return new Map(rows.map(row => [row.user_id, row.id]));
 }
@@ -151,8 +156,27 @@ export async function verifySubmarketHttp(db, edition, source, covers) {
     const cover = market => fetch(base + '-cover?' + new URLSearchParams({ submarket: market }), {
       headers: { authorization: 'Bearer ' + viewerToken },
     });
-    const simulated = await read(await call('CBD', adminToken, { headers: { 'x-colliers-impersonate-user': VIEWER } }));
+    // Use a real, login-bound projection. A user header by itself must fail closed.
+    const rpc = async (name, body) => read(await fetch(gatewayBase + '/rpc/' + name, {
+      method: 'POST', headers: { authorization: 'Bearer ' + adminToken, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
+    await read(await call('CBD', adminToken, { headers: { 'x-colliers-impersonate-user': VIEWER } }), 403);
+    await rpc('bind_login_device_v1', { p_phone: '1'.repeat(11) });
+    const projection = await rpc('impersonation_control_v1', {
+      p_action: 'start', p_target: VIEWER, p_operation_seq: 1, p_operation_id: crypto.randomUUID(),
+    });
+    assert.equal(projection.user_id, VIEWER);
+    const headers = { 'x-colliers-impersonate-user': VIEWER, 'x-colliers-impersonate-session': projection.session_id };
+    const simulated = await read(await call('CBD', adminToken, { headers }));
+    assert.deepEqual(simulated.profile, (await read(await call('CBD', viewerToken))).profile);
     assert.equal(simulated.draftProfile, undefined);
+    await read(await call('CBD', adminToken, { headers, body: {} }), 403);
+    const closed = await rpc('impersonation_control_v1', {
+      p_action: 'end', p_target: VIEWER, p_session: projection.session_id,
+    });
+    assert.equal(closed.ended, true);
+    await read(await call('CBD', adminToken, { headers }), 403);
     assert.equal((await read(await call('CBD', editorToken))).draftProfile, undefined);
     const publicProfile = await read(await call('CBD', viewerToken));
     assert.equal(publicProfile.profile.hasCover, true);

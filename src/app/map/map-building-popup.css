@@ -375,13 +375,13 @@ body:has(#map-container) .amap-info-content:not(:has(.building-popup)):has(.buil
   --photo-inset: 16px;
   --photo-max-height: min(68dvh, 680px);
   position: fixed;
-  inset: 0;
+  inset: var(--simulation-height, 0px) 0 0;
   margin: auto;
   box-sizing: border-box;
   width: min(1120px, calc(100% - 48px), max(576px, calc(var(--photo-max-height) * var(--building-photo-ratio, 1.5) + 2 * var(--photo-inset))));
   height: fit-content;
   max-width: none;
-  max-height: calc(100dvh - 48px);
+  max-height: calc(100dvh - var(--simulation-height, 0px) - 48px);
   padding: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -494,8 +494,8 @@ body:has(#map-container) .amap-info-content:not(:has(.building-popup)):has(.buil
     --photo-inset: 12px;
     --photo-max-height: 58dvh;
     width: calc(100% - max(12px, env(safe-area-inset-left)) - max(12px, env(safe-area-inset-right)));
-    max-height: calc(100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
-    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    max-height: calc(100dvh - var(--simulation-height, 0px) - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom)));
+    inset: calc(var(--simulation-height, 0px) + env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   .building-photo-viewer__header {
     min-height: 56px;

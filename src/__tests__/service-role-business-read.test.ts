@@ -18,7 +18,7 @@ import { GET as legacyQuarterly } from '@/src/app/api/quarterly-research/route';
 import { GET as quarterly } from '@/src/app/api/quarterly-research/v2/route';
 import { GET as ossList, POST as ossAccess } from '@/src/app/api/oss/route';
 import { GET as provenance } from '@/src/app/api/update/preview-provenance/route';
-import { permissionFixture } from '@/src/lib/permissions/testing';
+import { permissionFixture, simulationFixture, isProjectedFixture, simulatedEmployee, type ClientFixtureOptions } from '@/src/lib/permissions/testing';
 import type { UserRole } from '@/src/types/auth';
 
 const fixture = vi.hoisted(() => ({
@@ -32,15 +32,19 @@ const fixture = vi.hoisted(() => ({
 }));
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: (_url: string, _key: string, options?: { accessToken?: () => Promise<string> }) => {
+  createClient: (_url: string, _key: string, options?: ClientFixtureOptions) => {
     const authority = async (name: string) => {
       const token = await options?.accessToken?.();
       fixture.authority(name, token);
+      const projected = isProjectedFixture(options);
+      if (projected && name === 'impersonation_target_v1' && token === 'synthetic-token') {
+        return { data: simulatedEmployee, error: null };
+      }
       if (name !== 'unified_permission_context' || token !== 'synthetic-token') {
         fixture.businessRead(name);
         throw new Error('Expected authorization with the bearer token before reading records');
       }
-      const context = permissionFixture(fixture.role);
+      const context = permissionFixture(projected ? fixture.deniedRole : fixture.role);
       context.config.role_ai_policy[fixture.deniedRole].business_read = false;
       return { data: context, error: null };
     };
@@ -117,7 +121,7 @@ const reads: Endpoint[] = [
 
 function request(path: string, method = 'GET', target?: string) {
   const headers: Record<string, string> = { authorization: 'Bearer synthetic-token' };
-  if (target) headers['x-colliers-impersonate-user'] = target;
+  if (target) Object.assign(headers, simulationFixture, { 'X-Colliers-Impersonate-User': target });
   return new NextRequest('https://synthetic.invalid/api' + path, {
     headers,
     method,
@@ -174,7 +178,8 @@ describe.each(['viewer', 'editor'] satisfies UserRole[])('business_read disabled
       ['/lease-submission/team-submissions', teamSubmissions],
       ['/update/preview-provenance?year=2026&quarter=4', provenance],
     ] as const) {
-      const result = await handler(request(path, 'GET', 'target'));
+      const result = await handler(request(path, 'GET', simulatedEmployee));
+      expect(fixture.authority).toHaveBeenCalledWith('impersonation_target_v1', 'synthetic-token');
       expect(result.status).toBe(403);
       expect(await result.json()).toEqual(expect.objectContaining({ error: expect.any(String) }));
       expectNoBusinessReads();

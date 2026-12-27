@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
       return reject('当前账号无权访问报告中心', 403);
     }
 
-    const access = await quarterlyReadContext(token, identity);
+    const access = await quarterlyReadContext(token, identity, request.headers);
     if (!access?.canRead) return reject('当前账号无权访问报告中心', 403);
     const canAccessStaticQuarterly = access.canManage && !identity.isImpersonating
       && identity.caller.id === identity.effectiveUserId;

@@ -11,7 +11,7 @@ import { Button } from '@/src/components/ui';
 import { Tooltip } from '@/src/components/ui/Tooltip';
 import { MaskedText } from '@/src/components/demo';
 import { futureSupplyDate, isPendingFutureSupply } from '@/src/lib/future-supply-status';
-import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
+import { getImpersonationTargetUserId, isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import type { WorkspaceView } from '../workspace/workspaceState';
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import { truncateTitleSegment } from '@/src/lib/pageTitle';
@@ -877,7 +877,7 @@ export function MapWorkbenchView({
           <MetricStrip hidden={toolsHidden} stats={stats} busy={mapDataLoading || (!mapReady && !mapError)} />
           <div className="map-header-navigation">
             <Button variant="secondary" size="sm" onClick={() => onOpenFullList?.()} aria-label="完整列表">完整列表</Button>
-            {process.env.NODE_ENV === 'development' ? <Button variant="secondary" size="sm" onClick={() => { void onExportMapData(); }} disabled={isExporting || !mapReady}>{isExporting ? '导出中…' : '导出地图数据'}</Button> : null}
+            {process.env.NODE_ENV === 'development' ? <Button variant="secondary" size="sm" onClick={() => { void onExportMapData(); }} disabled={isExporting || !mapReady || isImpersonationReadOnly()}>{isImpersonationReadOnly() ? '模拟期间不可导出地图' : isExporting ? '导出中…' : '导出地图数据'}</Button> : null}
           </div>
           <div className="map-header-navigation-mobile"><MapDisclosure width={208} active={!isFullListVisible} label={<><MoreHorizontal size={18} aria-hidden="true" /><span className="sr-only">页面导航</span></>}>
             <Link href="/search" prefetch={false} className="workspace-header-link map-mobile-search">统一搜索</Link>

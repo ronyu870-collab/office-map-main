@@ -78,7 +78,13 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/users/route.ts', ['withCriticalAudit(', "await actor.rpc('offboard_user_and_release_assignments_v1'", "await actor.rpc('set_user_status_v1'"]],
   ['src/app/api/admin/building-sort/route.ts', ["await client.rpc('save_building_sort_group_v1'", "await client.rpc('import_building_baseline_sort_v1'", 'if (error)', 'data?.requestId !== body.requestId']],
   ['src/app/api/admin/transfer-submission/route.ts',["await client.rpc('transfer_lease_submission_v1'",'if (error)',"'TRANSFER_UNCONFIRMED'"]],
-  ['src/app/api/admin/impersonate/route.ts',[".from('audit_logs')","if (insertError)"]],
+  ['src/app/api/admin/impersonate/route.ts', [
+    "await configClient(token).rpc('impersonation_control_v1'", 'if (error || !data) return unavailable()',
+    "'impersonate_start'", "'impersonate_switch'", "'impersonate_end'", "'impersonate_cancel'",
+    'p_operation_seq: operation.seq', 'p_operation_id: operation.id',
+    'return await control(token, action, target, sid, operation)',
+    'return await control(token, action, null, sid, operation)',
+  ]],
   ['src/app/api/communication/route.ts',[".rpc('post_market_message'"]],
   ['src/app/api/stacking-plan/[buildingId]/route.ts',[".rpc('stacking_plan_space_save'",".rpc('stacking_plan_source_attach'",'withCriticalAudit(',"action_type:'STACKING_PLAN_EXPORT'","action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD'"]],
 ]);
@@ -99,6 +105,13 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 
 
 export const CORE_AUDIT_SOURCES = new Map([
+  ['supabase/migrations/20261227020100_true_impersonation_session_and_rls.sql', [
+    'public.impersonation_control_v1(', 'insert into private.impersonation_sessions', "end_reason='switch'",
+    'create trigger impersonation_receipt_v1 after insert or update of ended_at on private.impersonation_sessions',
+    'execute function private.audit_impersonation_v1()', 'insert into public.audit_logs(',
+    "then 'impersonate_start' else 'impersonate_end'", "raise exception 'IMPERSONATION_RECEIPT_MISSING'",
+    'create trigger validate_impersonation_receipt_v1 before insert on public.audit_logs',
+  ]],
   ['supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql', [
     'perform private.require_assignment_admin_v1()', 'public.admin_building_enrichment_stage_v1(',
     'public.admin_building_enrichment_review_v1(', 'insert into public.audit_logs', "'AI_FIELD_FILL'",

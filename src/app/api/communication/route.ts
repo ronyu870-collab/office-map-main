@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { denyImpersonatedMutation, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
+import { configClient } from '@/src/lib/system-config/service';
+import { IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER } from '@/src/services/impersonationHeaders';
 import { normalizeMarketSegments, segmentText } from '@/src/lib/communication/segments';
 import { isMentionableAuthUser, matchEnglishFirstName, normalizeMentionLookupTerm } from '@/src/lib/communication/mentionLookup';
 
@@ -32,6 +35,26 @@ export async function GET(request: NextRequest) {
   try {
     const context = await validContext(request, 'business-read');
     if ('response' in context) return context.response;
+
+    if (request.nextUrl.searchParams.get('view') === 'board') {
+      const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+      const { isImpersonating, impersonationSessionId, effectiveUserId } = context.identity;
+      if (!token || !isImpersonating || !impersonationSessionId) {
+        return response({ error: '请先确认模拟身份' }, 403);
+      }
+      const raw = request.nextUrl.searchParams.get('message');
+      const id = Number(raw);
+      if (raw !== null && (!Number.isSafeInteger(id) || id < 1)) {
+        return response({ error: '消息编号无效' }, 400);
+      }
+      const { data, error } = await configClient(token).rpc('impersonation_market_board_v1',
+        raw === null ? {} : { p_message_id: id }, { get: true })
+        .setHeader(IMPERSONATION_REQUEST_HEADER, effectiveUserId)
+        .setHeader(IMPERSONATION_SESSION_HEADER, impersonationSessionId);
+      if (error?.code === '42501') return response({ error: '无法查看这位员工的市场交流' }, 403);
+      if (error || !data) return response({ error: '市场交流暂时无法加载' }, 503);
+      return response(data);
+    }
 
     // A missing, partial or malformed name must never return the directory.
     // This endpoint resolves only an explicitly supplied complete first name.
@@ -73,8 +96,9 @@ export async function GET(request: NextRequest) {
     // Return only exact matches, not roles, emails, Chinese names or a member count.
     return response({ members });
   } catch (error) {
-    console.error('[communication] mention lookup failed', error);
-    return response({ error: '暂时无法匹配提及成员' }, 503);
+    console.error('[communication] read failed', error);
+    return response({ error: request.nextUrl.searchParams.get('view') === 'board'
+      ? '市场交流暂时无法加载' : '暂时无法匹配提及成员' }, 503);
   }
 }
 
@@ -84,6 +108,10 @@ export async function POST(request: NextRequest) {
     if ('response' in context) return context.response;
     const denied = denyImpersonatedMutation(context.identity);
     if (denied) return denied;
+    // validContext has verified this exact bearer. The database serializes
+    // the final send with any simulation transition on the same login.
+    const login = getSessionIdFromAccessToken(request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1]);
+    if (!login) return response({ error: '无法确认登录会话，请重新登录' }, 403);
     const contentLength = Number(request.headers.get('content-length') || '0');
     if (contentLength > 16 * 1024) return response({ error: '消息内容过长' }, 413);
     const text = await request.text();
@@ -104,17 +132,29 @@ export async function POST(request: NextRequest) {
     // recipients; a separate best-effort log would weaken the atomic contract.
     const { data, error } = await context.client.rpc('post_market_message', {
       p_actor_user_id: context.identity.caller.id,
+      p_login_id: login,
       p_segments: segments,
       p_reply_to_id: replyToId,
     });
     if (error) {
+      if (error.message === 'LOGIN_REVOKED') return response({ error: '请重新登录后再发消息。' }, 403);
       const inputError = error.code === '22023';
       const forbidden = error.code === '42501';
       console.warn('[communication] send rejected', error.code);
       return response({ error: forbidden ? '账号无权发送该消息' : inputError ? error.message : '发送失败，请重试' },
         forbidden ? 403 : inputError ? 400 : 503);
     }
-    return response({ id: Number(data) }, 201);
+    // The message is already committed. A failed readback must not invite a duplicate send.
+    const id = Number(data);
+    try {
+      const { data: message, error: readError } = await context.client.from('messages')
+        .select('id,user_email,user_name,content,created_at,rich_segments,reply_to_id,mention_everyone')
+        .eq('id', id).eq('is_hidden', false).maybeSingle();
+      if (!readError && message?.id === id) return response({ id, message }, 201);
+    } catch {
+      // Clients can echo their just-confirmed message by id until the realtime copy arrives.
+    }
+    return response({ id }, 201);
   } catch (error) {
     console.error('[communication] send failed', error);
     return response({ error: '发送失败，请重试' }, 503);

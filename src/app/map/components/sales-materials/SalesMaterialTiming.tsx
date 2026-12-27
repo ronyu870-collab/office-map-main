@@ -1,6 +1,7 @@
 'use client';
 
 import { FileImage } from 'lucide-react';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import type { AvailabilityRow, MaterialProvenance, SalesMaterial, TimeEvidence } from '@/src/lib/sales-materials/model';
 import { formatSourceTime, rowAsOf } from '@/src/lib/sales-materials/timing';
 import styles from './SalesMaterials.module.css';
@@ -26,7 +27,7 @@ export default function SalesMaterialTiming({ row, material, provenance, onViewO
     </dl>
     <div className={styles.sourceFooter}>
       <p className={styles.sourceReference}>{material.source} · {material.title}<span>{sourceRef || row?.source_row_ref || (row ? `对应房源：${row.floor_unit}` : '')}</span></p>
-      {onViewOriginal ? <button type="button" onClick={onViewOriginal} className={styles.sourceLink}><FileImage size={14} aria-hidden />查看对应原件</button> : <span>原件已本地归档</span>}
+      {onViewOriginal ? <button type="button" onClick={onViewOriginal} className={styles.sourceLink}><FileImage size={14} aria-hidden />查看对应原件</button> : <span>{isImpersonationReadOnly() ? '模拟期间不提供原件下载' : '原件已本地归档'}</span>}
     </div>
   </section>;
 }

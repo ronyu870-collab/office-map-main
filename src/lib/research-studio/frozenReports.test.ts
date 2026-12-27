@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import nextConfig from '../../../next.config';
 
-// ae0a40e7 的文件字节及目录名录。无需 Git 历史，浅检出也能检测新增、删除和改名。
+// 冻结 ae0a40e7 的文件字节及目录名录。#487 的模拟权限和独立草稿改动早于 #490 合入，
+// 仅对应的三个文件按 #487 原提交 550b197f 固定。浅检出也能检测新增、删除和改名。
 const frozen = [
   ['private/quarterly-research', '4c48e8debe19bd82fca8c37582664faafc20022efe5a4d06702e51c5b8b88dff'],
   ['scripts/quarterly-research', 'd890502f2f8565d19ea5652a9fa184fc637be07e4a3257f429a1753234717c27'],
@@ -18,12 +19,12 @@ const frozen = [
   ['src/app/occupier-insights/reportContent.ts', '13c7994ae2c83068f4d3c67a9b71903ae13b86861762ad12736f494203eb36e5'],
   ['src/app/occupier-insights/v2', 'd0c8ac1b9d02f004c5b21ca9e057d7af1ea1ab51c5061a130d9f04b59f862a73'],
   ['src/app/api/quarterly-research/route.ts', 'fb4d8d9743d6cc33b516cb61c4a1a40b45c2e302563128154b622c71dc65a80e'],
-  ['src/app/api/quarterly-research/v2/route.ts', '426273e0d0aa950f4e287ab063208cb8b2d18a6f252ae302cb6c665354ee7c9f'],
-  ['src/app/api/admin/quarterly-reports/route.ts', '4556a87e4e9f71da8edb89df058f07507fca415c2e6975106fc0787d05c4e554'],
+  ['src/app/api/quarterly-research/v2/route.ts', '1a2b9518f79a641877df6486fffcdc5c825a5cc720124750d4bf71b0de76f087'],
+  ['src/app/api/admin/quarterly-reports/route.ts', 'dd63757e194f54ec1a6c3f2c3785f78defa9618996fa42212bb9c6687a91c67c'],
   ['src/lib/quarterly-research/flagshipAdapter.ts', '2cf0d0e448b3abfbc50c6405a84f9beffa76f0b411b078b15d5d66cbcf4ae6e0'],
   ['src/lib/quarterly-research/flagshipTypes.ts', '3a79e04ecbb41845c3dd0b93fdcfebed7b469d00082241c4f9004199cbdbd517'],
   ['src/lib/quarterly-research/formatVacancyChange.ts', '3a6d8388390ab69969da4273c7b1f40a9b504d9ef7a0f3abae5b16d053a530b7'],
-  ['src/lib/quarterly-research/dynamicPublications.ts', 'bf35d87d9661a8aa50b8c1b55e37a6fe75951c452485a5730f3a9156da47a08c'],
+  ['src/lib/quarterly-research/dynamicPublications.ts', '3dea017652958415b6323a3ffc82b46f1e532ba163dd287006cb1dfebce92b86'],
   ['src/components/research-studio/ReportChrome.tsx', 'dc30366521cbe549fe7024abbadfcaaad358e04e43b0a810b0e913a3da6bb251'],
   ['src/components/research-studio/ReportChrome.module.css', '8f1be62aa7835d817c378a3517ca966ed4b6daa67e68430ba74361e8f7081fab'],
   ['src/lib/research-studio/tokens.css', '512db4655c17dfb96f48e82703dbfeaf69b4066c612ab57edb8972f162752dbb'],

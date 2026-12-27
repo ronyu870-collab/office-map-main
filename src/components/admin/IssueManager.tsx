@@ -4,7 +4,8 @@ import { DEV_PLAN_MODULES, devPlanHref } from '@/src/lib/admin/dev-plans/model';
 import { convertFeedbackToDevPlan } from '@/src/services/devPlanApi';
 
 import * as React from 'react';
-import { Button } from '@/src/components/ui';
+import { useSearchParams } from 'next/navigation';
+import { Button, Dialog } from '@/src/components/ui';
 import {
   ChevronDown,
   ImagePlus,
@@ -16,6 +17,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
+import { writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch';
 
 import {
   adminReplyToFeedback,
@@ -56,12 +59,6 @@ const STATUS_CLASS: Record<AdminFeedbackStatus, string> = {
   duplicate: 'bg-violet-50 text-violet-700 ring-violet-100',
 };
 
-const PRIORITY_LABEL: Record<AdminFeedbackPriority, string> = {
-  high: '紧急',
-  medium: '普通',
-  low: '低',
-};
-
 const CATEGORY_LABEL: Record<AdminFeedbackCategory, string> = {
   bug: '缺陷',
   feature: '需求',
@@ -72,18 +69,16 @@ const CATEGORY_LABEL: Record<AdminFeedbackCategory, string> = {
 const MODULE_OPTIONS = Object.entries(DEV_PLAN_MODULES).map(([value, label]) => ({ value, label }));
 
 const MODULE_LABEL = Object.fromEntries(MODULE_OPTIONS.map((item) => [item.value, item.label]));
-const BEIJING_TIME_ZONE = 'Asia/Shanghai';
 
 function formatTime(value: string | null) {
   if (!value) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: BEIJING_TIME_ZONE,
+  return formatBeijingTime(value, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).format(new Date(value));
+  });
 }
 
 function StatusBadge({ status }: { status: AdminFeedbackStatus }) {
@@ -91,12 +86,10 @@ function StatusBadge({ status }: { status: AdminFeedbackStatus }) {
 }
 
 function NewIssueDialog({
-  open,
   adminEmail,
   onClose,
   onCreated,
 }: {
-  open: boolean;
   adminEmail: string;
   onClose: () => void;
   onCreated: () => Promise<void>;
@@ -109,21 +102,21 @@ function NewIssueDialog({
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
 
-  React.useEffect(() => {
-    if (!open) return;
-    setTitle('');
-    setDescription('');
-    setCategory('bug');
-    setPriority('medium');
-    setModule('general');
-    setError('');
-  }, [open]);
+  const formId = React.useId();
+  const titleRef = React.useRef<HTMLInputElement>(null);
+  const savingRef = React.useRef(false);
+  React.useLayoutEffect(() => {
+    if (!saving) titleRef.current?.focus({ preventScroll: true });
+    else titleRef.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+  }, [saving]);
 
-  if (!open) return null;
-
+  const close = () => {
+    if (!savingRef.current) onClose();
+  };
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!title.trim() || saving) return;
+    if (!title.trim() || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError('');
     try {
@@ -134,42 +127,42 @@ function NewIssueDialog({
     } catch (err) {
       setError(err instanceof Error ? err.message : '创建失败');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[var(--cd-z-modal)] flex items-center justify-center bg-[var(--cd-color-overlay)] p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <form onSubmit={submit} className="w-full max-w-xl overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-[var(--cd-shadow-popover)]">
-        <div className="flex items-center justify-between border-b border-[var(--cd-color-border)] px-5 py-4">
+    <Dialog
+      open
+      onOpenChange={(next) => { if (!next) close(); }}
+      dismissible={!saving}
+      title="新建内部问题"
+      description="仅用于内部跟踪，普通用户不可见。"
+      footer={<>
+        <Button variant="secondary" disabled={saving} onClick={close}>取消</Button>
+        <Button type="submit" form={formId} disabled={!title.trim()} loading={saving} loadingLabel="创建中…">创建</Button>
+      </>}
+    >
+      <form id={formId} onSubmit={submit} aria-busy={saving}>
+        <fieldset disabled={saving} className="min-w-0 space-y-4">
           <div>
-            <h3 className="text-[15px] font-semibold text-[var(--cd-color-text-primary)]">新建内部问题</h3>
-            <p className="mt-0.5 text-xs text-[var(--cd-color-text-secondary)]">仅用于内部跟踪，不会显示在普通用户的“我的反馈”中。</p>
+            <label htmlFor={`${formId}-title`} className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">标题</label>
+            <input ref={titleRef} id={`${formId}-title`} required value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="一句话说明事项" className="h-10 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
           </div>
-          <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-[var(--cd-radius-md)] text-[var(--cd-color-text-muted)] hover:bg-[var(--cd-color-surface-alt)]"><X size={16} /></button>
-        </div>
-        <div className="space-y-4 p-5">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">标题</label>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="一句话说明事项" className="h-10 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">描述</label>
-            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 py-2 text-sm outline-none focus:border-[var(--cd-color-brand)]" />
+            <label htmlFor={`${formId}-description`} className="mb-1.5 block text-xs font-medium text-[var(--cd-color-text-secondary)]">描述</label>
+            <textarea id={`${formId}-description`} value={description} onChange={(e) => setDescription(e.target.value)} rows={5} maxLength={4000} className="w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 py-2 text-sm outline-none focus:border-[var(--cd-color-brand)]" />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">分类</label><select value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">优先级</label><select value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
-            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">模块</label><select value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">分类</label><select aria-label="分类" value={category} onChange={(e) => setCategory(e.target.value as AdminFeedbackCategory)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="bug">缺陷</option><option value="feature">需求</option><option value="data">数据</option><option value="other">其他</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">优先级</label><select aria-label="优先级" value={priority} onChange={(e) => setPriority(e.target.value as AdminFeedbackPriority)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select></div>
+            <div><label className="mb-1 block text-xs font-medium text-[var(--cd-color-text-muted)]">模块</label><select aria-label="模块" value={module} onChange={(e) => setModule(e.target.value)} className="h-9 w-full rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs">{MODULE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
           </div>
-          {error ? <p className="rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p> : null}
-        </div>
-        <div className="flex justify-end gap-2 border-t border-[var(--cd-color-border)] px-5 py-4">
-          <button type="button" onClick={onClose} className="h-9 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-sm text-[var(--cd-color-text-secondary)]">取消</button>
-          <button type="submit" disabled={saving || !title.trim()} className="h-9 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-4 text-sm font-medium text-white disabled:opacity-50">{saving ? '创建中…' : '创建'}</button>
-        </div>
+          {error ? <p role="alert" className="rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p> : null}
+        </fieldset>
       </form>
-    </div>
+    </Dialog>
   );
 }
 
@@ -208,58 +201,63 @@ function TimelineItem({ comment }: { comment: AdminFeedbackComment }) {
   );
 }
 
-export default function IssueManager({ adminEmail }: { adminEmail: string }) {
+type IssueAction = 'reply' | 'upload' | 'status' | 'priority' | 'delete' | 'convert';
+type IssueDraft = {
+  text: string;
+  images: string[];
+  pending?: IssueAction;
+  error?: string;
+  sentWhileAway?: boolean;
+  planId?: string;
+};
+const EMPTY_DRAFT: IssueDraft = { text: '', images: [] };
+
+export default function IssueManager({ adminEmail, issueId }: { adminEmail: string; issueId?: string | null }) {
+  const params = useSearchParams();
+  const requestedId = (issueId ?? params?.get('issueId') ?? (typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('issueId')))?.trim();
   const [issues, setIssues] = React.useState<AdminFeedbackIssue[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'all' | AdminFeedbackStatus>('all');
   const [sourceFilter, setSourceFilter] = React.useState<'all' | 'user_feedback' | 'admin'>('all');
-  const [selected, setSelected] = React.useState<AdminFeedbackIssue | null>(null);
-  const [conversion, setConversion] = React.useState<{ issueId: string; pending?: boolean; planId?: string; error?: string } | null>(null);
-  const converting = React.useRef(false);
-
-  async function convertToPlan(issueId: string) {
-    if (converting.current) return;
-    converting.current = true;
-    setConversion({ issueId, pending: true });
-    try {
-      const plan = await convertFeedbackToDevPlan(issueId);
-      setConversion({ issueId, planId: plan.id });
-    } catch (error) {
-      setConversion({ issueId, error: error instanceof Error ? error.message : '转入失败，请重试' });
-    } finally {
-      converting.current = false;
-    }
-  }
-
+  const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [handledLink, setHandledLink] = React.useState<string>();
+  const locating = requestedId && handledLink !== requestedId;
+  const selected = locating ? undefined : issues.find(issue => issue.id === selectedId);
   const thread = useFeedbackThread();
   const { comments, loading: commentsLoading, error: commentsError } = thread;
   const listGeneration = React.useRef(0);
-  const [reply, setReply] = React.useState('');
-  const [replyImages, setReplyImages] = React.useState<string[]>([]);
-  const [replying, setReplying] = React.useState(false);
-  const [uploading, setUploading] = React.useState(false);
-  const [detailError, setDetailError] = React.useState('');
+  const [drafts, setDrafts] = React.useState(() => new Map<string, IssueDraft>());
+  const activeRequests = React.useRef(new Set<string>());
+  const draft = selectedId ? drafts.get(selectedId) ?? EMPTY_DRAFT : EMPTY_DRAFT;
+  const { text: reply, images: replyImages, pending, error: detailError } = draft;
+  const replying = pending === 'reply';
+  const uploading = pending === 'upload';
+  const locked = replying || pending === 'delete';
   const [newDialogOpen, setNewDialogOpen] = React.useState(false);
   const [actionMenuOpen, setActionMenuOpen] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
+  const menuRef = React.useRef<HTMLButtonElement>(null);
+  const detailRef = React.useRef<HTMLElement>(null);
+  const replyId = React.useId();
 
-  const loadIssues = React.useCallback(async () => {
+  function patchDraft(id: string, patch: Partial<IssueDraft>) {
+    setDrafts(current => {
+      const next = new Map(current);
+      next.set(id, { ...(current.get(id) ?? EMPTY_DRAFT), ...patch });
+      return next;
+    });
+  }
+
+  const fetchIssues = React.useCallback(async () => {
     const generation = ++listGeneration.current;
-    setLoading(true);
-    setError('');
     try {
       const data = await getAdminFeedbackIssues();
       if (generation !== listGeneration.current) return;
       setIssues(current => {
         const readByIssue = new Map(current.map(issue => [issue.id, issue.last_read_at]));
         return data.map(issue => mergeReceipt(issue, readByIssue.get(issue.id) ?? null));
-      });
-      setSelected(current => {
-        if (!current) return current;
-        const refreshed = data.find(item => item.id === current.id);
-        return refreshed ? mergeReceipt(refreshed, current.last_read_at) : current;
       });
     } catch (err) {
       if (generation === listGeneration.current) setError(err instanceof Error ? err.message : '需求反馈加载失败');
@@ -268,7 +266,13 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
     }
   }, []);
 
-  React.useEffect(() => { void loadIssues(); }, [loadIssues]);
+  React.useEffect(() => { void fetchIssues(); }, [fetchIssues]);
+
+  function loadIssues() {
+    setLoading(true);
+    setError('');
+    return fetchIssues();
+  }
 
   const unreadCount = React.useMemo(() => issues.filter((issue) => issue.has_unread_user_activity).length, [issues]);
 
@@ -293,106 +297,149 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
     return thread.load(selection, (readAt) => {
       const receipt = readAt ?? issue.last_user_activity_at;
       setIssues(current => current.map(item => item.id === issue.id ? mergeReceipt(item, receipt) : item));
-      setSelected(current => current?.id === issue.id ? mergeReceipt(current, receipt) : current);
     });
   };
 
-  const openIssue = (issue: AdminFeedbackIssue) => {
-    const selection = thread.select(issue.id);
-    setSelected(issue);
-    setReply('');
-    setReplyImages([]);
-    setDetailError('');
+  const inResults = Boolean(selected && filtered.some(issue => issue.id === selected.id));
+  const clearFilters = () => {
+    setSearch('');
+    setStatusFilter('all');
+    setSourceFilter('all');
+  };
+
+  const lastRequest = React.useRef(requestedId);
+  const openIssue = (issue: AdminFeedbackIssue, fromLink = false) => {
+    const url = new URL(window.location.href);
+    if (!fromLink && url.pathname === '/admin' && url.searchParams.get('tab') === 'feedback') {
+      url.searchParams.set('issueId', issue.id);
+      writeWorkspaceLocation(url.pathname + url.search + url.hash, true);
+    }
+    setHandledLink(requestedId);
+    if (thread.current()?.issueId === issue.id) return;
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+    setSelectedId(issue.id);
     setActionMenuOpen(false);
-    return loadThread(issue, selection);
+    return loadThread(issue, thread.select(issue.id));
   };
 
-  const refreshDetail = async (issue: AdminFeedbackIssue, selection: FeedbackThreadSelection) => {
-    await Promise.all([loadIssues(), loadThread(issue, selection)]);
-  };
+  // Consume a deep link once. A refresh must not jump back after a manual selection.
+  const locate = React.useEffectEvent((id?: string) => {
+    const changed = lastRequest.current !== id;
+    lastRequest.current = id;
+    if (!id) { setHandledLink(undefined); return; }
+    // A notification can arrive while an older list is already open.
+    if (changed && (error || !issues.some(item => item.id === id))) {
+      void loadIssues();
+      return;
+    }
+    const target = issues.find(item => item.id === id);
+    if (target) {
+      // Next echoes our own replaceState through searchParams. Only a new
+      // external selection should reveal a row hidden by the current filters.
+      if (thread.current()?.issueId === id) { setHandledLink(id); return; }
+      clearFilters();
+      void openIssue(target, true);
+    } else {
+      setHandledLink(undefined);
+      thread.clear();
+      setSelectedId(id);
+      setActionMenuOpen(false);
+    }
+  });
+  React.useEffect(() => {
+    if (requestedId && (loading || !locating)) return;
+    let active = true;
+    queueMicrotask(() => { if (active) locate(requestedId); });
+    return () => { active = false; };
+  }, [requestedId, loading, error, locating, issues]);
 
-  const submitReply = async (nextStatus: AdminFeedbackStatus | null) => {
-    const selection = thread.current();
-    if (!selected || selection?.issueId !== selected.id || replying || (!reply.trim() && replyImages.length === 0)) return;
-    setReplying(true);
-    setDetailError('');
+  async function runAction(action: IssueAction, fallback: string, perform: (issue: AdminFeedbackIssue) => Promise<void>) {
+    if (!selected || !inResults || thread.current()?.issueId !== selected.id || activeRequests.current.has(selected.id)) return;
+    const id = selected.id;
+    activeRequests.current.add(id);
+    patchDraft(id, { pending: action, error: '' });
     setActionMenuOpen(false);
     try {
-      await adminReplyToFeedback({ issueId: selected.id, content: reply, images: replyImages, nextStatus });
-      logAction(adminEmail, 'FEEDBACK_ADMIN_REPLIED', { issue_id: selected.id, next_status: nextStatus, has_images: replyImages.length > 0 });
-      if (nextStatus && nextStatus !== selected.status) {
-        logAction(adminEmail, 'FEEDBACK_STATUS_CHANGED', { issue_id: selected.id, old_status: selected.status, new_status: nextStatus });
-      }
-      if (thread.isCurrent(selection)) {
-        setReply('');
-        setReplyImages([]);
-      }
-      await refreshDetail(selected, selection);
+      await perform(selected);
     } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '回复失败');
+      patchDraft(id, { error: err instanceof Error ? err.message : fallback });
     } finally {
-      setReplying(false);
+      activeRequests.current.delete(id);
+      patchDraft(id, { pending: undefined });
     }
+  }
+
+  async function refreshDetail(issue: AdminFeedbackIssue) {
+    const selection = thread.current();
+    await Promise.all([loadIssues(), selection?.issueId === issue.id && loadThread(issue, selection)]);
+  }
+
+  const replyDisabled = Boolean(pending || draft.sentWhileAway || (!reply.trim() && replyImages.length === 0));
+  const submitReply = (nextStatus: AdminFeedbackStatus | null) => {
+    if (replyDisabled) return;
+    return runAction('reply', '回复失败', async issue => {
+      await adminReplyToFeedback({ issueId: issue.id, content: reply, images: replyImages, nextStatus });
+      logAction(adminEmail, 'FEEDBACK_ADMIN_REPLIED', { issue_id: issue.id, next_status: nextStatus, has_images: replyImages.length > 0 });
+      if (nextStatus && nextStatus !== issue.status) {
+        logAction(adminEmail, 'FEEDBACK_STATUS_CHANGED', { issue_id: issue.id, old_status: issue.status, new_status: nextStatus });
+      }
+      // A successful send can finish after the operator has moved to another issue.
+      patchDraft(issue.id, thread.current()?.issueId === issue.id
+        ? { text: '', images: [], sentWhileAway: false }
+        : { sentWhileAway: true });
+      await refreshDetail(issue);
+    });
   };
 
-  const changeStatus = async (status: AdminFeedbackStatus) => {
-    const selection = thread.current();
-    if (!selected || selection?.issueId !== selected.id || status === selected.status) return;
-    const oldStatus = selected.status;
-    try {
-      await updateAdminFeedbackStatus(selected.id, status);
-      logAction(adminEmail, 'FEEDBACK_STATUS_CHANGED', { issue_id: selected.id, old_status: oldStatus, new_status: status });
-      await refreshDetail(selected, selection);
-    } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '状态更新失败');
-    }
+  const changeStatus = (status: AdminFeedbackStatus) => {
+    if (status === selected?.status) return;
+    return runAction('status', '状态更新失败', async issue => {
+      await updateAdminFeedbackStatus(issue.id, status, issue.status);
+      logAction(adminEmail, 'FEEDBACK_STATUS_CHANGED', { issue_id: issue.id, old_status: issue.status, new_status: status });
+      await refreshDetail(issue);
+    });
   };
 
-  const changePriority = async (priority: AdminFeedbackPriority) => {
-    const selection = thread.current();
-    if (!selected || selection?.issueId !== selected.id || priority === selected.priority) return;
-    try {
-      await updateAdminFeedbackPriority(selected.id, priority);
-      await refreshDetail(selected, selection);
-    } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '优先级更新失败');
-    }
+  const changePriority = (priority: AdminFeedbackPriority) => {
+    if (priority === selected?.priority) return;
+    return runAction('priority', '优先级更新失败', async issue => {
+      await updateAdminFeedbackPriority(issue.id, priority, issue.priority);
+      await refreshDetail(issue);
+    });
   };
 
-  const uploadReplyImage = async (file: File) => {
-    const selection = thread.current();
-    if (!selection || !file.type.startsWith('image/') || replyImages.length >= 3) return;
-    setUploading(true);
-    try {
+  const uploadReplyImage = (file: File) => {
+    if (!file.type.startsWith('image/') || replyImages.length >= 3) return;
+    return runAction('upload', '图片上传失败', async issue => {
       const url = await uploadIssueImage(file);
-      if (thread.isCurrent(selection)) setReplyImages((current) => [...current, url].slice(0, 3));
-    } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '图片上传失败');
-    } finally {
-      setUploading(false);
-    }
+      patchDraft(issue.id, { images: [...replyImages, url], sentWhileAway: false });
+    });
   };
 
-  const removeIssue = async () => {
-    const selection = thread.current();
-    if (!selected || selection?.issueId !== selected.id || !window.confirm('确定删除这条问题及其沟通记录吗？此操作不可恢复。')) return;
-    try {
-      await deleteAdminFeedback(selected.id);
-      logAction(adminEmail, 'ADMIN_DATA_OPERATION', { operation: 'DELETE', table: 'admin_issues', target_id: selected.id });
-      if (thread.isCurrent(selection)) { thread.clear(); setSelected(null); }
+  const removeIssue = () => {
+    if (!selected || pending || !window.confirm(`确定删除「${selected.title}」及其沟通记录吗？此操作不可恢复。`)) return;
+    return runAction('delete', '删除失败', async issue => {
+      await deleteAdminFeedback(issue.id, issue);
+      logAction(adminEmail, 'ADMIN_DATA_OPERATION', { operation: 'DELETE', table: 'admin_issues', target_id: issue.id });
+      if (thread.current()?.issueId === issue.id) {
+        const url = new URL(window.location.href);
+        if (url.pathname === '/admin' && url.searchParams.get('tab') === 'feedback' && url.searchParams.get('issueId') === issue.id) {
+          url.searchParams.delete('issueId');
+          writeWorkspaceLocation(url.pathname + url.search + url.hash, true);
+        }
+        thread.clear();
+        setSelectedId(null);
+      }
+      setIssues(current => current.filter(item => item.id !== issue.id));
+      patchDraft(issue.id, { text: '', images: [], sentWhileAway: false });
       await loadIssues();
-    } catch (err) {
-      if (thread.isCurrent(selection)) setDetailError(err instanceof Error ? err.message : '删除失败');
-    }
+    });
   };
 
-  const primaryReplyAction = selected?.status === 'open'
-    ? { label: '回复并开始处理', status: 'in_progress' as AdminFeedbackStatus }
-    : selected?.status === 'in_progress'
-      ? { label: '回复并标记已解决', status: 'resolved' as AdminFeedbackStatus }
-      : { label: '回复', status: null };
-
-  const replyDisabled = replying || (!reply.trim() && replyImages.length === 0);
+  const convertToPlan = () => runAction('convert', '转入失败，请重试', async issue => {
+    const plan = await convertFeedbackToDevPlan(issue.id);
+    patchDraft(issue.id, { planId: plan.id });
+  });
 
   return (
     <div className="mx-auto flex h-full min-h-[620px] max-w-[1380px] flex-col overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] shadow-sm">
@@ -404,12 +451,12 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
           </div>
           <p className="mt-0.5 text-xs text-[var(--cd-color-text-secondary)]">集中处理用户反馈与内部问题</p>
         </div>
-        <button type="button" onClick={() => void loadIssues()} disabled={loading} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />刷新</button>
+        <button type="button" onClick={() => void (selected && inResults ? refreshDetail(selected) : loadIssues())} disabled={loading} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]"><RefreshCw size={13} className={loading ? 'animate-spin' : ''} />刷新</button>
         <button type="button" onClick={() => setNewDialogOpen(true)} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3 text-xs font-medium text-white"><Plus size={14} />新建内部问题</button>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[380px_minmax(0,1fr)]">
-        <aside className="flex min-h-0 flex-col border-r border-[var(--cd-color-border)]">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(190px,36%)_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-[380px_minmax(0,1fr)]">
+        <aside className="flex min-h-0 min-w-0 flex-col border-b lg:border-b-0 lg:border-r border-[var(--cd-color-border)]">
           <div className="border-b border-[var(--cd-color-border)] p-3">
             <div className="flex gap-1 overflow-x-auto pb-2">
               {([
@@ -437,11 +484,11 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
             {loading && issues.length === 0 ? (
               <div className="p-6 text-center text-sm text-[var(--cd-color-text-muted)]">正在加载…</div>
             ) : error ? (
-              <div className="m-3 rounded-[var(--cd-radius-md)] bg-red-50 p-3 text-xs text-red-700">{error}</div>
+              <div role="alert" className="m-3 rounded-[var(--cd-radius-md)] bg-red-50 p-3 text-xs text-red-700">{error}</div>
             ) : filtered.length === 0 ? (
               <div className="p-8 text-center text-sm text-[var(--cd-color-text-muted)]">暂无匹配反馈</div>
             ) : filtered.map((issue) => (
-              <button key={issue.id} type="button" onClick={() => void openIssue(issue)} className={`group flex w-full items-start gap-3 border-b border-[var(--cd-color-border)] px-4 py-3.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] ${selected?.id === issue.id ? 'bg-[var(--cd-color-brand-soft)]/55' : ''}`}>
+              <button key={issue.id} type="button" aria-pressed={selectedId === issue.id} onClick={() => void openIssue(issue)} className={`group flex w-full items-start gap-3 border-b border-[var(--cd-color-border)] px-4 py-3.5 text-left transition-colors hover:bg-[var(--cd-color-surface-alt)] ${selected?.id === issue.id ? 'bg-[var(--cd-color-brand-soft)]/55' : ''}`}>
                 <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${issue.has_unread_user_activity ? 'bg-[var(--cd-color-brand)]' : 'bg-transparent'}`} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
@@ -457,14 +504,19 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
           </div>
         </aside>
 
-        <section aria-label="反馈详情" className="min-h-0 overflow-y-auto">
+        <section ref={detailRef} aria-label="反馈详情" className="min-h-0 min-w-0 overflow-y-auto">
           {!selected ? (
-            <div className="flex h-full min-h-[420px] flex-col items-center justify-center text-[var(--cd-color-text-muted)]">
+            <div className="flex h-full min-h-32 flex-col items-center justify-center text-[var(--cd-color-text-muted)]">
               <MessageSquare size={26} strokeWidth={1.35} />
-              <p className="mt-3 text-sm">选择一条反馈查看详情</p>
+              <p role="status" className="mt-3 text-sm">{locating && error ? '加载失败，请刷新后重新定位工单。' : locating && loading ? '正在定位指定工单…' : selectedId ? '未找到指定工单，可能已被删除或无权查看。' : '选择一条反馈查看详情'}</p>
+            </div>
+          ) : !inResults ? (
+            <div className="flex flex-col items-center gap-3 p-5 text-center text-sm">
+              <p role="status" className="break-words">「{selected.title}」不在当前筛选结果中，已暂停操作。</p>
+              <Button variant="secondary" onClick={clearFilters}>清除筛选并查看</Button>
             </div>
           ) : (
-            <div className="mx-auto max-w-3xl p-5 sm:p-6">
+            <div key={selected.id} className="mx-auto max-w-3xl p-4 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -474,25 +526,26 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
                   <p className="mt-1 text-xs text-[var(--cd-color-text-secondary)]">{selected.source === 'user_feedback' ? `用户反馈 · ${selected.created_by}` : `内部问题 · ${selected.created_by}`} · {CATEGORY_LABEL[selected.category]} · {MODULE_LABEL[selected.module] ?? selected.module} · {formatTime(selected.created_at)}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cd-color-text-secondary)]">状态
-                      <select value={selected.status} onChange={(e) => void changeStatus(e.target.value as AdminFeedbackStatus)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
+                      <select disabled={!!pending} value={selected.status} onChange={(e) => void changeStatus(e.target.value as AdminFeedbackStatus)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="open">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option><option value="wontfix">暂不处理</option><option value="duplicate">重复反馈</option></select>
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-[var(--cd-color-text-secondary)]">优先级
-                      <select value={selected.priority} onChange={(e) => void changePriority(e.target.value as AdminFeedbackPriority)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select>
+                      <select disabled={!!pending} value={selected.priority} onChange={(e) => void changePriority(e.target.value as AdminFeedbackPriority)} className="h-8 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-2 text-xs font-medium text-[var(--cd-color-text-secondary)]"><option value="high">紧急</option><option value="medium">普通</option><option value="low">低</option></select>
                     </label>
                   </div>
                 </div>
-                <button type="button" onClick={() => void removeIssue()} className="inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-sm)] px-2 text-xs text-[var(--cd-color-text-secondary)] hover:bg-red-50 hover:text-red-600"><Trash2 size={12} />删除</button>
+                <button type="button" disabled={!!pending} onClick={() => void removeIssue()} className="inline-flex h-8 items-center gap-1 rounded-[var(--cd-radius-sm)] px-2 text-xs text-[var(--cd-color-text-secondary)] hover:bg-red-50 hover:text-red-600"><Trash2 size={12} />{pending === 'delete' ? '删除中…' : '删除'}</button>
               </div>
 
+              {pending === 'status' || pending === 'priority' ? <p role="status" className="mt-2 text-xs">正在更新{pending === 'status' ? '状态' : '优先级'}…</p> : null}
+              {detailError ? <p role="alert" className="sticky top-0 z-10 mt-3 rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-sm text-red-700">{detailError}</p> : null}
               <section className="mt-5">
                 <p className="mb-1.5 text-xs font-medium text-[var(--cd-color-text-muted)]">问题描述</p>
                 <div className="mb-2 flex flex-wrap items-center gap-2">
-                  {conversion?.issueId === selected.id && conversion.planId ? (
-                    <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--cd-color-brand)] underline" href={devPlanHref(conversion.planId)}>已转入开发计划，去查看</a>
+                  {draft.planId ? (
+                    <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--cd-color-brand)] underline" href={devPlanHref(draft.planId)}>已转入开发计划，去查看</a>
                   ) : (
-                    <Button variant="secondary" className="min-h-11" disabled={Boolean(conversion?.pending)} onClick={() => void convertToPlan(selected.id)}>转为开发计划</Button>
+                    <Button variant="secondary" className="min-h-11" disabled={!!pending} loading={pending === 'convert'} loadingLabel="正在转入…" onClick={() => void convertToPlan()}>转为开发计划</Button>
                   )}
-                  {conversion?.issueId === selected.id && conversion.error && <span role="alert" className="text-sm">{conversion.error}</span>}
                 </div>
                 <p className="whitespace-pre-wrap break-words text-[13px] leading-6 text-[var(--cd-color-text-primary)]">{selected.description || '无详细描述'}</p>
                 {selected.images?.length ? <div className="mt-3 flex flex-wrap gap-2">{selected.images.map((url, index) => <a key={url} href={url} target="_blank" rel="noreferrer"><img src={url} alt={`截图 ${index + 1}`} className="h-20 w-20 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] object-cover" /></a>)}</div> : null}
@@ -518,36 +571,52 @@ export default function IssueManager({ adminEmail }: { adminEmail: string }) {
               </section>
 
               <section className="mt-6 border-t border-[var(--cd-color-border)] pt-5">
-                <label className="block text-[12px] font-semibold text-[var(--cd-color-text-secondary)]">{selected.source === 'user_feedback' ? '回复用户' : '添加处理说明'}</label>
-                <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={4} maxLength={2000} placeholder={selected.source === 'user_feedback' ? '输入回复，例如：问题已经定位，正在处理。' : '添加处理说明…'} className="mt-2.5 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
+                <label htmlFor={replyId} className="block text-xs font-semibold text-[var(--cd-color-text-secondary)]">{selected.source === 'user_feedback' ? '回复用户' : '添加处理说明'}</label>
+                {draft.sentWhileAway && <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span>切换期间回复已发送。修改后可再次发送。</span>
+                  <Button variant="secondary" size="sm" disabled={!!pending} onClick={() => patchDraft(selected.id, { text: '', images: [], sentWhileAway: false })}>清空已发送内容</Button>
+                </div>}
+                <textarea id={replyId} value={reply} disabled={locked} onChange={(e) => {
+                  if (!locked) patchDraft(selected.id, { text: e.target.value, sentWhileAway: false });
+                }} rows={4} maxLength={2000} placeholder={selected.source === 'user_feedback' ? '输入回复，例如：问题已经定位，正在处理。' : '添加处理说明…'} className="mt-2.5 w-full resize-y rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-2.5 text-[13px] leading-5 outline-none placeholder:text-[var(--cd-color-text-muted)] focus:border-[var(--cd-color-brand)]" />
 
-                {replyImages.length > 0 ? <div className="mt-2 flex flex-wrap gap-2">{replyImages.map((url, index) => <div key={url} className="relative"><img src={url} alt="" className="h-14 w-14 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] object-cover" /><button type="button" onClick={() => setReplyImages((current) => current.filter((_, i) => i !== index))} className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-white"><X size={10} /></button></div>)}</div> : null}
+                {replyImages.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
+                  {replyImages.map((url, index) => <div key={url} className="relative">
+                    <img src={url} alt={`待发送截图 ${index + 1}`} className="h-16 w-16 rounded-[var(--cd-radius-sm)] border border-[var(--cd-color-border)] object-cover" />
+                    <button type="button" disabled={!!pending} aria-label={`移除截图 ${index + 1}`}
+                      onClick={() => patchDraft(selected.id, { images: replyImages.filter((_, i) => i !== index), sentWhileAway: false })}
+                      className="absolute -right-1 -top-1 flex h-7 w-7 items-center justify-center rounded-full bg-red-600 text-white disabled:opacity-50">
+                      <X size={14} />
+                    </button>
+                  </div>)}
+                </div>}
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading || replyImages.length >= 3} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50"><ImagePlus size={13} />{uploading ? '上传中…' : '添加截图'}</button>
-                  <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) void uploadReplyImage(file); e.target.value = ''; }} />
+                  <button type="button" onClick={() => fileRef.current?.click()} disabled={!!pending || replyImages.length >= 3} className="inline-flex h-9 items-center gap-1.5 rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] disabled:opacity-50"><ImagePlus size={13} />{uploading ? '上传中…' : '添加截图'}</button>
+                  <input ref={fileRef} disabled={!!pending} aria-label="上传回复截图" type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) void uploadReplyImage(file); e.target.value = ''; }} />
 
-                  <div className="relative ml-auto flex items-center">
-                    <button type="button" onClick={() => void submitReply(primaryReplyAction.status)} disabled={replyDisabled} className="inline-flex h-9 items-center gap-1.5 rounded-l-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3.5 text-xs font-medium text-white disabled:opacity-45"><Send size={13} />{replying ? '发送中…' : primaryReplyAction.label}</button>
-                    <button type="button" onClick={() => setActionMenuOpen((value) => !value)} disabled={replyDisabled} className="flex h-9 w-8 items-center justify-center rounded-r-[var(--cd-radius-md)] border-l border-white/20 bg-[var(--cd-color-brand)] text-white disabled:opacity-45" aria-label="更多回复动作"><ChevronDown size={13} /></button>
-                    {actionMenuOpen ? (
+                  <div className="relative ml-auto flex items-center"
+                    onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setActionMenuOpen(false); }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && actionMenuOpen) { setActionMenuOpen(false); menuRef.current?.focus(); }
+                    }}>
+                    <button type="button" onClick={() => void submitReply(null)} disabled={replyDisabled} className="inline-flex h-9 items-center gap-1.5 rounded-l-[var(--cd-radius-md)] bg-[var(--cd-color-brand)] px-3.5 text-xs font-medium text-white disabled:opacity-45"><Send size={13} />{replying ? '发送中…' : '仅回复'}</button>
+                    <button type="button" ref={menuRef} aria-expanded={actionMenuOpen && !replyDisabled} onClick={() => setActionMenuOpen((value) => !value)} disabled={replyDisabled} className="flex h-9 w-8 items-center justify-center rounded-r-[var(--cd-radius-md)] border-l border-white/20 bg-[var(--cd-color-brand)] text-white disabled:opacity-45" aria-label="更多回复动作"><ChevronDown size={13} /></button>
+                    {actionMenuOpen && !replyDisabled ? (
                       <div className="absolute bottom-11 right-0 z-10 min-w-[190px] overflow-hidden rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] py-1 shadow-[var(--cd-shadow-popover)]">
-                        <button type="button" onClick={() => void submitReply(null)} className="block w-full px-3 py-2 text-left text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]">仅回复</button>
                         <button type="button" onClick={() => void submitReply('in_progress')} className="block w-full px-3 py-2 text-left text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]">回复并开始处理</button>
                         <button type="button" onClick={() => void submitReply('resolved')} className="block w-full px-3 py-2 text-left text-xs text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)]">回复并标记已解决</button>
                       </div>
                     ) : null}
                   </div>
                 </div>
-
-                {detailError ? <p className="mt-3 rounded-[var(--cd-radius-md)] bg-red-50 px-3 py-2 text-xs text-red-700">{detailError}</p> : null}
               </section>
             </div>
           )}
         </section>
       </div>
 
-      <NewIssueDialog open={newDialogOpen} adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />
+      {newDialogOpen && <NewIssueDialog adminEmail={adminEmail} onClose={() => setNewDialogOpen(false)} onCreated={loadIssues} />}
     </div>
   );
 }

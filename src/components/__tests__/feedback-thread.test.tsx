@@ -64,6 +64,7 @@ describe('反馈写入回执与沟通记录回读', () => {
     fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
     await screen.findByText('暂无沟通记录');
     fireEvent.change(screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。'), { target: { value: '管理员回复' } });
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
     fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
     expect(await screen.findByText(comment.content)).toBeVisible();
     expect(within(screen.getByRole('region', { name: '反馈详情' })).getByLabelText('状态')).toHaveValue('in_progress');

@@ -1,4 +1,9 @@
-vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: async () => ({}) }));
+vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: async () => ({
+  rpc: async () => ({ data: {
+    period: { year: 2026, quarter: 4 },
+    assignments: [{ user_id: 'admin', stock_assignment_count: 1, future_assignment_count: 1, review_version: 'a'.repeat(32) }],
+  } }),
+}) }));
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -37,7 +42,7 @@ it('separates the admin directory dependencies while preserving the real role ga
   const result = await listUsers(request);
   expect(result.status).toBe(200);
   expect((await result.json()).users).toMatchObject([{ email: 'test@example.test', stock_assignment_count: 1, future_assignment_count: 1 }]);
-  expect(phases(result)).toEqual(['auth', 'auth-directory', 'future-assignments', 'handler', 'json', 'profiles', 'stock-assignments']);
+  expect(phases(result)).toEqual(['auth', 'auth-directory', 'database', 'handler', 'json', 'profiles']);
 });
 
 it('paginates profiles and authentication independently and marks active accounts after 180 full days only', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createWorkbook, workbookBytes } from '@/src/lib/excel'
 import { SUBMARKET_ORDER } from '@/src/lib/system-config/defaults'
@@ -15,6 +15,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { rpc: mocks.rpc } }
 vi.mock('@/src/utils/criticalExport', () => ({ authorizeCriticalExport: mocks.authorize }))
 vi.mock('file-saver', () => ({ default: mocks.save }))
 
+const receipt = { count: 1, batchId: '12345678-1234-4123-8123-123456789012' }
 const sample = {
   people: [{ id: 'a', name:'林青' }, { id:'b', name:'李航' }],
   projects: ['P','A','B','BP','P'].map((grade,i) => ({
@@ -25,10 +26,10 @@ const sample = {
   })),
 }
 beforeEach(() => {
-  mocks.rpc.mockImplementation(name => name === 'assign_projects_v1' ? Promise.resolve({ data:{count:1} })
+  mocks.rpc.mockImplementation(name => name === 'assign_projects_v1' ? Promise.resolve({ data: receipt })
     : { abortSignal: () => Promise.resolve({data:sample}) })
 })
-afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers() })
+afterEach(() => { window.history.replaceState(null, '', '/'); cleanup(); vi.resetAllMocks(); vi.useRealTimers() })
 
 it('groups premium stock with grade A, excludes invalid owners, and exports only gaps through ExcelJS', async () => {
   const m = assignmentModel(sample,SUBMARKET_ORDER)
@@ -77,23 +78,29 @@ it('filters by colleague and project fields, bulk assigns, reassigns inline, exp
   fireEvent.click(screen.getByText('未来供应'))
   const row = await screen.findByLabelText('项目3负责人')
   expect(within(row).getAllByRole('option')).toHaveLength(3)
-  mocks.rpc.mockResolvedValueOnce({ data:{count:1} })
+  mocks.rpc.mockResolvedValueOnce({ data: receipt })
   fireEvent.change(row,{target:{value:'a'}})
+  const single = within(screen.getByRole('dialog', { name: '确认项目改派' }))
+  expect(single.getByRole('row', { name: '项目3 已停用负责人' })).toBeVisible()
+  expect(mocks.rpc.mock.calls.filter(([name]) => name === 'assign_projects_v1')).toHaveLength(1)
+  fireEvent.click(single.getByRole('button', { name: '确认指派' }))
   await screen.findByText('已将 1 个项目指派给林青')
-  expect(mocks.rpc).toHaveBeenCalledWith('assign_projects_v1',{p_ids:['3'],p_user_id:'a',p_kind:'future',p_year:2099,p_quarter:2})
+  expect(mocks.rpc).toHaveBeenCalledWith('assign_projects_v1',{p_ids:['3'],p_user_id:'a',p_kind:'future',p_year:2099,p_quarter:2,p_expected_versions:{3:'3'}})
   fireEvent.change(await screen.findByLabelText('搜索项目'), {target:{value:'项目0'}})
   expect(screen.queryByText('项目3')).toBeNull()
-  fireEvent.click(await screen.findByText('导出未分配清单'))
+  expect(screen.getByRole('button', { name: /导出未分配清单（筛选内 0 栋）/ })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('搜索项目'), { target: { value: '项目2' } })
+  fireEvent.click(screen.getByRole('button', { name: /导出未分配清单（筛选内 1 栋）/ }))
   await waitFor(()=>expect(mocks.save).toHaveBeenCalledOnce())
-  expect(mocks.authorize).toHaveBeenCalledWith('EXPORT_DATA','unassigned_future',3)
+  expect(mocks.authorize).toHaveBeenCalledWith('EXPORT_DATA','unassigned_future',1)
 })
 
-it('uses the reviewed originals, persists the latest batch receipt and restores it in one click', async () => {
+it('uses the reviewed originals, persists the latest batch receipt and restores only after confirmation', async () => {
   const batchId = '12345678-1234-4123-8123-123456789012'
-  let latestBatch: { batchId: string; count: number } | null = null
+  let latestBatch: { batchId: string; count: number; projectIds: string[]; createdAt: string } | null = null
   mocks.rpc.mockImplementation(name => {
     if (name === 'assign_projects_v1') {
-      latestBatch = { batchId, count: 2 }
+      latestBatch = { batchId, count: 2, projectIds: ['3', '4'], createdAt: '2026-12-25T10:00:00Z' }
       return Promise.resolve({ data: latestBatch })
     }
     if (name === 'undo_project_assignment_batch_v1') {
@@ -117,6 +124,12 @@ it('uses the reviewed originals, persists the latest batch receipt and restores 
 
   render(<ProjectAssignmentWorkbench {...props} />)
   fireEvent.click(await screen.findByRole('button', { name: '撤回最近一次批量指派' }))
+  const undo = within(screen.getByRole('dialog', { name: '确认撤回指派' }))
+  expect(undo.getByText(/恢复存量楼宇中 2 个项目/)).toBeVisible()
+  expect(undo.getByText('项目3')).toBeVisible()
+  expect(undo.getByText('项目4')).toBeVisible()
+  expect(mocks.rpc.mock.calls.some(([name]) => name === 'undo_project_assignment_batch_v1')).toBe(false)
+  fireEvent.click(undo.getByText('确认撤回'))
   expect(mocks.rpc).toHaveBeenCalledWith('undo_project_assignment_batch_v1', { p_batch_id: batchId })
   expect(await screen.findByText('已撤回批量指派，恢复 2 栋楼的原负责人')).toBeVisible()
   expect(screen.queryByRole('button', { name: '撤回最近一次批量指派' })).not.toBeInTheDocument()
@@ -166,9 +179,10 @@ it('reassigns future supply in the open previous quarter and preserves earlier o
   expect(owner).toHaveValue('')
   expect(within(owner).queryByRole('option', { name: '原负责人' })).not.toBeInTheDocument()
   fireEvent.change(owner, { target: { value: 'b' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认指派' }))
   await screen.findByText('已将 1 个项目指派给李航')
   expect(mocks.rpc).toHaveBeenCalledWith('assign_projects_v1', {
-    p_kind: 'future', p_year: 2026, p_quarter: 3, p_ids: ['3'], p_user_id: 'b',
+    p_kind: 'future', p_year: 2026, p_quarter: 3, p_ids: ['3'], p_user_id: 'b', p_expected_versions: { 3: '3' },
   })
 
   view.rerender(<ProjectAssignmentWorkbench {...props} quarter={2} />)
@@ -185,4 +199,115 @@ it('keeps future assignments read-only when the open quarter could not be confir
   fireEvent.click(screen.getByRole('button', { name: '未来供应' }))
   expect(await screen.findByLabelText('项目3负责人')).toBeDisabled()
   expect(screen.getByText('当前填报季度读取失败，暂无法调整未来供应负责人')).toBeVisible()
+})
+
+const handoverProps = { year: 2027, quarter: 1, activePeriod: { year: 2026, quarter: 4 } }
+
+it('reloads an in-place handover by owner and kind, dropping the previous confirmation', async () => {
+  const link = (owner: string, kind: string) =>
+    '/admin?section=submissions&tab=assign&ownerId=' + owner + '&kind=' + kind + '&returnYear=2027&returnQuarter=1'
+  window.history.replaceState(null, '', link('a', 'stock'))
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  fireEvent.change(await screen.findByLabelText('项目0负责人'), { target: { value: 'b' } })
+  expect(screen.getByRole('dialog', { name: '确认项目改派' })).toBeVisible()
+  function go(owner: string, kind: string) {
+    act(() => {
+      history.replaceState(null, '', link(owner, kind))
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+  }
+  go('inactive', 'stock')
+  expect(await screen.findByLabelText('负责人')).toHaveValue('inactive')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('项目0')).toBeNull()
+  expect(screen.getByText('项目3')).toBeVisible()
+  go('a', 'future')
+  expect(await screen.findByLabelText('负责人')).toHaveValue('a')
+  expect(screen.getByRole('button', { name: '未来供应' })).toHaveAttribute('aria-pressed', 'true')
+  expect(mocks.rpc).toHaveBeenLastCalledWith('project_assignment_snapshot_v1', { p_kind: 'future', p_year: 2027, p_quarter: 1 })
+  expect(mocks.rpc).toHaveBeenCalledTimes(3)
+  fireEvent.click(screen.getByText('清空筛选'))
+  expect(location.search).toBe('?section=submissions&tab=assign&quarter=2027Q1')
+  await screen.findByText('项目3')
+})
+
+it('keeps manual filters while changing owners and never expands a gap selection to all projects', async () => {
+  const link = '/admin?section=submissions&tab=assign&ownerId=a&kind=stock&returnYear=2027&returnQuarter=1'
+  history.replaceState(null, '', link)
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  fireEvent.change(await screen.findByLabelText('搜索项目'), { target: { value: '项目' } })
+  fireEvent.change(screen.getByLabelText('商圈'), { target: { value: '东城' } })
+  fireEvent.change(screen.getByLabelText('负责人'), { target: { value: 'b' } })
+  expect(await screen.findByLabelText('负责人')).toHaveValue('b')
+  expect(screen.getByLabelText('商圈')).toHaveValue('东城')
+  expect(screen.getByLabelText('搜索项目')).toHaveValue('项目')
+  expect(location.search).not.toContain('东城')
+  fireEvent.click(screen.getByRole('button', { name: '未分配 3 栋' }))
+  expect(await screen.findByRole('button', { name: '未分配 3 栋' })).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.queryByText('项目0')).toBeNull()
+  expect(screen.queryByText('项目1')).toBeNull()
+  expect(screen.getByText('项目4')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('全选'))
+  expect(screen.getByText('全选（3/3）')).toBeVisible()
+  act(() => {
+    history.replaceState(null, '', link)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  expect(await screen.findByLabelText('负责人')).toHaveValue('a')
+  expect(screen.getByLabelText('搜索项目')).toHaveValue('')
+  expect(screen.getByLabelText('全选')).not.toBeChecked()
+})
+
+it('prefills future handovers, distinguishes duplicate names and cancels single changes without a write', async () => {
+  window.history.replaceState(null, '', '/admin?section=submissions&tab=assign&ownerId=a&kind=future&returnYear=2027&returnQuarter=1')
+  mocks.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: { ...sample, people: [
+    { id: 'a', name: '林青', email: 'a@example.test' }, { id: 'b', name: '林青', department: '项目组' },
+  ] } }) })
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  expect(await screen.findByLabelText('负责人')).toHaveValue('a')
+  expect(mocks.rpc).toHaveBeenCalledWith('project_assignment_snapshot_v1', { p_kind: 'future', p_year: 2027, p_quarter: 1 })
+  expect(screen.queryByText('项目3')).toBeNull()
+  const owner = screen.getByLabelText('项目0负责人')
+  expect(within(owner).getByRole('option', { name: '林青 · 项目组' })).toBeVisible()
+  fireEvent.change(owner, { target: { value: 'b' } })
+  const review = within(screen.getByRole('dialog', { name: '确认项目改派' }))
+  expect(review.getByText('林青 · a@example.test')).toBeVisible()
+  fireEvent.click(review.getByText('取消'))
+  expect(owner).toHaveValue('a')
+  expect(mocks.rpc).toHaveBeenCalledTimes(1)
+})
+
+it('keeps unavailable historical owners filterable during handover but excludes them from recipients', async () => {
+  window.history.replaceState(null, '', '/admin?ownerId=inactive&kind=stock&returnYear=2027&returnQuarter=1')
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('待交接项目')
+  expect(screen.queryByText('项目1')).toBeNull()
+  expect(screen.getByLabelText('负责人')).toHaveValue('inactive')
+  expect(within(screen.getByLabelText('项目3负责人')).queryByRole('option', { name: '已停用负责人' })).toBeNull()
+})
+
+it.each(['ownerId=a', 'kind=stock&returnYear=2027&returnQuarter=1',
+  'ownerId=a&kind=stock&returnYear=2027&returnQuarter=2',
+  'ownerId=a&kind=stock&returnYear=2027&returnQuarter=1.0', 'ownerId=&kind=future&returnYear=2027&returnQuarter=1',
+  'ownerId=a&ownerId=b&kind=stock&returnYear=2027&returnQuarter=1', 'ownerId=a&kind=stock&returnYear=2027&returnQuarter=8'])(
+  'rejects a malformed handover without opening the unfiltered directory %s', async query => {
+    window.history.replaceState(null, '', '/admin?' + query)
+    render(<ProjectAssignmentWorkbench {...handoverProps} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('交接链接')
+    expect(mocks.rpc).not.toHaveBeenCalled()
+  })
+
+it('refuses a missing revision, and reports a stale single assignment after review', async () => {
+  mocks.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: {
+    ...sample, projects: sample.projects.map(row => row.id === '0' ? { ...row, review_version: undefined } : row),
+  } }) })
+  render(<ProjectAssignmentWorkbench {...handoverProps} />)
+  fireEvent.change(await screen.findByLabelText('项目0负责人'), { target: { value: 'b' } })
+  expect(screen.getByRole('alert')).toHaveTextContent('未能核对')
+  expect(mocks.rpc).toHaveBeenCalledTimes(1)
+  mocks.rpc.mockResolvedValueOnce({ error: { code: '40001' } })
+  fireEvent.change(screen.getByLabelText('项目1负责人'), { target: { value: 'b' } })
+  fireEvent.click(screen.getByText('确认指派'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('重新核对')
+  expect(screen.queryByText(/已将 1 个项目/)).toBeNull()
 })

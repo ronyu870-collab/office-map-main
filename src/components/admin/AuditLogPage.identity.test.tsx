@@ -13,7 +13,10 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from(table: string
   const excludedUsers = new Set<string>();
   const query: Record<string, unknown> = {
     eq(field:string,value:unknown) { if(field==='id') rowId=Number(value); return query; },
-    maybeSingle() { return { then: (resolve:(value:unknown)=>unknown) => (query.then as (resolve:(value:any)=>unknown)=>unknown)((result:any)=>resolve({...result,data:result.data?.find((row:any)=>row.id===rowId)})) }; },
+    async maybeSingle() {
+      const result = await Promise.resolve(query) as { data?: { id: number }[] };
+      return { ...result, data: result.data?.find(row => row.id === rowId) };
+    },
     select(_fields: string, options?: {head?: boolean}) { head = Boolean(options?.head); return query; },
     or(filter: string) { if (filter.includes('is_admin_override')) overrides = true; fixture.filters.push(filter); return query; },
     neq(field: string, value: string) { if (field === 'user_id') excludedUsers.add(value); return query; },
@@ -68,7 +71,11 @@ test('legacy Codex imports show executor, business action and raw evidence', asy
 test('missing directory is explicit and persisted identity remains readable', async () => {
   fixture.directoryError = true;
   render(<AuditLogPage/>);
-  expect(await screen.findByRole('alert')).toHaveTextContent('用户目录暂时无法加载');
+  const failure = await screen.findByRole('alert');
+  expect(failure).toHaveTextContent('用户目录暂时无法加载');
+  expect(failure).toHaveTextContent('「排除管理员」已停用');
+  expect(screen.getByRole('button', { name: '排除管理员' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '排除管理员' })).toHaveAttribute('aria-pressed', 'false');
   expect(await screen.findByText('历史操作人')).toBeInTheDocument();
   expect(screen.getByText('身份待核验')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name:'仅看高风险'}));
@@ -184,4 +191,25 @@ test('管理员代改记录按归属和操作人显示季度与成交改前改�
   expect(screen.getByText('已作废')).toBeInTheDocument();
   expect(screen.getByRole('button',{name:'恢复租赁成交'})).toBeInTheDocument();
   expect(screen.getByRole('button',{name:/员工离职，释放存量楼宇 1 栋、未来供应 3 项/})).toBeInTheDocument();
+});
+
+test('管理员目录刷新失败时取消虚假排除，重试恢复后按原选择展示', async () => {
+  fixture.withAdmin = true;
+  render(<AuditLogPage />);
+  await screen.findByText('4 条');
+  const toggle = screen.getByRole('button', { name: '排除管理员' });
+  fireEvent.click(toggle);
+  await screen.findByText('3 条');
+  expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  fixture.directoryError = true;
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('「排除管理员」已停用');
+  expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  expect(toggle).toBeDisabled();
+  expect(await screen.findByText('测试管理员')).toBeInTheDocument();
+  fixture.directoryError = false;
+  fireEvent.click(screen.getByRole('button', { name: '重试读取目录' }));
+  await screen.findByText('3 条');
+  expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByText('测试管理员')).not.toBeInTheDocument();
 });

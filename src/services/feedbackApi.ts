@@ -1,4 +1,9 @@
 import { supabase } from '@/src/services/supabaseClient';
+import { isImpersonationReadOnly } from './impersonationHeaders';
+
+function assertFeedbackWritable() {
+  if (isImpersonationReadOnly()) throw new Error('只读模拟期间不能代提交反馈或上传附件。');
+}
 
 export type FeedbackCategory = 'bug' | 'feature' | 'data' | 'other';
 export type FeedbackStatus = 'open' | 'in_progress' | 'resolved' | 'wontfix' | 'duplicate';
@@ -76,13 +81,20 @@ function isLater(value: string | null, baseline: string | null): boolean {
   return new Date(value).getTime() > new Date(baseline).getTime();
 }
 
-export async function getMyFeedback(userEmail: string, userId: string): Promise<FeedbackIssue[]> {
+export async function getMyFeedback(userId: string, readOnly = false): Promise<FeedbackIssue[]> {
+  if (readOnly || isImpersonationReadOnly()) {
+    // The server derives the owner and their receipt from the validated session, never these arguments.
+    const { data, error } = await supabase.rpc('impersonation_feedback_list_v1', {}, { get: true });
+    if (error || !Array.isArray(data)) throw new Error('暂时无法读取这位员工的反馈，请稍后重试。');
+    return data as FeedbackIssue[];
+  }
+
   const [{ data: issues, error: issueError }, { data: reads, error: readError }] = await Promise.all([
     supabase
       .from('admin_issues')
       .select(ISSUE_SELECT)
       .eq('source', 'user_feedback')
-      .eq('created_by', userEmail)
+      .eq('user_id', userId)
       .order('last_activity_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: false }),
     supabase
@@ -106,6 +118,7 @@ export async function getMyFeedback(userEmail: string, userId: string): Promise<
 }
 
 export async function createFeedback(input: CreateFeedbackInput): Promise<FeedbackIssue> {
+  assertFeedbackWritable();
   const { data, error } = await supabase
     .from('admin_issues')
     .insert({
@@ -138,6 +151,7 @@ export async function addFeedbackComment(
   images: string[],
   createdBy: string,
 ): Promise<FeedbackComment> {
+  assertFeedbackWritable();
   const { data, error } = await supabase
     .from('admin_issue_comments')
     .insert({
@@ -157,6 +171,7 @@ export async function addFeedbackComment(
 }
 
 export async function reopenFeedback(issueId: string, message: string): Promise<void> {
+  assertFeedbackWritable();
   const { error } = await supabase.rpc('feedback_reopen', {
     p_issue_id: issueId,
     p_message: message.trim(),
@@ -212,10 +227,12 @@ async function compressImage(file: File, maxDim = 1600, quality = 0.8): Promise<
 }
 
 export async function uploadFeedbackImage(file: File, userId: string): Promise<string> {
+  assertFeedbackWritable();
   if (!file.type.startsWith('image/')) throw new Error('仅支持上传图片');
   if (file.size > 8 * 1024 * 1024) throw new Error('单张图片不能超过 8MB');
 
   const compressed = await compressImage(file);
+  assertFeedbackWritable();
   const ext = compressed.type === 'image/jpeg' ? 'jpg' : (file.name.split('.').pop() || 'png');
   const path = `feedback/${userId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
   const { error } = await supabase.storage.from('issue-images').upload(path, compressed, {

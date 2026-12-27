@@ -287,6 +287,47 @@ it.each([[401, 'expired'], [403, 'denied'], [503, 'unavailable']] as const)('云
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it('登录绑定失效后暂停整个同步队列，重登后用原操作编号续传本机草稿', async () => {
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const request = vi.fn(() => { started.resolve(); return response.promise; });
+  vi.stubGlobal('fetch', request);
+  const { cloud, rows } = fakeCloud();
+  const api = createPitchDraftCloud(owner, async () => ({}));
+  cloud.write.mockImplementationOnce(api.write);
+  const store = createPitchDraftStore(owner, cloud);
+  await store.saveDraft(brief);
+  const syncing = store.syncCloud();
+  await started.promise;
+  await store.saveDraft({ ...brief, id: 'draft-02' });
+  response.resolve(Response.json({ code: 'LOGIN_REVOKED' }, { status: 403 }));
+  const result = await syncing;
+  expect(result).toMatchObject({ failure: 'revoked', confirmed: [], rejections: [], conflicts: [] });
+  expect(result?.pending.sort()).toEqual([brief.id, 'draft-02']);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(cloud.write).toHaveBeenCalledTimes(1);
+  const reopened = createPitchDraftStore(owner, cloud);
+  expect((await reopened.restoreDrafts()).drafts).toHaveLength(2);
+  expect((await reopened.syncCloud())?.pending).toEqual([]);
+  const attempts = cloud.write.mock.calls.filter(([input]) => input.id === brief.id);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(rows.size).toBe(2);
+  expect(rows.get(brief.id)?.payload.prompt).toBe(brief.prompt);
+});
+
+it('列表、详情及删除只在明确收到登录撤销码时提示重登', async () => {
+  const request = vi.fn(async () => Response.json({ code: 'LOGIN_REVOKED' }, { status: 403 }));
+  vi.stubGlobal('fetch', request);
+  const api = createPitchDraftCloud(owner, async () => ({}));
+  for (const run of [() => api.list(), () => api.read(brief.id, organizationId),
+    () => api.write({ organizationId, id: brief.id, operationId: crypto.randomUUID(), revision: 1 })]) {
+    await expect(run()).rejects.toMatchObject({ status: 403, code: 'LOGIN_REVOKED' });
+  }
+  request.mockResolvedValueOnce(Response.json({ code: 'PITCH_IMPERSONATION' }, { status: 403 }));
+  expect((await createPitchDraftStore(owner, api).syncCloud())?.failure).toBe('denied');
+});
+
 it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返回 %s 保留草稿级拒绝原因且未修改不重发', async (status, reason) => {
   const { cloud } = fakeCloud();
   const request = vi.fn(async () => new Response(null, { status }));
@@ -296,4 +337,43 @@ it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返�
   await store.saveDraft(brief);
   for (let i = 0; i < 2; i++) expect(await store.syncCloud()).toMatchObject({ rejections: [brief.id], reasons: { [brief.id]: reason } });
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('只读模拟停用旧编辑器的自动保存、恢复与云端同步，保留管理员原有草稿', async () => {
+  const { cloud } = fakeCloud();
+  const store = createPitchDraftStore(owner, cloud);
+  const disk = 'colliers-pitch-drafts:' + owner;
+  const idb = vi.spyOn(indexedDB, 'open');
+  localStorage.setItem(disk, '本机草稿');
+  sessionStorage.setItem(disk + ':pending', '恢复日志');
+  sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'employee', sessionId: 'sim' }));
+  try {
+    expect(store.stageRecovery(brief)).toBeUndefined();
+    store.clearRecovery({ raw: '恢复日志' });
+    for (const run of [
+      store.restoreDrafts, () => store.saveDraft(brief), () => store.deleteDraft(brief.id),
+      () => store.lookupDraft(brief.id), () => store.duplicateDraft(brief.id),
+      () => store.setActiveDraftId(brief.id), () => store.retryCloudDraft(brief.id),
+    ]) await expect(run()).rejects.toThrow('PITCH_IMPERSONATION');
+    await store.syncCloud();
+    await store.pushPendingCloud();
+    expect(idb).not.toHaveBeenCalled();
+    expect(localStorage.getItem(disk)).toBe('本机草稿');
+    expect(sessionStorage.getItem(disk + ':pending')).toBe('恢复日志');
+    for (const fn of Object.values(cloud)) expect(fn).not.toHaveBeenCalled();
+  } finally { sessionStorage.removeItem('__impersonation_state'); }
+});
+
+it('原编辑器等待身份时切入模拟，禁止把排队的云端删除发给服务端', async () => {
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  const client = createPitchDraftCloud(owner, async () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'employee', sessionId: 'sim' }));
+    return { Authorization: 'fixture' };
+  });
+  try {
+    await expect(client.write({ organizationId, id: brief.id, operationId: crypto.randomUUID(), revision: 1 }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(send).not.toHaveBeenCalled();
+  } finally { sessionStorage.removeItem('__impersonation_state'); }
 });

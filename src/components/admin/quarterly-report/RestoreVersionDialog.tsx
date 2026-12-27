@@ -9,6 +9,7 @@ import { snapshotLabel, type Period } from './model';
 import {
   commitRestoreVersion,
   defaultRestoreReason,
+  diffRestoreMaster,
   diffSubmissionVersions,
   loadBuildingVersionHistory,
   previewRestore,
@@ -32,7 +33,15 @@ interface Props {
   onRestored?: (projectName: string) => void;
 }
 
-export function RestoreVersionDialog({
+export function RestoreVersionDialog(props: Props) {
+  if (!props.open) return null;
+  const { kind, entityId, period, initialTargetRow, actorId } = props;
+  // A new target, quarter or account always starts with master sync turned off.
+  const scope = [kind, entityId, period.year, period.quarter, initialTargetRow?.id, actorId].join(':');
+  return <RestoreVersionContent key={scope} {...props} />;
+}
+
+function RestoreVersionContent({
   open,
   onClose,
   kind,
@@ -52,6 +61,15 @@ export function RestoreVersionDialog({
   const [reason, setReason] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState('');
+  const [syncMaster, setSyncMaster] = React.useState(false);
+  const [confirmingMaster, setConfirmingMaster] = React.useState(false);
+  const saving = React.useRef(false);
+  const mounted = React.useRef(false);
+
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const operatorOf = React.useCallback(
     (row: VersionSubmissionRow) =>
@@ -59,23 +77,28 @@ export function RestoreVersionDialog({
     [resolveUserName],
   );
 
+  const showHistory = React.useEffectEvent((data: BuildingVersionHistoryBundle) => {
+    setBundle(data);
+    setLoadError('');
+    setSubmitError('');
+    setSyncMaster(false);
+    setConfirmingMaster(false);
+    if (initialTargetRow) {
+      const matched = data.versions.find(v => String(v.id) === String(initialTargetRow.id)) ?? initialTargetRow;
+      setSelectedTarget(matched);
+      setReason(defaultRestoreReason(matched, operatorOf(matched)));
+    } else {
+      setSelectedTarget(null);
+    }
+  });
+
   React.useEffect(() => {
     if (!open || !entityId) return;
     let cancelled = false;
 
-    void loadBuildingVersionHistory(kind, entityId, period, projectName)
+    void loadBuildingVersionHistory(kind, entityId, { year: period.year, quarter: period.quarter }, projectName)
       .then(data => {
-        if (cancelled) return;
-        setBundle(data);
-        setLoadError('');
-        setSubmitError('');
-        if (initialTargetRow) {
-          const matched = data.versions.find(v => String(v.id) === String(initialTargetRow.id)) ?? initialTargetRow;
-          setSelectedTarget(matched);
-          setReason(defaultRestoreReason(matched, operatorOf(matched)));
-        } else {
-          setSelectedTarget(null);
-        }
+        if (!cancelled) showHistory(data);
       })
       .catch(err => {
         if (cancelled) return;
@@ -88,7 +111,7 @@ export function RestoreVersionDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, kind, entityId, period, projectName, initialTargetRow, operatorOf]);
+  }, [open, kind, entityId, period.year, period.quarter, projectName]);
 
   const latest = bundle?.versions[0] ?? null;
   const isTargetAlreadyLatest = Boolean(latest && selectedTarget && String(latest.id) === String(selectedTarget.id));
@@ -97,7 +120,12 @@ export function RestoreVersionDialog({
   const diffs = latest && preview && !preview.error ? diffSubmissionVersions(latest, preview.row) : [];
   const rateLabel = (row: VersionSubmissionRow) => row.vacancy_rate == null ? '—' : row.vacancy_rate + '%';
 
+  const masterDiffs = bundle && selectedTarget ? diffRestoreMaster(bundle.master, selectedTarget) : [];
+  const missingBrochure = kind === 'stock' && bundle?.master.latest_brochure === undefined
+    && masterDiffs.some(diff => diff.field === 'property_management');
   const selectVersion = (row: VersionSubmissionRow) => {
+    setSyncMaster(false);
+    setConfirmingMaster(false);
     setSubmitError('');
     setSelectedTarget(row);
     setReason(defaultRestoreReason(row, operatorOf(row)));
@@ -107,6 +135,12 @@ export function RestoreVersionDialog({
     if (!bundle || !latest || !selectedTarget || isTargetAlreadyLatest || diffs.length === 0 || submitting || !isOpenPeriod) {
       return;
     }
+    if (saving.current) return;
+    if (syncMaster && !confirmingMaster) {
+      setConfirmingMaster(true);
+      return;
+    }
+    saving.current = true;
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -118,9 +152,11 @@ export function RestoreVersionDialog({
         targetRow: selectedTarget,
         latest,
         masterArea: bundle.masterArea,
+        syncMasterFrom: syncMaster && confirmingMaster ? bundle.master : undefined,
         reason,
         actorId,
       });
+      if (!mounted.current) return;
       onRestored?.(bundle.projectName);
       onClose();
     } catch (err) {
@@ -133,7 +169,9 @@ export function RestoreVersionDialog({
             : msg,
       );
     } finally {
+      saving.current = false;
       setSubmitting(false);
+      setConfirmingMaster(false);
     }
   };
 
@@ -144,6 +182,7 @@ export function RestoreVersionDialog({
   return (
     <Dialog
       open={open}
+      dismissible={!submitting}
       onOpenChange={next => { if (!next && !submitting) onClose(); }}
       title={title}
       description={`${period.year} Q${period.quarter} · 恢复后会追加生成一条最新提交记录，原所有历史版本均完整保留`}
@@ -173,7 +212,7 @@ export function RestoreVersionDialog({
         </div>
       ) : selectedTarget ? (
         <div className="space-y-4 text-sm">
-          {!initialTargetRow ? (
+          {!initialTargetRow && !confirmingMaster ? (
             <button
               type="button"
               disabled={submitting}
@@ -223,12 +262,12 @@ export function RestoreVersionDialog({
             </div>
           ) : (
             <>
-              <div>
+              {!confirmingMaster && <div>
                 <p className="mb-2 text-xs font-medium text-slate-600">
-                  恢复后将变更以下 {diffs.length} 项（左侧为当前最新值，右侧为恢复后的值）：
+                  此次恢复会变更 {diffs.length} 项季度填报内容
                 </p>
                 <div className="max-h-[40vh] overflow-y-auto rounded-lg border border-slate-200 bg-white">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full table-fixed border-collapse break-words text-left text-xs">
                     <thead className="sticky top-0 bg-slate-50 text-slate-600">
                       <tr className="border-b border-slate-200">
                         <th className="px-3 py-2 font-semibold">字段</th>
@@ -247,18 +286,63 @@ export function RestoreVersionDialog({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </div>}
 
-              <label className="block text-xs font-medium text-slate-700">
+              <section className="space-y-2 rounded-lg border border-slate-200 p-3">
+                {confirmingMaster ? (
+                  <p role="alert" className="font-medium text-amber-900">
+                    请再次确认。除恢复季度填报外，还将同步改写「{bundle.projectName}」的以下 {masterDiffs.length} 项。
+                  </p>
+                ) : masterDiffs.length ? (
+                  <label className="flex min-h-10 items-center gap-2 font-medium text-slate-800">
+                    <input
+                      type="checkbox"
+                      className="size-4 shrink-0"
+                      checked={syncMaster}
+                      disabled={submitting || missingBrochure}
+                      onChange={event => { setSyncMaster(event.target.checked); setSubmitError(''); }}
+                    />
+                    同时同步业主/物业到楼宇主档
+                  </label>
+                ) : null}
+                {missingBrochure && (
+                  <p role="alert" className="text-xs text-amber-900">未能核对最新楼书物业，仍可单独恢复季度填报。请重新打开历史版本后再同步主档。</p>
+                )}
+                {syncMaster && kind === 'stock' && (
+                  <p className="text-xs text-amber-900">同步会清除对应字段的待核验建议。</p>
+                )}
+                {syncMaster ? (
+                  <table className="w-full table-fixed break-words text-left text-sm">
+                    <thead className="text-xs text-slate-600">
+                      <tr><th className="w-1/4 py-1">主档字段</th><th>当前主档</th><th>同步后</th></tr>
+                    </thead>
+                    <tbody>
+                      {masterDiffs.map(diff => (
+                        <tr key={diff.field} className="border-t border-slate-200">
+                          <td className="py-2">{diff.label}</td>
+                          <td className="whitespace-pre-wrap pr-2 text-slate-600">{diff.before}</td>
+                          <td className="font-medium text-amber-900">{diff.after}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="text-xs text-slate-600">仅恢复本季度填报，楼宇主档保持不变。</p>
+                )}
+              </section>
+
+              {!confirmingMaster && <label className="block text-xs font-medium text-slate-700">
                 恢复说明（记入操作留痕）
                 <input
                   type="text"
                   value={reason}
+                  disabled={submitting}
+                  maxLength={2000}
                   onChange={e => setReason(e.target.value)}
                   placeholder="例如：误改恢复至原同事填报版本"
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#003e7e]"
                 />
-              </label>
+              </label>}
             </>
           )}
 
@@ -268,9 +352,10 @@ export function RestoreVersionDialog({
             </div>
           ) : null}
 
-          <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
-            <Button size="sm" variant="secondary" disabled={submitting} onClick={onClose}>
-              取消
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3">
+            <Button size="sm" variant="secondary" disabled={submitting}
+              onClick={confirmingMaster ? () => setConfirmingMaster(false) : onClose}>
+              {confirmingMaster ? '返回核对' : '取消'}
             </Button>
             {isOpenPeriod && !isTargetAlreadyLatest && diffs.length > 0 ? (
               <Button
@@ -279,7 +364,7 @@ export function RestoreVersionDialog({
                 disabled={submitting}
                 onClick={() => void handleConfirmRestore()}
               >
-                {submitting ? '正在恢复…' : '确认恢复此版本'}
+                {submitting ? '正在恢复…' : confirmingMaster ? '确认恢复并同步主档' : '确认恢复此版本'}
               </Button>
             ) : null}
           </div>

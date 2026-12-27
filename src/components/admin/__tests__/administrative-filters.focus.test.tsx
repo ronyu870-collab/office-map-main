@@ -60,7 +60,8 @@ it('keeps the display-rule search focused while filtering and correcting a term'
   enter(input, 'Al');
   expect(screen.queryByText('Beta Plaza')).not.toBeInTheDocument();
   enter(input, 'Axpha', 2);
-  expect(screen.getByText('暂无覆盖规则')).toBeInTheDocument();
+  expect(screen.getByText('未找到匹配的覆盖规则')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '清除搜索' })).toBeEnabled();
   enter(input, 'Alpha', 2);
   expect(screen.getByText('Alpha Tower')).toBeInTheDocument();
   expect(mocks.read.mock.calls.filter(([table]) => table === 'buildings')).toHaveLength(0);
@@ -81,6 +82,65 @@ it('distinguishes a failed display-rule read from an empty list and retries with
   expect(await screen.findByText('暂无覆盖规则')).toBeInTheDocument();
   expect(reads).toBe(2);
   expect(mocks.read.mock.calls.filter(([table]) => table === 'buildings')).toHaveLength(0);
+});
+
+it('compares the original with its override, matches Chinese fields, and protects only real changes', async () => {
+  mocks.rows = { building_display_overrides: [
+    { id: 'r', building_id: 'a', field_name: 'grade', display_label: '市场分类', display_value: '产业园',
+      created_at: '2026-10-01T17:00:00Z', building: { name: '甲园区' }, original: { grade: 'BP' } },
+    { id: 's', building_id: 'b', field_name: 'submarket', display_label: '行政区', display_value: '朝阳区',
+      created_at: '2026-10-01T17:00:00Z', building: { name: '乙写字楼' }, original: { submarket: '双井' } },
+  ] };
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  vi.stubGlobal('confirm', confirm);
+  render(<DisplayOverridesPanel />);
+  const row = within(await screen.findByRole('row', { name: /甲园区/ }));
+  expect(row.getByText('BP')).toBeVisible();
+  expect(row.getByText('产业园')).toBeVisible();
+  const search = screen.getByLabelText('搜索覆盖规则') as HTMLInputElement;
+  search.focus();
+  enter(search, '楼宇等级');
+  expect(screen.queryByText('乙写字楼')).toBeNull();
+  enter(search, '双井');
+  expect(screen.queryByText('甲园区')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+  const form = within(screen.getByRole('dialog'));
+  const value = form.getByLabelText('显示值');
+  expect(form.getByRole('button', { name: '保存' })).toBeDisabled();
+  fireEvent.change(value, { target: { value: '新显示值' } });
+  await act(async () => { fireEvent.click(form.getByRole('button', { name: '取消' })); });
+  expect(value).toHaveValue('新显示值');
+  await act(async () => { fireEvent.click(form.getByRole('button', { name: '取消' })); });
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('locks repeated override submissions and keeps the draft and field error on rejection', async () => {
+  mocks.rows = { building_display_overrides: [
+    { id: 'r', building_id: 'a', field_name: 'grade', display_label: '市场分类', display_value: '甲级',
+      created_at: '2026-10-01', building: { name: '历史楼宇' } },
+  ] };
+  let complete!: (value: unknown) => void;
+  mocks.mutate.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
+  render(<DisplayOverridesPanel />);
+  fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+  const form = within(screen.getByRole('dialog'));
+  const value = form.getByLabelText('显示值');
+  const save = form.getByRole('button', { name: '保存' });
+  fireEvent.change(value, { target: { value: '   ' } });
+  fireEvent.click(save);
+  expect(value).toHaveFocus();
+  expect(value).toHaveAttribute('aria-invalid', 'true');
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  fireEvent.change(value, { target: { value: '新名称' } });
+  fireEvent.click(save);
+  fireEvent.click(save);
+  expect(form.getByRole('button', { name: '取消' })).toBeDisabled();
+  await act(async () => complete({ error: { code: '22001', field: 'display_value', message: 'value too long' } }));
+  expect(mocks.mutate).toHaveBeenCalledOnce();
+  expect(form.getByRole('alert')).toHaveTextContent('输入内容过长');
+  expect(value).toHaveValue('新名称');
+  expect(value).toHaveFocus();
 });
 
 it('keeps the selected historical building in edit and isolates a failed or cancelled create picker', async () => {
@@ -138,8 +198,6 @@ it('saves, edits and deletes a display override and reloads the list after each 
     }
     return { error: null };
   });
-  vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
-
   render(<DisplayOverridesPanel />);
   await screen.findByText('暂无覆盖规则');
   fireEvent.click(screen.getByRole('button', { name: '新增规则' }));
@@ -164,6 +222,8 @@ it('saves, edits and deletes a display override and reloads the list after each 
   }, 'id', 'rule-1');
 
   fireEvent.click(screen.getByRole('button', { name: '删除' }));
+  expect(mocks.mutate).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
   expect(await screen.findByText('暂无覆盖规则')).toBeInTheDocument();
   expect(mocks.mutate).toHaveBeenNthCalledWith(3, table, 'delete', null, 'id', 'rule-1');
 });
@@ -223,10 +283,10 @@ it('keeps user-directory search focused across a delayed response and a mid-word
   enter(input, 'A');
   await waitFor(() => expect(fetchUsers).toHaveBeenCalledTimes(2));
   await act(async () => {
-    finish(new Response(JSON.stringify({ users: [
+    finish(Response.json({ users: [
       { user_id: 'a', chinese_name: 'Alpha User', email: 'a@example.test', role: 'viewer' },
       { user_id: 'b', chinese_name: 'Beta User', email: 'b@example.test', role: 'viewer' },
-    ] })));
+    ] }));
   });
   expect(input).toHaveFocus();
   enter(input, 'Al');
@@ -238,7 +298,8 @@ it('keeps user-directory search focused across a delayed response and a mid-word
   expect(screen.getByText('统计加载中…')).toBeVisible();
   expect(screen.queryByText('0 个存量')).toBeNull();
   await act(async () => {
-    finishCounts(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 3, future_assignment_count: 4 }] })));
+    finishCounts(Response.json({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 3, future_assignment_count: 4 },
+      { user_id: 'b', review_version: 'b'.repeat(32), stock_assignment_count: 0, future_assignment_count: 0 }] }));
   });
   expect(screen.getByText('3 个存量')).toBeVisible();
   expect(input).toHaveFocus();
@@ -246,27 +307,27 @@ it('keeps user-directory search focused across a delayed response and a mid-word
 });
 
 it('retries failed assignment counts without rereading the directory or discarding a profile edit', async () => {
-  const directory = vi.fn(() => new Response(JSON.stringify({ users: [
+  const directory = vi.fn(() => Response.json({ users: [
     { user_id: 'a', chinese_name: 'Alpha User', email: 'a@example.test', role: 'editor', disabled: true, phone: '13000000000' },
-  ] })));
+  ] }));
   let finishCounts!: (response: Response) => void;
   const counts = vi.fn()
-    .mockImplementationOnce(() => new Response('{}', { status: 500 }))
+    .mockImplementationOnce(() => Response.json({}, { status: 500 }))
     .mockImplementationOnce(() => new Promise(resolve => { finishCounts = resolve; }));
   vi.stubGlobal('fetch', vi.fn(async (path: string) =>
     path.includes('view=user_assignments')
-      ? new Response(JSON.stringify({ stockBuildings: [], futureSupplies: [] }))
+      ? Response.json({ period: { year: 2026, quarter: 4 }, stockBuildings: [], futureSupplies: [] })
       : path.endsWith('view=assignments') ? counts() : directory()));
   render(<UserManager />);
 
-  expect(await screen.findByText('已离职', { selector: 'td span' })).toBeVisible();
+  expect(await screen.findByText('临时停用', { selector: 'td span' })).toBeVisible();
   expect(await screen.findByText('任务统计加载失败')).toBeVisible();
   fireEvent.click(screen.getByRole('button', { name: '重试统计' }));
   await waitFor(() => expect(counts).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button', { name: '管理' }));
   const name = screen.getByLabelText('中文名');
   fireEvent.change(name, { target: { value: '保留草稿' } });
-  await act(async () => finishCounts(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 8, future_assignment_count: 0 }] }))));
+  await act(async () => finishCounts(Response.json({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 8, future_assignment_count: 0 }] })));
   expect(name).toHaveValue('保留草稿');
   const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
   vi.stubGlobal('confirm', confirm);
@@ -288,14 +349,14 @@ it('checks the saved role from the directory even while old assignment counts ar
       const payload = JSON.parse(String(init.body));
       changes(payload);
       role = payload.role;
-      return new Response('{}');
+      return Response.json({});
     }
     if (path.endsWith('view=assignments')) {
       return new Promise<Response>(resolve => pendingCounts.push({ signal: init.signal, resolve }));
     }
-    return new Response(JSON.stringify({ users: [
+    return Response.json({ users: [
       { user_id: 'a', chinese_name: 'Alpha User', email: 'a@example.test', role, disabled: false, phone: '13000000000' },
-    ] }));
+    ] });
   });
   vi.stubGlobal('fetch', fetchUsers);
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -303,22 +364,24 @@ it('checks the saved role from the directory even while old assignment counts ar
     render(<UserManager />);
     fireEvent.click(await screen.findByRole('button', { name: '管理' }));
     fireEvent.change(screen.getByLabelText('角色'), { target: { value: 'viewer' } });
+    expect(screen.getByRole('button', { name: /保存并设为/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('角色'), { target: { value: 'admin' } });
     fireEvent.click(screen.getByRole('button', { name: /保存并设为/ }));
 
     expect(await screen.findByText('用户资料和角色已更新')).toBeInTheDocument();
     expect(confirm).toHaveBeenCalledOnce();
-    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ action: 'update_profile', userId: 'a', expectedRole: 'editor', role: 'viewer' }));
-    expect(screen.getByLabelText('角色')).toHaveValue('viewer');
+    expect(changes).toHaveBeenCalledWith(expect.objectContaining({ action: 'update_profile', userId: 'a', expectedRole: 'editor', role: 'admin' }));
+    expect(screen.getByLabelText('角色')).toHaveValue('admin');
     fireEvent.click(screen.getByRole('button', { name: '返回用户列表' }));
     const row = await screen.findByRole('row', { name: /Alpha User/ });
-    expect(within(row).getByText('查看用户')).toBeVisible();
+    expect(within(row).getByText('管理员')).toBeVisible();
     expect(within(row).getByText('统计加载中…')).toBeVisible();
     expect(fetchUsers.mock.calls.filter(([path]) => path.endsWith('view=directory'))).toHaveLength(2);
     expect(pendingCounts).toHaveLength(2);
     expect(pendingCounts[0].signal?.aborted).toBe(true);
-    await act(async () => pendingCounts[0].resolve(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 99, future_assignment_count: 0 }] }))));
+    await act(async () => pendingCounts[0].resolve(Response.json({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 99, future_assignment_count: 0 }] })));
     expect(screen.queryByText('99 个存量')).toBeNull();
-    await act(async () => pendingCounts[1].resolve(new Response(JSON.stringify({ assignments: [{ user_id: 'a', stock_assignment_count: 2, future_assignment_count: 0 }] }))));
+    await act(async () => pendingCounts[1].resolve(Response.json({ period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'a', review_version: 'a'.repeat(32), stock_assignment_count: 2, future_assignment_count: 0 }] })));
     expect(within(row).getByText('2 个存量')).toBeVisible();
   } finally {
     confirm.mockRestore();

@@ -62,10 +62,10 @@ function ActionContent({ icon: Icon, label }: { icon: LucideIcon; label: string 
   return <><Icon size={16} aria-hidden="true" /><span>{label}</span><ChevronRight size={16} aria-hidden="true" className="workspace-action-arrow" /></>;
 }
 
-export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTrend, readingState, onReadingChange, stackingBack, outsideResults = false }: {
+export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTrend, readingState, onReadingChange, stackingBack, canViewStackingPlan = detail.canEdit, outsideResults = false }: {
   detail: Detail; onClose: () => void; onAction: (action: Action, trendReading?: TrendChartReadingOptions) => void; onDisposeTrend: () => void;
   readingState?: BuildingReadingState; onReadingChange?: (state: BuildingReadingState) => void;
-  stackingBack?: string; outsideResults?: boolean;
+  stackingBack?: string; canViewStackingPlan?: boolean; outsideResults?: boolean;
 }) {
   const { building, metric, isDemo, canEdit, overrides } = detail;
   const workspace = React.useContext(WorkspacePanelContext);
@@ -210,7 +210,7 @@ export function WorkspaceBuildingDetail({ detail, onClose, onAction, onDisposeTr
           {!future ? <section className="workspace-resource-group" aria-label="成交与联系">
             <h3>成交与联系</h3><div className="workspace-business-actions">{action(ClipboardList, '关联成交', 'related-leases')}{action(Phone, '联系方式', 'contact', 'contact')}</div>
           </section> : null}
-          {canEdit && !future && building.id === '9ee3e3ff-4845-41a1-a78f-390c11b1917a' ? <section className="workspace-resource-group" aria-label="楼层与租赁">
+          {canViewStackingPlan && !isDemo && !future && building.id === '9ee3e3ff-4845-41a1-a78f-390c11b1917a' ? <section className="workspace-resource-group" aria-label="楼层与租赁">
             <h3>楼层与租赁</h3><Link href={`/stacking-plan/${building.id}${stackingBack ? `?back=${encodeURIComponent(stackingBack)}` : ''}`} prefetch={false} className="workspace-business-action workspace-resource-action"><ActionContent icon={Layers} label="Stacking Plan" /></Link>
           </section> : null}
         </div> : null}

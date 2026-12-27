@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SalesMaterialsPanel from '../components/sales-materials/SalesMaterialsPanel';
-import type { MaterialAccess, SalesMaterial } from '@/src/lib/sales-materials/model';
+import { XLSX_MIME, DOCX_MIME, type MaterialAccess, type SalesMaterial } from '@/src/lib/sales-materials/model';
 vi.mock('../components/sales-materials/SalesPdfViewer',()=>({default:({url,title}:{url:string;title:string})=><div aria-label={`${title} PDF`} data-url={url}/> }));
 const mocks=vi.hoisted(()=>({list:vi.fn(),access:vi.fn()}));
 vi.mock('@/src/services/salesMaterialsClient',()=>({salesMaterialReader:{list:mocks.list,access:mocks.access}}));
@@ -106,6 +106,35 @@ describe('极简只读销控',()=>{
     expect(screen.getByText('依据：Hang Yu 确认')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'查看原件'}));
     expect(await screen.findByRole('img')).toHaveAttribute('src',access.preview_url);
+  });
+  it('keeps the preview visible but disables downloading when the API returns a read-only result', async () => {
+    mocks.access.mockResolvedValue({ ...access, can_download: false, download_url: null });
+    open();
+    await screen.findByRole('region', { name: '可租房源' });
+    fireEvent.click(screen.getByRole('button', { name: '查看原件' }));
+    expect(await screen.findByRole('img')).toHaveAttribute('src', access.preview_url);
+    expect(screen.getByRole('button', { name: '只读，不能下载原件' })).toBeDisabled();
+  });
+  it('renders stored workbook cells without an original URL in a read-only preview', async () => {
+    mocks.list.mockResolvedValue({ records: [{ ...row, mime_type: XLSX_MIME }], count: 1 });
+    mocks.access.mockResolvedValue({ ...access, can_download: false, download_url: null, preview_url: null,
+      workbook_preview: { sheets: [{ name: '楼座', rows: [['合成单元']] }] } });
+    open();
+    await screen.findByRole('region', { name: '可租房源' });
+    fireEvent.click(screen.getByRole('button', { name: '查看原件' }));
+    expect(await screen.findByText('合成单元')).toBeVisible();
+    expect(screen.getByRole('button', { name: '只读，不能下载原件' })).toBeDisabled();
+  });
+  it('explains the absence of a download-only document during simulation', async () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'employee', sessionId: 'session' }));
+    try {
+      mocks.list.mockResolvedValue({ records: [{ ...row, mime_type: DOCX_MIME }], count: 1 });
+      mocks.access.mockResolvedValue({ ...access, can_download: false, download_url: null, preview_url: null });
+      open();
+      await screen.findByRole('region', { name: '可租房源' });
+      expect(screen.getByText('模拟期间不提供原件下载')).toBeVisible();
+      expect(screen.queryByRole('button', { name: /下载原件|查看原件/ })).toBeNull();
+    } finally { sessionStorage.removeItem('__impersonation_state'); }
   });
   it('opens the stored original, zooms and returns to the same availability',async()=>{
     open({includeCommission:true});await screen.findByRole('region',{name:'可租房源'});fireEvent.click(screen.getByRole('button',{name:'查看原件'}));

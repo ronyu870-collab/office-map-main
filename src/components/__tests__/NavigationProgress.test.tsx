@@ -13,6 +13,7 @@ function Fixture() {
     <NavigationProgress />
     <div onClick={event => event.preventDefault()}>
       <a href="/compare">楼宇对比</a>
+      <div role="dialog" aria-label="消息提醒"><a href="/admin?section=users">查看通知</a></div>
       <a href="/oss">资料库</a>
       <a href="?tab=latest">同页筛选</a>
       <a href="#team">同页锚点</a>
@@ -50,7 +51,7 @@ it('acknowledges a pending route in 100 ms and clears when the next workspace co
 
 it('ignores browser and same-page actions and does not flash for a fast route', () => {
   const view = render(<Fixture />);
-  for (const name of ['同页筛选', '同页锚点', '下载', '新标签页', '外站']) fireEvent.click(link(name));
+  for (const name of ['同页筛选', '同页锚点', '下载', '新标签页', '外站', '查看通知']) fireEvent.click(link(name));
   fireEvent.click(link('资料库'), { metaKey: true });
   vi.advanceTimersByTime(350);
   expect(state.start).not.toHaveBeenCalled();

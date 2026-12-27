@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface SessionWarningBannerProps {
   /** 剩余秒数 */
@@ -11,72 +11,45 @@ interface SessionWarningBannerProps {
   visible: boolean;
 }
 
-/**
- * 会话倒计时提醒横幅组件
- * 
- * 显示在页面顶部，提醒用户即将自动退出
- */
-export function SessionWarningBanner({
-  remainingSeconds,
-  onContinue,
-  visible,
-}: SessionWarningBannerProps) {
+const activityEvents = ['mousemove', 'pointerdown', 'keydown', 'scroll', 'click'] as const;
+
+export function SessionWarningBanner({ remainingSeconds, onContinue, visible }: SessionWarningBannerProps) {
+  return visible ? <Countdown key={remainingSeconds} remainingSeconds={remainingSeconds} onContinue={onContinue} /> : null;
+}
+
+function Countdown({ remainingSeconds, onContinue }: Omit<SessionWarningBannerProps, 'visible'>) {
   const [countdown, setCountdown] = useState(remainingSeconds);
+  const resume = useRef(onContinue);
+  const resumed = useRef(false);
+  useEffect(() => { resume.current = onContinue; }, [onContinue]);
 
   useEffect(() => {
-    if (!visible) return;
-
-    setCountdown(remainingSeconds);
-
-    // 每秒更新倒计时
+    resumed.current = false;
+    const expires = Date.now() + remainingSeconds * 1000;
     const interval = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          return 0;
-        }
-        return prev - 1;
-      });
+      const remaining = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+      setCountdown(remaining);
+      if (!remaining) clearInterval(interval);
     }, 1000);
-
-    return () => clearInterval(interval);
-  }, [visible, remainingSeconds]);
-
-  if (!visible) return null;
-
-  // 格式化时间：分:秒
-  const minutes = Math.floor(countdown / 60);
-  const seconds = countdown % 60;
-  const timeStr = `${minutes}:${seconds.toString().padStart(2, '0')}`;
-
+    const onActivity = (event: Event) => {
+      if (event.type === 'pointerdown' && event.target instanceof Element && event.target.closest('[data-session-warning]')) return;
+      if (resumed.current || Date.now() >= expires || document.visibilityState === 'hidden') return;
+      resumed.current = true;
+      clearInterval(interval);
+      resume.current();
+    };
+    activityEvents.forEach(name => window.addEventListener(name, onActivity, { capture: true, passive: true }));
+    return () => {
+      clearInterval(interval);
+      activityEvents.forEach(name => window.removeEventListener(name, onActivity, true));
+    };
+  }, [remainingSeconds]);
+  const time = Math.floor(countdown / 60) + ':' + String(countdown % 60).padStart(2, '0');
   return (
-    <div
-      className="fixed top-0 left-0 right-0 z-50 bg-yellow-500 text-white px-4 py-3 shadow-lg"
-      role="alert"
-    >
-      <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2">
-          <svg
-            className="w-5 h-5"
-            fill="currentColor"
-            viewBox="0 0 20 20"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path
-              fillRule="evenodd"
-              d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-              clipRule="evenodd"
-            />
-          </svg>
-          <span className="font-medium">
-            您已 {Math.floor((remainingSeconds === 120 ? 28 : 30 - countdown / 60))} 分钟未操作，
-            {timeStr} 后将自动退出
-          </span>
-        </div>
-        <button
-          onClick={onContinue}
-          className="bg-white text-yellow-600 px-4 py-1.5 rounded font-medium hover:bg-yellow-50 transition-colors"
-        >
+    <div data-session-warning="" role="alert" className="fixed inset-x-0 top-[var(--simulation-height,0px)] z-[var(--cd-z-session)] border-b border-amber-300 bg-[var(--cd-color-warning-soft)] px-3 py-2 text-sm text-amber-950 shadow-sm">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
+        <span>长时间未操作，<strong className="tabular-nums">{time}</strong> 后将自动退出。</span>
+        <button type="button" className="min-h-11 shrink-0 rounded-[var(--cd-radius-md)] border border-amber-700 px-3 font-medium hover:bg-amber-100">
           继续使用
         </button>
       </div>

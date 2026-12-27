@@ -4,6 +4,7 @@ import {
   buildRestoreOverrideRow,
   computeLatestRowIds,
   defaultRestoreReason,
+  diffRestoreMaster,
   diffSubmissionVersions,
   restoreTabForGrade,
 } from './restoreVersion';
@@ -54,6 +55,17 @@ describe('single-building historical version restore', () => {
     expect(diffs.map(d => d.field)).toEqual(['asking_rent', 'face_rent', 'net_effective_rent', 'owner', 'notes']);
     expect(diffs.find(d => d.field === 'owner')).toMatchObject({ before: '误改业主', after: '原业主集团' });
     expect(diffs.find(d => d.field === 'notes')).toMatchObject({ before: '管理员误改', after: '空' });
+  });
+
+  it('previews only nonempty changes to the real master rather than the latest quarterly snapshot', () => {
+    const master = { owner: '主档业主', property_management: '现物业' };
+    expect(diffRestoreMaster(master, baseStock({ property_management: '  ' }))).toEqual([
+      { field: 'owner', label: '业主', before: '主档业主', after: '原业主集团' },
+    ]);
+    expect(diffRestoreMaster(master, baseStock({ owner: ' 主档业主 ', property_management: null }))).toEqual([]);
+    expect(diffRestoreMaster({ ...master, property_management: null }, baseStock({ owner: null }))).toEqual([
+      { field: 'property_management', label: '物业公司', before: '空', after: '仲量联行' },
+    ]);
   });
 
   it('builds an override payload with expected_id lock and explicit nulls so cleared fields restore cleanly', () => {
@@ -108,6 +120,8 @@ describe('single-building historical version restore', () => {
     expect(restore(12000)).toMatchObject({ total_area: 12000, vacancy_rate: 8.33 });
     expect(buildRestoreOverrideRow('stock', row.building_id, { ...row, vacant_area: null }, 'latest', 12000))
       .toMatchObject({ total_area: 12000, vacancy_rate: null });
+    expect(buildRestoreOverrideRow('stock', row.building_id, { ...row, vacant_area: 201 }, 'latest', 20000))
+      .toMatchObject({ total_area: 20000, vacancy_rate: 1.01 });
     expect(restore(-1)).toMatchObject({ total_area: 10000, vacancy_rate: 10 });
     expect(restore(1000)).toMatchObject({ total_area: 1000, vacancy_rate: 100 });
     expect(() => restore(999)).toThrow(/超过主档面积/);

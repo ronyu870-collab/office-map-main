@@ -10,20 +10,26 @@ import { pitchEntryInput } from '@/src/lib/pitch-v2/handoff';
 import { pitchAccessIssue, pitchRequest, type PitchAccessIssue } from './client';
 import { PitchAccessNotice } from './PitchAccessNotice';
 import { PitchLoadingScreen } from './PitchLoadingScreen';
+import { getImpersonationSessionId } from '@/src/services/impersonationHeaders';
+import { PitchHistoryReader } from './PitchHistoryReader';
 import { PitchWorkbench } from './PitchWorkbench';
 
 export function PitchEntry({ studioEnabled = true }: { studioEnabled?: boolean } = {}) {
   const { session, status } = useAppSession();
-  const { isImpersonating } = useImpersonation();
+  const { isImpersonating, isStopping, targetUserId } = useImpersonation();
   const context = usePermissionContext(session?.role);
-  if (status === 'loading') return <PitchLoadingScreen />;
+  if (status === 'loading' || isStopping) return <PitchLoadingScreen />;
   if (isImpersonating) {
     if (!studioEnabled) return <PitchAccessNotice issue="disabled" />;
     const check = explainPermission(context, 'ppt_studio');
     const roleLabel = getUserRoleLabel(session?.role);
-    return check.allowed
-      ? <PitchAccessNotice issue="impersonation" detail={`当前模拟角色（${roleLabel}）已开通 PPT Studio；为保护个人草稿与模型额度，模拟期间仅作只读权限核验，请退出模拟身份后再进入操作。`} />
-      : <PitchAccessNotice issue="denied" detail={`当前模拟角色（${roleLabel}）暂未开通 PPT Studio（${check.reason}）。`} />;
+    if (!check.allowed) return <PitchAccessNotice issue="denied"
+      detail={roleLabel + '暂未开通 PPT Studio（' + check.reason + '）。'} />;
+    const sessionId = getImpersonationSessionId();
+    if (!sessionId || !targetUserId || status !== 'authenticated' || session?.user.id !== targetUserId) {
+      return <PitchAccessNotice issue="impersonation" detail="无法核对当前模拟身份，请退出模拟身份后重试。" />;
+    }
+    return <PitchHistoryReader key={targetUserId + sessionId + session.role} owner={targetUserId} sessionId={sessionId} />;
   }
   if (!session) return <PitchAccessNotice issue="session" />;
   if (!evaluatePermission(context, 'ppt_studio')) return <PitchAccessNotice issue="denied" />;

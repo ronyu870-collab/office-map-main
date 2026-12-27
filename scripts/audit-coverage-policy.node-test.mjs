@@ -13,6 +13,18 @@ test('managed ordinary summaries need no awaited network write while reliable ef
  assert.deepEqual(unawaitedServerAuditCalls('return withCriticalAudit(client,payload,context,run);'),[]);
  assert.deepEqual(unawaitedServerAuditCalls('void withCriticalAudit(client,payload,context,run);'),['withCriticalAudit']);
 });
+test('simulation start, switch and exit require the awaited transaction and error handling', () => {
+  const path = 'src/app/api/admin/impersonate/route.ts';
+  const source = "await configClient(token).rpc('impersonation_control_v1',p); if (error || !data) return unavailable();" +
+    "['impersonate_start','impersonate_switch','impersonate_end','impersonate_cancel']; " +
+    'p_operation_seq: operation.seq, p_operation_id: operation.id; ' +
+    'return await control(token, action, target, sid, operation); return await control(token, action, null, sid, operation)';
+  assert.deepEqual(reliableSourceGaps(path, source), []);
+  for (const marker of ['await configClient', 'if (error || !data)', 'impersonate_switch', 'impersonate_cancel',
+    'p_operation_seq', 'p_operation_id', 'return await control', 'null, sid, operation', 'target, sid, operation']) {
+    assert.ok(reliableSourceGaps(path, source.replace(marker, '')).length);
+  }
+});
 test('transactional stacking contracts include both mutations and export evidence',()=>{
  const path='src/app/api/stacking-plan/[buildingId]/route.ts';
  assert.ok(reliableSourceGaps(path,"await client.rpc('stacking_plan_space_save',payload)").length);

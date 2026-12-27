@@ -6,21 +6,22 @@ import { POST as reset } from './reset-password/route'
 import { PATCH as patch } from './users/route'
 
 const mock = vi.hoisted(() => ({
-  rpc: vi.fn(), updateUserById: vi.fn(), createUser: vi.fn(), insert: vi.fn(), upsert: vi.fn(),
+  rpc: vi.fn(), cleanup: vi.fn(), getUserById: vi.fn(), updateUserById: vi.fn(), createUser: vi.fn(), insert: vi.fn(), upsert: vi.fn(),
   role: 'admin', offboarded: false, resolvedTarget: 'target',
 }))
 vi.mock('@supabase/supabase-js', () => ({
   createClient: (_url: string, key: string) => ({
-    rpc: key === 'public' ? mock.rpc : () => Promise.resolve({ data:true }),
+    rpc: key === 'public' ? mock.rpc : (name: string, args: unknown) =>
+      name === 'admin_profile_claim_cleanup_v1' ? mock.cleanup(args) : Promise.resolve({ data:true }),
     auth: {
       getUser: async () => ({data:{user:{id:'operator'}}}),
       admin: { createUser:mock.createUser, updateUserById:mock.updateUserById,
-        getUserById: async () => ({data:{user:{id:'target',app_metadata:{}}}}) },
+        getUserById:mock.getUserById },
     },
     from: () => ({
       insert: mock.insert, upsert: mock.upsert,
       select: () => ({eq: (_key:string,id:string) => ({maybeSingle: async () => ({data:{
-        role:mock.role, session_id:'device', user_id:mock.resolvedTarget, is_offboarded:id!=='operator' && mock.offboarded,
+        role:mock.role, profile_version:'12000000-0000-4000-8000-000000000001', session_id:'device', user_id:mock.resolvedTarget, is_offboarded:id!=='operator' && mock.offboarded,
       }})})}),
     }),
   }),
@@ -36,6 +37,8 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_SECRET_KEY','private')
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY','public')
   mock.rpc.mockImplementation(name => Promise.resolve({data:name==='unified_permission_context'?permissionFixture():{stockCount:5,futureCount:2}}))
+  mock.cleanup.mockResolvedValue({data:true})
+  mock.getUserById.mockResolvedValue({data:{user:{id:'target',app_metadata:{},email:'new@example.test'}}})
   mock.updateUserById.mockResolvedValue({})
   mock.createUser.mockResolvedValue({data:{user:{id:'target'}}})
   mock.insert.mockResolvedValue({})
@@ -62,7 +65,8 @@ it('generates distinct strong credentials on the server, forces rotation and exc
   expect(mock.upsert).toHaveBeenCalledWith(expect.objectContaining({role:'viewer'}),{onConflict:'user_id'})
 })
 
-const offboard = {action:'offboard',userId:'target'}
+const expectedImpact = { stock_assignment_count: 5, future_assignment_count: 2, review_version: 'a'.repeat(32) }
+const offboard = { action: 'offboard', userId: 'target', expectedImpact }
 it('atomically bans and releases using the real operator JWT and never bypasses audit with dryRun', async () => {
   expect((await patch(req({...offboard, dryRun:true}))).status).toBe(400)
   expect(mock.updateUserById).not.toHaveBeenCalled()
@@ -70,7 +74,7 @@ it('atomically bans and releases using the real operator JWT and never bypasses 
   expect(await result.json()).toMatchObject({stockCount:5,futureCount:2})
   expect(mock.insert).toHaveBeenCalledOnce()
   expect(mock.updateUserById).not.toHaveBeenCalled()
-  expect(mock.rpc).toHaveBeenLastCalledWith('offboard_user_and_release_assignments_v1',expect.objectContaining({p_target_user_id:'target'}))
+  expect(mock.rpc).toHaveBeenLastCalledWith('offboard_user_and_release_assignments_v1',expect.objectContaining({p_target_user_id:'target', p_expected_impact:expectedImpact}))
 })
 it('blocks self, simulation, revoked access and departed-account reactivation before auth writes',async () => {
   expect((await patch(req({...offboard,userId:'OPERATOR'}))).status).toBe(400)
@@ -102,4 +106,106 @@ it('checks the canonical database ID before banning an alternative representatio
   mock.resolvedTarget = 'operator'
   expect((await patch(req({...offboard, userId: 'operator-alias'}))).status).toBe(400)
   expect(mock.updateUserById).not.toHaveBeenCalled()
+})
+
+const roleOnly = { action: 'update_role', userId: 'target', role: 'viewer', expectedRole: 'editor' }
+
+it('uses only the checked role RPC and never copies profile fields or modifies Auth', async () => {
+  mock.rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ data: { user_id: 'target', role: 'viewer' } })
+  expect((await patch(req(roleOnly))).status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_update_user_role_v1', {
+    p_target_user_id: 'target', p_role: 'viewer', p_expected_role: 'editor',
+  })
+  expect(mock.updateUserById).not.toHaveBeenCalled()
+  expect(mock.upsert).not.toHaveBeenCalled()
+})
+
+it.each([{ email: 'old@example.test' }, { phone: '13000000000' }, { chinese_name: '过时姓名' },
+  { role: 'admin' }, { expectedRole: null }])('rejects stale profile or invalid role input %j', async extra => {
+  expect((await patch(req({ ...roleOnly, ...extra }))).status).toBe(400)
+  expect(mock.rpc.mock.calls.some(([name]) => name === 'admin_update_user_role_v1')).toBe(false)
+  expect(mock.updateUserById).not.toHaveBeenCalled()
+})
+
+it('refuses self, simulation, changed role and pending assignment conflicts', async () => {
+  mock.resolvedTarget = 'operator'
+  expect((await patch(req(roleOnly))).status).toBe(400)
+  mock.resolvedTarget = 'target'
+  expect((await patch(req(roleOnly, { 'x-colliers-impersonate-user': 'target' }))).status).toBe(403)
+  for (const message of ['USER_CHANGED', 'ASSIGNMENT_HANDOVER_REQUIRED']) {
+    mock.rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ error: { code: '40001', message } })
+    const response = await patch(req(roleOnly))
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toMatch(message === 'USER_CHANGED' ? /状态已变化/ : /交接/)
+  }
+  expect(mock.updateUserById).not.toHaveBeenCalled()
+})
+
+it('blocks full profile demotion before writing any Auth fields when projects remain', async () => {
+  mock.rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({
+    data: { period: { year: 2026, quarter: 4 }, assignments: [{ user_id: 'target', ...expectedImpact }] },
+  })
+  const result = await patch(req({
+    ...roleOnly, expectedRole: 'admin', action: 'update_profile', expectedEmail: 'prior@example.test',
+    expectedProfileVersion: '12000000-0000-4000-8000-000000000001', email: 'new@example.test', phone: '13000000000',
+  }))
+  expect(result.status).toBe(409)
+  expect((await result.json()).error).toMatch(/交接/)
+  expect(mock.updateUserById).not.toHaveBeenCalled()
+})
+
+it('requires exact release counts and a version before offboarding and handles a simultaneous reassignment', async () => {
+  for (const impact of [undefined, {}, { ...expectedImpact, review_version: '' }, { ...expectedImpact, stock_assignment_count: -1 }]) {
+    expect((await patch(req({ ...offboard, expectedImpact: impact }))).status).toBe(409)
+  }
+  expect(mock.rpc.mock.calls.some(([name]) => name === 'offboard_user_and_release_assignments_v1')).toBe(false)
+  mock.rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ error: { code: '40001' } })
+  expect((await patch(req(offboard))).status).toBe(409)
+  mock.rpc.mockResolvedValueOnce({ data: permissionFixture() }).mockResolvedValueOnce({ data: { stockCount: 6, futureCount: 2 } })
+  expect((await patch(req(offboard))).status).toBe(503)
+})
+
+it.each([undefined, '12000000-0000-4000-8000-000000000099'])(
+  'refuses an obsolete full form before editing Auth (revision %s)', async expectedProfileVersion => {
+    const res = await patch(req({
+      ...roleOnly, role: 'editor', action: 'update_profile', email: 'obsolete@example.test', phone: '13000000000',
+      expectedEmail: 'prior@example.test', expectedProfileVersion,
+    }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('刷新')
+    expect(mock.updateUserById).not.toHaveBeenCalled()
+    expect(mock.rpc).not.toHaveBeenCalledWith('admin_claim_user_profile_v1', expect.anything())
+  })
+
+const form = { ...roleOnly, role:'admin', expectedRole:'admin', action:'update_profile', phone:'13000000000',
+  email:'new@example.test', expectedEmail:'prior@example.test', expectedProfileVersion:'12000000-0000-4000-8000-000000000001' }
+const claimed = () => mock.rpc.mockResolvedValueOnce({ data:permissionFixture() })
+  .mockResolvedValueOnce({ data:'12000000-0000-4000-8000-000000000010' })
+
+it.each([{ data:false }, { data:null, error:{code:'UNAVAILABLE'} }])(
+  'leaves a committed or unconfirmed save untouched on a lost reply (%j)',async failure => {
+    claimed().mockRejectedValueOnce(new Error('lost reply'))
+    mock.cleanup.mockResolvedValueOnce(failure)
+    const res = await patch(req(form))
+    expect(res.status).toBe(503)
+    expect((await res.json()).error).toContain('核对')
+    expect(mock.cleanup.mock.calls.map(([args]) => args.p_release)).toEqual([false])
+    expect(mock.updateUserById).toHaveBeenCalledTimes(1)
+    expect(mock.getUserById).not.toHaveBeenCalled()
+  })
+
+it('compensates only the held email on conflict, before releasing the claim',async () => {
+  claimed().mockResolvedValueOnce({ error:{code:'40001'} })
+  expect((await patch(req(form))).status).toBe(409)
+  expect(mock.cleanup.mock.calls.map(([args]) => args.p_release)).toEqual([false,true])
+  expect(mock.updateUserById.mock.calls.map(([,args]) => args.email)).toEqual([form.email,form.expectedEmail])
+  expect(mock.updateUserById.mock.invocationCallOrder[1]).toBeLessThan(mock.cleanup.mock.invocationCallOrder[1])
+})
+
+it('does not overwrite a newer email or release a disputed claim',async () => {
+  claimed().mockResolvedValueOnce({error:{code:'40001'}})
+  mock.getUserById.mockResolvedValueOnce({ data:{user:{email:'later@example.test'}} })
+  expect((await patch(req(form))).status).toBe(503)
+  expect(mock.updateUserById).toHaveBeenCalledTimes(1)
+  expect(mock.cleanup.mock.calls.map(([args]) => args.p_release)).toEqual([false])
 })

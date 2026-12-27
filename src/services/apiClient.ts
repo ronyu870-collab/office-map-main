@@ -386,7 +386,7 @@ export async function getActiveNoticeContent(id: string, signal: AbortSignal): P
  */
 function handleSessionInvalid(errorMessage: string): void {
   // 清除 Supabase 认证令牌
-  supabase.auth.signOut().catch((err) => {
+  supabase.auth.signOut({ scope: 'local' }).catch((err) => {
     console.error("清除令牌失败:", err);
   });
 

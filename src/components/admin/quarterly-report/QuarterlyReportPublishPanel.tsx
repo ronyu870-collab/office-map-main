@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight } from 'lucide-react'
-import { Button } from '@/src/components/ui'
+import { Button, Dialog } from '@/src/components/ui'
+import { businessError } from '@/src/components/ui/businessError'
 import { evaluatePermission } from '@/src/lib/permissions'
 import {
   reportTextLimits,
@@ -11,19 +12,21 @@ import {
   type QuarterlyReportVisibility,
 } from '@/src/lib/quarterly-research/publicationTypes'
 import { usePermissionContext } from '@/src/lib/system-config/client'
-import { useAdminEditProtection } from '../AdminEditProtection'
+import { useAdminDirtyGuard, useAdminEditProtection } from '../AdminEditProtection'
+import { QuarterlyStatusBar, useQuarterQuery, useQuarterlySummary } from './ReviewWorkspace'
+import { snapshotLabel } from './model'
 import { authFetch } from '../adminRequest'
-import { send, useGuard, useRead } from '../buildings/model'
+import { send, useRead } from '../buildings/model'
 import s from './publicationPanel.module.css'
 
 const endpoint = '/api/admin/quarterly-reports'
 const choices = [
-  { value: 'draft', label: '草稿' },
   { value: 'admin_only', label: '仅管理员' },
   { value: 'all', label: '全员可见' },
 ] as const
 const acceptedCoverTypes = ['image/jpeg', 'image/png', 'image/webp']
 
+type Catalog = QuarterlyReportAdminPayload & { drafts: QuarterlyReportPublication[] }
 type ReportContent = Pick<QuarterlyReportPublication, 'title' | 'subtitle' | 'executiveSummary' | 'commentaryMarkdown'>
 type CoverChange = { url: string } | { file: File; previewUrl?: string }
 type Message = { text: string; error?: boolean }
@@ -31,11 +34,10 @@ type ReportPatch = Partial<ReportContent> & {
   quarterKey: string
   updatedAt: string
   coverImageUrl?: string | null
-  visibility?: QuarterlyReportVisibility
 }
 
-function readingHref(quarterKey: string, preview = false) {
-  return '/quarterly-research/v2?edition=' + encodeURIComponent(quarterKey) + (preview ? '&preview=1' : '')
+function readingHref(quarterKey: string) {
+  return '/quarterly-research/v2?edition=' + encodeURIComponent(quarterKey)
 }
 
 function safeCoverUrl(value: string) {
@@ -60,7 +62,7 @@ function CoverImage({ src, reload }: { src: string; reload?: () => Promise<unkno
     setRetrying(true)
     setRetryError('')
     try { await reload() }
-    catch (error) { setRetryError(error instanceof Error ? error.message : '未能读取封面。') }
+    catch (error) { setRetryError(businessError(error, '未能读取封面。')) }
     finally { setRetrying(false) }
   }
   if (failed) return <div className={s.coverFailure}>
@@ -83,16 +85,24 @@ function formFromReport(report: QuarterlyReportPublication): ReportContent {
   }
 }
 
-function ReportEditor({ report, disabled, onSave, reloadCover }: {
+function ReportEditor({ report, live, releaseUpdatedAt, disabled, sourceVerified, onSave, reloadCover }: {
   report: QuarterlyReportPublication
+  live?: QuarterlyReportPublication
+  releaseUpdatedAt: string | null
   disabled: boolean
-  onSave: (publication: QuarterlyReportPublication) => Promise<unknown>
+  sourceVerified: boolean
+  onSave: (type: 'drafts' | 'publications', saved: QuarterlyReportPublication | null) => Promise<unknown>
   reloadCover: () => Promise<unknown>
 }) {
   const [edits, setEdits] = useState<Partial<ReportContent>>({})
   const [coverChange, setCoverChange] = useState<CoverChange>()
   const [coverError, setCoverError] = useState('')
-  const [operation, setOperation] = useState<'content' | 'visibility'>()
+  const [operation, setOperation] = useState<'content' | 'preview' | 'visibility'>()
+  const [decision, setDecision] = useState<{ visibility: QuarterlyReportVisibility; releaseUpdatedAt: string | null }>()
+  const confirm = decision?.visibility
+  const setConfirm = (visibility?: QuarterlyReportVisibility) => setDecision(visibility ? { visibility, releaseUpdatedAt } : undefined)
+  const [preview, setPreview] = useState<ReactNode>()
+  const [checked, setChecked] = useState<string>()
   const [contentMessage, setContentMessage] = useState<Message>()
   const [scopeMessage, setScopeMessage] = useState<Message>()
   const running = useRef(false)
@@ -102,7 +112,10 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
   const contentDirty = Object.keys(edits).some(key => fields[key as keyof ReportContent] !== base[key as keyof ReportContent])
   const dirty = contentDirty || Boolean(coverChange)
   const busy = Boolean(operation)
-  useGuard(dirty, busy)
+  useAdminDirtyGuard(dirty || busy, '放弃尚未保存的季报草稿修改？', busy)
+  const canPublish = !disabled && !busy && !dirty && checked === report.updatedAt && sourceVerified
+  const canConfirm = decision?.releaseUpdatedAt === releaseUpdatedAt &&
+    (confirm === 'draft' ? Boolean(live) && !disabled && !busy : canPublish)
 
   const externalCover = report.coverKind === 'external' ? (report.coverImageUrl ?? '') : ''
   const file = coverChange && 'file' in coverChange ? coverChange.file : undefined
@@ -121,7 +134,7 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
 
   function changeCover(url: string) {
     if (fileInput.current) fileInput.current.value = ''
-    setCoverChange({ url })
+    setCoverChange(report.coverKind !== 'uploaded' && url === externalCover ? undefined : { url })
     setCoverError('')
     setContentMessage(undefined)
   }
@@ -138,61 +151,102 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
     setContentMessage(undefined)
   }
 
-  async function save(visibility?: QuarterlyReportVisibility) {
-    if (running.current || disabled) return
-    const patch: ReportPatch = { quarterKey: report.quarterKey, updatedAt: report.updatedAt }
-    if (visibility) {
-      patch.visibility = visibility
-      setScopeMessage(undefined)
-    } else {
-      const url = coverChange && 'url' in coverChange ? coverChange.url.trim() : undefined
-      if (url && !safeCoverUrl(url)) {
-        setCoverError('请输入以 https:// 开头的图片链接。')
-        return
-      }
-      Object.assign(patch, fields)
-      if (url !== undefined) patch.coverImageUrl = url || null
-      setContentMessage(undefined)
+  async function save() {
+    if (running.current || disabled || !dirty) return
+    const patch: ReportPatch = { quarterKey: report.quarterKey, updatedAt: report.updatedAt, ...fields }
+    const url = coverChange && 'url' in coverChange ? coverChange.url.trim() : undefined
+    if (url && !safeCoverUrl(url)) {
+      setCoverError('请输入以 https:// 开头的图片链接。')
+      return
     }
+    if (url !== undefined) patch.coverImageUrl = url || null
     let body: ReportPatch | FormData = patch
-    if (file && !visibility) {
+    if (file) {
       const multipart = new FormData()
       multipart.set('payload', JSON.stringify(patch))
       multipart.set('cover', file)
       body = multipart
     }
-
     running.current = true
-    setOperation(visibility ? 'visibility' : 'content')
+    setOperation('content')
+    setContentMessage(undefined)
+    setScopeMessage(undefined)
     try {
-      const { publication } = await send(endpoint, body) as { publication: QuarterlyReportPublication }
-      await onSave(publication)
-      if (visibility) {
-        setScopeMessage({ text: visibility === 'draft' ? '季报已下架并转为草稿。' : '季报可见范围已更新。' })
-      } else {
-        setEdits({})
-        setCoverChange(undefined)
-        setCoverError('')
-        if (fileInput.current) fileInput.current.value = ''
-        setContentMessage({ text: '内容已保存。' })
+      const { draft } = await send(endpoint, body) as { draft: QuarterlyReportPublication }
+      if (draft?.quarterKey !== report.quarterKey || draft.visibility !== 'draft' || !draft.updatedAt) {
+        throw new Error('草稿保存未确认，请重新读取后核对。')
       }
+      await onSave('drafts', draft)
+      setEdits({})
+      setChecked(undefined)
+      setCoverChange(undefined)
+      setCoverError('')
+      if (fileInput.current) fileInput.current.value = ''
+      setContentMessage({ text: live ? '已保存草稿，线上版本保持不变。' : '已保存草稿。' })
     } catch (error) {
-      const message = { text: error instanceof Error ? error.message : '未能保存，请重试。', error: true }
-      if (visibility) setScopeMessage(message)
-      else setContentMessage(message)
+      setContentMessage({ text: businessError(error, '未能保存，请重试。'), error: true })
     } finally {
       running.current = false
       setOperation(undefined)
     }
   }
 
+  async function openPreview() {
+    if (running.current || disabled || dirty) return
+    setContentMessage(undefined)
+    setScopeMessage(undefined)
+    running.current = true
+    setOperation('preview')
+    try {
+      const params = new URLSearchParams({ preview: report.quarterKey, updatedAt: report.updatedAt })
+      const [result, { PublishedQuarter }] = await Promise.all([
+        authFetch(endpoint + '?' + params, { cache: 'no-store' }),
+        import('@/src/app/quarterly-research/v2/components/PublishedQuarter'),
+      ])
+      if (result.updatedAt !== report.updatedAt || result.payload?.edition !== report.quarterKey || !result.payload.publication) {
+        throw new Error('草稿版本已变化，请重新读取。')
+      }
+      setPreview(<PublishedQuarter payload={result.payload} preview offline={false} />)
+    } catch (error) {
+      setContentMessage({ text: businessError(error, '未能预览，请重试。'), error: true })
+    } finally {
+      running.current = false
+      setOperation(undefined)
+    }
+  }
+
+  async function release() {
+    if (running.current || !confirm || !canConfirm) return
+    const withdraw = confirm === 'draft'
+    running.current = true
+    setOperation('visibility')
+    setScopeMessage(undefined)
+    try {
+      const { publication } = await send(endpoint, {
+        quarterKey: report.quarterKey, updatedAt: report.updatedAt, liveUpdatedAt: releaseUpdatedAt,
+        ...(withdraw ? { action: 'withdraw' } : { action: 'publish', visibility: confirm }),
+      }, 'POST') as { publication: QuarterlyReportPublication | null }
+      if (withdraw ? publication !== null : publication?.quarterKey !== report.quarterKey || publication.visibility !== confirm) {
+        throw new Error('未确认季报发布结果，请重新读取。')
+      }
+      await onSave('publications', publication)
+      setScopeMessage({ text: withdraw ? '已下架，草稿已保留。' : '季报已发布。' })
+    } catch (error) {
+      setScopeMessage({ text: businessError(error, '未能更新发布状态，请重试。'), error: true })
+    } finally {
+      running.current = false
+      setOperation(undefined)
+      setConfirm(undefined)
+    }
+  }
+
   return <article className={s.editor}>
     <div className={s.editorHeader}>
-      <h3>季报内容</h3>
+      <h3>管理员草稿</h3>
       {dirty ? <span className={s.pending}>有未保存的修改</span> :
-        <a className={s.link} href={readingHref(report.quarterKey, true)} target="_blank" rel="noreferrer">
-          预览季报 <ArrowUpRight size={16} aria-hidden="true" />
-        </a>}
+        <button type="button" className={s.link} disabled={disabled || busy} onClick={openPreview}>
+          {operation === 'preview' ? '正在读取…' : '预览草稿'}
+        </button>}
     </div>
     <form onSubmit={event => { event.preventDefault(); void save() }}>
       <fieldset disabled={disabled || busy} className={s.fields}>
@@ -217,7 +271,7 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
       </fieldset>
       <div className={s.save}>
         <Button type="submit" disabled={!dirty || !fields.title.trim() || disabled || busy}>
-          {operation === 'content' ? '正在保存…' : '保存内容'}
+          {operation === 'content' ? '正在保存…' : '保存草稿'}
         </Button>
         <Feedback message={contentMessage} />
       </div>
@@ -225,60 +279,102 @@ function ReportEditor({ report, disabled, onSave, reloadCover }: {
     <section className={s.visibility} aria-label="发布范围">
       <div>
         <h3>发布范围</h3>
-        {dirty ? <p>保存内容后可发布。</p> :
-          report.visibility !== 'draft' ? <p>选择草稿即可下架。</p> : null}
+        <p>{dirty ? '请先保存，再预览草稿。' : !sourceVerified ? '请先核对季度来源。'
+          : checked === report.updatedAt ? '本版草稿已核对，可选择发布范围。' : '请先预览并核对本版草稿。'}</p>
       </div>
-      <div className={s.choices}>
-        {choices.map(choice => <button key={choice.value} type="button" aria-pressed={report.visibility === choice.value}
-          disabled={disabled || busy || (dirty && choice.value !== 'draft')}
-          onClick={() => { if (choice.value !== report.visibility) void save(choice.value) }}>
+      <div className="flex flex-wrap gap-2">
+        {choices.map(choice => <Button key={choice.value} variant={choice.value === 'all' ? 'primary' : 'secondary'}
+          disabled={!canPublish} onClick={() => setConfirm(choice.value)}>
           {choice.label}
-        </button>)}
+        </Button>)}
+        {live && <Button variant="danger" disabled={disabled || busy} onClick={() => setConfirm('draft')}>下架季报</Button>}
       </div>
-      {operation === 'visibility' && <p role="status">正在更新发布范围…</p>}
       <Feedback message={scopeMessage} />
     </section>
+    {preview && <Dialog open presentation="fullscreen" title={report.quarterKey + ' · 仅管理员预览'}
+      onOpenChange={open => { if (!open) setPreview(undefined) }}
+      footer={<>
+        <Button variant="secondary" onClick={() => setPreview(undefined)}>返回编辑</Button>
+        <Button onClick={() => { setChecked(report.updatedAt); setPreview(undefined) }}>已核对草稿</Button>
+      </>}>
+      <div className="max-md:[&_nav]:flex-wrap max-md:[&_nav_a]:inline-flex max-md:[&_nav_a]:min-h-11 max-md:[&_nav_a]:items-center">
+        {preview}
+      </div>
+    </Dialog>}
+    {confirm && <Dialog open title={(confirm === 'draft' ? '下架' : '发布') + ' ' + report.quarterKey + ' 季报'}
+      dismissible={!busy} onOpenChange={open => { if (!open) setConfirm(undefined) }}
+      footer={<>
+        <Button variant="secondary" disabled={busy} onClick={() => setConfirm(undefined)}>取消</Button>
+        <Button variant={confirm === 'draft' ? 'danger' : 'primary'} disabled={!canConfirm} onClick={release}>
+          {busy ? '正在提交…' : confirm === 'draft' ? '确认下架' : '确认发布'}
+        </Button>
+      </>}>
+      {!busy && !canConfirm && <p className={s.error} role="alert">版本或来源正在核对，请返回检查最新状态。</p>}
+      {confirm === 'draft'
+        ? <p>下架《{live?.title}》后，读者将无法继续访问。管理员草稿和本页尚未保存的修改都会保留。</p>
+        : <p>将已核对的《{report.title}》（{snapshotLabel(report.updatedAt)} 保存）发布为
+          <strong>{confirm === 'all' ? '全员可见' : '仅管理员可见'}</strong>。
+          {live && '当前线上版本会被替换。'}</p>}
+    </Dialog>}
   </article>
 }
 
 export function QuarterlyReportPublishPanel({ initialQuarter }: { initialQuarter?: string | null }) {
   const allowed = evaluatePermission(usePermissionContext(), 'manage')
-  const read = useRead<QuarterlyReportAdminPayload>(allowed ? endpoint : null)
+  const read = useRead<Catalog>(allowed ? endpoint : null)
   const { requestNavigation } = useAdminEditProtection()
-  const [selection, setSelection] = useState<string>()
+  const { query, navigate } = useQuarterQuery()
   const [generating, setGenerating] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [message, setMessage] = useState<Message>()
   const generationLock = useRef(false)
-  useGuard(false, generating)
+  useAdminDirtyGuard(generating, undefined, generating)
 
   const data = read.data
   const available = new Set(data?.availableQuarters.map(entry => entry.quarterKey))
   const staticKeys = new Set(data?.staticEditions.map(entry => entry.quarterKey))
+  const preferred = (query.get('quarter') ?? initialQuarter)?.toUpperCase()
+  const selected = preferred && /^(20\d{2}|2100)Q[1-4]$/.test(preferred) ? preferred : ''
   const quarters = Array.from(new Set([
     ...Array.from(available).filter(quarter => !staticKeys.has(quarter)),
     ...(data?.publications ?? []).map(entry => entry.quarterKey),
+    ...(data?.drafts ?? []).map(entry => entry.quarterKey),
+    ...(selected ? [selected] : []),
   ])).sort().reverse()
-  const preferred = selection ?? initialQuarter
-  const staticEdition = data?.staticEditions.find(entry => entry.quarterKey === preferred)
-  const quarter = (preferred && (quarters.includes(preferred) || staticEdition) ? preferred : quarters[0]) ?? ''
-  const publication = data?.publications.find(entry => entry.quarterKey === quarter)
-  const canGenerate = available.has(quarter) && !staticKeys.has(quarter) && (!publication || publication.visibility === 'draft')
+  const quarter = selected || quarters[0] || ''
+  const staticEdition = data?.staticEditions.find(entry => entry.quarterKey === quarter)
+  const draft = data?.drafts?.find(entry => entry.quarterKey === quarter)
+  const live = data?.publications.find(entry => entry.quarterKey === quarter)
+  const summary = useQuarterlySummary(quarter, [draft?.updatedAt, live?.updatedAt].join('/'), allowed && !!data)
+  const status = summary.data
+  const mismatched = status && !staticEdition && (status.live?.updatedAt !== live?.updatedAt || status.draft?.updatedAt !== draft?.updatedAt)
+  // Older locked quarters can predate whole-quarter snapshots. The server excludes rollbacks.
+  const hasSource = Boolean(status && !status.rolledBack && available.has(quarter) && status.lockedCount > 0)
+  const canGenerate = Boolean(hasSource && !mismatched && !staticEdition && !read.error)
 
-  function savePublication(saved: QuarterlyReportPublication) {
+  function savePublication(type: 'drafts' | 'publications', saved: QuarterlyReportPublication | null) {
     return read.mutate(current => current ? {
       ...current,
-      publications: [saved, ...current.publications.filter(entry => entry.quarterKey !== saved.quarterKey)],
+      [type]: [...(saved ? [saved] : []), ...current[type].filter(entry => entry.quarterKey !== quarter)],
     } : current, { revalidate: false })
   }
 
+  function reload() {
+    void requestNavigation(() => {
+      setMessage(undefined)
+      setGeneration(value => value + 1)
+      void read.mutate()
+      summary.reload()
+    })
+  }
+
   async function reloadCover(report: QuarterlyReportPublication) {
-    const fresh = await authFetch(endpoint) as QuarterlyReportAdminPayload
-    const next = fresh.publications.find(entry => entry.id === report.id)
+    const fresh = await authFetch(endpoint) as Catalog
+    const next = fresh.drafts.find(entry => entry.id === report.id)
     if (!next || next.updatedAt !== report.updatedAt) throw new Error('季报已更新，请重新打开后核对。')
     return read.mutate(current => current ? {
       ...current,
-      publications: current.publications.map(entry => entry.id === report.id && entry.updatedAt === report.updatedAt
+      drafts: current.drafts.map(entry => entry.id === report.id && entry.updatedAt === report.updatedAt
         ? { ...entry, coverImageUrl: next.coverImageUrl } : entry),
     } : current, { revalidate: false })
   }
@@ -289,56 +385,69 @@ export function QuarterlyReportPublishPanel({ initialQuarter }: { initialQuarter
     setGenerating(true)
     setMessage(undefined)
     try {
-      const { publication: generated } = await send(endpoint, { action: 'generate_draft', quarterKey: quarter }, 'POST') as {
-        publication: QuarterlyReportPublication
+      const { draft: generated } = await send(endpoint, { action: 'generate_draft', quarterKey: quarter,
+        updatedAt: draft?.updatedAt }, 'POST') as { draft: QuarterlyReportPublication }
+      if (generated?.quarterKey !== quarter || generated.visibility !== 'draft' || !generated.updatedAt) {
+        throw new Error('草稿生成未确认，请重新读取后核对。')
       }
-      if (publication) setGeneration(current => current + 1)
-      await savePublication(generated)
-      setMessage({ text: publication ? '草稿的季度数据已更新。' : '季报草稿已生成。' })
+      if (draft) setGeneration(current => current + 1)
+      await savePublication('drafts', generated)
+      setMessage({ text: draft ? '草稿的季度数据已更新。' : '季报草稿已生成。' })
     } catch (error) {
-      setMessage({ text: error instanceof Error ? error.message : '未能生成草稿，请重试。', error: true })
+      setMessage({ text: businessError(error, '未能生成草稿，请重试。'), error: true })
     } finally {
       generationLock.current = false
       setGenerating(false)
     }
   }
 
-  return <div className={s.workspace}>
+  return <div className={`${s.workspace} max-md:[&_:is(button,a,summary)]:min-h-11!`}>
     <div className={s.content}>
-      <header className={s.header}>
-        <h2>季度研究报告</h2>
-        <p>根据已发布的季度数据生成。</p>
-      </header>
       {!allowed ? <p>此栏目由管理员管理。</p> : read.error && !data ?
         <div className={s.loading}>
           <p role="alert" className={s.error}>未能读取季报列表，请重试。</p>
           <Button variant="secondary" onClick={() => void requestNavigation(() => { void read.mutate() })}>重试</Button>
         </div> : !data ? <p role="status">正在读取季报…</p> : <>
-          {quarters.length || staticEdition ? <>
+          {quarters.length ? <>
             <section className={s.source} aria-label="选择季度">
               <div className={s.sourceActions}>
                 <label>报告季度
                   <select value={quarter} disabled={generating} onChange={event => {
                     const value = event.target.value
-                    void requestNavigation(() => { setSelection(value); setMessage(undefined) })
+                    void requestNavigation(() => {
+                      navigate({ section: 'buildings-materials', tab: 'quarterly-reports', quarter: value })
+                      setMessage(undefined)
+                    })
                   }}>
-                    {staticEdition && <option value={staticEdition.quarterKey}>{staticEdition.quarterKey.replace('Q', ' Q')}</option>}
                     {quarters.map(option => <option key={option} value={option}>{option.replace('Q', ' Q')}</option>)}
                   </select>
                 </label>
                 {staticEdition ?
                   <a className={s.link} href={readingHref(staticEdition.quarterKey)} target="_blank" rel="noreferrer">
                     查看往期季报 <ArrowUpRight size={16} aria-hidden="true" />
-                  </a> : <Button variant={publication ? 'secondary' : 'primary'} disabled={!canGenerate || generating}
+                  </a> : <Button variant={draft ? 'secondary' : 'primary'} disabled={!canGenerate || generating}
                     onClick={() => void requestNavigation(() => { void generate() })}>
-                    {generating ? '正在生成…' : publication ? '刷新季度数据' : '生成季报草稿'}
+                    {generating ? '正在生成…' : draft ? '刷新季度数据' : '生成季报草稿'}
                   </Button>}
+                <Button variant="secondary" disabled={generating || read.isValidating} onClick={reload}>重新读取</Button>
+                {live && <a className={s.link} href={readingHref(quarter)} target="_blank" rel="noreferrer">
+                  查看线上版 <ArrowUpRight size={16} aria-hidden="true" />
+                </a>}
               </div>
-              {publication && publication.visibility !== 'draft' && <p>下架后可以刷新季度数据。</p>}
+              <QuarterlyStatusBar {...summary} editor />
+              {read.error || mismatched ? <p className={s.error} role="alert">版本可能已更新，请重新读取后核对。</p> :
+                !staticEdition && status && !hasSource ? <p>本季暂无可用数据，请先到
+                  <a href={'/admin?section=submissions&tab=review&quarter=' + quarter} className={s.link}>填报管理发布地图数据</a>。</p> :
+                !staticEdition && status && !status.fullSnapshotId ? <p>本季使用历史锁定数据，暂无整季快照。</p> :
+                draft && live && status?.draft && <p>管理员草稿来源 · {status.draft.sourceSnapshotAt
+                  ? snapshotLabel(status.draft.sourceSnapshotAt) : '历史锁定数据'}。保存草稿不会改变线上内容。</p>}
               <Feedback message={message} />
             </section>
-            {publication && <ReportEditor key={publication.id + ':' + generation} report={publication} disabled={generating}
-              onSave={savePublication} reloadCover={() => reloadCover(publication)} />}
+            {draft && !staticEdition && <ReportEditor key={quarter + ':' + generation} report={draft} live={live}
+              disabled={generating || read.isValidating || Boolean(read.error || mismatched)}
+              releaseUpdatedAt={status?.releaseUpdatedAt ?? live?.updatedAt ?? null}
+              sourceVerified={Boolean(hasSource && status?.draft && !status.draft.sourceChanged)}
+              onSave={savePublication} reloadCover={() => reloadCover(draft)} />}
           </> : <p className={s.empty}>暂无可生成季报的季度。请先到填报管理发布季度数据。</p>}
           {data.staticEditions.length > 0 && <details className={s.archive}>
             <summary>往期季报<span> · 只读</span></summary>

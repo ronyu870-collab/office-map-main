@@ -285,7 +285,7 @@ export function fixture() {
       select: (columns: string) => { where.columns = columns; return chain; }, order: () => chain, limit: () => chain,
       eq: (key: string, value: string) => { where[key] = value; return chain; },
       in: (key: string, values: string[]) => { where[key] = values; return chain; },
-      maybeSingle: async () => ({ data: { role: 'admin' }, error: null }),
+      maybeSingle: async () => ({ data: { role: 'admin', session_id: sessionId, is_offboarded: false }, error: null }),
       abortSignal: async () => ({ error: null, data: table === 'lease_transactions_read_v1'
         ? leaseMetadata.filter(row => row.record_source === where.record_source && (where.source_record_id as string[]).includes(row.source_record_id))
           .map(row => Object.fromEntries(Object.entries(row).filter(([name]) => String(where.columns).split(',').includes(name))))

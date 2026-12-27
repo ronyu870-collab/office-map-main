@@ -88,7 +88,7 @@ export interface ConversationStore {
 
 /** Existing service-only private storage, isolated by namespace and authenticated
  * encryption. Immutable per-turn objects give cross-worker compare-and-insert. */
-export function privateConversationStore(client: SupabaseClient, actor: VerifiedQueryIdentity, encryptionKey?: Uint8Array): ConversationStore {
+export function privateConversationStore(client: SupabaseClient, actor: VerifiedQueryIdentity, encryptionKey?: Uint8Array, readOnly = false): ConversationStore {
   const root = `colliers-ai-v2/current/${actor.actorId}/${actor.effectiveUserId}`;
   const indexPath = `${root}/index.json`;
   const storage = client.storage.from('pitch-studio-private');
@@ -100,6 +100,7 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
   const path = (id: string) => `${root}/${z.uuid().parse(id)}`;
   const rootDeletionName = (id: string) => `deleted-${id}.json`;
   async function write(pathname: string, value: unknown, onUploadStart?: () => void, upsert = false) {
+    if (readOnly) throw new ColliersError('FORBIDDEN');
     const plain = Buffer.from(JSON.stringify(value), 'utf8');
     if (plain.length > MAX_UNCOMPRESSED_OBJECT) throw new ColliersError('LIMIT_REACHED');
     const compressed = gzipSync(plain);
@@ -173,6 +174,7 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
     return { title, titleVersion: version, titleUpdatedAt: new Date(Number(version.slice(0, 13))).toISOString() };
   }
   const removeFiles = async (paths: string[]) => {
+    if (readOnly) throw new ColliersError('FORBIDDEN');
     if (!paths.length) return;
     const { error } = await storage.remove(paths);
     if (error) throw new ColliersError('SERVICE_UNAVAILABLE');
@@ -263,7 +265,7 @@ export function privateConversationStore(client: SupabaseClient, actor: Verified
       return withAccountIndex(root, async () => {
         const [cached, entries] = await Promise.all([readIndex(), list(root)]);
         const { index, changed } = await reconcileIndex(cached, entries);
-        if (changed) await writeIndex(index).catch(() => undefined);
+        if (changed && !readOnly) await writeIndex(index).catch(() => undefined);
         return index.conversations.map(({ id, createdAt, title }) => ({ id, createdAt, title }));
       });
     },

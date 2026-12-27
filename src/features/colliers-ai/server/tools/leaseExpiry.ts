@@ -13,7 +13,7 @@ import type { SourceRef } from '@/src/lib/business-core/queries/contracts';
 import { Decimal } from '@/src/lib/business-core/queries/decimal';
 import type { ResultCell, ResultTable } from '@/src/lib/business-core/queries/result';
 import { chinaToday } from '@/src/lib/leaseExpiry/contracts';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
+import { hasHistoryHeaders, isHistoryReader } from '../historyReader';
 import { readDigest, requireCatalog } from './project';
 import { asNumber, exactValue, numberCell, textCell } from './quarterlyAnalysis';
 import type { toolSchemas } from './schemas';
@@ -156,7 +156,7 @@ function aggregateLeads(leads: Lead[], resultId: string, input: Input, sampleBou
 }
 
 export async function readLeaseExpiryLeads(context: BusinessQueryContext, input: Input) {
-  if (context.request.headers.has(IMPERSONATION_REQUEST_HEADER))
+  if (hasHistoryHeaders(context.request) && !isHistoryReader(context.client))
     throw new Error('QUERY_DENIED');
   const { actor, authority } = await requireCatalog(context);
   const permissions = authority.permissions;

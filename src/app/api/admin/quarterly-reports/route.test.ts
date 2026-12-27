@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isProjectedFixture, simulationFixture, simulatedEmployee, withProjectionFixture, type ClientFixtureOptions } from '@/src/lib/permissions/testing';
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import type { QuarterlyFlagshipPayload } from '@/src/lib/quarterly-research/flagshipTypes';
 import type { QuarterlyReportAdminPayload, QuarterlyReportPublication } from '@/src/lib/quarterly-research/publicationTypes';
@@ -31,6 +32,7 @@ type Row = Record<string, unknown>;
 type Role = 'admin' | 'editor' | 'viewer';
 
 class PublicationQuery {
+  constructor(private readonly rows: Row[]) {}
   pending?: { kind: 'insert' | 'update'; values: Row };
   filters: Array<(item: Row) => boolean> = [];
   withPreviousIntro = false;
@@ -56,10 +58,10 @@ class PublicationQuery {
     return this;
   }
   async order() {
-    return { data: publications.filter(row => this.filters.every(matches => matches(row))), error: null };
+    return { data: this.rows.filter(row => this.filters.every(matches => matches(row))), error: null };
   }
   async maybeSingle() {
-    const found = publications.find(row => this.filters.every(matches => matches(row)));
+    const found = this.rows.find(row => this.filters.every(matches => matches(row)));
     if (!this.pending) {
       const snapshot = found?.snapshot_payload as { intro?: string } | undefined;
       const data = found && this.withPreviousIntro ? { ...found, previous_intro: snapshot?.intro ?? null } : found ?? null;
@@ -67,13 +69,8 @@ class PublicationQuery {
     }
     const { kind, values } = this.pending;
     if (kind === 'update' && !found) return { data: null, error: null };
-    const target = values.visibility;
-    const current = found?.visibility;
-    const draftSource = found?.snapshot_payload as { sourceVersion?: string } | undefined;
-    if ((target === 'all' || target === 'admin_only') && (current === 'draft' || (target === 'all' && current === 'admin_only'))
-      && (!source || source.sourceSnapshotId !== found?.source_snapshot_id || source.sourceFingerprint !== draftSource?.sourceVersion)) {
-      return { data: null, error: { code: 'P0001', message: 'QUARTERLY_RESEARCH_SOURCE_CHANGED' } };
-    }
+    expect(this.rows).toBe(drafts);
+    expect(values).not.toHaveProperty('visibility');
     const saved: Row = {
       id: '1e6eeaf8-65e7-4c07-a39f-9e1827285e2c',
       subtitle: '', executive_summary: '', commentary_markdown: '',
@@ -83,13 +80,14 @@ class PublicationQuery {
       updated_at: new Date(1700000000000 + tick++).toISOString(),
     };
     saved.published_at = saved.visibility === 'draft' ? null : saved.updated_at;
-    if (found) publications.splice(publications.indexOf(found), 1, saved);
-    else publications.push(saved);
+    if (found) this.rows.splice(this.rows.indexOf(found), 1, saved);
+    else this.rows.push(saved);
     return { data: saved, error: null };
   }
 }
 
 let publications: Row[];
+let drafts: Row[];
 let tick: number;
 let source: typeof fixture | null;
 const storage = {
@@ -99,11 +97,11 @@ const storage = {
 };
 
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: (_url: string, _key: string, options?: { accessToken?: () => Promise<string> }) => ({
+  createClient: (_url: string, _key: string, options?: ClientFixtureOptions) => ({
     auth: { getUser: async (role: string) => ({ data: { user: { id: role, app_metadata: {} } }, error: null }) },
     storage: { from: () => storage },
-    rpc: async (name: string) => {
-      const role = await options?.accessToken?.() as Role | undefined;
+    rpc: withProjectionFixture(options, async (name: string, params: Row) => {
+      const role = isProjectedFixture(options) ? 'editor' : await options?.accessToken?.() as Role | undefined;
       if (name === 'unified_permission_context') {
         return {
           data: role ? {
@@ -120,15 +118,35 @@ vi.mock('@supabase/supabase-js', () => ({
           error: null,
         };
         case 'quarterly_research_source_v1': return { data: source, error: null };
+        case 'release_quarterly_research_v1': {
+          const current = drafts.find(d => d.quarter_key === params.p_quarter_key);
+          const live = publications.find(row => row.quarter_key === params.p_quarter_key);
+          const revision = live?.updated_at ?? null;
+          if (!current || current.updated_at !== params.p_draft_updated_at || revision !== params.p_live_updated_at) {
+            return { data: null, error: { code: '40001', message: 'REPORT_CHANGED' } };
+          }
+          const withdraw = params.p_visibility === 'draft';
+          const payload = current.snapshot_payload as { sourceVersion?: string };
+          if (!withdraw && (!source || source.sourceSnapshotId !== current.source_snapshot_id
+            || source.sourceFingerprint !== payload.sourceVersion)) {
+            return { data: null, error: { code: 'P0001', message: 'QUARTERLY_RESEARCH_SOURCE_CHANGED' } };
+          }
+          const stamp = new Date(1700000000000 + tick++).toISOString();
+          const saved = { ...(withdraw ? live : current), visibility: params.p_visibility, updated_at: stamp,
+            published_at: withdraw ? null : stamp };
+          publications = [saved];
+          return { data: saved, error: null };
+        }
         default: throw new Error('Unexpected RPC: ' + name);
       }
-    },
+    }),
     from: (table: string) => {
-      if (table === 'quarterly_research_publications') return new PublicationQuery();
+      if (table === 'quarterly_research_publications') return new PublicationQuery(publications);
+      if (table === 'quarterly_research_drafts') return new PublicationQuery(drafts);
       if (table === 'site_system_config') return { select: async () => ({ data: [], error: null }) };
       if (table === 'user_roles') {
         return { select: () => ({ eq: (_: string, role: string) => ({ maybeSingle: async () => ({
-          data: { user_id: role, role, session_id: 'active' }, error: null,
+          data: { user_id: role, role: role === simulatedEmployee ? 'editor' : role, session_id: 'active' }, error: null,
         }) }) }) };
       }
       return { select: () => ({ in: () => ({ eq: () => ({ order: () => ({
@@ -147,24 +165,42 @@ function manage(method: string, body?: unknown, role: Role = 'admin', impersonat
   });
 }
 
-function read(role: Role = 'admin', edition = quarter, preview = false, target?: Role) {
+function read(role: Role = 'admin', edition = quarter, preview = false, target?: 'editor') {
   const params = new URLSearchParams({ edition });
   if (preview) params.set('preview', '1');
   const headers = new Headers({ Authorization: 'Bearer ' + role });
-  if (target) headers.set('X-Colliers-Impersonate-User', target);
+  if (target) for (const [key, value] of Object.entries(simulationFixture)) headers.set(key, value);
   return new NextRequest('https://synthetic.invalid/api/quarterly-research/v2?' + params, { headers });
 }
 
 const extract = async (result: Response): Promise<QuarterlyReportPublication> => {
   expect(result.status).toBe(200);
-  return (await result.json()).publication;
+  return (await result.json()).draft;
 };
-const draft = async () => extract(await POST(manage('POST', { action: 'generate_draft', quarterKey: quarter })));
+const draft = async () => extract(await POST(manage('POST', {
+  action: 'generate_draft', quarterKey: quarter, updatedAt: drafts[0]?.updated_at,
+})));
+const previewDraft = (updatedAt: string, role: Role = 'admin') => {
+  const request = manage('GET', undefined, role);
+  return GET(new Request(request.url + '?' + new URLSearchParams({ preview: quarter, updatedAt }), { headers: request.headers }));
+};
+const release = (draft: QuarterlyReportPublication, visibility: 'all' | 'admin_only' | 'draft',
+  liveUpdatedAt = publications[0]?.updated_at ?? null) =>
+  POST(manage('POST', {
+    action: visibility === 'draft' ? 'withdraw' : 'publish', quarterKey: quarter,
+    updatedAt: draft.updatedAt, liveUpdatedAt, ...(visibility !== 'draft' ? { visibility } : {}),
+  }));
+async function publish(draft: QuarterlyReportPublication, visibility: 'all' | 'admin_only' = 'all') {
+  const res = await release(draft, visibility);
+  expect(res.status).toBe(200);
+  return (await res.json()).publication as QuarterlyReportPublication;
+}
 const edit = async (publication: QuarterlyReportPublication, fields: Row) =>
   extract(await PATCH(manage('PATCH', { quarterKey: quarter, updatedAt: publication.updatedAt, ...fields })));
 
 beforeEach(() => {
   publications = [];
+  drafts = [];
   tick = 0;
   source = structuredClone(fixture);
   vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL', 'https://synthetic.invalid');
@@ -182,19 +218,22 @@ describe('quarterly report publishing', () => {
   it('generates weighted metrics, edits content, changes visibility, and withdraws the new edition', async () => {
     const generated = await draft();
     expect(generated.visibility).toBe('draft');
-    expect(publications[0].source_snapshot_id).toBe(snapshotId);
-    expect((publications[0].snapshot_payload as QuarterlyFlagshipPayload<ResearchEditionId>).sourceVersion)
+    expect(publications).toHaveLength(0);
+    expect(drafts[0].source_snapshot_id).toBe(snapshotId);
+    expect((drafts[0].snapshot_payload as QuarterlyFlagshipPayload<ResearchEditionId>).sourceVersion)
       .toBe(fixture.sourceFingerprint);
     const list = await GET(manage('GET'));
-    const catalog: QuarterlyReportAdminPayload = await list.json();
+    const catalog: QuarterlyReportAdminPayload & { drafts: QuarterlyReportPublication[] } = await list.json();
     expect(catalog.availableQuarters.map(item => item.quarterKey)).toEqual([quarter]);
     expect(catalog.staticEditions.map(item => item.quarterKey)).toEqual(['2026Q3', '2026Q2']);
-    expect(catalog.publications.map(item => item.quarterKey)).toEqual([quarter]);
+    expect(catalog.publications).toEqual([]);
+    expect(catalog.drafts.map(item => item.quarterKey)).toEqual([quarter]);
     expect((await readQuarter(read())).status).toBe(404);
     expect((await checkQuarter(read())).status).toBe(404);
     expect((await checkQuarter(read('editor', quarter, true))).status).toBe(403);
 
-    const preview = await readQuarter(read('admin', quarter, true));
+    expect((await previewDraft(generated.updatedAt, 'viewer')).status).toBe(403);
+    const preview = await previewDraft(generated.updatedAt);
     expect(preview.status).toBe(200);
     const { payload }: { payload: QuarterlyFlagshipPayload<ResearchEditionId> } = await preview.json();
     expect(payload.citySummary).toMatchObject({
@@ -211,15 +250,19 @@ describe('quarterly report publishing', () => {
     const edited = await edit(generated, {
       title: '北京写字楼市场观察', subtitle: '租赁市场', executiveSummary: '全市租金较上季增加。',
       commentaryMarkdown: '## 商圈观察\n\n- 关注租赁需求。', coverImageUrl: 'https://covers.synthetic.invalid/q4.webp',
-      visibility: 'admin_only',
     });
     expect(edited.coverKind).toBe('external');
-    expect(edited.publishedAt).toBeTruthy();
+    expect(edited.publishedAt).toBeNull();
+    expect((await previewDraft(generated.updatedAt)).status).toBe(409);
+    expect((await checkQuarter(read())).status).toBe(404);
+    const internal = await publish(edited, 'admin_only');
+    expect(internal.publishedAt).toBeTruthy();
     expect((await checkQuarter(read())).status).toBe(204);
     expect((await checkQuarter(read('viewer'))).status).toBe(404);
     expect((await checkQuarter(read('admin', quarter, false, 'editor'))).status).toBe(404);
 
-    const published = await edit(edited, { visibility: 'all' });
+    const published = await publish(edited);
+    expect((await release(edited, 'draft', internal.updatedAt)).status).toBe(409);
     for (const role of ['viewer', 'editor', 'admin'] as const) {
       const result = await readQuarter(read(role));
       expect(result.status).toBe(200);
@@ -232,12 +275,18 @@ describe('quarterly report publishing', () => {
       });
     }
     expect((await POST(manage('POST', { action: 'generate_draft', quarterKey: quarter }))).status).toBe(409);
-    const withdrawn = await edit(published, { visibility: 'draft' });
-    expect(withdrawn.publishedAt).toBeNull();
+    const refreshed = await draft();
+    const revision = await edit(refreshed, { title: '尚未发布的独立修订' });
+    expect((await previewDraft(revision.updatedAt)).status).toBe(200);
+    expect((await (await readQuarter(read('viewer'))).json()).payload.title).toBe(published.title);
+    expect((await release(edited, 'all')).status).toBe(409);
+    const withdrawn = await release(revision, 'draft');
+    expect(await withdrawn.json()).toEqual({ publication: null });
+    expect((await release(revision, 'all', null)).status).toBe(409);
     expect((await checkQuarter(read('viewer'))).status).toBe(404);
     expect((await readQuarter(read())).status).toBe(404);
-    expect((await readQuarter(read('admin', quarter, true))).status).toBe(200);
-    expect((await draft()).title).toBe(edited.title);
+    expect((await previewDraft(revision.updatedAt)).status).toBe(200);
+    expect((await draft()).title).toBe(revision.title);
   });
 
   it('refreshes the generated summary alongside the numbers and preserves editorial replacements', async () => {
@@ -251,34 +300,31 @@ describe('quarterly report publishing', () => {
     const again = await draft();
     expect(again.executiveSummary).toBe('北京办公租赁需求仍在调整。');
     expect(again.commentaryMarkdown).toBe('继续观察空置变化。');
-    const preview = await readQuarter(read('admin', quarter, true));
+    const preview = await previewDraft(again.updatedAt);
     expect((await preview.json()).payload.citySummary.rent).toBe(225);
   });
 
   it('asks for a refreshed source before expanding visibility after a new release', async () => {
     const generated = await draft();
     source = null;
-    const change = (publication: QuarterlyReportPublication, visibility: string) => PATCH(manage('PATCH', {
-      quarterKey: quarter, updatedAt: publication.updatedAt, visibility,
-    }));
-    const failed = await change(generated, 'admin_only');
+    const failed = await release(generated, 'admin_only');
     expect(failed.status).toBe(409);
-    expect((await failed.json()).error).toContain('刷新报告数据');
-    expect(publications[0].visibility).toBe('draft');
+    expect((await failed.json()).error).toContain('刷新季度数据');
+    expect(publications).toHaveLength(0);
 
     source = { ...fixture, sourceSnapshotId: 'd056eff6-932b-4943-8bd3-c344f292efcb' };
     const refreshed = await draft();
-    const internal = await extract(await change(refreshed, 'admin_only'));
+    await publish(refreshed, 'admin_only');
     source = fixture;
-    expect((await change(internal, 'all')).status).toBe(409);
-    expect((await extract(await change(internal, 'draft'))).visibility).toBe('draft');
+    expect((await release(refreshed, 'all')).status).toBe(409);
+    expect((await release(refreshed, 'draft')).status).toBe(200);
 
     const withoutPrior = { ...fixture, sourceFingerprint: 'b'.repeat(64), previous: [] };
     const beforeRollback = await draft();
     source = withoutPrior;
-    expect((await change(beforeRollback, 'all')).status).toBe(409);
+    expect((await release(beforeRollback, 'all')).status).toBe(409);
     const withoutComparison = await draft();
-    const published = await extract(await change(withoutComparison, 'all'));
+    const published = await publish(withoutComparison);
     expect(published.visibility).toBe('all');
     const report = await readQuarter(read('viewer'));
     expect((await report.json()).payload.citySummary).toMatchObject({ priorRent: null, priorVacancy: null, rentQoqReported: '—' });
@@ -312,15 +358,35 @@ describe('quarterly report publishing', () => {
     storage.createSignedUrl.mockClear();
     expect((await readQuarter(read('viewer'))).status).toBe(404);
     expect(storage.createSignedUrl).not.toHaveBeenCalled();
-    const visible = await edit(withCover, { visibility: 'all' });
+    const visible = await publish(withCover);
     const forViewer = await readQuarter(read('viewer'));
     expect((await forViewer.json()).payload.publication.coverImageUrl).toBe(withCover.coverImageUrl);
 
-    await edit(visible, { visibility: 'draft' });
+    const replaced = await edit(withCover, { coverImageUrl: 'https://example.invalid/new.jpg' });
+    expect(storage.remove).not.toHaveBeenCalled();
+    expect((await (await readQuarter(read('viewer'))).json()).payload.publication.coverImageUrl).toBe(visible.coverImageUrl);
+    expect((await release(replaced, 'draft')).status).toBe(200);
     storage.createSignedUrl.mockClear();
     expect((await checkQuarter(read('viewer'))).status).toBe(404);
     expect((await readQuarter(read('viewer'))).status).toBe(404);
     expect(storage.createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('rejects combined edits and release requests and requires the current live version on withdrawal', async () => {
+    const generated = await draft();
+    const fields = { quarterKey: quarter, updatedAt: generated.updatedAt, title: '不应写入', visibility: 'all' };
+    expect((await PATCH(manage('PATCH', fields))).status).toBe(400);
+    expect((await POST(manage('POST', { ...fields, action: 'publish', liveUpdatedAt: null }))).status).toBe(400);
+    expect((await release(generated, 'draft', null)).status).toBe(400);
+    expect(publications).toHaveLength(0);
+    expect(drafts[0].title).toBe(generated.title);
+    const first = await publish(generated);
+    const changed = await edit(generated, { title: '正式修订' });
+    expect((await (await readQuarter(read('viewer'))).json()).payload.title).toBe(first.title);
+    expect((await (await previewDraft(changed.updatedAt)).json()).payload.title).toBe('正式修订');
+    const next = await publish(changed);
+    expect(next.updatedAt).not.toBe(first.updatedAt);
+    expect((await (await readQuarter(read('viewer'))).json()).payload.title).toBe('正式修订');
   });
 
   it('denies non-managers, protects static editions, and rejects a quarter without published data', async () => {

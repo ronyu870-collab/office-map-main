@@ -96,5 +96,6 @@
 }
 .workspace [data-actions] > a,.workspace [data-actions] > button {background:transparent;border-color:transparent;box-shadow:none}
 .workspace [data-actions] > :is(a,button):hover {background:#e7efef}
+.workspace [data-actions] [aria-haspopup="menu"] {white-space:nowrap}
 .workspace [aria-label="填报进度总览"] {border:0;border-radius:14px}
 .workspace [aria-label="填报进度总览"] button[aria-pressed=true] {background:#d7e9e6;color:#104d49}

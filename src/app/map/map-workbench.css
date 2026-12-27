@@ -198,7 +198,7 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
 }
 
 /* Map workspace: the header and tools use page space, the SDK owns only the remaining canvas. */
-.map-workbench { height: var(--map-viewport-height, 100dvh); font: 400 14px/1.5 Arial,"PingFang SC","Microsoft YaHei",system-ui,sans-serif; color: var(--cd-color-text-primary); }
+.map-workbench { height: calc(var(--map-viewport-height, 100dvh) - var(--simulation-height, 0px)); font: 400 14px/1.5 Arial,"PingFang SC","Microsoft YaHei",system-ui,sans-serif; color: var(--cd-color-text-primary); }
 .map-workbench-page { background: var(--cd-color-workspace); }
 .map-workbench button, .map-workbench summary { touch-action: manipulation; }
 .map-workbench button:focus-visible, .map-workbench summary:focus-visible, .map-workbench a:focus-visible, .map-workbench select:focus-visible { outline: 2px solid var(--cd-color-brand); outline-offset: -2px; }
@@ -565,7 +565,7 @@ body:has(#map-container) #map-container [data-building-id][style*="width:26px"]:
 /* Keep live metrics directly visible. In very short windows the tools own a
    scroll area, so the map and explicit reading state retain usable height. */
 .map-workbench-tools { display: contents; }
-.map-workbench[data-short-viewport] .map-workbench-tools { display: block; position: relative; z-index: 500; flex-shrink: 0; max-height: max(96px,calc(var(--map-viewport-height) - 176px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.map-workbench[data-short-viewport] .map-workbench-tools { display: block; position: relative; z-index: 500; flex-shrink: 0; max-height: max(96px,calc(var(--map-viewport-height) - var(--simulation-height, 0px) - 176px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .map-workbench[data-short-viewport] .map-page-header { min-height: 48px; padding-block: 2px; }
 .map-workbench[data-short-viewport] .map-page-header h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .map-workbench[data-short-viewport] .map-workspace-toolbar { padding-block: 4px; row-gap: 4px; }

@@ -1,6 +1,6 @@
 'use client';
 import { MAX_PITCH_BUILDINGS, PitchHandoffLink, usePitchHandoffEnabled } from '@/src/components/pitch-shared/PitchHandoffLink';
-import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 
 import * as React from 'react';
@@ -67,7 +67,8 @@ export default function FloatingBuildingList({ buildings, active = true, display
   const hiddenSelection = selectedComparisonBuildings.filter(building => !resultKeys.has(comparisonKey(building)));
   const stockSelection = selectedComparisonBuildings.filter(building => building._dataType !== 'future');
   const comparisonTarget = stockSelection.find(isCurrent) ?? stockSelection[0];
-  const sendToPitch = pitchEnabled && !isDemo && !getImpersonationTargetUserId() && selectedComparisonBuildings.length > 0;
+  const readOnly = isImpersonationReadOnly();
+  const sendToPitch = pitchEnabled && !isDemo && !readOnly && selectedComparisonBuildings.length > 0;
   const pitchBuildings = stockSelection.slice(0, MAX_PITCH_BUILDINGS);
   const excludesFuture = stockSelection.length < selectedComparisonBuildings.length;
   const limitsStock = stockSelection.length > MAX_PITCH_BUILDINGS;
@@ -107,12 +108,13 @@ export default function FloatingBuildingList({ buildings, active = true, display
   );
 
   const exportPng = async () => {
-    if (exportBusy || isDemo || !selectedComparisonBuildings.length) return;
+    if (isImpersonationReadOnly() || exportBusy || isDemo || !selectedComparisonBuildings.length) return;
     setExportBusy(true);
     setExportError(null);
     try {
       const { downloadBuildingComparisonPng } = await import('./buildingComparisonExport');
       await authorizeCriticalExport('EXPORT_BUILDING_COMPARISON', 'building_comparison', selectedComparisonBuildings.length, 'png');
+      if (isImpersonationReadOnly()) return;
       await downloadBuildingComparisonPng(selectedComparisonBuildings, layout, displayOverrides);
       logAction(undefined, 'EXPORT_BUILDING_COMPARISON', {
         format: 'png', layout, count: selectedComparisonBuildings.length,
@@ -270,15 +272,16 @@ export default function FloatingBuildingList({ buildings, active = true, display
                   competitorIds: stockSelection.filter(building => building.id !== comparisonTarget.id).map(building => building.id),
                 });
               }}>楼宇对比</button>
-            <button type="button" className="workspace-business-action" disabled={!selectedComparisonBuildings.length}
+            <button type="button" className="workspace-business-action" disabled={readOnly || !selectedComparisonBuildings.length}
               onClick={() => {
+                if (isImpersonationReadOnly()) return;
                 if (isDemo) {
                   setSelectionFeedback('export');
                   return;
                 }
                 setExportError(null);
                 setExportOpen(true);
-              }}>导出对比图 PNG</button>
+              }}>{readOnly ? '模拟期间不可导出对比图' : '导出对比图 PNG'}</button>
             {sendToPitch && (pitchBuildings.length > 0
               ? <PitchHandoffLink source={{ kind: 'buildings', buildingIds: pitchBuildings.map(building => building.id) }}
                 period={commonPeriod?.replace('Q', '-Q')}
@@ -374,7 +377,7 @@ export default function FloatingBuildingList({ buildings, active = true, display
             <div className="flex items-center justify-end gap-2 border-t border-[#d9e0e8] px-4 py-3">
               <button type="button" className="min-h-11 rounded-[6px] border border-[#d9e0e8] px-4 text-[14px]"
                 disabled={exportBusy} onClick={() => setExportOpen(false)}>取消</button>
-              <button type="button" disabled={exportBusy || !selectedComparisonBuildings.length || isDemo}
+              <button type="button" disabled={readOnly || exportBusy || !selectedComparisonBuildings.length || isDemo}
                 className="min-h-11 rounded-[6px] bg-[#003e7e] px-4 text-[14px] font-semibold text-white disabled:opacity-50"
                 onClick={() => { void exportPng(); }}>{exportBusy ? '生成中…' : '下载 PNG'}</button>
             </div>

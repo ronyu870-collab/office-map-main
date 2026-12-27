@@ -18,9 +18,9 @@ export function WorkspaceShell({
   className = "",
 }: WorkspaceShellProps) {
   return (
-    <div className={`flex min-h-dvh flex-col bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)] ${className}`}>
+    <div className={`flex min-h-[calc(100dvh-var(--simulation-height,0px))] flex-col bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)] ${className}`}>
       {header ? (
-        <header className="sticky top-0 z-[var(--cd-z-sticky)] shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+        <header className="sticky top-[var(--simulation-height,0px)] z-[var(--cd-z-sticky)] shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
           {header}
         </header>
       ) : null}

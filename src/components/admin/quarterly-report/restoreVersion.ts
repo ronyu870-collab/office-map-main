@@ -1,4 +1,4 @@
-import { deriveVacancyPercentFromArea } from '@/src/lib/quarterly';
+import { Decimal } from '@/src/lib/business-core/queries/decimal';
 import { validArea, formatArea } from '@/src/app/update/quarterlyArea';
 import { supabase } from '@/src/services/supabaseClient';
 import { adminSubmission } from '@/src/services/adminSubmission';
@@ -16,7 +16,16 @@ export interface VersionFieldDiff {
   after: string;
 }
 
+export interface MasterSnapshot {
+  master_version?: string;
+  owner: string | null;
+  property_management: string | null;
+  /** null means no linked brochure. An unavailable read must never be treated as no brochure. */
+  latest_brochure?: { id: string; master_version: string; property_management: string | null } | null;
+}
+
 export interface BuildingVersionHistoryBundle {
+  master: MasterSnapshot;
   kind: VersionEntityKind;
   entityId: string;
   projectName: string;
@@ -97,6 +106,40 @@ export function diffSubmissionVersions(
   return diffs;
 }
 
+/** Only nonempty historical values are eligible for the existing master sync. */
+export function diffRestoreMaster(master: MasterSnapshot, target: VersionSubmissionRow): VersionFieldDiff[] {
+  const diffs: VersionFieldDiff[] = (['owner', 'property_management'] as const).flatMap(field => {
+    // The existing SQL sync trims ordinary spaces on the current master via btrim.
+    const before = master[field]?.replace(/^ +| +$/g, '') || '';
+    const after = target[field]?.trim() || '';
+    if (!after || before === after) return [];
+    return [{ field, label: field === 'owner' ? '业主' : '物业公司', before: before || '空', after }];
+  });
+  const pm = diffs.find(diff => diff.field === 'property_management');
+  const brochure = master.latest_brochure;
+  if (pm && brochure && brochure.property_management !== pm.after) {
+    diffs.push({ field: 'brochure_property_management', label: '最新楼书物业',
+      before: brochure.property_management || '空', after: pm.after });
+  }
+  return diffs;
+}
+
+async function loadLatestBrochure(entityId: string): Promise<MasterSnapshot['latest_brochure']> {
+  // A failed supplementary read disables only the sync which would overwrite this brochure.
+  try {
+    const { data, error } = await supabase.from('building_brochure_data')
+      .select('id, master_version, property_management')
+      .eq('building_id', entityId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1).maybeSingle();
+    if (error) return undefined;
+    return data && { id: data.id, master_version: data.master_version, property_management: data.property_management ?? null };
+  } catch {
+    return undefined;
+  }
+}
+
 export function computeLatestRowIds(
   rows: readonly VersionSubmissionRow[],
   kind: VersionEntityKind,
@@ -117,6 +160,16 @@ export function computeLatestRowIds(
   return new Set([...bestByEntity.values()].map(v => v.id));
 }
 
+// Match PostgreSQL round(numeric, 2), including exact half-cent percentages.
+function restoredVacancyRate(vacant: number, total: number) {
+  const area = Decimal.parse(vacant);
+  const denominator = Decimal.parse(total);
+  if (!area || !denominator) throw new RangeError('INVALID_RESTORE_AREA');
+  const ratio = area.divide(denominator);
+  const hundredths = (ratio.numerator * BigInt(20000) + ratio.denominator) / (BigInt(2) * ratio.denominator);
+  return Number(hundredths) / 100;
+}
+
 export function previewRestore(kind: VersionEntityKind, target: VersionSubmissionRow, masterArea: number) {
   const historical = finite(target.total_area);
   const total = validArea(masterArea) || validArea(historical);
@@ -128,7 +181,7 @@ export function previewRestore(kind: VersionEntityKind, target: VersionSubmissio
       : `历史空置面积 ${formatArea(vacant)} ㎡ 超过${limit} ${formatArea(total)} ㎡，无法恢复。`;
     return { row: target, error };
   }
-  const rate = vacant !== null ? Number(deriveVacancyPercentFromArea(vacant, total).toFixed(2))
+  const rate = vacant !== null ? restoredVacancyRate(vacant, total)
     : total === historical ? finite(target.vacancy_rate) : null;
   return { row: { ...target, total_area: total, vacancy_rate: rate }, error: '' };
 }
@@ -184,8 +237,9 @@ export async function loadBuildingVersionHistory(
   const submissionTable = kind === 'future' ? 'future_supply_submissions' : 'quarterly_submissions';
   const idColumn = kind === 'future' ? 'future_supply_id' : 'building_id';
 
-  const [projectRes, versionsRes] = await Promise.all([
-    supabase.from(projectTable).select(kind === 'stock' ? 'id, name, grade, leasable_area' : 'id, name, grade').eq('id', entityId).maybeSingle(),
+  const projectColumns = 'id, name, grade, owner, property_management, master_version';
+  const [projectRes, versionsRes, latestBrochure] = await Promise.all([
+    supabase.from(projectTable).select(kind === 'stock' ? projectColumns + ', leasable_area' : projectColumns).eq('id', entityId).maybeSingle(),
     supabase
       .from(submissionTable)
       .select('*')
@@ -195,18 +249,24 @@ export async function loadBuildingVersionHistory(
       .order('created_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(100),
+    kind === 'stock' ? loadLatestBrochure(entityId) : undefined,
   ]);
 
   if (projectRes.error) throw new Error(`读取项目信息失败：${projectRes.error.message}`);
   if (versionsRes.error) throw new Error(`读取历史版本失败：${versionsRes.error.message}`);
 
-  const project = projectRes.data as { id: string; name?: string | null; grade?: string | null; leasable_area?: unknown } | null;
+  const project = projectRes.data as (MasterSnapshot & { id: string; name?: string | null; grade?: string | null; leasable_area?: unknown }) | null;
   if (!project) throw new Error('未找到该项目，可能已被停用或删除。');
 
   return {
     kind,
     entityId,
     projectName: project.name?.trim() || fallbackName || entityId,
+    master: {
+      master_version: project.master_version,
+      owner: project.owner ?? null, property_management: project.property_management ?? null,
+      latest_brochure: latestBrochure,
+    },
     tab: restoreTabForGrade(project.grade),
     masterArea: kind === 'stock' ? validArea(project.leasable_area) : 0,
     versions: (versionsRes.data ?? []) as VersionSubmissionRow[],
@@ -223,12 +283,22 @@ export async function commitRestoreVersion(options: {
   masterArea: number;
   reason: string;
   actorId?: string;
+  /** Present only after reviewing the master diff and confirming a second time. */
+  syncMasterFrom?: MasterSnapshot;
 }): Promise<SubmissionReceipt> {
   const { kind, entityId, tab, period, targetRow, latest, masterArea, reason, actorId } = options;
+  const targetId = 'building_id' in targetRow ? targetRow.building_id : targetRow.future_supply_id;
+  if (targetId !== entityId || (kind === 'stock') !== ('building_id' in targetRow)
+    || targetRow.record_year !== period.year || targetRow.record_quarter !== period.quarter
+    || String(targetRow.id) === String(latest.id)) {
+    throw new Error('项目或季度与所选历史版本不符，请重新核对。');
+  }
   const rowPayload = buildRestoreOverrideRow(kind, entityId, targetRow, latest.id, masterArea);
-  // Unchanged historical labels are not part of the confirmed diff.
-  for (const field of ['owner', 'property_management'] as const) {
-    if (rawValuesEqual(latest[field], targetRow[field], false)) delete rowPayload[field];
+  const expected = options.syncMasterFrom;
+  const syncBrochure = expected && kind === 'stock'
+    && diffRestoreMaster(expected, targetRow).some(diff => diff.field === 'property_management');
+  if (syncBrochure && expected.latest_brochure === undefined) {
+    throw new Error('最新楼书物业读取失败，请重新打开历史版本核对后再同步。');
   }
   const requestId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -239,6 +309,13 @@ export async function commitRestoreVersion(options: {
     'update/admin-override',
     {
       p_request_id: requestId,
+      p_restore_version_id: String(targetRow.id),
+      p_sync_master: Boolean(options.syncMasterFrom),
+      p_expected_master: expected ? {
+        master_version: expected.master_version,
+        owner: expected.owner, property_management: expected.property_management,
+        ...(syncBrochure ? { latest_brochure: expected.latest_brochure } : {}),
+      } : null,
       p_year: period.year,
       p_quarter: period.quarter,
       p_tab: tab,

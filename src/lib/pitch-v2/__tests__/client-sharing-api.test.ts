@@ -215,6 +215,8 @@ it('密码不进入页面，客户 PDF 只取授权快照，关下载、过期�
   expect(ready?.status).toBe('ready');
   expect(JSON.stringify(ready)).not.toMatch(/speakerNotes|access|password|digest|salt|clientCopyPolicy/);
   expect((await readV2ClientShare(second, reader))?.status).toBe('locked');
+  const projected = new Request(reader, { headers: { cookie: cookie.split(';')[0], 'X-Colliers-Impersonate-User': uuid } });
+  expect((await pdf(projected, context)).status).toBe(403);
   const file = await pdf(reader, context);
   expect(file.status).toBe(200);
   expect((await PDFDocument.load(await file.arrayBuffer())).getPageCount()).toBe(1);

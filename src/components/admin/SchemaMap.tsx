@@ -13,8 +13,7 @@ function subscribeToWidth(listener: () => void) {
 const wideViewport = () => window.matchMedia?.(desktopQuery).matches ?? true;
 
 export default function SchemaMap() {
-  const [activeGroup, setActiveGroup] = React.useState(schemaCatalog[0].id);
-  const [activeTable, setActiveTable] = React.useState(schemaCatalog[0].tables[0].name);
+  const [selection, setSelection] = React.useState(schemaCatalog[0].tables[0].name);
   const [search, setSearch] = React.useState('');
   const [mobileDetail, setMobileDetail] = React.useState(false);
   const [groups, setGroups] = React.useState<Record<string, TableDoc[]>>({});
@@ -30,13 +29,17 @@ export default function SchemaMap() {
   const focusAfterViewChange = React.useRef<'detail' | 'catalog' | null>(null);
   const desktop = React.useSyncExternalStore(subscribeToWidth, wideViewport, () => true);
 
-  const group = schemaCatalog.find(item => item.id === activeGroup) ?? schemaCatalog[0];
+  const query = search.trim().toLowerCase();
+  const filteredGroups = React.useMemo(() => findSchemaTables(query, searchIndex), [query, searchIndex]);
+  const searching = !!query;
+  const matching = filteredGroups.find(item => item.tables.some(entry => entry.name === selection));
+  const activeTable = matching ? selection : filteredGroups[0]?.tables[0]?.name ?? selection;
+  const group = schemaCatalog.find(item => item.tables.some(entry => entry.name === activeTable)) ?? schemaCatalog[0];
+  const activeGroup = group.id;
   const table = group.tables.find(item => item.name === activeTable) ?? group.tables[0];
   const loadedGroup = groups[group.id];
   const details = loadedGroup?.find(item => item.name === table.name);
   const shouldLoadDetails = desktop || mobileDetail;
-  const filteredGroups = React.useMemo(() => findSchemaTables(search, searchIndex), [search, searchIndex]);
-  const searching = !!search.trim();
 
   React.useEffect(() => {
     if (!shouldLoadDetails || loadedGroup) return;
@@ -59,8 +62,12 @@ export default function SchemaMap() {
   }, [searchRequested, searchIndex, searchAttempt]);
 
   React.useEffect(() => {
-    if (detailPanel.current) detailPanel.current.scrollTop = 0;
-  }, [table.name, mobileDetail]);
+    const panel = detailPanel.current;
+    if (!panel || !shouldLoadDetails) return;
+    const match = panel.querySelector<HTMLElement>('[data-field-match]');
+    if (match) match.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    else panel.scrollTop = 0;
+  }, [table.name, details, query, shouldLoadDetails]);
 
   React.useLayoutEffect(() => {
     const target = focusAfterViewChange.current;
@@ -70,14 +77,13 @@ export default function SchemaMap() {
 
   function selectGroup(id: string, firstTable: string) {
     if (id !== activeGroup) setDetailError(null);
-    setActiveGroup(id);
-    setActiveTable(firstTable);
+    setSelection(firstTable);
   }
 
   function selectTable(name: string) {
     if (!desktop) focusAfterViewChange.current = 'detail';
-    setActiveTable(name);
-    setMobileDetail(true);
+    setSelection(name);
+    if (!desktop) setMobileDetail(true);
   }
 
   function closeMobileDetails() {
@@ -147,12 +153,12 @@ export default function SchemaMap() {
 
       <section aria-label="表详情" ref={detailPanel} className={`min-w-0 flex-1 overflow-auto ${mobileDetail ? 'block' : 'hidden md:block'}`}>
         <div className="mx-auto max-w-4xl px-4 py-4 md:px-8 md:py-6">
-          <button type="button" onClick={closeMobileDetails} className="mb-2 inline-flex min-h-11 items-center gap-2 text-sm text-blue-700 md:hidden">
+          <button type="button" onClick={closeMobileDetails} className="sticky top-0 mb-2 flex min-h-11 w-full items-center gap-2 bg-[var(--cd-color-surface)] text-sm text-[var(--cd-color-brand)] md:hidden">
             <ArrowLeft size={16} aria-hidden="true" /> 返回数据字典
           </button>
           <div className="mb-1 break-words font-mono text-xs text-zinc-500">{table.name}</div>
-          <h1 tabIndex={-1} ref={detailHeading} className="text-lg font-semibold text-zinc-800 focus:outline-none">{table.label}</h1>
-          {details ? <TableDetails key={table.name} table={details} /> : shouldLoadDetails && (
+          <h2 tabIndex={-1} ref={detailHeading} className="text-lg font-semibold text-zinc-800 focus:outline-none">{table.label}</h2>
+          {details ? <TableDetails key={table.name} table={details} query={query} /> : shouldLoadDetails && (
             detailError === group.id ? (
               <div role="alert" className="mt-4 flex flex-wrap items-center gap-2 text-sm text-red-800">
                 <span>表详情暂时无法加载</span>
@@ -169,7 +175,7 @@ export default function SchemaMap() {
   );
 }
 
-function TableDetails({ table }: { table: TableDoc }) {
+function TableDetails({ table, query }: { table: TableDoc; query: string }) {
   const [expandedField, setExpandedField] = React.useState<string | null>(null);
   return (
     <>
@@ -192,12 +198,14 @@ function TableDetails({ table }: { table: TableDoc }) {
           </thead>
           <tbody role="rowgroup" className="block md:table-row-group">
             {table.fields.map(field => {
+              const matched = query && [field.name, field.label, field.desc].some(text => text.toLowerCase().includes(query));
               const isOpen = expandedField === field.name;
               const expandable = Boolean(field.who || field.note);
               const detailId = `schema-field-${table.name}-${field.name}`;
               return (
                 <React.Fragment key={field.name}>
-                  <tr role="row" className={`grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] items-center border-b border-zinc-100 px-3 py-2 md:table-row md:p-0 ${expandable ? 'cursor-pointer hover:bg-zinc-50' : ''}`}
+                  <tr role="row" data-field-match={matched || undefined}
+                    className={`${matched ? 'bg-[var(--cd-color-brand-soft)] font-medium' : ''} grid scroll-mt-12 grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] items-center border-b border-zinc-100 px-3 py-2 md:table-row md:p-0 ${expandable ? 'cursor-pointer hover:bg-zinc-50' : ''}`}
                     onClick={expandable ? () => setExpandedField(isOpen ? null : field.name) : undefined}>
                     <td role="cell" className="min-w-0 break-all pr-2 font-mono text-xs text-zinc-700 md:px-4 md:py-2">
                       {expandable ? (

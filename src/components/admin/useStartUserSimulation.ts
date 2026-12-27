@@ -15,7 +15,11 @@ export function useStartUserSimulation(operatorUserId: string | undefined) {
   }, [operatorUserId])
 
   async function simulate(target: { id: string; name: string; disabled?: boolean }) {
-    if (!operatorUserId || isImpersonating || target.disabled || target.id === operatorUserId || pending.current) return
+    if (pending.current) return
+    if (!operatorUserId) return setError('尚未确认管理员身份，请刷新后重试。')
+    if (isImpersonating) return setError('模拟期间请通过顶部的“切换员工”更换用户。')
+    if (target.disabled || !target.id) return setError('该账号当前不可模拟。')
+    if (target.id === operatorUserId) return setError('不能模拟自己。')
     if (!window.confirm(`确定要模拟 ${target.name} 吗？\n\n模拟期间将以该用户身份浏览，所有操作为只读。`)) return
     const request = new AbortController()
     pending.current = request
@@ -32,5 +36,5 @@ export function useStartUserSimulation(operatorUserId: string | undefined) {
     }
   }
 
-  return { simulate, entering, error, isImpersonating }
+  return { simulate, entering, error, clearError: () => setError(''), isImpersonating }
 }

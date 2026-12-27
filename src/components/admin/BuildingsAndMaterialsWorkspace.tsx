@@ -4,6 +4,7 @@ import { authFetch } from './adminRequest'
 import { buildingReceipt, type SavedBuilding } from './buildings/identity'
 import { useMemo, useState } from 'react'
 import { FolderKanban, List, Plus, RotateCcw, Search } from 'lucide-react'
+import { useWorkspaceSearch, writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch'
 import { Dialog } from '@/src/components/ui'
 import { evaluatePermission } from '@/src/lib/permissions'
 import { usePermissionContext } from '@/src/lib/system-config/client'
@@ -77,9 +78,18 @@ function BuildingDirectoryWorkspace({
   const [grade, setGrade] = useState('')
   const [market, setMarket] = useState('')
   const [assignee, setAssignee] = useState('')
-  const [gap, setGap] = useState(
-    filter === 'area' ? 'missing_area' : filter === 'coordinates' ? 'missing_coords' : filter ?? '',
-  )
+  const params = new URLSearchParams(useWorkspaceSearch())
+  const linked = tab === 'buildings' && params.get('section') === 'buildings-materials'
+  const [localGap, setLocalGap] = useState(filter)
+  const rawGap = linked ? params.get('filter') : localGap
+  const gap = rawGap === 'area' ? 'missing_area' : rawGap === 'coordinates' ? 'missing_coords' : rawGap ?? ''
+  function setGap(next: string) {
+    if (!linked) { setLocalGap(next); return }
+    const url = new URL(window.location.href)
+    if (next) url.searchParams.set('filter', next)
+    else url.searchParams.delete('filter')
+    if (url.href !== window.location.href) writeWorkspaceLocation(url.pathname + url.search + url.hash)
+  }
   const [pipelineStage, setPipelineStage] = useState<PipelineStageFilter>('')
   const [sortBy, setSortBy] = useState<SortOption>('default')
   const [viewMode, setViewMode] = useState<DirectoryViewMode>('table')

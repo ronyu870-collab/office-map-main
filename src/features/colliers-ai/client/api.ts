@@ -3,7 +3,7 @@ import { Chat } from '@ai-sdk/react';
 import { DefaultChatTransport, isTextUIPart, type UIMessage } from 'ai';
 import { parseArtifactFilename } from '@/src/lib/shared-intelligence/delivery/query-results/artifactFilename';
 import { runAbortable } from '@/src/lib/requestTimeout';
-import { API, authenticatedFetch, ColliersAiClientError, request, requireSuccess, timeoutError } from './http';
+import { API, type HistoryScope, authenticatedFetch, ColliersAiClientError, request, requireSuccess, timeoutError } from './http';
 export { ColliersAiClientError, fetchAiStatus } from './http';
 import type { FeedbackRating } from '../feedback';
 import type { BriefImageResult } from '../server/briefImage';
@@ -30,8 +30,8 @@ export async function parseBriefImage(file: File, clientRequestId: string, signa
   return request('/brief-image', { method: 'POST', body, signal }, response => response.json(), BRIEF_IMAGE_TIMEOUT_MS);
 }
 
-export async function fetchConversations(signal: AbortSignal): Promise<ConversationSummary[]> {
-  return request('/conversations', { signal }, async response => (await response.json()).conversations);
+export async function fetchConversations(signal: AbortSignal, history?: HistoryScope): Promise<ConversationSummary[]> {
+  return request('/conversations', { signal }, async response => (await response.json()).conversations, undefined, history);
 }
 
 export async function createConversation(signal: AbortSignal): Promise<ConversationSummary> {
@@ -40,8 +40,8 @@ export async function createConversation(signal: AbortSignal): Promise<Conversat
 
 const conversationPath = (id: string) => `/conversations/${encodeURIComponent(id)}`;
 
-export async function fetchConversationDetail(id: string, signal: AbortSignal): Promise<RestoredConversation> {
-  return request(conversationPath(id), { signal }, response => response.json());
+export async function fetchConversationDetail(id: string, signal: AbortSignal, history?: HistoryScope): Promise<RestoredConversation> {
+  return request(conversationPath(id), { signal }, response => response.json(), undefined, history);
 }
 
 export async function deleteConversationById(id: string, signal: AbortSignal) {

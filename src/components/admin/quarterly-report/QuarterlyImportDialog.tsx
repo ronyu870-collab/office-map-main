@@ -4,6 +4,7 @@ import * as React from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
 import { Button, Dialog } from '@/src/components/ui';
 import { useSystemConfig } from '@/src/lib/system-config/client';
+import { masterConfirmation } from './quarterlyMasterPatch';
 import type { Period } from './model';
 import {
   analyzeQuarterlyWorkbookImport,
@@ -16,7 +17,35 @@ import {
 const tabNames = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
 type SavedTab = { tab: ImportTab; count: number; keys: string[] };
 
-function readProgress(key: string | null): { completed: SavedTab[]; selected: Set<string> | null } {
+type ReviewedFields = Record<string, string[]>;
+
+function reviewedFields(analysis: QuarterlyImportAnalysis): ReviewedFields {
+  return Object.fromEntries(analysis.candidates.map(row => [row.key, row.diffs.map(d => d.field)]));
+}
+
+function retainReviewedEdits(result: QuarterlyImportAnalysis, reviewed: ReviewedFields) {
+  // Re-reading the master cannot turn a previously untouched default into an edit.
+  result.candidates = result.candidates.flatMap(row => {
+    const prior = reviewed[row.key];
+    if (!prior) return [];
+    const diffs = row.diffs.filter(diff => !['owner', 'property_management'].includes(diff.field)
+      || prior.includes(diff.field));
+    if (!diffs.length) return [];
+    if (diffs.length === row.diffs.length) return [row];
+    // Drop any newly inferred master edits from both the notice and the submission.
+    const { master_expected: snapshot, ...fields } = row.master.fields;
+    const master = masterConfirmation({
+      ...snapshot, brochures: snapshot?.latest_brochure === undefined ? undefined
+        : snapshot.latest_brochure ? [snapshot.latest_brochure] : [],
+    }, row.kind === 'future', {
+      ...(diffs.some(d => d.field === 'owner') && { owner: fields.owner }),
+      ...(diffs.some(d => d.field === 'property_management') && { property_management: fields.property_management }),
+    });
+    return [{ ...row, diffs, master }];
+  });
+}
+
+function readProgress(key: string | null): { completed: SavedTab[]; selected: Set<string> | null; reviewed?: ReviewedFields } {
   const empty = { completed: [], selected: null };
   if (!key) return empty;
   try {
@@ -25,14 +54,18 @@ function readProgress(key: string | null): { completed: SavedTab[]; selected: Se
     const completed = Array.isArray(saved) ? saved : saved?.completed;
     if (!Array.isArray(completed) || !completed.length || !completed.every(item => item && Object.hasOwn(tabNames, item.tab)
       && Number.isInteger(item.count) && Array.isArray(item.keys))) return empty;
-    return { completed, selected: new Set(Array.isArray(saved.selected) ? saved.selected : []) };
+    const reviewed = saved.reviewed && typeof saved.reviewed === 'object'
+      && Object.values(saved.reviewed).every(Array.isArray) ? saved.reviewed : undefined;
+    return { completed, reviewed, selected: new Set(Array.isArray(saved.selected) ? saved.selected : []) };
   } catch { return empty; }
 }
 
-function saveProgress(key: string | null, completed: SavedTab[], selected: Set<string>) {
+function saveProgress(key: string | null, completed: SavedTab[], selected: Set<string>, analysis: QuarterlyImportAnalysis | null) {
   if (!key) return;
   try {
-    if (completed.length) sessionStorage.setItem(key, JSON.stringify({ completed, selected: [...selected] }));
+    if (completed.length) sessionStorage.setItem(key, JSON.stringify({
+      completed, selected: [...selected], reviewed: analysis && reviewedFields(analysis),
+    }));
     else sessionStorage.removeItem(key);
   } catch { /* The open dialog still retains each receipt in memory. */ }
 }
@@ -90,10 +123,11 @@ export function QuarterlyImportControl({
       const key = analyzed.workbookId
         ? `quarterly-import:${actorId ?? ''}:${openPeriod.year}:${openPeriod.quarter}:${analyzed.workbookId}` : null;
       source.current = { file, key };
-      const { completed, selected } = readProgress(key);
+      const { completed, selected, reviewed } = readProgress(key);
       setSaved(completed);
       setRetrying(completed.length > 0);
       const result = remaining(analyzed, completed);
+      if (reviewed) retainReviewedEdits(result, reviewed);
       setAnalysis(result);
       setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected && (!selected || selected.has(c.key))).map(c => c.key)));
       setReason('Excel 总表批量导入');
@@ -110,7 +144,7 @@ export function QuarterlyImportControl({
     if (next.has(row.key)) next.delete(row.key);
     else next.add(row.key);
     setSelectedKeys(next);
-    if (saved.length) saveProgress(source.current?.key ?? null, saved, next);
+    if (saved.length) saveProgress(source.current?.key ?? null, saved, next, analysis);
   };
 
   const handleClose = () => {
@@ -130,20 +164,12 @@ export function QuarterlyImportControl({
     setParsing(true);
     try {
       const fresh = await analyzeQuarterlyWorkbookImport(source.current.file, analysis.period, config);
-      const previous = new Map(analysis.candidates.map(row => [row.key, row]));
       const result = remaining(fresh, saved);
-      // Re-reading the master cannot turn a previously untouched default into an edit.
-      result.candidates = result.candidates.flatMap(row => {
-        const prior = previous.get(row.key);
-        if (!prior) return [];
-        const diffs = row.diffs.filter(diff => !['owner', 'property_management'].includes(diff.field)
-          || prior.diffs.some(old => old.field === diff.field));
-        return diffs.length ? [{ ...row, diffs }] : [];
-      });
+      retainReviewedEdits(result, reviewedFields(analysis));
       setAnalysis(result);
       const next = new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key));
       setSelectedKeys(next);
-      if (saved.length) saveProgress(source.current.key, saved, next);
+      if (saved.length) saveProgress(source.current.key, saved, next, result);
       setCommitError('');
     } catch (err) {
       setCommitError(err instanceof Error ? err.message : '暂时无法刷新，请重试。');
@@ -161,12 +187,12 @@ export function QuarterlyImportControl({
     try {
       await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows) => {
         completed.push({ tab, count: rows.length, keys: rows.map(row => row.key) });
-        saveProgress(key, completed, selectedKeys);
+        saveProgress(key, completed, selectedKeys, analysis);
         setSaved([...completed]);
         setAnalysis(remaining(analysis, completed));
         onCommitted?.(completed.reduce((sum, item) => sum + item.count, 0));
       });
-      saveProgress(key, [], selectedKeys);
+      saveProgress(key, [], selectedKeys, analysis);
       source.current = null;
       setAnalysis(null);
       setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
@@ -371,6 +397,9 @@ export function QuarterlyImportControl({
                               ))}
                             </div>
 
+                            {row.master.notice && (
+                              <p className="mt-1.5 text-xs font-medium text-amber-900">{row.master.notice}</p>
+                            )}
                             {/* Recomputed preview */}
                             {!hasErrors && (row.computedRent !== null || row.computedVacancyRate !== null) ? (
                               <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-slate-600">

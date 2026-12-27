@@ -2,6 +2,7 @@ export const COMPANY_QUERY_LIMIT = 160;
 
 export type CompanyCandidate = {
   canonicalName: string;
+  verified?: boolean;
   taxId?: string;
   candidateToken?: string;
 };

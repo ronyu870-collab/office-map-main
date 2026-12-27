@@ -3,10 +3,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { buildingReadingContext } from '@/src/utils/readingAuditContext';
 import { logAction } from '@/src/utils/audit';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { ArrowLeft, FileImage } from 'lucide-react';
 import { Button } from '@/src/components/ui/Button';
 import { Dialog } from '@/src/components/ui/Dialog';
-import { MATERIAL_PAGE_SIZE, type AvailabilityRow, type MaterialAccess, type MaterialCategory, type SalesMaterial } from '@/src/lib/sales-materials/model';
+import { MATERIAL_PAGE_SIZE, XLSX_MIME, type AvailabilityRow, type MaterialAccess, type MaterialCategory, type SalesMaterial } from '@/src/lib/sales-materials/model';
 import { materialVersionLabel } from '@/src/lib/sales-materials/presentation';
 import { currentMaterials, materialCategories } from '@/src/lib/sales-materials/catalog';
 import { formatSourceTime, rowAsOf } from '@/src/lib/sales-materials/timing';
@@ -21,6 +22,9 @@ import styles from './SalesMaterials.module.css';
 const EMPTY:SalesMaterial[]=[];
 const allTabs = [{key:'availability',label:'房源'}, {key:'commission',label:'佣金政策'}, {key:'brochure',label:'项目资料'}] as const;
 type Entry = {material:SalesMaterial;access:MaterialAccess};
+function hasPreview({ access, material }: Entry) {
+  return Boolean(access.preview_url || (material.mime_type === XLSX_MIME && access.workbook_preview?.sheets.length));
+}
 function dateLabel(entry:Entry) {
   if (entry.material.historical_context) {
     const period=entry.material.historical_context.period_label;
@@ -81,7 +85,7 @@ export default function SalesMaterialsPanel({ buildingId, buildingName, initialC
 
   useEffect(()=>{
     // Observe the displayed business view, not each access request / signed-URL refresh.
-    if(loading || error)return;
+    if(loading || error || isImpersonationReadOnly())return;
     const ids=entries.slice(0,30).map(entry=>entry.material.id);
     const key=JSON.stringify([buildingId,category,original?.id ?? '',original?.page ?? null,ids]);
     if(lastReadingKey.current===key)return;
@@ -140,19 +144,20 @@ export default function SalesMaterialsPanel({ buildingId, buildingName, initialC
   const historicalCommission=category==='commission' ? entries.filter(entry=>entry.material.historical_context) : [];
   const otherEntries=historicalCommission.length ? entries.filter(entry=>!entry.material.historical_context) : entries;
   const renderEntry=(entry:Entry)=><section key={entry.material.id} className={styles.materialSection} aria-label={entry.material.scope_label || entry.material.title}>
-    {entries.length>1 ? <div className={styles.sectionHeader}><h3>{entry.material.scope_label || entry.material.title}</h3>{headerDate!==dateLabel(entry) ? <span>{dateLabel(entry)}</span> : null}{entry.access.preview_url ? <button type="button" onClick={()=>showOriginal(entry.material)}>查看原件</button> : null}</div> : null}
+    {entries.length>1 ? <div className={styles.sectionHeader}><h3>{entry.material.scope_label || entry.material.title}</h3>{headerDate!==dateLabel(entry) ? <span>{dateLabel(entry)}</span> : null}{hasPreview(entry) ? <button type="button" onClick={()=>showOriginal(entry.material)}>查看原件</button> : null}</div> : null}
     {entry.material.association_status==='unconfirmed' ? <p className={styles.associationNote}><strong>楼宇归属未确认</strong></p> : null}
-    {category==='availability' ? <SalesMaterialDetails rows={entry.access.details} material={entry.material} provenance={entry.access.provenance} onViewOriginal={()=>showOriginal(entry.material)}/>
+    {category==='availability' ? <SalesMaterialDetails rows={entry.access.details} material={entry.material} provenance={entry.access.provenance} onViewOriginal={hasPreview(entry) ? ()=>showOriginal(entry.material) : undefined}/>
       : category==='commission' ? <SalesCommissionPolicies policies={entry.access.commission_policies || []}/>
-      : <SalesProjectFacts facts={entry.access.project_facts || []} showSources={!entry.access.preview_url}/>}
+      : <SalesProjectFacts facts={entry.access.project_facts || []} showSources={!hasPreview(entry)}/>}
   </section>;
   return <Dialog open onOpenChange={open=>{if(!open)onClose();}} title={<span className={styles.title}>{buildingName}</span>} size="xl" layer="map" closeLabel="关闭销控">
     <div data-sales-materials>
       <div className={styles.toolbar}>
         <div className={styles.source}>{first ? <><span>{entries.length===1?first.material.source:`${entries.length}份资料`}</span>{!original ? <button type="button" className={`${styles.sourceDate} ${styles.sourceDateButton}`} data-unknown={headerDate==='业主日期未注明'} title="查看时间依据" aria-expanded={timingOpen} aria-controls={timingOpen?timingId:undefined} onClick={()=>setTimingOpen(value=>!value)}>{headerDate}</button> : <span className={styles.sourceDate} data-unknown={headerDate==='业主日期未注明'}>{headerDate}</span>}</> : null}</div>
-        {first && (original || first.access.preview_url) ? <button type="button" className={styles.originalButton} onClick={()=>original?setOriginal(null):showOriginal(first.material,originalPage)}>{original?<ArrowLeft size={14}/>:<FileImage size={14}/>} {original?backLabel:'查看原件'}</button> : null}
+        {first && (original || hasPreview(first)) ? <button type="button" className={styles.originalButton} onClick={()=>original?setOriginal(null):showOriginal(first.material,originalPage)}>{original?<ArrowLeft size={14}/>:<FileImage size={14}/>} {original?backLabel:'查看原件'}</button>
+          : first && isImpersonationReadOnly() ? <span className="text-sm">模拟期间不提供原件下载</span> : null}
       </div>
-      {timingOpen && !original ? <div id={timingId} className={styles.sharedTiming} aria-label="资料时间依据">{entries.map(entry=><SharedTiming key={entry.material.id} entry={entry} availability={category==='availability'} onViewOriginal={entry.access.preview_url ? ()=>showOriginal(entry.material) : undefined}/>)}</div> : null}
+      {timingOpen && !original ? <div id={timingId} className={styles.sharedTiming} aria-label="资料时间依据">{entries.map(entry=><SharedTiming key={entry.material.id} entry={entry} availability={category==='availability'} onViewOriginal={hasPreview(entry) ? ()=>showOriginal(entry.material) : undefined}/>)}</div> : null}
       {manyTypes && !original ? <nav className={styles.tabs} aria-label="楼宇资料类型">{tabs.filter(tab=>tab.key===category||tab.key!=='brochure'||records.some(record=>materialCategories(record).includes('brochure'))).map(tab=><button key={tab.key} type="button" aria-pressed={category===tab.key} onClick={()=>{setRequested(tab.key);setHistoryId('');setTimingOpen(false);onCategoryChange?.(tab.key);}}>{tab.label}</button>)}</nav> : null}
       {(original?records:categoryRecords).length>1 ? <div className={styles.versionRow}>
         <select aria-label="资料版本" value={original?.id || historyId} onChange={event=>{if(original)setOriginal({id:event.target.value});else setHistoryId(event.target.value);}}>

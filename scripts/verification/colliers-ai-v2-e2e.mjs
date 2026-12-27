@@ -307,7 +307,7 @@ async function seed(db) {
   const sql = db.setup;
   const apply = async file => sql.query(await migrations(file));
   await sql.query(`alter table public.user_roles add column full_name text, add column email text,
-    add column session_id text, add column phone text;
+    add column session_id uuid, add column phone text;
     grant select on public.user_roles to service_role;`);
   for (const { id, sessionId, session } of actors) {
     const role = id === ADMIN ? 'editor' : id === VIEWER ? 'viewer' : 'admin';
@@ -443,10 +443,15 @@ async function readBody(req, limit = 9 * 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
+function currentActor(token) {
+  const account = actors.find(candidate => candidate.token === token);
+  return account && account.session.expires_at * 1000 > Date.now() ? account : undefined;
+}
+
 let authQueryQueue = Promise.resolve();
 async function authenticate(sql, token) {
-  const account = actors.find(candidate => candidate.token === token);
-  if (!account || account.session.expires_at * 1000 <= Date.now()) return;
+  const account = currentActor(token);
+  if (!account) return;
   const runQuery = () => sql.query(`select 1 from auth.sessions s join auth.users u on u.id=s.user_id
     where s.id=$1 and u.id=$2 and (s.not_after is null or s.not_after>now()) and u.deleted_at is null
     and (u.banned_until is null or u.banned_until<=now())`, [account.sessionId, account.id]);
@@ -559,10 +564,12 @@ async function startGateway(db, postgrest, directory) {
     const target = new URL(postgrest);
     target.pathname = path.slice('/rest/v1'.length);
     target.search = url.search;
-    const identity = service ? undefined : await authenticate(db.setup, token);
+    // Let the real login probe distinguish a revoked DB session from an expired JWT.
+    const probe = req.method === 'GET' && target.pathname === '/rpc/impersonation_target_v1';
+    const identity = service ? undefined : probe ? currentActor(token) : await authenticate(db.setup, token);
     if (!service && !identity) return json(res, 401, { message: 'Invalid session' });
     const data = await readBody(req);
-    const event = { path: target.pathname };
+    const event = { path: target.pathname, method: req.method };
     if (['/rpc/ai_query_authority', '/rpc/ai_model_budget'].includes(event.path)) {
       const input = JSON.parse(data);
       Object.assign(event, { actor: input.p_actor, action: input.p_action, requestId: input.p_request_id });
@@ -1029,13 +1036,31 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
       await rejected(apiRequest(app, null, path, method, body), 401, 'UNAUTHENTICATED');
       await rejected(apiRequest(app, denied, path, method, body), 403, 'FORBIDDEN');
     }
-    const rpcs = calls.slice(requestStart);
+    const requests = calls.slice(requestStart);
+    const probes = requests.filter(event => event.path === '/rpc/impersonation_target_v1');
+    assert.equal(probes.length, 3);
+    assert.ok(probes.every(event => event.method === 'GET' && event.status === 200));
+    const rpcs = requests.filter(event => event.path !== '/rpc/impersonation_target_v1');
     assert.equal(rpcs.filter(event => event.path === '/rpc/ai_query_authority' && event.actor === OTHER
       && event.status === 200 && event.allowed === false).length, 3);
     assert.ok(rpcs.every(event => ['/user_roles', '/rpc/ai_query_authority'].includes(event.path)));
     assert.deepEqual(await sql.query('select count(*) as n from private.ai_query_audit_streams where actor_id=$1', [OTHER])
       .then(result => result.rows), auditBefore.rows);
     assert.deepEqual({ model: modelRequests.length, storage: storageCalls.length }, before);
+
+    // Exercise the browser's audit upsert even when its background flush hasn't fired yet.
+    const event = { event_id: randomUUID(), action_type: 'PAGE_VIEW', module: 'ai',
+      origin_schema_version: 2, origin_user_id: owner.id, origin_auth_session_id: owner.sessionId };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const batch = await getJson(fetch(app + '/api/audit-events', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { authorization: 'Bearer ' + owner.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ events: [event] }),
+      }));
+      assert.deepEqual(batch.accepted_event_ids, [event.event_id]);
+    }
+    assert.equal((await sql.query('select 1 from public.audit_logs where event_id=$1 and user_id=$2',
+      [event.event_id, owner.id])).rowCount, 1);
   });
 
   let page;
@@ -1243,7 +1268,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await sql.query("update auth.sessions set not_after=now() where id=$1", [owner.sessionId]);
     try {
       for (const path of [historyPath, '/conversations']) {
+        const before = calls.length;
+        const stored = storageCalls.length;
         await rejected(apiRequest(app, owner, path), 401, 'UNAUTHENTICATED');
+        assert.deepEqual(calls.slice(before), [{ path: '/rpc/impersonation_target_v1', method: 'GET', status: 403 }]);
+        assert.equal(storageCalls.length, stored, 'Expired login reached private storage');
       }
     } finally { await sql.query('update auth.sessions set not_after=null where id=$1', [owner.sessionId]); }
 

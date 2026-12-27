@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createPasswordChangeFixture } from '@/src/test-support/passwordChangeFixture';
 
+vi.mock('@/src/contexts/ImpersonationContext', () => ({
+  useImpersonation: () => ({ isReadOnly: sessionStorage.getItem('__impersonation_state') !== null }),
+}));
 const navigation = vi.hoisted(() => ({ path: '/settings', replace: vi.fn(), push: vi.fn() }));
 vi.mock('next/navigation', () => ({ usePathname: () => navigation.path, useRouter: () => navigation }));
 vi.mock('@/src/services/SessionManager', () => ({ SessionManager: class { start() {} stop() {} reset() {} } }));
@@ -93,7 +96,8 @@ describe('password change through actual page, route, SDK, storage and session p
     expect(changed?.user.app_metadata.must_change_password).toBe(false);
     expect(fixture.required).toBe(false);
     expect(fixture.audits.filter(row => row.action_type === 'CHANGE_PASSWORD')).toHaveLength(1);
-    expect(fixture.customSessionId).toBe('fixture-device-session');
+    expect(fixture.customSessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(fixture.requests.some(url => url.endsWith('/rpc/bind_login_device_v1'))).toBe(true);
     expect(fixture.requests.filter(url => url.includes('grant_type=refresh_token'))).toHaveLength(0);
 
     // Remount with browser storage preserved, including a fresh Auth module cache.
@@ -105,6 +109,9 @@ describe('password change through actual page, route, SDK, storage and session p
 
     sessionStorage.setItem(queryKey, 'new query');
     sessionStorage.setItem('__impersonation_state', 'old simulation');
+    await expect(auth.signOut()).rejects.toThrow('请先退出模拟');
+    expect((await client.auth.getSession()).data.session?.user.id).toBe(previous.user.id);
+    sessionStorage.removeItem('__impersonation_state');
     await act(async () => { await auth.signOut(); });
     expect(sessionStorage.getItem(queryKey)).toBeNull();
     expect(sessionStorage.getItem('__impersonation_state')).toBeNull();
@@ -125,11 +132,24 @@ describe('password change through actual page, route, SDK, storage and session p
     expect((await client.auth.getSession()).data.session?.user.app_metadata.must_change_password).toBe(false);
   });
 
-  it('preserves the server impersonation guard before modifying any password', async () => {
+  it('blocks the password change locally before the guarded route can be reached', async () => {
     await seed(false);
-    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: '22222222-2222-4222-8222-222222222222' }));
-    render(<App />); await submit();
-    await screen.findByText('用户模拟状态无效，请退出模拟后重试');
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({
+      targetUserId: '22222222-2222-4222-8222-222222222222', targetEmail: 'employee@example.invalid', sessionId: '33333333-3333-4333-8333-333333333333',
+    }));
+    render(<App />);
+    await screen.findByText('只读模拟期间无法修改密码。请先退出模拟。');
+    expect(screen.getByLabelText('新密码')).toBeDisabled();
+    expect(screen.getByLabelText('确认新密码')).toBeDisabled();
+    expect(screen.getByRole('button', { name: '确认修改' })).toBeDisabled();
+    const { completePasswordChange } = await import('@/src/services/passwordChange');
+    await expect(completePasswordChange(fixture.newPassword)).rejects.toThrow('只读模拟期间无法修改密码');
+    const { data: { session } } = await client.auth.getSession();
+    const response = await fetch('https://application.invalid/api/auth/complete-password-change', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + session?.access_token, 'X-Colliers-Impersonate-Session': '33333333-3333-4333-8333-333333333333' },
+      body: JSON.stringify({ password: fixture.newPassword }),
+    });
+    expect(response.status).toBe(403);
     expect(fixture.required).toBe(true);
     expect(fixture.audits).toHaveLength(0);
     expect(fixture.requests.some(value => value.startsWith('PUT /auth/v1/admin/users/'))).toBe(false);

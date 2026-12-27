@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import './database-tables.css';
 import { useMemo, useState, useEffect } from 'react';
 import { supabase } from '@/src/services/supabaseClient';
 import type { BuildingWithMetrics, BuildingMetric } from '@/src/types';
@@ -39,8 +40,10 @@ function BreakdownCard({ title, formula, numerator, denominator, result, exclude
   isPercentage?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const includedContribs = contributions.filter(c => title.includes('租金') ? !c.excludedFromRent : !c.excludedFromVacancy);
-  const excludedContribs = contributions.filter(c => title.includes('租金') ? c.excludedFromRent : c.excludedFromVacancy);
+  const includedContribs = contributions.filter(c => isPercentage ? !c.excludedFromVacancy : !c.excludedFromRent);
+  const excludedContribs = contributions.filter(c => isPercentage ? c.excludedFromVacancy : c.excludedFromRent);
+  const valueLabel = isPercentage ? '空置面积' : '净有效租金';
+  const contributionLabel = isPercentage ? '空置率' : '租金×面积';
 
   return (
     <div className="overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
@@ -51,41 +54,43 @@ function BreakdownCard({ title, formula, numerator, denominator, result, exclude
         </div>
         <p className="text-xs text-zinc-500 mt-1 font-mono">{formula}</p>
       </div>
-      <div className="flex items-center gap-6 border-b border-[var(--cd-color-border)] px-5 py-3 text-xs">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-b border-[var(--cd-color-border)] px-5 py-3 text-xs">
         <div><span className="text-zinc-500">分子 Σ：</span><span className="font-semibold text-zinc-800">{numerator.toFixed(1)}</span></div>
         <div><span className="text-zinc-500">分母 Σ：</span><span className="font-semibold text-zinc-800">{denominator.toFixed(1)}</span></div>
         <div><span className="text-zinc-500">参与楼宇：</span><span className="font-semibold text-zinc-800">{includedContribs.length}</span></div>
         {excludedCount > 0 && <div><span className="text-red-500">排除：</span><span className="font-semibold text-red-600">{excludedCount}</span></div>}
       </div>
       <div className="px-5 py-3">
-        <button onClick={() => setExpanded(!expanded)}
-          className="text-xs font-medium text-[var(--cd-color-brand)] hover:underline">
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          className="min-h-11 text-sm font-medium text-[var(--cd-color-brand)] hover:underline">
           {expanded ? '收起贡献明细 ▲' : '展开贡献明细 ▼'}
         </button>
       </div>
       {expanded && (
         <div className="border-t border-zinc-100">
           <div className="max-h-[400px] overflow-auto">
-            <table className="w-full text-xs">
+            <table role="table" className="db-report-table w-full text-sm">
               <thead className="bg-zinc-50 sticky top-0">
                 <tr>
-                  <th className="px-3 py-2 text-left font-semibold text-zinc-600">项目名称</th>
-                  <th className="px-3 py-2 text-left font-semibold text-zinc-600">子市场</th>
-                  <th className="px-3 py-2 text-right font-semibold text-zinc-600">总面积</th>
-                  <th className="px-3 py-2 text-right font-semibold text-zinc-600">净有效租金</th>
-                  <th className="px-3 py-2 text-right font-semibold text-zinc-600">租金×面积</th>
-                  <th className="px-3 py-2 text-left font-semibold text-zinc-600">数据期</th>
+                  <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">项目名称</th>
+                  <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">子市场</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">总面积</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">{valueLabel}</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">{contributionLabel}</th>
+                  <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">数据期</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-50">
                 {includedContribs.map(c => (
                   <tr key={c.id} className="hover:bg-zinc-50">
-                    <td className="px-3 py-1.5 text-zinc-800 font-medium">{c.name}</td>
-                    <td className="px-3 py-1.5 text-zinc-600">{c.submarket}</td>
-                    <td className="px-3 py-1.5 text-right text-zinc-700 tabular-nums">{c.totalArea?.toFixed(0) ?? '-'}</td>
-                    <td className="px-3 py-1.5 text-right text-zinc-700 tabular-nums">{c.netEffectiveRent?.toFixed(1) ?? '-'}</td>
-                    <td className="px-3 py-1.5 text-right font-semibold tabular-nums text-[var(--cd-color-brand)]">{c.rentContribution?.toFixed(1) ?? '-'}</td>
-                    <td className="px-3 py-1.5 text-zinc-500">{c.metricYear ?? '-'}Q{c.metricQuarter ?? '-'}</td>
+                    <td data-label="项目名称" className="px-3 py-1.5 text-zinc-800 font-medium">{c.name}</td>
+                    <td data-label="子市场" className="px-3 py-1.5 text-zinc-600">{c.submarket}</td>
+                    <td data-label="总面积" className="px-3 py-1.5 text-right text-zinc-700 tabular-nums">{c.totalArea?.toFixed(0) ?? '-'}</td>
+                    <td data-label={valueLabel} className="px-3 py-1.5 text-right text-zinc-700 tabular-nums">{formatNum(isPercentage ? c.vacantArea : c.netEffectiveRent)}</td>
+                    <td data-label={contributionLabel} className="px-3 py-1.5 text-right font-semibold tabular-nums text-[var(--cd-color-brand)]">{isPercentage
+                      ? formatPct(c.totalArea && c.vacantArea != null ? c.vacantArea / c.totalArea : null)
+                      : formatNum(c.rentContribution)}</td>
+                    <td data-label="数据期" className="px-3 py-1.5 text-zinc-500">{c.metricYear && c.metricQuarter ? `${c.metricYear}Q${c.metricQuarter}` : '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -95,14 +100,14 @@ function BreakdownCard({ title, formula, numerator, denominator, result, exclude
             <div className="border-t border-red-100 bg-red-50/30">
               <div className="px-5 py-2 text-xs font-semibold text-red-600">被排除的楼宇（{excludedContribs.length}）</div>
               <div className="max-h-[200px] overflow-auto">
-                <table className="w-full text-xs">
+                <table role="table" className="db-report-table w-full text-sm">
                   <tbody className="divide-y divide-red-50">
                     {excludedContribs.map(c => (
                       <tr key={c.id} className="hover:bg-red-50">
-                        <td className="px-3 py-1.5 text-zinc-800">{c.name}</td>
-                        <td className="px-3 py-1.5 text-zinc-600">{c.submarket}</td>
-                        <td className="px-3 py-1.5 text-red-600">{c.excludeReason}</td>
-                        <td className="px-3 py-1.5 text-zinc-500">{c.metricYear ?? '-'}Q{c.metricQuarter ?? '-'}</td>
+                        <td data-label="项目名称" className="px-3 py-1.5 text-zinc-800">{c.name}</td>
+                        <td data-label="子市场" className="px-3 py-1.5 text-zinc-600">{c.submarket}</td>
+                        <td data-label="排除原因" className="px-3 py-1.5 text-red-600">{!c.totalArea || c.totalArea <= 0 ? '总面积未收录或无效' : isPercentage ? '空置数据未收录或无效' : '租金未收录或无效'}</td>
+                        <td data-label="数据期" className="px-3 py-1.5 text-zinc-500">{c.metricYear && c.metricQuarter ? `${c.metricYear}Q${c.metricQuarter}` : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -236,14 +241,14 @@ export function DataDebugPanel() {
   }
 
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto md:flex-row md:overflow-hidden">
+    <div className="db-debug-panel flex h-full w-full flex-col overflow-y-auto md:flex-row md:overflow-hidden">
       <DebugFilter
         districts={filterOptions.districts}
         submarkets={filterOptions.submarkets}
         leeds={filterOptions.leeds}
         onFilterChange={setFilterState}
       />
-      <main className="w-full min-w-0 flex-1 bg-zinc-50/50 p-4 md:w-auto md:overflow-y-auto md:p-6">
+      <main className="w-full min-w-0 flex-none bg-[var(--cd-color-surface-alt)] p-3 md:w-auto md:flex-1 md:overflow-y-auto md:p-6">
         {!stats ? (
           <div className="flex items-center justify-center h-full text-zinc-400 text-sm">
             无匹配数据，请调整筛选条件
@@ -251,7 +256,7 @@ export function DataDebugPanel() {
         ) : (
           <div className="max-w-[1200px] mx-auto space-y-5">
             {/* Summary Cards */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               <SummaryCard label="加权平均租金" value={formatNum(stats.weightedRent.result, 1)} unit="元/㎡/月" />
               <SummaryCard label="空置率" value={formatPct(stats.vacancyRate.result)} unit="" />
               <SummaryCard label="项目数量" value={String(stats.projectCount)} unit="栋" />
@@ -289,26 +294,26 @@ export function DataDebugPanel() {
                 <h3 className="text-sm font-bold text-zinc-800">子市场汇总</h3>
               </div>
               <div className="max-h-[400px] overflow-auto">
-                <table className="w-full text-xs">
+                <table role="table" className="db-report-table w-full text-sm">
                   <thead className="bg-zinc-50 sticky top-0">
                     <tr>
-                      <th className="px-4 py-2.5 text-left font-semibold text-zinc-600">子市场</th>
-                      <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">项目数</th>
-                      <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">加权平均租金</th>
-                      <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">空置率</th>
-                      <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">总面积</th>
-                      <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">空置面积</th>
+                      <th scope="col" className="px-4 py-2.5 text-left font-semibold text-zinc-600">子市场</th>
+                      <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">项目数</th>
+                      <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">加权平均租金</th>
+                      <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">空置率</th>
+                      <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">总面积</th>
+                      <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">空置面积</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-50">
                     {stats.submarkets.map(s => (
                       <tr key={s.submarket} className="hover:bg-zinc-50">
-                        <td className="px-4 py-2 text-zinc-800 font-medium">{s.submarket}</td>
-                        <td className="px-4 py-2 text-right tabular-nums text-zinc-700">{s.buildingCount}</td>
-                        <td className="px-4 py-2 text-right tabular-nums font-semibold text-[var(--cd-color-brand)]">{formatNum(s.avgRent, 1)}</td>
-                        <td className="px-4 py-2 text-right tabular-nums font-semibold text-zinc-700">{formatPct(s.vacancyRate)}</td>
-                        <td className="px-4 py-2 text-right tabular-nums text-zinc-600">{s.totalArea.toFixed(0)}</td>
-                        <td className="px-4 py-2 text-right tabular-nums text-zinc-600">{s.vacantArea.toFixed(0)}</td>
+                        <td data-label="子市场" className="px-4 py-2 text-zinc-800 font-medium">{s.submarket}</td>
+                        <td data-label="项目数" className="px-4 py-2 text-right tabular-nums text-zinc-700">{s.buildingCount}</td>
+                        <td data-label="加权平均租金" className="px-4 py-2 text-right tabular-nums font-semibold text-[var(--cd-color-brand)]">{formatNum(s.avgRent, 1)}</td>
+                        <td data-label="空置率" className="px-4 py-2 text-right tabular-nums font-semibold text-zinc-700">{formatPct(s.vacancyRate)}</td>
+                        <td data-label="总面积" className="px-4 py-2 text-right tabular-nums text-zinc-600">{s.totalArea.toFixed(0)}</td>
+                        <td data-label="空置面积" className="px-4 py-2 text-right tabular-nums text-zinc-600">{s.vacantArea.toFixed(0)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -323,22 +328,22 @@ export function DataDebugPanel() {
                   <h3 className="text-sm font-bold text-zinc-800">LEED认证楼宇（{stats.leedBuildings.length}）</h3>
                 </div>
                 <div className="max-h-[300px] overflow-auto">
-                  <table className="w-full text-xs">
+                  <table role="table" className="db-report-table w-full text-sm">
                     <thead className="bg-zinc-50 sticky top-0">
                       <tr>
-                        <th className="px-4 py-2.5 text-left font-semibold text-zinc-600">项目名称</th>
-                        <th className="px-4 py-2.5 text-left font-semibold text-zinc-600">子市场</th>
-                        <th className="px-4 py-2.5 text-left font-semibold text-zinc-600">LEED等级</th>
-                        <th className="px-4 py-2.5 text-right font-semibold text-zinc-600">净有效租金</th>
+                        <th scope="col" className="px-4 py-2.5 text-left font-semibold text-zinc-600">项目名称</th>
+                        <th scope="col" className="px-4 py-2.5 text-left font-semibold text-zinc-600">子市场</th>
+                        <th scope="col" className="px-4 py-2.5 text-left font-semibold text-zinc-600">LEED等级</th>
+                        <th scope="col" className="px-4 py-2.5 text-right font-semibold text-zinc-600">净有效租金</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-50">
                       {stats.leedBuildings.map(b => (
                         <tr key={b.id} className="hover:bg-zinc-50">
-                          <td className="px-4 py-2 text-zinc-800 font-medium">{b.name}</td>
-                          <td className="px-4 py-2 text-zinc-600">{b.submarket}</td>
-                          <td className="px-4 py-2 font-semibold text-zinc-700">{b.leedCertification}</td>
-                          <td className="px-4 py-2 text-right tabular-nums text-zinc-700">{b.netEffectiveRent?.toFixed(1) ?? '-'}</td>
+                          <td data-label="项目名称" className="px-4 py-2 text-zinc-800 font-medium">{b.name}</td>
+                          <td data-label="子市场" className="px-4 py-2 text-zinc-600">{b.submarket}</td>
+                          <td data-label="LEED 等级" className="px-4 py-2 font-semibold text-zinc-700">{b.leedCertification}</td>
+                          <td data-label="净有效租金" className="px-4 py-2 text-right tabular-nums text-zinc-700">{b.netEffectiveRent?.toFixed(1) ?? '-'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -357,8 +362,8 @@ function SummaryCard({ label, value, unit }: { label: string; value: string; uni
   return (
     <div className="rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] p-4">
       <p className="mb-1 text-xs font-medium text-[var(--cd-color-text-secondary)]">{label}</p>
-      <div className="flex items-baseline gap-1">
-        <span className="text-2xl font-bold text-[var(--cd-color-brand)]">{value}</span>
+      <div className="flex flex-wrap items-baseline gap-1">
+        <span className="break-all text-xl font-semibold tabular-nums text-[var(--cd-color-brand)] sm:text-2xl">{value}</span>
         {unit && <span className="text-xs text-zinc-500">{unit}</span>}
       </div>
     </div>

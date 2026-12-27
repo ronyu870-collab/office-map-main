@@ -345,6 +345,9 @@ describe('Home workspace behavior', () => {
     expect(screen.queryByRole('link', { name: '系统管理' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '租约到期' })).not.toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '系统管理' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '修改密码' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '退出登录' })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '退出模拟' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '北京写字楼季度研究' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '企业选址洞察报告' })).not.toBeInTheDocument();
   });

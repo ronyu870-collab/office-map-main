@@ -103,7 +103,7 @@ it('reports invalid vector settings and does not mistake restricted vision for m
 
 it('rejects a viewer before reading runtime control', async () => {
   vi.mocked(db.client.from).mockReturnValue({
-    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'viewer' }, error: null }) }) }),
+    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'viewer', session_id: 'active' }, error: null }) }) }),
   } as never);
   const response = await GET(requestFor(endpoint, undefined, { actor: viewerId }));
   expect(response.status).toBe(403);

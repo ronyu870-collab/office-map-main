@@ -10,6 +10,7 @@ type AppHeaderProps = {
   homeHref?: string;
   homeLabel?: string;
   homePosition?: "start" | "end";
+  compactOnMobile?: boolean;
   onHomeNavigate?: NonNullable<React.ComponentProps<typeof Link>["onNavigate"]>;
   status?: ReactNode;
   actions?: ReactNode;
@@ -22,6 +23,7 @@ export function AppHeader({
   homeHref,
   homeLabel = "返回首页",
   homePosition = "start",
+  compactOnMobile = false,
   onHomeNavigate,
   status,
   actions,
@@ -35,12 +37,12 @@ export function AppHeader({
       className={`${homePosition === "start" ? "-ml-2 " : ""}inline-flex min-h-11 min-w-11 sm:min-h-8 sm:min-w-0 shrink-0 items-center gap-1 rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] transition-colors duration-[var(--cd-motion-fast)] motion-reduce:transition-none hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cd-color-brand)]`}
     >
       <ChevronLeft aria-hidden="true" className="h-4 w-4" />
-      <span className={homePosition === "start" ? "max-w-28 truncate sm:max-w-none" : "hidden sm:inline"}>{homeLabel}</span>
+      <span className={homePosition === "start" && !compactOnMobile ? "max-w-28 truncate sm:max-w-none" : "hidden sm:inline"}>{homeLabel}</span>
     </Link>
   ) : null;
   return (
     <div
-      className={`flex h-[var(--cd-header-height)] min-w-0 items-center gap-3 px-4 sm:px-5 ${className}`}
+      className={`flex h-[var(--cd-header-height)] min-w-0 items-center gap-3 px-4 sm:px-5 ${compactOnMobile ? 'max-sm:gap-1 max-sm:px-3 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11' : ''} ${className}`}
     >
       {homePosition === "start" ? homeLink : null}
       {leading ? <div className="flex shrink-0 items-center">{leading}</div> : null}

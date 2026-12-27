@@ -1,7 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
-import { clearSessionCache } from './Auth';
+import { bindLoginDevice, clearSessionCache } from './Auth';
 import { clearBrowserSessionResidue } from './browserSessionResidue';
-import { withImpersonationHeaders } from './impersonationHeaders';
+import { isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { supabase } from './supabaseClient';
 import { setPasswordChangeNotice } from './passwordChangeNotice';
 
@@ -28,6 +28,7 @@ export async function discardPasswordChangeSession(): Promise<void> {
 
 /** Continue an already authenticated account operation, without changing login's phone check. */
 export async function completePasswordChange(password: string): Promise<Session> {
+  if (isImpersonationReadOnly()) throw new Error('只读模拟期间无法修改密码。');
   const { data: { session }, error } = await supabase.auth.getSession();
   if (error || !session?.access_token || !session.user.email) {
     throw new Error('登录状态已失效，请重新登录');
@@ -60,6 +61,11 @@ export async function completePasswordChange(password: string): Promise<Session>
     ) {
       throw new PasswordChangedSessionError();
     }
+    const { data: profile, error: profileError } = await supabase.from('user_roles')
+      .select('phone').eq('user_id', data.user.id).single();
+    if (profileError || !profile?.phone) throw new PasswordChangedSessionError();
+    await bindLoginDevice(profile.phone);
+    clearSessionCache();
     return data.session;
   } catch {
     // Saving succeeded. Recovery must not ask the user to change the password

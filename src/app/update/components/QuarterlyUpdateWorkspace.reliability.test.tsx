@@ -83,7 +83,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     };
     const query = {
       abortSignal: () => query, not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
-      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
+      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, limit: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
     return query;
@@ -132,7 +132,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem('quarterly-client-ack:20261008-v2:synthetic-user', 'saved-closed-legacy-pages');
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { sessionStorage.removeItem('__impersonation_state'); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
   describe('存量面积复核', () => {
@@ -540,18 +540,23 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     state.impersonating = true;
     state.operatorId = 'synthetic-admin';
     state.simulationTarget = state.userId;
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: state.userId, sessionId: 'simulated-session' }));
     state.draftRead.mockResolvedValue(draft('321'));
     render(<QuarterlyUpdateWorkspace />); await ready();
     await waitFor(() => expect(quoteInputs()[0]?.value).toBe('321'));
+    expect(state.reads.some(read => read.table === 'user_roles')).toBe(false);
     const scopeReads = state.reads.filter(read => read.table === 'building_assignments').length;
+    expect(scopeReads).toBeGreaterThan(0);
     act(() => state.authCallback?.('INITIAL_SESSION', { user: { id: 'synthetic-admin' } }));
     act(() => state.authCallback?.('TOKEN_REFRESHED', { user: { id: 'synthetic-admin' } }));
     expect(quoteInputs()[0]?.value).toBe('321');
     expect(quoteInputs()[0]).toHaveAttribute('readonly');
     expect(state.reads.filter(read => read.table === 'building_assignments')).toHaveLength(scopeReads);
-    expect(state.fetch).toHaveBeenCalledWith('/api/update/preview-provenance?year=2026&quarter=4', expect.objectContaining({
-      headers: { Authorization: 'Bearer synthetic-token', 'X-Colliers-Impersonate-User': state.userId },
-    }));
+    const call = state.fetch.mock.calls.find(([url]) => url === '/api/update/preview-provenance?year=2026&quarter=4');
+    const headers = new Headers(call?.[1]?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer synthetic-token');
+    expect(headers.get('X-Colliers-Impersonate-User')).toBe(state.userId);
+    expect(headers.get('X-Colliers-Impersonate-Session')).toBe('simulated-session');
     openRecovery();
     expect(screen.queryByRole('button', { name: '导出备份' })).not.toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();
@@ -681,7 +686,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
         tab, kind: 'stock', key: 'stock:' + state.buildings[index].id, id: state.buildings[index].id,
         name: state.buildings[index].name, defaultSelected: true, errors: [], warnings: [],
         draft: { qQuote: '350' }, diffs: [{ field: 'asking_rent', label: '报价', before: '', after: '350' }],
-        totalArea: 1000, computedRent: null, computedVacancyRate: null,
+        master: { fields: {}, notice: '' }, totalArea: 1000, computedRent: null, computedVacancyRate: null,
       })),
     });
     state.fetch.mockImplementationOnce(async () => {
@@ -1850,6 +1855,25 @@ describe('管理员代改与草稿隔离',()=>{
     expect(screen.queryByLabelText('Synthetic Tower A 报价')).toBeNull();
     expect(state.rpc).not.toHaveBeenCalled();
   });
+  it('恢复旧版本后仅改备注不携带业主、物业或主档同步意图',async()=>{
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
+    state.formal=[{id:'restored',building_id:'synthetic-a',total_area:1000,owner:'历史业主',property_management:'历史物业'}];
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    render(<QuarterlyUpdateWorkspace/>);
+    fireEvent.change(await screen.findByLabelText('Synthetic Tower A 备注'),{target:{value:'仅改备注'}});
+    fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+    expect(screen.queryByText(/同步更新主档/)).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+    await waitFor(()=>expect(state.fetch.mock.calls.some(c=>c[0]==='/api/update/admin-override')).toBe(true));
+    const call=state.fetch.mock.calls.find(c=>c[0]==='/api/update/admin-override');
+    const row=JSON.parse(call![1].body).p_regular_rows[0];
+    expect(row).toMatchObject({building_id:'synthetic-a',expected_id:'restored',notes:'仅改备注'});
+    expect(row).not.toHaveProperty('owner');
+    expect(row).not.toHaveProperty('property_management');
+    expect(row).not.toHaveProperty('master_expected');
+  });
+
   it('管理代改收到结构化面积拒绝时保留报价并要求重新核对', async () => {
     state.role = 'admin';
     state.query = new URLSearchParams({mode:'all'});

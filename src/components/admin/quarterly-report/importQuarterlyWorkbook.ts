@@ -2,6 +2,7 @@ import { createWorkbook, type Worksheet } from '@/src/lib/excel';
 import { DEFAULT_SYSTEM_CONFIG, quarterlyAnomalies } from '@/src/lib/system-config/defaults';
 import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
+import { masterConfirmation, stockMasterColumns, type MasterSource } from './quarterlyMasterPatch';
 import { adminSubmission } from '@/src/services/adminSubmission';
 import { fetchAllSubmissionPages } from '../submissionReliability';
 import { restoreQuarterlyNotes } from '@/src/app/update/quarterlyBatch';
@@ -47,7 +48,7 @@ export interface ParsedQuarterlyWorkbook {
   futureRows: ParsedEditableRow[];
 }
 
-export interface LiveImportProject {
+export interface LiveImportProject extends MasterSource {
   id: string;
   name: string;
   grade: string | null;
@@ -112,6 +113,7 @@ export interface ImportCandidateRow {
   isNewSubmission: boolean;
   conflict: boolean;
   liveExpectedId: string | null;
+  master: ReturnType<typeof masterConfirmation>;
   exportedExpectedId: string | null;
   totalArea: number;
   diffs: ImportFieldDiff[];
@@ -461,6 +463,10 @@ export function diffQuarterlyWorkbook(
       isNewSubmission: !latest,
       conflict,
       liveExpectedId,
+      master: masterConfirmation(project, isFuture, {
+        ...(diffs.some(d => d.field === 'owner') && { owner: row.owner.trim() || null }),
+        ...(diffs.some(d => d.field === 'property_management') && { property_management: row.property_management.trim() || null }),
+      }),
       exportedExpectedId: row.expectedId,
       totalArea,
       diffs,
@@ -493,7 +499,10 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('buildings')
-        .select('id,name,grade,submarket,leasable_area,owner,property_management')
+        .select(`id,name,grade,submarket,leasable_area,owner,property_management,${stockMasterColumns}`)
+        .order('created_at', { referencedTable: 'brochures', ascending: false })
+        .order('id', { referencedTable: 'brochures', ascending: false })
+        .limit(1, { referencedTable: 'brochures' })
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
@@ -504,7 +513,7 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('future_supplies')
-        .select('id,name,grade,submarket,total_area,owner,property_management,notes')
+        .select('id,name,grade,submarket,total_area,owner,property_management,master_version,notes')
         .not('is_entered_market', 'is', true)
         .eq('quarterly_reporting_enabled', true)
         .order('id')
@@ -608,9 +617,7 @@ export async function commitQuarterlyImport(
         face_rent: payload.face_rent,
         rent_free_period: payload.rent_free_period,
         net_effective_rent: payload.net_effective_rent,
-        ...(row.diffs.some(d => d.field === 'owner') ? { owner: payload.owner } : {}),
-        ...(row.diffs.some(d => d.field === 'property_management')
-          ? { property_management: payload.property_management } : {}),
+        ...row.master.fields,
         notes: payload.notes,
         // Always lock against the latest live DB submission ID we just reviewed
         expected_id: row.liveExpectedId,

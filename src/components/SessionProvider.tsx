@@ -12,6 +12,8 @@ import {
   useState,
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
+import { restoreAdminScroll } from '@/src/services/impersonationReturn';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { SessionManager } from '@/src/services/SessionManager';
 import { SessionWarningBanner } from './SessionWarningBanner';
 import { supabase } from '@/src/services/supabaseClient';
@@ -185,6 +187,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pathname, router, session, status]);
 
+  const loginId = getSessionIdFromAccessToken(session?.session?.access_token);
+  useEffect(() => {
+    if (loginId && status === 'authenticated' && pathname.startsWith('/admin') && !isImpersonationReadOnly()) {
+      return restoreAdminScroll(loginId);
+    }
+  }, [loginId, pathname, status]);
   const hasCredential = Boolean(session?.session);
   const actorId = session?.session?.user?.id;
   const appSessionId = session?.sessionId;
@@ -202,7 +210,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       clearBrowserSessionResidue();
       clearSessionCache();
       try {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
       } finally {
         setSession(null);
         setStatus('unauthenticated');
@@ -227,7 +235,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         clearBrowserSessionResidue();
         clearSessionCache();
         try {
-          await supabase.auth.signOut();
+          await supabase.auth.signOut({ scope: 'local' });
         } catch (error) {
           console.error('自动退出失败:', error);
         }
@@ -335,7 +343,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         remainingSeconds={remainingSeconds}
         onContinue={handleContinue}
       />
-      <HomeNavigationContext.Provider value={status === 'loading' && allowHomeNavigation}>
+      <HomeNavigationContext.Provider value={status === 'loading' && allowHomeNavigation && !isImpersonationReadOnly()}>
         {children}
       </HomeNavigationContext.Provider>
     </AppSessionContext.Provider>

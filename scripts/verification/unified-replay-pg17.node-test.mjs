@@ -1,3 +1,5 @@
+import pg from 'pg';
+import { verifyBackupIdentity } from '../backup/permissions.mjs';
 import { seedAliasesV20to30 } from './replay-aliases-v20-30.mjs';
 import { referenceGaps, rowProjectFixture, seedLaterAliases } from './replay-history-fixtures.mjs';
 import assert from 'node:assert/strict';
@@ -55,16 +57,33 @@ function run(name, args, input) {
 }
 
 for (const round of [1, 2]) {
-  test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, replay);
+  test(`PostgreSQL 17 clean replay ${round}: baseline and repeatable December 15–16 upgrades`, () => replay());
 }
 
-async function replay() {
+test('T15 admin integration: T13 impersonation permissions, receipts and read-only projections', () => replay(true));
+
+async function preflight(socket, wasm) {
+  if (wasm) return wasm.verifyBackup(verifyBackupIdentity);
+  assert.match(socket, /^\/tmp\/colliers-replay-pg17-[a-zA-Z0-9]+$/);
+  const reader = new pg.Client({ host: socket, port: 5432, database: 'postgres', user: 'colliers_backup',
+    ssl: false, password: 'synthetic-only', statement_timeout: 10000 });
+  try {
+    await reader.connect();
+    await verifyBackupIdentity(reader);
+  } finally {
+    await reader.end();
+  }
+}
+
+async function replay(impersonation = false) {
   const wasm = process.env.PGLITE_MODULE
     ? await (await import('./unified-replay-pg17-wasm.mjs')).openWasmDatabase(process.env.PGLITE_MODULE) : null;
   const version = wasm ? wasm.sql('select version()') : run('postgres', ['--version']);
   assert.match(version, /PostgreSQL\)? 17\./);
-  const socket = mkdtempSync('/tmp/colliers-replay-pg17-');
+  const socket = wasm ? '' : mkdtempSync('/tmp/colliers-replay-pg17-');
   const data = join(socket, 'db');
+  const cron = impersonation && !wasm && process.env.T15_PG_CRON === '1';
+  const preload = cron ? ' -c shared_preload_libraries=pg_cron -c cron.use_background_workers=on' : '';
   const psql = ['-XAtq', '-h', socket, '-p', '5432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'];
   const sql = wasm?.sql ?? (input => run('psql', psql, input));
   const all = readdirSync(migrations).filter(name => /^\d{14}_.+\.sql$/.test(name)).sort();
@@ -78,7 +97,7 @@ async function replay() {
   try {
     if (!wasm) {
       run('initdb', ['-D', data, '--no-locale', '-E', 'UTF8', '-U', 'postgres', '-A', 'trust']);
-      run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}`,
+      run('pg_ctl', ['-D', data, '-o', `-c listen_addresses='' -c wal_level=logical -c unix_socket_permissions=0700 -k ${socket}${preload}`,
         '-l', join(socket, 'postgres.log'), '-w', 'start']);
       started = true;
     } else console.log('WASM PG17: no pgcrypto package, omitting only the unused extension installation in the baseline');
@@ -151,6 +170,62 @@ async function replay() {
     }
     apply(baseline.slice(afterImport));
     console.log(`${version}: schema baseline ${baseline.length}/${baseline.length} migrations (synthetic import fixtures)`);
+    if (impersonation) {
+      const upgrades = all.filter(name => name >= '20261215' && name < '20261227');
+      apply(upgrades);
+      sql(`create role colliers_backup login inherit bypassrls;
+        grant pg_read_all_data to colliers_backup;
+        alter role colliers_backup set default_transaction_read_only=on;
+        alter role colliers_backup set search_path=pg_catalog;`);
+      // First reproduce the actual inherited privilege on the as-committed
+      // historical schema. Do not seed the unrelated drift until it fails.
+      await assert.rejects(preflight(socket, wasm), /BACKUP_CALLABLE_DEFINER_REJECTED/);
+      console.log('Rejected historical backup privileges before the ACL upgrade');
+      if (cron) {
+        sql('create extension pg_cron');
+        if (sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')") === 't') {
+          await assert.rejects(preflight(socket, wasm), /BACKUP_ROLE_PRIVILEGES_REJECTED/);
+          console.log('Rejected inherited pg_cron DELETE before the ACL upgrade');
+        }
+      }
+      sql(`grant execute on function private.ledger_source_v1(), private.pitch_personal_org(uuid,uuid) to colliers_backup;
+        grant execute on function public.unified_permission_context(),
+          private.resolve_unified_role_permission(text),
+          private.lease_expiry_list_v2(uuid,date,integer,text,text,text,boolean,text),
+          private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to public;`);
+      sql(readFileSync('supabase/tests/impersonation/legacy_feedback.sql','utf8'));
+      sql(readFileSync('supabase/tests/impersonation/legacy_assignments.sql','utf8'));
+      const changes = all.filter(name => name >= '20261227');
+      assert.deepEqual([...baseline, ...upgrades, ...changes], all);
+      assert.deepEqual(changes.map(name => name.slice(0, 14)),
+        ['20261227010100', '20261227010200', '20261227010300', '20261227020100', '20261227020200',
+          '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000']);
+      for (const round of [1, 2]) {
+        apply(changes);
+        if (round === 1) console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
+        // The second session migration would silently install protection on
+        // tables created later in round one. Verify the first deployment too.
+        sql(readFileSync('supabase/tests/impersonation/admin_integration.sql', 'utf8'));
+        if (cron) assert.equal(sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')"), 'f');
+        await preflight(socket, wasm);
+        console.log('Backup identity preflight passed, round ' + round);
+        console.log('Admin migration round ' + round + ': ' + changes.length + '/11');
+      }
+      for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
+        const fixture = join('supabase/tests/impersonation', name + '.sql');
+        try {
+          sql(readFileSync(fixture, 'utf8'));
+          console.log('Validated ' + fixture);
+        } catch (error) {
+          throw new Error(fixture, { cause: error });
+        }
+      }
+      if (!wasm) {
+        const { verifyAdminTransactions } = await import('./admin-integration-pg17.mjs');
+        await verifyAdminTransactions(socket, cron, () => preflight(socket, wasm));
+      }
+      return;
+    }
     const archivedFixture = seedCleanupContract(sql);
     for (let round = 1; round <= 2; round++) {
       apply(batch.filter(name => name.startsWith('20261215')));
@@ -164,6 +239,6 @@ async function replay() {
   } finally {
     if (wasm) await wasm.close();
     if (started) run('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
-    rmSync(socket, { recursive: true, force: true });
+    if (socket) rmSync(socket, { recursive: true, force: true });
   }
 }

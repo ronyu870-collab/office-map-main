@@ -16,7 +16,21 @@ type Sdk = {
   Marker: new (options: object) => { setPosition(p: Point): void }
 }
 
-export function Coordinates({ row, dirty, visible = true }: { row?: Building; dirty: () => void; visible?: boolean }) {
+function coordinateIssue(value: string, label: '经度' | '纬度') {
+  if (!value) return ''
+  const limit = label === '经度' ? 180 : 90
+  const magnitude = Math.abs(Number(value))
+  if (!Number.isFinite(magnitude) || magnitude > limit) return label + '应在 −' + limit + ' 到 ' + limit + ' 之间'
+  return magnitude < 0.000001 ? label + '的绝对值不能小于 0.000001' : ''
+}
+
+export function Coordinates({ row, dirty, visible = true, disabled, onBusyChange }: {
+  row?: Building
+  dirty: () => void
+  visible?: boolean
+  disabled?: boolean
+  onBusyChange?: (busy: boolean) => void
+}) {
   const [lng, setLng] = useState(String(row?.location_lng ?? ''))
   const [lat, setLat] = useState(String(row?.location_lat ?? ''))
   const [loaded, setLoaded] = useState(false)
@@ -25,7 +39,14 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
   const node = useRef<HTMLDivElement>(null)
   const live = useRef<{ map: MapInstance; marker: InstanceType<Sdk['Marker']> } | null>(null)
   const { busy, error, run } = useOperation()
-  const selected = !!lng && !!lat && Math.abs(+lng) <= 180 && Math.abs(+lat) <= 90
+  const [pointError, setPointError] = useState('')
+  const lngError = coordinateIssue(lng, '经度')
+  const latError = coordinateIssue(lat, '纬度')
+  const selected = !!lng && !!lat && !lngError && !latError
+
+  useEffect(() => {
+    onBusyChange?.(busy)
+  }, [busy, onBusyChange])
   const x = selected ? Number(lng) : 116.4074
   const y = selected ? Number(lat) : 39.9042
 
@@ -34,7 +55,10 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
   }
 
   function pick(a: number, b: number) {
-    if (Math.abs(a) > 180 || Math.abs(b) > 90) return
+    if (disabled || busy) return
+    const invalid = coordinateIssue(String(a), '经度') || coordinateIssue(String(b), '纬度')
+    setPointError(invalid)
+    if (invalid) return
     dirty()
     setLng(a.toFixed(6))
     setLat(b.toFixed(6))
@@ -88,7 +112,7 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
       <div className={s.address}>
         <label className={s.fieldLabel}>
           <span>详细地址</span>
-          <input name="address" defaultValue={row?.address ?? ''} placeholder="如：朝阳区建国门外大街 1 号" />
+          <input name="address" maxLength={300} defaultValue={row?.address ?? ''} placeholder="如：朝阳区建国门外大街 1 号" />
         </label>
         <button
           type="button"
@@ -111,7 +135,7 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
           {busy ? '定位中…' : '高德定位'}
         </button>
       </div>
-      {error && <p className={s.alertBanner} role="alert">{error}</p>}
+      {(pointError || error) && <p className={s.alertBanner} role="alert">{pointError || error}</p>}
       <div className={s.fieldGrid2}>
         <label className={s.fieldLabel}>
           <span>经度</span>
@@ -123,7 +147,8 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
             step="any"
             required={!row || !!lat}
             value={lng}
-            onChange={e => setLng(e.target.value)}
+            ref={element => { element?.setCustomValidity(lngError) }}
+            onChange={e => { setPointError(''); setLng(e.target.value) }}
             placeholder="例如 116.458363"
           />
         </label>
@@ -137,7 +162,8 @@ export function Coordinates({ row, dirty, visible = true }: { row?: Building; di
             step="any"
             required={!row || !!lng}
             value={lat}
-            onChange={e => setLat(e.target.value)}
+            ref={element => { element?.setCustomValidity(latError) }}
+            onChange={e => { setPointError(''); setLat(e.target.value) }}
             placeholder="例如 39.909473"
           />
         </label>

@@ -49,8 +49,14 @@ export function BuildingDetailDrawer({
   onDirtyChange: (dirty: boolean) => void
 }) {
   const [activeSection, setActiveSection] = useState<BuildingFormSection>(initialSection)
-  const [dirty, setDirty] = useState(false)
-  const [busy, setBusy] = useState(false)
+  // Freeze building, brochure and assignment revisions and the uncontrolled form defaults while local edits exist.
+  // A late directory refresh must not replace the draft or advance its write lock.
+  const [draftBase, setDraftBase] = useState<Building | null>(null)
+  const dirty = draftBase !== null
+  const formBuilding = draftBase ?? building
+  const [formBusy, setFormBusy] = useState(false)
+  const [mediaBusy, setMediaBusy] = useState(false)
+  const busy = formBusy || mediaBusy
   const [aiNotice, setAiNotice] = useState('')
   const aiOp = useOperation()
   const formId = useId()
@@ -68,11 +74,12 @@ export function BuildingDetailDrawer({
   }, [busy, aiOp.busy, onClose])
 
   function handleDirty(next: boolean) {
-    setDirty(next)
+    setDraftBase(previous => next ? previous ?? building : null)
     onDirtyChange(next)
   }
 
   function triggerAiEnrich() {
+    if (dirty || busy || aiOp.busy) return
     setAiNotice('')
     void aiOp.run(async () => {
       const result = await send(
@@ -80,7 +87,11 @@ export function BuildingDetailDrawer({
         { action: 'generate', building_id: building.id, mode: 'brochure_first' },
         'POST',
       )
-      if (onRefresh) await onRefresh()
+      try {
+        await onRefresh?.()
+      } catch {
+        throw new Error('AI 补齐已完成，档案刷新失败。请刷新核对，无需重复生成。')
+      }
       if (result.count > 0) {
         setAiNotice(`已生成 ${result.count} 项待核验建议，请在下方字段核对后采纳。`)
       } else {
@@ -138,7 +149,7 @@ export function BuildingDetailDrawer({
                 <button
                   type="button"
                   className={s.aiMiniBtn}
-                  disabled={aiOp.busy || busy}
+                  disabled={aiOp.busy || busy || dirty}
                   onClick={triggerAiEnrich}
                 >
                   <Sparkles size={13} aria-hidden="true" />
@@ -178,6 +189,7 @@ export function BuildingDetailDrawer({
                 type="button"
                 aria-current={selected ? 'page' : undefined}
                 className={selected ? s.drawerTabActive : s.drawerTab}
+                disabled={mediaBusy || (section.id === 'media' && (formBusy || aiOp.busy))}
                 onClick={() => setActiveSection(section.id)}
               >
                 <Icon size={15} aria-hidden="true" />
@@ -203,8 +215,11 @@ export function BuildingDetailDrawer({
             </p>
           )}
           <BuildingForm
-            key={building.id + building.revision + JSON.stringify(building.field_provenance ?? {})}
-            row={building}
+            key={[formBuilding.id, formBuilding.revision, formBuilding.brochure_revision, formBuilding.assignment_version].join(':')}
+            row={formBuilding}
+            aiBusy={aiOp.busy}
+            onReviewNotice={setAiNotice}
+            onSectionChange={setActiveSection}
             people={people}
             formId={formId}
             activeSection={activeSection}
@@ -215,15 +230,15 @@ export function BuildingDetailDrawer({
             }}
             onRefresh={onRefresh}
             onDirty={handleDirty}
-            onBusyChange={setBusy}
+            onBusyChange={setFormBusy}
           />
-          {activeSection === 'media' && <BuildingMedia key={building.id} id={building.id} />}
+          {activeSection === 'media' && <BuildingMedia key={building.id} id={building.id} onBusyChange={setMediaBusy} />}
         </div>
 
         <footer className={s.drawerFooter}>
           <div className={s.drawerFooterStatus}>
-            {dirty ? (
-              <span className={s.dirtyHint}>有未保存的修改</span>
+            {mediaBusy ? <span role="status">正在更新照片或附件…</span> : dirty ? (
+              <span className={s.dirtyHint}>有未保存的修改，保存后可使用 AI 补齐和核验。</span>
             ) : feedback ? <span role="status">{feedback}</span> : (
               <span className={s.mutedMeta}>
                 {activeSection === 'media' ? '照片与附件操作即时生效' : ''}
@@ -236,7 +251,7 @@ export function BuildingDetailDrawer({
             </button>
             {(activeSection !== 'media' || dirty) && (
               <button type="submit" form={formId} className={s.primaryBtn} disabled={busy || aiOp.busy || !dirty}>
-                {busy ? '正在保存…' : '保存档案'}
+                {formBusy ? '正在保存…' : '保存档案'}
               </button>
             )}
           </div>

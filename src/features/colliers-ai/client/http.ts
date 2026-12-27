@@ -1,6 +1,6 @@
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { getSessionFast } from '@/src/services/Auth';
-import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
+import { IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import type { ColliersAiStatus } from './types';
 
 export const API = '/api/v2/ai';
@@ -15,13 +15,25 @@ export class ColliersAiClientError extends Error {
   }
 }
 
-export async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit) {
+export type HistoryScope = { owner: string; sessionId: string };
+function assertScope(input: RequestInfo | URL, init: RequestInit | undefined, headers: Headers, history?: HistoryScope) {
+  if (!history && !headers.has(IMPERSONATION_REQUEST_HEADER) && !headers.has(IMPERSONATION_SESSION_HEADER)) return;
+  if (!history || headers.get(IMPERSONATION_REQUEST_HEADER) !== history.owner
+    || headers.get(IMPERSONATION_SESSION_HEADER) !== history.sessionId || (init?.method ?? 'GET') !== 'GET'
+    || !/^\/api\/v2\/ai\/conversations(?:\/[a-f0-9-]{36})?$/i.test(String(input))) {
+    throw new ColliersAiClientError('模拟身份已变化，请重新查看会话。', 403, 'FORBIDDEN');
+  }
+}
+
+export async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit, history?: HistoryScope) {
+  assertScope(input, init, withImpersonationHeaders(init?.headers), history);
   const session = await getSessionFast();
   init?.signal?.throwIfAborted();
   if (!session?.session?.access_token) {
     throw new ColliersAiClientError('请先登录。', 401, 'UNAUTHENTICATED');
   }
   const headers = withImpersonationHeaders(init?.headers);
+  assertScope(input, init, headers, history);
   headers.set('Authorization', `Bearer ${session.session.access_token}`);
   const response = await fetch(input, { ...init, headers, cache: 'no-store' });
   if (init?.signal?.aborted) {
@@ -42,11 +54,13 @@ export async function requireSuccess(response: Response) {
   return response;
 }
 
-export async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS) {
+export async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS, history?: HistoryScope) {
   try {
     return await withRequestTimeout(timeoutMs, init.signal, async signal => {
-      const response = await requireSuccess(await authenticatedFetch(API + path, { ...init, signal }));
-      return await read(response);
+      const response = await requireSuccess(await authenticatedFetch(API + path, { ...init, signal }, history));
+      const result = await read(response);
+      if (history) assertScope(API + path, init, withImpersonationHeaders(), history);
+      return result;
     });
   } catch (error) {
     if (!init.signal?.aborted && error instanceof Error && error.name === 'TimeoutError') throw timeoutError();
