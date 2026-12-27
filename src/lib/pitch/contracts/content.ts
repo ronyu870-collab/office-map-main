@@ -43,6 +43,11 @@ export const slideContentSchema = z.strictObject({
 }).superRefine((v, ctx) => {
   if (v.sources.some(source=>source.quarterly) && v.disclosure==='client_approved')
     ctx.addIssue({code:'custom',message:'Quarterly report evidence is internal',path:['disclosure']});
+  if (v.sources.some(source => source.quarterly?.view.reader === 'publication')
+    && (v.disclosure !== 'internal' || v.isTestData || v.sources.length !== 1 || v.sources[0].kind !== 'record'
+      || v.blocks.length !== 1 || v.blocks[0].kind !== 'chart')) {
+    ctx.addIssue({ code: 'custom', message: 'Publication requires one internal source chart', path: ['sources'] });
+  }
   const ids = new Set(v.sources.map(s => s.id));
   if (ids.size !== v.sources.length) ctx.addIssue({ code: 'custom', message: 'Duplicate evidence IDs' });
   if (!v.isTestData && v.sources.some(s => s.kind === 'synthetic')) ctx.addIssue({ code: 'custom', message: 'Synthetic evidence must be marked as test data' });

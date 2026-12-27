@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
     '/api/intelligence/pitch/v2/**': reportAssets,
     '/api/quarterly-research': ['./private/quarterly-research/*.html'],
     '/api/quarterly-research/v2': reportAssets,
+    '/api/quarterly-research/v3': reportAssets,
+    '/api/quarterly-research/v3/history': reportAssets,
     '/api/research/ai': reportAssets,
     '/api/v2/ai/chat': reportAssets,
     '/api/v2/ai/export': ['./private/chart-fonts/*', './public/colliers-logo.png'],

@@ -1,3 +1,4 @@
+import { isPublicationHandoff } from '@/src/lib/pitch-shared/handoff-navigation';
 import { startAiTrace } from '@/src/lib/intelligence/aiTrace';
 import { pitchFailure, pitchJson, pitchRefineCoordinating, pitchRefineEvidenceSelection, pitchRefineWriting, pitchVisualWriting, pitchWriting, withPitchRequest } from '@/src/lib/pitch-v2/http';
 import { loadMediaCatalog } from '@/src/lib/media-library/catalog';
@@ -26,6 +27,9 @@ export const POST = withPitchRequest(async context => {
   if (!input.success) return pitchJson({ error: '请填写具体的调整要求，并检查当前方案内容。' }, 400);
   const { deck, block, visualRepair } = input.data;
   const source = readPitchSourceReceipt(deck, context.actor.actorId);
+  if (isPublicationHandoff(source?.handoff) && (!deck.modelWithheld || !deck.restrictedSource)) {
+    return pitchJson({ error: '季报单图仅供内部使用，不能发送给外部 AI。' }, 403);
+  }
   const trace = context.trace = startAiTrace(context, 'ppt_refine');
   const target = input.data.scope === 'slide' ? input.data.activeSlideId : undefined;
   trace.target(deck.slides, target);

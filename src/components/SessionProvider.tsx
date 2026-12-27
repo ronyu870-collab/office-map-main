@@ -68,7 +68,10 @@ function useStandaloneSession(enabled: boolean): AppSessionContextValue {
 
   useEffect(() => {
     if (!enabled) return;
-    void refreshSession();
+    // 仅限脱离根组件的独立渲染，避免在已卸载的预览中发起会话读取。
+    let active = true;
+    queueMicrotask(() => { if (active) void refreshSession(); });
+    return () => { active = false; };
   }, [enabled, refreshSession]);
 
   return useMemo(
@@ -116,7 +119,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   // This route contains only the public research article. Session expiry still
   // clears credentials; readers simply remain on the article as visitors.
-  const readingPublicReport = pathname === '/occupier-insights' || pathname === '/occupier-insights/v2';
+  const readingPublicReport = ['/occupier-insights', '/occupier-insights/v2',
+    '/occupier-insights/v3', '/occupier-insights/compare'].includes(pathname);
   const handlesSignOutInPlace = readingPublicReport || isPitchSharePath(pathname);
   const router = useRouter();
 

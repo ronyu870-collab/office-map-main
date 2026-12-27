@@ -1,0 +1,72 @@
+.subject { display: inline-block; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px 24px; }
+.facts div { border-top: 1px solid var(--reading-border); padding-top: 14px; }
+.facts dt { color: var(--reading-muted); }
+.facts div dd { margin-top: 5px; font-weight: 600; }
+.market { display: grid; gap: 0; }
+.marketRow {
+  display: grid;
+  grid-template-columns: 9em minmax(0,1fr) minmax(0,1fr);
+  gap: 5%;
+  align-items: center;
+  border-bottom: 1px solid var(--reading-border);
+  padding: 6px 0;
+}
+.marketRow:first-child { padding-bottom: 10px; }
+.marketRow button {
+  color: var(--reading-brand);
+  text-align: start;
+  border-radius: 8px;
+  width: 100%;
+  padding: 5px 10px;
+}
+.marketRow button:hover { background: var(--reading-group); }
+.marketRow button[aria-pressed="true"] { background: var(--reading-selected); font-weight: 600; }
+.strip { display: grid; grid-template-columns: minmax(0,1fr) 4em; text-align: end; gap: 12px; align-items: center; }
+.track { height: 10px; position: relative; background: var(--reading-group); }
+.track i, .track b { position: absolute; inset: 0 auto 0 0; background: var(--reading-vacancy); }
+.track .absorption { background: var(--reading-brand); }
+.track b { top: -5px; bottom: -5px; width: 1px; background: var(--reading-ink); }
+.areas { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.areas > label { display: grid; gap: 8px; min-width: 0; }
+.areas > label select { width: 100%; }
+.matrix { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.matrix :is(td, th) { padding-block: 14px; text-align: end; border-bottom: 1px solid var(--reading-border); overflow-wrap: anywhere; }
+.matrix th:first-child { text-align: start; width: 41%; }
+.matrix tbody th { font-weight: 400; }
+.xLabel { justify-self: end; }
+.forecasts > div, .shares > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; align-items: center; }
+.forecasts > div { padding: 20px 0; border-top: 1px solid var(--reading-border); }
+.forecasts dd { text-align: end; font-weight: 600; color: var(--reading-brand); }
+.shares > div { padding: 6px 0; grid-template-columns: 45% minmax(0,1fr); }
+.shares dd { text-align: end; display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+.shares i { height: 9px; display: block; background: var(--reading-brand); }
+.projects {
+  padding: 22px;
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  gap: var(--reading-gap);
+  background: var(--reading-group);
+  border-radius: 12px;
+}
+.projects select { width: 100%; }
+@container reading (width <= 850px) {
+  .projects { grid-template-columns: minmax(0,1fr); padding: 16px; gap: 20px; }
+  .marketRow { grid-template-columns: 7em repeat(2, minmax(0,1fr)); gap: 16px; }
+  .strip { grid-template-columns: minmax(0, 1fr); gap: 6px; text-align: start; }
+  .track { height: 7px; }
+}
+@container reading (width <= 520px) {
+  .marketRow { grid-template-columns: minmax(0,1fr) minmax(0,.78fr) minmax(0,1.12fr); gap: 10px; }
+  .marketRow button { padding-inline: 3px; overflow-wrap: anywhere; }
+  .marketRow strong { line-height: 1.45; }
+  .facts { gap: 16px 10px; }
+  .facts div { padding-top: 8px; }
+  .areas { gap: 10px; }
+  .areas > label select { padding-inline: 6px; }
+  .matrix th:first-child { width: 39%; }
+}
+
+.projectPhoto img { display: block; width: 100%; height: auto; max-height: 70svh; object-fit: contain; }
+.projectPhoto figcaption { margin-top: 8px; overflow-wrap: anywhere; }
+@media print { .projectPhoto { display: none !important; } }

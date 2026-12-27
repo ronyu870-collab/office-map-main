@@ -26,8 +26,9 @@ import { createDocumentPage } from './document-page';
 import { enrichPitchDocument } from './document-enrich';
 import { buildVerifiedFactLedger, type VerifiedFactLedger } from './fact-ledger';
 import { pitchLocationFromCandidates } from './location-catalog';
+import { isPublicationHandoff } from '@/src/lib/pitch-shared/handoff-navigation';
 import { assertHandoffReplay } from './source-replay';
-import { englishPitchCopy, ensureEnglishPitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
+import { englishPitchCopy, ensureEnglishPitchContent, localizePitchContent, localizePitchDeck, localizedTerm } from './localized-copy';
 import { isOfficialPitchChart, isSingleBuildingOutlineKind, outlineCopy, resolveOutlineBuildingId, resolveOutlineMarketMetric } from './outline-copy';
 import { cleanPitchKnowledgeHighlights } from './page-writing-evidence';
 import { pitchCopy, pitchTones } from './locale';
@@ -1187,7 +1188,7 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
       source: generation?.pageSources?.[slide.id] ?? 'structured',
       fallback: generation?.fallbackPageIds?.includes(slide.id) ?? false });
   };
-  const assets = options.personalOnly ? [] : loadMediaCatalog();
+  const assets = options.personalOnly || isPublicationHandoff(plan.handoff) ? [] : loadMediaCatalog();
   const mediaTopics = new Map(plan.slides.map(draft => [draft.id, [draft.customTopic, draft.purpose].filter(Boolean).join(' ')]));
   const mediaOptions = async (authorizedUrls?: Iterable<string>, keepPageIds?: ReadonlySet<string>, reserved?: Iterable<string>) => ({
     assets: await assets, topics: mediaTopics, title: plan.title, authorizedUrls, keepPageIds,
@@ -1229,6 +1230,29 @@ export async function generateDeckFromOutline(plan: PitchOutlinePlan, ports: Pit
   const personal = options.personalOnly === true;
   if (personal && (sourceBound || confirmed.commercialSources !== false || confirmed.retrievedEvidence?.length
     || confirmed.marketSnapshot || confirmed.knowledgeHighlights?.length || ports.readReferences)) throw new Error('QUERY_DENIED');
+  if (isPublicationHandoff(confirmed.handoff)) {
+    const reviewed = await ports.readHandoff?.(confirmed);
+    assertHandoffReplay(confirmed, reviewed);
+    const [draft] = confirmed.slides;
+    const source = reviewed?.compactPages?.[0];
+    if (!source || reviewed?.compactPages?.length !== 1 || !reviewed.compactFingerprint
+      || confirmed.handoffFingerprint !== reviewed.compactFingerprint || confirmed.slides.length !== 1
+      || !draft.handoffEvidence || draft.id !== source.id || onlySlideId && onlySlideId !== source.id)
+      throw new Error('PITCH_HANDOFF_CHANGED');
+    const { title, themeId, language, tone, handoffFingerprint } = confirmed;
+    const page = normalizePitchSlideSource({ ...source, title: draft.title,
+      ...(draft.manualPurpose && { subtitle: draft.purpose }) }, language);
+    const slide = normalizePitchSlideSource(localizePitchContent(page, language), language);
+    const deck = pitchDeckSchema.parse({ title, themeId, language, tone, scenario: 'quarterly-brief',
+      modelWithheld: true, restrictedSource: true, handoffFingerprint, slides: [slide],
+      generation: { engineMode: 'structured', targetPageCount: 1, pageSources: { [slide.id]: 'structured' } } });
+    assertHandoffReplay(confirmed, reviewed, deck);
+    options.captureSources?.({ buildingIds: [], topics: [] });
+    await outlineReady(confirmed, [slide]);
+    await slideReady(slide, 0, 1, deck.generation);
+    signal?.throwIfAborted();
+    return deck;
+  }
   const scenario = resolvePitchScenario(`${confirmed.prompt}\n${pitchIntakeText(cleaned.intake)}`, confirmed.scenario, false, guided && !sourceBound);
   // Older quarterly drafts used this page ID with an explicitly selected market and period.
   if (scenario === 'quarterly-brief' && confirmed.marketRequest?.period) {

@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
-  loadMergedQuarterlyEditionSummaries, quarterlyReadContext,
+  loadMergedQuarterlyEditionSummaries, publicationTable, quarterlyReadContext,
 } from '@/src/lib/quarterly-research/dynamicPublications';
 import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
 import { parseUserRole } from '@/src/types/auth';
 import { listAiWebReports } from '@/src/lib/research-studio/aiReportService';
+import { MAP_SUBMARKETS, MAP_SUBMARKETS_SECONDARY } from '@/src/app/map/model/mapDomain';
+import { resolvePublicationVersion } from '@/src/lib/research-studio/publicationVersions';
 import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
-import type { ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
+import type { QuarterlyEditionSummary, ResearchHubPayload } from '@/src/lib/research-studio/aiReportTypes';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -34,13 +36,38 @@ async function readLatestFormalQuarter(client: SupabaseClient): Promise<string |
       .limit(1);
     if (error || !Array.isArray(data) || !data.length) return null;
     const row = data[0] as { record_year?: number | null; record_quarter?: number | null };
-    if (typeof row.record_year === 'number' && typeof row.record_quarter === 'number') {
-      return `${row.record_year} Q${row.record_quarter}`;
-    }
-    return null;
+    const { record_year: year, record_quarter: quarter } = row;
+    return typeof year === 'number' && Number.isInteger(year) && year >= 1000 && year <= 9999
+      && typeof quarter === 'number' && Number.isInteger(quarter) && quarter >= 1 && quarter <= 4
+      ? `${year}Q${quarter}` : null;
   } catch {
     return null;
   }
+}
+
+// 旧目录只投影全市指标。动态期次按同一可见范围批量补取本期子市场名，不加载报告正文。
+async function addDynamicSubmarkets(
+  client: SupabaseClient, rows: QuarterlyEditionSummary[], canManage: boolean,
+): Promise<QuarterlyEditionSummary[]> {
+  const ids = rows.filter(row => row.publicationSource === 'dynamic').map(row => row.edition);
+  if (!ids.length) return rows;
+
+  const { data, error } = await client.from(publicationTable)
+    .select('quarter_key,edition:snapshot_payload->>edition,areas:snapshot_payload->coreAreas')
+    .in('quarter_key', ids)
+    .in('visibility', canManage ? ['all', 'admin_only'] : ['all']);
+  if (error || !data) return rows;
+
+  const byQuarter = new Map<string, string[]>();
+  for (const item of data) {
+    if (item.edition !== item.quarter_key || !Array.isArray(item.areas)) continue;
+    const names = item.areas.filter((area): area is string => typeof area === 'string' && !!area.trim());
+    byQuarter.set(item.quarter_key, names);
+  }
+  return rows.map(row => {
+    const names = row.publicationSource === 'dynamic' && byQuarter.get(row.edition);
+    return names ? { ...row, keywords: [...new Set([...(row.keywords ?? []), ...names])] } : row;
+  });
 }
 
 export async function GET(request: NextRequest) {
@@ -71,10 +98,11 @@ export async function GET(request: NextRequest) {
 
     const access = await quarterlyReadContext(token, identity);
     if (!access?.canRead) return reject('当前账号无权访问报告中心', 403);
-    const canAccessStaticQuarterly = access.canManage;
+    const canAccessStaticQuarterly = access.canManage && !identity.isImpersonating
+      && identity.caller.id === identity.effectiveUserId;
 
     const tokenDigest = createHash('sha256').update(authHeader).digest('hex').slice(0, 16);
-    const [aiReports, quarterlyEditions, latestDataPeriod] = await Promise.all([
+    const [aiReports, summaries, latestOfficialQuarter] = await Promise.all([
       listAiWebReports(client, {
         actorId: identity.caller.id,
         effectiveUserId: identity.effectiveUserId,
@@ -85,11 +113,16 @@ export async function GET(request: NextRequest) {
       readLatestFormalQuarter(client),
     ]);
 
+    const quarterlyEditions = await addDynamicSubmarkets(access.client, summaries, canAccessStaticQuarterly);
     const canAccessQuarterly = canAccessStaticQuarterly || quarterlyEditions.length > 0;
     const publications = buildResearchPublications({
       canAccessQuarterly,
       canAccessStaticQuarterly,
       quarterlyEditions,
+      resolveVersion: request => resolvePublicationVersion(request, {
+        canRead: access.canRead,
+        canReview: canAccessStaticQuarterly,
+      }),
     });
 
     const payload: ResearchHubPayload = {
@@ -98,9 +131,11 @@ export async function GET(request: NextRequest) {
       canAccessQuarterly,
       publications,
       ...(canAccessQuarterly ? { quarterlyEditions } : {}),
-      latestDataPeriod,
+      latestOfficialQuarter,
+      latestDataPeriod: latestOfficialQuarter?.replace('Q', ' Q') ?? null,
       aiReports,
       quickSubmarkets: QUICK_SUBMARKETS,
+      submarkets: [...MAP_SUBMARKETS.filter(name => name !== '其他'), ...MAP_SUBMARKETS_SECONDARY],
     };
 
     return NextResponse.json({ payload }, { status: 200, headers: privateHeaders });
