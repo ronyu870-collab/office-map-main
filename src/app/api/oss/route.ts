@@ -334,7 +334,7 @@ async function copyVersion(client: OSSClient, source: MoveSource, newKey: string
   const headers = (res.headers ?? {}) as Record<string, unknown>;
   const copiedVersion = headers['x-oss-copy-source-version-id'];
   if (copiedVersion !== undefined && objectVersion(copiedVersion, true) !== source.versionId) {
-    throw new MoveConflict('已复制，但来源版本不一致，原件已保留，请刷新目录。', true);
+    throw new MoveConflict('已复制，但原文件版本与预期不符。已保留原件，请刷新目录。', true);
   }
   const versionId = objectVersion(headers['x-oss-version-id'], true);
   if (versionId) return { source, writeUntil, destination: { key: newKey, versionId } };

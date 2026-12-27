@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { StackingExportHistory } from './StackingExportHistory';
 
@@ -32,6 +33,29 @@ beforeEach(() => {
   fixture.filter.mockClear();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it('keeps the building filter focused through mid-word edits and stacking export results', async () => {
+  const user = userEvent.setup();
+  fixture.result.mockResolvedValueOnce({ data: [{ id: building, name: '国贸大厦' }], error: null });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ records: [historyRow(12)], has_next: false }));
+  render(<StackingExportHistory />);
+  const field = screen.getByRole<HTMLInputElement>('textbox', { name: '楼宇名称或 ID' });
+  await user.click(field);
+  await user.keyboard('国');
+  expect(screen.getByRole('button', { name: '清除筛选' })).toBeVisible();
+  expect(field).toHaveFocus();
+  expect(field.selectionStart).toBe(1);
+  await user.keyboard('厦');
+  field.setSelectionRange(1, 1);
+  await user.keyboard('贸大');
+  expect(field).toHaveValue('国贸大厦');
+  expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+  await user.keyboard('{Enter}');
+  expect(await screen.findByText('XLSX')).toBeVisible();
+  expect(fixture.filter).toHaveBeenCalledWith('buildings', 'ilike', 'name', '%国贸大厦%');
+  expect(field).toHaveFocus();
+  expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+});
 
 it('keeps historical evidence on demand and never treats a failed query as empty history', async () => {
   render(<StackingExportHistory />);

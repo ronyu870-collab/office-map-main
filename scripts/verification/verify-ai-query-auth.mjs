@@ -1,4 +1,4 @@
-import { read, section } from '../../supabase/tests/phase0-foundations/fixture.mjs';
+import { installImpersonationChecks, read, section } from '../../supabase/tests/phase0-foundations/fixture.mjs';
 import { verifyQueryHomeDependencies } from './ai-query-home-dependencies.mjs';
 import { verifyAiControlCenter } from './ai-control-center-scenarios.mjs';
 import { installKnowledgeFixture } from '../../supabase/tests/ai-knowledge-retrieval/fixture.mjs';
@@ -144,6 +144,7 @@ try{
     section(unified, 'create or replace function private.unified_data_authority', 'create or replace function private.pitch_query_authority'),
     section(unified, 'create or replace function private.ai_control_runtime', '-- Lease review RPCs'),
   ].join('\n'));
+  await installImpersonationChecks(db);
   companyFixture = await setupCompanyAdmin(db, load);
   await db.query('update private.ai_query_control set enabled=false');
   await db.query("notify pgrst,'reload schema'");

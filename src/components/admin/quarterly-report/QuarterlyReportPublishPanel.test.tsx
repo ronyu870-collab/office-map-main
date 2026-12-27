@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { SWRConfig } from 'swr'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
@@ -81,6 +82,27 @@ beforeEach(() => {
   mocks.role = 'admin'
   mocks.authFetch.mockReset()
   mocks.authFetch.mockResolvedValue(list)
+})
+
+it('keeps the report title focused when the unsaved draft indicator appears', async () => {
+  const user = userEvent.setup()
+  const draft = { ...generated, title: '季报' }
+  mocks.summary.mockResolvedValue(currentSummary(draft))
+  mocks.authFetch.mockResolvedValue({ ...list, drafts: [draft] })
+  mount()
+  const title = await screen.findByRole<HTMLInputElement>('textbox', { name: '标题' })
+  await waitFor(() => expect(title).toBeEnabled())
+  await user.click(title)
+  title.setSelectionRange(0, 0)
+  await user.keyboard('北')
+  expect(screen.getByText('有未保存的修改')).toBeVisible()
+  expect(title).toHaveFocus()
+  expect(title.selectionStart).toBe(1)
+  await user.keyboard('京')
+  expect(title).toHaveValue('北京季报')
+  expect(title).toHaveFocus()
+  expect([title.selectionStart, title.selectionEnd]).toEqual([2, 2])
+  expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled()
 })
 
 it('opens the quarter from the publishing shortcut and saves editorial copy and an uploaded cover', async () => {

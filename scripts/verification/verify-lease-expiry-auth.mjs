@@ -4,7 +4,7 @@
  * Only loopback endpoints are accepted. Credentials/tokens never enter result artifacts.
  */
 import assert from 'node:assert/strict';
-import { installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
+import { installImpersonationChecks, installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
 import { leaseServiceBrowserBundle } from './lease-service-browser.mjs';
 import { verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -99,6 +99,7 @@ try{
  assert.ok(boundary>0);
  await db.query(searchSql.slice(0,boundary)+'commit;');
  await db.query(await migration('20261215213000'));
+ await installImpersonationChecks(db);
  await db.query("notify pgrst,'reload schema'");await pause(1500);
  const admin=await freshPerson('admin','admin-a'),other=await freshPerson('admin','admin-b'),editor=await freshPerson('editor','editor'),viewer=await freshPerson('viewer','viewer');
  pass('真实 Auth 登录与会话落库',{roles:['admin A','admin B','editor','viewer'],database:version});

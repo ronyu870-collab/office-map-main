@@ -133,6 +133,16 @@
     ]
   },
   {
+    "id": "admin-stacking-export-search",
+    "roots": [
+      "src/components/admin/StackingExportHistory.tsx"
+    ],
+    "file": "src/components/admin/StackingExportHistory.test.tsx",
+    "cases": [
+      "keeps the building filter focused through mid-word edits and stacking export results"
+    ]
+  },
+  {
     "id": "lease-personal-query-focus",
     "roots": ["src/app/lease-submission/page.tsx"],
     "file": "src/app/lease-submission/__tests__/lease-workspace-read.test.tsx",
@@ -725,6 +735,16 @@
     "file": "src/components/admin/SubmissionManager.reliability.test.tsx",
     "cases": [
       "has one quarter bar, four direct tabs and follows URL history"
+    ]
+  },
+  {
+    "id": "admin-quarterly-report-title",
+    "roots": [
+      "src/components/admin/quarterly-report/QuarterlyReportPublishPanel.tsx"
+    ],
+    "file": "src/components/admin/quarterly-report/QuarterlyReportPublishPanel.test.tsx",
+    "cases": [
+      "keeps the report title focused when the unsaved draft indicator appears"
     ]
   },
   {
