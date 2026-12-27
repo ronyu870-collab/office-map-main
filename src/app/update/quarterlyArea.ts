@@ -52,13 +52,18 @@ export function resolveAdminArea(
 
 type BuildingArea = { id: string; total_area?: unknown };
 
-export function changedMasterAreas(
-  displayed: readonly BuildingArea[], latest: readonly BuildingArea[], opened?: ReadonlyMap<string, number>,
-) {
+export function verifiedMasterAreas(displayed: readonly BuildingArea[], latest: readonly BuildingArea[]) {
   const areas = new Map(latest.map(row => [row.id, validArea(row.total_area)]));
   if (areas.size !== latest.length || areas.size !== displayed.length || displayed.some(row => !areas.has(row.id))) {
     throw new Error('部分楼宇的主档面积无法核实，请重试或核对填报范围。');
   }
+  return areas;
+}
+
+export function changedMasterAreas(
+  displayed: readonly BuildingArea[], latest: readonly BuildingArea[], opened?: ReadonlyMap<string, number>,
+) {
+  const areas = verifiedMasterAreas(displayed, latest);
   return displayed.filter(row => {
     const current = areas.get(row.id);
     return validArea(row.total_area) !== current || (opened?.has(row.id) && opened.get(row.id) !== current);

@@ -14,6 +14,7 @@ export function isQuarterlyRowComplete(row: QuarterlyDraftRow): boolean {
 }
 
 export interface QuarterlyRowIssue {
+  code?: 'vacant_area_exceeds_total';
   field?: string;
   severity: 'error' | 'warning' | 'info';
   message: string;
@@ -56,6 +57,7 @@ export function getQuarterlyRowIssues(
   const vacantArea = Number(row.qVacArea);
   if (Number.isFinite(vacantArea) && vacantArea >= 0 && totalArea > 0 && vacantArea > totalArea) {
     issues.push({
+      code: 'vacant_area_exceeds_total',
       field: 'qVacArea',
       severity: 'error',
       message: '空置面积高于已知项目总面积，请修正后提交。',

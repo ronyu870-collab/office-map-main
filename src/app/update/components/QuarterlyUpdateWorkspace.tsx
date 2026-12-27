@@ -51,6 +51,7 @@ import { QuarterlyDraftStore, packDraft, unpackDraft, hasConfirmedDraftPeriod, t
 import { inspectAccountRecovery } from '../quarterlyRecoveryCleanup';
 import { legacyReferencePreferenceKey, readLegacyReferencePreference, writeLegacyReferencePreference, type LegacyReferenceDisposition } from '../quarterlyLegacyReferencePreference';
 import { readQuarterlyPages } from '../quarterlyReadPages';
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError';
 import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt } from '../quarterlySubmissionAttempt';
 import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
@@ -292,7 +293,7 @@ export function QuarterlyUpdateWorkspace() {
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
   const [showIncompleteDialog, setShowIncompleteDialog] = React.useState(false);
-  const [areaReview, setAreaReview] = React.useState<{ scope: string; before: Map<string, number> } | null>(null);
+  const [areaReview, setAreaReview] = React.useState<{ scope: string; before: Map<string, number>; checkCompleteness: boolean } | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [completionNotice, setCompletionNotice] = React.useState<CompletionNotice | null>(null);
@@ -1063,7 +1064,7 @@ export function QuarterlyUpdateWorkspace() {
     && canWriteBusinessData(userRole) && !isPreview && !isImpersonating;
   const validationErrors = filteredBuildings.flatMap((building, index) =>
     rowIssuesFor(building).flatMap(issue => issue.severity === 'error' && issue.field
-      ? [{ index, field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
+      ? [{ index, areaLimit: !building._isFutureSupply && issue.code === 'vacant_area_exceeds_total', field: issue.field, reason: issue.message, name: projectLabel(building) }] : []));
   const revealErrors = () => {
     if (hasPendingSubmission || !validationErrors.length) return false;
     setValidationScope(mobileScope);
@@ -1092,6 +1093,12 @@ export function QuarterlyUpdateWorkspace() {
       if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
       const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
       const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
+      // Keep displayed defaults in the submission snapshot without treating
+      // them as instructions to overwrite a newer master record.
+      if (!building._isFutureSupply) {
+        if (draft.qOwner == null && payload.owner) Object.assign(payload, { owner_from_master: true });
+        if (draft.qPropMan == null && payload.property_management) Object.assign(payload, { property_management_from_master: true });
+      }
       const override = categoryFormalRows.find(r => r.submission_source === 'admin_override' && (building._isFutureSupply ? r.future_supply_id : r.building_id) === building.id);
       if (override) {
         const acknowledged = snapshot.acknowledgedOverrideIds?.[building.id];
@@ -1105,8 +1112,8 @@ export function QuarterlyUpdateWorkspace() {
     return { p_user_id: currentUser.id, p_user_name: matchName, p_year: submitYear, p_quarter: submitQuarter, p_tab: currentTab, p_regular_rows: regularRows, p_future_rows: futureRows };
   };
 
-  const verifyMasterAreas = async (batch: QuarterlyBatch) => {
-    const ids = new Set(batch.p_regular_rows.map(row => String(row.building_id)));
+  const verifyMasterAreas = async (regularRows: QuarterlyBatch['p_regular_rows'], checkCompleteness = false) => {
+    const ids = new Set(regularRows.map(row => String(row.building_id)));
     if (!ids.size) return true;
     const submitted = filteredBuildings.filter(b => !b._isFutureSupply && ids.has(b.id));
     const latest = await readSubmissionAreas([...ids]);
@@ -1124,7 +1131,7 @@ export function QuarterlyUpdateWorkspace() {
     }
     await mutate(rows => (rows ?? protectedBuildings)?.map(row => areas.has(row.id)
       ? { ...row, total_area: areas.get(row.id) } : row), { revalidate: false });
-    setAreaReview({ scope: mobileScope, before });
+    setAreaReview({ scope: mobileScope, before, checkCompleteness });
     return false;
   };
 
@@ -1136,14 +1143,16 @@ export function QuarterlyUpdateWorkspace() {
     setSubmitting(true);
     setSubmitError(null);
     setCompletionNotice(null);
+    let sentRows: QuarterlyBatch['p_regular_rows'] = [];
     try {
       if (!currentUser?.id || currentUser.id !== draftUserId) throw new Error('当前登录身份已变化，请重新打开任务。');
       if (!attemptState.attempt) throw new Error(attemptState.error ?? '提交恢复不可用');
       const batch = retryPending ? null : await prepareSubmission();
       // Verify before persisting a new request. A lost receipt must keep its
       // original idempotency key and frozen payload.
-      if (batch && !await verifyMasterAreas(batch)) return;
+      if (batch && !await verifyMasterAreas(batch.p_regular_rows)) return;
       const { receipt, reused } = await attemptState.attempt.submitWithOutcome(batch, async (pendingBatch, requestId) => {
+        sentRows = pendingBatch.p_regular_rows;
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
@@ -1171,6 +1180,16 @@ export function QuarterlyUpdateWorkspace() {
       });
       if (!reused) setFormalRefresh((value) => value + 1);
     } catch (error) {
+      if (isMasterAreaChanged(error)) {
+        try {
+          if (await verifyMasterAreas(sentRows)) {
+            setSubmitError('提交时主档面积发生变化，草稿已保留。请核对当前面积和空置率后重新提交。');
+          }
+        } catch {
+          setSubmitError('主档面积已变化，暂时无法读取最新面积。草稿已保留，请重试复核。');
+        }
+        return;
+      }
       if ((error as {message?:string})?.message === 'quarterly_override_conflict') {
         setFormalRefresh(value=>value+1);
         setSubmitError('管理员已更新本楼数据，请核对新版后重新提交。');
@@ -1183,6 +1202,25 @@ export function QuarterlyUpdateWorkspace() {
 
   const submitData = async () => {
     if (readOnly || formalWriteBlocked || submissionLock.current) return;
+    // The old denominator can prevent even building the payload. Check
+    // only these stock rows before treating an upper bound as final.
+    if (!hasPendingSubmission && validationErrors.length && validationErrors.every(issue => issue.areaLimit)) {
+      submissionLock.current = true;
+      setSubmitting(true);
+      setSubmitError(null);
+      setCompletionNotice(null);
+      try {
+        const rows = validationErrors.map(({ index }) => ({ building_id: filteredBuildings[index].id }));
+        setValidationScope(mobileScope);
+        if (await verifyMasterAreas(rows, true)) revealErrors();
+      } catch {
+        setSubmitError('无法核实最新主档面积，请检查网络后重试。草稿已保留。');
+      } finally {
+        submissionLock.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
     if (revealErrors()) return;
     setValidationScope('');
     if (incompleteBuildings.length > 0 && !hasPendingSubmission) { setShowIncompleteDialog(true); return; }
@@ -1780,7 +1818,11 @@ export function QuarterlyUpdateWorkspace() {
         footer={<>
           <Button variant="secondary" onClick={() => setAreaReview(null)}>返回核对</Button>
           <Button disabled={readOnly || formalWriteBlocked || validationErrors.length > 0}
-            onClick={() => { setAreaReview(null); void executeSubmit(); }}>确认并提交</Button>
+            onClick={() => {
+              setAreaReview(null);
+              if (areaReview?.checkCompleteness) void submitData();
+              else void executeSubmit();
+            }}>{areaReview?.checkCompleteness && incompleteBuildings.length ? '确认并继续' : '确认并提交'}</Button>
         </>}
       >
         <ul className="max-h-64 divide-y divide-slate-200 overflow-y-auto text-sm leading-6">

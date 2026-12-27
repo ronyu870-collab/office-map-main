@@ -15,6 +15,10 @@ const mockState = vi.hoisted(() => ({
   exportMock: vi.fn(),
 }));
 
+vi.mock('@/src/components/admin/quarterly-report/QuarterlyImportDialog', () => ({
+  QuarterlyImportControl: ({ onCommitted }: { onCommitted: (count: number) => void }) =>
+    <button onClick={() => onCommitted(1)}>模拟导入完成</button>,
+}));
 vi.mock('@/src/lib/system-config/client', () => ({
   useSystemConfig: () => DEFAULT_SYSTEM_CONFIG,
 }));
@@ -29,6 +33,11 @@ vi.mock('@/src/services/supabaseClient', () => {
     const q = {
       select() { return q; },
       eq() { return q; },
+      in(_field: string, ids: string[]) {
+        return { abortSignal: () => Promise.resolve({
+          data: mockState.buildings.filter(row => ids.includes(String(row.id))), error: null,
+        }) };
+      },
       not() { return q; },
       order() { return q; },
       range(fromIdx: number, toIdx: number) {
@@ -126,6 +135,7 @@ describe('AdminQuarterlyEditor workbench', () => {
       render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
       await screen.findByText('原提交 120,000 ㎡，空置率按主档 100,000 ㎡ 计算。');
       expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: '仅纠正面积' })).toHaveClass('min-h-11');
       fireEvent.click(screen.getByRole('button', { name: '仅纠正面积' }));
       fireEvent.click(screen.getByRole('button', { name: '取消面积纠正' }));
       expect(screen.getByRole('button', { name: '仅提交已修改的 0 栋' })).toBeDisabled();
@@ -140,6 +150,76 @@ describe('AdminQuarterlyEditor workbench', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('还原报价后仍保留勾选，导入后仅按新版本重算，不回写旧报价和空置', async () => {
+    mockState.stockFormal[0].total_area = 12000;
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: '仅纠正面积' }));
+    const quote = screen.getByLabelText('国贸一期 报价');
+    fireEvent.change(quote, { target: { value: '450' } });
+    fireEvent.change(quote, { target: { value: '420' } });
+    expect(screen.getByRole('button', { name: '取消面积纠正' })).toHaveAttribute('aria-pressed', 'true');
+    Object.assign(mockState.stockFormal[0], { id: 'new', asking_rent: 500, vacant_area: 3000 });
+    mockState.buildings[0].total_area = 15000;
+    fireEvent.click(screen.getByText('模拟导入完成'));
+    await screen.findByText(/按主档 15,000 ㎡/);
+    expect(screen.getByLabelText('国贸一期 报价')).toHaveValue(500);
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    expect(await screen.findByText(/总面积 12,000 → 15,000 ㎡ · 空置率 20.0%/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+      { building_id: 'stock-a1', expected_id: 'new', total_area: 15000, vacancy_rate: 20 },
+    ]);
+  });
+
+  it('导入已纠正面积时取消过期选择，同字段冲突必须先选择', async () => {
+    mockState.stockFormal[0].total_area = 12000;
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: '仅纠正面积' }));
+    fireEvent.change(screen.getByLabelText('国贸一期 报价'), { target: { value: '450' } });
+    fireEvent.change(screen.getByLabelText('国贸一期 物业费'), { target: { value: '60' } });
+    Object.assign(mockState.stockFormal[0], { id: 'new', asking_rent: 500, total_area: 10000, vacant_area: 3000 });
+    fireEvent.click(screen.getByText('模拟导入完成'));
+    const keep = await screen.findByText('保留本地值（450）');
+    expect(screen.getByRole('button', { name: '仅提交已修改的 1 栋' })).toBeDisabled();
+    fireEvent.click(keep);
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+      { building_id: 'stock-a1', expected_id: 'new', asking_rent: 450, management_fee: 60 },
+    ]);
+  });
+
+  it('空置只超出旧上限时复核调大的主档，并按新面积确认', async () => {
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.change(await screen.findByLabelText('国贸一期 空置面积'), { target: { value: '12000' } });
+    mockState.buildings[0].total_area = 15000;
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    expect(await screen.findByText(/总面积 10,000 → 15,000 ㎡ · 空置率 80.0%/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    expect(mockState.submitMock.mock.calls[0][1].p_regular_rows).toEqual([
+      { building_id: 'stock-a1', expected_id: 'sub-a1', total_area: 15000, vacancy_rate: 80, vacant_area: 12000 },
+    ]);
+  });
+
+  it('跨分类提交遇到面积拒绝，只保留未成功分类，重试换新请求', async () => {
+    mockState.submitMock.mockResolvedValueOnce({ regular_count: 1, future_count: 0 })
+      .mockRejectedValueOnce({ code: '22023', message: 'quarterly_master_area_changed' });
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.change(await screen.findByLabelText('国贸一期 报价'), { target: { value: '450' } });
+    fireEvent.click(screen.getByRole('button', { name: /乙级/ }));
+    fireEvent.change(await screen.findByLabelText('乙级大楼 报价'), { target: { value: '260' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 2 栋' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    const retry = await screen.findByRole('button', { name: '仅提交已修改的 1 栋' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledTimes(3));
+    const requests = mockState.submitMock.mock.calls.map(call => call[1]);
+    expect(requests.map(r => r.p_tab)).toEqual(['GradeA', 'GradeB', 'GradeB']);
+    expect(requests[2].p_request_id).not.toBe(requests[1].p_request_id);
   });
 
   it('主档缩小后允许修正超出新总面积的原空置面积', async () => {

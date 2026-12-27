@@ -148,6 +148,54 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
     }
 
+    it('只超旧上限时先复核主档，调大后重算并经确认提交', async () => {
+      state.latestArea = 150000;
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      await screen.findAllByText('主档 100,000 ㎡');
+      fireEvent.change(document.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '120000' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      await screen.findByText(/100,000 → 150,000 ㎡ · 空置率 80.0%/);
+      expect(submissions()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: '确认并继续' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText('提交成功');
+      expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({ total_area: 150000, vacancy_rate: 80 });
+    });
+
+    it.each([true, false])('其他错误不触发复核，旧上限仍有效时继续阻止提交，另有错误 %s', async mixed => {
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      await screen.findAllByText('主档 100,000 ㎡');
+      fireEvent.change(document.querySelector('[data-quarterly-field="qVacArea"]')!, { target: { value: '120000' } });
+      if (mixed) fireEvent.change(document.querySelector('[data-quarterly-field="qFree"]')!, { target: { value: '37' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      await screen.findByText(/提交前请修正/);
+      expect(state.reads.filter(r => r.table === 'buildings')).toHaveLength(mixed ? 0 : 1);
+      expect(submissions()).toHaveLength(0);
+    });
+
+    it('事务拒绝过期面积后保留草稿，重算确认后换新请求', async () => {
+      const rejection = { code: '22023', message: 'quarterly_master_area_changed' };
+      state.rpc.mockImplementation(async (name: string) => {
+        if (name !== 'submit_quarterly_batch_v2') return { data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }] };
+        state.latestArea = 110000;
+        if (submissions().length === 1) return { error: rejection };
+        return { data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' }] };
+      });
+      await submitVacancy();
+      await screen.findByText(/100,000 → 110,000 ㎡ · 空置率 10.0%/);
+      const id = submissions()[0][1].p_request_id;
+      const record = window.localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA:submission:request:' + id);
+      expect(JSON.parse(record!).rejected).toEqual(rejection);
+      expect(document.querySelector('[data-quarterly-field="qVacArea"]')).toHaveValue(11000);
+      expect(screen.queryByText('核验原提交')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '确认并提交' }));
+      await screen.findByText('提交成功');
+      expect(submissions()[1][1].p_request_id).not.toBe(id);
+      expect(submissions()[1][1].p_regular_rows[0]).toMatchObject({ total_area: 110000, vacancy_rate: 10 });
+    });
+
     it('仅填未来供应时不读取存量主档，保留供应自身面积', async () => {
       state.futureAssignments = [{ id: 'assignment', future_supply_id: 'future' }];
       state.futureSupplies = [{ id: 'future', name: '未来供应项目', grade: 'A', total_area: 50000 }];
@@ -163,6 +211,16 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       await screen.findByText('提交成功');
       expect(state.reads.some(read => read.table === 'buildings')).toBe(false);
       expect(submissions()[0][1].p_future_rows[0]).toMatchObject({ total_area: 50000, vacancy_rate: 10 });
+    });
+
+    it('自动显示的业主物业保留在提交快照，但不作为手动修改同步', async () => {
+      Object.assign(state.buildings[0], { owner: '旧业主', property_management: '旧物业' });
+      await submitVacancy();
+      await screen.findByText('提交成功');
+      expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({
+        owner: '旧业主', owner_from_master: true,
+        property_management: '旧物业', property_management_from_master: true,
+      });
     });
 
     it('按主档提交，复核只查本次有内容的楼宇', async () => {
@@ -1666,6 +1724,34 @@ describe('管理员代改与草稿隔离',()=>{
     expect(screen.queryByLabelText('Synthetic Tower A 报价')).toBeNull();
     expect(state.rpc).not.toHaveBeenCalled();
   });
+  it('管理代改收到结构化面积拒绝时保留报价并要求重新核对', async () => {
+    state.role = 'admin';
+    state.query = new URLSearchParams({mode:'all'});
+    state.formal = [{id:'v1',building_id:'synthetic-a',total_area:1000,vacant_area:100}];
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockImplementationOnce(async () => {
+      state.latestArea = 2000;
+      return Response.json({error:'面积已变',code:'22023',reason:'quarterly_master_area_changed'}, {status:409});
+    }).mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    try {
+      render(<QuarterlyUpdateWorkspace />);
+      fireEvent.change(await screen.findByLabelText('Synthetic Tower A 报价'), {target:{value:'450'}});
+      const submit = () => {
+        fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+        fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+      };
+      submit();
+      await screen.findByText(/原提交 1,000 ㎡，空置率按主档 2,000 ㎡/);
+      expect(screen.getByRole('alert')).toHaveTextContent('主档面积已变化');
+      expect(screen.getByLabelText('Synthetic Tower A 报价')).toHaveValue(450);
+      submit();
+      await screen.findByText('返回填报管理');
+      const calls = state.fetch.mock.calls.filter(c => c[0] === '/api/update/admin-override').map(c => JSON.parse(c[1].body));
+      expect(calls[1].p_request_id).not.toBe(calls[0].p_request_id);
+      expect(calls[1].p_regular_rows[0]).toMatchObject({total_area:2000,vacancy_rate:5,asking_rent:450});
+    } finally { state.latestArea = undefined; }
+  });
+
   it('总面积原为空时补齐档案面积和空置率，保留已有净有效租金',async()=>{
     state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
     state.formal=[{id:'v1',building_id:'synthetic-a',total_area:null,vacant_area:null,net_effective_rent:237}];

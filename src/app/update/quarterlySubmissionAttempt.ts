@@ -1,3 +1,4 @@
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError';
 import { draftCacheKey, type DraftIdentity, type DraftStorage } from './quarterlyDraftStore';
 
 export interface QuarterlyBatch {
@@ -14,6 +15,7 @@ export interface SubmissionOutcome { receipt: SubmissionReceipt; reused: boolean
 interface Attempt { requestId: string; batch: QuarterlyBatch; receipt?: SubmissionReceipt; rejected?: { code: string; message: string } }
 
 export function isDefiniteSubmissionRejection(error: unknown): error is { code: string; message: string } {
+  if (isMasterAreaChanged(error)) return true;
   const value = error as { code?: string; message?: string };
   if (value?.code === '42501' && /^(regular|future)_submission_assignment_or_category_mismatch$/.test(value.message ?? '')) return true;
   return value?.code === '22023' && /^(invalid_submission_(numeric|numeric_range|payload|row|row_id|tab|period)|quarterly_override_conflict|duplicate_submission_row|vacant_area_exceeds_total|regular_submission_assignment_or_category_mismatch|future_submission_assignment_or_category_mismatch|submission_period_changed)(:|$)/.test(value.message ?? '');

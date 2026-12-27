@@ -366,9 +366,9 @@ export function diffQuarterlyWorkbook(
     const conflict = (row.expectedId || null) !== liveExpectedId;
 
     const areaCandidates = [
+      isFuture ? null : finite(project.leasable_area),
       finite(latest?.total_area),
       finite(prior?.total_area),
-      finite(project.leasable_area),
       finite(project.total_area),
     ];
     const totalArea = areaCandidates.find((v): v is number => v !== null && v > 0) ?? 0;
@@ -578,8 +578,9 @@ export async function commitQuarterlyImport(
         face_rent: payload.face_rent,
         rent_free_period: payload.rent_free_period,
         net_effective_rent: payload.net_effective_rent,
-        owner: payload.owner,
-        property_management: payload.property_management,
+        ...(row.isNewSubmission || row.diffs.some(d => d.field === 'owner') ? { owner: payload.owner } : {}),
+        ...(row.isNewSubmission || row.diffs.some(d => d.field === 'property_management')
+          ? { property_management: payload.property_management } : {}),
         notes: payload.notes,
         // Always lock against the latest live DB submission ID we just reviewed
         expected_id: row.liveExpectedId,

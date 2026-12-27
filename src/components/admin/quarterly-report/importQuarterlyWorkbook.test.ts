@@ -1,12 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createWorkbook } from '@/src/lib/excel';
 import { buildReport, futureRows, type MetricRow } from './model';
 import { reportBytes, type FutureSupplyReport } from './workbook';
 import {
+  commitQuarterlyImport,
   diffQuarterlyWorkbook,
   parseQuarterlyWorkbook,
   type LiveImportState,
 } from './importQuarterlyWorkbook';
+
+const send = vi.hoisted(() => vi.fn());
+vi.mock('@/src/services/adminSubmission', () => ({ adminSubmission: send }));
 
 const IDS = {
   bA: '11111111-1111-4111-8111-111111111111',
@@ -217,6 +221,13 @@ describe('quarterly workbook round-trip import', () => {
     expect(parsed.futureRows).toHaveLength(0);
 
     const analysis = diffQuarterlyWorkbook(parsed, live, period);
+    live.stockProjects[0].leasable_area = 20000;
+    const refreshed = diffQuarterlyWorkbook(parsed, live, period);
+    await commitQuarterlyImport(refreshed.candidates, period, '复核');
+    const row = send.mock.calls[0][1].p_regular_rows[0];
+    expect(row).toMatchObject({ total_area: 20000, vacancy_rate: 5 });
+    expect(row).not.toHaveProperty('owner');
+    expect(row).not.toHaveProperty('property_management');
     expect(analysis.scope).toBe('grade_a');
     expect(analysis.scannedStock).toBe(2);
     expect(analysis.scannedFuture).toBe(0);

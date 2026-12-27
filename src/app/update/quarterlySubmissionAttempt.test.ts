@@ -200,6 +200,21 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(JSON.parse(values.get(`${draftCacheKey(identity)}:submission:request:${firstId}`)!)).toMatchObject({ rejected: failure, batch: batch(100) });
   });
 
+  it.each([
+    ['22023', 'quarterly_master_area_changed', false],
+    ['22023', 'quarterly_master_area_changed_extra', true],
+    ['XX000', 'quarterly_master_area_changed', true],
+  ] as const)('only retires an exact area rejection %s %s', async (code, message, pending) => {
+    const { storage } = memoryStorage();
+    const failure = { code, message };
+    const send = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(receipt);
+    await expect(new QuarterlySubmissionAttempt(identity, storage).submit(batch(), send)).rejects.toEqual(failure);
+    const retry = new QuarterlySubmissionAttempt(identity, storage);
+    expect(retry.hasPending()).toBe(pending);
+    await retry.submit(batch(), send);
+    expect(send.mock.calls[0][1] === send.mock.calls[1][1]).toBe(pending);
+  });
+
   it('retains a generic authorization 42501 as unresolved and reuses its original request after reload', async () => {
     const { storage } = memoryStorage();
     const failure = { code: '42501', message: 'permission denied for table quarterly_submissions' };

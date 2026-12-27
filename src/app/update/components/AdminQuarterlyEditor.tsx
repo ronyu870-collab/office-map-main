@@ -17,7 +17,8 @@ import { createUserNameResolver, type User as ReportUser } from '@/src/component
 import { readQuarterlyPages } from '../quarterlyReadPages'
 import { BATCH_COLUMNS, restoreQuarterlyNotes } from '../quarterlyBatch'
 import { buildQuarterlySubmissionPayload, getQuarterlyRowIssues, type QuarterlyDraftRow } from '../quarterlyDataEntry'
-import { formatArea, resolveAdminArea } from '../quarterlyArea'
+import { readSubmissionAreas } from '../readAssignedBuildings'
+import { formatArea, resolveAdminArea, verifiedMasterAreas } from '../quarterlyArea'
 import { quarterlyPresentation } from '../quarterlyPresentation'
 import {
   MobileThreeQuarterComparison,
@@ -29,6 +30,7 @@ import {
   previousThreePeriods,
 } from './ThreeQuarterComparison'
 import { formatShanghaiDateTime } from '../quarterlyPeriodStatus'
+import { isMasterAreaChanged } from '@/src/lib/quarterly/masterAreaError'
 import type { SubmissionReceipt } from '../quarterlySubmissionAttempt'
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle'
 
@@ -467,6 +469,25 @@ async function readScope(year: number, quarter: number): Promise<{ rows: Row[]; 
   return { rows, people }
 }
 
+// Only retain typed fields. The rest always comes from the latest formal row.
+type FieldEdit = { original: string; value: string }
+type RowEdits = Record<string, FieldEdit>
+
+function sameField(field: string, a: string, b: string) {
+  if (['qQuote', 'qProp', 'qFace', 'qFree', 'qVacArea'].includes(field) && a.trim() && b.trim()) {
+    const normalize = field === 'qQuote' || field === 'qProp' ? Math.round : Number
+    return normalize(Number(a)) === normalize(Number(b))
+  }
+  return a === b
+}
+
+function draftFor(row: Row, edits?: RowEdits): QuarterlyDraftRow {
+  if (!edits) return row.baseline
+  const draft = { ...row.baseline }
+  for (const [field, edit] of Object.entries(edits)) draft[field] = edit.value
+  return draft
+}
+
 interface Props {
   year: number
   quarter: number
@@ -502,7 +523,10 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [historyRow, setHistoryRow] = React.useState<Row | null>(null)
   const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter])
   const [editedOnly, setEditedOnly] = React.useState(false)
-  const [edits, setEdits] = React.useState<Record<string, QuarterlyDraftRow>>({})
+  const [edits, setEdits] = React.useState<Record<string, RowEdits>>({})
+  const [corrections, setCorrections] = React.useState(() => new Set<string>())
+  const [refreshing, setRefreshing] = React.useState(false)
+  const [refreshFailed, setRefreshFailed] = React.useState(false)
   const [confirm, setConfirm] = React.useState(false)
   const [reason, setReason] = React.useState('')
   const [busy, setBusy] = React.useState(false)
@@ -510,6 +534,13 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const [saved, setSaved] = React.useState(0)
   const [reload, setReload] = React.useState(0)
   const pending = React.useRef<Map<string, { body: string; key: string }>>(new Map())
+
+  function refresh() {
+    setConfirm(false)
+    setRefreshing(true)
+    setRefreshFailed(false)
+    setReload(n => n + 1)
+  }
 
   const back =
     returnTo?.startsWith('/admin?') && new URLSearchParams(returnTo.slice(7)).get('section') === 'submissions'
@@ -526,11 +557,29 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         if (!reload) {
           setTab(focused?.tab ?? loadedRows.find(r => r.tab === 'GradeA')?.tab ?? loadedRows[0]?.tab ?? 'GradeA')
         }
+        const latest = new Map(loadedRows.map(r => [r.key, r]))
+        setCorrections(prev => new Set([...prev].filter(key => latest.get(key)?.correctArea)))
+        setEdits(prev => {
+          const next = { ...prev }
+          for (const [key, fields] of Object.entries(prev)) {
+            const row = latest.get(key)
+            if (!row) continue
+            const remaining = Object.entries(fields).filter(([field, edit]) =>
+              !sameField(field, edit.value, String(row.baseline[field] ?? '')))
+            if (remaining.length) next[key] = Object.fromEntries(remaining)
+            else delete next[key]
+          }
+          return next
+        })
+        setRefreshing(false)
         setRows(loadedRows)
         setPeople(loadedPeople)
       })
       .catch(() => {
-        if (alive) setError('无法读取全部项目，请刷新重试。')
+        if (!alive) return
+        setRefreshing(false)
+        setRefreshFailed(true)
+        setError('无法读取最新主档和提交记录，未提交的修改已保留。')
       })
     return () => { alive = false }
   }, [year, quarter, target, reload])
@@ -541,7 +590,8 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     item?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   }, [rows, target, tab])
 
-  const dirty = Object.keys(edits).length
+  const modified = React.useMemo(() => new Set([...Object.keys(edits), ...corrections]), [edits, corrections])
+  const dirty = modified.size
   React.useEffect(() => {
     if (!dirty) return
     const guard = (e: BeforeUnloadEvent) => {
@@ -554,7 +604,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
 
   const evaluateRow = React.useCallback(
     (r: Row) => {
-      const draft = edits[r.key] ?? r.baseline
+      const draft = draftFor(r, edits[r.key])
       const presentation = quarterlyPresentation(draft, r.total_area, r.priorMetric, r.future)
       const issues = getQuarterlyRowIssues(draft, r.total_area)
       const hardErrors = issues.filter(i => i.severity === 'error')
@@ -629,11 +679,11 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     }
     for (const r of rows ?? []) {
       map[r.tab].total++
-      if (edits[r.key]) map[r.tab].edited++
+      if (modified.has(r.key)) map[r.tab].edited++
       if (r.status === 'submitted') map[r.tab].submitted++
     }
     return map
-  }, [rows, edits])
+  }, [rows, modified])
 
   const evaluatedTabRows = React.useMemo(
     () => tabRows.map(row => ({ row, evalInfo: evaluateRow(row) })),
@@ -661,15 +711,20 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
       }
       if (statusFilter && row.status !== statusFilter) return false
       if (anomalyOnly && !evalInfo.hasAnomaly) return false
-      if (editedOnly && !edits[row.key]) return false
+      if (editedOnly && !modified.has(row.key)) return false
       return true
     })
-  }, [evaluatedTabRows, query, submarketFilter, ownerFilter, statusFilter, anomalyOnly, editedOnly, edits])
+  }, [evaluatedTabRows, query, submarketFilter, ownerFilter, statusFilter, anomalyOnly, editedOnly, modified])
 
   const visibleStock = visible.filter(item => !item.row.future)
   const visibleFuture = visible.filter(item => item.row.future)
 
-  const changed = React.useMemo(() => (rows ?? []).filter(r => Boolean(edits[r.key])), [rows, edits])
+  const changed = React.useMemo(() => (rows ?? []).filter(r => modified.has(r.key)), [rows, modified])
+  const conflicts = changed.flatMap(row => draftFields.flatMap(({ field, label }) => {
+    const edit = edits[row.key]?.[field]
+    const latest = String(row.baseline[field] ?? '')
+    return edit && !sameField(field, edit.original, latest) ? [{ row, field, label, latest, edit }] : []
+  }))
   const hasFilters = Boolean(query.trim() || submarketFilter || ownerFilter || statusFilter || anomalyOnly || editedOnly)
   const resetFilters = () => {
     setQuery('')
@@ -684,14 +739,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const payload = (draft: QuarterlyDraftRow, totalArea: number) =>
     buildQuarterlySubmissionPayload(draft, { userId: null, userName: '', year, quarter, totalArea })
 
-  // Compare editable values without deriving a rate. The old vacancy can
-  // exceed the new area, and must still be editable until validation passes.
-  const sameInputs = (a: QuarterlyDraftRow, b: QuarterlyDraftRow) =>
-    JSON.stringify(payload(a, 0)) === JSON.stringify(payload(b, 0))
-
   function patch(r: Row) {
-    const edited = payload(edits[r.key], r.total_area)
-    const areaOnly = r.correctArea && sameInputs(edits[r.key], r.baseline)
+    const edited = payload(draftFor(r, edits[r.key]), r.total_area)
+    const areaOnly = r.correctArea && !edits[r.key]
     const original = payload(r.baseline, r.correctArea ? 0 : r.total_area)
     // Compare with the stored submission before applying project defaults.
     // Preserve existing rent and vacancy on unrelated note-only changes.
@@ -700,8 +750,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
       // The baseline already uses the master. Persist the new denominator
       // and its rate together, even when vacant area was left untouched.
       if (r.correctArea && (field === 'total_area' || field === 'vacancy_rate')) return true
+      if (areaOnly) return false
       if (!r.prior || value !== original[field as keyof typeof original]) return true
-      if (value == null || areaOnly) return false
+      if (value == null) return false
       if (field === 'total_area') return Number(r.prior.total_area) !== value
       if (field === 'vacancy_rate' && !(Number(r.prior.total_area) > 0)) return true
       return r.prior[field] == null && ['vacancy_rate', 'net_effective_rent'].includes(field)
@@ -710,32 +761,37 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   }
 
   function edit(r: Row, field: string, value: string) {
+    if (busy) return
     setSaved(0)
     setError('')
     setEdits(prev => {
-      const next = { ...prev, [r.key]: { ...(prev[r.key] ?? r.baseline), [field]: value } }
-      if (sameInputs(next[r.key], r.baseline)) delete next[r.key]
+      const original = String(r.baseline[field] ?? '')
+      const fields = { ...prev[r.key] }
+      if (sameField(field, value, original)) delete fields[field]
+      else fields[field] = { original, value }
+      const next = { ...prev, [r.key]: fields }
+      if (!Object.keys(fields).length) delete next[r.key]
       return next
     })
   }
 
   function areaCorrection(r: Row) {
     if (!r.correctArea) return null
-    const selected = Boolean(edits[r.key])
-    const fieldsEdited = selected && !sameInputs(edits[r.key], r.baseline)
+    const selected = corrections.has(r.key)
+    const fieldsEdited = Boolean(edits[r.key])
     return (
       <div className="mt-1 text-[13px] leading-5 tabular-nums text-amber-900">
         <p>原提交 {formatArea(r.prior?.total_area)} ㎡，空置率按主档 {formatArea(r.total_area)} ㎡ 计算。</p>
         {!fieldsEdited && (
           <button type="button" disabled={busy} aria-pressed={selected}
-            className="min-h-9 font-semibold text-[#003e7e] hover:underline"
+            className="min-h-11 font-semibold text-[#003e7e] hover:underline"
             onClick={() => {
               setSaved(0)
               setError('')
-              setEdits(prev => {
-                const next = { ...prev }
-                if (selected) delete next[r.key]
-                else next[r.key] = r.baseline
+              setCorrections(prev => {
+                const next = new Set(prev)
+                if (selected) next.delete(r.key)
+                else next.add(r.key)
                 return next
               })
             }}>
@@ -758,12 +814,45 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     }
   }
 
-  function review() {
-    for (const r of changed) {
-      const issue = getQuarterlyRowIssues(edits[r.key], r.total_area).find(i => i.severity === 'error')
-      if (issue) {
-        setError(r.name + ' · ' + issue.message)
+  async function review() {
+    if (changed.length !== dirty) {
+      setError('部分已改楼宇已不在当前范围内，修改已保留，请核对填报范围。')
+      return
+    }
+    const errors = changed.flatMap(row => evaluateRow(row).hardErrors.map(issue => ({ row, issue })))
+    if (errors.length) {
+      if (!errors.every(({ row, issue }) => !row.future && issue.code === 'vacant_area_exceeds_total')) {
+        setError(errors[0].row.name + ' · ' + errors[0].issue.message)
         return
+      }
+      setBusy(true)
+      try {
+        const latest = await readSubmissionAreas(errors.map(({ row }) => row.id))
+        const affected = errors.map(({ row }) => row)
+        const areas = verifiedMasterAreas(affected, latest)
+        const updated = affected.map(row => {
+          const { totalArea, correctArea } = resolveAdminArea(areas.get(row.id), row.prior, row.priorMetric ?? null, false)
+          return { ...row, total_area: totalArea, correctArea }
+        })
+        const replacements = new Map(updated.map(r => [r.key, r]))
+        setRows(prev => prev?.map(row => replacements.get(row.key) ?? row))
+        setCorrections(prev => new Set([...prev].filter(key => replacements.get(key)?.correctArea !== false)))
+        for (const row of updated) {
+          const issue = evaluateRow(row).hardErrors[0]
+          if (issue) {
+            setError(row.name + ' · ' + issue.message)
+            return
+          }
+        }
+        if (updated.some(row => !row.correctArea && !edits[row.key])) {
+          setError('最新主档面积与原提交一致，已取消对应的面积纠正。请核对其余修改。')
+          return
+        }
+      } catch {
+        setError('无法核实最新主档面积，修改已保留，请重试。')
+        return
+      } finally {
+        setBusy(false)
       }
     }
     setError('')
@@ -774,12 +863,13 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
     if (!dirty || busy) return
     setBusy(true)
     setError('')
+    const succeededKeys = new Set<string>()
+    let activeTab: Tab | undefined
     try {
       // Group changed rows by tab so cross-tab edits obey the RPC's per-tab check cleanly.
       const tabsToSubmit = TAB_KEYS.filter(t => changed.some(r => r.tab === t))
-      let totalSubmitted = 0
-      const succeededKeys = new Set<string>()
       for (const targetTab of tabsToSubmit) {
+        activeTab = targetTab
         const subset = changed.filter(r => r.tab === targetTab)
         const regularRows = subset.filter(r => !r.future).map(patch)
         const futureRows = subset.filter(r => r.future).map(patch)
@@ -805,21 +895,24 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         }
         pending.current.delete(targetTab)
         subset.forEach(r => succeededKeys.add(r.key))
-        totalSubmitted += subset.length
       }
-      setSaved(totalSubmitted)
-      setEdits(prev => {
-        const remaining = { ...prev }
-        for (const k of succeededKeys) delete remaining[k]
-        return remaining
-      })
-      setRows(undefined)
-      setReload(n => n + 1)
-      setConfirm(false)
       setReason('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '未确认提交结果，请重试。')
+      if (isMasterAreaChanged(cause) || (cause instanceof Error && isMasterAreaChanged(cause.cause))) {
+        if (activeTab) pending.current.delete(activeTab)
+        setError('主档面积已变化，已保留未提交的修改。请核对最新面积和重算的空置率后再次确认。')
+        if (!succeededKeys.size) refresh()
+      } else {
+        setError(cause instanceof Error ? cause.message : '未确认提交结果，请重试。')
+      }
     } finally {
+      // A later tab may fail after earlier tabs have already committed.
+      if (succeededKeys.size) {
+        setSaved(succeededKeys.size)
+        setEdits(prev => Object.fromEntries(Object.entries(prev).filter(([key]) => !succeededKeys.has(key))))
+        setCorrections(prev => new Set([...prev].filter(key => !succeededKeys.has(key))))
+        refresh()
+      }
       setBusy(false)
     }
   }
@@ -827,7 +920,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const renderDesktopRow = (item: { row: Row; evalInfo: ReturnType<typeof evaluateRow> }, idx: number) => {
     const { row: r, evalInfo } = item
     const { draft, presentation, hardErrors, anomalyLabels, hasError, hasWarning, rentPctDelta, vacPpDelta, vacPpText } = evalInfo
-    const isModified = Boolean(edits[r.key])
+    const isModified = modified.has(r.key)
     const isFocused = target === r.id
     const statusBadge = STATUS_META[r.status]
     const issueFor = (field: string) => hardErrors.find(i => i.field === field)?.message
@@ -1067,7 +1160,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
   const renderMobileCard = (item: { row: Row; evalInfo: ReturnType<typeof evaluateRow> }) => {
     const { row: r, evalInfo } = item
     const { draft, presentation, hardErrors, anomalyLabels, hasError, hasWarning, vacPpText } = evalInfo
-    const isModified = Boolean(edits[r.key])
+    const isModified = modified.has(r.key)
     const isFocused = target === r.id
     const statusBadge = STATUS_META[r.status]
 
@@ -1227,8 +1320,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
           quarter={quarter}
           actorId={actorId}
           onImported={count => {
+            setError('')
             setSaved(count)
-            setReload(n => n + 1)
+            refresh()
           }}
         >
           <div className="inline-flex items-center rounded-[10px] border border-[#dce4ee] bg-white p-[3px]">
@@ -1401,7 +1495,7 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               共 {visible.length} 栋
               {visibleFuture.length > 0 ? `（含未来供应 ${visibleFuture.length}）` : ''}
             </span>
-            <Button disabled={!dirty || busy} onClick={review}>
+            <Button disabled={!dirty || busy || refreshing || refreshFailed || conflicts.length > 0} onClick={review}>
               {label}
             </Button>
           </div>
@@ -1424,6 +1518,27 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
         </div>
       ) : null}
 
+      {refreshFailed && (
+        <button type="button" className="min-h-11 text-[#003e7e]" onClick={() => { setError(''); refresh() }}>
+          重新读取最新数据
+        </button>
+      )}
+      {conflicts.length > 0 && (
+        <div role="alert" className="max-h-48 shrink-0 overflow-auto bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          <p>正式记录与本地修改有冲突，请逐项选择后提交。</p>
+          {conflicts.map(({ row, field, label, latest, edit: local }) => (
+            <div key={row.key + field} className="flex flex-wrap items-center gap-x-4 break-words">
+              <strong>{row.name} · {label}</strong>
+              <button type="button" className="min-h-11 underline" onClick={() => edit(row, field, latest)}>
+                采用最新值（{latest || '空'}）
+              </button>
+              <button type="button" className="min-h-11 underline" onClick={() => edit(row, field, local.value)}>
+                保留本地值（{local.value || '空'}）
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {error && !confirm ? (
         <p role="alert" className="shrink-0 border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm text-rose-800">
           {error}
@@ -1571,17 +1686,17 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               <div className="mt-1.5 space-y-1 text-xs text-slate-700">
                 {r.correctArea && (
                   <p className="text-[13px] tabular-nums">
-                    总面积 {formatArea(r.prior?.total_area)} → {formatArea(r.total_area)} ㎡ · 空置率 {quarterlyPresentation(edits[r.key], r.total_area, null).current.vacancy}
+                    总面积 {formatArea(r.prior?.total_area)} → {formatArea(r.total_area)} ㎡ · 空置率 {evaluateRow(r).presentation.current.vacancy}
                   </p>
                 )}
                 {draftFields
-                  .filter(c => String(r.baseline[c.field] ?? '') !== String(edits[r.key][c.field] ?? ''))
+                  .filter(c => edits[r.key]?.[c.field])
                   .map(c => (
                     <p key={c.field} className="break-words tabular-nums">
                       <span className="font-medium text-slate-600">{c.label}：</span>
                       <span className="text-slate-500">{String(r.baseline[c.field] ?? '') || '—'}</span>
                       <span className="mx-1.5 text-slate-400">→</span>
-                      <strong className="text-[#003e7e]">{String(edits[r.key][c.field] ?? '') || '—'}</strong>
+                      <strong className="text-[#003e7e]">{edits[r.key][c.field].value || '—'}</strong>
                     </p>
                   ))}
               </div>
@@ -1624,8 +1739,9 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
               delete next[historyRow.key]
               return next
             })
+            setCorrections(prev => new Set([...prev].filter(key => key !== historyRow.key)))
             setSaved(1)
-            setReload(n => n + 1)
+            refresh()
           }}
         />
       ) : null}
