@@ -2,6 +2,7 @@ import { isResearchEdition, isResearchEditionId, LATEST_RESEARCH_EDITION } from 
 import { editorialContent } from '@/src/app/occupier-insights/v3/editorialContent';
 import { surveyModel } from '@/src/app/occupier-insights/v3/surveyModel';
 import { quadrantAreas } from '@/src/lib/quarterly-research/readingView';
+import { readingHref } from './readingState';
 import type { PublicationSeries, resolvePublicationVersion } from './publicationVersions';
 import type {
   PublicationMetric,
@@ -32,8 +33,8 @@ function readingOptions(series: PublicationSeries, edition: string, resolve?: Re
     const primary = resolve({ series, edition });
     if (!primary) return null;
     defaultVersionId = primary.version;
-    for (const version of ['current', 'classic', 'reading'] as const) {
-      const option = resolve({ series, edition, version });
+    for (const version of new Set([primary.version, 'current', 'classic', 'reading'] as const)) {
+      const option = version === primary.version ? primary : resolve({ series, edition, version });
       if (option) versions.push({
         id: option.version, label: option.label, href: option.href,
         ...(option.version === 'reading' && defaultVersionId !== 'reading' ? { reviewOnly: true } : {}),
@@ -47,12 +48,17 @@ function readingOptions(series: PublicationSeries, edition: string, resolve?: Re
   }
   const primary = versions.find(item => item.id === defaultVersionId);
   if (!primary) return null;
-  const compareHref = versions.some(item => item.id === 'classic')
-    ? `/quarterly-research/compare?edition=${edition}` : undefined;
+  // 正式发布后对照新旧阅读页。未发布和旧响应仍走原演示稿对照，动态期没有内置对照。
+  const compareReading = primary.id === 'reading' && versions.some(item => item.id === 'current');
+  const compareHref = compareReading
+    ? quarterly ? readingHref('quarterlyCompare', { edition }) : readingHref('occupierCompare', {})
+    : versions.some(item => item.id === 'classic') ? `/quarterly-research/compare?edition=${edition}` : undefined;
+  const compareLabel = compareReading ? '版本对照' : '新老版本对照';
+  const prefix = quarterly ? edition.replace('Q', ' Q') + ' ' : '';
   return {
     href: primary.href, defaultVersionId, versions, compareHref,
     compareOptions: compareHref
-      ? [{ label: edition.replace('Q', ' Q') + ' 新老版本对照', href: compareHref }] : [],
+      ? [{ label: prefix + compareLabel, href: compareHref }] : [],
   };
 }
 
@@ -119,7 +125,7 @@ export function buildResearchPublications(access: CatalogAccess): ResearchPublic
       heroImageAlt: latest.coverImageUrl ? latest.title : '北京商务区写字楼建筑群',
       metrics: latest.metrics, defaultEditionId: latest.id, editions,
       archiveLinks: editions.filter(ed => ed.versions?.some(v => v.id === 'classic')).map(ed => ({
-        label: `${ed.label} 老版演示稿`, href: `/quarterly-research?edition=${ed.id}`,
+        label: `${ed.label} 传统演示稿`, href: `/quarterly-research?edition=${ed.id}`,
       })),
     });
   }

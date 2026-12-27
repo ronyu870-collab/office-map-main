@@ -22,6 +22,7 @@ vi.mock('@/src/utils/audit', () => ({ logAction: audit }));
 vi.mock('@/src/hooks/useDocumentTitle', () => ({ useDocumentTitle: vi.fn() }));
 vi.mock('@/src/lib/media-library/use-media-catalog', () => ({ useMediaCatalog: () => [] }));
 vi.mock('@/src/components/pitch-shared/PitchHandoffLink', () => ({
+  PitchHandoffProvider: ({ children }: { children: React.ReactNode }) => children,
   usePitchHandoffEnabled: () => false, PitchHandoffLink: () => null,
 }));
 
@@ -73,6 +74,28 @@ afterEach(() => {
 });
 
 describe('季报对照', () => {
+  it('对照时仅新版按钮触发完整纵版，不接管相邻旧版的打印', async () => {
+    render(<QuarterlyCompare />);
+    await present();
+    const fromScreen = document.getElementById('reading-scene-history');
+    const paper = () => document.querySelector('body > article');
+    const calls = load.mock.calls.length;
+    window.dispatchEvent(new Event('beforeprint'));
+    expect(paper()).toBeNull();
+    window.dispatchEvent(new Event('afterprint'));
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {
+      window.dispatchEvent(new Event('beforeprint'));
+      expect(paper()?.querySelectorAll('section')).toHaveLength(6);
+      expect(paper()?.querySelector('[id],button,img,a')).toBeNull();
+      expect(paper()?.textContent).toContain('重点区域项目名录');
+      window.dispatchEvent(new Event('afterprint'));
+    });
+    fireEvent.click(within(region('新版季报')).getByRole('button', { name: '打印完整报告' }));
+    expect(print).toHaveBeenCalledOnce();
+    expect(paper()).toBeNull();
+    expect(document.getElementById('reading-scene-history')).toBe(fromScreen);
+    expect(load).toHaveBeenCalledTimes(calls);
+  });
   it('两栏独立滚动，交换左右和缩为单栏后保留各自阅读位置及章节链接', async () => {
     render(<QuarterlyCompare />);
     await present();

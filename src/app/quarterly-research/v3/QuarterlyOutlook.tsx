@@ -5,6 +5,8 @@ import { ReaderTabs } from '@/src/components/research-studio/reader/ReaderTabs';
 import type { ReadingControl } from '@/src/components/research-studio/reader/useReadingState';
 import base from '@/src/components/research-studio/reader/reader.module.css';
 import { amount } from './format';
+import { QuarterlyChartAction } from './QuarterlyChartAction';
+import { QuarterlyProjectPhoto } from './QuarterlyProjectPhoto';
 import styles from './quarterly.module.css';
 
 type Props = { report: OfficialReport; reading: ReadingControl };
@@ -43,6 +45,7 @@ function Projects({ items, reading }: {
               {map && /^\/map\?(?:building|future)=[\w%-]+$/.test(map) &&
                 <Link className={base.action} href={map}>在地图查看</Link>}
             </div>
+            <QuarterlyProjectPhoto key={active.id} buildingId={building.buildingId} photos={building.photos} />
           </>
         )}
       </div>
@@ -71,6 +74,7 @@ export function QuarterlyOutlook({ report, reading }: Props) {
               </div>
             ))}
           </dl>
+          <QuarterlyChartAction edition={report.edition} unit="industry" />
         </div>
         <div className={base.stack} data-reading-chart="forecast">
           <h3>新增供应预测</h3>
@@ -89,6 +93,8 @@ export function QuarterlyOutlook({ report, reading }: Props) {
               <dd>{amount(row.data, ' 万㎡')}</dd>
             </div>)}
           </dl>
+          {points.length > 0 && <QuarterlyChartAction edition={report.edition} unit="forecast"
+            filters={{ scope: scope === 'gradeA' ? 'a' : 'ab' }} />}
         </div>
       </div>
       <div className={base.rule + ' ' + base.stack} data-reading-chart="projects">

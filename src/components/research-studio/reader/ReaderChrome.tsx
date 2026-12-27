@@ -90,8 +90,9 @@ export function ReaderChrome({
   const restore = useCallback(() => {
     restoring.current = false;
     if (!active.current) { restored.current = false; return; }
-    const { section, chart } = parseReadingState(kind, window.location.href);
-    if (section) locate(section, false, chart);
+    const { section, chart, unit } = parseReadingState(kind, window.location.href);
+    const target = unit === 'vacancy' || unit === 'absorption' ? 'regional' : unit ?? chart;
+    if (section) locate(section, false, target);
     else if (scrollRoot?.current) {
       scrollRoot.current.scrollTo?.({ top: 0, behavior: 'instant' });
       jumpPosition.current = 0;

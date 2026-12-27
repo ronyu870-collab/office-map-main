@@ -76,6 +76,8 @@ export const dynamicParametersSchema = z.strictObject({
   && !p.aggregateMetrics && !p.aggregateFilter && !p.targetBuildingId
   && !p.buildingIds.length && !p.submarkets.length && !p.fields.length && p.chart === 'table'))
   .refine(p => !p.researchView || Boolean(p.researchScope))
+  .refine(p => p.researchView?.reader !== 'publication' || [p.start, p.end].every(period =>
+    period.year === p.period.year && period.quarter === p.period.quarter))
   .refine(p => !p.comparison || (['building-profile', 'project-comparison'].includes(p.templateId)
     && matchesComparison(p.buildingIds, p.comparison)))
   .refine(p => p.templateId === 'quarter-market-summary' || !p.aggregateMetrics && !p.aggregateFilter && !p.researchScope && !p.analysisResult)

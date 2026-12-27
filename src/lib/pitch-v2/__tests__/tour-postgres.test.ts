@@ -57,8 +57,17 @@ it.runIf(bin)('stores a single assigned tour and enforces expiry and revocation 
     run('pg_ctl', '-l', join(dir, 'server.log'), '-o', "-h '' -k " + dir + " -p 54595", '-w', 'start');
     started = true;
     const contracts = read('20261215133000_phase2_clear_legacy_ai_and_share_contracts').split('-- Only the retired')[0];
+    // The bridge also upgrades the earlier client-media gate. Load its actual prerequisites in the empty cluster.
+    const foundation = read('20261125165826_pitch_studio_foundation');
+    const media = foundation.slice(foundation.indexOf('create table public.pitch_asset_categories'),
+      foundation.indexOf('create table public.pitch_content_assets'));
+    const library = read('20261125182357_pitch_studio_material_library')
+      .split('alter table public.pitch_source_pages add column asset_id')[0];
+    const inventory = read('20261201173000_pitch_proposal_inventory');
+    const blockers = inventory.slice(inventory.indexOf('create function private.pitch_delivery_blockers('),
+      inventory.indexOf('alter function private.pitch_share_page_allowed('));
     const bridge = read('20261215201500_pitch_delivery_share_bridge');
-    const input = [setup, read('20261207041106_pitch_v2_client_shares'), read('20261208022000_pitch_v2_share_engagement'),
+    const input = [setup, media, library, blockers, read('20261207041106_pitch_v2_client_shares'), read('20261208022000_pitch_v2_share_engagement'),
       contracts, 'commit;', bridge, bridge, verify].join('\n');
     execFileSync(join(bin!, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', '-h', dir, '-p', '54595', '-U', 'postgres', 'postgres'], { input, stdio: 'pipe' });
   } finally {

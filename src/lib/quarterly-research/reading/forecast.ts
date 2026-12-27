@@ -46,7 +46,8 @@ export function resolveForecastPeriods(source: QuarterSource, review = resolveEd
         });
       } else {
         chart.push({
-          ...point, period, outputs: value === null ? [] : ['reading', 'print', 'pitch'],
+          // 输出资格由核定期间决定。数值缺失仍保留年份，图表层负责转成完整明细表。
+          ...point, period, outputs: ['reading', 'print', 'pitch'],
           provenance: { ...provenance, review: 'accepted', observationPeriod: year, limitations: [] },
         });
       }

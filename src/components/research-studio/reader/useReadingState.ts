@@ -25,7 +25,9 @@ export function useReadingState(kind: ReadingKind): ReadingControl {
   const search = useSyncExternalStore(subscribe, locationKey, () => '');
   const state = useMemo(() => parseReadingState(kind, search), [kind, search]);
   const change = useCallback((patch: ReadingState, push = false) => {
-    const next = readingHref(kind, { ...parseReadingState(kind, locationKey()), ...patch });
+    const current = parseReadingState(kind, locationKey());
+    if ('chart' in patch) delete current.unit;
+    const next = readingHref(kind, { ...current, ...patch });
     if (next === window.location.pathname + locationKey()) return;
     window.history[push ? 'pushState' : 'replaceState'](window.history.state, '', next);
     window.dispatchEvent(new Event(updated));

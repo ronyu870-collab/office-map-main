@@ -16,14 +16,14 @@ export type PublicationRollout = {
 
 // 仅由服务端按期切换。审核期的普通入口与回退时都保留现有网页。
 const rollout: PublicationRollout = {
-  'quarterly-research': { '2026Q3': 'review', '2026Q2': 'review' },
-  'occupier-insights': { '2026-11': 'review' },
+  'quarterly-research': { '2026Q3': 'published', '2026Q2': 'published' },
+  'occupier-insights': { '2026-11': 'published' },
 };
 
 const labels: Record<PublicationVersion, string> = {
-  classic: '原版演示稿',
-  current: '现有网页版',
-  reading: '新版阅读稿',
+  classic: '传统演示稿',
+  current: '历史阅读版',
+  reading: '最新阅读版',
 };
 
 type PublicationRequest = Readonly<{
@@ -58,5 +58,6 @@ export function resolvePublicationVersion(
   if (version === 'classic') query.set('reader', 'classic');
   if (series === 'quarterly-research') query.set('edition', edition);
   const href = `/${series}/${path}${query.size ? '?' + query : ''}`;
-  return { series, edition, version, label: labels[version], href } as const;
+  const label = state !== 'published' && version === 'current' ? '现有网页版' : labels[version];
+  return { series, edition, version, label, href } as const;
 }

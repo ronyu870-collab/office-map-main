@@ -5,6 +5,7 @@ import { ReaderJump } from '@/src/components/research-studio/reader/ReaderChrome
 import type { ReadingControl } from '@/src/components/research-studio/reader/useReadingState';
 import type { OfficialMetric, OfficialReport } from '@/src/lib/quarterly-research/reading/types';
 import base from '@/src/components/research-studio/reader/reader.module.css';
+import { QuarterlyChartAction } from './QuarterlyChartAction';
 import { amount, axisNumber, domain, percent } from './format';
 import styles from './quarterly.module.css';
 
@@ -64,6 +65,8 @@ export function MarketLevels({ report, reading }: Props) {
         })}
       </div>
       <div className={base.row}>
+        <QuarterlyChartAction edition={report.edition} unit="vacancy" subject="空置率" filters={a ? { area: a } : {}} />
+        <QuarterlyChartAction edition={report.edition} unit="absorption" subject="净吸纳量" filters={a ? { area: a } : {}} />
         {other != null && <span className={base.muted}>其他区域净吸纳量 {other} 千㎡</span>}
         {a && <ReaderJump id="scene-matrix">对比{a}与{b}</ReaderJump>}
         {(a === 'CBD' || a === '丽泽') && <ProjectJump area={a} />}
@@ -172,7 +175,10 @@ export function MarketMatrix({ report, reading }: Props) {
   ];
   return (
     <div className={base.pair}>
-      <Scatter metrics={core} city={city} a={a} b={b} />
+      <div className={base.stack}>
+        <Scatter metrics={core} city={city} a={a} b={b} />
+        {a && b && <QuarterlyChartAction edition={report.edition} unit="scatter" filters={{ area: a, peer: b }} />}
+      </div>
       <div className={base.stack}>
         <div className={styles.areas}>
           {[a, b].map((selected, index) => <label key={index}>

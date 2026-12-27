@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { publicationUnits, publicationView, quarterlyReadingHref, researchView, type PublicationUnit } from '@/src/lib/quarterly-research/readingView';
 import { buildOfficialReport } from '@/src/lib/quarterly-research/reading/officialReport';
 import {
   cleanReadingHref, historyReadingHref, parseReadingState, readingHref, returnToQuarterlyHref,
@@ -6,6 +7,36 @@ import {
 } from './readingState';
 
 describe('阅读位置与分享链接', () => {
+  it.each(Object.keys(publicationUnits) as PublicationUnit[])('新版单图 %s 经原图链接与阅读分享无损往返', unit => {
+    const filters: Record<string, string> = {};
+    if (unit === 'forecast') filters.scope = 'ab';
+    if (['vacancy', 'absorption', 'scatter'].includes(unit)) filters.area = '金融街';
+    if (unit === 'scatter') filters.peer = 'CBD';
+    const view = publicationView(unit, filters);
+    for (const edition of ['2026Q2', '2026Q3']) {
+      const href = quarterlyReadingHref(edition, view);
+      const url = new URL(href, 'https://site.invalid');
+      expect(url.searchParams.get('unit')).toBe(unit);
+      expect(url.searchParams.has('chart')).toBe(false);
+      expect(researchView('publication', url.search)).toEqual(view);
+      expect(researchView('publication', href)).toEqual(view);
+      url.searchParams.set('chart', unit === 'industry' ? 'supply' : 'industry');
+      expect(researchView('publication', url.search)).toEqual(view);
+      const state = parseReadingState('quarterly', url);
+      expect(state).toEqual({ edition, section: view.section, unit, ...filters });
+      expect(researchView('publication', cleanReadingHref(url)!)).toEqual(view);
+      expect(parseReadingState('history', href).unit).toBeUndefined();
+    }
+  });
+
+  it('无单图标识、重复标识或章节冲突不得引用，旧阅读位置仍可恢复', () => {
+    for (const query of ['?section=scene-outlook&chart=forecast', '?section=scene-history&unit=supply&unit=rent-vacancy',
+      '?section=scene-matrix&unit=vacancy']) expect(() => researchView('publication', query)).toThrow();
+    expect(parseReadingState('quarterly', '?section=scene-outlook&unit=vacancy&chart=forecast')).toEqual({
+      section: 'scene-outlook', chart: 'forecast',
+    });
+  });
+
   it.each(['2026Q2', '2026Q3'] as const)('完整保留 %s 的原始项目号、冒号和中文标点', async edition => {
     const { projects } = await buildOfficialReport(edition);
     const items = [...projects.cbd.items, ...projects.lize.items, ...projects.canal.items];

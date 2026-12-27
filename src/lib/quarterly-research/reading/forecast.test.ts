@@ -104,13 +104,14 @@ describe('供应预测按范围和实际覆盖期间逐项使用', () => {
     }
   });
 
-  it('本期缺失不得取前期第一条序列，缺值不补零也不生成默认引用', async () => {
+  it('已核定期间保留输出资格，缺值不补零、不从前期借数', async () => {
     const source = await readSource('2026Q2');
     delete source.report.forecast.a['2026Q2'];
     source.report.forecast.ab['2026Q2'] = [null, 0, 17];
     const { chart } = resolveForecastPeriods(source, resolveEditionReview(source, q2Forecast));
     expect(chart.map(row => row.data)).toEqual([null, null, null, null, 0, 17]);
-    expect(chart.filter(row => row.data === null).every(row => row.outputs.length === 0)).toBe(true);
+    expect(chart.filter(row => row.data === null).map(row => row.year)).toEqual(['2026', '2027', '2028', '2026']);
+    for (const row of chart) expect(row.outputs).toEqual(['reading', 'print', 'pitch']);
     expect(chart.find(row => row.data === 0)?.outputs).toContain('reading');
   });
 

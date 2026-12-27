@@ -13,6 +13,8 @@ import base from '@/src/components/research-studio/reader/reader.module.css';
 import { costItems, surveySource } from '../reportContent';
 import { editorialContent } from './editorialContent';
 import { surveyModel, type SurveyTopic } from './surveyModel';
+import { PrintBoundary } from '@/src/components/research-studio/reader/PrintBoundary';
+import { OccupierPrintReport } from './print/OccupierPrintReport';
 import { VisitChecklist } from './VisitChecklist';
 import styles from './occupier.module.css';
 
@@ -79,7 +81,8 @@ export function OccupierArticle({ reading, scrollRoot, visible }: ReaderPane & {
   const track = useReadingAudit({ kind: 'occupier', title, edition: surveyModel.edition, sections, readerId, visible });
   return (
     <ReaderChrome kind="occupier" title={title} back={back} sections={sections} reading={reading}
-      scrollRoot={scrollRoot} visible={visible} onJump={track}>
+      scrollRoot={scrollRoot} visible={visible} onJump={track}
+      printAction={<PrintBoundary embedded={!!scrollRoot}><OccupierPrintReport /></PrintBoundary>}>
       <ReaderChapter id="oi-opening" title={title} opening>
         <ReaderOpening photo="/brand/colliers/workplace-boardroom.jpg" alt="企业团队在会议室讨论方案">
           <p className={base.muted}>{issue} · 企业租户调查</p>

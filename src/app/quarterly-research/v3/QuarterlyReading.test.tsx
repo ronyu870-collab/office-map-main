@@ -3,16 +3,22 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { buildOfficialReport } from '@/src/lib/quarterly-research/reading/officialReport';
 import { buildIllustrativeHistory } from '@/src/lib/quarterly-research/reading/historyIllustration';
 import type { OfficialReport, IllustrativeHistory } from '@/src/lib/quarterly-research/reading/types';
+import { adminPermissions } from '@/src/lib/permissions/testing';
+import { readPitchHandoff } from '@/src/lib/pitch-shared/handoff-navigation';
 import { QuarterlyReading } from './QuarterlyReading';
 import { SupplyComparisonChart } from './SupplyComparisonChart';
 import { MarketMatrix } from './MarketComparison';
 import { HistoryReading } from './history/HistoryReading';
 
 const auth = vi.hoisted(() => ({
+  pitch: false,
   status: 'authenticated',
   impersonating: false,
   session: { role: 'admin', sessionId: 'test-session', session: { access_token: 'example' },
     user: { id: 'reader', app_metadata: { must_change_password: false } } },
+}));
+vi.mock('@/src/lib/system-config/client', () => ({
+  usePermissionContext: () => ({ ...adminPermissions, active: auth.pitch, isImpersonating: auth.impersonating }),
 }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => auth }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: auth.impersonating }) }));
@@ -40,6 +46,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   history.replaceState({ trail: 'catalog' }, '', base);
+  auth.pitch = false;
   auth.status = 'authenticated';
   auth.session.user.id = 'reader';
   auth.session.role = 'admin';
@@ -69,6 +76,34 @@ async function trigger(type: 'online' | 'visibilitychange') {
 }
 
 describe('北京季度报告', () => {
+  it('仅本人有 PPT 权限时可逐图打开新草稿，独立历史页始终无此入口', async () => {
+    history.replaceState({}, '', base + '?section=scene-matrix&area=金融街&peer=CBD');
+    const { container, rerender, unmount } = render(<QuarterlyReading />);
+    await screen.findByRole('heading', { name: quarterlyTitle });
+    expect(container.querySelectorAll('[data-publication-unit]')).toHaveLength(0);
+    auth.pitch = true;
+    rerender(<QuarterlyReading />);
+    const links = container.querySelectorAll<HTMLAnchorElement>('[data-publication-unit] a');
+    expect(links).toHaveLength(8);
+    for (const link of links) {
+      const handoff = readPitchHandoff(link.hash);
+      expect(handoff?.source).toMatchObject({ kind: 'quarterly-research', edition: '2026Q3',
+        view: { reader: 'publication', unit: link.parentElement?.dataset.publicationUnit } });
+      expect(link.target).toBe('_blank');
+      expect(link.href).not.toMatch(/photo|token|https%3A|blob/i);
+    }
+    const matrix = container.querySelector<HTMLAnchorElement>('[data-publication-unit="scatter"] a')!;
+    expect(readPitchHandoff(matrix.hash)?.source).toMatchObject({ view: { filters: { area: '金融街', peer: 'CBD' } } });
+    auth.impersonating = true;
+    rerender(<QuarterlyReading />);
+    expect(container.querySelectorAll('[data-publication-unit]')).toHaveLength(0);
+    unmount();
+    auth.impersonating = false;
+    history.replaceState({}, '', base + '/history');
+    render(<HistoryReading />);
+    await screen.findByRole('heading', { name: historyTitle });
+    expect(screen.queryByRole('link', { name: /将此图加入提案/ })).toBeNull();
+  });
   it('正式页面只发正式请求，六章随当期原表，八区按水平排列，全市单列', async () => {
     const { container } = render(<QuarterlyReading />);
     await screen.findByRole('heading', { name: quarterlyTitle });

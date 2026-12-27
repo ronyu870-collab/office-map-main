@@ -1,5 +1,5 @@
 import { isResearchEdition, LATEST_RESEARCH_EDITION } from '@/src/config/quarterlyResearch';
-import { quadrantAreas } from '@/src/lib/quarterly-research/readingView';
+import { publicationUnits, quadrantAreas, type PublicationUnit } from '@/src/lib/quarterly-research/readingView';
 
 export const readingPaths = {
   quarterly: '/quarterly-research/v3',
@@ -70,7 +70,7 @@ const validators = {
 };
 
 export type ReadingState = Partial<Record<
-  keyof typeof historyFilters | keyof typeof occupier | keyof typeof comparison | 'section' | 'against', string
+  keyof typeof historyFilters | keyof typeof occupier | keyof typeof comparison | 'section' | 'against' | 'unit', string
 >>;
 
 export function readingKindForPath(pathname: string) {
@@ -98,6 +98,13 @@ export function parseReadingState(kind: ReadingKind, input: string | URL | URLSe
   for (const [key, validate] of Object.entries(validators[kind])) {
     const value = single(params, key);
     if (value && validate(value)) state[key as keyof ReadingState] = value;
+  }
+  if (kind === 'quarterly' || kind === 'quarterlyCompare') {
+    const unit = single(params, 'unit');
+    if (Object.hasOwn(publicationUnits, unit) && publicationUnits[unit as PublicationUnit].section === section) {
+      state.unit = unit;
+      delete state.chart;
+    }
   }
   if (state.section === 'scene-appendix') state.appendix = '1';
   if (state.check) {

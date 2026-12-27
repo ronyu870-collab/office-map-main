@@ -144,7 +144,7 @@ export function cleanResearchFilters(params: URLSearchParams) {
   }
   return clean;
 }
-export const researchViewSchema = z.strictObject({
+const legacyResearchViewSchema = z.strictObject({
   reader: z.enum(['classic', 'flagship']),
   section: z.string().refine(validSection),
   filters: z
@@ -155,8 +155,60 @@ export const researchViewSchema = z.strictObject({
       ),
     ),
 });
+// 新刊只引用一幅图。章节、图名与可传筛选共同构成白名单，不能复用旧版历史参数。
+export const publicationUnits = {
+  'current-supply': { section: 'scene-overview', label: '本季新增供应与净吸纳量', filters: [] },
+  supply: { section: 'scene-history', label: '两期新增供应与净吸纳量', filters: [] },
+  'rent-vacancy': { section: 'scene-history', label: '两期净有效租金与空置率', filters: [] },
+  vacancy: { section: 'scene-spatial', label: '八区当季空置率', filters: ['area'] },
+  absorption: { section: 'scene-spatial', label: '八区净吸纳量', filters: ['area'] },
+  scatter: { section: 'scene-matrix', label: '八区净有效租金与空置率', filters: ['area', 'peer'] },
+  industry: { section: 'scene-outlook', label: '成交行业', filters: [] },
+  forecast: { section: 'scene-outlook', label: '新增供应预测', filters: ['scope'] },
+} as const;
+export type PublicationUnit = keyof typeof publicationUnits;
+const publicationViewSchema = z.strictObject({
+  reader: z.literal('publication'),
+  section: z.string(),
+  unit: z.enum(Object.keys(publicationUnits) as PublicationUnit[]),
+  filters: z.record(z.string(), z.string()),
+}).refine(({ section, unit, filters }) => {
+  const item = publicationUnits[unit];
+  const allowed: readonly string[] = item.filters;
+  return item.section === section && Object.entries(filters).every(([key, value]) =>
+    allowed.includes(key) && (key === 'scope' ? validators.scope(value) : area(value) && value !== '全市'))
+    && (!filters.peer || !!filters.area && filters.area !== filters.peer);
+}).transform(view => ({
+  ...view,
+  filters: Object.fromEntries(publicationUnits[view.unit].filters
+    .filter(key => view.filters[key]).map(key => [key, view.filters[key]])),
+}));
+export const researchViewSchema = z.union([legacyResearchViewSchema, publicationViewSchema]);
 export type ResearchView = z.infer<typeof researchViewSchema>;
+export type PublicationView = z.infer<typeof publicationViewSchema>;
+
+export function publicationView(unit: PublicationUnit, filters: Record<string, string> = {}): PublicationView {
+  return publicationViewSchema.parse({ reader: 'publication', section: publicationUnits[unit].section, unit, filters });
+}
+
+export function publicationSourceLabel(edition: string, view: PublicationView) {
+  const scope = view.unit === 'forecast' ? (view.filters.scope === 'ab' ? '甲乙级合计' : '甲级') : '';
+  return ['高力国际《北京写字楼市场研究报告》', edition.replace('Q', '-Q'),
+    scope + publicationUnits[view.unit].label].join(' · ');
+}
+
 export function researchView(reader: ResearchView['reader'], search: string): ResearchView {
+  if (reader === 'publication') {
+    const params = /^(?:\/|https?:\/\/)/.test(search)
+      ? new URL(search, 'https://reader.invalid').searchParams : new URLSearchParams(search);
+    // unit 是单图的唯一标识。旧阅读定位参数 chart 不得覆盖它，也不进入筛选和指纹。
+    params.delete('chart');
+    if (new Set(params.keys()).size !== params.size) throw new Error('季报引用参数重复');
+    const section = params.get('section');
+    const unit = params.get('unit');
+    const filters = Object.fromEntries([...params].filter(([key]) => !['edition', 'unit', 'section'].includes(key)));
+    return publicationViewSchema.parse({ reader, section, unit, filters });
+  }
   const params = new URLSearchParams(search);
   const section = params.get('section') || '';
   const active = validSection(section) ? section : reader === 'classic' ? 'cover' : 'scene-overview';
@@ -245,6 +297,11 @@ const valueLabels: Record<string, string> = {
   hl: '高租金低空置',
 };
 export function describeResearchView(view: ResearchView) {
+  if (view.reader === 'publication') {
+    const { area, peer, scope } = view.filters;
+    return [publicationUnits[view.unit].label, area, peer && '对照' + peer,
+      scope && (scope === 'ab' ? '甲乙级合计' : '甲级')].filter(Boolean).join(' · ');
+  }
   const legacyTime = view.reader === 'classic' && view.section.startsWith('t-');
   return Object.entries(filterLabels)
     .flatMap(([key, label]) => {
@@ -269,6 +326,12 @@ export function describeResearchView(view: ResearchView) {
 
 export function quarterlyReadingHref(edition: string, view: ResearchView) {
   const params = new URLSearchParams({ edition, section: view.section });
+  if (view.reader === 'publication') {
+    const { unit, filters } = publicationViewSchema.parse(view);
+    params.set('unit', unit);
+    for (const [key, value] of Object.entries(filters)) params.set(key, value);
+    return '/quarterly-research/v3?' + params;
+  }
   if (view.reader === 'flagship') {
     for (const [key, value] of Object.entries(view.filters)) params.set(key, value);
   } else if (Object.keys(view.filters).length)

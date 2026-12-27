@@ -29,10 +29,14 @@ export const pitchStackingSourceSchema = z.strictObject({
   }).default({}),
 });
 
+export const quarterlyHandoffSourceSchema = z.strictObject({
+  kind: z.literal('quarterly-research'), edition: z.enum(researchEditions), view: researchViewSchema.optional(),
+});
+
 const sourceSchema = z.discriminatedUnion("kind", [
   buildingHandoffSchema,
   z.object({ kind: z.literal("submarket"), key: z.string().trim().min(1).max(80) }),
-  z.strictObject({ kind: z.literal("quarterly-research"), edition: z.enum(researchEditions), view: researchViewSchema.optional() }),
+  quarterlyHandoffSourceSchema,
   z.strictObject({ kind: z.literal("analysis-result"), id: z.uuid(), resultId: z.uuid().optional() }),
   aiEvidenceSourceSchema,
   pitchLeaseSearchSourceSchema,
@@ -47,6 +51,10 @@ export const pitchHandoffNavigationSchema = z.object({
 }).refine(input => !["lease-search", "stacking-plan", "quarterly-research", "ai-evidence"].includes(input.source.kind) || !input.period);
 
 export type PitchHandoffNavigation = z.infer<typeof pitchHandoffNavigationSchema>;
+
+export function isPublicationHandoff(handoff?: PitchHandoffNavigation | null) {
+  return handoff?.source.kind === 'quarterly-research' && handoff.source.view?.reader === 'publication';
+}
 
 export function readPitchHandoff(hash: string): PitchHandoffNavigation | null {
   if (!hash.startsWith(pitchHandoffPrefix) || hash.length > 8000) return null;

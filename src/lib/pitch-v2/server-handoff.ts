@@ -4,6 +4,7 @@ import { cellTextWithUnit } from '@/src/lib/shared-intelligence/delivery/query-r
 import { cleanPitchText } from './intake';
 import { resolvePitchScenario } from './scenarios';
 import { pitchSlideSchema } from './types';
+import { projectQuarterlyChart } from './quarterly-chart';
 import { quarterlyPitchSource } from './provenance';
 import { digest, type PitchContext } from '@/src/lib/pitch-shared/data/store';
 import { readHandoffProject, reviewDataHandoff } from '@/src/lib/pitch-shared/data/handoff';
@@ -225,6 +226,20 @@ export async function resolvePitchHandoff(ctx: PitchContext, input: HandoffReque
   const result: ResolvedPitchHandoff = { ...base, buildingIds: reviewed.buildingIds.length ? reviewed.buildingIds : base.buildingIds, periods };
   if (reviewed.status !== 'ready') return result;
   result.period = reviewed.period || period;
+  if (source.kind === 'quarterly-research' && source.view?.reader === 'publication') {
+    const [page] = reviewed.pages;
+    const block = page?.blocks[0];
+    const record = page?.sources[0];
+    if (reviewed.pages.length !== 1 || page.disclosure !== 'internal' || page.blocks.length !== 1 || block?.kind !== 'chart'
+      || page.sources.length !== 1 || record?.kind !== 'record' || record.quarterly?.edition !== source.edition
+      || JSON.stringify(record.quarterly.view) !== JSON.stringify(source.view)
+      || block.sourceIds.length !== 1 || block.sourceIds[0] !== record.id) throw new Error('PITCH_HANDOFF_CHANGED');
+    const projected = projectQuarterlyChart({ edition: source.edition, view: source.view, title: page.title,
+      note: page.subtitle, sourceLabel: record.label, chart: block });
+    const compactPages = [projected];
+    return { language, period: result.period, scenario: 'quarterly-brief', buildingIds: [], pages: [], compactPages,
+      compactFingerprint: digest(Buffer.from(JSON.stringify([reviewed.version, reviewed.fingerprint, compactPages]))) };
+  }
   const tr = (zh: string, en: string) => pitchCopy(language, zh, en);
   // Reviewed handoff pages can include several evidence families. Keep a reference attribution
   // unless a data adapter establishes that every reported value comes from the locked quarter.

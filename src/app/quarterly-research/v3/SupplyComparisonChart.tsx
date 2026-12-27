@@ -3,9 +3,12 @@
 import type { CityObservation, OfficialReport } from '@/src/lib/quarterly-research/reading/types';
 import { useChartWidth } from '@/src/components/research-studio/reader/useChartWidth';
 import styles from '@/src/components/research-studio/reader/reader.module.css';
+import { QuarterlyChartAction } from './QuarterlyChartAction';
 import { amount, axisNumber, domain, percent } from './format';
 
-function SupplyBars({ periods }: { periods: CityObservation[] }) {
+type ChartProps = { periods: CityObservation[]; edition?: OfficialReport['edition'] };
+
+function SupplyBars({ periods, edition }: ChartProps) {
   const { ref, width } = useChartWidth();
   const measures = ['supply', 'absorption'] as const;
   const values = periods.flatMap(point => [point.supply, point.absorption]).filter(v => v !== null);
@@ -57,11 +60,12 @@ function SupplyBars({ periods }: { periods: CityObservation[] }) {
             ? '无新增项目' : '未披露新增供应面积'}</p>)}
         {!values.length && <p>两期净吸纳量均未披露。</p>}
       </div>
+      {edition && <QuarterlyChartAction edition={edition} unit="supply" />}
     </figure>
   );
 }
 
-function LevelDots({ periods }: { periods: CityObservation[] }) {
+function LevelDots({ periods, edition }: ChartProps) {
   const { ref, width } = useChartWidth();
   const metrics = [
     { key: 'rent', title: '净有效租金（元/㎡/月）', color: '#003E7E' },
@@ -102,11 +106,14 @@ function LevelDots({ periods }: { periods: CityObservation[] }) {
           })}
         </svg>
       </div>
+      {edition && <QuarterlyChartAction edition={edition} unit="rent-vacancy" />}
     </figure>
   );
 }
 
-export function SupplyComparisonChart({ comparison }: { comparison: OfficialReport['cityComparison'] }) {
+export function SupplyComparisonChart({ comparison, edition }: {
+  comparison: OfficialReport['cityComparison']; edition?: OfficialReport['edition'];
+}) {
   const periods = [comparison.previous, comparison.current];
-  return <div className={styles.pair}><SupplyBars periods={periods} /><LevelDots periods={periods} /></div>;
+  return <div className={styles.pair}><SupplyBars periods={periods} edition={edition} /><LevelDots periods={periods} edition={edition} /></div>;
 }

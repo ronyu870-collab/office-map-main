@@ -12,12 +12,16 @@ import { historyReadingHref, readingHref } from '@/src/lib/research-studio/readi
 import { isResearchEdition, LATEST_RESEARCH_EDITION, researchEditions, type ResearchEdition } from '@/src/config/quarterlyResearch';
 import type { OfficialReport } from '@/src/lib/quarterly-research/reading/types';
 import base from '@/src/components/research-studio/reader/reader.module.css';
+import { PitchHandoffProvider } from '@/src/components/pitch-shared/PitchHandoffLink';
+import { QuarterlyChartAction } from './QuarterlyChartAction';
 import { QuarterlyAccess, QuarterlyData, OfflineNotice } from './QuarterlyAccess';
 import { MarketLevels, MarketMatrix } from './MarketComparison';
 import { QuarterlyAppendix } from './QuarterlyAppendix';
 import { QuarterlyOutlook } from './QuarterlyOutlook';
 import { SupplyComparisonChart } from './SupplyComparisonChart';
-import { amount, difference, percent, quarterLabel } from './format';
+import { PrintBoundary } from '@/src/components/research-studio/reader/PrintBoundary';
+import { QuarterlyPrintReport } from './print/QuarterlyPrintReport';
+import { amount, difference, marketJudgment, percent, quarterLabel } from './format';
 import styles from './quarterly.module.css';
 
 const sections = [
@@ -31,17 +35,12 @@ const sections = [
 
 function Overview({ report }: { report: OfficialReport }) {
   const { current: now, previous } = report.cityComparison;
-  const change = difference(now.vacancy, previous.vacancy);
-  const changeText = change === null ? '' : change === 0 ? '全市空置率与上季持平。'
-    : '空置率较上季' + (change > 0 ? '上升 ' : '下降 ') + Math.abs(change) + ' 个百分点。';
-  const supply = now.supply != null && now.absorption != null
-    ? '新增供应' + (now.supply > now.absorption ? '高于' : now.supply < now.absorption ? '低于' : '等于') + '净吸纳量'
-    : now.newProjects === 0 ? '本季无新增项目' : '';
+  const [supply, changeText] = marketJudgment(now, previous);
   return (
     <ReaderOpening photo="/brand/colliers/arch-curved-sky.jpg" alt="仰视办公楼弧形玻璃立面">
       <p className={base.headline}>
-        <span className={styles.subject}>{supply}{supply && changeText && '，'}</span>
-        <span className={styles.subject}>{changeText || (!supply && '全市供需与租赁水平')}</span>
+        <span className={styles.subject}>{supply}</span>
+        <span className={styles.subject}>{changeText}</span>
       </p>
       <dl className={styles.facts}>
         <div><dt>新增供应</dt><dd>{now.supplyDisplay}</dd></div>
@@ -49,6 +48,8 @@ function Overview({ report }: { report: OfficialReport }) {
         <div><dt>净有效租金</dt><dd>{amount(now.rent, ' 元/㎡/月')}</dd></div>
         <div><dt>全市空置率</dt><dd>{percent(now.vacancy)}</dd></div>
       </dl>
+      {now.supply != null && now.absorption != null &&
+        <QuarterlyChartAction edition={report.edition} unit="current-supply" subject="本季供需" />}
     </ReaderOpening>
   );
 }
@@ -83,9 +84,11 @@ export function QuarterlyArticle({ report, reading, offline, scrollRoot, visible
   const { current, previous, absorptionYtd } = cityComparison;
   const delta = difference(current.absorption, previous.absorption);
   return (
+    <PitchHandoffProvider enabled={!offline && session?.role === 'admin'}>
     <ReaderChrome kind="quarterly" title="北京写字楼季度研究" sections={sections} reading={{ ...reading, state }}
       scrollRoot={scrollRoot} visible={visible} onJump={track}
       back={origin.href === '/' ? { href: '/research', label: '返回研究报告中心' } : origin}
+      printAction={<PrintBoundary embedded={!!scrollRoot}><QuarterlyPrintReport report={report} /></PrintBoundary>}
       controls={!scrollRoot && <EditionSelect edition={edition} reading={reading} />}>
       <OfflineNotice offline={offline} />
       <ReaderChapter id="scene-overview" title={<><span className={styles.subject}>{quarterLabel(edition)}</span><span className={styles.subject}>北京甲级写字楼市场</span></>} opening>
@@ -95,7 +98,7 @@ export function QuarterlyArticle({ report, reading, offline, scrollRoot, visible
         <p>{delta != null && (delta === 0 ? '本季净吸纳量与上季持平。' :
           '本季净吸纳量较上季' + (delta > 0 ? '增加 ' : '减少 ') + Math.abs(delta) + ' 万㎡。')}
           {absorptionYtd != null && '年初至今累计净吸纳量为 ' + absorptionYtd + ' 万㎡。'}</p>
-        <SupplyComparisonChart comparison={cityComparison} />
+        <SupplyComparisonChart comparison={cityComparison} edition={edition} />
         <div className={base.row}>
           <Link href={historyReadingHref({ ...state, section: 'scene-history' })} className={base.action}
             target={scrollRoot ? '_blank' : undefined} rel="noopener" prefetch={false}>查看历史走势示意</Link>
@@ -113,6 +116,7 @@ export function QuarterlyArticle({ report, reading, offline, scrollRoot, visible
       </ReaderChapter>
       <QuarterlyAppendix report={report} reading={reading} embedded={!!scrollRoot} />
     </ReaderChrome>
+    </PitchHandoffProvider>
   );
 }
 

@@ -1,0 +1,67 @@
+.publication { display: none; }
+@container reading (width <= 640px) {
+  .longLabel { display: none; }
+}
+
+@media print {
+  @page researchPublication {
+    size: A4 portrait;
+    margin: 14mm 15mm 17mm;
+    @bottom-right {
+      content: counter(page) "  /  " counter(pages);
+      color: #435967;
+      font: 10pt sans-serif;
+    }
+  }
+
+  /* 仅在该打印树直属 body 时隐藏站点外壳，具名页不影响既有横版。 */
+  body:has(> .publication) {
+    page: researchPublication;
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+  body:has(> .publication) > :not(.publication) { display: none !important; }
+  body > .publication {
+    page: researchPublication;
+    display: block !important;
+    color: #182834;
+    background: white;
+    /* macOS Chrome 使用苹方生成 PDF 时会将部分汉字反向映射为部首。 */
+    font: 11pt/1.52 "STHeiti", "Microsoft YaHei", "Noto Sans SC", "PingFang SC", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .sheet + .sheet { break-before: page; }
+  .running {
+    display: flex;
+    justify-content: space-between;
+    padding-bottom: 2.5mm;
+    border-bottom: 1.5pt solid #003e7e;
+    color: #003e7e;
+  }
+  .sheet :is(h1, h2, h3, p, figure, dl, dd) { margin: 0; }
+  .sheet :is(h1, h2, h3, caption, strong, thead th) { font-weight: 600; }
+  .sheet :is(h1, h2, h3, caption) { color: #003e7e; break-after: avoid; }
+  .sheet :is(h1, h2) { margin: 5mm 0 4mm; font-size: 18pt; line-height: 1.35; }
+  .sheet h1 { margin-top: 10mm; font-size: 23pt; }
+  .sheet h3, .sheet caption { margin: 5mm 0 1.5mm; font-size: 12pt; text-align: left; }
+  .sheet p { margin-top: 2mm; orphans: 2; widows: 2; }
+  .sheet :is(figure, tr, li) { break-inside: avoid; }
+  .sheet table { border-collapse: collapse; width: 100%; font-size: 10.5pt; }
+  .sheet thead { display: table-header-group; }
+  .sheet th, .sheet td {
+    padding: 1.55mm 1.7mm;
+    border-bottom: .5pt solid #ccd6db;
+    text-align: right;
+    vertical-align: middle;
+    line-height: 1.4;
+  }
+  .sheet th:first-child { text-align: left; }
+  .sheet tbody th { font-weight: 400; }
+  .sheet thead th { background: #eaf1f6; color: #143955; }
+}

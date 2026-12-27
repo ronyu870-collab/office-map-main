@@ -205,6 +205,8 @@
 @container reading (width <= 640px) {
   .barInner { width: calc(100% - 16px); min-height: 60px; gap: 2px; }
   .barInner .action { padding-inline: 7px; }
+  .barInner:has(button[aria-label="打印完整报告"]) .copy .action span { display: none; }
+  .barInner:has(button[aria-label="打印完整报告"]) .copy .action svg { display: block; }
   .barInner > a:first-child span { display: none; }
   .barInner > a:first-child { margin-right: 0; }
   .barInner > .publication + * { margin-right: auto; }

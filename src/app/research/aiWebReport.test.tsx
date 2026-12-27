@@ -469,7 +469,7 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(history.length).toBe(length);
     expect(screen.getByText('56.9 万㎡')).toBeVisible();
     expect(screen.queryByText('17.5%')).toBeNull();
-    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q3');
+    expect(screen.getByRole('link', { name: '北京写字楼市场季度研究' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q3');
     expect(screen.getByRole('tab', { name: '全部研报（1）' })).toBeVisible();
     fireEvent.change(input, { target: { value: '季报' } });
     expect(screen.getByRole('button', { name: '2026 Q2' })).toHaveAttribute('aria-pressed', 'true');
@@ -478,14 +478,54 @@ describe('Stage 4: Unified Research Hub & AI Dynamic Web Report', () => {
     expect(screen.getByText('56.9 万㎡')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
     fireEvent.click(screen.getByRole('button', { name: '历史版本与对照' }));
-    expect(screen.getByRole('link', { name: '2026 Q3 新老版本对照' })).toHaveAttribute('href', '/quarterly-research/compare?edition=2026Q3');
-    expect(screen.getByRole('link', { name: '2026 Q3 原版演示稿' })).toHaveAttribute('href', '/quarterly-research/compare?reader=classic&edition=2026Q3');
-    expect(document.querySelector('a[href*="/v3"]')).toBeNull();
+    expect(screen.getByRole('link', { name: '2026 Q3 版本对照' })).toHaveAttribute('href', '/quarterly-research/compare/readings?edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 传统演示稿' })).toHaveAttribute('href', '/quarterly-research/compare?reader=classic&edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 最新阅读版' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q3');
+    expect(screen.getByRole('link', { name: '2026 Q3 历史阅读版' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q3');
     expect(document.body).not.toHaveTextContent(/实时数据|旗舰版|原生版|V2|V3|新版阅读稿|商圈/);
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(screen.getByRole('link', { name: '阅读 2026 Q2 季报' })).toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q2');
+    expect(screen.getByRole('link', { name: '2026 Q2 最新阅读版' })).toHaveAttribute('href', '/quarterly-research/v3?edition=2026Q2');
     expect(screen.getByText('17.5%')).toBeVisible();
     expect(screen.queryByText('56.9 万㎡')).toBeNull();
+  });
+
+  it.each(['2026Q3', '2026Q2'])('%s 版本菜单按选中期次直达阅读、历史、演示和新版对照页', async edition => {
+    activeHubFixture = {
+      ...hubAdminFixture,
+      publications: buildResearchPublications({
+        canAccessQuarterly: true, quarterlyEditions: hubAdminFixture.quarterlyEditions,
+        resolveVersion: request => resolvePublicationVersion(request, { canRead: true, canReview: true }),
+      }),
+    };
+    history.replaceState({}, '', '/research?series=beijing-office-quarterly&edition=' + edition + '&archive=1');
+    render(<ResearchHubPage />);
+    const lead = within(await screen.findByRole('region', { name: '本期焦点刊物' }));
+    const prefix = edition.replace('Q', ' Q') + ' ';
+    for (const [label, url] of [
+      ['最新阅读版', '/quarterly-research/v3?edition='],
+      ['历史阅读版', '/quarterly-research/v2?edition='],
+      ['传统演示稿', '/quarterly-research/compare?reader=classic&edition='],
+      ['版本对照', '/quarterly-research/compare/readings?edition='],
+    ]) expect(lead.getByRole('link', { name: prefix + label })).toHaveAttribute('href', url + edition);
+    expect(screen.getByRole('link', { name: '中国企业办公需求洞察报告' })).toHaveAttribute('href', '/occupier-insights/v3');
+    expect(document.body.textContent).not.toMatch(/v[23]|审阅稿|新版阅读稿|现有网页版/i);
+  });
+
+  it('已发布的企业专题向普通读者开放新旧阅读版和对照，不附带受限季报或演示稿', async () => {
+    activeHubFixture = {
+      ...hubAdminFixture, userRole: 'viewer', canAccessQuarterly: false, quarterlyEditions: [],
+      publications: buildResearchPublications({
+        canAccessQuarterly: false, resolveVersion: request => resolvePublicationVersion(request, { canRead: true, canReview: false }),
+      }),
+    };
+    render(<ResearchHubPage />);
+    const lead = within(await screen.findByRole('region', { name: '本期焦点刊物' }));
+    expect(lead.getByRole('link', { name: '最新阅读版' })).toHaveAttribute('href', '/occupier-insights/v3');
+    fireEvent.click(lead.getByRole('button', { name: '历史版本与对照' }));
+    expect(lead.getByRole('link', { name: /历史阅读版/ })).toHaveAttribute('href', '/occupier-insights/v2');
+    expect(lead.getByRole('link', { name: '版本对照' })).toHaveAttribute('href', '/occupier-insights/compare');
+    expect(document.querySelector('a[href*="quarterly-research"]')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/v[23]|传统演示稿|审阅稿|新版阅读稿|现有网页版/i);
   });
 
   it('动态季报置顶时，搜索链接可直接展开命中的旧期对照，并在清空后恢复动态期', async () => {

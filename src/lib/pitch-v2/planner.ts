@@ -1,3 +1,4 @@
+import { isPublicationHandoff } from '@/src/lib/pitch-shared/handoff-navigation';
 import { normalizePitchSourceCopy, quarterlyPitchSource } from './provenance';
 import { coreScenario } from './scenarios';
 import { cleanChatBrief } from './brief-spec';
@@ -991,6 +992,24 @@ async function prepareOutline(input: PlanPitchRequest, ports: PitchDataPort, opt
 }
 
 export async function planPitchOutline(input: PlanPitchRequest, ports: PitchDataPort, options: PitchEngineOptions = {}) {
+  if (isPublicationHandoff(input.handoff)) {
+    options.signal?.throwIfAborted();
+    if (input.commercialSources === false || !ports.readHandoff) throw new Error('QUERY_DENIED');
+    const reviewed = await ports.readHandoff(input);
+    const page = reviewed?.compactPages?.[0];
+    if (!page || reviewed?.compactPages?.length !== 1 || !reviewed.compactFingerprint) throw new Error('PITCH_HANDOFF_CHANGED');
+    return pitchOutlinePlanSchema.parse({
+      title: page.title, prompt: input.prompt, clientSummary: page.subtitle || page.title,
+      scenario: 'quarterly-brief', pageCount: 1, themeId: input.themeId ?? 'pine-editorial',
+      language: input.language ?? reviewed.language ?? 'zh', tone: input.tone, authoring: input.authoring,
+      handoff: input.handoff, projectId: input.projectId, handoffFingerprint: reviewed.compactFingerprint,
+      quarterLabel: reviewed.period, commercialSources: true, modelWithheld: true,
+      assumptions: { areaSqm: 1, termMonths: 1, fitOutPerSqm: 0, depositMonths: 0 },
+      candidates: [], dataNotes: ['限内部使用，生成和下载时将复核来源。'], engineMode: 'structured',
+      slides: [{ id: page.id, kind: page.kind, variant: page.variant, title: page.title,
+        purpose: page.subtitle || page.title, handoffEvidence: true }],
+    });
+  }
   if (/^\s*#.*(?:绝密|机密)/u.test(input.prompt) && !cleanPitchText(input.prompt).text && !input.intake?.materials.length)
     throw new Error('PITCH_DOCUMENT_CONTENT_REQUIRED');
   const prompt = cleanChatBrief(input.prompt) || input.prompt;

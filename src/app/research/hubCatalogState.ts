@@ -141,7 +141,7 @@ function readingLinks(publication: ResearchPublicationItem, edition?: ResearchPu
     ? edition.versions.filter(option => !option.reviewOnly && option.id !== version?.id)
       .map(option => ({ href: option.href, label: edition.label + ' ' + option.label }))
     : publication.archiveLinks?.filter(link => link.label.includes(edition.label)) ?? [];
-  return [...comparisons, ...alternatives];
+  return version?.id === 'reading' ? [...alternatives, ...comparisons] : [...comparisons, ...alternatives];
 }
 
 export function searchPublicationEditions(publication: ResearchPublicationItem, query: string) {

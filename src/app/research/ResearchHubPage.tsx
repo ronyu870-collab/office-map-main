@@ -31,7 +31,7 @@ import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto'
 import type { ResearchHubPayload, ResearchPublicationItem } from '@/src/lib/research-studio/aiReportTypes';
 import {
   HUB_TABS, PAGE_SIZE, QUERY_LIMIT, buildCatalogEntries, catalogPage, cleanHubQuery, deriveCatalogCounts,
-  hubHref, hubReaderId, parseHubState, readHubSelection, searchSubmarkets, visiblePublications,
+  hubHref, hubReaderId, parseHubState, readHubSelection, resolvePublicationVersion, searchSubmarkets, visiblePublications,
   type CatalogEntry, type CatalogTabKey, type HubSelection, type HubState,
 } from './hubCatalogState';
 import styles from './hub.module.css';
@@ -124,6 +124,12 @@ function useHubLocation(publications: ResearchPublicationItem[] | null, readerId
 }
 
 function readingLabel(entry: CatalogEntry) {
+  if (entry.edition) {
+    const version = resolvePublicationVersion(entry.edition);
+    if (version?.id === 'reading') {
+      return entry.publication?.category === 'quarterly' ? entry.edition.label + ' ' + version.label : version.label;
+    }
+  }
   if (entry.publication?.category !== 'quarterly') return entry.publication?.category === 'insights' ? '阅读洞察报告' : '阅读报告';
   const latest = entry.publication.defaultEditionId ?? entry.publication.editions?.[0]?.id;
   return entry.edition && entry.edition.id !== latest ? `阅读 ${entry.edition.label} 季报` : '阅读本期季报';
@@ -650,6 +656,9 @@ function ResearchHubReader({ readerId, status, role, token, isImpersonating }: {
                             <Metrics entry={entry} compact />
                             <div className={styles.cardActions}>
                               <EditionSwitch entry={entry} select={selectEdition} />
+                              {entry.edition && resolvePublicationVersion(entry.edition)?.id === 'reading' && (
+                                <Link href={entry.href} className={styles.archiveLink}>{readingLabel(entry)}</Link>
+                              )}
                               <Archive entry={entry} expanded={entry.isSpotlight && state.archive} toggle={toggleArchive} />
                             </div>
                           </>

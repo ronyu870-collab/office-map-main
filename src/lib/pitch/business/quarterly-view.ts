@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { loadDataAuthority } from '@/src/lib/business-core/authority/serverAuthority';
+import { buildOfficialReport } from '@/src/lib/quarterly-research/reading/officialReport';
+import type { OfficialReport } from '@/src/lib/quarterly-research/reading/types';
 import { canReadQuarterlyResearch, isResearchEdition } from '@/src/config/quarterlyResearch';
 import {
   loadClassicResearchDetails,
@@ -9,6 +12,10 @@ import {
   reportedCityComparison,
   reportedVacancyChanges,
   sectionNames,
+  researchViewSchema,
+  publicationSourceLabel,
+  publicationUnits,
+  type PublicationView,
   type ResearchView,
 } from '@/src/lib/quarterly-research/readingView';
 import { slideContentSchema, type SlideContent } from '../contracts/content';
@@ -431,6 +438,96 @@ function chartFigures(p: QuarterlyFlagshipPayload, view: ResearchView): Figure[]
   return [];
 }
 
+// 仅从当期正式报告投影单图，不接受阅读端传入的数值、项目资料或旧版历史序列。
+function publicationFigure(report: OfficialReport, view: PublicationView): Figure & { refs: readonly string[] } {
+  const { unit, filters } = view;
+  const { current, previous } = report.cityComparison;
+  const title = publicationUnits[unit].label;
+  if (unit === 'supply' || unit === 'rent-vacancy' || unit === 'current-supply') {
+    const rows = unit === 'current-supply' ? [current] : [previous, current];
+    const levels = unit === 'rent-vacancy';
+    const absent = rows.find(row => row.supply == null && row.newProjects === 0);
+    return { title, refs: rows.flatMap(row => row.sourceRefs),
+      note: !levels && absent ? absent.period + ' 无新增项目，未披露新增供应面积。' : '北京甲级写字楼市场',
+      chart: { chartType: levels ? 'line' : 'column', categories: rows.map(row => row.period),
+        series: levels ? [
+          { name: '净有效租金', unit: '元/㎡/月', values: rows.map(row => row.rent) },
+          { name: '空置率', unit: '%', values: rows.map(row => row.vacancy) },
+        ] : [
+          { name: '新增供应', unit: '万㎡', values: rows.map(row => row.supply) },
+          { name: '净吸纳量', unit: '万㎡', values: rows.map(row => row.absorption) },
+        ] } };
+  }
+  if (unit === 'industry') {
+    const { industry: { title, data, provenance, outputs } } = report;
+    if (provenance.status !== 'reported' || provenance.review !== 'accepted' || !outputs.some(item => item === 'pitch'))
+      throw new Error('PITCH_DATA_UNAVAILABLE');
+    return { title, note: provenance.scopeStatement, refs: provenance.sourceRefs,
+      chart: { chartType: 'bar', categories: data.items.map(row => row.name),
+        series: [{ name: '成交面积占比', unit: '%', values: data.items.map(row => row.value) }] } };
+  }
+  if (unit === 'forecast') {
+    const scope = filters.scope === 'ab' ? 'combined' : 'gradeA';
+    // 仅从已核定期间取数，按原顺序保留 null。缺少授权或期间不符时不隐去某一年继续出图。
+    const rows = report.forecast.chart.filter(row => row.scope === scope);
+    if (!rows.length || rows.some(row => row.provenance.review !== 'accepted'
+      || !['reported_year', 'remaining_year', 'full_year'].includes(row.period)
+      || row.provenance.status !== 'forecast_total' || !row.outputs.some(output => output === 'pitch')
+      || row.provenance.observationPeriod !== row.year || row.provenance.periodKind !== row.period))
+      throw new Error('PITCH_DATA_UNAVAILABLE');
+    return { title: rows[0].provenance.scopeStatement, refs: rows.flatMap(row => row.provenance.sourceRefs),
+      note: '按各期披露的预测期间列示',
+      chart: { chartType: 'column', categories: rows.map(row => row.period === 'reported_year' ? row.year + 'F 预测'
+        : row.year + (row.period === 'remaining_year' ? ' 年内剩余' : ' 年全年')),
+        series: [{ name: '新增供应预测', unit: '万㎡', values: rows.map(row => row.data) }] } };
+  }
+  const metrics = report.metrics.filter(row => row.period === report.edition && row.isCoreSubmarket
+    && !row.isCitywide && report.coreAreas.includes(row.area));
+  const categories = unit === 'scatter' ? metrics.map(row => row.area)
+    : report.submarketLevels.filter(row => row.period === report.edition).map(row => row.area);
+  const focus = categories.indexOf(filters.area);
+  if (categories.length !== 8 || new Set(categories).size !== 8 || categories.some(name => !report.coreAreas.includes(name))
+    || filters.area && focus < 0 || filters.peer && !categories.includes(filters.peer)) throw new Error('PITCH_DATA_UNAVAILABLE');
+  const emphasis = focus < 0 ? undefined : { kind: 'target' as const, category: focus };
+  const refs = metrics.map(row => row.source);
+  const note = [filters.area && '关注' + filters.area, filters.peer && '对照' + filters.peer].filter(Boolean).join(' · ')
+    || '北京八个核心子市场';
+  if (unit === 'scatter') return { title, note, refs,
+    chart: { chartType: 'scatter', categories, emphasis,
+      xAxis: { label: '净有效租金', unit: '元/㎡/月', values: metrics.map(row => row.rent) },
+      series: [{ name: '空置率', unit: '%', values: metrics.map(row => row.vacancy) }] } };
+  const absorption = unit === 'absorption';
+  if (absorption && report.regionalAbsorption.period !== report.edition) throw new Error('PITCH_DATA_UNAVAILABLE');
+  const values = new Map(absorption ? report.regionalAbsorption.rows.map(row => [row.area, row.value] as const)
+    : metrics.map(row => [row.area, row.vacancy] as const));
+  return { title, note, refs: absorption ? current.sourceRefs : refs,
+    chart: { chartType: 'bar', categories, emphasis,
+      series: [{ name: absorption ? '净吸纳量' : '空置率', unit: absorption ? report.regionalAbsorption.unit : '%',
+        values: categories.map(name => values.get(name) ?? null) }] } };
+}
+
+async function publicationSlide(ctx: PitchContext, edition: OfficialReport['edition'], view: PublicationView,
+  asOf: string, language: 'zh' | 'en') {
+  const grant = await loadDataAuthority(ctx.client, ctx.identity, ctx.signal, 'pitch');
+  if (!grant.grants.includes('query:quarter') || !grant.grants.includes('export:internal')) throw new Error('QUERY_DENIED');
+  // 不带楼宇客户端，避免把楼宇库授权的其他资料混入季报引用。
+  const report = await buildOfficialReport(edition);
+  const figure = publicationFigure(report, view);
+  const version = digest(Buffer.from(JSON.stringify({
+    revision: 'quarterly-publication/1', edition, view, figure, review: report.review,
+    rentDefinition: report.rentDefinition,
+  })));
+  const id = randomUUID();
+  const slide = slideContentSchema.parse({
+    protocol: 'colliers-pitch/1', title: figure.title, subtitle: figure.note, locale: language,
+    blocks: [{ kind: 'chart', ...figure.chart, sourceIds: [id] }],
+    sources: [{ id, kind: 'record', label: publicationSourceLabel(edition, view),
+      locator: edition + ' / ' + describeResearchView(view), version, quarterly: { edition, view }, dataAsOf: asOf }],
+    dataAsOf: asOf, disclosure: 'internal', isTestData: false,
+  });
+  return { slides: [slide], version };
+}
+
 export async function quarterlyViewSlides(
   ctx: PitchContext,
   period: { year: number; quarter: number },
@@ -455,6 +552,11 @@ export async function quarterlyViewSlides(
     account.data.user.app_metadata?.must_change_password
   )
     throw new Error('QUERY_DENIED');
+  if (view.reader === 'publication') {
+    const parsed = researchViewSchema.safeParse(view);
+    if (!parsed.success || parsed.data.reader !== 'publication') throw new Error('PITCH_DATA_UNAVAILABLE');
+    return publicationSlide(ctx, edition, parsed.data, asOf, language);
+  }
   const payload = await loadQuarterlyFlagshipPayload(edition, ctx.identity);
   let table = chartTable(payload, view),
     figures = chartFigures(payload, view);

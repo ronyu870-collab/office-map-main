@@ -1,3 +1,5 @@
+import type { CityObservation } from '@/src/lib/quarterly-research/reading/types';
+
 export function amount(value: number | null | undefined, unit = '') {
   return typeof value === 'number' && Number.isFinite(value) ? value + unit : '—';
 }
@@ -30,4 +32,14 @@ export function domain(values: number[], includeZero = false) {
 
 export function axisNumber(value: number) {
   return Number(value.toFixed(2));
+}
+
+export function marketJudgment(now: CityObservation, previous: CityObservation) {
+  const change = difference(now.vacancy, previous.vacancy);
+  const changeText = change === null ? '' : change === 0 ? '全市空置率与上季持平。'
+    : '空置率较上季' + (change > 0 ? '上升 ' : '下降 ') + Math.abs(change) + ' 个百分点。';
+  const supply = now.supply != null && now.absorption != null
+    ? '新增供应' + (now.supply > now.absorption ? '高于' : now.supply < now.absorption ? '低于' : '等于') + '净吸纳量'
+    : now.newProjects === 0 ? '本季无新增项目' : '';
+  return [supply + (supply && changeText ? '，' : ''), changeText || (!supply ? '全市供需与租赁水平' : '')];
 }

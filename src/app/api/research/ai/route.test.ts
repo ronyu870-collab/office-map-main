@@ -149,14 +149,14 @@ describe('research hub api endpoint security and summary payload', () => {
       '/quarterly-research?edition=2026Q3', '/quarterly-research?edition=2026Q2',
     ]);
     for (const ed of quarterly.editions!) {
-      expect(ed.defaultVersionId).toBe('current');
-      expect(ed.versions).toMatchObject([
-        { id: 'current', href: '/quarterly-research/v2?edition=' + ed.id },
-        { id: 'classic', href: '/quarterly-research/compare?reader=classic&edition=' + ed.id },
-        { id: 'reading', reviewOnly: true },
+      expect(ed.defaultVersionId).toBe('reading');
+      expect(ed.versions).toEqual([
+        { id: 'reading', label: '最新阅读版', href: '/quarterly-research/v3?edition=' + ed.id },
+        { id: 'current', label: '历史阅读版', href: '/quarterly-research/v2?edition=' + ed.id },
+        { id: 'classic', label: '传统演示稿', href: '/quarterly-research/compare?reader=classic&edition=' + ed.id },
       ]);
       expect(ed.href).toBe(ed.versions?.[0].href);
-      expect(ed.compareOptions).toMatchObject([{ href: '/quarterly-research/compare?edition=' + ed.id }]);
+      expect(ed.compareOptions).toEqual([{ label: ed.label + ' 版本对照', href: '/quarterly-research/compare/readings?edition=' + ed.id }]);
       expect(ed.compareHref).toBe(ed.compareOptions?.[0].href);
       expect(ed.keywords).toContain('东城商务区');
     }
@@ -170,8 +170,11 @@ describe('research hub api endpoint security and summary payload', () => {
     ]);
     expect(insights.editions).toMatchObject([{
       id: '2026-11', periodLabel: '2026 年 11 月刊', summary: insights.summary, metrics: insights.metrics,
-      defaultVersionId: 'current', versions: [{ id: 'current', href: '/occupier-insights/v2' }, { id: 'reading', reviewOnly: true }],
-      compareOptions: [],
+      defaultVersionId: 'reading', href: '/occupier-insights/v3', versions: [
+        { id: 'reading', href: '/occupier-insights/v3', label: '最新阅读版' },
+        { id: 'current', href: '/occupier-insights/v2', label: '历史阅读版' },
+      ],
+      compareOptions: [{ href: '/occupier-insights/compare', label: '版本对照' }],
     }]);
   });
 
@@ -217,7 +220,9 @@ describe('research hub api endpoint security and summary payload', () => {
         defaultVersionId: 'current', versions: [{ id: 'current', href: '/quarterly-research/v2?edition=2026Q4' }],
         compareOptions: [],
       }]);
-      expect(JSON.stringify(visible.publications)).not.toMatch(/2026Q[23]|2027Q[12]|reading|classic|compareHref|56\.9|17\.5/);
+      expect(JSON.stringify(visible.publications)).not.toMatch(/2026Q[23]|2027Q[12]|classic|56\.9|17\.5/);
+      expect(JSON.stringify(visible.publications[0])).not.toMatch(/reading|compareHref/);
+      expect(visible.publications[1].href).toBe('/occupier-insights/v3');
       expect(visible.publications[0].archiveLinks).toEqual([]);
       expect(mock.areaFilter).toHaveBeenLastCalledWith(
         'quarter_key,edition:snapshot_payload->>edition,areas:snapshot_payload->coreAreas',
@@ -234,9 +239,10 @@ describe('research hub api endpoint security and summary payload', () => {
       const res = await GET(req);
       expect(res.status).toBe(200);
       const body = (await res.json()) as { payload: ResearchHubPayload };
-      expect(body.payload.publications?.[0].editions?.[0].versions).toMatchObject([
-        { id: 'current', href: '/occupier-insights/v2' },
-      ]);
+      expect(body.payload.publications?.[0].editions?.[0]).toMatchObject({
+        defaultVersionId: 'reading', href: '/occupier-insights/v3', compareHref: '/occupier-insights/compare',
+        versions: [{ id: 'reading', href: '/occupier-insights/v3' }, { id: 'current', href: '/occupier-insights/v2' }],
+      });
       expect(body.payload.canAccessQuarterly).toBe(false);
       expect(body.payload.quarterlyEditions).toBeUndefined();
       expect(body.payload.publications?.map(p => p.id)).toEqual(['occupier-insights']);
@@ -265,7 +271,9 @@ describe('research hub api endpoint security and summary payload', () => {
     const response = await GET(request);
     const { payload } = await response.json();
     expect(payload.canAccessQuarterly).toBe(false);
-    expect(JSON.stringify(payload.publications)).not.toMatch(/reading|classic|quarterly-research|2026Q2/);
+    expect(payload.publications.map((p: { id: string }) => p.id)).toEqual(['occupier-insights']);
+    expect(payload.publications[0].href).toBe('/occupier-insights/v3');
+    expect(JSON.stringify(payload.publications)).not.toMatch(/reviewOnly|classic|quarterly-research|2026Q2/);
     expect(response.headers.get('cache-control')).toContain('private');
     expect(response.headers.get('vary')).toContain('X-Colliers-Impersonate-User');
   });
