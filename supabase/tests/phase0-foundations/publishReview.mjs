@@ -15,7 +15,7 @@ export async function publishReview({ query, value, login, actor, viewer, owner 
   const rollback = id => run('rollback',null,id);
   const metrics = () => value('select jsonb_agg(to_jsonb(m) order by building_id) from building_metrics m where record_year=2026 and record_quarter=4');
   const [a,b] = (await query('select distinct building_id from quarterly_submissions where record_year=2026 and record_quarter=4 order by building_id')).rows.map(row=>row.building_id);
-  await query('update buildings set grade=$1 where id=any($2)', ['A',[a,b]]);
+  await query('update buildings set grade=$1, leasable_area=1000 where id=any($2)', ['A',[a,b]]);
   await query("insert into building_metrics(building_id,record_year,record_quarter,total_area,vacant_area,vacancy_rate) values($1,2026,4,100,7,0.07)",[a]);
   const original = await metrics();
   const override = rows => value("select submit_quarterly_admin_override_v1($1,2026,4,'GradeA',$2,'[]','复核')",[randomUUID(), JSON.stringify(rows)]);
