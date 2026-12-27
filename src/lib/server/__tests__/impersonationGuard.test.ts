@@ -99,3 +99,28 @@ it('leaves control and anonymous routes to their own gates and checks unmarked a
   }
   expect(db.rpc).toHaveBeenCalledTimes(1);
 });
+
+it.each(['v2/ai/conversations', 'v2/ai/conversations/thread-1/'])(
+  'returns the AI history login error for a revoked ordinary GET to %s', async path => {
+    db.response.mockResolvedValue({ error: { code: '42501', message: 'LOGIN_REVOKED' } });
+    const response = await proxy(request(path, 'GET', auth));
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toEqual({ error: { code: 'UNAUTHENTICATED', message: '请登录后重试。' } });
+  },
+);
+
+it('keeps simulation denials, writes, unrelated routes and probe failures distinct from expired history logins', async () => {
+  const history = 'v2/ai/conversations';
+  db.response.mockResolvedValue({ error: { code: '42501', message: 'LOGIN_REVOKED' } });
+  for (const req of [request(history), request(history, 'POST', auth), request(history + '/id/export', 'GET', auth),
+    request('communication', 'GET', auth), request('v2/ai/status', 'GET', auth)]) {
+    const response = await proxy(req);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: expect.any(String) });
+  }
+  db.response.mockResolvedValueOnce({ error: { code: '42501', message: 'IMPERSONATION_MISSING' } })
+    .mockResolvedValueOnce({ error: { code: 'PGRST202', message: 'LOGIN_REVOKED' } });
+  expect((await proxy(request(history, 'GET', auth))).status).toBe(403);
+  expect((await proxy(request(history, 'GET', auth))).status).toBe(503);
+});

@@ -443,10 +443,15 @@ async function readBody(req, limit = 9 * 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
+function currentActor(token) {
+  const account = actors.find(candidate => candidate.token === token);
+  return account && account.session.expires_at * 1000 > Date.now() ? account : undefined;
+}
+
 let authQueryQueue = Promise.resolve();
 async function authenticate(sql, token) {
-  const account = actors.find(candidate => candidate.token === token);
-  if (!account || account.session.expires_at * 1000 <= Date.now()) return;
+  const account = currentActor(token);
+  if (!account) return;
   const runQuery = () => sql.query(`select 1 from auth.sessions s join auth.users u on u.id=s.user_id
     where s.id=$1 and u.id=$2 and (s.not_after is null or s.not_after>now()) and u.deleted_at is null
     and (u.banned_until is null or u.banned_until<=now())`, [account.sessionId, account.id]);
@@ -559,7 +564,9 @@ async function startGateway(db, postgrest, directory) {
     const target = new URL(postgrest);
     target.pathname = path.slice('/rest/v1'.length);
     target.search = url.search;
-    const identity = service ? undefined : await authenticate(db.setup, token);
+    // Let the real login probe distinguish a revoked DB session from an expired JWT.
+    const probe = req.method === 'GET' && target.pathname === '/rpc/impersonation_target_v1';
+    const identity = service ? undefined : probe ? currentActor(token) : await authenticate(db.setup, token);
     if (!service && !identity) return json(res, 401, { message: 'Invalid session' });
     const data = await readBody(req);
     const event = { path: target.pathname, method: req.method };
@@ -1247,7 +1254,11 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     await sql.query("update auth.sessions set not_after=now() where id=$1", [owner.sessionId]);
     try {
       for (const path of [historyPath, '/conversations']) {
+        const before = calls.length;
+        const stored = storageCalls.length;
         await rejected(apiRequest(app, owner, path), 401, 'UNAUTHENTICATED');
+        assert.deepEqual(calls.slice(before), [{ path: '/rpc/impersonation_target_v1', method: 'GET', status: 403 }]);
+        assert.equal(storageCalls.length, stored, 'Expired login reached private storage');
       }
     } finally { await sql.query('update auth.sessions set not_after=null where id=$1', [owner.sessionId]); }
 
