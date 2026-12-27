@@ -33,10 +33,20 @@ const draftIndexSchema = z.object({ organizationId: organizationSchema, items: z
 const draftDetailSchema = z.object({ organizationId: organizationSchema, item: cloudDraftPayloadSchema.nullable() });
 
 export type DraftRejection = 'rejected' | 'size' | 'quota' | 'invalid';
-export type DraftFailure = 'expired' | 'denied' | 'timeout' | 'unavailable';
+export type DraftFailure = 'expired' | 'revoked' | 'denied' | 'timeout' | 'unavailable';
 
 function requestError(status: number) {
   return Object.assign(new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE'), { status });
+}
+
+async function responseError(response: Response) {
+  const error = requestError(response.status);
+  if (response.status === 403) {
+    // Ordinary permission errors (including empty or non-JSON responses) stay denied.
+    const body = await response.json().catch(() => null);
+    if (body?.code === 'LOGIN_REVOKED') return Object.assign(error, { code: 'LOGIN_REVOKED' });
+  }
+  return error;
 }
 
 export interface PitchDraftCloud {
@@ -65,7 +75,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
   return {
     async list() {
       const response = await request('GET');
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const index = draftIndexSchema.parse(await response.json());
       if (personalOrg && index.organizationId !== personalOrg) throw requestError(403);
       return index;
@@ -73,7 +83,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     async read(id, organizationId) {
       if (personalOrg && personalOrg !== organizationId) throw requestError(403);
       const response = await request('GET', '?' + new URLSearchParams({ id, organizationId }));
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const raw = await response.json();
       if (raw?.item) raw.item.payload = await unpackDraft(raw.item.payload);
       const detail = draftDetailSchema.parse(raw);
@@ -99,7 +109,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
       if (response.status === 413) return 'size';
       if (response.status === 422) return 'quota';
       if (response.status === 400) return 'invalid';
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const receipt = draftReceiptSchema.parse(await response.json());
       if (receipt.id !== input.id || receipt.revision !== input.revision + 1) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
       return receipt;

@@ -102,10 +102,14 @@ const cloudEntrySchema = z.object({
 });
 type CloudEntry = z.infer<typeof cloudEntrySchema>;
 function failureReason(error: unknown): DraftFailure {
-  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
   if (status === 401) return 'expired';
-  if (status === 403) return 'denied';
+  if (status === 403) return code === 'LOGIN_REVOKED' ? 'revoked' : 'denied';
   return error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unavailable';
+}
+
+function accessFailure(failure?: DraftFailure) {
+  return failure === 'expired' || failure === 'revoked' || failure === 'denied';
 }
 
 export type PitchDraftCloudStatus = { failure?: DraftFailure; reasons?: Record<string, DraftRejection>; conflicts: string[]; rejections: string[]; localOnly: string[]; pending: string[]; confirmed?: string[] };
@@ -402,7 +406,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
         if (row.status === 'fulfilled' && row.value) payloads.push(row.value);
         if (row.status === 'rejected') {
           failure = failureReason(row.reason);
-          if (failure === 'expired' || failure === 'denied') throw row.reason;
+          if (accessFailure(failure)) throw row.reason;
         }
       }
     }
@@ -498,7 +502,7 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
         if (restoreDeleted) pullRequested = true;
       } catch (error) {
         failure = failureReason(error);
-        if (failure === 'expired' || failure === 'denied') {
+        if (accessFailure(failure)) {
           acceptedOrganization = undefined;
           return;
         }
@@ -541,6 +545,13 @@ export function createPitchDraftStore(userId: string, cloud?: PitchDraftCloud, c
               }).map(draft => draft.id) : [];
             return { result: { drafts: current.drafts, ...status, confirmed, failure } };
           });
+          // Saves can arrive together while a previous request is in flight.
+          // Stop this batch on an access error so a queued pass cannot erase
+          // the sign-in notice. The next sync verifies the organization again.
+          if (accessFailure(result.failure)) {
+            pullRequested = pushRequested = false;
+            return result;
+          }
           if (!pullRequested && !pushRequested) return result;
         }
       } catch {

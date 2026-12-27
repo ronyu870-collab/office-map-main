@@ -46,7 +46,11 @@ import { beginResearchDirectoryRead, clearResearchDirectories, invalidateResearc
 
 type UploadStatus = 'queued' | 'confirming' | 'cancelled' | 'uploading' | 'success' | 'error' | 'duplicate' | 'unsupported';
 type UploadEntry = { id: string; name: string; status: UploadStatus; progress: number; message?: string };
-type UploadWork = { file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean };
+type UploadPermit = {
+  host: string; accessid: string; expires_at: number;
+  files: { file_name: string; operation_id: string; policy: string; signature: string }[];
+};
+type UploadWork = { file: File; id: string; prefix: string; controller: AbortController; receipt?: string; transferred?: boolean; retry?: UploadPermit };
 type Notice = { tone: 'success' | 'error' | 'warning'; text: string } | null;
 type BatchDeleteTarget = { item: ResearchLibraryItem; hidden: boolean };
 type DirectoryRequest = {
@@ -129,6 +133,10 @@ async function authHeaders(): Promise<Record<string, string>> {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error('登录状态已失效，请重新登录');
   return { Authorization: `Bearer ${session.access_token}`, ...getImpersonationRequestHeaders() };
+}
+
+function isLiveUploadPermit(permit?: UploadPermit): permit is UploadPermit {
+  return !!permit && permit.expires_at > Date.now();
 }
 
 function uploadToOSS(host: string, formData: FormData, onProgress: (progress: number) => void, signal: AbortSignal): Promise<void> {
@@ -529,19 +537,28 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
             uploadWork.delete(work.id);
             continue;
           }
-          work.receipt = undefined;
+          // Keep the receipt until another transfer actually starts. A late
+          // upload can finish while a new signature is still blocked.
         }
         pending.push(work);
       }
       if (pending.length) {
         const authorization = await listAuthorization();
         if (!authorization || !mounted.current) throw new Error('登录身份已变化，请重新选择要上传的文件。');
-        const response = await fetch('/api/oss?action=prepare-upload', {
-          method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ version_evidence: 1, files: pending.map(({ file, prefix }) => ({ file_name: prefix + file.name, size: file.size })) }), cache: 'no-store',
-        });
-        const signature = await response.json().catch(() => ({}));
-        if (!response.ok || signature.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : signature.message || '暂时无法开始上传。');
+        // A failed transfer is retried one file at a time, after the server
+        // confirmed OBJECT_ABSENT above. Reuse the existing path reservation
+        // and expiry in this tab only, never request a competing signed upload.
+        let signature = pending.length === 1 ? pending[0].retry : undefined;
+        if (!isLiveUploadPermit(signature)) {
+          const response = await fetch('/api/oss?action=prepare-upload', {
+            method: 'POST', headers: { ...authorization.headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ version_evidence: 1, files: pending.map(({ file, prefix }) => ({ file_name: prefix + file.name, size: file.size })) }), cache: 'no-store',
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || result.status !== 'success') throw new Error(response.status >= 500 ? '暂时无法开始上传，请重试。' : result.message || '暂时无法开始上传。');
+          signature = result as UploadPermit;
+        }
+        const batch = signature;
         let next = 0;
         const uploadNext = async () => {
           while (next < pending.length && mounted.current) {
@@ -553,12 +570,12 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               if (!current || !mounted.current) throw new Error('登录身份已变化，文件未上传。');
               if (controller.signal.aborted) continue;
               const key = prefix + file.name;
-              const permit = signature.files?.find((item: { file_name: string }) => item.file_name === key);
+              const permit = batch.files?.find(item => item.file_name === key);
               if (!permit) throw new Error('上传凭据缺失');
               const formData = new FormData();
               formData.append('key', key);
               formData.append('policy', permit.policy);
-              formData.append('OSSAccessKeyId', signature.accessid);
+              formData.append('OSSAccessKeyId', batch.accessid);
               formData.append('signature', permit.signature);
               formData.append('x-oss-forbid-overwrite', 'true');
               formData.append('x-oss-meta-operation-id', permit.operation_id);
@@ -566,8 +583,10 @@ function OSSWorkspace({ userEmail, scope, token, userId, role, targetUserId }: {
               formData.append('file', file);
               work.receipt = permit.operation_id;
               updateUpload(id, { status: 'uploading', progress: 1, message: undefined });
-              await uploadToOSS(signature.host, formData, progress => updateUpload(id, { progress }), controller.signal);
+              if (isLiveUploadPermit(batch)) work.retry = { ...batch, files: [permit] };
+              await uploadToOSS(batch.host, formData, progress => updateUpload(id, { progress }), controller.signal);
               work.transferred = true;
+              work.retry = undefined;
               updateUpload(id, { status: 'confirming', progress: 100 });
               await confirmTransfer(work);
               succeeded++;

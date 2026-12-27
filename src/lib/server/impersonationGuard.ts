@@ -45,6 +45,11 @@ export async function projectionDenial(request: Request): Promise<NextResponse |
     const { data, error } = await configClient(token, request.headers)
       .rpc('impersonation_target_v1', {}, { get: true })
       .abortSignal(AbortSignal.any([request.signal, AbortSignal.timeout(4000)]));
+    if (!marked && error?.code === '42501' && error.message === 'LOGIN_REVOKED'
+      && new URL(request.url).pathname.replace(/\/$/, '') === '/api/intelligence/pitch/v2/drafts') {
+      return NextResponse.json({ code: 'LOGIN_REVOKED', error: '当前登录已更新，请重新登录后继续同步草稿。' },
+        { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+    }
     if (error) return block(error.code === '42501' ? 403 : error.code === 'PGRST301' ? 401 : 503);
     if (data !== target) return block(403);
     return null;

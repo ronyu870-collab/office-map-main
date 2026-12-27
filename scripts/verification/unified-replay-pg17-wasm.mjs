@@ -40,7 +40,7 @@ export async function openWasmDatabase(path) {
     const reader = new PGlite({ extensions: { vector, pg_trgm }, loadDataDir });
     await reader.waitReady;
     try {
-      await reader.exec(`set session authorization candidate_backup;
+      await reader.exec(`set session authorization colliers_backup;
         set search_path=pg_catalog; set default_transaction_read_only=on;`);
       await check({ query: async (text, values) => {
         const { rows } = await reader.query(text, values);

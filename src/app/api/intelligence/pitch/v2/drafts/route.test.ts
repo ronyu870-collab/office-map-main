@@ -114,6 +114,29 @@ it('草稿身份不匹配、超大正文、版本冲突和越权分别失败', a
   expect((await DELETE(request('DELETE', { ...mutation, revision: 1 }))).status).toBe(403);
 });
 
+it.each(['LOGIN_REVOKED', 'LOGIN_REQUIRED'])('登录绑定不可用时草稿写入返回独立错误码 %s', async message => {
+  mocks.service.rpc.mockReturnValue(query(null, { code: '42501', message }));
+  for (const response of [await PUT(request('PUT', { ...mutation, draft })), await DELETE(request('DELETE', mutation))]) {
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ code: 'LOGIN_REVOKED', error: expect.stringContaining('请重新登录') });
+  }
+  mocks.service.rpc.mockReturnValue(query(null, { code: '42501', message: 'PITCH_DENIED' }));
+  const denied = await PUT(request('PUT', { ...mutation, draft }));
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).not.toHaveProperty('code', 'LOGIN_REVOKED');
+});
+
+it('草稿范围或详情明确报告登录撤销时保留原因', async () => {
+  const stale = query(null, { code: '42501', message: 'LOGIN_REVOKED' });
+  mocks.service.rpc.mockReturnValueOnce(stale).mockReturnValueOnce(query(organizationId));
+  mocks.user.rpc.mockReturnValue(stale);
+  for (const search of ['', '?' + new URLSearchParams({ id, organizationId })]) {
+    const response = await GET(request('GET', undefined, { query: search }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: 'LOGIN_REVOKED' });
+  }
+});
+
 it('两台设备通过实际 PUT/GET 无损交换超过 4MB 的重复照片草稿，拒绝损坏与身份错配', async () => {
   const { createPitchDraftCloud, draftSaveSchema } = await import('@/src/lib/pitch-v2/draft-cloud');
   const { createPitchPreset } = await import('@/src/lib/pitch-v2/sample-deck');

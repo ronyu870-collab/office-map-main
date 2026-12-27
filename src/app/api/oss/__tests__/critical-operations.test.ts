@@ -1,18 +1,27 @@
 import { beforeEach,expect,it,vi } from 'vitest';
-const f=vi.hoisted(()=>({role:'admin',impersonating:false,intentFail:false,head:vi.fn(),put:vi.fn(),remove:vi.fn(),list:vi.fn(),copy:vi.fn(),deleteMulti:vi.fn(),complete:vi.fn(),receipts:[] as Record<string,unknown>[],filters:[] as unknown[][]}));
+const f=vi.hoisted(()=>({role:'admin',impersonating:false,intentFail:false,queryFail:false,head:vi.fn(),put:vi.fn(),remove:vi.fn(),list:vi.fn(),copy:vi.fn(),deleteMulti:vi.fn(),complete:vi.fn(),receipts:[] as Record<string,unknown>[],filters:[] as unknown[][]}));
 vi.mock('ali-oss',()=>({default:class{options={bucket:'fixture',region:'fixture'};head=f.head;put=f.put;delete=f.remove;list=f.list;copy=f.copy;deleteMulti=f.deleteMulti;}}));
 vi.mock('@/src/lib/server/impersonationAuth',()=>({resolveEffectiveRequestIdentity:async()=>({identity:{caller:{id:'verified'},effectiveRole:f.role,isImpersonating:f.impersonating}})}));
 vi.mock('@supabase/supabase-js',()=>({createClient:()=>({from:()=>({
  insert:async(value:Record<string,unknown>|Record<string,unknown>[])=>{f.receipts.push(...(Array.isArray(value)?value:[value]));return {error:f.intentFail?{code:'offline'}:null};},
  select(){return this;},eq(...args:unknown[]){f.filters.push(args);return this;},maybeSingle:async()=>({data:f.receipts[0],error:null}),
+ gte:async()=> {
+   const data = f.receipts.filter(row => row.state === 'pending' || !row.state);
+   return { data, count:data.length, error:f.queryFail ? {message:'offline'} : null };
+ },
 }),rpc:f.complete})}));
 import { POST } from '../route';
 const request=(action:string,body:unknown={})=>new Request('http://localhost/api/oss?action='+action,{method:'POST',headers:{authorization:'Bearer synthetic'},body:JSON.stringify(body)});
 beforeEach(()=>{
- vi.clearAllMocks();Object.assign(f,{role:'admin',impersonating:false,intentFail:false,receipts:[],filters:[]});
+ vi.clearAllMocks();Object.assign(f,{role:'admin',impersonating:false,intentFail:false,queryFail:false,receipts:[],filters:[]});
  for(const [key,value]of Object.entries({NEXT_PUBLIC_SUPABASE_URL:'https://example.supabase.co',SUPABASE_SECRET_KEY:'synthetic',NEW_OSS_AK:'synthetic',NEW_OSS_SK:'synthetic'}))vi.stubEnv(key,value);
  f.list.mockReset().mockResolvedValue({objects:[]});f.copy.mockReset().mockResolvedValue({});f.deleteMulti.mockReset();
- f.complete.mockResolvedValue({data:true,error:null});f.put.mockResolvedValue({});f.remove.mockResolvedValue({});
+ f.complete.mockReset().mockImplementation(async (_, args) => {
+   const row = f.receipts.find(item => item.id === args.p_id);
+   if (row) row.state = args.p_state;
+   return {data:true,error:null};
+ });
+ f.put.mockResolvedValue({});f.remove.mockReset().mockResolvedValue({});
  f.head.mockReset().mockResolvedValue({res:{headers:{'x-oss-version-id':'source-rev','content-length':'8','last-modified':new Date().toUTCString(),etag:'synthetic-version'}}});
 });
 it.each(['viewer', 'editor', 'super_admin'])('denies OSS writes by %s before creating receipts', async role => {
@@ -27,6 +36,7 @@ it('blocks impersonation and failed durable receipts before OSS side effects',as
  expect((await POST(request('prepare-upload',{files:[{file_name:'a.pdf',size:8}]}))).status).toBe(503);
 });
 it('persists actor-bound upload intents and signs only the exact manifest keys',async()=>{
+ f.head.mockRejectedValueOnce(missing);
  const result=await (await POST(request('prepare-upload',{files:[{file_name:'research/a.pdf',size:8}]}))).json();
  expect(result.status).toBe('success');expect(f.receipts).toEqual([expect.objectContaining({actor_id:'verified',action_type:'OSS_UPLOAD',target_id:'research/a.pdf'})]);
  const policy=JSON.parse(Buffer.from(result.files[0].policy,'base64').toString());
@@ -40,6 +50,7 @@ it('never permits a new policy without overwrite protection or a matching operat
  const files = [{ file_name: 'a.pdf', size: 8 }];
  expect((await POST(request('prepare-upload', { version_evidence: 0, files }))).status).toBe(400);
  expect(f.receipts).toHaveLength(0);
+ f.head.mockRejectedValueOnce(missing);
  const result = await (await POST(request('prepare-upload', { files }))).json();
  const id = result.files[0].operation_id;
  Object.assign(f.receipts[0], { created_at: new Date().toISOString(), state: 'pending' });
@@ -55,10 +66,13 @@ it('preserves old pending receipts, checks object metadata and keeps durable evi
  expect(f.complete).toHaveBeenCalledWith('audit_complete_operation',expect.objectContaining({p_id:id,p_state:'success',p_details:expect.objectContaining({verified_bytes:8,etag:'synthetic-version'})}));
  expect(f.filters).toContainEqual(['actor_id','verified']);
  f.list.mockReset().mockResolvedValue({objects:[]});f.copy.mockReset().mockResolvedValue({});f.deleteMulti.mockReset();
+ // Simulate an independent pending receipt whose final audit call fails.
+ f.receipts[0].state='pending';
  f.complete.mockResolvedValueOnce({error:{code:'offline'}});expect(await (await POST(request('confirm-upload',{operation_id:id}))).json()).toMatchObject({status:'success',audit_pending:true});
 });
 
 it('binds a retryable upload to one object version, distinguishes missing objects and refuses a different receipt', async () => {
+  f.head.mockRejectedValueOnce(missing);
   const result = await (await POST(request('prepare-upload', {version_evidence:1,files:[{file_name:'one.pdf',size:8}]}))).json();
   const id = result.files[0].operation_id;
   const policy = JSON.parse(Buffer.from(result.files[0].policy,'base64').toString());
@@ -121,11 +135,196 @@ function fakeBucket(seed: Record<string,string>) {
   return versions;
 }
 
-it.each(['null','', 'NULL'])('fails closed for an unversioned source (%s)', async id => {
+it.each(['null','', 'NULL'])('fails closed when an unversioned source has no ETag or size (%s)', async id => {
   fakeBucket({ '资料/旧.pdf':id });
   expect((await move()).status).toBe(409);
   expect(f.copy).not.toHaveBeenCalled();
   expect(f.remove).not.toHaveBeenCalled();
+});
+
+const upload = (key: string) => POST(request('prepare-upload', { files: [{file_name:key,size:8}] }));
+const oldPath = '资料/旧.pdf';
+const newPath = '报告/新.pdf';
+
+function unversionedBucket(versionId?: string) {
+  const files = new Map<string,Record<string,string>>([[oldPath, {
+    etag:'"original"', 'content-length':'8', ...(versionId === undefined ? {} : {'x-oss-version-id':versionId}),
+  }]]);
+  f.head.mockImplementation(async key => {
+    if (!files.has(key)) throw missing;
+    return {res:{headers:{...files.get(key)}}};
+  });
+  f.copy.mockImplementation(async (key, source) => {
+    files.set(key,{...files.get(source)});
+    return {res:{status:200,headers:{}},data:{etag:'"original"'}};
+  });
+  f.remove.mockImplementation(async key => { files.delete(key); });
+  return files;
+}
+
+it.each([undefined, '', 'null', 'NULL'])('moves old objects without an immutable version (%s) only after both HEAD checks', async version => {
+  const files = unversionedBucket(version);
+  const result = await move();
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ stats:{ total:1,copied:1,deleted:1,failed:0 } });
+  expect(f.copy).toHaveBeenCalledWith(newPath,oldPath,{headers:{
+    'x-oss-forbid-overwrite':'true','x-oss-copy-source-if-match':'"original"',
+  }});
+  expect(f.head.mock.calls.map(([path])=>path)).toEqual([newPath,oldPath,newPath,oldPath,oldPath]);
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith(oldPath);
+  expect([...files.keys()]).toEqual([newPath]);
+});
+
+it.each([[oldPath,'etag','changed'],[oldPath,'content-length','9'],[oldPath,'x-oss-version-id','replacement'],
+  [newPath,'etag','modified'],[newPath,'content-length','10']])('preserves the source if %s changes %s',async (path,field,value)=>{
+  const files = unversionedBucket('null');
+  const copy = f.copy.getMockImplementation()!;
+  f.copy.mockImplementationOnce(async (...args) => {
+    const result = await copy(...args);
+    files.get(path)![field] = value;
+    return result;
+  });
+  const result = await move();
+  expect(result.status).toBe(409);
+  expect(await result.json()).toMatchObject({ message:expect.stringContaining('刷新'), stats:{copied:1,deleted:0,failed:1} });
+  expect(files.has(oldPath)).toBe(true);
+  expect(f.remove).not.toHaveBeenCalled();
+});
+
+it.each(['x-oss-version-id','x-oss-copy-source-version-id'])('counts an acknowledged copy with malformed %s and keeps the source', async field => {
+  const versions = fakeBucket({ [oldPath]:'source' });
+  const copy = f.copy.getMockImplementation()!;
+  f.copy.mockImplementationOnce(async (...args) => {
+    const result = await copy(...args);
+    result.res.headers[field] = 'bad version';
+    return result;
+  });
+  const result = await move();
+  expect(result.status).toBe(409);
+  expect(await result.json()).toMatchObject({ message:expect.stringContaining('刷新目录'), stats:{copied:1,deleted:0,failed:1} });
+  expect(versions.has(newPath)).toBe(true);
+  expect(f.remove).not.toHaveBeenCalled();
+});
+
+it('deletes only the null version when a legacy source becomes a versioned copy', async () => {
+  const files = unversionedBucket('null');
+  f.copy.mockImplementationOnce(async (key, source) => {
+    files.set(key,{...files.get(source),'x-oss-version-id':'immutable'});
+    return { res:{status:200,headers:{'x-oss-copy-source-version-id':'null','x-oss-version-id':'immutable'}} };
+  });
+  f.remove.mockImplementationOnce(async (key, options) => {
+    files.set(key,{'x-oss-version-id':'replacement'});
+    if (!options?.versionId) files.delete(key);
+  });
+  const result = await move();
+  expect(result.status).toBe(409);
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith(oldPath, {versionId:'null', headers:{}});
+  expect(files.get(oldPath)?.['x-oss-version-id']).toBe('replacement');
+  expect(await result.json()).toMatchObject({stats:{copied:1,deleted:0,failed:1}});
+});
+
+it('stops deleting when a slow move nears the shared reservation deadline', async () => {
+  const files = unversionedBucket();
+  const copy = f.copy.getMockImplementation()!;
+  const now = Date.now();
+  const clock = vi.spyOn(Date,'now').mockReturnValue(now);
+  try {
+    f.copy.mockImplementationOnce(async (...args) => {
+      clock.mockReturnValue(now+14*60_000);
+      return copy(...args);
+    });
+    const result = await move();
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({message:expect.stringContaining('超时'),stats:{copied:1,deleted:0}});
+    expect(files.has(oldPath)).toBe(true);
+    expect(f.remove).not.toHaveBeenCalled();
+  } finally { clock.mockRestore(); }
+});
+
+it('fails closed on an unavailable target HEAD and leaves no upload reservation behind', async () => {
+  f.head.mockRejectedValueOnce({status:503}).mockRejectedValueOnce(missing);
+  expect((await upload(newPath)).status).toBe(503);
+  expect(f.receipts[0].state).toBe('failed');
+  expect((await upload(newPath)).status).toBe(200);
+});
+
+it('counts copied files even if an acknowledged version cannot be verified, without deleting any originals', async () => {
+  const versions = fakeBucket({ '甲/一':'a','甲/二':'b' });
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'甲/一'},{name:'甲/二'}]});
+  f.copy.mockImplementationOnce(async key => {
+    versions.set(key,'unverified');
+    return {res:{status:200,headers:{}}};
+  });
+  const result = await move('甲/','乙/');
+  expect(result.status).toBe(409);
+  expect(await result.json()).toMatchObject({ message:expect.stringContaining('刷新目录'), stats:{total:2,copied:2,deleted:0,failed:1} });
+  expect(f.remove).not.toHaveBeenCalled();
+});
+
+it('keeps all old directory entries on an uncertain copy and counts only the confirmed copy', async () => {
+  const files = unversionedBucket();
+  files.set('资料/二.pdf',{etag:'original','content-length':'8'});
+  f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:oldPath},{name:'资料/二.pdf'}]});
+  f.copy.mockRejectedValueOnce({status:503});
+  const result = await move('资料/','报告/');
+  expect(result.status).toBe(500);
+  expect(await result.json()).toMatchObject({ message:expect.stringContaining('刷新目录'), stats:{total:2,copied:1,deleted:0,failed:1} });
+  expect(f.remove).not.toHaveBeenCalled();
+});
+
+it('rejects an occupied target before issuing any upload policy or issuing a copy', async () => {
+  const response = await upload(newPath);
+  expect(response.status).toBe(409);
+  expect(await response.json()).not.toHaveProperty('files');
+  expect(f.receipts[0].state).toBe('failed');
+  expect(f.copy).not.toHaveBeenCalled();
+  f.queryFail=true;
+  f.head.mockClear();
+  expect((await move()).status).toBe(503);
+  expect((await upload(oldPath)).status).toBe(503);
+  expect(f.head).not.toHaveBeenCalled();
+});
+
+it('holds source, destination and their parent directories while a move is copying and releases on failure',async () => {
+  unversionedBucket();
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.copy.mockImplementationOnce(async () => { entered.resolve(); await resume.promise; throw {status:503}; });
+  const first=move();
+  await entered.promise;
+  try {
+    expect((await move('另一份.pdf',newPath)).status).toBe(409);
+    expect((await upload(newPath)).status).toBe(409);
+    expect((await upload(oldPath)).status).toBe(409);
+    expect((await move('资料/','其他/')).status).toBe(409);
+    expect((await POST(request('delete&file='+encodeURIComponent('报告/')))).status).toBe(409);
+    expect(f.copy).toHaveBeenCalledTimes(1);
+  } finally { resume.resolve(); }
+  expect((await first).status).toBe(500);
+  expect((await move()).status).toBe(200);
+});
+
+it('covers direct uploads between signing and confirmation, across workers and folder renames',async()=>{
+  fakeBucket({ [oldPath]:'source' });
+  expect((await upload(newPath)).status).toBe(200);
+  expect((await upload(newPath)).status).toBe(409);
+  expect((await move()).status).toBe(409);
+  expect((await move('资料/','报告/')).status).toBe(409);
+  expect((await upload('报告/不同文件.pdf')).status).toBe(200);
+  expect(f.copy).not.toHaveBeenCalled();
+  Object.assign(f.receipts[0].details as object, { upload_expires_at:Date.now()-1 });
+  expect((await move()).status).toBe(409); // A transfer may have begun just before expiry.
+  Object.assign(f.receipts[0].details as object, { upload_expires_at:Date.now()-3*60_000 });
+  expect((await move()).status).toBe(200);
+});
+
+it('blocks an upload into a pending directory move on a different worker even before the first object exists',async()=>{
+  fakeBucket({});
+  f.receipts.push({target_id:'旧/',details:{reservation:'other',targetPath:'新/'},state:'pending'});
+  expect((await upload('新/子目录/楼书.pdf')).status).toBe(409);
+  expect((await upload('旧/楼书.pdf')).status).toBe(409);
+  expect(f.head).not.toHaveBeenCalled();
+  expect((await upload('新报告/楼书.pdf')).status).toBe(200);
 });
 
 it('a concurrent same-name upload between HEAD and DELETE cannot be selected for deletion', async () => {
@@ -172,7 +371,7 @@ it('copies a real directory marker by version, then removes only that version', 
   expect(f.remove).toHaveBeenLastCalledWith('旧/',expect.objectContaining({versionId:'marker'}));
 });
 
-it('does not mutate any object when one directory member lacks an immutable version', async () => {
+it('does not mutate any object when a directory member lacks both a version and an ETag', async () => {
   fakeBucket({ '旧/':'marker','旧/甲':'one','旧/乙':'null' });
   f.list.mockResolvedValueOnce({objects:[]}).mockResolvedValueOnce({objects:[{name:'旧/甲'},{name:'旧/乙'}]});
   expect((await move('旧/','新/')).status).toBe(409);

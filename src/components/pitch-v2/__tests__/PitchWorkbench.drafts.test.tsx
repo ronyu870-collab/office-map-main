@@ -203,6 +203,23 @@ it('本机保存后在写入途中和失败后提示待同步，重试使用同�
   expect(cloud.write.mock.calls[1]).toEqual(cloud.write.mock.calls[0]);
 });
 
+it('登录撤销时编辑器和草稿列表都提示重新登录，保留本机内容', async () => {
+  const cloud = cloudFixture([]);
+  cloud.write.mockRejectedValue(Object.assign(new Error(), { status: 403, code: 'LOGIN_REVOKED' }));
+  vi.mocked(createPitchDraftCloud).mockReturnValue(cloud);
+  render(<PitchWorkbench userId="owner" />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建演示' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: '演示需求' }), { target: { value: '保留本机编辑' } });
+  const message = '当前登录已更新，请重新登录后继续同步，草稿已保存在本机';
+  expect(await screen.findByText(message, undefined, { timeout: 3000 })).toBeVisible();
+  const id = new URLSearchParams(location.search).get('draft')!;
+  expect((await createPitchDraftStore('owner').loadDraft(id))?.prompt).toBe('保留本机编辑');
+  fireEvent.click(screen.getByRole('button', { name: 'PPT 草稿列表' }));
+  expect(await screen.findByRole('button', { name: '新建演示' })).toBeVisible();
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.queryByText(/暂无云端草稿权限/)).not.toBeInTheDocument();
+});
+
 it('刷新后即使云端列表未返回，仍显示上次未确认的本机草稿', async () => {
   const cloud = cloudFixture([]);
   const store = createPitchDraftStore('owner', cloud);

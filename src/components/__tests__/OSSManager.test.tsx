@@ -323,6 +323,66 @@ it('retries just the failed version confirmation with its original receipt and z
   expect([prepared,sent]).toEqual([1,1]); expect(receipts).toEqual(['r1','r1']);
 });
 
+it('reuses the live path reservation only after a failed upload is confirmed absent', async () => {
+  let prepared = 0, sends = 0, confirmed = 0;
+  const ids: FormDataEntryValue[] = [];
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    status = 200; upload = new EventTarget(); open() {} abort() {}
+    send(body: FormData) {
+      ids.push(body.get('x-oss-meta-operation-id')!);
+      const event = ++sends === 1 ? 'error' : 'load';
+      queueMicrotask(() => this.dispatchEvent(new Event(event)));
+    }
+  });
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('prepare-upload')) {
+      prepared++;
+      return Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()+600000,
+        files:[{file_name:'A.pdf',operation_id:'same-job'}]});
+    }
+    if (url.includes('confirm-upload')) return ++confirmed === 1
+      ? Response.json({code:'OBJECT_ABSENT'}, {status:404}) : Response.json({status:'success'});
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {target:{files:[new File(['test'],'A.pdf')]}});
+  const retry = await screen.findByRole('button',{name:'重试 A.pdf'});
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  expect([prepared,confirmed]).toEqual([1,2]);
+  expect(ids).toEqual(['same-job','same-job']);
+});
+
+it('rechecks the original receipt when an in-flight upload finishes during the expiry grace period', async () => {
+  let prepared = 0, sends = 0, confirmed = 0;
+  vi.stubGlobal('XMLHttpRequest', class extends EventTarget {
+    upload = new EventTarget(); open() {} abort() {}
+    send() { sends++; queueMicrotask(() => this.dispatchEvent(new Event('error'))); }
+  });
+  fetchMock.mockImplementation(async (url: string) => {
+    if (url.includes('prepare-upload')) return ++prepared === 1
+      ? Response.json({status:'success',host:'https://example.invalid',expires_at:Date.now()-1,
+        files:[{file_name:'A.pdf',operation_id:'late-job'}]})
+      : Response.json({status:'error',message:'同名文件仍在处理中'}, {status:409});
+    if (url.includes('confirm-upload')) return ++confirmed === 1
+      ? Response.json({code:'OBJECT_ABSENT'}, {status:404}) : Response.json({status:'success'});
+    return response([folder]);
+  });
+  const view = render(<OSSManager userEmail="admin@example.test" />);
+  await screen.findAllByRole('button',{name:'甲目录'});
+  fireEvent.change(view.container.querySelector('input[type=file]')!, {target:{files:[new File(['test'],'A.pdf')]}});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retry = await screen.findByRole('button',{name:'重试 A.pdf'});
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    if (!attempt) await screen.findByText('同名文件仍在处理中');
+  }
+  expect(await screen.findByText('上传完成')).toBeVisible();
+  expect([prepared,confirmed,sends]).toEqual([2,2,1]);
+});
+
 it('cancels queued and in-flight files individually and completes the other upload', async () => {
   const active = new Map<string, EventTarget>();
   const confirmations: string[] = [];

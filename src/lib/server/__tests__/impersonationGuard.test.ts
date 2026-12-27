@@ -68,6 +68,22 @@ it('rejects a mismatched target, a stale session and omission of both markers on
   }
 });
 
+it('distinguishes revoked draft logins without reclassifying missing simulation markers or other routes', async () => {
+  db.response.mockResolvedValue({ error: { code: '42501', message: 'LOGIN_REVOKED' } });
+  const drafts = 'intelligence/pitch/v2/drafts';
+  for (const method of ['GET', 'PUT', 'DELETE']) {
+    const response = await proxy(request(drafts, method, auth));
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toContain('no-store');
+    expect(await response.json()).toMatchObject({ code:'LOGIN_REVOKED', error:expect.stringContaining('重新登录') });
+  }
+  expect(await (await proxy(request('communication', 'POST', auth))).json()).not.toHaveProperty('code');
+  db.response.mockResolvedValue({ error: { code: '42501', message: 'IMPERSONATION_MISSING' } });
+  const missing = await proxy(request(drafts, 'PUT', auth));
+  expect(missing.status).toBe(403);
+  expect(await missing.json()).not.toHaveProperty('code');
+});
+
 it('fails closed on a timeout, malformed reply, invalid JWT or missing migration', async () => {
   db.response.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({})
     .mockResolvedValueOnce({ error: { code: 'PGRST301' } }).mockResolvedValueOnce({ error: { code: 'PGRST202' } });

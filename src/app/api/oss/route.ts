@@ -1,3 +1,4 @@
+import { sanitizeAuditText } from '@/src/utils/auditSanitizer';
 import { readingEntry } from '@/src/utils/readingAuditContext';
 import { NextResponse } from 'next/server';
 import OSS from 'ali-oss';
@@ -144,7 +145,53 @@ function validObjectKey(key: string) {
 
 function isOssConflict(error: unknown) {
   const failure = error as { status?: number; code?: string } | null;
-  return failure?.status === 409 || failure?.code === 'FileAlreadyExists';
+  return failure?.status === 409 || failure?.status === 412 || failure?.code === 'FileAlreadyExists';
+}
+
+// On a versioned bucket OSS may ignore x-oss-forbid-overwrite. Claim the
+// exact paths (including directory trees) synchronously in this process.
+const activePaths = new Set<string>();
+const RESERVATION_MS = 15 * 60_000;
+const UPLOAD_GRACE_MS = 2 * 60_000;
+
+// Stop issuing writes before a pending receipt can age out. Leave a minute
+// for the last OSS request (seven-second SDK timeout) and clock skew.
+function checkWriteDeadline(writeUntil: number) {
+  if (Date.now() >= writeUntil) throw new MoveConflict('目录操作超时，已停止后续写入，请刷新目录核对。');
+}
+function overlaps(a: string, b: string) {
+  return a === b || a.endsWith('/') && b.startsWith(a) || b.endsWith('/') && a.startsWith(b);
+}
+
+function reservePaths(keys: string[]) {
+  for (const active of activePaths) if (keys.some(key => overlaps(key, active))) return null;
+  keys.forEach(key => activePaths.add(key));
+  return () => keys.forEach(key => activePaths.delete(key));
+}
+
+function busyPath() {
+  return NextResponse.json({ status: 'error', message: '同名文件或目录正在处理中，请稍后刷新目录。' }, { status: 409 });
+}
+
+// Each worker commits its pending audit receipt BEFORE looking for other
+// writers and BEFORE HEAD. Two overlapping workers cannot both observe an
+// empty set. Direct-upload receipts stay pending until confirm or policy
+// expiry plus a grace period for uploads already in flight. The time bound
+// also releases abandoned operations after a crash.
+async function verifyReservation(admin: SupabaseClient, keys: string[], reservation: string) {
+  const { data, error, count } = await admin.from('audit_operation_receipts')
+    .select('target_id,details', { count: 'exact' }).eq('target_table','oss_objects').eq('state','pending')
+    .gte('created_at', new Date(Date.now() - RESERVATION_MS).toISOString());
+  if (error || !data || data.length !== count || !data.some(row => row.details?.reservation === reservation)) {
+    return NextResponse.json({ status: 'error', message: '暂时无法核对目录中的其他操作，请刷新后重试。' }, { status: 503 });
+  }
+  const requested = keys.map(key => sanitizeAuditText(key)!);
+  for (const { target_id, details } of data) {
+    if (details?.reservation === reservation) continue;
+    if (typeof details?.upload_expires_at === 'number' && details.upload_expires_at + UPLOAD_GRACE_MS <= Date.now()) continue;
+    const occupied = [sanitizeAuditText(target_id), details?.targetPath];
+    if (occupied.some(path => typeof path === 'string' && requested.some(key => overlaps(key, path)))) return busyPath();
+  }
 }
 
 // A directory can exist with no marker object. Check its prefix, including
@@ -154,6 +201,10 @@ async function destinationExists(client: OSSClient, key: string) {
     const result = await client.list({ prefix: key, 'max-keys': 1 }, {});
     return Boolean(result.objects?.length || result.prefixes?.length);
   }
+  return objectExists(client, key);
+}
+
+async function objectExists(client: OSSClient, key: string) {
   try {
     await client.head(key);
     return true;
@@ -169,55 +220,88 @@ function forbidOverwrite() {
   return { headers: { 'x-oss-forbid-overwrite': 'true' } };
 }
 
-// Moves require OSS bucket versioning, GetObjectVersion and DeleteObjectVersion.
-// A missing or "null" version (including pre-versioning objects) is mutable:
-// never copy or delete it by name. ali-oss accepts versionId on both operations,
-// although the installed type definitions omit it. A versioned deletion can
-// reveal an older revision, so check the old location before reporting success.
-class MoveConflict extends Error {}
-type MoveSource = { key: string; versionId: string };
-type CopiedObject = { source: MoveSource; destination: MoveSource };
+// A versioned source always uses GetObjectVersion / DeleteObjectVersion.
+// Older objects can have a mutable "null" version even after versioning was
+// enabled. Recheck those by ETag AND size while the paths are reserved.
+class MoveConflict extends Error {
+  constructor(message: string, readonly copied = false) { super(message); }
+}
+type MoveSource = { key: string; versionId: string } | { key: string; versionId?: undefined; etag: string; size: number };
+type CopiedObject = { source: MoveSource; destination: MoveSource; writeUntil: number };
 
-function requireVersion(headers: object): string {
-  const id = (headers as Record<string, unknown>)['x-oss-version-id'];
-  if (typeof id !== 'string' || !id || id.toLowerCase() === 'null' || /[\s?#&]/.test(id)) {
-    throw new MoveConflict('无法核实文件版本，请确认存储桶已启用版本控制。');
-  }
+function objectVersion(id: unknown, copied = false): string | undefined {
+  if (id == null || id === '' || typeof id === 'string' && id.toLowerCase() === 'null') return undefined;
+  if (typeof id !== 'string' || /[\s?#&]/.test(id)) throw new MoveConflict('无法核实文件版本，原件已保留，请刷新目录。', copied);
   return id;
 }
 
+function objectEtag(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const tag = value.trim().replace(/^"([^"]+)"$/, '$1');
+  return tag && /^[\x21\x23-\x7e]+$/.test(tag) ? tag : undefined;
+}
+
 async function moveSource(client: OSSClient, key: string): Promise<MoveSource> {
-  const result = await client.head(key);
-  return { key, versionId: requireVersion(result.res.headers) };
-}
-
-async function copyVersion(client: OSSClient, source: MoveSource, newKey: string): Promise<CopiedObject> {
-  const options = { ...forbidOverwrite(), versionId: source.versionId };
-  const { res } = await client.copy(newKey, source.key, options);
-  if (res.status !== 200) throw new MoveConflict('复制结果未确认，原文件已保留。');
-  const copiedVersion = (res.headers as Record<string, unknown>)['x-oss-copy-source-version-id'];
-  if (copiedVersion !== undefined && copiedVersion !== source.versionId) {
-    throw new MoveConflict('复制版本不一致，原文件已保留。');
+  const { res } = await client.head(key);
+  const headers = res.headers as Record<string, unknown>;
+  const versionId = objectVersion(headers['x-oss-version-id']);
+  if (versionId) return { key, versionId };
+  const etag = objectEtag(headers.etag);
+  const length = headers['content-length'];
+  const size = Number(length);
+  if (!etag || !/^\d+$/.test(String(length)) || !Number.isSafeInteger(size)) {
+    throw new MoveConflict('无法核实文件标识或大小，原件已保留，请刷新目录。');
   }
-  return { source, destination: { key: newKey, versionId: requireVersion(res.headers) } };
+  return { key, etag, size };
 }
 
-async function deleteCopiedVersion(client: OSSClient, { source, destination }: CopiedObject) {
-  for (const current of [destination, source]) {
-    if ((await moveSource(client, current.key)).versionId !== current.versionId) {
-      throw new MoveConflict('复制后文件已更新，原文件已保留，请刷新核对。');
+async function copyVersion(client: OSSClient, source: MoveSource, newKey: string, writeUntil: number): Promise<CopiedObject> {
+  checkWriteDeadline(writeUntil);
+  const options = source.versionId !== undefined
+    ? { ...forbidOverwrite(), versionId: source.versionId }
+    : { headers: { ...forbidOverwrite().headers, 'x-oss-copy-source-if-match': `"${source.etag}"` } };
+  const { res, data } = await client.copy(newKey, source.key, options);
+  if (res?.status !== 200) throw new MoveConflict('复制结果未确认，原件已保留，请刷新目录。');
+  const headers = (res.headers ?? {}) as Record<string, unknown>;
+  const copiedVersion = headers['x-oss-copy-source-version-id'];
+  if (copiedVersion !== undefined && objectVersion(copiedVersion, true) !== source.versionId) {
+    throw new MoveConflict('已复制，但来源版本不一致，原件已保留，请刷新目录。', true);
+  }
+  const versionId = objectVersion(headers['x-oss-version-id'], true);
+  if (versionId) return { source, writeUntil, destination: { key: newKey, versionId } };
+  if (source.versionId !== undefined) throw new MoveConflict('已复制，但无法核实目标版本，原件已保留，请刷新目录。', true);
+  // Multipart objects may get a different ETag on copy. In that case only
+  // the copy receipt can identify the new object, not a later HEAD alone.
+  const etag = objectEtag(data?.etag ?? headers.etag ?? source.etag);
+  if (!etag) throw new MoveConflict('已复制，但无法核实目标文件标识，原件已保留，请刷新目录。', true);
+  return { source, writeUntil, destination: { key: newKey, etag, size: source.size } };
+}
+
+async function deleteCopiedVersion(client: OSSClient, { source, destination, writeUntil }: CopiedObject) {
+  // Verify the destination first, then the source immediately before DELETE.
+  for (const expected of [destination, source]) {
+    const actual = await moveSource(client, expected.key);
+    if (actual.versionId !== expected.versionId || (actual.versionId === undefined && expected.versionId === undefined
+        && (expected.etag !== actual.etag || expected.size !== actual.size))) {
+      throw new MoveConflict('复制后文件已更新，原件已保留，请刷新目录核对。');
     }
   }
-  // A replacement between the checks and DELETE still cannot be selected.
-  const options = { versionId: source.versionId, headers: {} };
-  await client.delete(source.key, options);
+  checkWriteDeadline(writeUntil);
+  if (source.versionId || destination.versionId) {
+    // An immutable destination in this same bucket proves versioning is on.
+    // Address a legacy null version explicitly so a later write stays visible.
+    const options = { versionId: source.versionId ?? 'null', headers: {} };
+    await client.delete(source.key, options);
+  } else {
+    await client.delete(source.key);
+  }
   try {
     await client.head(source.key);
   } catch (error) {
     if (isMissingObject(error)) return;
     throw error;
   }
-  throw new MoveConflict('已复制，原位置还有其他版本，请刷新核对。');
+  throw new MoveConflict('已复制，原位置还有其他版本，请刷新目录核对。');
 }
 
 function isMissingObject(error: unknown) {
@@ -242,7 +326,7 @@ async function listAllObjects(client: OSSClient, prefix: string): Promise<string
   return allObjects;
 }
 
-async function batchDeleteObjects(client: OSSClient, keys: string[]) {
+async function batchDeleteObjects(client: OSSClient, keys: string[], writeUntil: number) {
   const batchSize = 100;
   let success = 0;
   let failed = 0;
@@ -250,6 +334,7 @@ async function batchDeleteObjects(client: OSSClient, keys: string[]) {
   for (let index = 0; index < keys.length; index += batchSize) {
     const batch = keys.slice(index, index + batchSize);
     try {
+      checkWriteDeadline(writeUntil);
       const result = await client.deleteMulti(batch, { quiet: false });
       const deleted = new Set((result.deleted ?? []).map((entry: { Key: string }) => entry.Key));
       const confirmed = batch.filter(key => deleted.has(key)).length;
@@ -263,17 +348,18 @@ async function batchDeleteObjects(client: OSSClient, keys: string[]) {
   return { success, failed };
 }
 
-async function deleteFolderRecursive(client: OSSClient, folderKey: string): Promise<{ success: boolean; message: string; stats: DeleteStats }> {
+async function deleteFolderRecursive(client: OSSClient, folderKey: string, writeUntil: number): Promise<{ success: boolean; message: string; stats: DeleteStats }> {
   if (!folderKey.endsWith('/')) {
     return { success: false, message: '文件夹路径必须以 / 结尾', stats: { total: 0, success: 0, failed: 0 } };
   }
 
   const objects = await listAllObjects(client, folderKey);
-  const deleted = await batchDeleteObjects(client, objects);
+  const deleted = await batchDeleteObjects(client, objects, writeUntil);
   // Keep the parent marker when some children could not be removed, so the
   // user can find the remaining items on refresh.
   if (!deleted.failed) {
     try {
+      checkWriteDeadline(writeUntil);
       await client.delete(folderKey);
     } catch {
       return {
@@ -290,7 +376,7 @@ async function deleteFolderRecursive(client: OSSClient, folderKey: string): Prom
     : { success: true, message: objects.length ? `已删除文件夹及 ${objects.length} 个子对象` : '空文件夹已删除', stats };
 }
 
-async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPrefix: string): Promise<MoveResult> {
+async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPrefix: string, writeUntil: number): Promise<MoveResult> {
   if (!oldPrefix.endsWith('/') || !newPrefix.endsWith('/')) {
     return {
       success: false,
@@ -324,9 +410,11 @@ async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPr
   for (const source of sources) {
     const newKey = newPrefix + source.key.slice(oldPrefix.length);
     try {
-      copiedPairs.push(await copyVersion(client, source, newKey));
+      if (await objectExists(client, newKey)) throw new MoveConflict('目标目录已有同名文件。');
+      copiedPairs.push(await copyVersion(client, source, newKey, writeUntil));
       copied += 1;
     } catch (error) {
+      if (error instanceof MoveConflict && error.copied) copied++;
       conflict ||= error instanceof MoveConflict || isOssConflict(error);
       failed += 1;
     }
@@ -336,7 +424,7 @@ async function renameFolderRecursive(client: OSSClient, oldPrefix: string, newPr
     // 复制阶段不完整时不删除源对象，避免把“重命名”变成数据丢失。
     return {
       success: false,
-      message: `重命名未完成：${failed} 个对象复制失败，原目录已保留`,
+      message: `已确认复制 ${copied} 个对象，另有操作未完成。原目录已保留，请刷新目录核对。`,
       stats: { total: sources.length, copied, deleted, failed },
       stage: 'copy', conflict,
     };
@@ -518,8 +606,11 @@ export async function POST(request: Request) {
   const verified = auth.verified;
   if (!verified) return NextResponse.json({ status: 'error', message: '未授权：请先登录' }, { status: 401 });
 
+  let release: (() => void) | null = null;
   try {
     const client = getOSSClient();
+    const reservation = crypto.randomUUID();
+    const writeUntil = Date.now() + RESERVATION_MS - 60_000;
     const body = await request.json().catch(() => ({})) as Record<string, unknown>;
 
     if (action === 'prepare-upload') {
@@ -536,26 +627,50 @@ export async function POST(request: Request) {
         || parsed.data.files.some(file => !validObjectKey(file.file_name) || file.file_name.endsWith('/'))) {
         return NextResponse.json({ status: 'error', message: '请选择名称不重复、路径有效的文件。' }, { status: 400 });
       }
+      const keys = parsed.data.files.map(file => file.file_name);
+      release = reservePaths(keys);
+      if (!release) return busyPath();
+      const expiration = new Date(Date.now() + 10 * 60_000);
       const receipts = parsed.data.files.map(file => ({
         id: crypto.randomUUID(), actor_id: verified.user.id, action_type: 'OSS_UPLOAD',
         target_table: 'oss_objects', target_id: file.file_name, module: 'oss',
-        details: { expected_bytes: file.size, evidence: 'upload_authorized', version_evidence: 1 },
+        details: { expected_bytes: file.size, evidence: 'upload_authorized', version_evidence: 1,
+          reservation, upload_expires_at: expiration.getTime() },
       }));
       const {error}=await verified.admin.from('audit_operation_receipts').insert(receipts);
       if(error)return NextResponse.json({status:'error',message:'上传凭据暂时无法保存，请稍后重试'},{status:503});
-      const expiration=new Date(Date.now()+10*60*1000);
-      const files=parsed.data.files.map((file,index)=>{
-        const conditions = [
-          ['content-length-range', 1, file.size],
-          ['eq', '$key', file.file_name],
-          ['eq', '$x-oss-forbid-overwrite', 'true'],
-          ['eq', '$x-oss-meta-operation-id', receipts[index].id],
-        ];
-        const policy=Buffer.from(JSON.stringify({expiration:expiration.toISOString(),conditions})).toString('base64');
-        const signature=crypto.createHmac('sha1',process.env.NEW_OSS_SK!.trim()).update(policy).digest('base64');
-        return {file_name:file.file_name,operation_id:receipts[index].id,policy,signature};
-      });
-      return NextResponse.json({status:'success',host:`https://${client.options.bucket}.${client.options.region}.aliyuncs.com`,accessid:process.env.NEW_OSS_AK!.trim(),files},{headers:{'Cache-Control':'private, no-store'}});
+      let signed = false;
+      try {
+        const blocked = await verifyReservation(verified.admin, keys, reservation);
+        if (blocked) return blocked;
+        for (let i = 0; i < keys.length; i += 8) {
+          const exists = await Promise.all(keys.slice(i, i + 8).map(key => objectExists(client, key))).catch(() => null);
+          if (!exists) return NextResponse.json({
+            status: 'error', message: '暂时无法核对目标目录，请刷新后重试。',
+          }, { status: 503 });
+          if (exists.some(Boolean)) return NextResponse.json({
+            status: 'error', message: '目标目录已有同名文件，请刷新目录后更换名称。',
+          }, { status: 409 });
+        }
+        const files=parsed.data.files.map((file,index)=>{
+          const conditions = [
+            ['content-length-range', 1, file.size],
+            ['eq', '$key', file.file_name],
+            ['eq', '$x-oss-forbid-overwrite', 'true'],
+            ['eq', '$x-oss-meta-operation-id', receipts[index].id],
+          ];
+          const policy=Buffer.from(JSON.stringify({expiration:expiration.toISOString(),conditions})).toString('base64');
+          const signature=crypto.createHmac('sha1',process.env.NEW_OSS_SK!.trim()).update(policy).digest('base64');
+          return {file_name:file.file_name,operation_id:receipts[index].id,policy,signature};
+        });
+        const response = NextResponse.json({status:'success',expires_at:expiration.getTime(),host:`https://${client.options.bucket}.${client.options.region}.aliyuncs.com`,accessid:process.env.NEW_OSS_AK!.trim(),files},{headers:{'Cache-Control':'private, no-store'}});
+        signed = true;
+        return response;
+      } finally {
+        if (!signed) await Promise.allSettled(receipts.map(row => verified.admin.rpc('audit_complete_operation', {
+          p_id: row.id, p_state: 'failed', p_details: { stage: 'check', evidence: 'no_upload_authorized' },
+        })));
+      }
     }
     if (action === 'confirm-upload') {
       const parsed=z.object({operation_id:z.uuid()}).safeParse(body);
@@ -581,14 +696,22 @@ export async function POST(request: Request) {
     }
     const mutationAction = action === 'create-folder' ? 'OSS_CREATE_FOLDER' : action === 'delete' ? 'OSS_DELETE' : action === 'move' ? 'OSS_MOVE' : null;
     if (!mutationAction) return NextResponse.json({status:'error',message:'无法识别资料操作。'},{status:400});
-    const target = action === 'delete' ? searchParams.get('file') : action === 'move' ? body.oldKey : body.folder;
+    const rawFolder = typeof body.folder === 'string' ? body.folder.trim() : '';
+    const folder = rawFolder.endsWith('/') ? rawFolder : `${rawFolder}/`;
+    const target = action === 'delete' ? searchParams.get('file') : action === 'move' ? body.oldKey : folder;
+    const targetPath = action === 'move' && typeof body.newKey === 'string' ? body.newKey : undefined;
+    const keys = [target, targetPath].filter((key): key is string => typeof key === 'string' && validObjectKey(key));
+    release = reservePaths(keys);
+    if (!release) return busyPath();
     return await withCriticalAudit(verified.admin, {user_id:verified.user.id,action_type:mutationAction,module:'oss',target_table:'oss_objects',
-      target_id:typeof target==='string'?target.slice(0,500):undefined,details:{request_mode:requestMode}}, 'oss/'+action, async recordResult => {
+      target_id:typeof target==='string'?target.slice(0,1023):undefined,
+      details:{request_mode:requestMode, reservation, targetPath}}, 'oss/'+action, async recordResult => {
+    const blocked = await verifyReservation(verified.admin, keys, reservation);
+    if (blocked) return blocked;
     if (action === 'create-folder') {
-      const rawFolder = typeof body.folder === 'string' ? body.folder.trim() : '';
-      const folder = rawFolder.endsWith('/') ? rawFolder : `${rawFolder}/`;
       if (!validObjectKey(folder)) return NextResponse.json({ status: 'error', message: '请填写有效的文件夹名称。' }, { status: 400 });
       if (await destinationExists(client, folder)) return NextResponse.json({ status: 'error', message: '已有同名文件夹，请换一个名称。' }, { status: 409 });
+      checkWriteDeadline(writeUntil);
       await client.put(folder, Buffer.from(''), forbidOverwrite());
       recordResult({ ...{
         folderName: folder,
@@ -601,7 +724,7 @@ export async function POST(request: Request) {
       const fileKey = searchParams.get('file');
       if (!fileKey || !validObjectKey(fileKey)) return NextResponse.json({ status: 'error', message: '无法识别要删除的项目，请刷新目录。' }, { status: 400 });
       if (fileKey.endsWith('/')) {
-        const result = await deleteFolderRecursive(client, fileKey);
+        const result = await deleteFolderRecursive(client, fileKey, writeUntil);
         recordResult({ ...{
           fileName: fileKey,
           type: 'folder',
@@ -616,6 +739,7 @@ export async function POST(request: Request) {
         );
       }
 
+      checkWriteDeadline(writeUntil);
       await client.delete(fileKey);
       recordResult({ ...{
         fileName: fileKey,
@@ -655,7 +779,7 @@ export async function POST(request: Request) {
       }
 
       if (oldIsFolder) {
-        const result = await renameFolderRecursive(client, oldKey, newKey);
+        const result = await renameFolderRecursive(client, oldKey, newKey, writeUntil);
         recordResult({ ...{
           fileName: oldKey,
           targetPath: newKey,
@@ -673,20 +797,23 @@ export async function POST(request: Request) {
 
       let pair: CopiedObject;
       try {
-        pair = await copyVersion(client, await moveSource(client, oldKey), newKey);
+        pair = await copyVersion(client, await moveSource(client, oldKey), newKey, writeUntil);
       } catch (error) {
-        const stats: MoveStats = { total: 1, copied: 0, deleted: 0, failed: 1 };
+        const copied = error instanceof MoveConflict && error.copied ? 1 : 0;
+        const stats: MoveStats = { total: 1, copied, deleted: 0, failed: 1 };
         recordResult({ ...{
           fileName: oldKey,
           targetPath: newKey,
           type: 'file',
-          outcome: 'failed',
+          outcome: copied ? 'partial' : 'failed',
           stage: 'copy',
           stats,
           error_message: errorMessage(error),
         }, target_name: oldKey });
         const conflict = error instanceof MoveConflict || isOssConflict(error);
-        const message = error instanceof MoveConflict ? error.message : conflict ? '目标目录已有同名文件，原文件已保留。' : '文件复制失败，原文件已保留。';
+        const message = error instanceof MoveConflict ? error.message
+          : conflict ? '原文件已更新或目标目录已有同名文件，原件已保留，请刷新目录。'
+          : '复制结果未确认，原件已保留，请刷新目录核对。';
         return NextResponse.json({ status: 'error', message, stats }, { status: conflict ? 409 : 500 });
       }
 
@@ -726,5 +853,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (isOssConflict(error)) return NextResponse.json({ status: 'error', message: '已有同名项目，请更换名称。' }, { status: 409 });
     return NextResponse.json({ status: 'error', message: '资料服务暂时不可用，请刷新目录后重试。' }, { status: 500 });
+  } finally {
+    release?.();
   }
 }

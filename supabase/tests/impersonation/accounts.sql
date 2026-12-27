@@ -58,6 +58,12 @@ begin
     perform public.impersonation_control_v1('cancel',null,null,2,op);
     raise exception 'Stale cancel closed a new start';
   exception when serialization_failure then null; end;
+  begin
+    perform public.impersonation_target_v1();
+    raise exception 'Missing projection markers accepted';
+  exception when insufficient_privilege then
+    if sqlerrm <> 'IMPERSONATION_MISSING' then raise; end if;
+  end;
   perform set_config('request.jwt.claims',jsonb_build_object('sub',b,'session_id',b,'role','authenticated')::text,true);
   perform public.bind_login_device_v1('13000000000');
   perform public.admin_revoke_login_v1(a);
@@ -73,6 +79,12 @@ begin
     perform public.bind_login_device_v1('13000000000');
     raise exception 'Refreshed old JWT rebound itself';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.impersonation_target_v1();
+    raise exception 'Revoked login passed request guard';
+  exception when insufficient_privilege then
+    if sqlerrm <> 'LOGIN_REVOKED' then raise; end if;
+  end;
   if public.unbind_login_device_v1() then raise exception 'Old logout cleared replacement'; end if;
   set local role service_role;
   if has_function_privilege('service_role','public.post_market_message(uuid,jsonb,bigint)','EXECUTE') then

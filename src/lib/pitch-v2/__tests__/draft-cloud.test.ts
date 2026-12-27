@@ -287,6 +287,47 @@ it.each([[401, 'expired'], [403, 'denied'], [503, 'unavailable']] as const)('云
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it('登录绑定失效后暂停整个同步队列，重登后用原操作编号续传本机草稿', async () => {
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const request = vi.fn(() => { started.resolve(); return response.promise; });
+  vi.stubGlobal('fetch', request);
+  const { cloud, rows } = fakeCloud();
+  const api = createPitchDraftCloud(owner, async () => ({}));
+  cloud.write.mockImplementationOnce(api.write);
+  const store = createPitchDraftStore(owner, cloud);
+  await store.saveDraft(brief);
+  const syncing = store.syncCloud();
+  await started.promise;
+  await store.saveDraft({ ...brief, id: 'draft-02' });
+  response.resolve(Response.json({ code: 'LOGIN_REVOKED' }, { status: 403 }));
+  const result = await syncing;
+  expect(result).toMatchObject({ failure: 'revoked', confirmed: [], rejections: [], conflicts: [] });
+  expect(result?.pending.sort()).toEqual([brief.id, 'draft-02']);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(cloud.write).toHaveBeenCalledTimes(1);
+  const reopened = createPitchDraftStore(owner, cloud);
+  expect((await reopened.restoreDrafts()).drafts).toHaveLength(2);
+  expect((await reopened.syncCloud())?.pending).toEqual([]);
+  const attempts = cloud.write.mock.calls.filter(([input]) => input.id === brief.id);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(rows.size).toBe(2);
+  expect(rows.get(brief.id)?.payload.prompt).toBe(brief.prompt);
+});
+
+it('列表、详情及删除只在明确收到登录撤销码时提示重登', async () => {
+  const request = vi.fn(async () => Response.json({ code: 'LOGIN_REVOKED' }, { status: 403 }));
+  vi.stubGlobal('fetch', request);
+  const api = createPitchDraftCloud(owner, async () => ({}));
+  for (const run of [() => api.list(), () => api.read(brief.id, organizationId),
+    () => api.write({ organizationId, id: brief.id, operationId: crypto.randomUUID(), revision: 1 })]) {
+    await expect(run()).rejects.toMatchObject({ status: 403, code: 'LOGIN_REVOKED' });
+  }
+  request.mockResolvedValueOnce(Response.json({ code: 'PITCH_IMPERSONATION' }, { status: 403 }));
+  expect((await createPitchDraftStore(owner, api).syncCloud())?.failure).toBe('denied');
+});
+
 it.each([[400, 'invalid'], [413, 'size'], [422, 'quota']] as const)('写入返回 %s 保留草稿级拒绝原因且未修改不重发', async (status, reason) => {
   const { cloud } = fakeCloud();
   const request = vi.fn(async () => new Response(null, { status }));

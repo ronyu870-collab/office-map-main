@@ -243,6 +243,12 @@ begin
   if not public.impersonation_readonly_v1() then return null; end if;
   target := (h->>'x-colliers-impersonate-user')::uuid;
   sid := (h->>'x-colliers-impersonate-session')::uuid;
+  -- A revoked, unmarked login must still fail closed at the proxy. Distinguish
+  -- it from a live simulated login that omitted its required markers.
+  if target is null and sid is null and auth.uid() is not null
+     and not private.login_bound_v1(auth.uid(),private.pitch_session()) then
+    raise exception 'LOGIN_REVOKED' using errcode='42501';
+  end if;
   if target is null or sid is null then raise exception 'IMPERSONATION_MISSING' using errcode='42501'; end if;
   perform private.impersonation_target_context_v1(auth.uid(),private.pitch_session(),sid,target);
   return target;
@@ -488,12 +494,32 @@ begin
   return closed;
 end $$;
 revoke all on function private.close_expired_impersonations_v1() from public, anon, authenticated, service_role;
-do $$
+-- Only registration is optional. Managed installations may own pg_cron
+-- under a separate role. Never broaden privileges to install this job.
+do $schedule$
+declare
+  schema_id oid := to_regnamespace('cron');
+  scheduler regprocedure;
+  fallback constant text := '30 分钟超时校验仍生效。请由有权限的管理员在托管控制台设置每分钟执行 select private.close_expired_impersonations_v1()。';
 begin
-  if exists(select from pg_extension where extname='pg_cron') then
-    perform cron.schedule('close-expired-impersonations-v1','* * * * *','select private.close_expired_impersonations_v1()');
+  if not exists(select from pg_extension where extname='pg_cron') or schema_id is null then
+    raise notice 'pg_cron 未安装或缺少 cron 架构，未设置模拟收尾任务。%', fallback;
+    return;
   end if;
-end $$;
+  if not has_schema_privilege(current_user,schema_id,'USAGE') then
+    raise notice '当前迁移角色无 cron 架构使用权限，未设置模拟收尾任务。%', fallback;
+    return;
+  end if;
+  scheduler := coalesce(to_regprocedure('cron.schedule(text,text,text)'),
+                        to_regprocedure('cron.schedule(name,text,text)'));
+  if scheduler is null or not has_function_privilege(current_user,scheduler,'EXECUTE') then
+    raise notice 'cron.schedule 缺失或无执行权限，未设置模拟收尾任务。%', fallback;
+    return;
+  end if;
+  perform cron.schedule('close-expired-impersonations-v1','* * * * *','select private.close_expired_impersonations_v1()');
+exception when insufficient_privilege or undefined_function then
+  raise notice 'cron.schedule 调用受限（%），未设置模拟收尾任务。%', sqlstate, fallback;
+end $schedule$;
 
 -- A restrictive policy alone cannot stop SECURITY DEFINER RPCs. Guard the
 -- actual tables as well, once per statement. Internal jobs and non-simulated
@@ -526,5 +552,11 @@ begin
     execute format('create trigger reject_impersonation_writes_v1 before insert or update or delete or truncate on %I.%I
       for each statement execute function private.reject_impersonation_writes_v1()', t.nspname, t.relname);
   end loop;
+  -- The optional scheduler must never mask a failed storage write guard.
+  if not exists(select from pg_trigger where tgrelid='storage.objects'::regclass
+    and tgname='reject_impersonation_writes_v1' and tgenabled in ('O','A')
+    and tgfoid='private.reject_impersonation_writes_v1()'::regprocedure) then
+    raise exception 'STORAGE_IMPERSONATION_GUARD_MISSING';
+  end if;
 end $$;
 commit;

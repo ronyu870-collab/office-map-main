@@ -12,6 +12,7 @@ import { z } from 'zod';
 
 export const runtime = 'nodejs';
 
+const loginRevoked = () => pitchJson({ code: 'LOGIN_REVOKED', error: '当前登录已更新，请重新登录后继续同步草稿。' }, 403);
 const denied = () => pitchJson({ error: '当前账号无法访问这份草稿。' }, 403);
 const unavailable = () => pitchJson({ error: '暂时无法同步草稿。' }, 503);
 const invalid = () => pitchJson({ error: '草稿内容无效。' }, 400);
@@ -19,7 +20,7 @@ const tooLarge = () => pitchJson({ error: '草稿内容超出同步大小。' },
 const metadata = 'draft_id,revision,updated_at';
 
 function draftFailure({ code, message }: { code?: string; message?: string }) {
-  if (message === 'LOGIN_REVOKED') return pitchJson({ error: '当前设备登录已失效，请重新登录后再同步草稿。' }, 403);
+  if (message === 'LOGIN_REVOKED' || message === 'LOGIN_REQUIRED') return loginRevoked();
   if (code === '42501') return denied();
   if (code === '22023') return invalid();
   if (code === '23505') return pitchJson({ error: '草稿已有更新，当前编辑仍已保留。', code: 'PITCH_DRAFT_CONFLICT' }, 409);
@@ -107,7 +108,7 @@ const getOwnDrafts = withPitchDraftSession(async ({ client, getUserClient, actor
   const id = draftIdSchema.optional().safeParse(query.get('id') ?? undefined);
   if (!id.success) return invalid();
   const scope = await client.rpc('pitch_v2_draft_scope', { p_actor: actor.actorId, p_session: actor.sessionId }).abortSignal(request.signal);
-  if (scope.error) return unavailable();
+  if (scope.error) return scope.error.message === 'LOGIN_REVOKED' ? loginRevoked() : unavailable();
   if (typeof scope.data !== 'string' || !scope.data || id.data && query.get('organizationId') !== scope.data) return denied();
   const organizationId = scope.data;
   const scoped = getUserClient().rpc('pitch_v2_visible_drafts')
@@ -117,7 +118,7 @@ const getOwnDrafts = withPitchDraftSession(async ({ client, getUserClient, actor
   const { data, error } = id.data
     ? await scoped.eq('draft_id', id.data).abortSignal(request.signal).maybeSingle()
     : await scoped.order('updated_at', { ascending: false }).order('draft_id').limit(maxCloudDrafts).abortSignal(request.signal);
-  if (error) return unavailable();
+  if (error) return error.message === 'LOGIN_REVOKED' ? loginRevoked() : unavailable();
   if (id.data) {
     return draftDetail(data, id.data, organizationId, sourceRevision, permissions);
   }
@@ -128,7 +129,8 @@ const getOwnDrafts = withPitchDraftSession(async ({ client, getUserClient, actor
 export const PUT = withPitchDraftSession(async ({ client, actor, request, sourceRevision, permissions }) => {
   // Only the verified login crosses the service boundary. The SQL writer
   // serializes this late autosave against start, switch, cancel and exit.
-  if (!z.uuid().safeParse(actor.sessionId).success || !evaluatePermission(permissions, 'draft_write')) return denied();
+  if (!z.uuid().safeParse(actor.sessionId).success) return loginRevoked();
+  if (!evaluatePermission(permissions, 'draft_write')) return denied();
   if (request.headers.get(draftOwnerHeader) !== actor.actorId) return denied();
   const { input, failure } = await readInput(request, draftSaveSchema, maxCloudDraftBytes);
   if (failure) return failure;
@@ -150,7 +152,7 @@ export const PUT = withPitchDraftSession(async ({ client, actor, request, source
 });
 
 export const DELETE = withPitchDraftSession(async ({ client, actor, request, permissions }) => {
-  if (!z.uuid().safeParse(actor.sessionId).success) return denied();
+  if (!z.uuid().safeParse(actor.sessionId).success) return loginRevoked();
   const owner = request.headers.get(draftOwnerHeader);
   if (!owner || !z.uuid().safeParse(owner).success || !canDeleteDraft(permissions, actor.actorId, owner)) return denied();
   const { input, failure } = await readInput(request, draftMutationSchema, 4096);

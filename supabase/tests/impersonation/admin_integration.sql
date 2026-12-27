@@ -34,7 +34,7 @@ begin
     then raise exception 'Legacy conversion over-released or failed to archive the active range exactly once'; end if;
   foreach f in array array['private.ledger_source_v1()'::regprocedure,
       'private.pitch_personal_org(uuid,uuid)'::regprocedure] loop
-    if has_function_privilege('candidate_backup',f,'EXECUTE') then raise exception 'Backup access to %',f; end if;
+    if has_function_privilege('colliers_backup',f,'EXECUTE') then raise exception 'Backup access to %',f; end if;
     foreach grantee in array array['anon','authenticated','service_role'] loop
       if not has_function_privilege(grantee,f,'EXECUTE') then raise exception 'Missing grant to % on %',grantee,f; end if;
     end loop;

@@ -65,7 +65,7 @@ test('T15 admin integration: T13 impersonation permissions, receipts and read-on
 async function preflight(socket, wasm) {
   if (wasm) return wasm.verifyBackup(verifyBackupIdentity);
   assert.match(socket, /^\/tmp\/colliers-replay-pg17-[a-zA-Z0-9]+$/);
-  const reader = new pg.Client({ host: socket, port: 5432, database: 'postgres', user: 'candidate_backup',
+  const reader = new pg.Client({ host: socket, port: 5432, database: 'postgres', user: 'colliers_backup',
     ssl: false, password: 'synthetic-only', statement_timeout: 10000 });
   try {
     await reader.connect();
@@ -173,22 +173,23 @@ async function replay(impersonation = false) {
     if (impersonation) {
       const upgrades = all.filter(name => name >= '20261215' && name < '20261227');
       apply(upgrades);
-      sql(`create role candidate_backup login inherit bypassrls;
-        grant pg_read_all_data to candidate_backup;
-        alter role candidate_backup set default_transaction_read_only=on;
-        alter role candidate_backup set search_path=pg_catalog;`);
+      sql(`create role colliers_backup login inherit bypassrls;
+        grant pg_read_all_data to colliers_backup;
+        alter role colliers_backup set default_transaction_read_only=on;
+        alter role colliers_backup set search_path=pg_catalog;`);
       // First reproduce the actual inherited privilege on the as-committed
       // historical schema. Do not seed the unrelated drift until it fails.
       await assert.rejects(preflight(socket, wasm), /BACKUP_CALLABLE_DEFINER_REJECTED/);
       console.log('Rejected historical backup privileges before the ACL upgrade');
       if (cron) {
         sql('create extension pg_cron');
-        if (sql("select has_table_privilege('candidate_backup','cron.job_run_details','DELETE')") === 't') {
+        if (sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')") === 't') {
           await assert.rejects(preflight(socket, wasm), /BACKUP_ROLE_PRIVILEGES_REJECTED/);
           console.log('Rejected inherited pg_cron DELETE before the ACL upgrade');
         }
       }
-      sql(`grant execute on function public.unified_permission_context(),
+      sql(`grant execute on function private.ledger_source_v1(), private.pitch_personal_org(uuid,uuid) to colliers_backup;
+        grant execute on function public.unified_permission_context(),
           private.resolve_unified_role_permission(text),
           private.lease_expiry_list_v2(uuid,date,integer,text,text,text,boolean,text),
           private.lease_expiry_context_list(uuid,date,integer,text,boolean,text) to public;`);
@@ -204,7 +205,7 @@ async function replay(impersonation = false) {
         // The second session migration would silently install protection on
         // tables created later in round one. Verify the first deployment too.
         sql(readFileSync('supabase/tests/impersonation/admin_integration.sql', 'utf8'));
-        if (cron) assert.equal(sql("select has_table_privilege('candidate_backup','cron.job_run_details','DELETE')"), 'f');
+        if (cron) assert.equal(sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')"), 'f');
         await preflight(socket, wasm);
         console.log('Backup identity preflight passed, round ' + round);
         console.log('Admin migration round ' + round + ': ' + changes.length + '/9');
