@@ -226,8 +226,8 @@ begin
   loop
     perform private.sync_quarterly_owner_pm_to_master_v1(
       'stock', (v_row->>'building_id')::uuid,
-      case when v_row->'owner_from_master' is distinct from 'true'::jsonb then v_row->>'owner' end,
-      case when v_row->'property_management_from_master' is distinct from 'true'::jsonb then v_row->>'property_management' end,
+      case when v_row->'owner_edited' = 'true'::jsonb then v_row->>'owner' end,
+      case when v_row->'property_management_edited' = 'true'::jsonb then v_row->>'property_management' end,
       auth.uid()
     );
   end loop;
@@ -290,7 +290,10 @@ begin
     order by value->>'future_supply_id'
   loop
     perform private.sync_quarterly_owner_pm_to_master_v1(
-      'future', (v_row->>'future_supply_id')::uuid, v_row->>'owner', v_row->>'property_management', auth.uid()
+      'future', (v_row->>'future_supply_id')::uuid,
+      case when v_row->'owner_edited' = 'true'::jsonb then v_row->>'owner' end,
+      case when v_row->'property_management_edited' = 'true'::jsonb then v_row->>'property_management' end,
+      auth.uid()
     );
   end loop;
 
@@ -310,7 +313,7 @@ declare
  actor_name text:=coalesce(nullif(actor.chinese_name,''),nullif(actor.full_name,''),actor.user_id::text);
  payload jsonb:=jsonb_build_array(p_year,p_quarter,p_tab,p_regular_rows,p_future_rows,p_reason);
  prior private.quarterly_override_requests;
- v_master_area numeric;
+ v_master_area numeric; master_defaults jsonb;
  v_kind integer; v_rows jsonb; v_id_key text; v_row jsonb; v_field text; v_number numeric; v_value text;
  entity uuid; title text; assigned uuid; assigned_name text; changed jsonb; master_synced jsonb; previous jsonb; saved jsonb;
  stamp timestamptz; receipt jsonb; item public.quarterly_submissions;
@@ -387,7 +390,8 @@ begin
      end if;
      entity:=(v_row->>v_id_key)::uuid;
      if v_kind=0 then
-       select name,leasable_area into title,v_master_area from public.buildings where id=entity and is_active and tracking_scope='tracked'
+       select name,leasable_area,jsonb_build_object('owner',owner,'property_management',property_management)
+         into title,v_master_area,master_defaults from public.buildings where id=entity and is_active and tracking_scope='tracked'
          and project_type='stock' and quarterly_reporting_enabled
          and private.quarterly_category_for_grade(grade)=p_tab for no key update;
        if not found then raise exception 'invalid_stock' using errcode='22023'; end if;
@@ -399,7 +403,8 @@ begin
        select to_jsonb(s) into previous from public.quarterly_submissions s
          where building_id=entity and record_year=p_year and record_quarter=p_quarter order by created_at desc,id desc limit 1;
      else
-       select name into title from public.future_supplies where id=entity and is_entered_market is not true
+       select name,jsonb_build_object('owner',owner,'property_management',property_management)
+         into title,master_defaults from public.future_supplies where id=entity and is_entered_market is not true
          and quarterly_reporting_enabled
          and private.quarterly_category_for_grade(grade)=p_tab for no key update;
        if not found then raise exception 'invalid_future' using errcode='22023'; end if;
@@ -414,8 +419,10 @@ begin
      end if;
      if v_row ? 'expected_id' and previous->>'id' is distinct from v_row->>'expected_id' then
        raise exception 'quarterly_override_conflict' using errcode='22023'; end if;
+     -- First submission snapshots the locked defaults. Only keys supplied
+     -- in v_row below can propagate back to the master.
      item:=jsonb_populate_record(null::public.quarterly_submissions,
-       (coalesce(previous,'{}')||v_row)-array['id','user_id','owner_user_id','actual_operator_id','record_year','record_quarter','created_at','updated_at','building_id']);
+       (coalesce(previous,master_defaults)||v_row)-array['id','user_id','owner_user_id','actual_operator_id','record_year','record_quarter','created_at','updated_at','building_id']);
      -- Sparse overrides inherit omitted fields. Validate the actual area
      -- being saved, including an inherited stale area or an explicit null.
      if v_kind=0 and v_master_area > 0 and item.total_area is distinct from v_master_area then

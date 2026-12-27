@@ -1,3 +1,5 @@
+import { deriveVacancyPercentFromArea } from '@/src/lib/quarterly';
+import { validArea, formatArea } from '@/src/app/update/quarterlyArea';
 import { supabase } from '@/src/services/supabaseClient';
 import { adminSubmission } from '@/src/services/adminSubmission';
 import type { SubmissionReceipt } from '@/src/app/update/quarterlySubmissionAttempt';
@@ -19,6 +21,7 @@ export interface BuildingVersionHistoryBundle {
   entityId: string;
   projectName: string;
   tab: RestoreTab;
+  masterArea: number;
   versions: VersionSubmissionRow[];
 }
 
@@ -35,7 +38,7 @@ const FIELD_SPECS: readonly {
   { field: 'rent_free_period', label: '免租期', numeric: true, unit: ' 月', decimals: 1 },
   { field: 'net_effective_rent', label: '净有效租金', numeric: true, unit: ' 元/㎡/月', decimals: 1 },
   { field: 'vacant_area', label: '空置面积', numeric: true, unit: ' ㎡', decimals: 0 },
-  { field: 'vacancy_rate', label: '空置率', numeric: true, unit: '%', decimals: 1 },
+  { field: 'vacancy_rate', label: '空置率', numeric: true, unit: '%', decimals: 2 },
   { field: 'total_area', label: '总面积', numeric: true, unit: ' ㎡', decimals: 0 },
   { field: 'owner', label: '业主', numeric: false },
   { field: 'property_management', label: '物业公司', numeric: false },
@@ -51,6 +54,7 @@ function formatFieldValue(raw: unknown, spec: (typeof FIELD_SPECS)[number]): str
   if (spec.numeric) {
     const num = finite(raw);
     if (num === null) return '空';
+    if (spec.field === 'total_area' && num > 0) return formatArea(num) + ' ㎡';
     const text = spec.decimals === 0
       ? Math.round(num).toLocaleString('zh-CN')
       : Number(num.toFixed(spec.decimals ?? 2)).toString();
@@ -113,13 +117,32 @@ export function computeLatestRowIds(
   return new Set([...bestByEntity.values()].map(v => v.id));
 }
 
+export function previewRestore(kind: VersionEntityKind, target: VersionSubmissionRow, masterArea: number) {
+  const historical = finite(target.total_area);
+  const total = validArea(masterArea) || validArea(historical);
+  if (kind === 'future' || !total) return { row: target, error: '' };
+  const vacant = finite(target.vacant_area);
+  if (vacant !== null && (vacant < 0 || vacant > total)) {
+    const limit = masterArea > 0 ? '主档面积' : '历史总面积';
+    const error = vacant < 0 ? '历史空置面积为负数，无法恢复。'
+      : `历史空置面积 ${formatArea(vacant)} ㎡ 超过${limit} ${formatArea(total)} ㎡，无法恢复。`;
+    return { row: target, error };
+  }
+  const rate = vacant !== null ? Number(deriveVacancyPercentFromArea(vacant, total).toFixed(2))
+    : total === historical ? finite(target.vacancy_rate) : null;
+  return { row: { ...target, total_area: total, vacancy_rate: rate }, error: '' };
+}
+
 export function buildRestoreOverrideRow(
   kind: VersionEntityKind,
   entityId: string,
   targetVersion: VersionSubmissionRow,
   currentLatestId: string | number,
+  masterArea = 0,
 ): Record<string, unknown> {
-  const t = targetVersion as unknown as Record<string, unknown>;
+  const { row, error } = previewRestore(kind, targetVersion, masterArea);
+  if (error) throw new Error(error);
+  const t = row as unknown as Record<string, unknown>;
   const numOrNull = (val: unknown) => {
     const n = finite(val);
     return n === null ? null : n;
@@ -162,7 +185,7 @@ export async function loadBuildingVersionHistory(
   const idColumn = kind === 'future' ? 'future_supply_id' : 'building_id';
 
   const [projectRes, versionsRes] = await Promise.all([
-    supabase.from(projectTable).select('id, name, grade').eq('id', entityId).maybeSingle(),
+    supabase.from(projectTable).select(kind === 'stock' ? 'id, name, grade, leasable_area' : 'id, name, grade').eq('id', entityId).maybeSingle(),
     supabase
       .from(submissionTable)
       .select('*')
@@ -177,7 +200,7 @@ export async function loadBuildingVersionHistory(
   if (projectRes.error) throw new Error(`读取项目信息失败：${projectRes.error.message}`);
   if (versionsRes.error) throw new Error(`读取历史版本失败：${versionsRes.error.message}`);
 
-  const project = projectRes.data as { id: string; name?: string | null; grade?: string | null } | null;
+  const project = projectRes.data as { id: string; name?: string | null; grade?: string | null; leasable_area?: unknown } | null;
   if (!project) throw new Error('未找到该项目，可能已被停用或删除。');
 
   return {
@@ -185,6 +208,7 @@ export async function loadBuildingVersionHistory(
     entityId,
     projectName: project.name?.trim() || fallbackName || entityId,
     tab: restoreTabForGrade(project.grade),
+    masterArea: kind === 'stock' ? validArea(project.leasable_area) : 0,
     versions: (versionsRes.data ?? []) as VersionSubmissionRow[],
   };
 }
@@ -195,12 +219,17 @@ export async function commitRestoreVersion(options: {
   tab: RestoreTab;
   period: Period;
   targetRow: VersionSubmissionRow;
-  latestRowId: string | number;
+  latest: VersionSubmissionRow;
+  masterArea: number;
   reason: string;
   actorId?: string;
 }): Promise<SubmissionReceipt> {
-  const { kind, entityId, tab, period, targetRow, latestRowId, reason, actorId } = options;
-  const rowPayload = buildRestoreOverrideRow(kind, entityId, targetRow, latestRowId);
+  const { kind, entityId, tab, period, targetRow, latest, masterArea, reason, actorId } = options;
+  const rowPayload = buildRestoreOverrideRow(kind, entityId, targetRow, latest.id, masterArea);
+  // Unchanged historical labels are not part of the confirmed diff.
+  for (const field of ['owner', 'property_management'] as const) {
+    if (rawValuesEqual(latest[field], targetRow[field], false)) delete rowPayload[field];
+  }
   const requestId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()

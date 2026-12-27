@@ -9,8 +9,35 @@ import {
   analyzeQuarterlyWorkbookImport,
   commitQuarterlyImport,
   type ImportCandidateRow,
+  type ImportTab,
   type QuarterlyImportAnalysis,
 } from './importQuarterlyWorkbook';
+
+const tabNames = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
+type SavedTab = { tab: ImportTab; count: number; keys: string[] };
+
+function readProgress(key: string | null): SavedTab[] {
+  if (!key) return [];
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    return Array.isArray(saved) && saved.every(item => item && Object.hasOwn(tabNames, item.tab)
+      && Number.isInteger(item.count) && Array.isArray(item.keys)) ? saved : [];
+  } catch { return []; }
+}
+
+function saveProgress(key: string | null, saved: SavedTab[]) {
+  if (!key) return;
+  try {
+    if (saved.length) sessionStorage.setItem(key, JSON.stringify(saved));
+    else sessionStorage.removeItem(key);
+  } catch { /* The open dialog still retains each receipt in memory. */ }
+}
+
+function remaining(result: QuarterlyImportAnalysis, saved: SavedTab[]) {
+  const tabs = new Set(saved.map(item => item.tab));
+  const keys = new Set(saved.flatMap(item => item.keys));
+  return { ...result, candidates: result.candidates.filter(row => !tabs.has(row.tab) && !keys.has(row.key)) };
+}
 
 interface Props {
   openPeriod: Period | null;
@@ -30,6 +57,9 @@ export function QuarterlyImportControl({
   const config = useSystemConfig();
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
+  const source = React.useRef<{ file: File; key: string | null } | null>(null);
+  const [saved, setSaved] = React.useState<SavedTab[]>([]);
+  const [retrying, setRetrying] = React.useState(false);
   const [parsing, setParsing] = React.useState(false);
   const [parseError, setParseError] = React.useState('');
   const [analysis, setAnalysis] = React.useState<QuarterlyImportAnalysis | null>(null);
@@ -42,14 +72,21 @@ export function QuarterlyImportControl({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !openPeriod) return;
+    if (!file || !openPeriod || committing || parsing) return;
 
     setParseError('');
     setCommitError('');
     setNotice('');
     setParsing(true);
     try {
-      const result = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
+      const analyzed = await analyzeQuarterlyWorkbookImport(file, openPeriod, config);
+      const key = analyzed.workbookId
+        ? `quarterly-import:${actorId ?? ''}:${openPeriod.year}:${openPeriod.quarter}:${analyzed.workbookId}` : null;
+      source.current = { file, key };
+      const completed = readProgress(key);
+      setSaved(completed);
+      setRetrying(completed.length > 0);
+      const result = remaining(analyzed, completed);
       setAnalysis(result);
       setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected).map(c => c.key)));
       setReason('Excel 总表批量导入');
@@ -71,7 +108,8 @@ export function QuarterlyImportControl({
   };
 
   const handleClose = () => {
-    if (committing) return;
+    if (committing || parsing) return;
+    source.current = null;
     setAnalysis(null);
     setCommitError('');
   };
@@ -81,17 +119,55 @@ export function QuarterlyImportControl({
     [analysis, selectedKeys],
   );
 
+  const refreshPending = async () => {
+    if (!analysis || !source.current || committing || parsing) return;
+    setParsing(true);
+    try {
+      const fresh = await analyzeQuarterlyWorkbookImport(source.current.file, analysis.period, config);
+      const previous = new Map(analysis.candidates.map(row => [row.key, row]));
+      const result = remaining(fresh, saved);
+      // Re-reading the master cannot turn a previously untouched default into an edit.
+      result.candidates = result.candidates.flatMap(row => {
+        const prior = previous.get(row.key);
+        if (!prior) return [];
+        const diffs = row.diffs.filter(diff => !['owner', 'property_management'].includes(diff.field)
+          || prior.diffs.some(old => old.field === diff.field));
+        return diffs.length ? [{ ...row, diffs }] : [];
+      });
+      setAnalysis(result);
+      setSelectedKeys(new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key)));
+      setCommitError('');
+    } catch (err) {
+      setCommitError(err instanceof Error ? err.message : '暂时无法刷新，请重试。');
+    } finally {
+      setParsing(false);
+    }
+  };
+
   const handleCommit = async () => {
-    if (!analysis || selectedRows.length === 0 || committing) return;
+    if (!analysis || selectedRows.length === 0 || committing || parsing) return;
     setCommitting(true);
     setCommitError('');
+    const completed = [...saved];
+    const key = source.current?.key ?? null;
     try {
-      const { savedCount } = await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId);
+      await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows) => {
+        completed.push({ tab, count: rows.length, keys: rows.map(row => row.key) });
+        saveProgress(key, completed);
+        setSaved([...completed]);
+        setAnalysis(remaining(analysis, completed));
+        onCommitted?.(completed.reduce((sum, item) => sum + item.count, 0));
+      });
+      saveProgress(key, []);
+      source.current = null;
       setAnalysis(null);
-      setNotice(`已导入更新 ${savedCount} 个项目的数据。`);
-      onCommitted?.(savedCount);
+      setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
     } catch (err) {
-      setCommitError(err instanceof Error ? err.message : '导入提交未确认，请刷新核对。');
+      setRetrying(true);
+      const pending = selectedRows.filter(row => !completed.some(item => item.tab === row.tab));
+      const failed = (['GradeA', 'GradeB', 'BP'] as const).find(tab => pending.some(row => row.tab === tab));
+      const message = err instanceof Error ? err.message : '导入提交未确认，请刷新核对。';
+      setCommitError(failed ? `${tabNames[failed]}导入未完成，待重试。${message}` : message);
     } finally {
       setCommitting(false);
     }
@@ -176,6 +252,19 @@ export function QuarterlyImportControl({
       >
         {analysis ? (
           <div className="space-y-4 text-sm">
+            {saved.length > 0 && (
+              <p role="status" className="font-medium text-emerald-800">
+                已导入 {saved.map(item => `${tabNames[item.tab]}（${item.count} 项）`).join('、')}
+              </p>
+            )}
+            {retrying && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>待导入 {[...new Set(analysis.candidates.map(row => tabNames[row.tab]))].join('、') || '无'}</span>
+                <Button size="sm" variant="secondary" disabled={committing || parsing} onClick={() => void refreshPending()}>
+                  {parsing ? '正在刷新…' : '刷新并重新分析'}
+                </Button>
+              </div>
+            )}
             {/* Summary strip */}
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
               <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
@@ -210,7 +299,7 @@ export function QuarterlyImportControl({
               <div className="rounded-lg border border-slate-200 bg-white px-4 py-8 text-center text-slate-600">
                 <p className="font-medium text-slate-800">未检测到任何字段改动</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  这份表格中的可编辑字段与系统当前数据完全一致，无需写入。
+                  {retrying ? '剩余项目没有需要导入的改动。' : '这份表格中的可编辑字段与系统当前数据完全一致，无需写入。'}
                 </p>
               </div>
             ) : (
@@ -236,7 +325,7 @@ export function QuarterlyImportControl({
                           <input
                             type="checkbox"
                             checked={checked}
-                            disabled={hasErrors}
+                            disabled={hasErrors || committing || parsing}
                             onChange={() => toggleRow(row)}
                             className="mt-1 h-4 w-4 rounded border-slate-300 text-[#003e7e]"
                           />
@@ -254,7 +343,7 @@ export function QuarterlyImportControl({
                               {row.conflict ? (
                                 <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-900">
                                   <AlertTriangle size={12} aria-hidden="true" />
-                                  导出后线上有新提交（勾选即覆盖）
+                                  导出后有新提交（勾选即覆盖）
                                 </span>
                               ) : null}
                             </div>
@@ -311,6 +400,7 @@ export function QuarterlyImportControl({
                   本次导入说明（记入操作留痕）
                   <input
                     type="text"
+                    disabled={committing || parsing}
                     value={reason}
                     onChange={e => setReason(e.target.value)}
                     placeholder="如：Excel 总表核查修订"
@@ -327,20 +417,20 @@ export function QuarterlyImportControl({
             ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
-              <span className="text-xs text-slate-500">
-                已勾选 <strong className="text-slate-900">{selectedRows.length}</strong> / {analysis.candidates.length} 项准备入库
+              <span className="text-xs text-slate-600">
+                已勾选 <strong className="text-slate-900">{selectedRows.length}</strong> / {analysis.candidates.length} 项
               </span>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="secondary" disabled={committing} onClick={handleClose}>
+                <Button size="sm" variant="secondary" disabled={committing || parsing} onClick={handleClose}>
                   取消
                 </Button>
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={committing || selectedRows.length === 0}
+                  disabled={committing || parsing || selectedRows.length === 0}
                   onClick={() => void handleCommit()}
                 >
-                  {committing ? '正在写入…' : `确认导入（${selectedRows.length} 项）`}
+                  {committing ? '正在写入…' : `${retrying ? '重试导入' : '确认导入'}（${selectedRows.length} 项）`}
                 </Button>
               </div>
             </div>

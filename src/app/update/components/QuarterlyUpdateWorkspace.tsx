@@ -56,6 +56,10 @@ import { QuarterlySubmissionAttempt, type QuarterlyBatch, type SubmissionReceipt
 import { assessSubmissionPeriodLag, formatShanghaiDateTime } from '../quarterlyPeriodStatus';
 
 
+function hasDraftContent(row: QuarterlyDraftRow) {
+  return Object.entries(row).some(([field, value]) => !field.startsWith('__') && value !== '' && value != null);
+}
+
 const TAB_LABELS = {
   GradeA: '甲级',
   GradeB: '乙级',
@@ -852,9 +856,11 @@ export function QuarterlyUpdateWorkspace() {
     } finally { tabSwitchLock.current = false; }
   };
 
-  const updateRegularField = (buildingId: string, field: string, value: string) => {
+  const updateRegularField = (building: typeof filteredBuildings[number], field: string, value: string) => {
     if (readOnly || submissionLock.current) return;
-    draftStore.edit('regular', buildingId, field, value);
+    const fallback = field === 'qOwner' ? getVal(building, ['业主', 'Landlord'])
+      : field === 'qPropMan' ? getVal(building, ['物业', '物业公司', 'Property Management']) : '';
+    draftStore.edit('regular', building.id, field, value, undefined, String(fallback || ''));
     setCompletionNotice(null);
   };
   const updateFutureField = (futureSupplyId: string, legacyAssignmentId: string, field: string, value: string) => {
@@ -944,7 +950,10 @@ export function QuarterlyUpdateWorkspace() {
     const rows = legacyReference.payload[kind];
     const row = rows[building.id] ?? (building._isFutureSupply ? rows[building._assignmentId] : undefined);
     if (!row) return [];
-    historicalPayload[kind][building.id] = row;
+    const restored = { ...row };
+    delete restored.__ownerBeforeEdit;
+    delete restored.__pmBeforeEdit;
+    historicalPayload[kind][building.id] = restored;
     return [{ building, row }];
   }) : [];
   const mobileSelectionScope = JSON.stringify([mobileScope, targetKey]);
@@ -983,7 +992,7 @@ export function QuarterlyUpdateWorkspace() {
     ? [] : getQuarterlyRowIssues(rowState(building), totalAreaFor(building));
 
   const filledDraftCount = filteredBuildings.filter((building) =>
-    Object.values(rowState(building)).some((value) => value !== '' && value !== null && value !== undefined),
+    hasDraftContent(rowState(building)),
   ).length;
   const submittedCount = categoryFormalRows.length;
   const exceptionCount = filteredBuildings.filter((building: any) => rowIssuesFor(building).length > 0).length;
@@ -1090,15 +1099,13 @@ export function QuarterlyUpdateWorkspace() {
     const snapshot = draftStore.getSnapshot().payload;
     for (const building of filteredBuildings) {
       const draft = building._isFutureSupply ? snapshot.future[building.id] || snapshot.future[building._assignmentId] || {} : snapshot.regular[building.id] || {};
-      if (!Object.values(draft).some((value) => value !== '' && value !== null && value !== undefined)) continue;
+      if (!hasDraftContent(draft)) continue;
       const displayedDraft = building._isFutureSupply ? draft : { ...draft, qOwner: draft.qOwner ?? String(getVal(building, ['业主', 'Landlord']) || ''), qPropMan: draft.qPropMan ?? String(getVal(building, ['物业', '物业公司', 'Property Management']) || '') };
       const payload = buildQuarterlySubmissionPayload(displayedDraft, { userId: currentUser.id, userName: matchName, year: submitYear, quarter: submitQuarter, totalArea: totalAreaFor(building) });
-      // Keep displayed defaults in the submission snapshot without treating
-      // them as instructions to overwrite a newer master record.
-      if (!building._isFutureSupply) {
-        if (draft.qOwner == null && payload.owner) Object.assign(payload, { owner_from_master: true });
-        if (draft.qPropMan == null && payload.property_management) Object.assign(payload, { property_management_from_master: true });
-      }
+      Object.assign(payload, {
+        owner_edited: draft.__ownerBeforeEdit != null,
+        property_management_edited: draft.__pmBeforeEdit != null,
+      });
       const override = categoryFormalRows.find(r => r.submission_source === 'admin_override' && (building._isFutureSupply ? r.future_supply_id : r.building_id) === building.id);
       if (override) {
         const acknowledged = snapshot.acknowledgedOverrideIds?.[building.id];
@@ -1151,12 +1158,19 @@ export function QuarterlyUpdateWorkspace() {
       // Verify before persisting a new request. A lost receipt must keep its
       // original idempotency key and frozen payload.
       if (batch && !await verifyMasterAreas(batch.p_regular_rows)) return;
+      let submitted = batch ?? attemptState.attempt.getPendingBatch();
       const { receipt, reused } = await attemptState.attempt.submitWithOutcome(batch, async (pendingBatch, requestId) => {
+        // A second window may have left a different request pending.
+        submitted = pendingBatch;
         sentRows = pendingBatch.p_regular_rows;
         const { data, error } = await supabase.rpc('submit_quarterly_batch_v2', { ...pendingBatch, p_request_id: requestId });
         if (error) throw error;
         return (Array.isArray(data) ? data[0] : data) as SubmissionReceipt;
       });
+      if (submitted) {
+        draftStore.acknowledgeMasterEdits('regular', submitted.p_regular_rows);
+        draftStore.acknowledgeMasterEdits('future', submitted.p_future_rows);
+      }
       const total = receipt.regular_count + receipt.future_count;
       logAction(currentUser.email, 'SUBMIT_QUARTERLY_DATA', {
         count: total,
@@ -1402,7 +1416,7 @@ export function QuarterlyUpdateWorkspace() {
             value={String(rowState(notedBuilding)[cellNoteKey(note.field)] ?? '')} onChange={event => {
               if (readOnly) return;
               if (notedBuilding._isFutureSupply) updateFutureField(notedBuilding.id, notedBuilding._assignmentId, cellNoteKey(note.field), event.target.value);
-              else updateRegularField(notedBuilding.id, cellNoteKey(note.field), event.target.value);
+              else updateRegularField(notedBuilding, cellNoteKey(note.field), event.target.value);
             }} /></label>
         </div>
       </Dialog>}
@@ -1634,7 +1648,7 @@ export function QuarterlyUpdateWorkspace() {
                   const name = isFuture ? building.name : getVal(building, ['写字楼名称', 'Project Name CN', 'name']) || '-';
                   const submarket = isFuture ? building.submarket || '-' : getVal(building, ['子市场', 'SUBMARKET']) || '-';
                   const presentation = quarterlyPresentation(draft, totalArea, building._referenceData, isFuture);
-                  const change = (field: string, value: string) => isFuture ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building.id, field, value);
+                  const change = (field: string, value: string) => isFuture ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building, field, value);
                   const defaultOwner = isFuture ? '' : String(getVal(building, ['业主', 'Landlord']) || '');
                   const defaultPm = isFuture ? '' : String(getVal(building, ['物业', '物业公司', 'Property Management']) || '');
 
@@ -1699,7 +1713,7 @@ export function QuarterlyUpdateWorkspace() {
               const totalArea = totalAreaFor(building);
               const issues = rowIssuesFor(building);
               const issueFor = (field: string) => issues.find((issue) => issue.field === field && issue.severity === 'error') ?? issues.find((issue) => issue.field === field);
-              const change = (field: string, value: string) => building._isFutureSupply ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building.id, field, value);
+              const change = (field: string, value: string) => building._isFutureSupply ? updateFutureField(building.id, building._assignmentId, field, value) : updateRegularField(building, field, value);
               const name = building._isFutureSupply ? building.name : getVal(building, ['写字楼名称', 'name']) || '-';
               const reference = building._referenceData;
               const presentation = quarterlyPresentation(draft, totalArea, reference, building._isFutureSupply === true);

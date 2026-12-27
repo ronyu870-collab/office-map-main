@@ -203,6 +203,23 @@ describe('AdminQuarterlyEditor workbench', () => {
     ]);
   });
 
+  it.each([false, true])('首次代填只发送手改的业主物业，修改物业 %s', async editPm => {
+    mockState.stockFormal = [];
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.change(await screen.findByLabelText('国贸一期 报价'), { target: { value: '450' } });
+    fireEvent.click(screen.getByRole('button', { name: '国贸一期 业主与物业' }));
+    expect(screen.getByLabelText('国贸一期 业主')).toHaveValue('业主甲');
+    if (editPm) fireEvent.change(screen.getByLabelText('国贸一期 物业公司'), { target: { value: '手改物业' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledTimes(1));
+    const row = mockState.submitMock.mock.calls[0][1].p_regular_rows[0];
+    expect(row).toMatchObject({ expected_id: null, asking_rent: 450 });
+    expect(row).not.toHaveProperty('owner');
+    if (editPm) expect(row.property_management).toBe('手改物业');
+    else expect(row).not.toHaveProperty('property_management');
+  });
+
   it('跨分类提交遇到面积拒绝，只保留未成功分类，重试换新请求', async () => {
     mockState.submitMock.mockResolvedValueOnce({ regular_count: 1, future_count: 0 })
       .mockRejectedValueOnce({ code: '22023', message: 'quarterly_master_area_changed' });

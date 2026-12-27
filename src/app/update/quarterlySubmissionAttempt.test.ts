@@ -104,6 +104,21 @@ describe('QuarterlySubmissionAttempt durable idempotency', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('clearing acknowledged master edits reuses the receipt, changing the quote submits again', async () => {
+    const { storage } = memoryStorage();
+    const send = vi.fn().mockResolvedValue(receipt);
+    const attempt = new QuarterlySubmissionAttempt(identity, storage);
+    const edited = batch();
+    Object.assign(edited.p_regular_rows[0], { owner: '新业主', owner_edited: true });
+    await attempt.submit(edited, send);
+    edited.p_regular_rows[0].owner_edited = false;
+    expect((await attempt.submitWithOutcome(edited, send)).reused).toBe(true);
+    edited.p_regular_rows[0].asking_rent = 101;
+    expect((await attempt.submitWithOutcome(edited, send)).reused).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][0].p_regular_rows[0].owner_edited).toBe(true);
+  });
+
   it('finishes the unresolved old batch before allowing new edits as a new request', async () => {
     const { storage } = memoryStorage(); const send = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(receipt);
     const attempt = new QuarterlySubmissionAttempt(identity, storage);

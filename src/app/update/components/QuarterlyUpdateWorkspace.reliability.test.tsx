@@ -132,9 +132,9 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     beforeEach(() => {
       state.buildings = [{ ...original[0], total_area: 100000 }, ...original.slice(1)];
       state.metrics[0].total_area = 120000;
-      state.rpc.mockImplementation(async (name: string) => name === 'submit_quarterly_batch_v2'
+      state.rpc.mockImplementation(async (name: string, args: Record<string, unknown>) => name === 'submit_quarterly_batch_v2'
         ? { data: [{ regular_count: 1, future_count: 0, submitted_at: '2026-12-25T06:52:00Z' }], error: null }
-        : { data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }], error: null });
+        : { data: [{ revision: Number(args.p_expected_revision ?? 0) + 1, updated_at: '2026-12-25T06:50:00Z' }], error: null });
     });
     afterEach(() => { state.buildings = original; state.latestArea = undefined; });
     const submissions = () => state.rpc.mock.calls.filter(([name]) => name === 'submit_quarterly_batch_v2');
@@ -218,9 +218,50 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       await submitVacancy();
       await screen.findByText('提交成功');
       expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({
-        owner: '旧业主', owner_from_master: true,
-        property_management: '旧物业', property_management_from_master: true,
+        owner: '旧业主', owner_edited: false,
+        property_management: '旧物业', property_management_edited: false,
       });
+    });
+
+    it.each(['同步管理员新版', '载入已提交数据'])('%s 后只改报价，历史业主物业只用于回显', async action => {
+      Object.assign(state.buildings[0], { owner: '新业主', property_management: '新物业' });
+      state.formal = [{ id: 'new', building_id: 'synthetic-a', owner: '旧业主', property_management: '旧物业',
+        asking_rent: 410, created_at: '2026-12-10T00:00:00Z', submission_source: action === '同步管理员新版' ? 'admin_override' : 'self' }];
+      if (action === '同步管理员新版') state.draftRead.mockResolvedValue(draft('321'));
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      render(<QuarterlyUpdateWorkspace />);
+      fireEvent.click(await screen.findByRole('button', { name: action }));
+      expect(document.querySelector('[data-quarterly-field="qOwner"]')).toHaveValue('旧业主');
+      expect(document.querySelector('[data-quarterly-field="qPropMan"]')).toHaveValue('旧物业');
+      fireEvent.change(quoteInputs()[0], { target: { value: '420' } });
+      fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+      fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+      await screen.findByText('提交成功');
+      expect(submissions()[0][1].p_regular_rows[0]).toMatchObject({
+        asking_rent: 420, owner: '旧业主', property_management: '旧物业', owner_edited: false, property_management_edited: false,
+        ...(action === '同步管理员新版' ? { seen_override_id: 'new' } : {}),
+      });
+    });
+
+    it('只同步实际改过的字段，改回原值或成功后再次修改报价不重复同步', async () => {
+      Object.assign(state.buildings[0], { owner: '甲', property_management: '乙' });
+      render(<QuarterlyUpdateWorkspace />);
+      await ready();
+      const change = (field: string, value: string) => fireEvent.change(document.querySelector(`[data-quarterly-field="${field}"]`)!, { target: { value } });
+      change('qOwner', '新业主');
+      change('qPropMan', '临时');
+      change('qPropMan', '');
+      change('qPropMan', '乙');
+      for (const quote of ['420', '430']) {
+        change('qQuote', quote);
+        fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
+        fireEvent.click(await screen.findByRole('button', { name: '提交已填数据' }));
+        await screen.findByText('提交成功');
+      }
+      expect(submissions().map(call => call[1].p_regular_rows[0])).toMatchObject([
+        { owner: '新业主', owner_edited: true, property_management_edited: false },
+        { owner: '新业主', owner_edited: false, property_management_edited: false },
+      ]);
     });
 
     it('按主档提交，复核只查本次有内容的楼宇', async () => {
@@ -642,7 +683,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     fireEvent.click(screen.getByRole('button', { name: '提交当前分类' }));
     await screen.findByText('提交成功');
     const submission = state.rpc.mock.calls.find(([name]) => name === 'submit_quarterly_batch_v2')?.[1];
-    expect(submission.p_regular_rows).toEqual([expect.objectContaining({ asking_rent: 0, management_fee: 0, face_rent: 0, rent_free_period: 0, vacant_area: 0, owner: 'Synthetic Owner', property_management: 'Synthetic Manager' })]);
+    expect(submission.p_regular_rows).toEqual([expect.objectContaining({ asking_rent: 0, management_fee: 0, face_rent: 0, rent_free_period: 0, vacant_area: 0, owner: 'Synthetic Owner', property_management: 'Synthetic Manager', owner_edited: true, property_management_edited: true })]);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 

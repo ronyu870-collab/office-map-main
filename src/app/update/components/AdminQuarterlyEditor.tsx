@@ -751,6 +751,8 @@ export function AdminQuarterlyEditor({ year, quarter, actorId, target, returnTo,
       // and its rate together, even when vacant area was left untouched.
       if (r.correctArea && (field === 'total_area' || field === 'vacancy_rate')) return true
       if (areaOnly) return false
+      if (field === 'owner') return Boolean(edits[r.key]?.qOwner)
+      if (field === 'property_management') return Boolean(edits[r.key]?.qPropMan)
       if (!r.prior || value !== original[field as keyof typeof original]) return true
       if (value == null) return false
       if (field === 'total_area') return Number(r.prior.total_area) !== value

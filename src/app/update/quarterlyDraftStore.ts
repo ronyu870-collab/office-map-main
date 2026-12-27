@@ -156,9 +156,36 @@ export class QuarterlyDraftStore {
       return false;
     }
   }
-  edit(kind: 'regular' | 'future', id: string, field: string, value: string, legacyId?: string) {
-    this.editCells([{ kind, id, field, value, legacyId }]);
+  edit(kind: 'regular' | 'future', id: string, field: string, value: string, legacyId?: string, displayedDefault = '') {
+    const cell = { kind, id, field, value, legacyId };
+    if (field !== 'qOwner' && field !== 'qPropMan') return this.editCells([cell]);
+
+    // Only interactive edits capture a baseline. A formal replacement or
+    // an older draft without one must never request a master write.
+    const rows = this.snapshot.payload[kind];
+    const draft = rows[id] ?? (legacyId ? rows[legacyId] : undefined);
+    const marker = field === 'qOwner' ? '__ownerBeforeEdit' : '__pmBeforeEdit';
+    const initial = String(draft?.[marker] ?? draft?.[field] ?? displayedDefault);
+    this.editCells([cell, { kind, id, field: marker, value: value.trim() === initial.trim() ? undefined : initial }]);
   }
+
+  acknowledgeMasterEdits(kind: 'regular' | 'future', rows: Record<string, unknown>[]) {
+    // A newer edit made while the receipt was pending must survive.
+    const cells = rows.flatMap(row => {
+      const id = String(kind === 'regular' ? row.building_id : row.future_supply_id);
+      const draft = this.snapshot.payload[kind][id];
+      const cleared: string[] = [];
+      if (row.owner_edited && draft?.__ownerBeforeEdit != null && (draft.qOwner || null) === row.owner) {
+        cleared.push('__ownerBeforeEdit');
+      }
+      if (row.property_management_edited && draft?.__pmBeforeEdit != null && (draft.qPropMan || null) === row.property_management) {
+        cleared.push('__pmBeforeEdit');
+      }
+      return cleared.map(field => ({ kind, id, field, value: undefined }));
+    });
+    this.editCells(cells);
+  }
+
   editCells(cells: ReadonlyArray<{ kind: 'regular' | 'future'; id: string; field: string; value: QuarterlyDraftRow[string]; legacyId?: string }>) {
     if (this.snapshot.quarantined || !cells.length) return;
     const next = { ...this.snapshot.payload, regular: { ...this.snapshot.payload.regular }, future: { ...this.snapshot.payload.future } };

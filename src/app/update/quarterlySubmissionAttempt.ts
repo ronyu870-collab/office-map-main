@@ -74,8 +74,17 @@ export class QuarterlySubmissionAttempt {
       this.refreshPending();
       // A recovery click may race with another tab confirming the same request.
       if (!batch && pendingId && this.attempt?.requestId === pendingId && this.attempt.receipt) return { receipt: this.attempt.receipt, reused: false };
-      const sameBatch = this.attempt && JSON.stringify(this.attempt.batch) === JSON.stringify(batch);
-      if (sameBatch && this.attempt?.receipt) return { receipt: this.attempt.receipt, reused: true };
+      if (batch && this.attempt?.receipt) {
+        // Acknowledging master edits clears only their intent flags. Compare
+        // against that state too, without changing the frozen retry payload.
+        const confirmed = this.attempt.batch;
+        const incoming = JSON.stringify(batch);
+        const acknowledged = JSON.stringify(confirmed, (key, value) =>
+          key === 'owner_edited' || key === 'property_management_edited' ? false : value);
+        if (incoming === acknowledged || incoming === JSON.stringify(confirmed)) {
+          return { receipt: this.attempt.receipt, reused: true };
+        }
+      }
       if (!this.hasPending()) {
         if (!batch) throw new Error('当前没有待核验的提交，请查看提交记录。');
         this.attempt = { requestId: crypto.randomUUID(), batch: JSON.parse(JSON.stringify(batch)) as QuarterlyBatch };

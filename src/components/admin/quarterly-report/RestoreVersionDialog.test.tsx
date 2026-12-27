@@ -5,7 +5,7 @@ import type { MetricRow } from './model';
 
 const mocks = vi.hoisted(() => ({
   adminSubmission: vi.fn(),
-  project: { id: '11111111-1111-4111-8111-111111111111', name: '国贸测试座', grade: 'P' },
+  project: { id: '11111111-1111-4111-8111-111111111111', name: '国贸测试座', grade: 'P', leasable_area: 12000 },
   versions: [] as MetricRow[],
 }));
 
@@ -110,6 +110,8 @@ describe('RestoreVersionDialog', () => {
     expect(await screen.findByText('误改业主')).toBeVisible();
     expect(screen.getByText('原业主集团')).toBeVisible();
     expect(screen.getByText('仲量联行')).toBeVisible();
+    expect(screen.getByText(/总面积.*10,000 ㎡ → 12,000 ㎡/)).toBeVisible();
+    expect(screen.getByText(/空置率.*10% → 8.33%/)).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: '确认恢复此版本' }));
     await waitFor(() => expect(mocks.adminSubmission).toHaveBeenCalledTimes(1));
@@ -123,6 +125,8 @@ describe('RestoreVersionDialog', () => {
           expect.objectContaining({
             building_id: mocks.project.id,
             expected_id: 'ver-2',
+            total_area: 12000,
+            vacancy_rate: 8.33,
             asking_rent: 300,
             owner: '原业主集团',
             property_management: '仲量联行',
@@ -134,5 +138,15 @@ describe('RestoreVersionDialog', () => {
     );
     expect(onRestored).toHaveBeenCalledWith('国贸测试座');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('主档缩小至历史空置面积以下时提示实际数值且不能确认', async () => {
+    const common = { building_id: mocks.project.id, record_year: 2026, record_quarter: 3, created_at: '2026-10-10', total_area: 20000 };
+    mocks.versions = [{ ...common, id: 'now', vacant_area: 10 }, { ...common, id: 'old', vacant_area: 13000 }];
+    render(<RestoreVersionDialog open onClose={vi.fn()} kind="stock" entityId={mocks.project.id}
+      projectName={mocks.project.name} period={{ year: 2026, quarter: 3 }} isOpenPeriod initialTargetRow={mocks.versions[1]} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('历史空置面积 13,000 ㎡ 超过主档面积 12,000 ㎡');
+    expect(screen.queryByRole('button', { name: '确认恢复此版本' })).toBeNull();
+    expect(mocks.adminSubmission).not.toHaveBeenCalled();
   });
 });

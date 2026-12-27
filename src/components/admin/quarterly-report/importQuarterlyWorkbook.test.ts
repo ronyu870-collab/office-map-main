@@ -166,6 +166,23 @@ describe('quarterly workbook round-trip import', () => {
     expect(cF1.diffs.map(d => d.field).sort()).toEqual(['notes', 'property_management']);
   });
 
+  it.each([false, true])('首次导入忽略未改动的主档默认值，修改业主 %s', async edited => {
+    const { period, report, future, live } = fixtureData();
+    const parsed = await parseQuarterlyWorkbook(await reportBytes(report, future));
+    const first = parsed.stockRows.find(row => row.id === IDS.bUn)!;
+    first.asking_rent = '260';
+    if (edited) first.owner = '手改业主';
+    const analysis = diffQuarterlyWorkbook(parsed, live, period);
+    Object.assign(live.stockProjects[1], { owner: '期间新业主', property_management: '期间新物业' });
+    send.mockReset().mockResolvedValue({ regular_count: 1, future_count: 0 });
+    await commitQuarterlyImport(analysis.candidates, period, '复核');
+    const row = send.mock.calls[0][1].p_regular_rows[0];
+    expect(row).toMatchObject({ expected_id: null, asking_rent: 260 });
+    expect(row).not.toHaveProperty('property_management');
+    if (edited) expect(row.owner).toBe('手改业主');
+    else expect(row).not.toHaveProperty('owner');
+  });
+
   it('flags concurrency conflicts as unchecked by default and blocks hard numeric errors', async () => {
     const { period, report, future, live } = fixtureData();
     const bytes = await reportBytes(report, future);
@@ -223,6 +240,7 @@ describe('quarterly workbook round-trip import', () => {
     const analysis = diffQuarterlyWorkbook(parsed, live, period);
     live.stockProjects[0].leasable_area = 20000;
     const refreshed = diffQuarterlyWorkbook(parsed, live, period);
+    send.mockReset().mockResolvedValue({ regular_count: 1, future_count: 0 });
     await commitQuarterlyImport(refreshed.candidates, period, '复核');
     const row = send.mock.calls[0][1].p_regular_rows[0];
     expect(row).toMatchObject({ total_area: 20000, vacancy_rate: 5 });

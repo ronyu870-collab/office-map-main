@@ -21,6 +21,40 @@ export async function quarterlyArea({ query, value, login, actor, owner, a, f })
     await query('update buildings set leasable_area=$2 where id=$1', [a, area])
   }
   const stale = { code: '22023', message: 'quarterly_master_area_changed' }
+  // First admin edit and first workbook import: the defaults visible at
+  // analysis time are already stale by the time the two requests arrive.
+  const [first, gradeA, gradeB] = [randomUUID(), randomUUID(), randomUUID()]
+  await query(`insert into buildings(id,name,grade,is_active,leasable_area,owner,property_management)
+    values ($1,'代填','A',true,100,'默认业主','默认物业'),
+           ($2,'导入甲','A',true,100,'默认业主','默认物业'),
+           ($3,'导入乙','B',true,100,'默认业主','默认物业')`, [first, gradeA, gradeB])
+  await query(`update buildings set owner='最新业主',property_management='最新物业',
+    leasable_area=case when id=$3 then 80 else 100 end where id in ($1,$2,$3)`, [first, gradeA, gradeB])
+  const importRow = async (request, tab, id, area) => {
+    await login(actor)
+    const rows = [{ building_id: id, total_area: area, asking_rent: 200, expected_id: null }]
+    return value("select submit_quarterly_admin_override_v1($1,2026,4,$2,$3,'[]','首次填报')",
+      [request, tab, JSON.stringify(rows)])
+  }
+  await importRow('first-admin', 'GradeA', first, 100)
+  await importRow('excel-a', 'GradeA', gradeA, 100)
+  await assert.rejects(importRow('excel-b', 'GradeB', gradeB, 100), stale)
+  await query('reset role')
+  assert.equal(await value("select count(*)::int from private.quarterly_override_requests where request_id='excel-b'"), 0)
+  assert.equal(await value("select count(*)::int from quarterly_submissions where building_id=$1", [gradeA]), 1)
+  await importRow('excel-b-retry', 'GradeB', gradeB, 80)
+  await query('reset role')
+  for (const id of [first, gradeA, gradeB]) {
+    assert.deepEqual((await query(`select b.owner,b.property_management,s.owner as snapshot_owner,
+      s.property_management as snapshot_pm from buildings b join quarterly_submissions s on b.id=s.building_id
+      where b.id=$1`, [id])).rows, [
+      { owner: '最新业主', property_management: '最新物业', snapshot_owner: '最新业主', snapshot_pm: '最新物业' },
+    ])
+  }
+  assert.equal(await value(`select count(*)::int from audit_logs where details->>'request_id'
+    in ('first-admin','excel-a','excel-b-retry') and details->'master_synced_fields'='{}'::jsonb`), 3)
+  console.log('PASS sparse first edits preserve locked defaults and Grade B retry leaves Grade A at one version')
+
   await setArea(120)
   await admin('before-area', { total_area: 120, vacant_area: 12, vacancy_rate: 10, owner: '旧业主', property_management: '旧物业' })
   await query('reset role')
@@ -32,6 +66,30 @@ export async function quarterlyArea({ query, value, login, actor, owner, a, f })
   assert.deepEqual(await value("select details->'master_synced_fields' from audit_logs where details->>'request_id'='correction'"), {})
   assert.equal(await value('select owner from quarterly_submissions where building_id=$1 order by created_at desc limit 1', [a]), '旧业主')
   console.log('PASS area-only correction preserves master and submission metadata')
+  const correctedId = await value('select id from quarterly_submissions where building_id=$1 order by created_at desc,id desc limit 1', [a])
+  await login(owner)
+  const synced = { building_id: a, seen_override_id: correctedId, total_area: 100, vacant_area: 12, vacancy_rate: 12,
+    asking_rent: 201, owner: '旧业主', property_management: '旧物业', owner_edited: false, property_management_edited: false }
+  await query("select * from submit_quarterly_batch_v2($1,$2,'原同事',2026,4,'GradeA',$3)",
+    [randomUUID(), owner, JSON.stringify([synced])])
+  assert.deepEqual(await master(), { owner: '新业主', property_management: '新物业' })
+  const latest = (await query(`select id,owner,property_management,asking_rent::float8 from quarterly_submissions
+    where building_id=$1 order by created_at desc,id desc limit 1`, [a])).rows[0]
+  assert.deepEqual([latest.owner,latest.property_management,latest.asking_rent], ['旧业主','旧物业',201])
+  console.log('PASS quote-only submission after accepting an area override retains historical labels without master sync')
+
+  await setArea(80)
+  const restore = { expected_id: latest.id, total_area: 80, vacant_area: 12, vacancy_rate: 15, asking_rent: 190 }
+  await assert.rejects(admin('old-restore', { ...restore, total_area: 120, vacancy_rate: 10 }), stale)
+  await assert.rejects(admin('over-limit', { ...restore, vacant_area: 81 }), /vacant_area_exceeds_total/)
+  await admin('restore', restore)
+  assert.deepEqual(await master(), { owner: '新业主', property_management: '新物业' })
+  assert.deepEqual(await value(`select jsonb_build_array(total_area,vacant_area,vacancy_rate)
+    from quarterly_submissions where building_id=$1 order by created_at desc,id desc limit 1`, [a]), [80,12,15])
+  await setArea(100)
+  await admin('reset-denominator', correction)
+  console.log('PASS restore accepts reviewed master area and recalculated percentage with expected_id')
+
   await admin('owner-only', { owner: '指定业主' })
   assert.deepEqual(await master(), { owner: '指定业主', property_management: '新物业' })
   await admin('pm-only', { property_management: '指定物业' })
@@ -73,7 +131,11 @@ export async function quarterlyArea({ query, value, login, actor, owner, a, f })
     property_management: '旧默认物业', property_management_from_master: true,
   })
   assert.deepEqual(await master(), expected)
-  await batch(randomUUID(), 90, { owner: '手填业主', property_management: '手填物业' })
+  await batch(randomUUID(), 90, { owner: '旧业主', property_management: '旧物业' })
+  assert.deepEqual(await master(), expected)
+  await batch(randomUUID(), 90, { owner: '手填业主', owner_edited: true, property_management: '旧物业' })
+  assert.deepEqual(await master(), { owner: '手填业主', property_management: '指定物业' })
+  await batch(randomUUID(), 90, { owner: '旧业主', property_management: '手填物业', property_management_edited: true })
   assert.deepEqual(await master(), { owner: '手填业主', property_management: '手填物业' })
   console.log('PASS batch defaults do not overwrite master but explicit edits sync')
   for (const area of [null, 0, -1]) {

@@ -130,6 +130,7 @@ export interface QuarterlyImportAnalysis {
   scannedFuture: number;
   candidates: ImportCandidateRow[];
   skippedMissingCount: number;
+  workbookId?: string;
 }
 
 const EDITABLE_FIELD_SPECS: readonly {
@@ -341,7 +342,7 @@ export function diffQuarterlyWorkbook(
       face_rent: normalizeNumText(latest?.face_rent),
       rent_free_period: normalizeNumText(latest?.rent_free_period),
       vacant_area: normalizeNumText(latest?.vacant_area),
-      owner: (latest?.owner || project.owner || prior?.owner || '').trim(),
+      owner: (latest?.owner || project.owner || '').trim(),
       property_management: (latest?.property_management || project.property_management || '').trim(),
       notes: (latest?.notes || (isFuture ? project.notes : '') || '').trim(),
     };
@@ -539,7 +540,12 @@ export async function analyzeQuarterlyWorkbookImport(
     );
   }
   const live = await loadLiveImportState(openPeriod);
-  return diffQuarterlyWorkbook(parsed, live, openPeriod, config);
+  const analysis = diffQuarterlyWorkbook(parsed, live, openPeriod, config);
+  if (globalThis.crypto?.subtle) {
+    const hash = await crypto.subtle.digest('SHA-256', buffer);
+    analysis.workbookId = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return analysis;
 }
 
 export async function commitQuarterlyImport(
@@ -547,6 +553,7 @@ export async function commitQuarterlyImport(
   period: Period,
   reason: string,
   actorId?: string,
+  onSaved?: (tab: ImportTab, rows: ImportCandidateRow[]) => void,
 ): Promise<{ savedCount: number }> {
   const validRows = rows.filter(r => r.errors.length === 0);
   if (validRows.length === 0) throw new Error('没有可提交的有效变更。');
@@ -578,8 +585,8 @@ export async function commitQuarterlyImport(
         face_rent: payload.face_rent,
         rent_free_period: payload.rent_free_period,
         net_effective_rent: payload.net_effective_rent,
-        ...(row.isNewSubmission || row.diffs.some(d => d.field === 'owner') ? { owner: payload.owner } : {}),
-        ...(row.isNewSubmission || row.diffs.some(d => d.field === 'property_management')
+        ...(row.diffs.some(d => d.field === 'owner') ? { owner: payload.owner } : {}),
+        ...(row.diffs.some(d => d.field === 'property_management')
           ? { property_management: payload.property_management } : {}),
         notes: payload.notes,
         // Always lock against the latest live DB submission ID we just reviewed
@@ -597,7 +604,7 @@ export async function commitQuarterlyImport(
         ? crypto.randomUUID()
         : `excel-import-${Date.now()}-${tab}-${Math.random().toString(36).slice(2, 8)}`;
 
-    await adminSubmission(
+    const receipt = await adminSubmission<{ regular_count: number; future_count: number }>(
       'update/admin-override',
       {
         p_request_id: requestId,
@@ -610,7 +617,11 @@ export async function commitQuarterlyImport(
       },
       actorId,
     );
+    if (receipt?.regular_count !== regularRows.length || receipt.future_count !== futureRows.length) {
+      throw new Error('导入数量未确认，请刷新核对。');
+    }
     savedCount += tabRows.length;
+    onSaved?.(tab, tabRows);
   }
 
   return { savedCount };
