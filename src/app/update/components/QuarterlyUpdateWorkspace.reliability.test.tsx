@@ -707,7 +707,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(refreshes()).toHaveLength(2);
   });
 
-  it('提交后立即清除云端编辑标记，断网不阻塞成功回执，重连后按原版本补存', async () => {
+  it.each([false, true])('提交后清除编辑标记，断网不阻塞回执，重连按原版本补存（正式记录刷新失败 %s）', async failRefresh => {
     let failSave!: () => void;
     const offline = new Promise(resolve => { failSave = () => resolve({ error: new Error('offline') }); });
     state.rpc.mockResolvedValueOnce({ data: [{ revision: 1, updated_at: '2026-12-25T06:50:00Z' }] })
@@ -715,6 +715,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
       .mockReturnValueOnce(offline);
     render(<QuarterlyUpdateWorkspace />);
     await ready();
+    state.formalReadFailure = failRefresh;
     for (const [field, value] of [['qOwner', '新业主'], ['qPropMan', '新物业'], ['qQuote', '360']]) {
       fireEvent.change(document.querySelector(`[data-quarterly-field="${field}"]`)!, { target: { value } });
     }
@@ -733,6 +734,13 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     const cached = () => JSON.parse(localStorage.getItem('quarterly-draft:v1:synthetic-user:2026:Q4:GradeA')!);
     expect(cached().dirty).toBe(true);
     expect(cached().payload.regular['synthetic-a']).toEqual(cleaned);
+    if (failRefresh) {
+      await screen.findByRole('button', { name: '重试读取提交记录' });
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      expect(state.rpc).toHaveBeenCalledTimes(3);
+      expect(cached().dirty).toBe(true);
+      state.formalReadFailure = false;
+    }
     await act(async () => { window.dispatchEvent(new Event('online')); });
     expect(state.rpc).toHaveBeenCalledTimes(4);
     expect(state.rpc).toHaveBeenLastCalledWith('save_quarterly_draft_v2', save);
@@ -1677,7 +1685,7 @@ describe('管理员代改与草稿隔离',()=>{
     state.formalReadFailure = true;
     state.draftRead.mockResolvedValue(draft('321'));
     render(<QuarterlyUpdateWorkspace />);
-    const retry = await screen.findByRole('button', { name: '重试读取提交记录' });
+    await screen.findByRole('button', { name: '重试读取提交记录' });
     fireEvent.change(quoteInputs()[0], { target: { value: '322' } });
     expect(screen.getByRole('button', { name: '保存草稿' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '提交当前分类' })).toBeDisabled();
@@ -1689,7 +1697,8 @@ describe('管理员代改与草稿隔离',()=>{
 
     state.formalReadFailure = false;
     state.formal = [{ id: 'latest', building_id: 'synthetic-a', asking_rent: 440, created_at: '2026-12-10T00:00:00Z', submission_source: 'admin_override' }];
-    fireEvent.click(retry);
+    // The failed automatic reconnect replaced the original retry button.
+    fireEvent.click(screen.getByRole('button', { name: '重试读取提交记录' }));
     await screen.findByText(/322.*440/);
     expect(state.rpc).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '保留草稿核对' }));

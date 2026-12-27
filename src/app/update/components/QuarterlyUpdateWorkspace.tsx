@@ -776,10 +776,23 @@ export function QuarterlyUpdateWorkspace() {
     return draftStore.flush();
   }, [periodMismatch, allMode, conflictPending, overrideScanPending, formalWriteBlocked, draftStore, draftUserId, editingAcknowledged, isDraftOperator, isImpersonating, isPreview, periodReady, referencePending, scopeReady, userRole]);
 
+  const reconnectScope = React.useRef<typeof draftStores | null>(null);
   React.useEffect(() => {
-    if (!scopeReady || !periodReady || periodMismatch || allMode || referencePending || formalWriteBlocked || conflictPending
+    if (!scopeReady || !periodReady || periodMismatch || allMode || referencePending || conflictPending
       || overrideScanPending || !editingAcknowledged || !draftUserId || isPreview || isImpersonating || !canWriteBusinessData(userRole)) return;
     const scopeStores = Object.values(draftStores);
+    if (formalWriteBlocked) {
+      // Reconnect may restart verification, but only the verified effect can flush.
+      const verifyOnReconnect = () => {
+        if (!isDraftOperator(draftUserId) || navigator.onLine === false) return;
+        if (!scopeStores.some(store => (store === draftStore || queuedDraftSaves.current.has(store))
+          && (store.getSnapshot().dirty || store.getSnapshot().error))) return;
+        reconnectScope.current = draftStores;
+        if (formalError) setFormalRefresh(value => value + 1);
+      };
+      window.addEventListener('online', verifyOnReconnect);
+      return () => window.removeEventListener('online', verifyOnReconnect);
+    }
     const nextAttempt = new Map<QuarterlyDraftStore, number>();
     let ticks = 0;
     let stopped = false;
@@ -817,12 +830,16 @@ export function QuarterlyUpdateWorkspace() {
         }
       }));
     };
+    if (reconnectScope.current === draftStores) {
+      reconnectScope.current = null;
+      void retry(true);
+    }
     // Stable cadence: typing must not keep postponing autosave indefinitely.
     const timer = window.setInterval(() => { if (++ticks >= 2) void retry(); }, 1_000);
     const online = () => { void retry(true); };
     window.addEventListener('online', online);
     return () => { stopped = true; window.clearInterval(timer); window.removeEventListener('online', online); };
-  }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
+  }, [allMode, conflictPending, draftStore, draftStores, draftUserId, editingAcknowledged, formalError, formalWriteBlocked, isDraftOperator, isImpersonating, isPreview, overrideScanPending, periodMismatch, periodReady, referencePending, scopeReady, userRole]);
 
   React.useEffect(() => {
     const hasUnsaved = () => Array.from(stores.values()).some((store) => store.getSnapshot().dirty || store.getSnapshot().saving);

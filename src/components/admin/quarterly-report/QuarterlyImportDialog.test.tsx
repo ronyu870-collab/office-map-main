@@ -66,8 +66,12 @@ describe('Excel 跨分类导入', () => {
 
   it.each(['直接重试', '刷新并重新分析', '重新打开同一文件'])('%s 只提交乙级，甲级成功即通知刷新', async action => {
     const refreshed = vi.fn();
+    const original = analysis(100);
+    if (action === '重新打开同一文件') {
+      original.candidates.push({ ...original.candidates[1], id: 'other', key: 'stock:other', name: '未选乙楼' });
+    }
     const receipt = { regular_count: 1, future_count: 0 };
-    analyze.mockResolvedValueOnce(analysis(100)).mockResolvedValue(analysis(action === '刷新并重新分析' ? 200 : 100));
+    analyze.mockResolvedValueOnce(original).mockResolvedValue(action === '刷新并重新分析' ? analysis(200) : original);
     send.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error('主档面积已变化')).mockResolvedValue(receipt);
     const open = () => {
       render(<QuarterlyImportControl openPeriod={period} actorId="admin" onCommitted={refreshed} />);
@@ -76,6 +80,9 @@ describe('Excel 跨分类导入', () => {
       });
     };
     open();
+    if (action === '重新打开同一文件') {
+      fireEvent.click(await screen.findByRole('checkbox', { name: /未选乙楼/ }));
+    }
     fireEvent.click(await screen.findByRole('button', { name: '确认导入（2 项）' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('乙级导入未完成，待重试');
     expect(refreshed).toHaveBeenCalledExactlyOnceWith(1);
@@ -87,6 +94,7 @@ describe('Excel 跨分类导入', () => {
     } else if (action === '重新打开同一文件') {
       cleanup();
       open();
+      expect(await screen.findByRole('checkbox', { name: /未选乙楼/ })).not.toBeChecked();
     }
     const retry = await screen.findByRole('button', { name: '重试导入（1 项）' });
     expect(screen.queryByText('甲楼')).toBeNull();
@@ -96,6 +104,7 @@ describe('Excel 跨分类导入', () => {
     expect(refreshed).toHaveBeenLastCalledWith(2);
     const requests = send.mock.calls.map(call => call[1]);
     expect(requests.map(r => r.p_tab)).toEqual(['GradeA', 'GradeB', 'GradeB']);
+    expect(requests[2].p_regular_rows).toMatchObject([{ building_id: 'GradeB' }]);
     expect(requests[2].p_regular_rows[0]).not.toHaveProperty('owner');
     expect(requests[2].p_regular_rows[0].vacancy_rate).toBe(action === '刷新并重新分析' ? 5 : 10);
     expect(await screen.findByText('已导入更新 2 个项目的数据。')).toBeVisible();

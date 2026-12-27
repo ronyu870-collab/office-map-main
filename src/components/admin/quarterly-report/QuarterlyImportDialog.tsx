@@ -16,19 +16,23 @@ import {
 const tabNames = { GradeA: '甲级', GradeB: '乙级', BP: '产业园' };
 type SavedTab = { tab: ImportTab; count: number; keys: string[] };
 
-function readProgress(key: string | null): SavedTab[] {
-  if (!key) return [];
+function readProgress(key: string | null): { completed: SavedTab[]; selected: Set<string> | null } {
+  const empty = { completed: [], selected: null };
+  if (!key) return empty;
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) ?? '[]');
-    return Array.isArray(saved) && saved.every(item => item && Object.hasOwn(tabNames, item.tab)
-      && Number.isInteger(item.count) && Array.isArray(item.keys)) ? saved : [];
-  } catch { return []; }
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    // Older receipts have no selection history. Require explicit selection on resume.
+    const completed = Array.isArray(saved) ? saved : saved?.completed;
+    if (!Array.isArray(completed) || !completed.length || !completed.every(item => item && Object.hasOwn(tabNames, item.tab)
+      && Number.isInteger(item.count) && Array.isArray(item.keys))) return empty;
+    return { completed, selected: new Set(Array.isArray(saved.selected) ? saved.selected : []) };
+  } catch { return empty; }
 }
 
-function saveProgress(key: string | null, saved: SavedTab[]) {
+function saveProgress(key: string | null, completed: SavedTab[], selected: Set<string>) {
   if (!key) return;
   try {
-    if (saved.length) sessionStorage.setItem(key, JSON.stringify(saved));
+    if (completed.length) sessionStorage.setItem(key, JSON.stringify({ completed, selected: [...selected] }));
     else sessionStorage.removeItem(key);
   } catch { /* The open dialog still retains each receipt in memory. */ }
 }
@@ -86,12 +90,12 @@ export function QuarterlyImportControl({
       const key = analyzed.workbookId
         ? `quarterly-import:${actorId ?? ''}:${openPeriod.year}:${openPeriod.quarter}:${analyzed.workbookId}` : null;
       source.current = { file, key };
-      const completed = readProgress(key);
+      const { completed, selected } = readProgress(key);
       setSaved(completed);
       setRetrying(completed.length > 0);
       const result = remaining(analyzed, completed);
       setAnalysis(result);
-      setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected).map(c => c.key)));
+      setSelectedKeys(new Set(result.candidates.filter(c => c.defaultSelected && (!selected || selected.has(c.key))).map(c => c.key)));
       setReason('Excel 总表批量导入');
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Excel 解析失败，请核对文件格式。');
@@ -102,12 +106,11 @@ export function QuarterlyImportControl({
 
   const toggleRow = (row: ImportCandidateRow) => {
     if (row.errors.length > 0) return;
-    setSelectedKeys(prev => {
-      const next = new Set(prev);
-      if (next.has(row.key)) next.delete(row.key);
-      else next.add(row.key);
-      return next;
-    });
+    const next = new Set(selectedKeys);
+    if (next.has(row.key)) next.delete(row.key);
+    else next.add(row.key);
+    setSelectedKeys(next);
+    if (saved.length) saveProgress(source.current?.key ?? null, saved, next);
   };
 
   const handleClose = () => {
@@ -138,7 +141,9 @@ export function QuarterlyImportControl({
         return diffs.length ? [{ ...row, diffs }] : [];
       });
       setAnalysis(result);
-      setSelectedKeys(new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key)));
+      const next = new Set(result.candidates.filter(row => selectedKeys.has(row.key) && row.defaultSelected).map(row => row.key));
+      setSelectedKeys(next);
+      if (saved.length) saveProgress(source.current.key, saved, next);
       setCommitError('');
     } catch (err) {
       setCommitError(err instanceof Error ? err.message : '暂时无法刷新，请重试。');
@@ -156,12 +161,12 @@ export function QuarterlyImportControl({
     try {
       await commitQuarterlyImport(selectedRows, analysis.period, reason, actorId, (tab, rows) => {
         completed.push({ tab, count: rows.length, keys: rows.map(row => row.key) });
-        saveProgress(key, completed);
+        saveProgress(key, completed, selectedKeys);
         setSaved([...completed]);
         setAnalysis(remaining(analysis, completed));
         onCommitted?.(completed.reduce((sum, item) => sum + item.count, 0));
       });
-      saveProgress(key, []);
+      saveProgress(key, [], selectedKeys);
       source.current = null;
       setAnalysis(null);
       setNotice(`已导入更新 ${completed.reduce((sum, item) => sum + item.count, 0)} 个项目的数据。`);
