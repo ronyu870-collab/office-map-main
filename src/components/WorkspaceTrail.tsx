@@ -1,7 +1,8 @@
 'use client';
 
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import { usePathname } from 'next/navigation';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { hubHref, hubReaderId, parseHubState, readHubSelection, type HubSelection } from '@/src/app/research/hubCatalogState';
 import { useAppSession } from './SessionProvider';
 import { cleanResearchFilters } from '@/src/lib/quarterly-research/readingView';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
@@ -11,7 +12,7 @@ const destinations = new Map(Object.entries({
   '/compare': '楼宇对比', '/intelligence/pitch': '客户提案',
   '/lease-submission/history': '成交记录', '/quarterly-research': '季度研报', '/quarterly-research/v2': '季度研报',
   '/quarterly-research/compare': '新老季报对照',
-  '/occupier-insights': '企业选址洞察', '/occupier-insights/v2': '企业选址洞察', '/research/submarkets': '商圈研究',
+  '/occupier-insights': '企业选址洞察', '/occupier-insights/v2': '企业选址洞察', '/research/submarkets': '子市场图鉴',
 }));
 const workspaceKeys = new Set([
   'q', 'tab', 'section', 'edition', 'scene', 'period', 'year', 'quarter', 'market', 'submarket', 'metric',
@@ -28,13 +29,22 @@ function workspaceLabel(path: string) {
   return destinations.get(path) ?? (/^\/research\/buildings\/[\w-]+$/.test(path) ? '楼宇资料' : undefined);
 }
 
-function sourceLocation() {
+function isClassicReader(path: string, query: URLSearchParams) {
+  return path === '/quarterly-research/compare' && query.getAll('reader').length === 1 && query.get('reader') === 'classic';
+}
+
+function sourceLocation(link: HTMLAnchorElement) {
   const url = new URL(window.location.href);
   if (!workspaceLabel(url.pathname)) return null;
+  if (url.pathname === '/research') {
+    const section = link.closest('main section[id]')?.id;
+    return hubHref(parseHubState(url.searchParams, section ? '#' + section : url.hash));
+  }
   // Keep only workspace parameters; authentication callbacks and nested return links never travel with a reader.
   const quarterly = url.pathname.startsWith('/quarterly-research');
   const reportFilters = quarterly ? cleanResearchFilters(url.searchParams) : {};
   for (const key of Array.from(url.searchParams.keys())) {
+    if (key === 'reader' && isClassicReader(url.pathname, url.searchParams)) continue;
     if (!workspaceKeys.has(key) && !Object.hasOwn(reportFilters, key)) url.searchParams.delete(key);
   }
   if (quarterly && url.searchParams.has('view')) {
@@ -81,17 +91,40 @@ function readStack(raw: string, scope: string, path: string): string[] {
 
 export function WorkspaceTrail({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { session } = useAppSession();
-  const { targetUserId } = useImpersonation();
-  const scope = session?.user.id ? JSON.stringify([session.user.id, session.role, targetUserId]) : '';
+  const router = useRouter();
+  const { session, status } = useAppSession();
+  const { targetUserId, isImpersonating } = useImpersonation();
+  const userId = status === 'unauthenticated' ? undefined : session?.user.id;
+  const scope = userId ? JSON.stringify([userId, session?.role, targetUserId]) : '';
+  const readerId = hubReaderId(userId, session?.role, isImpersonating, targetUserId);
   const previous = useSyncExternalStore(subscribe, getSnapshot, () => '');
   const stack = readStack(previous, scope, pathname);
-  const pending = useRef<{ path: string; scope: string; stack: string[] } | null>(null);
+  const pending = useRef<{
+    path: string; scope: string; stack: string[];
+    hubSelection?: HubSelection;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (status === 'loading') return;
+    function clearStaleSelection() {
+      const state = history.state;
+      if (!state?.colliersHubSelection || readHubSelection(state.colliersHubSelection, readerId)) return;
+      const next = { ...state };
+      delete next.colliersHubSelection;
+      history.replaceState(next, '');
+    }
+    clearStaleSelection();
+    window.addEventListener('popstate', clearStaleSelection);
+    return () => window.removeEventListener('popstate', clearStaleSelection);
+  }, [readerId, status]);
   useEffect(() => {
     const next = pending.current;
     pending.current = null;
     if (next && next.path === pathname && next.scope === scope) {
-      history.replaceState({ ...history.state, colliersTrail: JSON.stringify(next) }, '', window.location.href);
+      const { hubSelection, ...trail } = next;
+      const state = { ...history.state, colliersTrail: JSON.stringify(trail) };
+      if (hubSelection?.readerId === readerId) state.colliersHubSelection = hubSelection;
+      else delete state.colliersHubSelection;
+      history.replaceState(state, '', window.location.href);
       window.dispatchEvent(new Event(eventName));
     }
     function capture(event: MouseEvent) {
@@ -101,11 +134,27 @@ export function WorkspaceTrail({ children }: { children: ReactNode }) {
       if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
       const target = new URL(link.href, window.location.href);
       if (target.origin !== window.location.origin || !workspaceLabel(target.pathname) || target.pathname === pathname) return;
-      const source = sourceLocation();
+      const source = sourceLocation(link);
       if (!source) return;
       const ancestors = readStack(getSnapshot(), scope, pathname);
       const ancestor = ancestors.findIndex(href => href.split(/[?#]/, 1)[0] === target.pathname);
-      pending.current = { scope, path: target.pathname, stack: ancestor >= 0 ? ancestors.slice(ancestor + 1) : [source, ...ancestors].slice(0, 8) };
+      const stack = ancestor >= 0 ? ancestors.slice(ancestor + 1) : [source, ...ancestors].slice(0, 8);
+      const inHubTrail = stack.some(href => href.split(/[?#]/, 1)[0] === '/research')
+        || (target.pathname === '/research' && ancestor >= 0);
+      pending.current = {
+        scope, path: target.pathname, stack,
+        hubSelection: inHubTrail ? readHubSelection(history.state?.colliersHubSelection, readerId) : undefined,
+      };
+      // 部分正文使用固定的报告中心链接。只补全原路返回，显式深链优先。
+      if (ancestor >= 0 && target.pathname === '/research' && !target.search && !target.hash
+        && (pathname.startsWith('/research/') || pathname.startsWith('/quarterly-research') || pathname.startsWith('/occupier-insights'))) {
+        const previousHub = new URL(ancestors[ancestor], window.location.origin);
+        const href = hubHref(parseHubState(previousHub.searchParams, previousHub.hash));
+        if (href !== '/research') {
+          event.preventDefault();
+          router.push(href);
+        }
+      }
     }
     const cancel = () => { pending.current = null; };
     document.addEventListener('click', capture, true);
@@ -114,9 +163,10 @@ export function WorkspaceTrail({ children }: { children: ReactNode }) {
       document.removeEventListener('click', capture, true);
       window.removeEventListener('popstate', cancel);
     };
-  }, [pathname, scope]);
+  }, [pathname, scope, readerId, router]);
   const href = stack[0] ?? '/';
-  const label = '返回' + (workspaceLabel(href.split(/[?#]/, 1)[0]) ?? '首页');
+  const [path, query] = href.split('#', 1)[0].split('?');
+  const label = '返回' + (isClassicReader(path, new URLSearchParams(query)) ? '原版演示稿' : workspaceLabel(path) ?? '首页');
   const mapHref = stack.find(item => item.split(/[?#]/, 1)[0] === '/map') ?? '/map';
   return <WorkspaceOrigin.Provider value={{ href, label, mapHref }}>{children}</WorkspaceOrigin.Provider>;
 }
