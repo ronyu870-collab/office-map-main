@@ -1047,6 +1047,20 @@ async function verify(db, app, gateway, browser, directory, storageDir) {
     assert.deepEqual(await sql.query('select count(*) as n from private.ai_query_audit_streams where actor_id=$1', [OTHER])
       .then(result => result.rows), auditBefore.rows);
     assert.deepEqual({ model: modelRequests.length, storage: storageCalls.length }, before);
+
+    // Exercise the browser's audit upsert even when its background flush hasn't fired yet.
+    const event = { event_id: randomUUID(), action_type: 'PAGE_VIEW', module: 'ai',
+      origin_schema_version: 2, origin_user_id: owner.id, origin_auth_session_id: owner.sessionId };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const batch = await getJson(fetch(app + '/api/audit-events', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        headers: { authorization: 'Bearer ' + owner.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ events: [event] }),
+      }));
+      assert.deepEqual(batch.accepted_event_ids, [event.event_id]);
+    }
+    assert.equal((await sql.query('select 1 from public.audit_logs where event_id=$1 and user_id=$2',
+      [event.event_id, owner.id])).rowCount, 1);
   });
 
   let page;

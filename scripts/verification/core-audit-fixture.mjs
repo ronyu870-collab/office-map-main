@@ -12,6 +12,7 @@ export async function installCoreAuditFixture(db) {
     add column ip_address text, add column user_agent text, add column page_url text,
     add column duration_ms integer, add column error_message text;`);
   // The disposable Supabase and PostgREST fixtures omit default service grants.
-  await db.query(`grant insert on public.audit_logs to service_role;
+  // ON CONFLICT (event_id) DO NOTHING also checks SELECT on the conflict column.
+  await db.query(`grant insert, select (event_id) on public.audit_logs to service_role;
     grant usage on sequence public.audit_logs_id_seq to service_role`);
 }
