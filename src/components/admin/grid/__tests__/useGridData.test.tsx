@@ -5,6 +5,8 @@ const db = vi.hoisted(() => ({ read: vi.fn(), selects: [] as string[], orders: [
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => {
   const query: any = { select: (columns: string) => { db.selects.push(columns); return query }, range: () => query, order: (column: string) => { db.orders.push(column); return query }, eq: () => query, then: (resolve: any, reject: any) => db.read().then(resolve, reject) }; return query
 } } }))
+import { useState } from 'react'
+import { useGridCrud } from '../useGridCrud'
 import { useGridData } from '../useGridData'
 import { getGridReadPlan } from '../gridReadPlan'
 const config: TableConfig = { table: 'synthetic', label: '合成数据', cols: [] }
@@ -52,4 +54,22 @@ describe('complete grid reads', () => {
     await act(async () => { first({ data: [{ id: 'old' }], error: null }) })
     expect(hook.result.current.rows).toEqual([{ id: 'new' }])
   })
+})
+
+it('refreshes only buildings after a write while updating shared names', async () => {
+  const buildings = { ...config, table: 'buildings', customFetch: vi.fn(async () => []) }
+  const metrics = { ...config, table: 'building_metrics', customFetch: vi.fn(async () => []) }
+  const { result } = renderHook(() => {
+    const [names, update] = useState({ buildings: { a: '旧名' } })
+    const main = useGridData(buildings, names, toast)
+    const other = useGridData(metrics, names, toast)
+    const crud = useGridCrud(buildings, names, main.rows, main.fetchRows, toast,
+      async () => update({ buildings: { a: '新名' } }))
+    return { crud, names, loading: main.loading || other.loading }
+  })
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  await act(async () => { await result.current.crud.refreshAfterWrite() })
+  expect(result.current.names.buildings.a).toBe('新名')
+  expect(buildings.customFetch).toHaveBeenCalledTimes(2)
+  expect(metrics.customFetch).toHaveBeenCalledTimes(1)
 })

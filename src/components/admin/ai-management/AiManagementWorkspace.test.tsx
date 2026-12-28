@@ -441,3 +441,18 @@ it('grants a budget-only editor independent access without reading operations, t
   expect(calls.at(-1).config.modes.quick).not.toHaveProperty('model');
   expect(deepSeekUsage).not.toHaveBeenCalled();
 });
+
+it('starts budget before overview resolves and polls only live data', async () => {
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<ReturnType<typeof overview>>();
+  request.mockImplementation(async (_scope, input) => input.action === 'read' ? read()
+    : input.action === 'overview' ? pending.promise : { allowed: true, asOf: now, totals: [], unsettledAttempts: 0 });
+  await act(async () => { render(<ManagementConsole scope={scope} />); });
+  expect(request.mock.calls.map(([, input]) => input.action)).toEqual(['read', 'overview', 'budget']);
+  await act(async () => { pending.resolve(overview()); });
+  request.mockClear();
+  deepSeekUsage.mockClear();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+  expect(request.mock.calls.map(([, input]) => input.action)).toEqual(['overview']);
+  expect(deepSeekUsage).toHaveBeenCalledTimes(1);
+});

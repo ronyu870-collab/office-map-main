@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
 import type { TableConfig } from '../../types'
 
-const state = vi.hoisted(() => ({ fail: false, signals: [] as AbortSignal[] }))
+const state = vi.hoisted(() => ({ discover: vi.fn(async () => []), fail: false, signals: [] as AbortSignal[] }))
 vi.mock('@/src/services/supabaseClient', () => ({
   supabase: { from() {
     const query = {
@@ -16,7 +16,7 @@ vi.mock('@/src/services/supabaseClient', () => ({
     return query
   } },
 }))
-vi.mock('../../schemaDiscovery', () => ({ discoverAutoTables: async () => [] }))
+vi.mock('../../schemaDiscovery', () => ({ discoverAutoTables: state.discover }))
 vi.mock('../GridPanel', () => ({
   GridPanel: ({ config, active }: { config: TableConfig; active: boolean }) =>
     active ? <p data-testid="current">{config.table}.{config.filterValue}</p> : null,
@@ -44,6 +44,7 @@ const dicts = {
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   sessionStorage.clear()
+  state.discover.mockClear()
   state.fail = false
   state.signals.length = 0
 })
@@ -196,4 +197,21 @@ it('counts and totals the visible selection and does not revive filtered-out sel
   expect(result.current.stats).toContainEqual({ label: '总面积', value: '50' })
   rerender(data)
   expect([...result.current.selectedIds]).toEqual(['2'])
+})
+
+it('defers metadata reads until opening the menu', async () => {
+  history.replaceState({}, '', '/admin?section=database&tab=tables&table=buildings')
+  render(<DatabaseManagerEntry />)
+  const menu = await screen.findByRole('button', { name: '更多表' })
+  expect(state.discover).not.toHaveBeenCalled()
+  vi.spyOn(menu, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 40))
+  fireEvent.click(menu)
+  await screen.findByText('暂无可用数据表')
+  expect(state.discover).toHaveBeenCalledTimes(1)
+})
+
+it('discovers an unconfigured table from a direct link', async () => {
+  history.replaceState({}, '', '/admin?section=database&tab=tables&table=extra_table')
+  render(<DatabaseManagerEntry />)
+  await waitFor(() => expect(state.discover).toHaveBeenCalledTimes(1))
 })

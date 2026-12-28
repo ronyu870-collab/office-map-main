@@ -25,6 +25,7 @@ vi.mock('@/src/app/api/admin/managementAccess', () => ({ managementClient: mocks
 
 import { GET, PATCH, POST } from '../route';
 
+const actorFilter = vi.fn();
 const ID = '9ee3e3ff-4845-41a1-a78f-390c11b1917a';
 const SPACE = '11111111-1111-4111-8111-111111111111';
 const req = (method = 'GET', body?: unknown, headers?: Record<string, string>) =>
@@ -89,6 +90,7 @@ describe('Stacking Plan identity and read/write boundary', () => {
     if (table === 'stacking_plan_export_events') {
       const history:Record<string,unknown>={};
       for(const method of ['select','eq','order','limit','lt','abortSignal'])history[method]=()=>history;
+      history.in = (...args: unknown[]) => { actorFilter(...args); return history; };
       history.then=(resolve:(value:unknown)=>unknown)=>resolve({data:Array.from({length:51},(_,i)=>({id:100-i,building_id:ID,actor_id:'tester',export_format:'xlsx',recorded_at:'2026-11-21T00:00:00Z'})),error:null});return history;
     }
     throw new Error('Unexpected table ' + table);
@@ -324,7 +326,10 @@ describe('Stacking Plan identity and read/write boundary', () => {
     expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({actor_id:'tester',action_type:'STACKING_PLAN_EXPORT',target_id:ID,details:expect.objectContaining({format:'xlsx',phase:'export_requested'})}));
   });
   it('offers a bounded in-place historical export query only through the existing administrator boundary',async()=>{
-    const historyRequest=()=>new NextRequest('http://localhost/api/stacking-plan/'+ID+'?export_history=1',{headers:{Authorization:'Bearer testing'}});
+    const historyRequest=(suffix = '')=>new NextRequest('http://localhost/api/stacking-plan/'+ID+'?export_history=1'+suffix,{headers:{Authorization:'Bearer testing'}});
+    expect((await GET(historyRequest('&actor_id=' + ID), params)).status).toBe(200);
+    expect(actorFilter).toHaveBeenCalledExactlyOnceWith('actor_id', [ID]);
+    expect((await GET(historyRequest('&actor_id=' + ID + '&actor_id=bad'), params)).status).toBe(400);
     const response=await GET(historyRequest(),params);expect(response.status).toBe(200);const body=await response.json();expect(body.records).toHaveLength(50);expect(body.has_next).toBe(true);expect(insert).not.toHaveBeenCalled();
     mocks.resolveIdentity.mockResolvedValue(identity('viewer'));expect((await GET(historyRequest(),params)).status).toBe(403);
   });

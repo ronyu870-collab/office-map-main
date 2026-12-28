@@ -70,13 +70,12 @@ it('keeps historical evidence on demand and never treats a failed query as empty
   expect(screen.queryByText('未查到历史导出记录。')).not.toBeInTheDocument();
 });
 
-it('按中文楼名查找并处理同名楼宇，人员筛选会继续检查后续页', async () => {
+it('按中文楼名查找并处理同名楼宇，人员筛选只请求当前页', async () => {
   fixture.result.mockResolvedValueOnce({ data: [
     { id: building, name: '国贸', submarket: '东区' }, { id: other, name: '国贸', submarket: '西区' },
   ], error: null });
   vi.mocked(fetch)
-    .mockResolvedValueOnce(Response.json({ records: [historyRow(12, other)], has_next: true }))
-    .mockResolvedValueOnce(Response.json({ records: [historyRow(11)], has_next: false }));
+    .mockResolvedValueOnce(Response.json({ records: [historyRow(11)], has_next: true }));
   render(<StackingExportHistory userOptions={people} />);
   find('国贸', '小楼');
   fireEvent.click(await screen.findByRole('button', { name: '国贸 · 东区' }));
@@ -86,7 +85,7 @@ it('按中文楼名查找并处理同名楼宇，人员筛选会继续检查后�
   expect(screen.getByText('张小楼')).toBeInTheDocument();
   expect(screen.getByText('XLSX')).toBeInTheDocument();
   expect(screen.getByText(/00:30:00/)).toBeInTheDocument();
-  expect(fetch).toHaveBeenLastCalledWith(`/api/stacking-plan/${building}?export_history=1&before=12`, expect.anything());
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(`/api/stacking-plan/${building}?export_history=1&actor_id=${actor}`, expect.anything());
   fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));
   expect(screen.queryByText('XLSX')).not.toBeInTheDocument();
   expect(screen.getByLabelText('导出人')).toHaveValue('');
