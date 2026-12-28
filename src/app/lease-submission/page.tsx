@@ -21,6 +21,7 @@ import { canViewLeaseTeamSubmissions, canWriteBusinessData, isUserAdmin } from '
 import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
+import { LeasePagination } from './components/LeasePagination';
 import { SubmissionDetailTable } from './components/SubmissionDetailTable';
 import { ReadonlyCompanyRegistry } from './components/ReadonlyCompanyRegistry';
 import { BuildingDealsDrawer } from './components/BuildingDealsDrawer';
@@ -105,9 +106,13 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
     }) ?? null;
   },[recent,query,match]);
   const [page, setPage] = React.useState(1);
-  const pageSize = 12;
+  const [pageSize, setPageSize] = React.useState(20);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [page, pageSize, items]);
   const totalPages = Math.max(1, Math.ceil((items?.length ?? 0) / pageSize));
-  const current = React.useMemo(() => items?.slice((page - 1) * pageSize, page * pageSize) ?? [], [items, page]);
+  const current = React.useMemo(() => items?.slice((page - 1) * pageSize, page * pageSize) ?? [], [items, page, pageSize]);
 
   React.useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
 
@@ -125,31 +130,24 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
         <span role="status" className="text-xs text-slate-600 empty:hidden">{query
           ? !match ? '搜索中…' : !match.rows ? '搜索暂不可用，仅筛选近期记录' : !items?.length ? '没有匹配的成交' : ''
           : items?.length===0 ? '暂无提交记录' : ''}</span>
-        {totalPages > 1 && (
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
-            <button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page === 1} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">上一页</button>
-            <span className="min-w-9 text-center tabular-nums">{page}/{totalPages}</span>
-            <button type="button" onClick={() => setPage((value) => Math.min(totalPages, value + 1))} disabled={page === totalPages} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">下一页</button>
-          </div>
-        )}
       </div>
       {!items ? (
         <div className="px-4 py-4 text-xs text-slate-500">{pending ? '正在加载提交记录…' : '暂时无法显示提交记录'}</div>
       ) : items.length > 0 && (
-        <div className="overflow-x-auto">
+        <div ref={scrollRef} className="max-h-[60vh] overflow-auto">
           <table className="w-full min-w-[900px] text-[13px]">
-            <thead className="bg-slate-50/90 text-xs text-slate-500">
+            <thead className="sticky top-0 z-10 bg-slate-50 text-xs text-slate-500">
               <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
               <tr key={item.id ?? index} className="border-b border-slate-100 last:border-0 transition-colors hover:bg-slate-50/70">
-                <td className="max-w-48 truncate px-3 py-2.5 font-medium text-slate-900"><MaskedCell masked>{item.company || '-'}</MaskedCell></td>
-                <td className="max-w-48 truncate px-3 py-2.5 text-slate-600"><MaskedCell masked>{item.new_building || '-'}</MaskedCell></td>
-                <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{item.area_sqm?.toLocaleString('zh-CN') ?? '-'}</td>
+                <td className="max-w-48 truncate px-3 py-2.5 font-medium text-slate-900"><MaskedCell masked>{item.company || '—'}</MaskedCell></td>
+                <td className="max-w-48 truncate px-3 py-2.5 text-slate-600"><MaskedCell masked>{item.new_building || '—'}</MaskedCell></td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{item.area_sqm?.toLocaleString('zh-CN') ?? '—'}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums font-medium text-[#003e7e]">{formatLeaseRent(item.effective_rent)}</td>
-                <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '-'}</td>
-                <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '-'}</td>
-                <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '-'}</td>
+                <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '—'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '—'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '—'}</td>
                 <td className="px-3 py-2.5 text-center">
                   {canWrite ? (
                     <div className="inline-flex gap-1.5">
@@ -162,6 +160,11 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
             ))}</tbody>
           </table>
         </div>
+      )}
+      {!!items?.length && (
+        <LeasePagination page={Math.min(page, totalPages)} total={totalPages} count={items.length}
+          size={pageSize} fullscreen={false} avoidFloatingAction onPage={setPage}
+          onSize={size => { setPageSize(size); setPage(1); }} />
       )}
     </section>
   );
@@ -506,7 +509,7 @@ export default function LeaseSubmissionPage() {
         <MySubmissionTable items={submissions} pending={submissionsPending} userName={userName} canWrite={canWrite} onEdit={openEdit} onTransfer={openTransfer} />
 
         </div>
-        {teamAccessEnabled && <div id="lease-panel-1" role="tabpanel" aria-labelledby="lease-tab-1" hidden={!teamSelected}><section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onRecordsChanged={(id)=>{ if (id) setTeamSubmissions(rows=>rows.filter(r=>r.id!==id)); void refreshData(); }} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section></div>}
+        {teamAccessEnabled && <div id="lease-panel-1" role="tabpanel" aria-labelledby="lease-tab-1" hidden={!teamSelected}><section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable avoidFloatingAction submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onRecordsChanged={(id)=>{ if (id) setTeamSubmissions(rows=>rows.filter(r=>r.id!==id)); void refreshData(); }} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section></div>}
       </main>
 
       {buildingSelection && <BuildingDealsDrawer record={buildingSelection.record} trigger={buildingSelection.trigger} onClose={() => setBuildingSelection(null)} />}

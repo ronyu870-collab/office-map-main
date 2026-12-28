@@ -328,7 +328,7 @@ it('keeps counts across option searches, traps tab and combines keyword with a l
   await user.click(trigger);
   await user.click(screen.getByRole('button',{name:'降序'}));
   expect(onSort).toHaveBeenCalledWith({key:'company',direction:'desc'});
-  await user.click(trigger);
+  expect(screen.getByRole('dialog')).toBeVisible();
   fireEvent.pointerDown(document.body);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
@@ -347,4 +347,98 @@ it.each([2560,1920,1440,390])('keeps the menu inside a %i px viewport and adapts
     expect(dialog).toHaveAttribute('data-short','true');
     expect(parseFloat(dialog.style.top) + parseFloat(dialog.style.maxHeight)).toBeLessThanOrEqual(332);
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('仅搬迁展开原址及面积变化，隐藏历史残值且不重复追加楼层单位', () => {
+  const rows = ['新租', '续租', '扩租', '未知', null, '搬迁'].map((demand_type, i) =>
+    row(i, { demand_type, old_address: '原大厦', floor: '8层', relocation_area_change: '面积不变' }));
+  render(<SubmissionDetailTable submissions={rows} title="团队成交汇总" />);
+  rows.forEach((record, index) => {
+    fireEvent.click(screen.getByLabelText(`展开第${index + 1}条成交详情`));
+    expect(screen.getByText('8层')).toBeVisible();
+    for (const text of ['原址楼宇', '原大厦', '原址子市场', '原址区域', '原址等级', '搬迁面积变化', '面积不变']) {
+      expect(Boolean(screen.queryByText(text))).toBe(record.demand_type === '搬迁');
+    }
+  });
+});
+
+it('分页快跳、回车与失焦校验、切换容量后回到表头', () => {
+  const rows = Array.from({ length: 221 }, (_, i) => row(i));
+  render(<SubmissionDetailTable submissions={rows} title="团队成交汇总" />);
+  const scroll = screen.getByRole('table').parentElement!;
+  scroll.scrollTop = 120;
+  expect(screen.getByLabelText('上一页')).toBeDisabled();
+  fireEvent.click(screen.getByLabelText('向后跳5页'));
+  expect(screen.getByText('显示 101–120 条，共 221 条')).toBeVisible();
+  expect(scroll.scrollTop).toBe(0);
+  fireEvent.click(screen.getByLabelText('向前跳5页'));
+  const jump = () => screen.getByLabelText('跳至页码');
+  fireEvent.change(jump(), { target: { value: '999' } });
+  fireEvent.keyDown(jump(), { key: 'Enter' });
+  expect(screen.getByLabelText('下一页')).toBeDisabled();
+  fireEvent.change(jump(), { target: { value: '0' } });
+  fireEvent.blur(jump());
+  expect(screen.getByLabelText('上一页')).toBeDisabled();
+  scroll.scrollTop = 123;
+  fireEvent.change(screen.getByLabelText('每页条数'), { target: { value: '50' } });
+  expect(screen.getByText('显示 1–50 条，共 221 条')).toBeVisible();
+  fireEvent.change(screen.getByLabelText('每页条数'), { target: { value: '100' } });
+  fireEvent.click(screen.getByLabelText('下一页'));
+  expect(screen.getByText('显示 101–200 条，共 221 条')).toBeVisible();
+  fireEvent.click(screen.getByLabelText('上一页'));
+  expect(screen.getByText('显示 1–100 条，共 221 条')).toBeVisible();
+  expect(scroll.scrollTop).toBe(0);
+});
+
+it('即时排序保留未应用的筛选草稿，应用后两者同时生效', async () => {
+  const user = userEvent.setup();
+  render(<SubmissionDetailTable submissions={[row(1), row(2), row(3)]} title="团队成交汇总" />);
+  const body = screen.getByRole('table').querySelector('tbody')!;
+  await user.click(screen.getByRole('button', { name: '成交面积筛选和排序' }));
+  const dialog = screen.getByRole('dialog');
+  const min = within(dialog).getByLabelText('成交面积最小值');
+  await user.type(min, '2');
+  const desc = within(dialog).getByRole('button', { name: '从大到小' });
+  await user.click(desc);
+  expect(dialog).toBeVisible();
+  expect(min).toHaveValue(2);
+  expect(body.rows).toHaveLength(3);
+  expect(body.rows[0]).toHaveTextContent('企业3');
+  await user.click(desc);
+  expect(desc).toHaveAttribute('aria-pressed', 'false');
+  await user.click(desc);
+  await user.click(within(dialog).getByRole('button', { name: '应用筛选' }));
+  expect(dialog).not.toBeInTheDocument();
+  expect(body.rows).toHaveLength(2);
+  expect(body.rows[0]).toHaveTextContent('企业3');
+  expect(body.rows[1]).toHaveTextContent('企业2');
+});
+
+it('键盘展开后完整显示疑似全称，跳过空白值', async () => {
+  const user = userEvent.setup();
+  const fullName = '某某国际商务咨询与企业管理服务有限公司';
+  const rows = [fullName, '   '].map((suspected_company_fullname, i) => row(i, { suspected_company_fullname }));
+  render(<SubmissionDetailTable submissions={rows} title="团队成交汇总" />);
+  for (const index of [0, 1]) {
+    const trigger = screen.getByLabelText(`展开第${index + 1}条成交详情`);
+    trigger.focus();
+    await user.keyboard('{Enter}');
+    const details = within(document.getElementById(trigger.getAttribute('aria-controls')!)!);
+    if (index === 0) expect(details.getByText(fullName)).toBeVisible();
+    else expect(details.queryByText('疑似全称')).toBeNull();
+  }
+});
+
+it('仅带悬浮入口的非全屏表格避让右下角', async () => {
+  const user = userEvent.setup();
+  const props = { submissions: [row(1)], title: '团队成交汇总' };
+  const { rerender } = render(<SubmissionDetailTable {...props} />);
+  const footer = () => screen.getByLabelText('每页条数').parentElement!;
+  expect(footer()).not.toHaveClass('pb-16');
+  expect(footer()).not.toHaveClass('sm:pr-[126px]');
+  rerender(<SubmissionDetailTable {...props} avoidFloatingAction />);
+  expect(footer()).toHaveClass('pb-16', 'sm:pr-[126px]');
+  await user.click(screen.getByLabelText('全屏显示团队成交汇总'));
+  expect(footer()).not.toHaveClass('pb-16');
+  expect(footer()).not.toHaveClass('sm:pr-[126px]');
 });

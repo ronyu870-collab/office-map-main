@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowRight, FileText, Maximize2, Minimize2, ChevronDown, Edit2, History, Trash2 } from 'lucide-react';
+import { Archive, Check, ArrowRight, FileText, Maximize2, Minimize2, ChevronDown, Edit2, History, Trash2 } from 'lucide-react';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 import { MaskedCell } from '@/src/components/demo';
 import { useIsDemo } from '@/src/components/demo/DemoProvider';
@@ -10,6 +10,7 @@ import { Button } from '@/src/components/ui/Button';
 import { AdminLeaseExportButton } from './AdminLeaseExportButton';
 import { VoidLease, VoidedLeases } from './LeaseAdminActions';
 import { LeaseTransactionHistoryDrawer } from './LeaseTransactionHistoryDrawer';
+import { LeasePagination } from './LeasePagination';
 import { LeaseColumnMenu } from './LeaseColumnMenu';
 import { formatLeaseRent } from '@/src/utils/formatLeaseRent';
 import { LEASE_TABLE_FIELDS, isLeaseFilterActive, leaseFilterOptions, leaseFilterSummary, queryLeaseTable, type LeaseColumnKey, type LeaseColumnFilter, type LeaseFilterOption, type LeaseTableFilters, type LeaseTableSort } from '../leaseTableQuery';
@@ -19,6 +20,7 @@ import { LEASE_TABLE_FIELDS, isLeaseFilterActive, leaseFilterOptions, leaseFilte
 interface SubmissionDetailTableProps {
   submissions: LeaseTransaction[];
   title: string;
+  avoidFloatingAction?: boolean;
   highlightUserId?: string | null;
   /** 仅管理员传入 true；普通成员始终以只读方式查看团队汇总。 */
   canManageTeamRecords?: boolean;
@@ -30,16 +32,16 @@ interface SubmissionDetailTableProps {
 // ─── 工具函数 ─────────────────────────────────────────────────────────────────
 
 function fmt(val: string | null | undefined): string {
-  return val?.trim() || '-';
+  return val?.trim() || '—';
 }
 
 function fmtNum(val: number | null | undefined, unit = ''): string {
-  if (val === null || val === undefined) return '-';
+  if (val === null || val === undefined) return '—';
   return `${val.toLocaleString('zh-CN')}${unit}`;
 }
 
 function fmtDate(dateStr: string | null | undefined): string {
-  if (!dateStr) return '-';
+  if (!dateStr) return '—';
   try {
     return new Date(dateStr).toLocaleDateString('zh-CN', {
       year: 'numeric',
@@ -72,7 +74,7 @@ const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; desktopWeight?: numbe
   { key: 'faceRent', width: 88, align: 'right' },
   { key: 'effectiveRent', width: 92, align: 'right' },
   // ── 时间/提交人 ──
-  { key: 'year', width: 80 },
+  { key: 'year', width: 90, desktopWeight: 98 },
   { key: 'quarter', width: 80 },
   { key: 'submitter', width: 104 },
 ];
@@ -84,8 +86,10 @@ const DESKTOP_ROW_NUMBER_WIDTH = 40;
 const ACTION_COLUMN_WIDTH = 96;
 const desktopWrap = 'lg:whitespace-normal lg:[overflow-wrap:anywhere]';
 const tableRule = 'border-[var(--cd-color-border)]/55';
+const columnSpacing = (key: LeaseColumnKey) =>
+  key === 'year' ? { paddingLeft: 12 } : key === 'effectiveRent' ? { paddingRight: 12 } : {};
 const startsColumnGroup = (key: string) => key === 'area' || key === 'year';
-const toolbarActions = 'ml-auto items-start gap-1 [&_button]:min-w-[6.5rem] [&_button]:whitespace-nowrap [&_button]:text-[length:var(--cd-font-size-sm)] [&_button]:text-[var(--cd-color-text-secondary)] [&_button>svg]:size-3.5 [&_button>svg]:shrink-0 max-sm:[&_button]:min-h-11 [@media(pointer:coarse)]:[&_button]:min-h-11';
+const toolbarActions = 'ml-auto items-start gap-1 [&_button]:min-w-[6.5rem] [&_button]:whitespace-nowrap [&_button]:text-[length:var(--cd-font-size-sm)] [&_button]:text-[var(--cd-color-text-secondary)] [--cd-icon-md:15px] [--cd-icon-stroke:1.75] [&_svg]:shrink-0 max-sm:[&_button]:min-h-11 [@media(pointer:coarse)]:[&_button]:min-h-11';
 const pressedAction = 'aria-pressed:bg-[var(--cd-color-brand-soft)] aria-pressed:text-[var(--cd-color-brand)]';
 const filterChip = 'inline-flex min-h-8 max-w-full items-center gap-1 rounded-[var(--cd-radius-md)] px-2 text-left text-xs font-medium hover:underline focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)] max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11';
 
@@ -95,7 +99,7 @@ function QuickTooltip({ text, children }: { text: string; children: React.ReactN
   const triggerRef = React.useRef<HTMLDivElement>(null);
   const [pos, setPos] = React.useState<{ top: number; left: number } | null>(null);
 
-  if (!text || text === '-') return <>{children}</>;
+  if (!text || text === '—') return <>{children}</>;
 
   const show = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -149,7 +153,7 @@ const renderCell = (key: string, row: LeaseTransaction): React.ReactNode => {
     }
     case 'suspectedCompanyFullname': {
       const val = fmt(row.suspected_company_fullname);
-      if (val === '-') {
+      if (val === '—') {
         return <span className="block text-[13px] text-zinc-300" aria-label="未填写疑似全称">—</span>;
       }
       return (
@@ -214,29 +218,34 @@ const renderCell = (key: string, row: LeaseTransaction): React.ReactNode => {
 // ─── 详情字段（展开后显示）───────────────────────────────────────────────────
 
 interface DetailField {
+  masked?: boolean;
   label: string;
-  render: (row: LeaseTransaction) => string;
+  render: (row: LeaseTransaction) => string | null;
 }
 
 const DETAIL_FIELDS: DetailField[] = [
-  { label: '疑似全称', render: (r) => fmt(r.suspected_company_fullname) },
+  { label: '疑似全称', render: (r) => r.suspected_company_fullname?.trim() || null, masked: true },
   { label: '细分行业', render: (r) => fmt(r.sub_industry) },
   { label: '楼座/楼层', render: (r) => {
-    const fi = r.floor_info?.trim();
-    const fl = r.floor?.trim();
-    return fi && fl ? `${fi} ${fl}层` : fi || fl ? `${fi || ''}${fl ? fl + '层' : ''}` : '-';
+    const floor = r.floor?.trim();
+    return [r.floor_info?.trim(), floor && /^\d+$/.test(floor) ? floor + '层' : floor].filter(Boolean).join(' ') || '—';
   }},
-  { label: '旧址', render: (r) => fmt(r.old_address) },
-  { label: '旧址子市场', render: (r) => fmt(r.old_sub_market) },
-  { label: '旧址楼宇级别', render: (r) => fmt(r.old_building_grade) },
-  { label: '租期(月)', render: (r) => fmtNum(r.lease_term_months) },
-  { label: '装修期(月)', render: (r) => fmtNum(r.fit_out_months) },
-  { label: '免租期(月)', render: (r) => fmtNum(r.rent_free_months) },
-  { label: '面积变化', render: (r) => fmt(r.relocation_area_change) },
-  { label: '原行政区', render: (r) => fmt(r.old_district) },
+  { label: '租期（月）', render: (r) => fmtNum(r.lease_term_months) },
+  { label: '装修期（月）', render: (r) => fmtNum(r.fit_out_months) },
+  { label: '免租期（月）', render: (r) => fmtNum(r.rent_free_months) },
   { label: '备注', render: (r) => fmt(r.remarks) },
+  // 表格列会截断长姓名，详情保留可完整阅读的提交人。
   { label: '提交人', render: (r) => fmt(r.submitter_name) },
   { label: '提交时间', render: (r) => fmtDate(r.created_at) },
+];
+
+const RELOCATION_DETAILS: DetailField[] = [
+  ...DETAIL_FIELDS,
+  { label: '原址楼宇', render: (r) => fmt(r.old_address), masked: true },
+  { label: '原址子市场', render: (r) => fmt(r.old_sub_market) },
+  { label: '原址区域', render: (r) => fmt(r.old_district) },
+  { label: '原址等级', render: (r) => fmt(r.old_building_grade) },
+  { label: '搬迁面积变化', render: (r) => fmt(r.relocation_area_change) },
 ];
 
 // ─── 主组件 ───────────────────────────────────────────────────────────────────
@@ -281,7 +290,7 @@ function TableScrollHint({ scrollRef, tableRef }: {
   // Keep the hint's height when reaching the edge so scrolling doesn't move the table.
   return (
     <p aria-hidden={edge === 'end' || undefined} className={`mt-2 flex items-center justify-end gap-1.5 text-xs text-[var(--cd-color-text-secondary)] sm:hidden ${edge === 'end' ? 'invisible' : ''}`}>
-      横向滑动查看更多列 <ArrowRight size={12} aria-hidden="true" />
+      横向滑动查看更多列 <ArrowRight strokeWidth={1.75} size={12} aria-hidden="true" />
     </p>
   );
 }
@@ -289,6 +298,7 @@ function TableScrollHint({ scrollRef, tableRef }: {
 export function SubmissionDetailTable({
   submissions,
   title,
+  avoidFloatingAction = false,
   highlightUserId,
   canManageTeamRecords = false,
   onEdit, onRecordsChanged,
@@ -306,7 +316,7 @@ export function SubmissionDetailTable({
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyRecord, setHistoryRecord] = React.useState<LeaseTransaction | null>(null);
   const detailsId = React.useId();
-  const PAGE_SIZE = 20;
+  const [pageSize, setPageSize] = React.useState(20);
   const actionWidth = editMode ? ACTION_COLUMN_WIDTH : 0;
   const scrollMinWidth = ROW_NUMBER_WIDTH + DATA_COLUMNS_WIDTH + actionWidth;
   const desktopReservedWidth = DESKTOP_ROW_NUMBER_WIDTH + actionWidth;
@@ -360,19 +370,19 @@ export function SubmissionDetailTable({
       return next;
     });
   };
-  const totalPages = Math.ceil(filteredSubmissions.length / PAGE_SIZE);
+  const totalPages = Math.ceil(filteredSubmissions.length / pageSize);
   const safePage = Math.max(1, Math.min(currentPage, totalPages));
-  const pagedData = filteredSubmissions.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-  const pageNumbers = React.useMemo(() => {
-    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
-    const pages: (number | '...')[] = [1];
-    if (safePage > 3) pages.push('...');
-    for (let i = Math.max(2, safePage - 1); i <= Math.min(totalPages - 1, safePage + 1); i++) pages.push(i);
-    if (safePage < totalPages - 2) pages.push('...');
-    pages.push(totalPages);
-    return pages;
-  }, [safePage, totalPages]);
-  const toggleExpand = (id: string) => setExpandedId((previous) => previous === id ? null : id);
+  const pagedData = filteredSubmissions.slice((safePage - 1) * pageSize, safePage * pageSize);
+  React.useLayoutEffect(() => {
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+  }, [safePage, pageSize, filteredSubmissions]);
+
+  const goToPage = (page: number) => {
+    setCurrentPage(Math.max(1, Math.min(page, totalPages)));
+    setExpandedId(null);
+  };
+
+  const toggleExpand = (id: string) => setExpandedId(previous => previous === id ? null : id);
   const activeFilters = (Object.entries(filters) as [LeaseColumnKey, LeaseColumnFilter][]).filter(([, filter]) => isLeaseFilterActive(filter));
   const activeFilterCount = activeFilters.length;
   const hasQuery = activeFilterCount > 0 || sort !== null;
@@ -397,12 +407,14 @@ export function SubmissionDetailTable({
   return (
     <>
       {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
-      <div className={outerClass}>
+      <div className={`${outerClass} overflow-y-auto`}>
       {/* ── 工具栏 ── */}
       <div className={`shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-3 sm:px-5 ${isFullscreen ? '' : 'rounded-t-lg'}`}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <FileText aria-hidden="true" className="shrink-0 text-[var(--cd-color-brand)]" size={16} />
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-[var(--cd-color-brand-soft)] text-[var(--cd-color-brand)]">
+              <FileText strokeWidth={1.75} aria-hidden="true" size={18} />
+            </span>
             <div>
               <h3 className="text-base font-semibold text-[var(--cd-color-text-primary)] [overflow-wrap:anywhere]">{title}</h3>
               <p className="text-xs text-[var(--cd-color-text-secondary)]">
@@ -417,8 +429,8 @@ export function SubmissionDetailTable({
             className={`${toolbarActions} ${canManageTeamRecords ? 'grid w-full grid-cols-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end max-sm:[&_button]:justify-start' : 'flex'}`}
           >
             {canManageTeamRecords && !isDemo && (
-              <Button size="sm" variant="secondary" onClick={() => setVoided(true)}>
-                <Archive aria-hidden="true" />
+              <Button size="sm" variant="ghost" className="sm:mr-2 sm:after:relative sm:after:-right-3 sm:after:h-4 sm:after:border-r sm:after:border-zinc-200" onClick={() => { setIsFullscreen(false); setVoided(true); }}>
+                <Archive strokeWidth={1.75} aria-hidden="true" />
                 已作废
               </Button>
             )}
@@ -430,7 +442,7 @@ export function SubmissionDetailTable({
                 aria-pressed={editMode}
                 className={pressedAction}
               >
-                <Edit2 aria-hidden="true" />
+                {editMode ? <Check strokeWidth={1.75} aria-hidden="true" /> : <Edit2 strokeWidth={1.75} aria-hidden="true" />}
                 {editMode ? '退出编辑' : '编辑模式'}
               </Button>
             )}
@@ -441,7 +453,7 @@ export function SubmissionDetailTable({
                 onClick={() => { setHistoryRecord(null); setHistoryOpen(true); }}
                 title="查看成交变更记录"
               >
-                <History aria-hidden="true" />
+                <History strokeWidth={1.75} aria-hidden="true" />
                 变更记录
               </Button>
             )}
@@ -452,7 +464,7 @@ export function SubmissionDetailTable({
               onClick={() => setIsFullscreen(!isFullscreen)}
               aria-label={isFullscreen ? '退出全屏显示' : '全屏显示团队成交汇总'}
             >
-              {isFullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+              {isFullscreen ? <Minimize2 strokeWidth={1.75} aria-hidden="true" /> : <Maximize2 strokeWidth={1.75} aria-hidden="true" />}
               {isFullscreen ? '退出全屏' : '全屏'}
             </Button>
           </div>
@@ -484,7 +496,7 @@ export function SubmissionDetailTable({
       {/* ── 表格（填满剩余高度，内部独立滚动）── */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-0 overflow-auto lg:[container-type:inline-size]"
+        className="flex-1 min-h-36 overflow-auto lg:[container-type:inline-size]"
       >
         <table ref={tableRef} className="w-full min-w-[var(--lease-scroll-width)] border-collapse table-fixed lg:min-w-0" style={{ '--lease-scroll-width': `${scrollMinWidth}px` } as React.CSSProperties}>
           {/* 桌面按滚动容器的内容宽度分列，窄屏保留可横滑的列宽。 */}
@@ -512,8 +524,8 @@ export function SubmissionDetailTable({
               {TABLE_COLUMNS.map((col) => (
                 <th
                   key={col.key}
-                  className={`border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-2.5 text-xs lg:px-1.5 ${startsColumnGroup(col.key) ? 'border-l' : ''} ${col.align === 'right' ? '[&>button]:justify-end' : ''}`}
-                  style={{ textAlign: col.align || 'left' }}
+                  className={`border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-2.5 text-xs lg:px-1.5 ${startsColumnGroup(col.key) ? 'border-l' : ''} ${col.align === 'right' ? '[&>button]:flex-row-reverse [&>button]:text-right' : ''}`}
+                  style={{ textAlign: col.align || 'left', ...columnSpacing(col.key) }}
                   aria-sort={sort?.key === col.key ? sort.direction === 'asc' ? 'ascending' : 'descending' : 'none'}
                 >
                   {renderColumnMenu(col.key)}
@@ -537,7 +549,7 @@ export function SubmissionDetailTable({
               </tr>
             ) : (
               pagedData.map((row, idx) => {
-                const rowNum = (safePage - 1) * PAGE_SIZE + idx + 1;
+                const rowNum = (safePage - 1) * pageSize + idx + 1;
                 const isHighlighted = highlightUserId && row.submitter_id === highlightUserId;
                 const isExpanded = expandedId === (row.id ?? `${idx}`);
                 const buildingName = row.new_building?.trim();
@@ -565,7 +577,7 @@ export function SubmissionDetailTable({
                         <td
                           key={col.key}
                           className={`border-b px-2 py-2.5 lg:px-1.5 lg:[overflow-wrap:anywhere] ${tableRule} ${startsColumnGroup(col.key) ? 'border-l' : ''}`}
-                          style={{ textAlign: col.align || 'left' }}
+                          style={{ textAlign: col.align || 'left', ...columnSpacing(col.key) }}
                         >
                           {col.key === 'company' ? (
                             <div className="flex items-center gap-2 lg:gap-1">
@@ -578,7 +590,7 @@ export function SubmissionDetailTable({
                                 onClick={(event) => { event.stopPropagation(); toggleExpand(row.id ?? `${idx}`); }}
                                 className={`flex size-7 shrink-0 items-center justify-center rounded transition-colors hover:bg-zinc-100 hover:text-[#003e7e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#003e7e] [@media(pointer:coarse)]:size-11 ${isExpanded ? 'bg-[#003e7e]/5 text-[#003e7e]' : 'text-zinc-400'}`}
                               >
-                                <ChevronDown size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${isExpanded ? 'rotate-180' : ''}`} />
+                                <ChevronDown strokeWidth={1.75} size={14} aria-hidden="true" className={`transition-transform motion-reduce:transition-none ${isExpanded ? 'rotate-180' : ''}`} />
                               </button>
                             </div>
                           ) : col.key === 'building' && buildingAction ? (
@@ -601,7 +613,7 @@ export function SubmissionDetailTable({
                               className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-[#003e7e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/30"
                               title="版本与变更记录"
                             >
-                              <History size={14} />
+                              <History strokeWidth={1.75} size={14} />
                             </button>
                             <button
                               onClick={(e) => { e.stopPropagation(); onEdit?.(row); }}
@@ -609,7 +621,7 @@ export function SubmissionDetailTable({
                               className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-blue-50 hover:text-[#003e7e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/30"
                               title="编辑此记录"
                             >
-                              <Edit2 size={14} />
+                              <Edit2 strokeWidth={1.75} size={14} />
                             </button>
                             {!isDemo && row.id && (
                               <button
@@ -618,7 +630,7 @@ export function SubmissionDetailTable({
                                 className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/30"
                                 title="作废此记录"
                               >
-                                <Trash2 size={14} />
+                                <Trash2 strokeWidth={1.75} size={14} />
                               </button>
                             )}
                           </div>
@@ -641,12 +653,13 @@ export function SubmissionDetailTable({
                                 </button>
                               </div>
                             )}
-                            {DETAIL_FIELDS.map((field) => {
+                            {(row.demand_type === '搬迁' ? RELOCATION_DETAILS : DETAIL_FIELDS).map((field) => {
                               const value = field.render(row);
+                              if (value === null) return null;
                               return (
                                 <div key={field.label}>
                                   <div className="text-[13px] text-zinc-600 mb-0.5">{field.label}</div>
-                                  <div className="text-[13px] text-zinc-700 lg:[overflow-wrap:anywhere]">{value}</div>
+                                  <div className="text-[13px] text-zinc-700 [overflow-wrap:anywhere]">{field.masked ? <MaskedCell masked>{value}</MaskedCell> : value}</div>
                                 </div>
                               );
                             })}
@@ -663,33 +676,17 @@ export function SubmissionDetailTable({
       </div>
 
       {/* ── 分页 ── */}
-      {totalPages > 1 && (
-        <div className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-zinc-200 bg-zinc-50/60 px-3 py-2 sm:px-5 sm:py-3 ${isFullscreen ? '' : 'rounded-b-2xl'}`}>
-          <p className="text-xs text-zinc-400">
-            显示 {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredSubmissions.length)} 条，共 {filteredSubmissions.length} 条
-          </p>
-          <div role="group" aria-label="成交记录分页" className="flex flex-wrap items-center gap-1">
-            {pageNumbers.map((p, i) =>
-              p === '...' ? (
-                <span key={`dots-${i}`} className="px-1 text-xs text-zinc-400">…</span>
-              ) : (
-                <button
-                  key={p}
-                  type="button"
-                  aria-current={safePage === p ? 'page' : undefined}
-                  onClick={() => setCurrentPage(p as number)}
-                  className={`h-7 min-w-[30px] rounded-md text-xs font-medium transition-colors max-sm:min-h-11 max-sm:min-w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${
-                    safePage === p
-                      ? 'bg-[#003e7e] text-white'
-                      : 'text-zinc-600 hover:bg-zinc-100'
-                  }`}
-                >
-                  {p}
-                </button>
-              )
-            )}
-          </div>
-        </div>
+      {filteredSubmissions.length > 0 && (
+        <LeasePagination
+          count={filteredSubmissions.length}
+          page={safePage}
+          total={totalPages}
+          size={pageSize}
+          fullscreen={isFullscreen}
+          avoidFloatingAction={avoidFloatingAction && !isFullscreen}
+          onPage={goToPage}
+          onSize={(size) => { setPageSize(size); goToPage(1); }}
+        />
       )}
       </div>
       {canManageTeamRecords && (
