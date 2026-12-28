@@ -107,6 +107,10 @@ describe('租赁成交工作区独立读取', () => {
     render(<LeaseSubmissionPage />);
     const history = await screen.findByRole('region', { name: '我的提交记录' });
     expect(await within(history).findByText(record.company)).toBeInTheDocument();
+    const table = within(history).getByRole('table');
+    expect(history).not.toHaveClass('overflow-hidden');
+    expect(table.parentElement).toHaveClass('overflow-y-visible', 'min-[1150px]:overflow-x-clip');
+    expect(table.querySelector('thead')).toHaveClass('sticky');
     expect(screen.queryByText('本周进行中')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '新增成交' })).not.toBeInTheDocument();
     expect(within(history).queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();

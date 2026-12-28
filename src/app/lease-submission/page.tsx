@@ -22,6 +22,7 @@ import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
 import { LeasePagination } from './components/LeasePagination';
+import { useLeaseTableScroll } from './components/useLeaseTableScroll';
 import { SubmissionDetailTable } from './components/SubmissionDetailTable';
 import { ReadonlyCompanyRegistry } from './components/ReadonlyCompanyRegistry';
 import { BuildingDealsDrawer } from './components/BuildingDealsDrawer';
@@ -107,17 +108,14 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
   },[recent,query,match]);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(20);
-  const scrollRef = React.useRef<HTMLDivElement>(null);
-  React.useLayoutEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [page, pageSize, items]);
+  const { ref: scrollRef, requestScroll } = useLeaseTableScroll(page, pageSize, { visible: Boolean(items?.length) });
   const totalPages = Math.max(1, Math.ceil((items?.length ?? 0) / pageSize));
   const current = React.useMemo(() => items?.slice((page - 1) * pageSize, page * pageSize) ?? [], [items, page, pageSize]);
 
   React.useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
 
   return (
-    <section className="overflow-hidden rounded-lg border border-[#d9e0e8] bg-white shadow-[0_1px_3px_rgba(23,32,51,0.04)]" aria-label="我的提交记录" aria-busy={pending}>
+    <section className="rounded-lg border border-[#d9e0e8] bg-white shadow-[0_1px_3px_rgba(23,32,51,0.04)]" aria-label="我的提交记录" aria-busy={pending}>
       <div className={`flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5 ${items?.length ? 'border-b border-slate-200/80' : ''}`}>
         <div>
           <h2 className="text-[13px] font-semibold text-slate-900">我的提交记录</h2>
@@ -134,9 +132,9 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
       {!items ? (
         <div className="px-4 py-4 text-xs text-slate-500">{pending ? '正在加载提交记录…' : '暂时无法显示提交记录'}</div>
       ) : items.length > 0 && (
-        <div ref={scrollRef} className="max-h-[60vh] overflow-auto">
+        <div ref={scrollRef} className="overflow-x-auto overflow-y-visible min-[1150px]:overflow-x-clip">
           <table className="w-full min-w-[900px] text-[13px]">
-            <thead className="sticky top-0 z-10 bg-slate-50 text-xs text-slate-500">
+            <thead className="sticky top-[calc(var(--simulation-height,0px)+var(--cd-header-height)+1px)] z-10 bg-slate-50 text-xs text-slate-500">
               <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
@@ -163,8 +161,8 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
       )}
       {!!items?.length && (
         <LeasePagination page={Math.min(page, totalPages)} total={totalPages} count={items.length}
-          size={pageSize} fullscreen={false} avoidFloatingAction onPage={setPage}
-          onSize={size => { setPageSize(size); setPage(1); }} />
+          size={pageSize} fullscreen={false} avoidFloatingAction onPage={next => { if (next !== page) requestScroll(); setPage(next); }}
+          onSize={size => { if (size !== pageSize) requestScroll(); setPageSize(size); setPage(1); }} />
       )}
     </section>
   );
@@ -441,7 +439,7 @@ export default function LeaseSubmissionPage() {
         {admin && <div className="flex justify-end px-3 sm:hidden"><Link href="/lease-submission/monitoring" className={`inline-flex min-h-11 ${monitoringLinkClass}`}>团队监控</Link></div>}
       </header>
 
-      <main className="mx-auto max-w-[1800px] space-y-3 px-4 py-3 sm:p-6">
+      <main className="mx-auto max-w-[1800px] space-y-3 px-4 py-3 sm:py-6 min-[1280px]:px-6">
         <section className="overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] sm:px-5" aria-label="租赁成交填报状态">
           <dl className="grid grid-cols-2 px-3 py-3 sm:max-w-md sm:px-0">
             <div className="min-w-0 pr-3">
