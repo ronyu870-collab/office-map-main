@@ -4,7 +4,7 @@ import type { ImgHTMLAttributes } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const replace = vi.fn();
-let sessionState: { session: { user: { app_metadata?: { must_change_password?: boolean } } } | null } = { session: null };
+let sessionState: { session: { sessionId?: string; user: { app_metadata?: { must_change_password?: boolean } } } | null } = { session: null };
 
 vi.mock("next/image", () => ({
   default: (props: ImgHTMLAttributes<HTMLImageElement> & { priority?: boolean; unoptimized?: boolean; fill?: boolean }) => {
@@ -24,6 +24,7 @@ vi.mock("@/src/services/passwordChangeNotice", () => ({
   subscribeToPasswordChangeNotice: () => () => {},
 }));
 
+import { signInWithPassword } from "@/src/services/Auth";
 import LoginPage from "../page";
 
 afterEach(() => {
@@ -107,4 +108,22 @@ it('submits an in-app admin password reset request with Vivi, Becky and Ron cont
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it.each([false, true])("quarterly recovery waits for fresh verification and respects password change %s", async required => {
+  const user = userEvent.setup();
+  window.history.replaceState({}, "", "/login?resume=quarterly");
+  sessionState = { session: { sessionId: "old", user: {} } };
+  const { rerender } = render(<LoginPage />);
+  expect(replace).not.toHaveBeenCalled();
+  vi.mocked(signInWithPassword, { partial: true }).mockResolvedValueOnce({ sessionId: "verified" });
+  await user.type(screen.getByLabelText("企业邮箱"), "synthetic@example.invalid");
+  await user.type(screen.getByLabelText("手机号"), "13800138000");
+  await user.type(screen.getByLabelText("密码"), "synthetic");
+  await user.click(screen.getByRole("button", { name: "登录" }));
+  expect(signInWithPassword).toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+  sessionState = { session: { sessionId: "verified", user: { app_metadata: { must_change_password: required } } } };
+  rerender(<LoginPage />);
+  await waitFor(() => expect(replace).toHaveBeenCalledWith(required ? "/settings?required=1" : "/update"));
 });
