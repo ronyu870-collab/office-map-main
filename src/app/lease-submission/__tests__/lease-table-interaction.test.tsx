@@ -362,10 +362,75 @@ it('仅搬迁展开原址及面积变化，隐藏历史残值且不重复追加�
   });
 });
 
+it('整页视图按编辑状态切换横滚断点，全屏只有表格内部滚动', () => {
+  render(<SubmissionDetailTable submissions={[row(1)]} title="团队成交汇总" canManageTeamRecords onEdit={vi.fn()} />);
+  const table = screen.getByRole('table');
+  const scroller = table.parentElement!;
+  expect(scroller.parentElement).not.toHaveClass('overflow-y-auto');
+  expect(scroller).toHaveClass('overflow-y-visible', 'min-[1150px]:overflow-x-clip');
+  expect(table).toHaveClass('min-w-[1026px]');
+  expect(table.querySelector('thead')).toHaveClass('sticky');
+  fireEvent.click(screen.getByText('编辑模式'));
+  expect(scroller).toHaveClass('min-[1200px]:overflow-x-clip');
+  expect(table).toHaveClass('min-w-[1168px]', 'min-[1200px]:min-w-0');
+  const action = table.querySelector('col:last-child') as HTMLElement;
+  expect(parseFloat(action.style.getPropertyValue('--lease-compact')) * 1151 / 100).toBeGreaterThanOrEqual(96);
+  expect(parseFloat(action.style.getPropertyValue('--lease-wide')) * 1375 / 100).toBeGreaterThanOrEqual(96);
+  fireEvent.click(screen.getByLabelText('全屏显示团队成交汇总'));
+  expect(table).toHaveClass('min-w-[1200px]', 'min-[1200px]:min-w-0');
+  expect(scroller).toHaveClass('overflow-auto', 'min-h-36');
+  expect(scroller.parentElement).toHaveClass('overflow-y-auto');
+  expect(table.querySelector('thead')).toHaveClass('top-0');
+  expect(document.body.style.overflow).toBe('hidden');
+  fireEvent.click(screen.getByLabelText('退出全屏显示'));
+  expect(document.body.style.overflow).toBe('');
+});
+
+it('级别同时筛选和排序时两枚图标共用一列', () => {
+  render(<LeaseColumnMenu columnKey="grade" filter={{ values: ['甲级'] }} sort={{ key: 'grade', direction: 'asc' }}
+    options={[]} open={false} onOpenChange={vi.fn()} onFilter={vi.fn()} onSort={vi.fn()} />);
+  const icons = screen.getByRole('button').querySelectorAll('svg');
+  expect(icons).toHaveLength(2);
+  expect(icons[0].parentElement).toBe(icons[1].parentElement);
+  expect(icons[0].parentElement).toHaveClass('flex-col', 'shrink-0');
+});
+
+it('后台刷新重置页码和隐藏面板中的分页都不改变页面滚动位置', () => {
+  const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  const rows = Array.from({ length: 40 }, (_, i) => row(i));
+  const panel = (hidden: boolean, submissions: LeaseTransaction[]) => (
+    <div hidden={hidden}><SubmissionDetailTable submissions={submissions} title="团队成交汇总" /></div>
+  );
+  const { rerender } = render(panel(false, rows));
+  const table = screen.getByRole('table');
+  const rects = vi.spyOn(table.parentElement!, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+  const next = screen.getByLabelText('下一页');
+  fireEvent.click(next);
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+  scrollTo.mockClear();
+  const refreshed = [...rows];
+  rerender(panel(false, refreshed));
+  expect(screen.getByLabelText('上一页')).toBeDisabled();
+  expect(scrollTo).not.toHaveBeenCalled();
+  fireEvent.click(next);
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+  scrollTo.mockClear();
+  rerender(panel(true, refreshed));
+  rects.mockRestore();
+  rerender(panel(true, [...rows]));
+  expect(screen.getByLabelText('上一页')).toBeDisabled();
+  fireEvent.click(next);
+  expect(scrollTo).not.toHaveBeenCalled();
+  scrollTo.mockRestore();
+});
+
 it('分页快跳、回车与失焦校验、切换容量后回到表头', () => {
+  const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   const rows = Array.from({ length: 221 }, (_, i) => row(i));
   render(<SubmissionDetailTable submissions={rows} title="团队成交汇总" />);
   const scroll = screen.getByRole('table').parentElement!;
+  expect(scrollTo).not.toHaveBeenCalled();
+  vi.spyOn(scroll, 'getClientRects').mockReturnValue([new DOMRect()] as unknown as DOMRectList);
   scroll.scrollTop = 120;
   expect(screen.getByLabelText('上一页')).toBeDisabled();
   fireEvent.click(screen.getByLabelText('向后跳5页'));
@@ -388,6 +453,8 @@ it('分页快跳、回车与失焦校验、切换容量后回到表头', () => {
   fireEvent.click(screen.getByLabelText('上一页'));
   expect(screen.getByText('显示 1–100 条，共 221 条')).toBeVisible();
   expect(scroll.scrollTop).toBe(0);
+  expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+  scrollTo.mockRestore();
 });
 
 it('即时排序保留未应用的筛选草稿，应用后两者同时生效', async () => {

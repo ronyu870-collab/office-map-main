@@ -1,5 +1,6 @@
 'use client';
 
+import { useLeaseTableScroll } from './useLeaseTableScroll';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, Check, ArrowRight, FileText, Maximize2, Minimize2, ChevronDown, Edit2, History, Trash2 } from 'lucide-react';
@@ -55,36 +56,35 @@ function fmtDate(dateStr: string | null | undefined): string {
 
 // ─── 列定义 ───────────────────────────────────────────────────────────────────
 
-const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; desktopWeight?: number; align?: 'right' }[] = [
+const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; compact: number; align?: 'right' }[] = [
   // ── 企业信息 ──
-  { key: 'company', width: 184 },
+  { key: 'company', width: 184, compact: 136 },
   // 这是低覆盖率的辅助字段：保留其位置与可查阅性，但不为大量空值预留主列宽度。
-  { key: 'suspectedCompanyFullname', width: 88 },
-  { key: 'enterpriseType', width: 80 },
+  { key: 'suspectedCompanyFullname', width: 88, compact: 62 },
+  { key: 'enterpriseType', width: 80, compact: 62 },
   // ── 行业/需求 ──
-  { key: 'industry', width: 112 },
-  { key: 'demandType', width: 80 },
+  { key: 'industry', width: 112, compact: 88 },
+  { key: 'demandType', width: 80, compact: 58 },
   // ── 成交楼宇/位置 ──
-  { key: 'building', width: 136 },
-  { key: 'subMarket', width: 72, desktopWeight: 84 },
-  { key: 'district', width: 72, desktopWeight: 84 },
-  { key: 'grade', width: 56, desktopWeight: 68 },
+  { key: 'building', width: 136, compact: 106 },
+  { key: 'subMarket', width: 72, compact: 56 },
+  { key: 'district', width: 72, compact: 56 },
+  { key: 'grade', width: 68, compact: 58 },
   // ── 租金/面积 ──
-  { key: 'area', width: 88, align: 'right' },
-  { key: 'faceRent', width: 88, align: 'right' },
-  { key: 'effectiveRent', width: 92, align: 'right' },
+  { key: 'area', width: 88, compact: 62, align: 'right' },
+  { key: 'faceRent', width: 88, compact: 64, align: 'right' },
+  { key: 'effectiveRent', width: 92, compact: 72, align: 'right' },
   // ── 时间/提交人 ──
-  { key: 'year', width: 90, desktopWeight: 98 },
-  { key: 'quarter', width: 80 },
-  { key: 'submitter', width: 104 },
+  { key: 'year', width: 90, compact: 64 },
+  { key: 'quarter', width: 80, compact: 56 },
+  { key: 'submitter', width: 104, compact: 58 },
 ];
 
-const DATA_COLUMNS_WIDTH = TABLE_COLUMNS.reduce((sum, column) => sum + column.width, 0);
-const DESKTOP_COLUMN_WEIGHT = TABLE_COLUMNS.reduce((sum, column) => sum + (column.desktopWeight ?? column.width), 0);
-const ROW_NUMBER_WIDTH = 48;
-const DESKTOP_ROW_NUMBER_WIDTH = 40;
-const ACTION_COLUMN_WIDTH = 96;
-const desktopWrap = 'lg:whitespace-normal lg:[overflow-wrap:anywhere]';
+// Leave room for all three actions even at the narrowest fitted width.
+const actionWeight = { wide: 116, compact: 110 };
+const fullWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.width, 40);
+const compactWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.compact, 36);
+const desktopWrap = 'whitespace-normal [overflow-wrap:anywhere]';
 const tableRule = 'border-[var(--cd-color-border)]/55';
 const columnSpacing = (key: LeaseColumnKey) =>
   key === 'year' ? { paddingLeft: 12 } : key === 'effectiveRent' ? { paddingRight: 12 } : {};
@@ -305,7 +305,6 @@ export function SubmissionDetailTable({
   onViewBuilding,
 }: SubmissionDetailTableProps) {
   const isDemo = useIsDemo();
-  const containerRef = React.useRef<HTMLDivElement>(null);
   const tableRef = React.useRef<HTMLTableElement>(null);
   const [currentPage, setCurrentPage] = React.useState(1);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
@@ -317,9 +316,11 @@ export function SubmissionDetailTable({
   const [historyRecord, setHistoryRecord] = React.useState<LeaseTransaction | null>(null);
   const detailsId = React.useId();
   const [pageSize, setPageSize] = React.useState(20);
-  const actionWidth = editMode ? ACTION_COLUMN_WIDTH : 0;
-  const scrollMinWidth = ROW_NUMBER_WIDTH + DATA_COLUMNS_WIDTH + actionWidth;
-  const desktopReservedWidth = DESKTOP_ROW_NUMBER_WIDTH + actionWidth;
+  const columnStyle = (width: number, compact: number) => ({
+    '--lease-wide': `${100 * width / (fullWeight + (editMode ? actionWeight.wide : 0))}%`,
+    '--lease-compact': `${100 * compact / (compactWeight + (editMode ? actionWeight.compact : 0))}%`,
+  } as React.CSSProperties);
+  const columnClass = 'w-[var(--lease-compact)] min-[1440px]:w-[var(--lease-wide)]';
 
   // Escape 键退出全屏
   React.useEffect(() => {
@@ -337,8 +338,9 @@ export function SubmissionDetailTable({
   // 全屏时禁止 body 滚动
   React.useEffect(() => {
     if (isFullscreen) {
+      const previous = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
-      return () => { document.body.style.overflow = ''; };
+      return () => { document.body.style.overflow = previous; };
     }
   }, [isFullscreen]);
 
@@ -373,12 +375,12 @@ export function SubmissionDetailTable({
   const totalPages = Math.ceil(filteredSubmissions.length / pageSize);
   const safePage = Math.max(1, Math.min(currentPage, totalPages));
   const pagedData = filteredSubmissions.slice((safePage - 1) * pageSize, safePage * pageSize);
-  React.useLayoutEffect(() => {
-    if (containerRef.current) containerRef.current.scrollTop = 0;
-  }, [safePage, pageSize, filteredSubmissions]);
+  const { ref: containerRef, requestScroll } = useLeaseTableScroll(safePage, pageSize, { fullscreen: isFullscreen, editing: editMode, visible: !voided });
 
   const goToPage = (page: number) => {
-    setCurrentPage(Math.max(1, Math.min(page, totalPages)));
+    const next = Math.max(1, Math.min(page, totalPages));
+    if (next !== safePage) requestScroll();
+    setCurrentPage(next);
     setExpandedId(null);
   };
 
@@ -395,9 +397,10 @@ export function SubmissionDetailTable({
 
   // ─── 容器样式 ───
 
+  const editMinWidth = isFullscreen ? 'min-w-[1200px]' : 'min-w-[1168px]';
   const outerClass = isFullscreen
-    ? 'fixed inset-x-0 bottom-0 top-[var(--simulation-height,0px)] z-50 bg-zinc-50 flex flex-col min-w-0'
-    : 'rounded-lg border border-zinc-200 bg-white flex flex-col min-w-0 max-h-[75vh]';
+    ? 'fixed inset-x-0 bottom-0 top-[var(--simulation-height,0px)] z-50 bg-zinc-50 flex flex-col min-w-0 overflow-y-auto'
+    : 'rounded-lg border border-zinc-200 bg-white flex flex-col min-w-0';
 
   if (canManageTeamRecords && !isDemo && voided) return <div className="rounded-lg bg-white">
     <div className="flex flex-wrap items-center gap-3 p-4"><strong>{title} · 已作废</strong>
@@ -407,7 +410,7 @@ export function SubmissionDetailTable({
   return (
     <>
       {canManageTeamRecords && !isDemo && voidRow?.id && <VoidLease id={voidRow.id} name={voidRow.company} onClose={()=>setVoidRow(null)} onChange={id=>onRecordsChanged?.(id)}/>}
-      <div className={`${outerClass} overflow-y-auto`}>
+      <div className={outerClass}>
       {/* ── 工具栏 ── */}
       <div className={`shrink-0 border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3 py-3 sm:px-5 ${isFullscreen ? '' : 'rounded-t-lg'}`}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -496,35 +499,26 @@ export function SubmissionDetailTable({
       {/* ── 表格（填满剩余高度，内部独立滚动）── */}
       <div
         ref={containerRef}
-        className="flex-1 min-h-36 overflow-auto lg:[container-type:inline-size]"
+        className={isFullscreen ? 'min-h-36 flex-1 overflow-auto' : `overflow-x-auto overflow-y-visible ${editMode ? 'min-[1200px]:overflow-x-clip' : 'min-[1150px]:overflow-x-clip'}`}
       >
-        <table ref={tableRef} className="w-full min-w-[var(--lease-scroll-width)] border-collapse table-fixed lg:min-w-0" style={{ '--lease-scroll-width': `${scrollMinWidth}px` } as React.CSSProperties}>
-          {/* 桌面按滚动容器的内容宽度分列，窄屏保留可横滑的列宽。 */}
+        <table ref={tableRef} className={`w-full border-collapse table-fixed ${editMode ? `${editMinWidth} min-[1200px]:min-w-0` : 'min-w-[1026px]'}`}>
           <colgroup>
-            <col className="w-[var(--lease-column-width)] lg:w-[var(--lease-desktop-width)]" style={{ '--lease-column-width': `${ROW_NUMBER_WIDTH}px`, '--lease-desktop-width': `${DESKTOP_ROW_NUMBER_WIDTH}px` } as React.CSSProperties} />
-            {TABLE_COLUMNS.map((column) => (
-              <col
-                key={column.key}
-                className="w-[var(--lease-column-width)] lg:w-[var(--lease-desktop-width)]"
-                style={{
-                  '--lease-column-width': `${column.width}px`,
-                  '--lease-desktop-width': `calc((100cqw - ${desktopReservedWidth}px) * ${(column.desktopWeight ?? column.width) / DESKTOP_COLUMN_WEIGHT})`,
-                } as React.CSSProperties}
-              />
+            <col className={columnClass} style={columnStyle(40, 36)} />
+            {TABLE_COLUMNS.map(column => (
+              <col key={column.key} className={columnClass} style={columnStyle(column.width, column.compact)} />
             ))}
-            {editMode && <col style={{ width: ACTION_COLUMN_WIDTH }} />}
+            {editMode && <col className={columnClass} style={columnStyle(actionWeight.wide, actionWeight.compact)} />}
           </colgroup>
 
-          {/* 表头（sticky） */}
-          <thead>
-            <tr className="sticky top-0 z-10">
+          <thead className={`sticky z-10 bg-[var(--cd-color-surface-alt)] min-[1440px]:[&_button]:text-[13px] [&_button>span]:whitespace-normal [&_button>span]:text-balance ${isFullscreen ? 'top-0' : 'top-[calc(var(--simulation-height,0px)+var(--cd-header-height)+1px)]'}`}>
+            <tr>
               <th className="border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-1 py-2.5 text-center text-xs font-semibold text-[var(--cd-color-text-secondary)]">
                 序号
               </th>
               {TABLE_COLUMNS.map((col) => (
                 <th
                   key={col.key}
-                  className={`border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-2 py-2.5 text-xs lg:px-1.5 ${startsColumnGroup(col.key) ? 'border-l' : ''} ${col.align === 'right' ? '[&>button]:flex-row-reverse [&>button]:text-right' : ''}`}
+                  className={`border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] px-1 py-2.5 text-xs min-[1440px]:px-1.5 ${startsColumnGroup(col.key) ? 'border-l' : ''} ${col.align === 'right' ? '[&>button]:flex-row-reverse [&>button]:text-right' : ''}`}
                   style={{ textAlign: col.align || 'left', ...columnSpacing(col.key) }}
                   aria-sort={sort?.key === col.key ? sort.direction === 'asc' ? 'ascending' : 'descending' : 'none'}
                 >
@@ -576,7 +570,7 @@ export function SubmissionDetailTable({
                       {TABLE_COLUMNS.map((col) => (
                         <td
                           key={col.key}
-                          className={`border-b px-2 py-2.5 lg:px-1.5 lg:[overflow-wrap:anywhere] ${tableRule} ${startsColumnGroup(col.key) ? 'border-l' : ''}`}
+                          className={`border-b px-1 py-2.5 min-[1440px]:px-1.5 [overflow-wrap:anywhere] ${col.key === 'company' || col.key === 'building' ? '' : 'max-[1440px]:[&_span]:text-xs'} ${tableRule} ${startsColumnGroup(col.key) ? 'border-l' : ''}`}
                           style={{ textAlign: col.align || 'left', ...columnSpacing(col.key) }}
                         >
                           {col.key === 'company' ? (
@@ -685,7 +679,7 @@ export function SubmissionDetailTable({
           fullscreen={isFullscreen}
           avoidFloatingAction={avoidFloatingAction && !isFullscreen}
           onPage={goToPage}
-          onSize={(size) => { setPageSize(size); goToPage(1); }}
+          onSize={(size) => { if (size !== pageSize) requestScroll(); setPageSize(size); goToPage(1); }}
         />
       )}
       </div>

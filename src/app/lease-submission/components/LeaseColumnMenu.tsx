@@ -125,10 +125,14 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
         className={`flex min-w-0 items-center gap-1 rounded max-sm:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/40 ${variant === 'toolbar' ? 'border px-2 py-1 text-xs' : 'w-full py-0.5 text-left text-xs font-semibold lg:gap-0.5'} ${active || sorted ? 'border-[#003e7e] bg-blue-50 text-[#003e7e]' : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100'}`}
       >
         <span className={variant === 'header' ? 'truncate lg:text-balance lg:whitespace-normal lg:[overflow-wrap:anywhere]' : 'truncate'}>{label}</span>
-        {active && <Filter strokeWidth={1.75} size={12} className="shrink-0" />}
-        {sorted && (sort.direction === 'asc'
-          ? <ArrowUp strokeWidth={1.75} size={13} className="shrink-0" />
-          : <ArrowDown strokeWidth={1.75} size={13} className="shrink-0" />)}
+        {(active || sorted) && (
+          <span className="flex shrink-0 flex-col items-center">
+            {active && <Filter strokeWidth={1.75} size={12} />}
+            {sorted && (sort.direction === 'asc'
+              ? <ArrowUp strokeWidth={1.75} size={13} />
+              : <ArrowDown strokeWidth={1.75} size={13} />)}
+          </span>
+        )}
         {!sorted && !active && <ChevronDown strokeWidth={1.75} size={12} className="shrink-0" />}
       </button>
       {open && createPortal(
