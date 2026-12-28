@@ -199,9 +199,24 @@ async function replay(impersonation = false) {
       assert.deepEqual([...baseline, ...upgrades, ...changes], all);
       assert.deepEqual(changes.map(name => name.slice(0, 14)),
         ['20261227010100', '20261227010200', '20261227010300', '20261227020100', '20261227020200',
-          '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000']);
+          '20261227020300', '20261227030100', '20261227040100', '20261227040200', '20261228001000', '20261228002000', '20261228020000']);
       for (const round of [1, 2]) {
-        apply(changes);
+        apply(changes.slice(0, -1));
+        const policies = () => sql(`select tablename, policyname, roles, permissive, cmd, qual, with_check
+          from pg_policies where schemaname = 'public' order by tablename, policyname`);
+        const before = policies();
+        apply(changes.slice(-1));
+        const first = policies();
+        // Reparsing the legacy draft IN list flattens its first two OR terms.
+        const unwrap = (text) => text
+          .replace('((update_drafts.user_name = r.full_name) OR (update_drafts.user_name = r.chinese_name))',
+            '(update_drafts.user_name = r.full_name) OR (update_drafts.user_name = r.chinese_name)')
+          .replaceAll('( SELECT auth.uid() AS uid)::text', '(auth.uid())::text')
+          .replace(/\( SELECT (private\.is_admin|auth\.uid)\(\) AS (?:is_admin|uid)\)/g, '$1()');
+        assert.equal(unwrap(first), unwrap(before), 'Only statement-level wrappers may change');
+        assert.deepEqual(first.split('\n').filter(line => /(?<!SELECT )(private\.is_admin|auth\.uid)\(\)/i.test(line)), []);
+        apply(changes.slice(-1));
+        assert.equal(policies(), first, 'RLS optimization must be idempotent');
         if (round === 1) console.log(`Full ordered replay: ${all.length}/${all.length} migrations`);
         // The second session migration would silently install protection on
         // tables created later in round one. Verify the first deployment too.
@@ -209,7 +224,7 @@ async function replay(impersonation = false) {
         if (cron) assert.equal(sql("select has_table_privilege('colliers_backup','cron.job_run_details','DELETE')"), 'f');
         await preflight(socket, wasm);
         console.log('Backup identity preflight passed, round ' + round);
-        console.log('Admin migration round ' + round + ': ' + changes.length + '/11');
+        console.log('Admin migration round ' + round + ': ' + changes.length + '/12');
       }
       for (const name of ['accounts', 'session', 'inbox', 'business', 'ai_pitch']) {
         const fixture = join('supabase/tests/impersonation', name + '.sql');

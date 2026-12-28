@@ -8,7 +8,7 @@ import * as React from 'react';
 import { Button } from '@/src/components/ui';
 import { businessError } from '@/src/components/ui/businessError';
 import { useSubmissionRead, type useSubmissionPeriod } from '../useSubmissionRead';
-import { loadReport } from './data';
+import { loadReport, type createDirectoryReader } from './data';
 import { exportUnifiedQuarterlyWorkbook } from './exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './QuarterlyExcelActions';
 import type { QuarterlyExportScope } from './workbook';
@@ -137,6 +137,8 @@ export function QuarterlyReportPanel({
   period,
   history,
   future,
+  reportRef,
+  loadUsers,
   hideExportButton = false,
   revision = 0,
   onRefresh,
@@ -144,6 +146,8 @@ export function QuarterlyReportPanel({
   period: PeriodControl;
   history: React.ReactNode;
   future?: React.ReactNode;
+  reportRef?: React.RefObject<Report | null>;
+  loadUsers?: ReturnType<typeof createDirectoryReader>;
   hideExportButton?: boolean;
   revision?: number;
   onRefresh?: () => void;
@@ -169,7 +173,12 @@ export function QuarterlyReportPanel({
   }, [reload]);
 
   const key = JSON.stringify([year, quarter, refresh, revision, config.submarket_order, config.anomaly_thresholds]);
-  const read = useSubmissionRead(key, () => loadReport({ year, quarter }, config), !configured.loading);
+  const read = useSubmissionRead(key, () => loadReport({ year, quarter }, config, loadUsers), !configured.loading);
+  React.useLayoutEffect(() => {
+    if (!reportRef) return;
+    reportRef.current = allowed && !configured.loading && !read.error ? read.data ?? null : null;
+    return () => { reportRef.current = null; };
+  }, [reportRef, allowed, configured.loading, read.data, read.error]);
   const [exportState, setExportState] = React.useState<{ key: string; busy: boolean; error?: string }>({ key, busy: false });
   // Returning to a previous quarter must not revive its cancelled export.
   if (exportState.key !== key) setExportState({ key, busy: false });
