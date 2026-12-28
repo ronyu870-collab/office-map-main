@@ -35,15 +35,13 @@ async function doDiscovery(hardcodedTables: string[]): Promise<TableConfig[]> {
     .filter((name: string) => !skipSet.has(name))
 
   // 2. 对每张表获取列信息
-  const results: TableConfig[] = []
-
-  for (const tableName of autoTableNames) {
+  async function describeTable(tableName: string): Promise<TableConfig | null> {
     const { data: columns, error: colsErr } = await supabase
       .rpc('get_table_columns', { target_table: tableName })
 
     if (colsErr || !columns) {
       console.error(`[schemaDiscovery] get_table_columns(${tableName}) failed:`, colsErr)
-      continue
+      return null
     }
 
     // 超过15列的表，只显示前10列，其余隐藏
@@ -59,15 +57,21 @@ async function doDiscovery(hardcodedTables: string[]): Promise<TableConfig[]> {
 
     const tableComment = tables.find((t: any) => t.table_name === tableName)?.table_comment || ''
 
-    results.push({
+    return {
       table: tableName,
       label: tableComment || tableName,
       emoji: '',
       cols,
       orderBy: findOrderByColumn(cols),
-    })
+    }
   }
 
+  // Keep menu order stable and bound concurrent metadata reads.
+  const results: TableConfig[] = []
+  for (let i = 0; i < autoTableNames.length; i += 4) {
+    const group = await Promise.all(autoTableNames.slice(i, i + 4).map(describeTable))
+    for (const table of group) if (table) results.push(table)
+  }
   return results
 }
 

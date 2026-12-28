@@ -27,32 +27,23 @@ function isRecord(row: Row) {
 }
 
 // Historical evidence is available only through the admin-only per-building endpoint.
-// When filtering by actor, follow its cursors until the next match is known.
 async function historicalPage(buildingId: string, userIds: string[], before: string, signal: AbortSignal) {
   if (!uuid.test(buildingId)) throw new Error('请填写楼宇名称或完整楼宇 ID。');
   if (userIds.length && !userIds.some(id => uuid.test(id))) throw new Error('无法匹配导出人，请从人员目录选择或填写完整人员 ID。');
   const session = await getSessionFast();
   if (!session?.session.access_token) throw new Error('登录已失效，请重新登录后重试。');
   const headers = withImpersonationHeaders({ Authorization: `Bearer ${session.session.access_token}` });
-  const rows: Row[] = [];
-  let cursor = before;
-  while (true) {
-    const params = new URLSearchParams({ export_history: '1' });
-    if (cursor) params.set('before', cursor);
-    const response = await fetch(`/api/stacking-plan/${buildingId}?${params}`, { headers, signal, cache: 'no-store' });
-    const body = await response.json();
-    if (!response.ok) throw new Error(businessError({ status: response.status, error: body?.error }, '无法读取导出凭据，请重试。'));
-    const page: Row[] = body?.records;
-    if (!Array.isArray(page) || !page.every(isRecord) || typeof body.has_next !== 'boolean' || body.error) {
-      throw new Error('导出凭据返回不完整，请重试。');
-    }
-    if (!userIds.length) return { rows: page, hasNext: body.has_next && page.length > 0 };
-    rows.push(...page.filter(row => userIds.includes(row.actor_id)));
-    if (!body.has_next || rows.length > pageSize) return { rows: rows.slice(0, pageSize), hasNext: rows.length > pageSize };
-    const last = page.at(-1)?.id;
-    if (last == null || (cursor && BigInt(last) >= BigInt(cursor))) throw new Error('分页位置异常，请重新查询。');
-    cursor = String(last);
+  const params = new URLSearchParams({ export_history: '1' });
+  if (before) params.set('before', before);
+  for (const id of userIds) if (uuid.test(id)) params.append('actor_id', id);
+  const response = await fetch(`/api/stacking-plan/${buildingId}?${params}`, { headers, signal, cache: 'no-store' });
+  const body = await response.json();
+  if (!response.ok) throw new Error(businessError({ status: response.status, error: body?.error }, '无法读取导出凭据，请重试。'));
+  const page: Row[] = body?.records;
+  if (!Array.isArray(page) || !page.every(isRecord) || typeof body.has_next !== 'boolean' || body.error) {
+    throw new Error('导出凭据返回不完整，请重试。');
   }
+  return { rows: page, hasNext: body.has_next && page.length > 0 };
 }
 
 async function auditPage(buildingId: string, userIds: string[], before: string, signal: AbortSignal) {

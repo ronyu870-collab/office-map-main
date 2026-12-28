@@ -97,7 +97,8 @@ export function DatabaseManager() {
   const query = useWorkspaceSearch();
   const params = new URLSearchParams(query);
   const requested = params.get("table") || params.get("repair");
-  const activeTab = Math.max(0, CORE_TABLE_CONFIGS.findIndex(item => viewId(item) === requested || item.table === requested));
+  const coreIndex = CORE_TABLE_CONFIGS.findIndex(item => viewId(item) === requested || item.table === requested);
+  const activeTab = Math.max(0, coreIndex);
   const operator = useAdminOperator();
   const scope = operator?.sessionId ? JSON.stringify([operator.userId, operator.sessionId]) : null;
   const [dicts, setDicts] = React.useState<DictBundle>(() => getCachedDicts(scope) ?? {});
@@ -129,16 +130,18 @@ export function DatabaseManager() {
   const setDraft = React.useCallback((key: string, dirty: boolean) => setDraftTabs(previous => previous[key] === dirty ? previous : { ...previous, [key]: dirty }), []);
   const [visitedTabs, setVisitedTabs] = React.useState<Set<number>>(new Set([activeTab]));
 
+  const [discovered, setDiscovered] = React.useState(false);
+  const needsDiscovery = autoTableOpen || Boolean(requested && coreIndex < 0);
   React.useEffect(() => {
+    if (!needsDiscovery || discovered) return;
     let active = true;
-    // Optional table discovery can include many sequential metadata reads. It
-    // must not prevent the configured tables from starting once dictionaries are ready.
     void discoverAutoTables(ALL_CORE_TABLE_NAMES).then(auto => {
       if (active) setAutoTables(auto);
-    }).catch(error => console.error('[DatabaseManager] table discovery failed:', error));
+    }).catch(error => console.error('[DatabaseManager] table discovery failed:', error))
+      .finally(() => { if (active) setDiscovered(true); });
 
     return () => { active = false; };
-  }, []);
+  }, [needsDiscovery, discovered]);
 
   React.useEffect(() => {
     let active = true;
@@ -219,7 +222,7 @@ export function DatabaseManager() {
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [autoTableOpen]);
+  }, [autoTableOpen, autoTables]);
 
   function tableHref(id: string) {
     const next = new URLSearchParams(query);
@@ -289,17 +292,18 @@ export function DatabaseManager() {
           </IconButton>}
         </div>
         <div className="flex shrink-0 items-center gap-1 border-l border-[var(--cd-color-border)] pl-2">
-          {autoTables.length > 0 && <>
+          {(!discovered || autoTables.length > 0 || autoTableOpen) && <>
             <button type="button" ref={autoTableBtnRef} aria-expanded={autoTableOpen} aria-controls={autoTableOpen ? "db-other-tables" : undefined}
               onClick={() => setAutoTableOpen(open => !open)}
               className={`inline-flex min-h-9 max-w-40 items-center gap-1 rounded-[var(--cd-radius-md)] border px-3 text-sm pointer-coarse:min-h-11 ${selectedAutoTable
                 ? "border-[var(--cd-color-brand)] text-[var(--cd-color-brand)]" : "border-[var(--cd-color-border)] hover:bg-[var(--cd-color-surface-alt)]"}`}>
-              <span className="truncate">{autoTables.find(t => t.table === selectedAutoTable)?.label ?? `更多表 (${autoTables.length})`}</span>
+              <span className="truncate">{autoTables.find(t => t.table === selectedAutoTable)?.label ?? (discovered ? `更多表 (${autoTables.length})` : "更多表")}</span>
               <ChevronDown size={14} className="shrink-0" />
             </button>
             {autoTableOpen && createPortal(
               <nav id="db-other-tables" aria-label="更多数据表" ref={autoTableDropdownRef} style={autoTablePos}
                 className="fixed z-[var(--cd-z-popover)] overflow-y-auto overscroll-contain rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] py-1 shadow-[var(--cd-shadow-popover)]">
+                {!autoTables.length && <p role="status" className="px-3 py-2 text-sm">{discovered ? '暂无可用数据表' : '正在读取数据表…'}</p>}
                 {autoTables.map(table => (
                   <a key={table.table} data-admin-navigation href={tableHref(table.table)} onClick={event => choose(table.table, event)}
                     aria-current={selectedAutoTable === table.table ? "page" : undefined}

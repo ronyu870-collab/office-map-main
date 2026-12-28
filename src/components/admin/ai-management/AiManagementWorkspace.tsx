@@ -417,7 +417,9 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
   const detailRef = React.useRef<HTMLDivElement>(null);
   const { register, requestNavigation } = useAdminEditProtection();
 
+  const pollRead = React.useRef<z.infer<typeof readSchema> | null>(null);
   const clear = React.useCallback(() => {
+    pollRead.current = null;
     setRead(null);
     setOverview(null);
     setDeepSeekUsage(null);
@@ -466,10 +468,12 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     }
   }, [clear]);
 
-  const load = React.useCallback(async (signal: AbortSignal) => {
-    const latest = readSchema.parse(await call({ action: 'read' }, signal));
+  const load = React.useCallback(async (signal: AbortSignal, poll = false) => {
+    if (!poll) pollRead.current = null;
+    const cached = pollRead.current;
+    const latest = cached ?? readSchema.parse(await call({ action: 'read' }, signal));
     if (signal.aborted) return;
-    setRead(latest);
+    if (!cached) setRead(latest);
     const ops = latest.capabilities.includes('operations:read');
     if (!ops) {
       setOverview(null);
@@ -481,23 +485,39 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     }
     if (ops && ['运行总览', '用量与预算'].includes(tab)) {
       const range = interval(period, from, to);
-      const usagePromise = requestDeepSeekUsage(scope, range, signal)
+      const batch = new AbortController();
+      const batchSignal = AbortSignal.any([signal, batch.signal]);
+      const usagePromise = requestDeepSeekUsage(scope, range, batchSignal)
         .then(result => {
-          if (!signal.aborted) {
+          if (!batchSignal.aborted) {
             setDeepSeekUsage(result);
             setDeepSeekStatus('ready');
           }
         })
         .catch(() => {
-          if (!signal.aborted) setDeepSeekStatus('unavailable');
+          if (!batchSignal.aborted) setDeepSeekStatus('unavailable');
         });
-      setOverview(operationsOverviewSchema.parse(await call({
+      const overviewRequest = call({
         action: 'overview',
         ...range,
         ...Object.fromEntries(Object.entries(usageFilters).filter(([, v]) => v)),
-      } as ManagementInput, signal)));
-      setBudget(budgetReadSchema.parse(await call({ action: 'budget' }, signal)));
-      await usagePromise;
+      } as ManagementInput, batchSignal);
+      const budgetRequest = cached ? undefined : call({ action: 'budget' }, batchSignal);
+      // Publish each result as it arrives. A slow usage provider must not block the overview.
+      try {
+        await Promise.all([
+          overviewRequest.then(value => {
+            if (!batchSignal.aborted) setOverview(operationsOverviewSchema.parse(value));
+          }),
+          budgetRequest?.then(value => {
+            if (!batchSignal.aborted) setBudget(budgetReadSchema.parse(value));
+          }),
+          usagePromise,
+        ]);
+      } finally {
+        batch.abort();
+      }
+      signal.throwIfAborted();
     }
     if (!canReadRegistry(latest.capabilities)) {
       setRegistry(null);
@@ -522,17 +542,18 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     if (tab === '配置记录' && latest.capabilities.some(c => c === 'operations:read' || c === 'models:write' || c === 'budgets:write')) {
       setHistory(historySchema.parse(await call({ action: 'history' }, signal)));
     }
+    pollRead.current = latest;
     setMessage('');
   }, [call, scope, tab, period, from, to, filters, usageFilters, taskCursors]);
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (poll = false) => {
     if (running.current || document.visibilityState !== 'visible') return;
     running.current = 'read';
     setBusy(true);
     const c = new AbortController();
     controller.current = c;
     try {
-      await load(c.signal);
+      await load(c.signal, poll);
     } catch (e) {
       if (!c.signal.aborted) failure(e);
     } finally {
@@ -565,11 +586,11 @@ export function ManagementConsole({ scope }: { scope: ManagementScope }) {
     let first = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const tick = async (active: AbortSignal) => {
+    const tick = async (active: AbortSignal, poll = false) => {
       if (c.signal.aborted || active.aborted || stopped.current || document.visibilityState !== 'visible') return;
-      await refreshRef.current();
+      await refreshRef.current(poll);
       if (auto && !stopped.current && !c.signal.aborted && !active.aborted) {
-        timer = setTimeout(() => void tick(active), 30000);
+        timer = setTimeout(() => void tick(active, true), 30000);
       }
     };
     const stop = () => {

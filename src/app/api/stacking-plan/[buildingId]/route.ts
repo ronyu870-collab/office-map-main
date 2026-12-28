@@ -99,9 +99,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
     // Original bytes are never exposed by a public or signed Storage URL.
     const originalSourceId = params.get('original');
     if(params.get('export_history')==='1'){
+      const actors = params.getAll('actor_id');
+      if (actors.some(value => !UUID.test(value))) return reply({ error: '导出人标识无效' }, 400);
       const cursor=params.get('before');
       if(cursor && !/^\d{1,20}$/.test(cursor))return reply({error:'分页标识无效'},400);
       let query=client.from('stacking_plan_export_events').select('id,building_id,actor_id,export_format,recorded_at').eq('building_id',id).order('id',{ascending:false}).limit(51);
+      if (actors.length) query = query.in('actor_id', actors);
       if(cursor)query=query.lt('id',cursor);
       const {data,error}=await query.abortSignal(AbortSignal.any([request.signal,AbortSignal.timeout(10000)]));if(error)return databaseUnavailable(error);
       await guard();

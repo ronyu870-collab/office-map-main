@@ -1,14 +1,14 @@
 'use client'
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
 import { businessError } from '@/src/components/ui/businessError'
 import type { GridRecord } from './recordModel'
 import { getGridReadPlan } from './gridReadPlan'
 import type { TableConfig, DictBundle } from '../types'
 
-type Source = { config: TableConfig; dicts: DictBundle; viewMode: string }
+type Source = { config: TableConfig; viewMode: string }
 
-async function readGridRows({ config, dicts, viewMode }: Source, signal: AbortSignal, forceRefresh: boolean) {
+async function readGridRows({ config, viewMode }: Source, dicts: DictBundle, signal: AbortSignal, forceRefresh: boolean) {
   if (config.customFetch) {
     if (forceRefresh) {
       try { sessionStorage.removeItem('__project_ledger_cache_v4') } catch {}
@@ -65,7 +65,9 @@ export function useGridData(
   }, [])
   const getLatestRows = useCallback(() => rowsRef.current, [])
   const [viewMode, setViewMode] = useState(config.viewMode?.views[0]?.key ?? '')
-  const source = useMemo(() => ({ config, dicts, viewMode }), [config, dicts, viewMode])
+  const latestDicts = useRef(dicts)
+  useLayoutEffect(() => { latestDicts.current = dicts }, [dicts])
+  const source = useMemo(() => ({ config, viewMode }), [config, viewMode])
   const [result, setResult] = useState<{ source: Source; error: string } | null>(null)
   const loading = result?.source !== source
   const loadError = result?.source === source ? result.error : ''
@@ -75,7 +77,7 @@ export function useGridData(
     cancel()
     const request = new AbortController()
     active.current = request
-    return readGridRows(source, request.signal, forceRefresh).then(data => {
+    return readGridRows(source, latestDicts.current, request.signal, forceRefresh).then(data => {
       if (request.signal.aborted) return false
       setRows(data)
       setResult({ source, error: '' })
