@@ -5,7 +5,10 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     mock.calls.push(`from:${table}`);
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
     const q = {
-      select() { return q; },
+      select(_fields: string, options?: { count: string }) {
+        if (options?.count === 'exact') mock.calls.push(table + ':count');
+        return q;
+      },
       eq(key: string, value: unknown) { mock.calls.push(`${table}:eq:${key}:${value}`); filters.push(r => r[key] === value); return q; },
       lte(key: string, value: string) { mock.calls.push(`${table}:lte:${key}`); filters.push(r => Date.parse(String(r[key])) <= Date.parse(value)); return q; },
       order(key: string) { mock.calls.push(`${table}:order:${key}`); return q; },
@@ -19,7 +22,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     return q;
   },
 } }));
-import { loadFutureSupply, loadReport } from './data';
+import { createDirectoryReader, loadFutureSupply, loadReport } from './data';
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 
 beforeEach(() => { mock.tables = {}; mock.calls = []; mock.fail = ''; });
@@ -29,6 +32,7 @@ describe('quarterly report reads', () => {
     mock.tables.quarterly_submissions = mock.tables.buildings.map((b, i) => ({ id: `s${i}`, building_id: b.id, record_year: 2026, record_quarter: 1, created_at: '2026-01-01T00:00:00Z', total_area: 100, net_effective_rent: 100, vacant_area: 10 }));
     mock.tables.building_metrics = mock.tables.buildings.map((b, i) => ({ id: i + 1, building_id: b.id, record_year: 2025, record_quarter: 4, created_at: '2025-12-31T00:00:00Z', total_area: 100, net_effective_rent: 125, vacant_area: 10 }));
     const report = await loadReport({ year: 2026, quarter: 1 });
+    expect(mock.calls.filter(c => c === 'quarterly_submissions:count')).toHaveLength(1);
     expect(report.raw).toHaveLength(1101); expect(report.latest).toHaveLength(1101);
     expect(report.markets[0].rows[0].previous.count).toBe(1101);
     expect(mock.calls).toContain('building_metrics:eq:record_year:2025');
@@ -61,4 +65,18 @@ it('reads the selected future submissions, retains unsubmitted tracked projects 
   const result = await loadFutureSupply(period,{...DEFAULT_SYSTEM_CONFIG,submarket_order:{...DEFAULT_SYSTEM_CONFIG.submarket_order,A:['金融街','CBD']}});
   expect(result.rows.map(r=>[r.id,r.responsible,r.submission?.asking_rent])).toEqual([['b','负责人乙',200],['a','负责人甲',undefined]]);
   expect(result.submissions).toHaveLength(2);
+});
+
+it('shares only concurrent directory requests within one manager and retries failures', async () => {
+  const users = createDirectoryReader();
+  const period = { year: 2026, quarter: 3 };
+  mock.fail = 'user_roles';
+  const first = users();
+  expect(users()).toBe(first);
+  await expect(first).rejects.toThrow('synthetic read failure');
+  mock.fail = '';
+  await Promise.all([loadReport(period, undefined, users), loadFutureSupply(period, undefined, users)]);
+  expect(mock.calls.filter(c => c === 'from:user_roles')).toHaveLength(2);
+  await Promise.all([users(), createDirectoryReader()()]);
+  expect(mock.calls.filter(c => c === 'from:user_roles')).toHaveLength(4);
 });

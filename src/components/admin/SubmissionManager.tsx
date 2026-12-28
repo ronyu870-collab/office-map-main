@@ -15,7 +15,8 @@ import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
 import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
-import { formatUserDisplayName, snapshotLabel, type MetricRow, type SupplySubmission } from './quarterly-report/model';
+import { formatUserDisplayName, snapshotLabel, type MetricRow, type Report, type SupplySubmission } from './quarterly-report/model';
+import { createDirectoryReader } from './quarterly-report/data';
 import { exportUnifiedQuarterlyWorkbook } from './quarterly-report/exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './quarterly-report/QuarterlyExcelActions';
 import { RestoreVersionDialog } from './quarterly-report/RestoreVersionDialog';
@@ -27,7 +28,7 @@ import type { ColDef as AgColDef } from 'ag-grid-community';
 import { Button, Dialog } from '@/src/components/ui';
 import { businessError } from '@/src/components/ui/businessError';
 import { formatBeijingTime } from '@/src/lib/time/beijingTime';
-import { draftEntries, fetchAllSubmissionPages, submissionPageResult, FIELD_LABELS } from './submissionReliability';
+import { draftEntries, fetchAllSubmissionPages, pageCount, submissionPageResult, FIELD_LABELS } from './submissionReliability';
 import { useSubmissionRead, useSubmissionPeriod } from './useSubmissionRead';
 import { logAction } from '@/src/utils/audit';
 import { QuarterlyReportPanel } from './quarterly-report/QuarterlyReportPanel';
@@ -100,7 +101,12 @@ function describeUploadGrades(buildingIds: string[], grades: Record<string, stri
 }
 
 // Keep each export scoped to a single selected period. Unmount cancels stale downloads.
-function QuarterExport({ period, onImported }: {
+interface ExportReads {
+  reportRef: React.RefObject<Report | null>;
+  loadUsers: ReturnType<typeof createDirectoryReader>;
+}
+
+function QuarterExport({ period, onImported, reportRef, loadUsers }: ExportReads & {
   period: ReturnType<typeof useSubmissionPeriod>;
   onImported?: () => void;
 }) {
@@ -117,11 +123,17 @@ function QuarterExport({ period, onImported }: {
     setExporting(true);
     setExportError('');
     try {
+      const snapshot = reportRef.current;
+      const age = snapshot ? Date.now() - Date.parse(snapshot.capturedAt) : NaN;
+      const report = snapshot?.period.year === year && snapshot.period.quarter === quarter
+        && age >= 0 && age < 60_000 ? snapshot : undefined;
       await exportUnifiedQuarterlyWorkbook({
+        report,
+        loadUsers,
         period: { year, quarter },
         scope,
         config,
-        isCurrent: () => exportGen.current === req,
+        isCurrent: () => exportGen.current === req && (!report || reportRef.current === report),
       });
     } catch (cause) {
       if (exportGen.current === req) {
@@ -151,7 +163,9 @@ function QuarterBar({
   period,
   onOpenSort,
   onImported,
-}: {
+  reportRef,
+  loadUsers,
+}: ExportReads & {
   period: ReturnType<typeof useSubmissionPeriod> & { setPeriod: (year: number, quarter: number) => void };
   onOpenSort: () => void;
   onImported?: () => void;
@@ -285,7 +299,7 @@ function QuarterBar({
         </div>
 
         <div id={actionsId} data-actions className={`ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:[&_[role=menu]]:left-0! max-sm:[&_[role=menu]]:right-auto! ${showActions ? '' : 'max-sm:hidden'}`}>
-          <QuarterExport key={year + 'Q' + quarter} period={period} onImported={onImported} />
+          <QuarterExport reportRef={reportRef} loadUsers={loadUsers} key={year + 'Q' + quarter} period={period} onImported={onImported} />
           <a
             href={`/update?mode=all&year=${year}&quarter=${quarter}`}
             className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-transparent bg-transparent px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
@@ -404,7 +418,7 @@ function PeriodPreview({ year, quarter, kind, user, drafts, projects, close }: {
   const read = useSubmissionRead(JSON.stringify([kind, year, quarter, user.user_id]), signal =>
     fetchAllSubmissionPages<SubmissionRecord>((from, to) =>
       supabase.from(stock ? 'quarterly_submissions' : 'future_supply_submissions')
-        .select('*').eq('record_year', year).eq('record_quarter', quarter)
+        .select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter)
         .or(`owner_user_id.eq.${user.user_id},and(owner_user_id.is.null,user_id.eq.${user.user_id})`)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .range(from, to).abortSignal(signal), signal));
@@ -486,7 +500,7 @@ function SubmissionProgressSection({
   const drafts = useSubmissionRead(
     'drafts:' + progressKey,
     signal => fetchAllSubmissionPages<DraftRow>((from, to) =>
-      supabase.from('update_drafts').select('user_id,record_year,record_quarter,draft_data')
+      supabase.from('update_drafts').select('user_id,record_year,record_quarter,draft_data', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter)
         .order('updated_at', { ascending: false }).order('id').range(from, to).abortSignal(signal),
       signal),
@@ -587,18 +601,18 @@ function SubmissionProgressSection({
 
   async function fetchData(signal: AbortSignal) {
     const [stock, future, assigned, formal, futureAssigned, futureFormal, directory] = await Promise.all([
-      fetchAllSubmissionPages<{ id: string }>((from, to) => supabase.from('buildings').select('id').eq('is_active', true)
+      fetchAllSubmissionPages<{ id: string }>((from, to) => supabase.from('buildings').select('id', pageCount(from)).eq('is_active', true)
         .eq('tracking_scope', 'tracked').eq('project_type', 'stock').eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
-      fetchAllSubmissionPages<BaselineBuilding>((from, to) => supabase.from('future_supplies').select('id,name,grade,submarket')
+      fetchAllSubmissionPages<BaselineBuilding>((from, to) => supabase.from('future_supplies').select('id,name,grade,submarket', pageCount(from))
         .not('is_entered_market', 'is', true).eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('building_assignments').select('user_id, building_id').neq('user_id', '')
+      submissionPageResult((from, to) => supabase.from('building_assignments').select('user_id, building_id', pageCount(from)).neq('user_id', '')
         .order('id').range(from, to).abortSignal(signal), signal),
       // The summary RPC groups stock by COALESCE(owner_user_id, user_id).
-      submissionPageResult<{ user_id: string; building_id: string }>((from, to) => supabase.rpc('get_quarterly_submission_summary', { p_year: year, p_quarter: quarter })
+      submissionPageResult<{ user_id: string; building_id: string }>((from, to) => supabase.rpc('get_quarterly_submission_summary', { p_year: year, p_quarter: quarter }, pageCount(from))
         .order('building_id').order('user_id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('future_supply_assignments').select('future_supply_id,user_id')
+      submissionPageResult((from, to) => supabase.from('future_supply_assignments').select('future_supply_id,user_id', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter).order('id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('future_supply_submissions').select('future_supply_id,user_id,owner_user_id')
+      submissionPageResult((from, to) => supabase.from('future_supply_submissions').select('future_supply_id,user_id,owner_user_id', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter).order('id').range(from, to).abortSignal(signal), signal),
       historical ? null : supabase.rpc('project_assignment_snapshot_v1', {
         p_kind: 'people', p_year: year, p_quarter: quarter,
@@ -630,7 +644,7 @@ function SubmissionProgressSection({
     setExpandedError('');
     setExpandedLoading(true);
     try {
-      const data = await fetchAllSubmissionPages<Pick<MetricRow, 'created_at' | 'building_id'>>((from, to) => supabase.from('quarterly_submissions').select('created_at, building_id').eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).order('created_at', { ascending: false }).order('id').range(from, to));
+      const data = await fetchAllSubmissionPages<Pick<MetricRow, 'created_at' | 'building_id'>>((from, to) => supabase.from('quarterly_submissions').select('created_at, building_id', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).order('created_at', { ascending: false }).order('id').range(from, to));
       if (request !== sessionRequest.current) return;
       const tsMap = new Map<string, Set<string>>();
       for (const row of data || []) {
@@ -660,7 +674,7 @@ function SubmissionProgressSection({
     if (downloading || !buildingNamesReady || expandedKey !== progressKey || expandedUser !== userId) return;
     setDownloading(true);
     try {
-      const data = await fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('quarterly_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).in('created_at', session.timestamps).order('created_at').order('id').range(from, to));
+      const data = await fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('quarterly_submissions').select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).in('created_at', session.timestamps).order('created_at').order('id').range(from, to));
       if (request !== sessionRequest.current) return;
       if (!data.length) throw new Error('该批次无可下载记录，请重新加载上传记录');
       const deduped = new Map<string, typeof data[0]>();
@@ -1041,9 +1055,9 @@ function useVersionRows<T extends SubmissionRecord>(kind: 'stock' | 'future', ye
   const requestKey = JSON.stringify([kind, year, quarter, userId, adminOnly, revision]);
   const table = kind === 'stock' ? 'quarterly_submissions' : 'future_supply_submissions';
   const result = useSubmissionRead(requestKey, async signal => {
-    const base = () => supabase.from(table).select('*').eq('record_year', year).eq('record_quarter', quarter);
+    const base = (from: number) => supabase.from(table).select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter);
     const rows = await fetchAllSubmissionPages<T>((from, to) => {
-      let query = base();
+      let query = base(from);
       if (userId !== 'all') query = query.or(`user_id.eq.${userId},owner_user_id.eq.${userId},actual_operator_id.eq.${userId}`);
       if (adminOnly) query = query.eq('submission_source', 'admin_override');
       return query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to).abortSignal(signal);
@@ -1051,7 +1065,7 @@ function useVersionRows<T extends SubmissionRecord>(kind: 'stock' | 'future', ye
     const fields = kind === 'stock' ? 'id,building_id' : 'id,future_supply_id';
     const versions = rows.length && (userId !== 'all' || adminOnly)
       ? await fetchAllSubmissionPages<VersionIdentity>((from, to) => supabase.from(table)
-        .select(fields).eq('record_year', year).eq('record_quarter', quarter)
+        .select(fields, pageCount(from)).eq('record_year', year).eq('record_quarter', quarter)
         .order('created_at', { ascending: false }).order('id', { ascending: false })
         .range(from, to).abortSignal(signal), signal) : rows;
     const latest = new Map<string, string>();
@@ -1108,7 +1122,7 @@ function SubmissionDataSection({
   }, [rows, normalizedSearch, dicts.buildings, dicts.user_roles]);
   const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
   const logs = useSubmissionRead(requestKey, signal => fetchAllSubmissionPages<SubmissionLog>((from, to) => {
-    let query = supabase.from('audit_logs').select('*')
+    let query = supabase.from('audit_logs').select('*', pageCount(from))
       .eq('details->>year', String(year)).eq('details->>quarter', String(quarter))
       .order('occurred_at', { ascending: false }).order('id');
     query = adminOnly
@@ -1475,6 +1489,8 @@ function safeUserId(value: string | null) {
 
 export function SubmissionManager() {
   const period = useSelectedQuarter();
+  const reportRef = React.useRef<Report | null>(null);
+  const [loadUsers] = React.useState(createDirectoryReader);
   const { query, href, navigate } = useQuarterQuery();
   const { requestNavigation } = useAdminEditProtection();
   const subTab = tabs.find(t => t.key === query.get('tab'))?.key ?? 'overview';
@@ -1493,12 +1509,12 @@ export function SubmissionManager() {
   }
   const historical = closedPeriod(period, period.assignmentPeriod);
   const needsNames = subTab === 'overview' || subTab === 'review' || (subTab === 'assign' && historical);
-  const people = useSubmissionRead('submission-people', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('user_roles').select('user_id, chinese_name, full_name, is_offboarded').order('user_id').range(from, to).abortSignal(signal), signal);
+  const people = useSubmissionRead('submission-people', async () => {
+    const data = await loadUsers();
     return Object.fromEntries(data.map(row => [row.user_id, formatUserDisplayName(row, row.user_id)])) as Record<string, string>;
   }, needsNames);
   const buildingNames = useSubmissionRead<DictBundle>('submission-buildings', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('buildings').select('id, name, grade, submarket, sort_order').order('id').range(from, to).abortSignal(signal), signal);
+    const { data } = await submissionPageResult((from, to) => supabase.from('buildings').select('id, name, grade, submarket, sort_order', pageCount(from)).order('id').range(from, to).abortSignal(signal), signal);
     const names: Record<string, string> = {};
     const grades: Record<string, string> = {};
     const submarkets: Record<string, string> = {};
@@ -1512,7 +1528,7 @@ export function SubmissionManager() {
     return { buildings: names, building_grades: grades, building_submarkets: submarkets, building_sort_orders: sortOrders };
   }, needsNames);
   const futureNames = useSubmissionRead('submission-future-names', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('future_supplies').select('id, name').order('id').range(from, to).abortSignal(signal), signal);
+    const { data } = await submissionPageResult((from, to) => supabase.from('future_supplies').select('id, name', pageCount(from)).order('id').range(from, to).abortSignal(signal), signal);
     return Object.fromEntries(data.map(row => [row.id, row.name])) as Record<string, string>;
   }, subTab === 'review');
   const dicts = React.useMemo<DictBundle>(() => {
@@ -1525,6 +1541,8 @@ export function SubmissionManager() {
   return (
     <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto max-md:[&_:is(button,a,summary,select)]:min-h-11! max-md:[&_:is(button,a)]:min-w-11!`}>
       {subTab !== 'backfill' && <QuarterBar
+        reportRef={reportRef}
+        loadUsers={loadUsers}
         period={period}
         onOpenSort={() => { void requestNavigation(() => navigate({ section: 'submissions', tab: subTab, sort: '1' })); }}
         onImported={() => setImportNonce(n => n + 1)}
@@ -1574,6 +1592,8 @@ export function SubmissionManager() {
           <React.Fragment key={`review-${importNonce}`}>
             {people.error && <ReadError message={people.error} retry={people.reload} />}
             <QuarterlyReportPanel
+              reportRef={reportRef}
+              loadUsers={loadUsers}
               period={period}
               hideExportButton
               revision={reviewNonce}
@@ -1610,7 +1630,7 @@ export function SubmissionManager() {
         size="xl"
       >
         <div className="max-h-[70vh] overflow-y-auto pr-1">
-          <BuildingSortManager onSaved={buildingNames.reload} />
+          <BuildingSortManager onSaved={() => { buildingNames.reload(); setReviewNonce(n => n + 1); }} />
         </div>
       </Dialog>
     </div>

@@ -2,7 +2,7 @@ import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import { logAction } from '@/src/utils/audit';
-import { loadFutureSupply, loadReport } from './data';
+import { loadFutureSupply, loadReport, type createDirectoryReader } from './data';
 import type { Period, Report } from './model';
 import type { FutureSupplyReport, QuarterlyExportScope } from './workbook';
 
@@ -11,6 +11,7 @@ export interface UnifiedExportOptions {
   scope?: QuarterlyExportScope;
   config?: SystemConfig;
   report?: Report;
+  loadUsers?: ReturnType<typeof createDirectoryReader>;
   futureSupply?: FutureSupplyReport;
   isCurrent?: () => boolean;
 }
@@ -23,10 +24,10 @@ export async function exportUnifiedQuarterlyWorkbook(options: UnifiedExportOptio
   const { period, scope = 'all', config = DEFAULT_SYSTEM_CONFIG, isCurrent } = options;
   const active = () => (isCurrent ? isCurrent() : true);
   const [report, futureSupply, workbookModule, { default: saveAs }] = await Promise.all([
-    options.report ? Promise.resolve(options.report) : loadReport(period, config),
+    options.report ? Promise.resolve(options.report) : loadReport(period, config, options.loadUsers),
     scope === 'grade_a'
       ? Promise.resolve(undefined)
-      : (options.futureSupply ? Promise.resolve(options.futureSupply) : loadFutureSupply(period, config)),
+      : (options.futureSupply ? Promise.resolve(options.futureSupply) : loadFutureSupply(period, config, options.loadUsers)),
     import('./workbook'),
     import('file-saver'),
   ]);

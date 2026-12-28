@@ -203,12 +203,15 @@ describe('admin submission UI regressions', () => {
     expect(mock.rawColumns.mock.lastCall?.[0][0]).toMatchObject({ field: 'building_id', pinned: 'left', lockPinned: true });
     expect(mock.rawColumns.mock.lastCall?.[0].reduce((width, column) => width + (column.width ?? 0), 0)).toBeLessThan(1750);
 
+    const stockReads = () => mock.queries.filter(q => q.table === 'quarterly_submissions').length;
+    const loaded = stockReads();
     const exportBtn = screen.getByRole('button', { name: /导出总表/ });
     await waitFor(() => expect(exportBtn).not.toBeDisabled());
     fireEvent.click(exportBtn);
     fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));
     expect(mock.report).toHaveBeenCalledTimes(1);
+    expect(stockReads()).toBe(loaded);
     expect(mock.report.mock.calls[0][0].raw).toHaveLength(1107);
     expect(mock.report.mock.calls[0][0].latest).toHaveLength(1);
     expect(mock.report.mock.calls[0][0].latest[0].source.id).toBe('1106');
@@ -870,4 +873,22 @@ it('restores period, subview, filters and tab on history traversal and retains p
   expect(screen.getByLabelText('统计年份')).toHaveValue('2025');
   expect(screen.getByLabelText('统计季度')).toHaveValue('4');
   expect(await screen.findByRole('button', { name: '待交' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('exports a fresh read when the dashboard snapshot expires or the review tab closes', async () => {
+  window.history.replaceState(null, '', '/admin?section=submissions&tab=review');
+  render(<SubmissionManager />);
+  await screen.findByText('甲级写字楼');
+  const stockReads = () => mock.queries.filter(q => q.table === 'quarterly_submissions').length;
+  async function download(n: number) {
+    const before = stockReads();
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
+    await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(n));
+    expect(stockReads()).toBeGreaterThan(before);
+  }
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+  try { await download(1); } finally { now.mockRestore(); }
+  fireEvent.click(screen.getByRole('tab', { name: '收数与催收' }));
+  await download(2);
 });
