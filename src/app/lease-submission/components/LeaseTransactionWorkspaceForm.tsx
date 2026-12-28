@@ -1,7 +1,7 @@
 'use client';
 
 import { displayValue, labels, type Field } from '../dealExtraction';
-import { matchesLeasePeriod } from '../leaseEntryModel';
+import { leaseMonthToDate, matchesLeasePeriod } from '../leaseEntryModel';
 import { LeaseDemandHelp } from './LeaseDemandHelp';
 import { RequiredMark } from './RequiredMark';
 import * as React from 'react';
@@ -11,10 +11,9 @@ import { AlertTriangle, CheckCircle2, ChevronRight, Loader2, X } from 'lucide-re
 
 import { demandNames } from '@/src/lib/system-config/schema';
 import { useSystemConfig } from '@/src/lib/system-config/client';
-import { leaseIndustryDictionary, type IndustryRow } from '../industryDictionary';
-import { leaseTransactionSchema, type LeaseTransactionFormData } from '../schemas/leaseTransactionSchema';
+import { createLeaseTransactionSchema, leaseTransactionSchema, type LeaseTransactionFormData } from '../schemas/leaseTransactionSchema';
 import { monthlyRent, dbGradeToFormGrade, currentLeasePeriod, getAvailableLeasePeriods, mapLeaseRecordToFormDefaults } from '../leaseEntryModel';
-import { buildLeaseTransactionChanges, type LeaseFieldChange } from '../leaseTransactionChangeHistory';
+import { buildLeaseTransactionEditChanges, type LeaseFieldChange } from '../leaseTransactionChangeHistory';
 import { readLeasePaste, writeLeasePaste, setLeaseResume } from '../leaseResume';
 import { LeasePasteEntry } from './LeasePasteEntry';
 import { FormField } from './FormField';
@@ -37,7 +36,6 @@ import { useBodyScrollLock } from '@/src/hooks/useBodyScrollLock';
 import { buildingChoices, matchesBuildingChoice, uniqueNamedBuilding } from '@/src/lib/broker/buildingChoices';
 import { useBuildings } from '@/src/hooks/useBuildings';
 import { logAction } from '@/src/utils/audit';
-import { supabase } from '@/src/services/supabaseClient';
 import type { DuplicateCheckResult, LeaseTransaction } from '@/src/types/lease-transaction';
 import { Button, Dialog } from '@/src/components/ui';
 
@@ -173,7 +171,17 @@ function LeaseSaveStatus({ state, savedAt }: { state: LeaseSaveState; savedAt: s
   }
 }
 
+const legacyEditSchema = createLeaseTransactionSchema(true);
+
+function cleanDraft<T extends object>(source: T): T {
+  const copy = { ...source } as T & Record<string, unknown>;
+  for (const key of ['industry', 'sub_industry', 'isCustomSubIndustry', 'customSubIndustryText']) delete copy[key];
+  return copy;
+}
+
 const DEFAULTS: Partial<LeaseTransactionFormData> = {
+  lease_start_month: '',
+  is_lease_start_unknown: false,
   is_manual_building: false,
   is_manual_old_building: false,
   is_face_rent_estimated: false,
@@ -184,7 +192,7 @@ const DEFAULTS: Partial<LeaseTransactionFormData> = {
 
 function changedDraftFields(original: Record<string, unknown>, edited: Record<string, unknown>) {
   const normalized = (value: unknown) => value === '' || value == null || (typeof value === 'number' && !Number.isFinite(value)) ? null : value;
-  return Object.keys({ ...original, ...edited }).filter(key => normalized(original[key]) !== normalized(edited[key]));
+  return Object.keys(cleanDraft({ ...original, ...edited })).filter(key => normalized(original[key]) !== normalized(edited[key]));
 }
 
 export function LeaseTransactionForm(props: LeaseTransactionFormProps) {
@@ -193,13 +201,8 @@ export function LeaseTransactionForm(props: LeaseTransactionFormProps) {
 
 function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, userName, mode = 'create', initialData }: LeaseTransactionFormProps) {
   const { buildings, isLoading: buildingsLoading } = useBuildings({ revalidateOnMount: true, scope: userId });
-  const [industryRows, setIndustryRows] = React.useState<IndustryRow[]>([]);
   const { industry_dictionary: industryConfig } = useSystemConfig();
-  const dictionary = React.useMemo(() => leaseIndustryDictionary(industryRows, industryConfig), [industryRows, industryConfig]);
-  const customAllowed = industryConfig.custom_sub_industry_allowed;
   const demandOptions = industryConfig.demand_types?.filter(row => row.enabled).map(row => row.name) ?? [...demandNames];
-  const [isCustomSubIndustry, setIsCustomSubIndustry] = React.useState(false);
-  const [customSubIndustryText, setCustomSubIndustryText] = React.useState('');
   const [brokers, setBrokers] = React.useState<Array<{ user_id: string; name: string }>>([]);
   const [isOnBehalf, setIsOnBehalf] = React.useState(false);
   const [behalfUserId, setBehalfUserId] = React.useState('');
@@ -258,32 +261,28 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setError,
     clearErrors,
   } = useForm<LeaseTransactionFormData>({
-    resolver: zodResolver(leaseTransactionSchema) as Resolver<LeaseTransactionFormData>,
+    resolver: zodResolver(mode === 'edit' && initialData && !initialData.lease_start_month && !initialData.is_lease_start_unknown
+      ? legacyEditSchema : leaseTransactionSchema) as Resolver<LeaseTransactionFormData>,
     mode: 'onTouched',
     defaultValues: DEFAULTS,
   });
 
-  const [demandType, selectedYear, selectedIndustry, selectedSubMarket, selectedBuilding, selectedOldBuilding,
-    selectedSubIndustry, selectedBuildingGrade, selectedOldSubMarket, selectedOldBuildingGrade, selectedQuarter] = useWatch({
+  const [demandType, selectedYear, selectedSubMarket, selectedBuilding, selectedOldBuilding,
+    selectedBuildingGrade, selectedOldSubMarket, selectedOldBuildingGrade, selectedQuarter] = useWatch({
     control,
-    name: ['demand_type', 'transaction_year', 'industry', 'sub_market', 'new_building', 'old_address',
-      'sub_industry', 'building_grade', 'old_sub_market', 'old_building_grade', 'transaction_quarter'],
+    name: ['demand_type', 'transaction_year', 'sub_market', 'new_building', 'old_address',
+      'building_grade', 'old_sub_market', 'old_building_grade', 'transaction_quarter'],
   });
   const { years: availableYears, quarters: availableQuarters } = getAvailableLeasePeriods(new Date(), selectedYear);
   const buildingOptions = React.useMemo(() => buildingChoices(buildings ?? []), [buildings]);
   const submarkets = React.useMemo(() => Array.from(new Set((buildings ?? []).map((building) => building.submarket).filter((value): value is string => Boolean(value)))).sort(), [buildings]);
-  const industryOptions = dictionary.names;
-  const subIndustryOptions = dictionary.options(selectedIndustry || '');
-  if (customAllowed && subIndustryOptions.length && !subIndustryOptions.includes('其他')) subIndustryOptions.push('其他');
-  const canApplySuggestion = (field: 'industry' | 'sub_market', value: string) => field === 'industry'
-    ? !selectedIndustry && !!dictionary.industryName(value)
-    : !buildingLocked && !selectedSubMarket && submarkets.includes(value);
+  const canApplySuggestion = (_field: 'sub_market', value: string) =>
+    !buildingLocked && !selectedSubMarket && submarkets.includes(value);
+  const [startMonth, startUnknown] = useWatch({ control, name: ['lease_start_month', 'is_lease_start_unknown'] });
   const errorCount = Object.keys(errors).length;
   const dirtyCount = Object.keys(dirtyFields).length;
 
   const currentDraftUi = React.useMemo(() => ({
-    isCustomSubIndustry,
-    customSubIndustryText,
     isOnBehalf,
     behalfUserId,
     manualBuilding,
@@ -299,8 +298,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     oldDistrictUnknown,
     oldGradeUnknown,
   }), [
-    isCustomSubIndustry,
-    customSubIndustryText,
     isOnBehalf,
     behalfUserId,
     manualBuilding,
@@ -368,31 +365,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     } catch { setRecentBuildings([]); }
   }, [isOpen, recentBuildingsKey]);
 
-  React.useEffect(() => {
-    if (!isOpen) return;
-    let cancelled = false;
-    const load = async () => {
-      const rows: IndustryRow[] = [];
-      for (;;) {
-        const { data, error, count } = await supabase.from('industry_classification')
-          .select('industry_level1,sub_industry,aliases,sort_order,is_active', { count: 'exact' })
-          .eq('is_active', true).order('sort_order').order('industry_level1').order('sub_industry').order('id')
-          .range(rows.length, rows.length + 499);
-        if (cancelled) return;
-        if (error || !data || count == null || (!data.length && rows.length < count)) throw new Error();
-        rows.push(...data);
-        if (rows.length === count) break;
-        if (rows.length > count) throw new Error();
-      }
-      setIndustryRows(rows);
-    };
-    void load().catch(() => {
-      if (cancelled) return;
-      setIndustryRows([]);
-      setSubmitErrorMessage('行业字典读取失败，请重新打开表单。');
-    });
-    return () => { cancelled = true; };
-  }, [isOpen, industryConfig]);
+
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -434,13 +407,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
     setOldBuildingLocked(false);
     setIsOnBehalf(false);
     setBehalfUserId('');
-    setIsCustomSubIndustry(false);
-    setCustomSubIndustryText('');
   }, [reset]);
 
   const restoreUi = React.useCallback((ui: LeaseTransactionDraftSnapshot['ui']) => {
-    setIsCustomSubIndustry(ui.isCustomSubIndustry);
-    setCustomSubIndustryText(ui.customSubIndustryText || '');
     setIsOnBehalf(ui.isOnBehalf);
     setBehalfUserId(ui.behalfUserId || '');
     setManualBuilding(ui.manualBuilding);
@@ -485,10 +454,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setPendingEdit(null);
       setDraftHydrated(true);
       reset(mapLeaseRecordToFormDefaults(initialData));
-      const standardSubIndustries = dictionary.options(initialData.industry || '');
-      const customSubIndustry = Boolean(customAllowed && initialData.sub_industry && standardSubIndustries.length > 0 && !dictionary.resolve(initialData.industry || '', initialData.sub_industry));
-      setIsCustomSubIndustry(customSubIndustry);
-      setCustomSubIndustryText(customSubIndustry ? initialData.sub_industry || '' : '');
       // Saved rent values use the monthly basis, including low monthly rents.
       setFaceRentUnit('monthly');
       setEffectiveRentUnit('monthly');
@@ -506,8 +471,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       setManualOldBuilding(Boolean(initialData.is_manual_old_building) || Boolean(initialData.old_address && !oldMatch && initialData.old_address !== '未知'));
       const originalUi = {
         ...currentDraftUiRef.current,
-        isCustomSubIndustry: customSubIndustry,
-        customSubIndustryText: customSubIndustry ? initialData.sub_industry || '' : '',
         faceRentUnit: 'monthly' as const,
         effectiveRentUnit: 'monthly' as const,
         floorInfoUnknown: initialData.floor_info === '未知', floorUnknown: initialData.floor === '未知',
@@ -537,7 +500,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       createInitializedRef.current = true;
       initializeCreate(true);
     }
-  }, [isOpen, mode, initialData, reset, buildings, dictionary, customAllowed, userId, initializeCreate, restoreUi]);
+  }, [isOpen, mode, initialData, reset, buildings, userId, initializeCreate, restoreUi]);
 
   React.useEffect(() => {
     if (!isOpen || mode !== 'create' || !userId || draftHydrated) return;
@@ -555,7 +518,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
         if (token !== draftLoadTokenRef.current) return;
 
         if (record) {
-          reset({ ...DEFAULTS, ...(record.draft.values as Partial<LeaseTransactionFormData>) });
+          reset({ ...DEFAULTS, ...cleanDraft(record.draft.values as Partial<LeaseTransactionFormData>) });
           const ui = record.draft.ui;
           restoreUi(ui);
           setDraftSavedAt(record.updatedAt);
@@ -769,8 +732,9 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       company: data.company?.trim() || '',
       suspected_company_fullname: data.suspected_company_fullname?.trim() || null,
       enterprise_type: data.enterprise_type || null,
-      industry: data.industry?.trim() || null,
-      sub_industry: isCustomSubIndustry && customSubIndustryText.trim() ? customSubIndustryText.trim() : (data.sub_industry?.trim() || null),
+      ...(mode === 'create' ? { industry: null, sub_industry: null } : {}),
+      lease_start_month: leaseMonthToDate(data.lease_start_month),
+      is_lease_start_unknown: !!data.is_lease_start_unknown,
       demand_type: data.demand_type || null,
       relocation_area_change: isRelocation ? data.relocation_area_change || null : null,
       new_building: data.new_building?.trim() || '',
@@ -873,19 +837,10 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
       return;
     }
     const payload = buildPayload(data);
-    const unchanged = mode === 'edit' && initialData?.industry === payload.industry && initialData?.sub_industry === payload.sub_industry;
-    if (!unchanged) {
-      const classification = dictionary.resolve(payload.industry ?? '', payload.sub_industry ?? '', isCustomSubIndustry);
-      if (!classification) {
-        setSubmitErrorMessage('请选择当前可用的行业和所属子行业。');
-        return;
-      }
-      Object.assign(payload, classification);
-    }
     if (!forceSubmitRef.current && await findDuplicates(data)) return;
 
     if (mode === 'edit' && initialData) {
-      const changes = buildLeaseTransactionChanges(initialData, payload);
+      const changes = buildLeaseTransactionEditChanges(initialData, payload);
       if (changes.length === 0) {
         setSubmitErrorMessage(null);
         setSubmitState('unchanged');
@@ -974,7 +929,8 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
               </div>
             )}
             <fieldset disabled={!draftHydrated} className="min-w-0">
-            {mode === 'create' && <LeasePasteEntry text={pasteText} setText={changePaste} buildings={buildings ?? []} dictionary={dictionary} current={field => {
+            {mode === 'create' && <LeasePasteEntry text={pasteText} setText={changePaste} buildings={buildings ?? []} current={field => {
+              if(field==='lease_start_month' && getValues('is_lease_start_unknown'))return '未知';
               const v=getValues(field);
               if(v==null||v===''||Number.isNaN(v))return '';
               return displayValue(field,v,field==='face_rent'?faceRentUnit:field==='effective_rent'?effectiveRentUnit:undefined);
@@ -985,8 +941,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 return '原址信息仅适用于搬迁，请先核对需求类型。';
               if(selected.has('demand_type')&&next('demand_type')!=='搬迁'&&getValues('old_address'))
                 return '已有原址信息，请先在表单核对需求类型。';
-              if((selected.has('industry')||selected.has('sub_industry'))&&next('sub_industry')&&
-                !dictionary.resolve(String(next('industry')),String(next('sub_industry'))))return '所属行业与子行业不匹配，请核对。';
               if(['transaction_year','transaction_quarter','transaction_date'].some(f=>selected.has(f as Field))&&next('transaction_date')&&
                 !matchesLeasePeriod(String(next('transaction_date')),Number(next('transaction_year')),String(next('transaction_quarter'))))
                 return '成交日期与所选年份或季度不一致，请核对。';
@@ -1006,7 +960,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                     return labels[field]+'由楼宇档案带出，请先核对楼宇。';
                 }
               }
-              const order:Field[]=['industry','sub_industry','demand_type','new_building','old_address','transaction_year','transaction_quarter','transaction_date'];
+              const order:Field[]=['demand_type','new_building','old_address','transaction_year','transaction_quarter','transaction_date'];
               const rank=(f:Field)=>order.includes(f)?order.indexOf(f):order.length;
               for(const item of [...items].sort((a,b)=>rank(a.field)-rank(b.field))){
                 const {field,value}=item;
@@ -1018,7 +972,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                   else {setManualBuilding(true);setBuildingLocked(false);}
                   setValue(old?'is_manual_old_building':'is_manual_building',true,{shouldDirty:true});
                 }
-                if(field==='sub_industry'){setIsCustomSubIndustry(false);setCustomSubIndustryText('');}
+                if(field==='lease_start_month')setValue('is_lease_start_unknown',false,{shouldDirty:true});
                 if(field==='face_rent'&&item.unit)setFaceRentUnit(item.unit);
                 if(field==='effective_rent'&&item.unit)setEffectiveRentUnit(item.unit);
                 if(field==='floor')setFloorUnknown(false);
@@ -1044,7 +998,7 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                     <LeaseCompanyField key={userId} control={control} enabled={draftHydrated}
                       canApplySuggestion={canApplySuggestion}
                       applySuggestion={(field, value) => {
-                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, field === 'industry' ? dictionary.industryName(value) : value, { shouldDirty: true, shouldValidate: true });
+                        if (canApplySuggestion(field, value) && !getValues(field)) setValue(field, value, { shouldDirty: true, shouldValidate: true });
                       }} />
                   ) : (
                     <FormField name="company" label="企业名称" type="text" placeholder="请输入企业名称" register={register} error={errors.company} required />
@@ -1052,16 +1006,6 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 </div>
                 <CompanyRegistryField key={userId} control={control} enabled={draftHydrated} />
                 <FormField name="enterprise_type" label="企业类型" type="select" options={['央国企','外企','民企','其他']} register={register} control={control} error={errors.enterprise_type} required />
-                <FormField name="industry" label="所属行业" type="select" options={industryOptions} matches={(option, query) => dictionary.matchesIndustry(option.value, query)} register={register} control={control} error={errors.industry} required />
-                <div>
-                  <label htmlFor="sub_industry" className="mb-1 block text-sm font-medium text-zinc-600">所属子行业<RequiredMark /></label>
-                  <SearchableSelect id="sub_industry" value={customAllowed && isCustomSubIndustry ? '其他' : (selectedSubIndustry || '')} onChange={(value) => {
-                      setValue('sub_industry', value, { shouldDirty: true, shouldValidate: true });
-                      setIsCustomSubIndustry(customAllowed && value === '其他');
-                      if (value !== '其他') setCustomSubIndustryText('');
-                    }}
-                    options={subIndustryOptions}
-                    matches={(option, query) => dictionary.matches(selectedIndustry, option.value, query)} placeholder={selectedIndustry ? '请选择' : '先选择行业'} disabled={!selectedIndustry} />{customAllowed && isCustomSubIndustry && <input type="text" value={customSubIndustryText} onChange={(event) => setCustomSubIndustryText(event.target.value)} placeholder="填写具体子行业（可留空）" className="mt-1.5 min-h-9 w-full rounded-md border border-zinc-300 px-2.5 text-sm outline-none focus:border-[#003e7e]" />}{errors.sub_industry && <p className="mt-1 text-sm text-rose-600">{errors.sub_industry.message}</p>}</div>
                 <FormField name="demand_type" label="需求类型" labelAction={<LeaseDemandHelp />} type="select" options={demandOptions} register={register} control={control} error={errors.demand_type} required />
                 {demandType === '搬迁' && <FormField name="relocation_area_change" label="搬迁面积变化" type="select" options={['缩减面积','扩大面积','面积不变','未知']} register={register} control={control} error={errors.relocation_area_change} required />}
               </div>
@@ -1105,7 +1049,12 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
                 </label>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_year">成交年份<RequiredMark /></label><SearchableSelect id="transaction_year" aria-invalid={Boolean(errors.transaction_year)} aria-describedby={errors.transaction_year ? 'transaction_year-error' : undefined} value={String(selectedYear || '')} onChange={(value) => setValue('transaction_year', Number(value), { shouldDirty: true, shouldValidate: true })} options={availableYears.map((year) => ({ value: String(year), label: String(year) }))} placeholder="年份" />{errors.transaction_year && <p id="transaction_year-error" className="mt-1 text-sm text-rose-600">{errors.transaction_year.message}</p>}</div>
                 <div><label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="transaction_quarter">成交季度<RequiredMark /></label><SearchableSelect id="transaction_quarter" aria-invalid={Boolean(errors.transaction_quarter)} aria-describedby={errors.transaction_quarter ? 'transaction_quarter-error' : undefined} value={selectedQuarter || ''} onChange={(value) => setValue('transaction_quarter', value, { shouldDirty: true, shouldValidate: true })} options={availableQuarters} placeholder="季度" disabled={!selectedYear} />{errors.transaction_quarter && <p id="transaction_quarter-error" className="mt-1 text-sm text-rose-600">{errors.transaction_quarter.message}</p>}</div>
-                <div className="sm:col-span-2 lg:col-span-2"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
+                <LeaseStartField month={startMonth ?? ''} unknown={!!startUnknown} error={errors.lease_start_month?.message}
+                  onChange={(month, unknown) => {
+                    setValue('is_lease_start_unknown', unknown, { shouldDirty: true });
+                    setValue('lease_start_month', month, { shouldDirty: true, shouldValidate: true });
+                  }} />
+                <div className="col-span-full"><FormField name="remarks" label="备注" type="textarea" placeholder="代理行、业主租赁策略变化、企业客户重要情况等" register={register} error={errors.remarks} /></div>
               </div>
             </Section>
 
@@ -1153,15 +1102,57 @@ function LeaseTransactionWorkspace({ isOpen, onClose, onSubmitSuccess, userId, u
             setSubmitState('unsaved');
           }}
           onConfirm={(reason) => {
-            const pending = pendingEdit;
-            if (reason) pending.payload.modification_reason=reason;
+            const { data, payload } = pendingEdit;
+            const submission = reason ? { ...payload, modification_reason: reason } : { ...payload };
             setPendingEdit(null);
             setForceSubmit(false);
             forceSubmitRef.current = false;
-            void persistTransaction(pending.data, pending.payload);
+            void persistTransaction(data, submission);
           }}
         />
       )}
     </>
   );
+}
+
+function supportsMonthInput() {
+  const probe = document.createElement('input');
+  probe.type = 'month';
+  return probe.type === 'month';
+}
+
+function LeaseStartField({ month, unknown, error, onChange }: {
+  month: string; unknown: boolean; error?: string;
+  onChange: (month: string, unknown: boolean) => void;
+}) {
+  const [native] = React.useState(() => typeof document === 'undefined' || supportsMonthInput());
+  const [year, part] = month.split('-');
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: 151 }, (_, i) => String(currentYear - 75 + i));
+  if (year && !years.includes(year)) years.push(year);
+  const style = 'min-h-9 min-w-0 flex-1 rounded-md border border-zinc-300 px-2 text-sm disabled:bg-zinc-100';
+  return <div className="min-w-0">
+    <label className="mb-1 block text-sm font-medium text-zinc-600" htmlFor="lease_start_month">起租时间<RequiredMark /></label>
+    <div className="flex gap-1.5">
+      {unknown ? <input id="lease_start_month" className={style} disabled value="未知" readOnly /> :
+        native ? <input id="lease_start_month" className={style} type="month" value={month} aria-invalid={!!error}
+          onChange={event => onChange(event.target.value, false)} /> :
+        <>
+          <select id="lease_start_month" aria-label="起租年份" className={style} value={year}
+            onChange={event => onChange([event.target.value, part].join('-').replace(/^-$/, ''), false)}>
+            <option value="">年</option>
+            {years.map(value => <option key={value}>{value}</option>)}
+          </select>
+          <select aria-label="起租月份" className={style} value={part ?? ''}
+            onChange={event => onChange([year, event.target.value].join('-').replace(/^-$/, ''), false)}>
+            <option value="">月</option>
+            {Array.from({ length: 12 }, (_, i) => <option key={i} value={String(i+1).padStart(2, '0')}>{i+1}月</option>)}
+          </select>
+        </>}
+      <label className="flex items-center gap-1 text-sm text-zinc-500">
+        <input type="checkbox" aria-label="起租时间未知" checked={unknown} onChange={event => onChange('', event.target.checked)} />未知
+      </label>
+    </div>
+    {error && <p role="alert" className="mt-1 text-sm text-rose-600">{error}</p>}
+  </div>;
 }

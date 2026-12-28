@@ -30,7 +30,10 @@ it.each([revise,voidRecord,restore,versions,override])('拒绝模拟身份、普
   expect(rpc).toHaveBeenCalledOnce()
 })
 it('拒绝空白作废原因、身份注入和未确认回执',async()=>{
-  for (const p_patch of [{},{modified_by:id},{area_sqm:'-1'},{area_sqm:-1},{transaction_year:1999},{transaction_year:2051},{transaction_quarter:'Q5'}]) {
+  for (const p_patch of [{},{modified_by:id},{area_sqm:'-1'},{area_sqm:-1},{transaction_year:1999},{transaction_year:2051},{transaction_quarter:'Q5'},
+    {lease_start_month:'2027-01-01'}, {lease_start_month:null}, {is_lease_start_unknown:true}, {is_lease_start_unknown:false},
+    {industry:'金融'}, {sub_industry:'银行'}, {lease_start_month:'2027-01-02'},
+    {lease_start_month:'2027-01-01',is_lease_start_unknown:true}, {is_lease_start_unknown:'false'}]) {
     expect((await revise(req({p_request_id:'key',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',p_patch}))).status).toBe(400)
   }
   expect((await voidRecord(req({p_id:id,p_reason:'  ',p_request_id:'key'}))).status).toBe(400)

@@ -184,7 +184,6 @@ it('isolates bad fields, keeps the first valid duplicate and marks only whitespa
   expect(res.status).toBe(200);
   expect((await res.json()).values).toMatchObject([
     { ...values[0], display: '1,200 ㎡' },
-    { field: 'industry', value: '专业服务', confidence: 'high' },
     {
       field: 'lease_term_months',
       value: 42,
@@ -194,29 +193,12 @@ it('isolates bad fields, keeps the first valid duplicate and marks only whitespa
   ]);
   expect(mocks.append.mock.calls.at(-1)?.[1]).toBe('succeeded');
 });
-it('includes all active industry names but only relevant sub-industries and matching aliases', async () => {
-  mocks.industry
-    .mockResolvedValueOnce({
-      count: 4,
-      data: [
-        { industry_level1: '专业服务', sub_industry: '法律服务', aliases: ['律所', '法务'] },
-        { industry_level1: '专业服务', sub_industry: '咨询', aliases: [] },
-      ],
-    })
-    .mockResolvedValueOnce({
-      count: 4,
-      data: [
-        { industry_level1: '科技', sub_industry: '半导体', aliases: ['芯片'] },
-        { industry_level1: '金融', sub_industry: '保险', aliases: ['保险公司'] },
-      ],
-    });
+it('omits industry queries and prompt entries', async () => {
   mocks.generate.mockResolvedValueOnce(output('{"values":[]}'));
   const response = await send({ text: '外资律所、芯片公司、私募基金' });
   expect(response.status).toBe(200);
   const prompt = JSON.parse(mocks.generate.mock.calls[0][0].prompt);
-  expect(prompt.industries).toEqual(['专业服务', '科技', '金融']);
-  expect(prompt.industryCandidates).toEqual([
-    { industry_level1: '专业服务', sub_industry: '法律服务', aliases: ['律所'] },
-    { industry_level1: '科技', sub_industry: '半导体', aliases: ['芯片'] },
-  ]);
+  expect(mocks.industry).not.toHaveBeenCalled();
+  expect(prompt).not.toHaveProperty('industries');
+  expect(prompt).not.toHaveProperty('industryCandidates');
 });

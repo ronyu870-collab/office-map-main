@@ -1,4 +1,4 @@
-import { FIRST_LEASE_YEAR, LAST_LEASE_YEAR, matchesLeasePeriod } from '../leaseEntryModel';
+import { leaseMonthPattern, FIRST_LEASE_YEAR, LAST_LEASE_YEAR, matchesLeasePeriod } from '../leaseEntryModel';
 import { z } from 'zod';
 import { cleanDistrict } from '@/src/utils/dataCleaners';
 
@@ -23,7 +23,7 @@ const preprocessRequiredNumber = (val: unknown) => {
 /**
  * 租赁成交表单 Zod Schema
  */
-const leaseFields = z.object({
+const makeLeaseFields = (allowUncollected: boolean) => z.object({
   // ==========================================
   // 核心必填区
   // ==========================================
@@ -99,13 +99,8 @@ const leaseFields = z.object({
     { error: '请选择有效的企业类型' }
   ),
 
-  industry: z
-    .string()
-    .min(1, '请选择所属行业'),
-
-  sub_industry: z
-    .string()
-    .min(1, '请选择所属子行业'),
+  lease_start_month: z.string().nullish(),
+  is_lease_start_unknown: z.boolean().optional(),
 
   demand_type: z.enum(['新租', '搬迁', '扩租', '续租', '未知'], {
     error: '请选择有效的类型',
@@ -240,6 +235,11 @@ const leaseFields = z.object({
     .optional(),
 
 }).superRefine((data, ctx) => {
+  const month = data.lease_start_month;
+  if (month ? !leaseMonthPattern.test(month) || data.is_lease_start_unknown
+            : !allowUncollected && !data.is_lease_start_unknown) {
+    ctx.addIssue({ code: 'custom', path: ['lease_start_month'], message: '请选择起租年月，或勾选未知' });
+  }
   if (!matchesLeasePeriod(data.transaction_date, data.transaction_year, data.transaction_quarter)) {
     ctx.addIssue({code:'custom', path:['transaction_date'], message:'成交日期须落在所选年份和季度内'});
   }
@@ -306,23 +306,28 @@ const leaseFields = z.object({
   }
 });
 
+export function createLeaseTransactionSchema(allowUncollected = false) {
+  const leaseFields = makeLeaseFields(allowUncollected);
+  // 切换类型后保留界面草稿，校验和保存时排除不可见的原址信息。
+  return z.transform<z.input<typeof leaseFields>>((value) => {
+    if (!value || typeof value !== 'object' || value.demand_type === '搬迁') return value;
+    return {
+      ...value,
+      old_address: null,
+      old_sub_market: null,
+      old_district: null,
+      old_building_grade: null,
+      relocation_area_change: null,
+      is_manual_old_building: false,
+    };
+  }).pipe(leaseFields);
+}
+
+export const leaseTransactionSchema = createLeaseTransactionSchema();
+
 /**
  * 表单数据类型（从 Schema 推导）
  */
-// 切换类型后保留界面草稿，校验和保存时排除不可见的原址信息。
-export const leaseTransactionSchema = z.transform<z.input<typeof leaseFields>>((value) => {
-  if (!value || typeof value !== 'object' || value.demand_type === '搬迁') return value;
-  return {
-    ...value,
-    old_address: null,
-    old_sub_market: null,
-    old_district: null,
-    old_building_grade: null,
-    relocation_area_change: null,
-    is_manual_old_building: false,
-  };
-}).pipe(leaseFields);
-
 export type LeaseTransactionFormData = z.infer<typeof leaseTransactionSchema>;
 
 /**
@@ -348,7 +353,6 @@ export const INDUSTRY_OPTIONS = [
 
 export const CORE_FIELDS: FormFieldConfig[] = [
   { name: 'company', label: '企业名称', type: 'text', placeholder: '请输入企业名称', section: 'core', gridCols: 2 },
-  { name: 'industry', label: '所属行业', type: 'select', options: ['', ...INDUSTRY_OPTIONS], section: 'core', gridCols: 1 },
   { name: 'new_building', label: '新租楼宇', type: 'text', placeholder: '请输入楼宇名称', section: 'core', gridCols: 2 },
   { name: 'transaction_year', label: '成交年份', type: 'number', placeholder: '如：2024', section: 'core', gridCols: 1 },
   { name: 'transaction_quarter', label: '成交季度', type: 'text', placeholder: '如：2024Q1', section: 'core', gridCols: 1 },
@@ -360,7 +364,6 @@ export const CORE_FIELDS: FormFieldConfig[] = [
 export const ADVANCED_FIELDS: FormFieldConfig[] = [
   { name: 'suspected_company_fullname', label: '疑似企业全称', type: 'text', placeholder: '可选', section: 'advanced', gridCols: 2 },
   { name: 'enterprise_type', label: '企业类型', type: 'select', options: ['', '央国企', '外企', '民企'], section: 'advanced', gridCols: 1 },
-  { name: 'sub_industry', label: '所属子行业', type: 'text', placeholder: '可选', section: 'advanced', gridCols: 1 },
   { name: 'demand_type', label: '需求类型', type: 'select', options: ['', '新租', '扩租', '搬迁', '续租', '未知'], section: 'advanced', gridCols: 1 },
   { name: 'sub_market', label: '子市场', type: 'text', placeholder: '如：CBD、金融街', section: 'advanced', gridCols: 1 },
   { name: 'district', label: '区域', type: 'text', placeholder: '如：朝阳区', section: 'advanced', gridCols: 1 },

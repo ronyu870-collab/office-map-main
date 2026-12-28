@@ -54,8 +54,8 @@ export function mapLeaseRecordToFormDefaults(record: LeaseTransaction): Partial<
     company: record.company || '',
     suspected_company_fullname: record.suspected_company_fullname || '',
     enterprise_type: enterpriseType,
-    industry: record.industry || '',
-    sub_industry: record.sub_industry || '',
+    lease_start_month: record.lease_start_month?.slice(0, 7) ?? '',
+    is_lease_start_unknown: record.is_lease_start_unknown ?? false,
     demand_type: (record.demand_type as LeaseTransactionFormData['demand_type']) || undefined,
     relocation_area_change: (record.relocation_area_change as LeaseTransactionFormData['relocation_area_change']) || '',
     is_manual_building: record.is_manual_building || false,
@@ -83,4 +83,17 @@ export function mapLeaseRecordToFormDefaults(record: LeaseTransaction): Partial<
     transaction_quarter: record.transaction_quarter || '',
     remarks: record.remarks || '',
   };
+}
+
+export const leaseMonthPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+
+export function leaseMonthToDate(value?: string | null) {
+  return value && leaseMonthPattern.test(value) ? value + '-01' : null;
+}
+
+export function formatLeaseStartMonth(value?: string | null, unknown?: boolean | null) {
+  if (unknown) return '未知';
+  const month = value?.slice(0, 7);
+  if (!month || !leaseMonthPattern.test(month)) return '—';
+  return month.slice(0, 4) + '年' + Number(month.slice(5)) + '月';
 }

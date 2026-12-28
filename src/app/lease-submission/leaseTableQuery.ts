@@ -1,3 +1,4 @@
+import { formatLeaseStartMonth } from './leaseEntryModel';
 import type { LeaseTransaction } from '@/src/types/lease-transaction';
 
 export const LEASE_TABLE_FIELDS = {
@@ -15,6 +16,7 @@ export const LEASE_TABLE_FIELDS = {
   effectiveRent: { label: '有效租金', type: 'number' },
   year: { label: '成交年份', type: 'category' },
   quarter: { label: '成交季度', type: 'period' },
+  leaseStart: { label: '起租时间', type: 'category' },
   submitter: { label: '提交人', type: 'category' },
 } as const;
 
@@ -59,6 +61,7 @@ export function leaseColumnValue(row: LeaseTransaction, key: LeaseColumnKey): st
     case 'effectiveRent': return finite(row.effective_rent);
     case 'year': return row.transaction_year > 0 ? finite(row.transaction_year) : null;
     case 'quarter': return leasePeriod(row);
+    case 'leaseStart': return row.is_lease_start_unknown || row.lease_start_month ? formatLeaseStartMonth(row.lease_start_month, row.is_lease_start_unknown) : null;
     case 'submitter': return text(row.submitter_id);
   }
 }

@@ -173,7 +173,7 @@ export async function GET(req: NextRequest) {
     let query = supabaseAdmin
       .from('lease_transactions_read_v1')
       .select(
-        countOnly ? 'read_id' : 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,remarks,agency_company,agency_person,quality_status',
+        countOnly ? 'read_id' : 'read_id,record_source,building_id,building_match_scope,related_building_ids,company,industry,sub_industry,demand_type,new_building,sub_market,district,area_sqm,face_rent,effective_rent,lease_term_months,transaction_year,transaction_quarter,transaction_period,transaction_time_precision,lease_start_month,is_lease_start_unknown,remarks,agency_company,agency_person,quality_status',
         countOnly ? { count: 'exact', head: true } : includeCount ? { count: 'exact' } : undefined,
       );
 

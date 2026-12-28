@@ -213,6 +213,10 @@ export interface LeaseTransaction {
    */
   transaction_quarter: string;
 
+  /** 起租月份存当月 1 日。空值且未标记未知表示尚未采集。 */
+  lease_start_month?: string | null;
+  is_lease_start_unknown?: boolean;
+
   // ========== 备注信息 ==========
   /**
    * 备注

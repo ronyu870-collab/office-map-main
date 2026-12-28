@@ -1,4 +1,5 @@
 'use client'
+import { leaseRevisionPatch } from './recordModel'
 import { useState, useCallback, useRef } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
 import { businessError, errorField } from '@/src/components/ui/businessError'
@@ -169,7 +170,7 @@ export function useGridCrud(
       } else if (!insert && config.table === 'lease_transactions') {
         const { data, error } = await supabase.rpc('revise_lease_transaction_v1', {
           p_source_id: original.id, p_expected_updated_at: original.updated_at,
-          p_patch: payload, p_request_id: crypto.randomUUID(),
+          p_patch: leaseRevisionPatch(payload), p_request_id: crypto.randomUUID(),
         })
         if (error || !data?.id) throw new Error('成交修改未保存，请刷新后核对最新记录')
         resultRow = data

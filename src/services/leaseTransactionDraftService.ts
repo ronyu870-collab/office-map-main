@@ -4,8 +4,6 @@ export interface LeaseTransactionDraftSnapshot {
   version: 1;
   values: Record<string, unknown>;
   ui: {
-    isCustomSubIndustry: boolean;
-    customSubIndustryText: string;
     isOnBehalf: boolean;
     behalfUserId: string;
     manualBuilding: boolean;
