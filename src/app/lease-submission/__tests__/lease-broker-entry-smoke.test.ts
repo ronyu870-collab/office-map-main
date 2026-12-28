@@ -75,3 +75,16 @@ describe('Lease broker entry smoke contract', () => {
     expect(paths).toContain('new_building');
   });
 });
+
+it.each(['新租', '续租', '扩租', '未知'])('切换到%s后，隐藏的搬迁字段不再阻断保存或随表单提交', demand_type => {
+  const stale = {
+    ...validBrokerEntry, old_address: '甲'.repeat(301), old_sub_market: 'CBD',
+    old_district: '朝阳区', old_building_grade: '过时等级', relocation_area_change: '面积不变',
+    is_manual_old_building: true,
+  };
+  expect(leaseTransactionSchema.safeParse({ ...stale, demand_type: '搬迁' }).success).toBe(false);
+  expect(leaseTransactionSchema.parse({ ...stale, demand_type })).toMatchObject({
+    old_address: null, old_sub_market: null, old_district: null, old_building_grade: null,
+    relocation_area_change: null, is_manual_old_building: false,
+  });
+});

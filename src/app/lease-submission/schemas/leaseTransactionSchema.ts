@@ -23,7 +23,7 @@ const preprocessRequiredNumber = (val: unknown) => {
 /**
  * 租赁成交表单 Zod Schema
  */
-export const leaseTransactionSchema = z.object({
+const leaseFields = z.object({
   // ==========================================
   // 核心必填区
   // ==========================================
@@ -309,6 +309,20 @@ export const leaseTransactionSchema = z.object({
 /**
  * 表单数据类型（从 Schema 推导）
  */
+// 切换类型后保留界面草稿，校验和保存时排除不可见的原址信息。
+export const leaseTransactionSchema = z.transform<z.input<typeof leaseFields>>((value) => {
+  if (!value || typeof value !== 'object' || value.demand_type === '搬迁') return value;
+  return {
+    ...value,
+    old_address: null,
+    old_sub_market: null,
+    old_district: null,
+    old_building_grade: null,
+    relocation_area_change: null,
+    is_manual_old_building: false,
+  };
+}).pipe(leaseFields);
+
 export type LeaseTransactionFormData = z.infer<typeof leaseTransactionSchema>;
 
 /**
