@@ -12,6 +12,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, History, RotateCcw, Save } from 'lucide-react';
 
+import { diagnoseQuarterlyRole, quarterlyLoginPath } from '@/src/services/quarterlyLogin';
 import { getSessionFast } from '@/src/services/Auth';
 import { supabase } from '@/src/services/supabaseClient';
 import { IMPERSONATION_REQUEST_HEADER, withImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -294,6 +295,7 @@ export function QuarterlyUpdateWorkspace() {
   const noTasks = assignedBuildingIds?.length === 0 && futureSupplyAssignments.length === 0;
   const allMode = admin && searchParams.get('mode') === 'all';
   const referencePending = referenceStatus === 'loading';
+  const [loginExpired, setLoginExpired] = React.useState(false);
   const [assignmentsError, setAssignmentsError] = React.useState<string | null>(null);
   const [assignmentsRetryKey, setAssignmentsRetryKey] = React.useState(0);
   const [showIncompleteDialog, setShowIncompleteDialog] = React.useState(false);
@@ -444,6 +446,7 @@ export function QuarterlyUpdateWorkspace() {
 
   React.useEffect(() => {
     let cancelled = false;
+    setLoginExpired(false);
     setAssignmentsError(null);
     setPeriodReady(false);
     setResolvedScope(null);
@@ -478,7 +481,8 @@ export function QuarterlyUpdateWorkspace() {
         const user = session.user;
         const realUserId = session.session.user.id;
         if (isImpersonating ? !targetUserId || user.id !== targetUserId || realUserId === user.id : realUserId !== user.id) {
-          throw new Error('模拟身份已变化，请重新加载或退出模拟后重试。');
+          setAssignmentsError('模拟身份已变化，请重新加载或退出模拟后重试。');
+          return;
         }
         operatorUserId.current = realUserId;
         setCurrentUser(user);
@@ -491,9 +495,20 @@ export function QuarterlyUpdateWorkspace() {
         // user_roles row also holds private login data and stays inaccessible.
         const { data: roleRow, error: roleError } = isImpersonating
           ? { data: { role: session.role }, error: null }
-          : await supabase.from('user_roles').select('role').eq('user_id', user.id).single();
-        if (roleError) throw roleError;
+          : await supabase.from('user_roles').select('role').eq('user_id', user.id).maybeSingle();
         if (cancelled) return;
+        if (roleError || !roleRow) {
+          const reason = await diagnoseQuarterlyRole(roleError?.code);
+          if (cancelled) return;
+          setLoginExpired(reason === 'expired');
+          setAssignmentsError({
+            expired: '当前登录已失效。请用原账号重新登录，继续填报。本机草稿会保留。',
+            missing: '未找到当前账号的填报角色，请联系管理员核对账号权限。',
+            simulation: '模拟身份已变化，请退出模拟后重试。',
+            unavailable: '暂时无法核对账号权限，请检查网络后重新加载。',
+          }[reason]);
+          return;
+        }
         const role = roleRow?.role ?? '';
         if (!['viewer', 'editor', 'admin'].includes(role)) {
           router.replace('/');
@@ -514,7 +529,10 @@ export function QuarterlyUpdateWorkspace() {
             .select('chinese_name, full_name, email')
             .eq('user_id', previewAsUserId)
             .single();
-          if (previewError) throw previewError;
+          if (previewError) {
+            if (!cancelled) setAssignmentsError('无法读取预览账号，请返回后台核对人员和预览权限。');
+            return;
+          }
           if (cancelled) return;
           setPreviewUserName(previewUser?.chinese_name || previewUser?.full_name || previewAsUserId);
           const previewDraftName = previewUser?.full_name || previewUser?.email?.split('@')[0] || '';
@@ -598,10 +616,10 @@ export function QuarterlyUpdateWorkspace() {
           setResolvedScope(requestedScope);
           setPeriodReady(true);
         }
-      } catch (error: any) {
+      } catch (error) {
         console.error('[QuarterlyUpdate] assignment load failed', error);
         if (!cancelled) {
-          setAssignmentsError(`读取分配数据时发生异常：${error?.message ?? '未知错误'}`);
+          setAssignmentsError('暂时无法读取楼宇分配，请稍后重新加载。');
           setAssignedBuildingIds((previous) => previous ?? []);
         }
       }
@@ -1310,11 +1328,13 @@ export function QuarterlyUpdateWorkspace() {
     return (
       <QuarterlyStateShell>
         <ErrorState
-          title="填报任务加载失败"
+          title={loginExpired ? '请重新登录后继续填报' : '填报任务加载失败'}
           description={assignmentsError}
           action={(
             <div className="flex flex-wrap justify-center gap-2">
-              <Button onClick={() => { setAssignedBuildingIds(null); setAssignmentsRetryKey((value) => value + 1); }}>重新加载</Button>
+              {loginExpired
+                ? <Button onClick={() => router.replace(quarterlyLoginPath)}>重新登录</Button>
+                : <Button onClick={() => { setAssignedBuildingIds(null); setAssignmentsRetryKey((value) => value + 1); }}>重新加载</Button>}
               <Link href="/" className="inline-flex h-[var(--cd-control-height-md)] items-center rounded-[var(--cd-radius-md)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] px-3.5 text-[var(--cd-font-size-md)] font-medium text-[var(--cd-color-text-primary)] transition-colors hover:bg-[var(--cd-color-surface-alt)]">主页</Link>
             </div>
           )}

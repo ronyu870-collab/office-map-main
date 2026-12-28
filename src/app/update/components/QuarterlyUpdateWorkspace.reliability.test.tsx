@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   query:new URLSearchParams(), noTasks:false, userId: 'synthetic-user', operatorId: null as string | null, simulationTarget: null as string | null, role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
   impersonating: false, year: 2026, quarter: 4,
+  roleMissing: false, roleFailure: '',
   authCallback: null as ((event: string, session: { user: { id: string } } | null) => void) | null,
   router: { replace: vi.fn() }, rpc: vi.fn(),
   analyze: vi.fn(), refreshBuildings: vi.fn(),
@@ -65,6 +66,8 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       if (table === 'update_drafts') return state.draftRead(String(filters.tab));
       if (table === 'quarterly_submissions' && state.formalReadFailure) return { data: null, error: new Error('formal records unavailable') };
       let data: unknown = [];
+      if (table === 'user_roles' && state.roleFailure) return { data: null, error: { code: state.roleFailure } };
+      if (table === 'user_roles' && state.roleMissing) return { data: null, error: null };
       if (table === 'user_roles') data = filters.user_id === state.userId ? { role: state.role } : { full_name: 'Synthetic Preview' };
       if (table === 'buildings') {
         if (state.latestArea === 'offline') return { data: null, error: new Error('offline') };
@@ -96,7 +99,7 @@ vi.mock('@/src/components/ui', () => ({
   Button: ({ children, onClick, disabled }: { children: React.ReactNode; onClick?: () => void; disabled?: boolean }) => <button onClick={onClick} disabled={disabled}>{children}</button>,
   Dialog: ({ open, children, title, footer }: { open: boolean; children: React.ReactNode; title: string; footer?: React.ReactNode }) => open ? <div role="dialog">{title}{children}{footer}</div> : null,
   EmptyState: ({ title }: { title: string }) => <div>{title}</div>,
-  ErrorState: ({ title, description }: { title: string; description: string }) => <div><h2>{title}</h2><p>{description}</p></div>,
+  ErrorState: ({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) => <div><h2>{title}</h2><p>{description}</p>{action}</div>,
   LoadingState: ({ label }: { label: string }) => <div>{label}</div>,
 }));
 import { QuarterlyUpdateWorkspace } from './QuarterlyUpdateWorkspace';
@@ -115,6 +118,8 @@ function openRecovery() {
 function draft(quote: string) { return { data: { draft_data: { 'synthetic-a': { qQuote: quote }, 'synthetic-b': { qQuote: quote }, __quarterly_meta__: { version: 2, year: 2026, quarter: 4, revision: 1 } }, revision: 1, updated_at: '2026-10-08T00:00:00.000Z', record_year: 2026, record_quarter: 4 }, error: null }; }
 
 beforeEach(() => {
+  state.roleMissing = false;
+  state.roleFailure = '';
   state.query=new URLSearchParams();state.noTasks=false;state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
   state.futureAssignments = []; state.futureSupplies = [];
   state.formalReadFailure = false;
@@ -660,6 +665,72 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(screen.queryByText('暂无填报任务')).not.toBeInTheDocument();
     expect(quoteInputs()).toHaveLength(0);
     expect(state.rpc).not.toHaveBeenCalled();
+  });
+
+  it('offers reauthentication only for a revoked login and restores the same employee draft', async () => {
+    const initial = render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(state.rpc).not.toHaveBeenCalledWith('impersonation_target_v1', {}, { get: true });
+    fireEvent.change(quoteInputs()[0], { target: { value: '432' } });
+    initial.unmount();
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    const saved = localStorage.getItem(key);
+    expect(saved).toContain('432');
+    state.roleMissing = true;
+    state.reads = [];
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: null, error: { code: '42501', message: 'LOGIN_REVOKED' } }) });
+    const stale = render(<QuarterlyUpdateWorkspace />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新登录' }));
+    expect(state.router.replace).toHaveBeenCalledWith('/login?resume=quarterly');
+    expect(state.reads.some(read => read.table === 'building_assignments')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(saved);
+    stale.unmount();
+    state.roleMissing = false;
+    state.userId = 'synthetic-other';
+    const other = render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(quoteInputs().some(input => input.value === '432')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(saved);
+    other.unmount();
+    state.userId = 'synthetic-user';
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    await waitFor(() => expect(quoteInputs()[0].value).toBe('432'));
+  });
+
+  it.each([
+    [null, /未找到当前账号的填报角色/],
+    [{ code: '42501', message: 'IMPERSONATION_MISSING' }, /模拟身份已变化/],
+    [{ code: '', message: 'offline' }, /暂时无法核对账号权限/],
+  ] as const)('keeps a valid or unconfirmed login on role lookup failure %j', async (error, message) => {
+    state.roleMissing = true;
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: null, error }) });
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新登录' })).toBeNull();
+    expect(state.draftRead).not.toHaveBeenCalled();
+    state.roleMissing = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await ready();
+  });
+
+  it.each(['PGRST301', 'PGRST303'])('recognizes a rejected login %s without a second request', async code => {
+    state.roleFailure = code;
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByRole('button', { name: '重新登录' })).toBeInTheDocument();
+    expect(state.rpc).not.toHaveBeenCalled();
+    expect(state.draftRead).not.toHaveBeenCalled();
+  });
+
+  it('allows a retry after a network interruption during login verification', async () => {
+    state.roleMissing = true;
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => { throw new Error('offline'); } });
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByText(/暂时无法核对账号权限/)).toBeInTheDocument();
+    expect(state.router.replace).not.toHaveBeenCalled();
+    state.roleMissing = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await ready();
   });
 
   it('hides previous account fields on sign-out while preserving scoped recovery data', async () => {

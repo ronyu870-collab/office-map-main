@@ -87,12 +87,21 @@ export default function LoginPage() {
   };
   const passwordChanged = React.useSyncExternalStore(subscribeToPasswordChangeNotice, hasPasswordChangeNotice, () => false);
 
+  // A revoked login may still be cached. Only the completed phone-verified
+  // sign-in may resume the workspace, never a cached session or a URL target.
+  const [verifiedLogin, setVerifiedLogin] = React.useState<string | null>(null);
   const destination = session ? (session.user.app_metadata?.must_change_password ? '/settings?required=1' : '/') : null;
   React.useEffect(() => {
     if (!destination || submitting) return;
+    const resumeQuarterly = new URLSearchParams(window.location.search).get('resume') === 'quarterly';
+    if (resumeQuarterly && (!verifiedLogin || session?.sessionId !== verifiedLogin)) return;
     perfMark('登录-开始客户端跳转');
+    if (resumeQuarterly && destination === '/') {
+      router.replace('/update');
+      return;
+    }
     router.replace(shareDestination(destination, window.location.search, session?.user.id));
-  }, [destination, router, submitting, session?.user.id]);
+  }, [destination, router, submitting, session?.user.id, session?.sessionId, verifiedLogin]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -112,7 +121,8 @@ export default function LoginPage() {
 
     try {
       perfStart('登录-验证凭据');
-      await signInWithPassword({ email: email.trim(), password, phone: phone.trim(), trustDevice });
+      const verified = await signInWithPassword({ email: email.trim(), password, phone: phone.trim(), trustDevice });
+      setVerifiedLogin(verified.sessionId);
       setPasswordChangeNotice(false);
       perfEnd('登录-验证凭据');
 
