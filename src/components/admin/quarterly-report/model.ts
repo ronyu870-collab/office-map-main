@@ -473,6 +473,7 @@ export function formatRate(n: number | null, signed = false, pp = false): string
 }
 
 export interface SupplyProject extends Building {
+  buildingId?: string | null;
   launch_year?: string | number | null;
   launch_quarter?: string | null;
   total_area?: MetricRow['total_area'];
@@ -485,6 +486,13 @@ export interface SupplyProject extends Building {
 export interface SupplyAssignment { future_supply_id: string; user_name?: string | null; user_id: string }
 export type SupplySubmission = Omit<MetricRow,'building_id'> & { future_supply_id: string };
 export interface SupplyRow extends SupplyProject { submission?: MetricRow; responsible: string }
+
+// Earlier exports keep their original rules because stockSummary uses today's building directory.
+export function futureSummaryRows({ period, stockSummary }: Pick<Report, 'period' | 'stockSummary'>, rows: SupplyRow[]): SupplyRow[] {
+  if (period.year < 2026 || (period.year === 2026 && period.quarter < 4)) return rows;
+  const stockIds = new Set(stockSummary.map(row => row.buildingId));
+  return rows.filter(row => row.is_entered_market !== true || !row.buildingId || !stockIds.has(row.buildingId));
+}
 
 export function futureRows(period: Period, projects: SupplyProject[], submissions: SupplySubmission[], assignments: SupplyAssignment[],
   users: User[], orders = DEFAULT_SYSTEM_CONFIG.submarket_order): SupplyRow[] {

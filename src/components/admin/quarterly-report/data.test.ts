@@ -6,6 +6,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     const filters: Array<(r: Record<string, unknown>) => boolean> = [];
     const q = {
       select(_fields: string, options?: { count: string }) {
+        if (table === 'future_supplies') mock.calls.push(_fields);
         if (options?.count === 'exact') mock.calls.push(table + ':count');
         return q;
       },
@@ -53,7 +54,7 @@ it('reads the selected future submissions, retains unsubmitted tracked projects 
   const current = {record_year:2026,record_quarter:4};
   mock.tables.future_supplies = [
     {id:'a',name:'甲',submarket:'CBD',grade:'P',launch_year:'2027',launch_quarter:'H1'},
-    {id:'b',name:'乙',submarket:'金融街',grade:'A',is_entered_market:true},
+    {id:'b',buildingId:'stock-b',name:'乙',submarket:'金融街',grade:'A',is_entered_market:true},
     {id:'c',name:'丙',submarket:'金融街',grade:'A',is_entered_market:true},
   ];
   mock.tables.future_supply_assignments = [{...current,future_supply_id:'a',user_id:'u',user_name:'负责人甲'}];
@@ -64,6 +65,8 @@ it('reads the selected future submissions, retains unsubmitted tracked projects 
   ];
   const result = await loadFutureSupply(period,{...DEFAULT_SYSTEM_CONFIG,submarket_order:{...DEFAULT_SYSTEM_CONFIG.submarket_order,A:['金融街','CBD']}});
   expect(result.rows.map(r=>[r.id,r.responsible,r.submission?.asking_rent])).toEqual([['b','负责人乙',200],['a','负责人甲',undefined]]);
+  expect(mock.calls).toContainEqual(expect.stringContaining('buildingId:building_id'));
+  expect(result.rows[0].buildingId).toBe('stock-b');
   expect(result.submissions).toHaveLength(2);
 });
 

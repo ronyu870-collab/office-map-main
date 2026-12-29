@@ -3,7 +3,7 @@ import { DEFAULT_SYSTEM_CONFIG } from '@/src/lib/system-config/defaults';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import { logAction } from '@/src/utils/audit';
 import { loadFutureSupply, loadReport, type createDirectoryReader } from './data';
-import type { Period, Report } from './model';
+import { futureSummaryRows, type Period, type Report } from './model';
 import type { FutureSupplyReport, QuarterlyExportScope } from './workbook';
 
 export interface UnifiedExportOptions {
@@ -31,7 +31,11 @@ export async function exportUnifiedQuarterlyWorkbook(options: UnifiedExportOptio
     import('./workbook'),
     import('file-saver'),
   ]);
-  const bytes = await workbookModule.unifiedWorkbookBytes(report, futureSupply, scope);
+  const summaryRows = futureSupply && futureSummaryRows(report, futureSupply.rows);
+  const exportSupply = futureSupply && summaryRows !== futureSupply.rows
+    ? { ...futureSupply, summaryRows }
+    : futureSupply;
+  const bytes = await workbookModule.unifiedWorkbookBytes(report, exportSupply, scope);
   if (!active()) return { filename: '', recordCount: 0, scope };
 
   const stockCount = scope === 'grade_a'
@@ -43,7 +47,7 @@ export async function exportUnifiedQuarterlyWorkbook(options: UnifiedExportOptio
   const rawCount = scope === 'grade_a'
     ? report.raw.filter(d => d.grade === 'A').length
     : report.raw.length + (futureSupply?.submissions?.length ?? 0);
-  const futureCount = scope === 'grade_a' ? 0 : (futureSupply?.rows.length ?? 0);
+  const futureCount = summaryRows?.length ?? 0;
   const count = stockCount + futureCount;
   const filename = scope === 'grade_a'
     ? `季度总表_${period.year}Q${period.quarter}_甲级.xlsx`

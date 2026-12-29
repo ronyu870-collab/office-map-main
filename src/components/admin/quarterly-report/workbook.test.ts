@@ -6,12 +6,12 @@ import { join } from 'node:path';
 import { buildReport, futureRows, type MetricRow } from './model';
 import { buildUnifiedWorkbook, reportBytes, WORKBOOK_TEMPLATE_ID, type FutureSupplyReport } from './workbook';
 
-function sample(empty = false) {
+function sample(empty = false, quarter = 3) {
   const row = (id: string, building_id: string, extra: Partial<MetricRow> = {}): MetricRow => ({
     id,
     building_id,
     record_year: 2026,
-    record_quarter: 3,
+    record_quarter: quarter,
     created_at: '2026-10-10T01:00:00.123456Z',
     total_area: 100,
     net_effective_rent: 240,
@@ -28,7 +28,7 @@ function sample(empty = false) {
     ...extra,
   });
   return buildReport({
-    period: { year: 2026, quarter: 3 },
+    period: { year: 2026, quarter },
     capturedAt: '2026-10-10T02:00:00Z',
     users: [
       { user_id: 'u1', chinese_name: '顾问甲', full_name: 'Advisor A', is_offboarded: false },
@@ -63,14 +63,14 @@ function sample(empty = false) {
   });
 }
 
-function sampleFuture(): FutureSupplyReport {
-  const period = { year: 2026, quarter: 3 };
+function sampleFuture(quarter = 3): FutureSupplyReport {
+  const period = { year: 2026, quarter };
   const submissions = [
     {
       id: 'fs-1',
       future_supply_id: 'f1',
       record_year: 2026,
-      record_quarter: 3,
+      record_quarter: quarter,
       created_at: '2026-10-10T01:30:00Z',
       total_area: 50000,
       asking_rent: 350,
@@ -102,6 +102,42 @@ function sampleFuture(): FutureSupplyReport {
     ),
   };
 }
+
+it('keeps the supply sheet and audit names when every project moves to stock', () => {
+  const future = sampleFuture(4);
+  future.rows = future.rows.map(row => ({
+    ...row, is_entered_market: true, buildingId: row.id === 'f1' ? 'a' : 'd',
+  }));
+  const { workbook } = buildUnifiedWorkbook(sample(false, 4), future);
+  const sheet = workbook.getWorksheet('未来供应')!;
+  expect(sheet.getCell('B13').value).toBe('项目名称');
+  expect(sheet.getCell('B14').value).toBeNull();
+  expect(sheet.getCell('C9').value).toBe(0);
+  expect(sheet.getCell('G9').value).toBe(0);
+  expect(workbook.getWorksheet('原始提交记录')!.getCell('B10').value).toBe('未来中心');
+});
+
+it.each([3, 4])('keeps all audit versions and names while deduplicating Q%s supply totals from Q4', quarter => {
+  const future = sampleFuture(quarter);
+  const project = future.rows.find(row => row.id === 'f1')!;
+  Object.assign(project, { buildingId: 'a', is_entered_market: true });
+  future.submissions!.push({ ...future.submissions![0], id: 'fs-2' });
+  const { workbook } = buildUnifiedWorkbook(sample(false, quarter), future);
+  const sheet = workbook.getWorksheet('未来供应')!;
+  const retained = quarter === 3;
+  expect(sheet.getCell('B14').value).toBe(retained ? '未来中心' : '未来园区');
+  expect(sheet.getCell('C6').result).toBe(retained ? 1 : 0);
+  expect(sheet.getCell('C9').result).toBe(retained ? 2 : 1);
+  expect(sheet.getCell('D9').result).toBe(retained ? 80000 : 30000);
+  expect(sheet.getCell('G9').result).toBe(retained ? 1 : 0);
+  const raw = workbook.getWorksheet('原始提交记录')!;
+  expect(raw.rowCount).toBe(11);
+  expect(raw.getCell('A6').value).toBe('存量楼宇');
+  for (const row of [10, 11]) {
+    expect(raw.getCell('A' + row).value).toBe('未来供应');
+    expect(raw.getCell('B' + row).value).toBe('未来中心');
+  }
+});
 
 describe('unified quarterly Excel workbook', () => {
   it('outputs 4 visible business sheets plus hidden baseline sheet, airy spacers, submarket summary headers, and Grade A first on Sheet 2', () => {

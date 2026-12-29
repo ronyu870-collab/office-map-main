@@ -62,7 +62,7 @@ export async function loadFutureSupply(period: Period, config: SystemConfig = DE
   const capturedAt = new Date().toISOString();
   const [projects, submissions, assignments, users] = await Promise.all([
     fetchAllSubmissionPages<SupplyProject>((from,to) => supabase.from('future_supplies')
-      .select('id,name,grade,submarket,district,launch_year,launch_quarter,total_area,owner,property_management,is_entered_market,notes,quarterly_reporting_enabled', pageCount(from)).order('id').range(from,to)),
+      .select('id,buildingId:building_id,name,grade,submarket,district,launch_year,launch_quarter,total_area,owner,property_management,is_entered_market,notes,quarterly_reporting_enabled', pageCount(from)).order('id').range(from,to)),
     fetchAllSubmissionPages<SupplySubmission>((from,to) => supabase.from('future_supply_submissions').select('*', pageCount(from))
       .eq('record_year', period.year).eq('record_quarter', period.quarter).lte('created_at', capturedAt)
       .order('created_at').order('id').range(from,to)),
