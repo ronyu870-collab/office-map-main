@@ -16,7 +16,7 @@ import { callStructuredJson, StructuredJsonError } from '../shared-intelligence/
 import { slideCopy, type SlideRequest } from './per-slide-runner';
 import { PitchWriteError, pitchWriteFailure, type PitchWriteFailureCode } from './writing-batches';
 import { createRpcAuditPort } from '@/src/lib/intelligence/query/auditStore';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
+import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { commercialAdvisory } from '@/src/lib/intelligence/commercialAdvisory.mjs';
 import { isSensitivePitchField, redactedPitchFragment } from './redaction';
 import { documentEnrichmentInstructions, pitchDocumentEnrichmentSchema, sanitizeDocumentEnrichmentBrief } from './document-enrich';
@@ -46,7 +46,7 @@ import { pitchVisualCompressionResultSchema, pitchVisualSplitResultSchema, type 
   type PitchVisualSplitWriter } from './visual-audit';
 
 const auth = { persistSession: false, autoRefreshToken: false };
-const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User' };
+const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User, X-Colliers-Impersonate-Session' };
 
 export function pitchJson(body: unknown, status = 200) {
   return Response.json(body, { status, headers: privateHeaders });
@@ -55,7 +55,7 @@ export function pitchJson(body: unknown, status = 200) {
 type PitchAuditContext = { client: SupabaseClient; actor: Awaited<ReturnType<typeof verifyQueryIdentity>> };
 
 async function verifiedPitchSession(request: Request, onVerified?: (context: PitchAuditContext) => void) {
-  if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new Error('PITCH_IMPERSONATION');
+  if (hasImpersonationHeaders(request.headers)) throw new Error('PITCH_IMPERSONATION');
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!token || token.length > 16377) throw new Error('QUERY_UNAUTHENTICATED');
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;

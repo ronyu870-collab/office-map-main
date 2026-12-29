@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const services = vi.hoisted(() => ({
-  search: vi.fn(), session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(), older: vi.fn(),
+  projection: vi.fn(), search: vi.fn(), session: vi.fn(), progress: vi.fn(), submissions: vi.fn(), team: vi.fn(), replace: vi.fn(), older: vi.fn(),
 }));
 vi.mock('next/navigation', () => {
   const router = { replace: services.replace };
@@ -12,6 +12,7 @@ vi.mock('next/navigation', () => {
 vi.mock('next/dynamic', () => ({ default: () => ({ onSubmitSuccess }: { onSubmitSuccess: () => Promise<void> }) => (
   <button onClick={() => { void onSubmitSuccess(); }}>模拟成功保存</button>
 ) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: services.projection }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: services.session }));
 vi.mock('@/src/services/leaseTransactionSubmitService', () => ({
   searchMySubmissions:services.search, getWeeklyProgress: services.progress, getMySubmissions: services.submissions,
@@ -32,6 +33,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  services.projection.mockReturnValue({});
   services.session.mockResolvedValue({ user: { id: 'synthetic-user' }, displayName: '合成账号', role: 'viewer' });
   services.progress.mockResolvedValue(progress);
   services.submissions.mockResolvedValue([record]);
@@ -40,6 +42,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('租赁成交工作区独立读取', () => {
+  it('exposes the internal registry to the simulated employee without opening the draft editor', async () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'synthetic-user', sessionId: 'simulation' }));
+    services.projection.mockReturnValue({ targetUserId: 'synthetic-user', isImpersonating: true, isReadOnly: true });
+    services.session.mockResolvedValue({ user: { id: 'synthetic-user' }, displayName: '合成账号', role: 'editor' });
+    try {
+      render(<LeaseSubmissionPage />);
+      await screen.findByText(record.company);
+      fireEvent.click(screen.getByText('查询企业库与已有核验结果'));
+      expect(screen.getByRole('searchbox', { name: '搜索企业库' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: /新增成交|转交|修改成交|模拟成功保存/ })).toBeNull();
+      expect(screen.queryByText('团队监控')).toBeNull();
+    } finally { sessionStorage.removeItem('__impersonation_state'); }
+  });
   it('keeps personal search focused through fuzzy results, clearing and tab changes', async () => {
     services.search.mockResolvedValueOnce([{ ...record, company:'数据库匹配' }]).mockResolvedValueOnce([]);
     render(<LeaseSubmissionPage />);
@@ -92,6 +107,10 @@ describe('租赁成交工作区独立读取', () => {
     render(<LeaseSubmissionPage />);
     const history = await screen.findByRole('region', { name: '我的提交记录' });
     expect(await within(history).findByText(record.company)).toBeInTheDocument();
+    const table = within(history).getByRole('table');
+    expect(history).not.toHaveClass('overflow-hidden');
+    expect(table.parentElement).toHaveClass('overflow-y-visible', 'min-[1150px]:overflow-x-clip');
+    expect(table.querySelector('thead')).toHaveClass('sticky');
     expect(screen.queryByText('本周进行中')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '新增成交' })).not.toBeInTheDocument();
     expect(within(history).queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();

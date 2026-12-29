@@ -16,7 +16,6 @@ const sourceFiles = [
   ['20261211050930_admin_roadmap_overrides.sql', 'public.admin_project_roadmap_save'],
   ['20261215060000_unified_system_config_and_role_permissions.sql', 'private.site_config_change'],
   ['20261215063000_quarterly_publish_and_lease_family_active_view.sql', 'private.write_quarterly_metrics_v1 private.change_lease_version_v1'],
-  ['20261215100000_phase1_user_offboarding_and_assignments.sql', 'public.set_user_status_v1'],
   ['20261215110000_phase1_building_baseline_sort.sql', 'private.write_building_sort_v1'],
   ['20261215123000_phase2_buildings_media_and_kb_ledger.sql', 'private.media_audit_v1'],
   ['20261215140000_admin_health_and_dictionary.sql', 'public.admin_industry_v1'],
@@ -26,13 +25,18 @@ const sourceFiles = [
   ['20261215212000_phase6_pitch_share_management_and_notifications.sql', 'public.pitch_v2_share_revoke_v1 public.pitch_v2_tour_request_update_v1'],
   ['20261215212500_phase6_stacking_plan_initialization.sql', 'public.stacking_plan_initialize_v1'],
   ['20261215213000_phase6_lease_expiry_assignment.sql', 'private.lease_expiry_save_v2 private.lease_expiry_assign_batch_v1 public.lease_expiry_review_save'],
+  // The newer four-argument guard still delegates to this receipt-bearing overload.
   ['20261216020000_offboarding_active_submission_period.sql', 'public.offboard_user_and_release_assignments_v1'],
-  ['20261216040000_admin_undo_recovery_and_notifications.sql', 'public.user_inbox_v1 public.restore_inactive_cleanup_v1'],
-  ['20261217120000_quarterly_reporting_scope.sql', 'public.assign_projects_v1 public.admin_health_v1 public.undo_project_assignment_batch_v1'],
+  ['20261216040000_admin_undo_recovery_and_notifications.sql', 'public.restore_inactive_cleanup_v1'],
+  ['20261217120000_quarterly_reporting_scope.sql', 'public.assign_projects_v1 public.admin_health_v1'],
   ['20261217143000_building_field_provenance_and_enrichment.sql', 'public.admin_building_enrichment_stage_v1 public.admin_building_enrichment_review_v1'],
   ['20261224095500_backfill_comparison_area.sql', 'public.read_quarterly_backfill_v1 public.submit_quarterly_backfill_v1'],
   ['20261225100000_backfill_cloud_sync.sql', 'public.read_quarterly_backfill_v1 public.save_quarterly_backfill_drafts_v1 public.submit_quarterly_backfill_v2 public.submit_quarterly_backfill_v1'],
-  ['20261228001000_quarterly_master_area_guard.sql', 'public.submit_quarterly_admin_override_v1'],
+  ['20261227010100_p0_user_and_assignment_guards.sql', 'public.set_user_status_v1 public.offboard_user_and_release_assignments_v1 public.admin_update_user_role_v1 public.assign_projects_v1 public.undo_project_assignment_batch_v1'],
+  ['20261227010200_p0_quarterly_restore_and_enrichment_guards.sql', 'public.admin_building_enrichment_review_v1'],
+  ['20261227020200_impersonation_readonly_inbox_and_feedback.sql', 'public.transfer_lease_submission_v1 public.post_market_message public.user_inbox_v1'],
+  ['20261227030100_quarterly_report_draft_and_status.sql', 'private.audit_quarterly_research_draft'],
+  ['20261228002000_quarterly_area_and_restore_guards.sql', 'public.submit_quarterly_admin_override_v1'],
 ];
 
 export async function verifyLegacyContracts({ sql, read }) {
@@ -45,7 +49,7 @@ export async function verifyLegacyContracts({ sql, read }) {
       'private.building_sort_receipts_v1', 'private.ai_turn_feedback', 'private.assignment_batch_undo_archive',
       'private.inactive_cleanup_archive', 'public.lease_expiry_review_events', 'public.admin_roadmap_overrides',
       'public.standard_company_registry', 'public.pitch_v2_client_shares', 'public.pitch_v2_share_tour_requests',
-      'public.stacking_plan_floors', 'public.stacking_plan_towers', 'public.building_field_provenance',
+      'public.stacking_plan_floors', 'public.stacking_plan_towers', 'public.building_field_provenance', 'public.building_brochure_data',
       'public.audit_operation_receipts', 'private.quarterly_backfill_receipts',
     ]) await sql('create table if not exists ' + relation + ' ()');
     const installed = [];
@@ -55,9 +59,13 @@ export async function verifyLegacyContracts({ sql, read }) {
         const declaration = new RegExp('create\\s+(?:or\\s+replace\\s+)?function\\s+' + name.replace('.', '\\.') +
           '\\s*\\([^)]*\\)[\\s\\S]*?\\bas\\s+(\\$[a-z0-9_]*\\$)[\\s\\S]*?\\1\\s*;', 'ig');
         const matches = [...source.matchAll(declaration)];
-        assert.equal(matches.length, name === 'public.lease_expiry_review_save' ? 2 : 1, file + ' ' + name);
-        // The following migration moved both pre-sync backfill functions to private.
-        const target = file.startsWith('20261224095500') ? name.replace('public.', 'private.') : name;
+        const overloads = name === 'public.lease_expiry_review_save' || name === 'public.submit_quarterly_admin_override_v1'
+          || (name === 'public.assign_projects_v1' && file.startsWith('20261227010100'));
+        assert.equal(matches.length, overloads ? 2 : 1, file + ' ' + name);
+        // Later migrations moved the pre-sync backfills and checked assignment writer to private.
+        const moved = file.startsWith('20261224095500')
+          || (file.startsWith('20261217120000') && name === 'public.assign_projects_v1');
+        const target = moved ? name.replace('public.', 'private.') : name;
         installed.push(target);
         for (const [stmt] of matches) {
           await sql(stmt.replace(/^create\s+(?:or\s+replace\s+)?function/i, 'create or replace function').replace(name, target));
@@ -93,8 +101,8 @@ export async function verifyLegacyContracts({ sql, read }) {
         end loop;
       end $grant$`);
     const before = await contracts();
-    assert.equal(before.length, 44);
-    const migration = await read('../../migrations/20261228011000_audit_outbox_and_identity.sql');
+    assert.equal(before.length, 53);
+    const migration = await read('../../migrations/20261229011000_audit_outbox_and_identity.sql');
     const change = migration.slice(migration.indexOf('create or replace function public.save_quarterly_backfill_drafts_v1('),
       migration.indexOf('end $required_audit$;') + 'end $required_audit$;'.length);
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -105,8 +113,8 @@ export async function verifyLegacyContracts({ sql, read }) {
           count(*) filter (where p.prosrc like '%/* required-audit-v1 */%')::int as required
         from pg_proc p join pg_namespace n on n.oid=p.pronamespace
         where n.nspname || '.' || p.proname = any($1::text[])`, [installed]);
-      assert.deepEqual(markers, [{ordinary:34,required:3}]);
+      assert.deepEqual(markers, [{ordinary:35,required:4}]);
     }
-    console.log('PASS: 44 legacy function contracts and grants, 34 ordinary and 3 required writers, two applications');
+    console.log('PASS: 53 legacy function contracts and grants, 35 ordinary and 4 required writers, two applications');
   } finally { await sql('rollback'); }
 }

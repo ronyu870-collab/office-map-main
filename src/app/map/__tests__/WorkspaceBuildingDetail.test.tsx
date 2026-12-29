@@ -47,6 +47,18 @@ it('preserves missing metrics as unknown and offers readable details without a f
   fireEvent.click(screen.getByRole('button', { name: '季度趋势' }));
   expect(callbacks.onAction).toHaveBeenCalledWith('trend', expect.objectContaining({ onChange: expect.any(Function) }));
 });
+it('allows a target with floor-plan access to open the plan without enabling metric editing', () => {
+  const id = '9ee3e3ff-4845-41a1-a78f-390c11b1917a';
+  const detail = { ...base, building: { ...base.building, id }, canEdit: false };
+  const view = render(<WorkspaceBuildingDetail detail={detail} canViewStackingPlan {...actions()} />);
+  fireEvent.click(screen.getByRole('tab', { name: '行情' }));
+  expect(screen.queryByRole('button', { name: '编辑指标' })).toBeNull();
+  fireEvent.click(screen.getByRole('tab', { name: '成交与资料' }));
+  expect(screen.getByRole('link', { name: 'Stacking Plan' })).toHaveAttribute('href', '/stacking-plan/' + id);
+  view.rerender(<WorkspaceBuildingDetail detail={detail} canViewStackingPlan={false} {...actions()} />);
+  expect(screen.queryByRole('link', { name: 'Stacking Plan' })).toBeNull();
+});
+
 it('retains stock business bridge identities, admin editing and the dedicated Stacking page', () => {
   const callbacks = actions();
   const id = '9ee3e3ff-4845-41a1-a78f-390c11b1917a';

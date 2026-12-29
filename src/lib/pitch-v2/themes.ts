@@ -166,7 +166,8 @@ export function pitchGenericMatrix(slide: Extract<PitchSlide, { kind: 'compariso
   const cell = (value?: number | string) => typeof value === 'number' ? decimal(value, 2) : visiblePitchCopy(value) ?? '';
   const rows = transposed
     ? slide.columns.map(({ key, label }) => [label, ...slide.options.map(option => cell(option.values[key]))])
-    : slide.options.map(option => [option.name, ...slide.columns.map(({ key }) => cell(option.values[key]))]);
+    : slide.options.map(option => [option.name, ...slide.columns.map(({ key, numeric }) =>
+      numeric && option.values[key] === '—' ? '—' : cell(option.values[key]))]);
   const height = slide.sourceNote ? 314 : 344;
   const rowHeight = Math.min(72, height / (rows.length + 1));
   const wide = labels.length > PITCH_COMPARISON_HORIZONTAL_LIMIT;

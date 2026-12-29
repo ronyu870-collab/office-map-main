@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { CatalogImage, MediaLibraryImage } from '@/src/components/ui/MediaLibraryImage';
 import { useMediaCatalog } from '@/src/lib/media-library/use-media-catalog';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { useWorkspaceOrigin } from '@/src/components/WorkspaceTrail';
-import { useAppSession } from '@/src/components/SessionProvider';
+import { useAppSession, type AppSessionStatus } from '@/src/components/SessionProvider';
 import { canReadQuarterlyResearch } from '@/src/config/quarterlyResearch';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
@@ -27,10 +28,12 @@ import {
 import { pitchPhotos } from '@/src/lib/pitch-v2/media-catalog';
 import { buildResearchPublications } from '@/src/lib/research-studio/publicationCatalog';
 import { resolveResearchCoverPhoto } from '@/src/lib/research-studio/coverPhoto';
-import type {
-  ResearchHubPayload,
-  ResearchPublicationItem,
-} from '@/src/lib/research-studio/aiReportTypes';
+import type { ResearchHubPayload, ResearchPublicationItem } from '@/src/lib/research-studio/aiReportTypes';
+import {
+  HUB_TABS, PAGE_SIZE, QUERY_LIMIT, buildCatalogEntries, catalogPage, cleanHubQuery, deriveCatalogCounts,
+  hubHref, hubReaderId, parseHubState, readHubSelection, resolvePublicationVersion, searchSubmarkets, visiblePublications,
+  type CatalogEntry, type CatalogTabKey, type HubSelection, type HubState,
+} from './hubCatalogState';
 import styles from './hub.module.css';
 
 const HUB_SCENES = [
@@ -39,34 +42,160 @@ const HUB_SCENES = [
   { id: 'hub-submarkets', shortLabel: '片区研究', fullLabel: '北京子市场图鉴' },
 ] as const;
 
-type CatalogTabKey = 'all' | 'publications' | 'featured' | 'mine';
-type ViewMode = 'gallery' | 'list';
-
-type CatalogEntry = {
-  id: string;
-  group: 'publications' | 'featured' | 'mine';
-  categoryLabel: string;
-  title: string;
-  summary: string;
-  href: string;
-  periodLabel: string;
-  coverImage: string;
-  coverImageAlt: string;
-  fallbackSrc?: string;
-  secondaryLink?: { label: string; href: string };
-  isSpotlight?: boolean;
-  searchBlob: string;
+const tabNames: Record<CatalogTabKey, string> = {
+  all: '全部研报', publications: '正式刊物', featured: '精选专题', mine: '我的 AI 研报',
 };
 
-const PAGE_SIZE = 9;
+const locationEvent = 'research-hub-change';
+function subscribeLocation(update: () => void) {
+  const events = ['popstate', 'hashchange', locationEvent];
+  for (const event of events) window.addEventListener(event, update);
+  return () => { for (const event of events) window.removeEventListener(event, update); };
+}
 
-function matchesSearch(blob: string, normalizedQuery: string) {
-  if (!normalizedQuery) return true;
-  return blob.toLowerCase().includes(normalizedQuery);
+// 只携带应用数据，路由自身的历史标记由 Next 补齐，否则地址变化不会同步到 useSearchParams。
+function hubHistory(readerId: string, publications: ResearchPublicationItem[] | null): {
+  colliersTrail?: string;
+  colliersHubSelection?: HubSelection;
+} {
+  const { colliersTrail, colliersHubSelection } = window.history.state ?? {};
+  const selection = readHubSelection(colliersHubSelection, readerId, publications ?? undefined);
+  return selection ? { colliersTrail, colliersHubSelection: selection } : { colliersTrail };
+}
+
+const noPublications: ResearchPublicationItem[] = [];
+function useHubLocation(publications: ResearchPublicationItem[] | null, readerId: string, denied: boolean) {
+  // 加载中保留深链。拒绝访问时按空目录清洗，包括首次请求和浏览器后退。
+  const catalog = denied ? noPublications : publications;
+  const params = useSearchParams();
+  const location = useSyncExternalStore(subscribeLocation,
+    () => window.location.search + window.location.hash, () => '?' + (params?.toString() ?? ''));
+  const state = useMemo(() => {
+    const [query, ...fragments] = location.split('#');
+    return parseHubState(new URLSearchParams(query), '#' + fragments.join('#'), catalog ?? undefined);
+  }, [location, catalog]);
+  const href = hubHref(state);
+  const ready = catalog !== null;
+
+  useLayoutEffect(() => {
+    if (!readerId && !denied) return;
+    function cleanHistory() {
+      if (window.location.pathname !== '/research' || window.location.search + window.location.hash !== location) return;
+      const current = window.history.state ?? {};
+      const data = hubHistory(readerId, catalog);
+      if (denied || !state.q) delete data.colliersHubSelection;
+      const invalidMemory = Object.hasOwn(current, 'colliersHubSelection') && !data.colliersHubSelection;
+      const staleKeys = denied && ['series', 'edition', 'archive'].some(key => Object.hasOwn(current, key));
+      const changed = ready && href !== '/research' + location;
+      if (!changed && !invalidMemory && !staleKeys) return;
+      window.history.replaceState(data, '', changed ? href : window.location.href);
+      if (changed) window.dispatchEvent(new Event(locationEvent));
+    }
+    cleanHistory();
+    // 同址的两条历史记录也可能携带不同读者的选期，地址订阅本身无法检测。
+    window.addEventListener('popstate', cleanHistory);
+    return () => window.removeEventListener('popstate', cleanHistory);
+  }, [catalog, denied, href, location, readerId, ready, state.q]);
+
+  useEffect(() => {
+    if (ready && state.anchor) document.getElementById(state.anchor)?.scrollIntoView?.({ block: 'start' });
+  }, [ready, state.anchor]);
+
+  function navigate(patch: Partial<HubState>, replace = false) {
+    if (!publications || denied) return;
+    const history = window.history;
+    const data = hubHistory(readerId, publications);
+    const next = { ...state, ...patch };
+    // 搜索过程中主动切期也只影响本次检索。清空后回到开始检索前的位置。
+    if (next.q && (!state.q || !data.colliersHubSelection)) {
+      data.colliersHubSelection = { readerId, series: state.series, edition: state.edition, archive: state.archive };
+    } else if (!next.q && state.q && data.colliersHubSelection) {
+      const { series, edition, archive } = data.colliersHubSelection;
+      Object.assign(next, { series, edition, archive });
+      delete data.colliersHubSelection;
+    }
+    const target = hubHref(next);
+    if (target === href) return;
+    if (replace) history.replaceState(data, '', target);
+    else history.pushState(data, '', target);
+    window.dispatchEvent(new Event(locationEvent));
+  }
+  return { state, navigate };
+}
+
+function readingLabel(entry: CatalogEntry) {
+  if (entry.edition) {
+    const version = resolvePublicationVersion(entry.edition);
+    if (version?.id === 'reading') {
+      return entry.publication?.category === 'quarterly' ? entry.edition.label + ' ' + version.label : version.label;
+    }
+  }
+  if (entry.publication?.category !== 'quarterly') return entry.publication?.category === 'insights' ? '阅读洞察报告' : '阅读报告';
+  const latest = entry.publication.defaultEditionId ?? entry.publication.editions?.[0]?.id;
+  return entry.edition && entry.edition.id !== latest ? `阅读 ${entry.edition.label} 季报` : '阅读本期季报';
+}
+
+function EditionSwitch({ entry, select }: {
+  entry: CatalogEntry;
+  select: (entry: CatalogEntry, id: string) => void;
+}) {
+  if (entry.matchingEditions.length < 2) return null;
+  return (
+    <div className={styles.editionSwitch} role="group" aria-label={entry.publication?.category === 'quarterly' ? '选择季报期数' : '选择刊物期次'}>
+      {entry.matchingEditions.map(edition => (
+        <button
+          key={edition.id}
+          type="button"
+          aria-pressed={entry.edition?.id === edition.id}
+          className={`${styles.editionBtn} ${entry.edition?.id === edition.id ? styles.editionBtnActive : ''}`}
+          onClick={() => select(entry, edition.id)}
+        >
+          {edition.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Metrics({ entry, compact = false }: { entry: CatalogEntry; compact?: boolean }) {
+  if (!entry.metrics.length) return null;
+  return (
+    <dl className={compact ? styles.cardMetrics : styles.kpiRow}>
+      {entry.metrics.map(metric => (
+        <div key={metric.label} className={styles.kpiCell}>
+          <dt className={styles.kpiLabel}>{metric.label}</dt>
+          <dd className={styles.kpiValue}>{metric.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Archive({ entry, expanded, toggle }: {
+  entry: CatalogEntry;
+  expanded: boolean;
+  toggle: (entry: CatalogEntry) => void;
+}) {
+  if (!entry.readingLinks.length) return null;
+  const id = 'versions-' + entry.id;
+  return (
+    <>
+      <button type="button" aria-expanded={expanded} aria-controls={id} className={styles.textTrigger}
+        onClick={() => toggle(entry)}>
+        <span>历史版本与对照</span>
+        <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true"
+          className={`${styles.chevron} ${expanded ? styles.chevronOpen : ''}`} />
+      </button>
+      <div id={id} hidden={!expanded} className={styles.archiveLinks}>
+        {expanded && entry.readingLinks.map(link => (
+          <Link key={link.href} href={link.href} className={styles.archiveLink}>{link.label}</Link>
+        ))}
+      </div>
+    </>
+  );
 }
 
 export function ResearchHubPage() {
-  const origin = useWorkspaceOrigin();
   const { session, status } = useAppSession();
   const { isImpersonating, targetUserId } = useImpersonation();
 
@@ -74,22 +203,25 @@ export function ResearchHubPage() {
     status === 'authenticated'
     && Boolean(session?.session.access_token)
     && !session?.user.app_metadata?.must_change_password;
-  const token = allowed ? session?.session.access_token : undefined;
-  const assets = useMediaCatalog(allowed);
+  const readerId = allowed ? hubReaderId(session?.user.id, session?.role, isImpersonating, targetUserId) : '';
+  // 账号、角色或代看对象变化时，旧请求、已读目录和搜索草稿一并失效。
+  return <ResearchHubReader key={readerId} readerId={readerId} status={status} role={session?.role}
+    token={allowed ? session?.session.access_token : undefined} isImpersonating={isImpersonating} />;
+}
 
-  const readerId = JSON.stringify([session?.user.id, session?.role, isImpersonating, targetUserId]);
-  const [loaded, setLoaded] = useState<{ readerId: string; payload: ResearchHubPayload } | null>(null);
-  const payload = loaded?.readerId === readerId ? loaded.payload : null;
+function ResearchHubReader({ readerId, status, role, token, isImpersonating }: {
+  readerId: string; status: AppSessionStatus; role?: string | null; token?: string; isImpersonating: boolean;
+}) {
+  const origin = useWorkspaceOrigin();
+  const allowed = !!readerId;
+  const assets = useMediaCatalog(allowed);
+  const [loaded, setLoaded] = useState<ResearchHubPayload | 'denied' | null>(null);
+  const denied = loaded === 'denied' || (!allowed && status !== 'loading');
+  const payload = loaded === 'denied' ? null : loaded;
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [selectedEditionId, setSelectedEditionId] = useState<string>('');
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<CatalogTabKey>('all');
-  const [viewMode, setViewMode] = useState<ViewMode>('gallery');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isComposing, setIsComposing] = useState(false);
-  const [expandedCount, setExpandedCount] = useState(PAGE_SIZE);
-
+  const [draft, setDraft] = useState<{ value: string; committed: string }>();
+  const composing = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const descriptor: ReportDocumentDescriptor = useMemo(
@@ -128,14 +260,15 @@ export function ResearchHubPage() {
             cache: 'no-store',
           });
           if (!res.ok) {
-            throw new Error(res.status === 403 ? '当前账号无权访问研究报告中心。' : '研究报告中心暂时无法加载，请重试。');
+            if (!stopped && (res.status === 401 || res.status === 403)) setLoaded('denied');
+            throw new Error(res.status === 401 || res.status === 403 ? '当前账号无权访问研究报告中心。' : '研究报告中心暂时无法加载，请重试。');
           }
           const data = (await res.json()) as { payload?: ResearchHubPayload };
           if (!data.payload) throw new Error('研究报告中心暂时无法加载，请重试。');
           return data.payload;
         }, '读取研报列表超时，请重试。');
         if (stopped) return;
-        setLoaded({ readerId, payload: current });
+        setLoaded(current);
         setError('');
         if (!loggedRef.current) {
           loggedRef.current = true;
@@ -158,168 +291,97 @@ export function ResearchHubPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, token, readerId, attempt]);
 
-  const normalizedQuery = isComposing ? '' : searchQuery.trim().toLowerCase();
-
-  const canAccessStaticQuarterly = canReadQuarterlyResearch(session?.role, isImpersonating);
-  const publications: ResearchPublicationItem[] = useMemo(() => {
-    if (!payload) return [];
-    if (payload.publications?.length) return payload.publications;
-    return buildResearchPublications({
+  const canAccessStaticQuarterly = canReadQuarterlyResearch(role, isImpersonating)
+    && canReadQuarterlyResearch(payload?.userRole, isImpersonating);
+  const publications = useMemo(() => {
+    if (!payload) return null;
+    const items = payload.publications ?? buildResearchPublications({
       canAccessQuarterly: payload.canAccessQuarterly,
       canAccessStaticQuarterly,
       quarterlyEditions: payload.quarterlyEditions,
     });
+    return visiblePublications(items, payload.canAccessQuarterly, canAccessStaticQuarterly);
   }, [payload, canAccessStaticQuarterly]);
+  const { state, navigate } = useHubLocation(publications, readerId, denied);
+  const { q, series, edition, tab: activeTab, view: viewMode } = state;
+  const searchQuery = draft?.committed === q ? draft.value : q;
 
-  const spotlight = useMemo(
-    () => publications.find(item => item.featured) ?? publications[0] ?? null,
-    [publications],
-  );
+  const entries = useMemo(() => {
+    if (!payload || !publications) return [];
+    const used = new Set([pitchPhotos.closing.src]);
+    return buildCatalogEntries(payload, publications, { q, series, edition }).map(entry => {
+      const photo = resolveResearchCoverPhoto({
+        coverImage: entry.coverImage, coverImageAlt: entry.coverImageAlt,
+        stockCover: entry.coverImage?.startsWith('/occupier-insights/'),
+        period: entry.edition?.id ?? entry.periodLabel,
+        title: entry.title, summary: entry.summary, tag: entry.categoryLabel,
+        category: entry.publication?.category, composition: entry.composition, isPersonal: entry.group === 'mine',
+      }, used, assets);
+      return { ...entry, photo };
+    });
+  }, [payload, publications, q, series, edition, assets]);
 
-  const activeEdition = useMemo(() => {
-    if (!spotlight?.editions?.length) return null;
-    return spotlight.editions.find(ed => ed.id === selectedEditionId) ?? spotlight.editions[0];
-  }, [spotlight, selectedEditionId]);
-
-  const benchmarkPeriodLabel = payload?.latestDataPeriod
-    ? `${payload.latestDataPeriod} 实时数据`
-    : '实时市场数据';
-
-  const spotlightPhoto = useMemo(
-    () => (spotlight
-      ? resolveResearchCoverPhoto({
-          coverImage: activeEdition ? activeEdition.coverImageUrl || '/occupier-insights/office-district.webp' : spotlight.heroImage,
-          coverImageAlt: activeEdition?.title || spotlight.heroImageAlt,
-          stockCover: activeEdition ? !activeEdition.coverImageUrl : spotlight.heroImage?.startsWith('/occupier-insights/'),
-          period: activeEdition?.id ?? spotlight.periodLabel,
-          title: activeEdition?.title || spotlight.title,
-          summary: activeEdition?.summary || spotlight.summary,
-          tag: spotlight.categoryLabel,
-          category: spotlight.category,
-        }, undefined, assets)
-      : null),
-    [spotlight, activeEdition, assets],
-  );
-
-  const allCatalogEntries: CatalogEntry[] = useMemo(() => {
-    const usedSrcs = new Set<string>();
-    if (spotlightPhoto?.src) usedSrcs.add(spotlightPhoto.src);
-    // Reserve the submarket atlas strip photo so the gallery never duplicates it
-    usedSrcs.add(pitchPhotos.closing.src);
-
-    const entries: CatalogEntry[] = [];
-
-    for (const pub of publications) {
-      const isSpotlight = spotlight?.id === pub.id;
-      const cover = isSpotlight && spotlightPhoto && (!activeEdition || pub.href === activeEdition.href)
-        ? spotlightPhoto
-        : resolveResearchCoverPhoto(
-            {
-              coverImage: pub.heroImage,
-              coverImageAlt: pub.heroImageAlt,
-              stockCover: pub.heroImage?.startsWith('/occupier-insights/'),
-              period: pub.periodLabel,
-              title: pub.title,
-              summary: pub.summary,
-              tag: pub.categoryLabel,
-              category: pub.category,
-            },
-            usedSrcs, assets,
-          );
-      entries.push({
-        id: `pub-${pub.id}`,
-        group: 'publications',
-        categoryLabel: pub.categoryLabel,
-        title: pub.title,
-        summary: pub.summary,
-        href: pub.href,
-        periodLabel: pub.periodLabel,
-        coverImage: cover.src,
-        coverImageAlt: cover.alt,
-        fallbackSrc: cover.fallbackSrc,
-        secondaryLink: pub.secondaryLink,
-        isSpotlight,
-        searchBlob: `${pub.title} ${pub.summary} ${pub.categoryLabel} ${pub.periodLabel}`,
-      });
-    }
-
-    for (const item of payload?.aiReports ?? []) {
-      const isMine = item.sourceKind === 'v2_conversation';
-      const cover = resolveResearchCoverPhoto(
-        {
-          title: item.title,
-          summary: item.question,
-          tag: item.tag,
-          composition: item.composition,
-          isPersonal: isMine,
-        },
-        usedSrcs, assets,
-      );
-      entries.push({
-        id: item.id,
-        group: isMine ? 'mine' : 'featured',
-        categoryLabel: item.tag,
-        title: item.title,
-        summary: item.question,
-        href: `/research/ai/${encodeURIComponent(item.id)}`,
-        periodLabel: isMine ? item.updatedAt.slice(0, 10) : benchmarkPeriodLabel,
-        coverImage: cover.src,
-        coverImageAlt: cover.alt,
-        fallbackSrc: cover.fallbackSrc,
-        searchBlob: `${item.title} ${item.question} ${item.tag} ${item.compositionLabel}`,
-      });
-    }
-
-    return entries;
-  }, [publications, payload?.aiReports, spotlight?.id, spotlightPhoto, activeEdition, benchmarkPeriodLabel, assets]);
-
-  const searchedEntries = useMemo(
-    () => allCatalogEntries.filter(entry => matchesSearch(entry.searchBlob, normalizedQuery)),
-    [allCatalogEntries, normalizedQuery],
-  );
-
-  const counts = useMemo(() => {
-    const allBrowse = normalizedQuery
-      ? searchedEntries
-      : searchedEntries.filter(entry => !entry.isSpotlight);
-    return {
-      all: allBrowse.length,
-      publications: searchedEntries.filter(entry => entry.group === 'publications').length,
-      featured: searchedEntries.filter(entry => entry.group === 'featured').length,
-      mine: searchedEntries.filter(entry => entry.group === 'mine').length,
-    };
-  }, [searchedEntries, normalizedQuery]);
-
-  const tabEntries = useMemo(() => {
-    if (activeTab === 'all') {
-      return normalizedQuery
-        ? searchedEntries
-        : searchedEntries.filter(entry => !entry.isSpotlight);
-    }
-    return searchedEntries.filter(entry => entry.group === activeTab);
-  }, [activeTab, searchedEntries, normalizedQuery]);
-
-  const visibleEntries = tabEntries.slice(0, expandedCount);
-  const remainingCount = Math.max(0, tabEntries.length - visibleEntries.length);
-
-  const filteredSubmarkets = useMemo(
-    () => (payload?.quickSubmarkets ?? []).filter(sub => matchesSearch(sub, normalizedQuery)),
-    [payload?.quickSubmarkets, normalizedQuery],
-  );
-
+  const counts = deriveCatalogCounts(entries);
+  const { spotlight, visible, moreLabel } = catalogPage(entries, state);
+  const filteredSubmarkets = payload ? searchSubmarkets(payload, q) : [];
   const originPath = origin.href.split(/[?#]/, 1)[0];
 
-  const handleSelectTab = (tab: CatalogTabKey) => {
-    setActiveTab(tab);
-    setExpandedCount(PAGE_SIZE);
+  function handleSelectTab(tab: CatalogTabKey) {
+    if (tab === activeTab) return;
+    navigate({ tab, expanded: PAGE_SIZE, anchor: 'hub-catalog' });
     trackReportInteraction(descriptor, true, 'hub-catalog', `tab_${tab}`, 'v2_research_hub');
-  };
+  }
 
-  const handleClearSearch = () => {
-    setSearchQuery('');
-    setExpandedCount(PAGE_SIZE);
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const last = HUB_TABS.length - 1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
+      : event.key === 'ArrowLeft' ? (index + last) % HUB_TABS.length
+        : event.key === 'ArrowRight' ? (index + 1) % HUB_TABS.length : -1;
+    if (next === -1) return;
+    event.preventDefault();
+    const tab = HUB_TABS[next];
+    document.getElementById('hub-tab-' + tab)?.focus();
+    handleSelectTab(tab);
+  }
+
+  const moveFocus = useRef<'edition' | 'archive' | null>(null);
+  useEffect(() => {
+    if (!moveFocus.current) return;
+    const selector = moveFocus.current === 'edition' ? 'button[aria-pressed="true"]' : 'button[aria-expanded]';
+    document.getElementById('hub-spotlight')?.querySelector<HTMLButtonElement>(selector)?.focus();
+    moveFocus.current = null;
+  }, [series]);
+
+  function selectEdition(entry: CatalogEntry, id: string) {
+    if (spotlight && !entry.isSpotlight) moveFocus.current = 'edition';
+    navigate({
+      series: entry.publication!.id, edition: id, archive: entry.isSpotlight && state.archive,
+      anchor: spotlight ? 'hub-spotlight' : 'hub-catalog',
+    });
+    trackReportInteraction(descriptor, true, spotlight ? 'hub-spotlight' : 'hub-catalog',
+      `select_edition_${id}`, 'v2_research_hub');
+  }
+
+  function toggleArchive(entry: CatalogEntry) {
+    if (spotlight && !entry.isSpotlight) moveFocus.current = 'archive';
+    navigate({
+      series: entry.publication!.id, edition: entry.edition?.id ?? '',
+      anchor: spotlight ? 'hub-spotlight' : 'hub-catalog',
+      archive: !(entry.isSpotlight && state.archive),
+    });
+  }
+
+  function updateSearch(value: string) {
+    const committed = composing.current ? q : cleanHubQuery(value);
+    setDraft({ value, committed });
+    if (committed !== q) navigate({ q: committed, expanded: PAGE_SIZE }, true);
+  }
+
+  function handleClearSearch() {
+    composing.current = false;
+    updateSearch('');
     searchInputRef.current?.focus();
-  };
+  }
 
   if (!allowed) {
     return (
@@ -357,25 +419,6 @@ export function ResearchHubPage() {
     );
   }
 
-  const spotlightHref = activeEdition?.href ?? spotlight?.href ?? '/occupier-insights/v2';
-  const spotlightSummary = activeEdition?.summary ?? spotlight?.summary ?? '';
-  const spotlightMetrics = activeEdition?.metrics ?? spotlight?.metrics ?? [];
-  const spotlightCtaLabel = spotlight?.editions?.length
-    ? (activeEdition?.id === spotlight.editions[0].id
-      ? '阅读本期季报'
-      : `阅读 ${activeEdition?.label ?? ''} 季报`)
-    : '阅读洞察报告';
-  const hasSpotlightArchive = Boolean(
-    activeEdition?.compareHref || (spotlight?.archiveLinks && spotlight.archiveLinks.length > 0),
-  );
-
-  const tabs: Array<{ key: CatalogTabKey; label: string; count: number }> = [
-    { key: 'all', label: '全部研报', count: counts.all },
-    { key: 'publications', label: '正式刊物', count: counts.publications },
-    { key: 'featured', label: '精选专题', count: counts.featured },
-    { key: 'mine', label: '我的 AI 研报', count: counts.mine },
-  ];
-
   return (
     <div className={styles.page}>
       <header className={styles.topBar}>
@@ -395,25 +438,21 @@ export function ResearchHubPage() {
               ref={searchInputRef}
               type="search"
               value={searchQuery}
-              onChange={event => {
-                setSearchQuery(event.target.value);
-                setExpandedCount(PAGE_SIZE);
-              }}
-              onCompositionStart={() => setIsComposing(true)}
+              maxLength={QUERY_LIMIT}
+              onChange={event => updateSearch(event.currentTarget.value)}
+              onCompositionStart={() => { composing.current = true; }}
               onCompositionEnd={event => {
-                setIsComposing(false);
-                setSearchQuery(event.currentTarget.value);
-                setExpandedCount(PAGE_SIZE);
+                composing.current = false;
+                updateSearch(event.currentTarget.value);
               }}
               onKeyDown={event => {
-                if (event.key === 'Escape' && searchQuery) {
+                if (event.key === 'Escape' && !composing.current && !event.nativeEvent.isComposing && searchQuery) {
                   event.preventDefault();
-                  setSearchQuery('');
-                  setExpandedCount(PAGE_SIZE);
+                  handleClearSearch();
                 }
               }}
-              placeholder="搜索全部研报、专题或商圈…"
-              aria-label="搜索研报或商圈"
+              placeholder="搜索研报或子市场"
+              aria-label="搜索研报或子市场"
               className={styles.searchInput}
             />
             {searchQuery && (
@@ -440,132 +479,70 @@ export function ResearchHubPage() {
       </header>
 
       <main className={styles.main}>
-        {/* Band 1: Full-Bleed Dynamic Spotlight */}
         {spotlight && (
           <section id="hub-spotlight" className={styles.heroBand} aria-label="本期焦点刊物">
             <div className={styles.bandInner}>
               <article className={styles.leadSpread}>
                 <div className={styles.leadBody}>
-                  {spotlight.editions && spotlight.editions.length > 0 && (
-                    <div className={styles.editionSwitch} role="group" aria-label="选择季报期数">
-                      {spotlight.editions.map(ed => (
-                        <button
-                          key={ed.id}
-                          type="button"
-                          aria-pressed={activeEdition?.id === ed.id}
-                          className={`${styles.editionBtn} ${activeEdition?.id === ed.id ? styles.editionBtnActive : ''}`}
-                          onClick={() => {
-                            setSelectedEditionId(ed.id);
-                            trackReportInteraction(
-                              descriptor,
-                              true,
-                              'hub-spotlight',
-                              `select_edition_${ed.id}`,
-                              'v2_research_hub',
-                            );
-                          }}
-                        >
-                          {ed.label}
-                        </button>
-                      ))}
-                    </div>
+                  <EditionSwitch entry={spotlight} select={selectEdition} />
+                  <h1 className={styles.leadTitle}>{spotlight.title}</h1>
+                  {(spotlight.matchingEditions.length < 2 || spotlight.periodLabel !== spotlight.edition?.label) && (
+                    <span className={styles.leadPeriod}>{spotlight.periodLabel}</span>
                   )}
-
-                  <h1 className={styles.leadTitle}>{activeEdition?.title || spotlight.title}</h1>
-                  <p className={styles.leadSummary}>{spotlightSummary}</p>
-
-                  {spotlightMetrics.length > 0 && (
-                    <dl className={styles.kpiRow}>
-                      {spotlightMetrics.map(metric => (
-                        <div key={metric.label} className={styles.kpiCell}>
-                          <dd className={styles.kpiValue}>{metric.value}</dd>
-                          <dt className={styles.kpiLabel}>{metric.label}</dt>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-
+                  <p className={styles.leadSummary}>{spotlight.summary}</p>
+                  <Metrics entry={spotlight} />
                   <div className={styles.leadActions}>
-                    <Link href={spotlightHref} className={styles.primaryBtn}>
-                      <span>{spotlightCtaLabel}</span>
+                    <Link href={spotlight.href} className={styles.primaryBtn}>
+                      <span>{readingLabel(spotlight)}</span>
                       <ArrowUpRight size={15} strokeWidth={1.75} aria-hidden="true" />
                     </Link>
-
-                    {hasSpotlightArchive ? (
-                      <button
-                        type="button"
-                        aria-expanded={archiveOpen}
-                        aria-controls="spotlight-archive-panel"
-                        className={styles.textTrigger}
-                        onClick={() => setArchiveOpen(open => !open)}
-                      >
-                        <span>历史版本与对照</span>
-                        <ChevronDown
-                          size={14}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          className={`${styles.chevron} ${archiveOpen ? styles.chevronOpen : ''}`}
-                        />
-                      </button>
-                    ) : spotlight.secondaryLink ? (
+                    <Archive entry={spotlight} expanded={state.archive} toggle={toggleArchive} />
+                    {spotlight.secondaryLink && (
                       <Link href={spotlight.secondaryLink.href} className={styles.quietLink}>
                         {spotlight.secondaryLink.label}
                       </Link>
-                    ) : null}
+                    )}
                   </div>
-
-                  {hasSpotlightArchive && archiveOpen && (
-                    <div id="spotlight-archive-panel" className={styles.archiveLinks}>
-                      {activeEdition?.compareHref && (
-                        <Link href={activeEdition.compareHref} className={styles.archiveLink}>
-                          {activeEdition.label} 新老版本对照
-                        </Link>
-                      )}
-                      {spotlight.archiveLinks?.map(link => (
-                        <Link key={link.href} href={link.href} className={styles.archiveLink}>
-                          {link.label}
-                        </Link>
-                      ))}
-                    </div>
-                  )}
                 </div>
-
-                {spotlightPhoto && (
-                  <div className={styles.leadPhotoWrap}>
-                    <MediaLibraryImage
-                      src={spotlightPhoto.src}
-                      fallbackSrc={spotlightPhoto.fallbackSrc ?? '/occupier-insights/office-district.webp'}
-                      alt={spotlightPhoto.alt}
-                      loading="eager"
-                      width={1200}
-                      height={800}
-                      unoptimized
-                      className={styles.leadPhoto}
-                    />
-                  </div>
-                )}
+                <div className={styles.leadPhotoWrap}>
+                  <MediaLibraryImage
+                    src={spotlight.photo.src}
+                    fallbackSrc={spotlight.photo.fallbackSrc ?? spotlight.coverImage ?? '/occupier-insights/office-district.webp'}
+                    alt={spotlight.photo.alt}
+                    loading="eager"
+                    width={1200}
+                    height={800}
+                    unoptimized
+                    className={styles.leadPhoto}
+                  />
+                </div>
               </article>
             </div>
           </section>
         )}
 
-        {/* Band 2: Full-Bleed Warm Ivory — Visual Frameless Cover Gallery + Optional List View */}
         <section id="hub-catalog" className={styles.ivoryBand} aria-labelledby="catalog-heading">
           <div className={styles.bandInner}>
             <div className={styles.sectionHeader}>
               <div className={styles.headerLeft}>
-                <h2 id="catalog-heading" className={styles.sectionTitle}>研究目录</h2>
+                {spotlight
+                  ? <h2 id="catalog-heading" className={styles.sectionTitle}>研究目录</h2>
+                  : <h1 id="catalog-heading" className={styles.sectionTitle}>研究目录</h1>}
                 <div className={styles.tabGroup} role="tablist" aria-label="按研报分类筛选">
-                  {tabs.map(tab => (
+                  {HUB_TABS.map((tab, index) => (
                     <button
-                      key={tab.key}
+                      key={tab}
                       type="button"
                       role="tab"
-                      aria-selected={activeTab === tab.key}
-                      className={`${styles.tabBtn} ${activeTab === tab.key ? styles.tabBtnActive : ''}`}
-                      onClick={() => handleSelectTab(tab.key)}
+                      id={'hub-tab-' + tab}
+                      aria-controls={'hub-panel-' + tab}
+                      aria-selected={activeTab === tab}
+                      tabIndex={activeTab === tab ? 0 : -1}
+                      className={`${styles.tabBtn} ${activeTab === tab ? styles.tabBtnActive : ''}`}
+                      onKeyDown={event => handleTabKey(event, index)}
+                      onClick={() => handleSelectTab(tab)}
                     >
-                      {tab.label}（{tab.count}）
+                      {tabNames[tab]}（{counts[tab]}）
                     </button>
                   ))}
                 </div>
@@ -578,7 +555,7 @@ export function ResearchHubPage() {
                     aria-pressed={viewMode === 'gallery'}
                     aria-label="画廊视图"
                     className={`${styles.viewBtn} ${viewMode === 'gallery' ? styles.viewBtnActive : ''}`}
-                    onClick={() => setViewMode('gallery')}
+                    onClick={() => navigate({ view: 'gallery' })}
                   >
                     <LayoutGrid size={15} strokeWidth={1.7} aria-hidden="true" />
                   </button>
@@ -587,131 +564,128 @@ export function ResearchHubPage() {
                     aria-pressed={viewMode === 'list'}
                     aria-label="列表视图"
                     className={`${styles.viewBtn} ${viewMode === 'list' ? styles.viewBtnActive : ''}`}
-                    onClick={() => setViewMode('list')}
+                    onClick={() => navigate({ view: 'list' })}
                   >
                     <List size={15} strokeWidth={1.7} aria-hidden="true" />
                   </button>
                 </div>
-
               </div>
             </div>
 
-            {visibleEntries.length === 0 ? (
-              <div className={styles.emptyPanel}>
-                <div className={styles.emptyCopy}>
-                  <strong>
-                    {normalizedQuery
-                      ? `当前分类下没有找到与“${searchQuery.trim()}”匹配的研报`
-                      : '该分类暂时还没有研报'}
-                  </strong>
-                  {normalizedQuery && activeTab !== 'all' && searchedEntries.length > 0 && (
-                    <p>在全部研报中找到 {searchedEntries.length} 篇匹配内容。</p>
-                  )}
-                </div>
-                {normalizedQuery && (
-                  <div className={styles.emptyActions}>
-                    {activeTab !== 'all' && searchedEntries.length > 0 && (
+            {HUB_TABS.filter(tab => tab !== activeTab).map(tab => (
+              <div key={tab} hidden role="tabpanel" id={'hub-panel-' + tab} aria-labelledby={'hub-tab-' + tab} />
+            ))}
+            <div role="tabpanel" tabIndex={0} id={'hub-panel-' + activeTab} aria-labelledby={'hub-tab-' + activeTab}>
+              {!visible.length && !spotlight ? (
+                <div className={styles.emptyPanel}>
+                  <div className={styles.emptyCopy}>
+                    <strong>
+                      {q
+                        ? `当前分类下没有找到与“${q}”匹配的研报`
+                        : '该分类暂时还没有研报'}
+                    </strong>
+                    {q && activeTab !== 'all' && counts.all > 0 && (
+                      <p>在全部研报中找到 {counts.all} 项匹配内容。</p>
+                    )}
+                  </div>
+                  {q && (
+                    <div className={styles.emptyActions}>
+                      {activeTab !== 'all' && counts.all > 0 && (
+                        <button
+                          type="button"
+                          className={styles.inlineBtn}
+                          onClick={() => handleSelectTab('all')}
+                        >
+                          查看全部匹配（{counts.all}）
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className={styles.inlineBtn}
-                        onClick={() => handleSelectTab('all')}
+                        className={styles.quietBtn}
+                        onClick={handleClearSearch}
                       >
-                        查看全部匹配（{searchedEntries.length}）
+                        清空搜索
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className={styles.quietBtn}
-                      onClick={handleClearSearch}
-                    >
-                      清空搜索
-                    </button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <>
-                {viewMode === 'gallery' ? (
-                  <div className={styles.galleryGrid} role="tabpanel">
-                    {visibleEntries.map(entry => (
-                      <article key={entry.id} className={styles.galleryItem}>
-                        <div className={styles.coverFrame}>
-                          <MediaLibraryImage
-                            src={entry.coverImage}
-                            fallbackSrc={entry.fallbackSrc ?? entry.coverImage}
-                            alt={entry.coverImageAlt}
-                            width={640}
-                            height={400}
-                            unoptimized
-                            className={styles.coverMedia}
-                          />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className={viewMode === 'gallery' ? styles.galleryGrid : styles.indexList}>
+                  {visible.map(entry => (
+                    <article key={entry.id} className={viewMode === 'gallery' ? styles.galleryItem : styles.indexRowWrap}>
+                      {viewMode === 'gallery' ? (
+                        <>
+                          <div className={styles.coverFrame}>
+                            <MediaLibraryImage src={entry.photo.src} fallbackSrc={entry.photo.fallbackSrc ?? entry.photo.src}
+                              alt={entry.photo.alt} width={640} height={400} unoptimized className={styles.coverMedia} />
+                          </div>
+                          <div className={styles.galleryMeta}>
+                            <span className={styles.galleryCategory}>{entry.categoryLabel}</span>
+                            {entry.periodLabel && (
+                              <>
+                                <span className={styles.metaDot} aria-hidden="true">·</span>
+                                <span>{entry.periodLabel}</span>
+                              </>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className={styles.indexCategory}>
+                          {entry.publication && (
+                            <MediaLibraryImage src={entry.photo.src} fallbackSrc={entry.photo.fallbackSrc ?? entry.photo.src}
+                              alt={entry.photo.alt} width={96} height={60} unoptimized className={styles.indexThumb} />
+                          )}
+                          {entry.categoryLabel}
                         </div>
-                        <div className={styles.galleryMeta}>
-                          <span className={styles.galleryCategory}>{entry.categoryLabel}</span>
-                          <span className={styles.metaDot} aria-hidden="true">·</span>
-                          <span className={styles.galleryPeriod}>{entry.periodLabel}</span>
+                      )}
+                      <div className={styles.indexMain}>
+                        <div className={styles.indexTitleRow}>
+                          <Link href={entry.href} className={viewMode === 'gallery' ? styles.galleryTitleLink : styles.indexTitleLink}>
+                            <h3 className={viewMode === 'gallery' ? styles.galleryTitle : styles.indexTitle}>{entry.title}</h3>
+                          </Link>
                           {entry.secondaryLink && (
-                            <Link href={entry.secondaryLink.href} className={styles.gallerySecondaryLink}>
+                            <Link href={entry.secondaryLink.href} className={styles.rowSecondaryLink}>
                               {entry.secondaryLink.label}
                             </Link>
                           )}
                         </div>
-                        <Link href={entry.href} className={styles.galleryTitleLink}>
-                          <h3 className={styles.galleryTitle}>{entry.title}</h3>
-                        </Link>
-                        <p className={styles.gallerySummary}>{entry.summary}</p>
-                      </article>
-                    ))}
-                  </div>
-                ) : (
-                  <div className={styles.indexList} role="tabpanel">
-                    {visibleEntries.map(entry => (
-                      <div key={entry.id} className={styles.indexRowWrap}>
-                        <span className={styles.indexCategory}>{entry.categoryLabel}</span>
-                        <div className={styles.indexMain}>
-                          <div className={styles.indexTitleRow}>
-                            <Link href={entry.href} className={styles.indexTitleLink}>
-                              <h3 className={styles.indexTitle}>{entry.title}</h3>
-                            </Link>
-                            {entry.secondaryLink && (
-                              <Link href={entry.secondaryLink.href} className={styles.rowSecondaryLink}>
-                                {entry.secondaryLink.label}
-                              </Link>
-                            )}
-                          </div>
-                          <p className={styles.indexSummary}>{entry.summary}</p>
-                        </div>
-                        <Link href={entry.href} className={styles.indexTrail} tabIndex={-1} aria-hidden="true">
-                          <span className={styles.indexMeta}>{entry.periodLabel}</span>
-                          <ArrowUpRight
-                            size={15}
-                            strokeWidth={1.65}
-                            aria-hidden="true"
-                            className={styles.indexArrow}
-                          />
-                        </Link>
+                        <p className={entry.publication ? styles.publicationSummary
+                          : viewMode === 'gallery' ? styles.gallerySummary : styles.indexSummary}>{entry.summary}</p>
+                        {entry.publication && (
+                          <>
+                            <Metrics entry={entry} compact />
+                            <div className={styles.cardActions}>
+                              <EditionSwitch entry={entry} select={selectEdition} />
+                              {entry.edition && resolvePublicationVersion(entry.edition)?.id === 'reading' && (
+                                <Link href={entry.href} className={styles.archiveLink}>{readingLabel(entry)}</Link>
+                              )}
+                              <Archive entry={entry} expanded={entry.isSpotlight && state.archive} toggle={toggleArchive} />
+                            </div>
+                          </>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
-
-                {remainingCount > 0 && (
-                  <div className={styles.loadMoreBar}>
-                    <button
-                      type="button"
-                      className={styles.loadMoreBtn}
-                      onClick={() => setExpandedCount(count => count + PAGE_SIZE)}
-                    >
-                      展开其余 {remainingCount} 篇研报
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
+                      {viewMode === 'list' && (
+                        <span className={styles.indexTrail}>
+                          {entry.periodLabel && <span className={styles.indexMeta}>{entry.periodLabel}</span>}
+                          <ArrowUpRight size={15} strokeWidth={1.65} aria-hidden="true" className={styles.indexArrow} />
+                        </span>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+              {moreLabel && (
+                <div className={styles.loadMoreBar}>
+                  <button type="button" className={styles.loadMoreBtn}
+                    onClick={() => navigate({ expanded: state.expanded + PAGE_SIZE }, true)}>
+                    {moreLabel}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </section>
 
-        {/* Band 3: Full-Bleed Warm Alabaster — Visual Beijing Submarket Atlas Strip */}
         <section id="hub-submarkets" className={styles.stoneBand} aria-labelledby="submarkets-heading">
           <div className={styles.bandInner}>
             <div className={styles.atlasRow}>
@@ -747,7 +721,7 @@ export function ResearchHubPage() {
 
               <div className={styles.submarketCol}>
                 {filteredSubmarkets.length > 0 ? (
-                  <div className={styles.submarketGrid} aria-label="热门商圈速达">
+                  <div className={styles.submarketGrid} role="group" aria-label="常用子市场">
                     {filteredSubmarkets.map(sub => (
                       <Link
                         key={sub}
@@ -761,7 +735,7 @@ export function ResearchHubPage() {
                   </div>
                 ) : (
                   <p className={styles.directoryEmpty}>
-                    未找到包含“{searchQuery.trim()}”的常用商圈，可进入完整图鉴查看全部 16 个子市场。
+                    未找到匹配的子市场，可进入完整图鉴查看全部 16 个子市场。
                   </p>
                 )}
               </div>

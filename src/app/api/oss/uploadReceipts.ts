@@ -8,7 +8,7 @@ type UploadIntent = {
   id: string;
   actor_id: string;
   target_id: string;
-  details: { expected_bytes: number; version_evidence?: number };
+  details: { expected_bytes: number; version_evidence?: number; reservation?: string; upload_expires_at?: number };
 };
 const storedIntent = z.object({
   id: z.uuid(), actor_id: z.string().min(1), target_id: z.string().min(1).max(1024),
@@ -16,6 +16,8 @@ const storedIntent = z.object({
   state: z.enum(['pending', 'success', 'failed']),
   details: z.object({
     expected_bytes: z.number().int().min(1).max(104857600), version_evidence: z.literal(1).optional(),
+    reservation: z.string().min(1).optional(), upload_expires_at: z.number().int().positive().optional(),
+    upload_lease_until: z.number().int().nonnegative().optional(), upload_renewed_in_flight: z.boolean().optional(),
   }),
 });
 type StoredIntent = z.infer<typeof storedIntent>;
@@ -45,26 +47,31 @@ async function ensureReceipt(client: SupabaseClient, intents: UploadIntent[], bu
  * only if the additive business RPC is absent, never on a refusal or timeout. */
 export async function prepareUploadManifest(
   client: SupabaseClient, actor: string, intents: UploadIntent[], parent: AbortSignal,
-): Promise<'ready' | 'unavailable' | 'forbidden'> {
+): Promise<'ready' | 'legacy' | 'unavailable' | 'forbidden'> {
   try {
     const result = await withRequestTimeout(3000, parent, async signal => {
       const {data,error} = await abortable(signal, client.rpc('oss_upload_prepare_v1', {
         p_actor: actor, p_files: intents.map(({id,target_id,details}) => ({
           id, target_id, expected_bytes: details.expected_bytes, version_evidence: details.version_evidence === 1,
+          reservation: details.reservation, upload_expires_at: details.upload_expires_at,
         })),
       }));
       if (error?.code === '42501') return 'forbidden';
       if (missingFunction(error?.code)) {
-        const legacy = await abortable(signal, client.from('audit_operation_receipts').insert(intents.map(auditRow)));
+        const legacy = await abortable(signal, client.from('audit_operation_receipts').insert(intents.map(intent => {
+          const row = auditRow(intent);
+          return { ...row, details: { ...row.details, ...intent.details } };
+        })));
         return legacy.error ? 'unavailable' : 'legacy';
       }
       return !error && data === intents.length ? 'ready' : 'unavailable';
     });
-    if (result === 'ready') {
-      scheduleOrdinaryReceipt('oss/prepare-upload', budget => ensureReceipt(client, intents, budget));
-    }
-    return result === 'legacy' ? 'ready' : result;
+    return result;
   } catch { return 'unavailable'; }
+}
+
+export function recordUploadPermits(client: SupabaseClient, intents: UploadIntent[]) {
+  scheduleOrdinaryReceipt('oss/prepare-upload', budget => ensureReceipt(client, intents, budget));
 }
 
 export async function lookupUploadManifest(

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 // This fixture intentionally lacks search/AI projections. Their complete view,
 // revision and fingerprint upgrade is exercised by phase0-foundations/leaseStart.
 export async function verifyLeaseRollout({ read, sql, one, as, owner, other, viewer, connect, name, drain }) {
-  const migration = await read('../../migrations/20261228021000_add_lease_start_month.sql');
+  const migration = await read('../../migrations/20261229021000_add_lease_start_month.sql');
   const start = migration.indexOf('-- Both new columns');
   const command = migration.indexOf('create or replace function public.submit_lease_transaction_draft_v1');
   assert(start > 0 && command > start);

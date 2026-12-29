@@ -4,7 +4,7 @@ import {
   type SupabaseMutationNotice,
   type SupabaseMutationOperation,
 } from '@/src/utils/auditMutationBridge';
-import { getImpersonationTargetUserId, IMPERSONATION_REQUEST_HEADER } from './impersonationHeaders';
+import { hasImpersonationHeaders, isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { invalidateCompareSnapshot } from './compareSnapshot';
 
 const EXCLUDED_TABLES = new Set(['audit_logs', 'update_drafts', 'lease_transaction_drafts', 'pitch_v2_drafts',
@@ -16,16 +16,22 @@ const DRAFT_RPCS = new Set([
   'draft_file_prepare', 'draft_file_complete', 'save_quarterly_draft', 'save_quarterly_draft_v2',
   'save_quarterly_backfill_drafts_v1', 'pitch_v2_draft_save', 'pitch_v2_draft_write', 'pitch_v2_draft_scope',
 ]);
+// A browser-side simulation may only call known, side-effect-free RPCs.
+const SIMULATION_READ_RPCS = new Set([
+  'impersonation_feedback_list_v1', 'impersonation_feedback_thread_v1',
+  'impersonation_user_inbox_v1', 'impersonation_market_board_v1',
+  'read_quarterly_backfill_v1', 'resolve_building_id', 'get_all_memo_tags',
+  'unified_permission_context',
+]);
 const READ_ONLY_RPCS = new Set([
-  'read_quarterly_backfill_v1', 'lease_creation_receipt_v1',
+  ...SIMULATION_READ_RPCS,
+  'lease_creation_receipt_v1',
   'project_assignment_snapshot_v1',
-  'resolve_building_id',
   'admin_audit_health',
   'lease_expiry_context_list',
   'lease_expiry_review_list',
   'get_all_tables',
   'get_table_columns',
-  'get_all_memo_tags',
   'admin_get_auth_audit_logs', 'admin_auth_timeline',
   'get_quarterly_submission_summary',
 ]);
@@ -35,6 +41,9 @@ const REAL_ACTOR_RPCS = new Set(['assign_projects_v1', 'undo_project_assignment_
   'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1']);
 const TRANSACTION_AUDITED_RPCS = new Set([...REAL_ACTOR_RPCS, 'admin_rename_building', 'admin_set_audit_retention',
   'lock_quarter_with_reason', 'unlock_quarter_with_reason', 'unlock_row_with_reason']);
+// Device bindings are managed by Auth. They replace the historical
+// session_id-only patch and must not create ordinary business observations.
+const AUTH_MAINTENANCE_RPCS = new Set(['bind_login_device_v1', 'unbind_login_device_v1']);
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const COMPARE_TABLES = new Set(['buildings', 'building_metrics', 'building_brochure_data']);
 const COMPARE_RPCS = new Set([...QUARTERLY_PUBLICATION_RPCS, 'admin_rename_building', 'submit_quarterly_batch_v2', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2']);
@@ -101,7 +110,7 @@ function describeMutation(
 
   if (restPath.startsWith('rpc/')) {
     const rpcName = restPath.slice(4).split('/')[0];
-    if (!rpcName || READ_ONLY_RPCS.has(rpcName) || DRAFT_RPCS.has(rpcName)) return null;
+    if (!rpcName || READ_ONLY_RPCS.has(rpcName) || DRAFT_RPCS.has(rpcName) || AUTH_MAINTENANCE_RPCS.has(rpcName)) return null;
     return {
       kind: 'rpc',
       target: rpcName,
@@ -135,25 +144,33 @@ function describeMutation(
 export function createAuditAwareFetch(baseFetch?: typeof fetch): typeof fetch {
   const transport: typeof fetch = baseFetch ?? ((input, init) => globalThis.fetch(input, init));
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    let restPath: string | undefined;
-    try { restPath = requestUrl(input).split(/[?#]/, 1)[0].split('/rest/v1/')[1]; }
-    catch { return transport(input, init); }
-    // Auth, refresh, storage and other transports must not even touch audit state.
-    if (!restPath) return transport(input, init);
-    const rpc = restPath.startsWith('rpc/') && restPath.slice(4);
-    const leaseWrite = restPath === 'lease_transactions' && WRITE_METHODS.has(requestMethod(input, init));
-    if (leaseWrite || (rpc && REAL_ACTOR_RPCS.has(rpc))) {
-      const actor = getImpersonationTargetUserId();
-      if (actor) {
-        const headers = requestHeaders(input, init);
-        headers.set(IMPERSONATION_REQUEST_HEADER, actor);
-        init = { ...init, headers };
+    const headers = requestHeaders(input, init);
+    const method = requestMethod(input, init);
+    const simulation = isImpersonationReadOnly() || hasImpersonationHeaders(headers);
+    const restPath = requestUrl(input).split(/[?#]/, 1)[0].split('/rest/v1/')[1];
+    const rpc = restPath?.startsWith('rpc/') && restPath.slice(4);
+    if (simulation) {
+      const url = new URL(requestUrl(input), 'https://local.invalid');
+      // Auth refresh is not a business mutation. Do not leak employee ids to Auth.
+      const refresh = url.pathname.endsWith('/auth/v1/token') && method === 'POST'
+        && url.searchParams.get('grant_type') === 'refresh_token';
+      const sdkRead = method === 'GET' || method === 'HEAD';
+      const safeRpc = rpc && SIMULATION_READ_RPCS.has(rpc) && (sdkRead || method === 'POST');
+      if (!refresh && (rpc ? !safeRpc : !sdkRead)) {
+        return Response.json({ code: '42501', error: '只读模拟', message: '只读模拟期间不能提交或修改数据。' }, { status: 403 });
       }
+      if (restPath || url.pathname.includes('/storage/v1/')) {
+        init = { ...init, headers: withImpersonationHeaders(headers), cache: 'no-store' };
+      }
+      return transport(input, init);
     }
+    // Do not capture a user context or schedule audit tasks for Auth, storage
+    // or any other non-REST transport.
+    if (!restPath || !WRITE_METHODS.has(method) || (rpc && AUTH_MAINTENANCE_RPCS.has(rpc))) return transport(input, init);
     let origin: SupabaseMutationNotice['origin'];
     try { origin = captureSupabaseMutationOrigin(); } catch { origin = null; }
     function observe(status: number) {
-      if (typeof window === 'undefined' || !WRITE_METHODS.has(requestMethod(input, init))) return;
+      if (typeof window === 'undefined') return;
       queueMicrotask(() => {
         try {
           const notice = describeMutation(input, init, status);

@@ -2,19 +2,34 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TableConfig } from '../../types'
-const db = vi.hoisted(() => ({ writeError: false, writes: vi.fn(), exported: [] as any[] }))
+import type { GridRecord } from '../recordModel'
+const db = vi.hoisted(() => ({ writeError: false, writes: vi.fn(), exported: [] as GridRecord[] }))
+const excel = vi.hoisted(() => ({ uploading: false, count: -1, cancel: vi.fn() }))
 const data = vi.hoisted(() => [{ id: 'a', name: '合成甲', amount: 10, enabled: false, building_id: 'b', updated_at: 'v1' }, { id: 'b', name: '合成乙', amount: 0, enabled: true, building_id: 'b', updated_at: 'v1' }])
 vi.mock('ag-grid-react', () => ({ AgGridReact: React.forwardRef(function TestAgGrid() { return null }) }))
 vi.mock('ag-grid-community', () => ({ ModuleRegistry: { registerModules: vi.fn() }, AllCommunityModule: {}, themeQuartz: { withParams: () => ({}) } }))
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: () => {
   let writing = false
-  const query: any = { select: () => query, range: () => query, order: () => query, eq: () => query, update: (value: unknown) => { writing = true; db.writes(value); return query }, insert: (value: unknown) => { writing = true; db.writes(value); return query }, then: (resolve: any) => Promise.resolve(resolve({ data: writing && db.writeError ? null : data, error: writing && db.writeError ? { message: '离线，请重试' } : null })) }
+  const query = {
+    select: () => query, range: () => query, order: () => query, eq: () => query,
+    update: (value: unknown) => { writing = true; db.writes(value); return query },
+    insert: (value: unknown) => { writing = true; db.writes(value); return query },
+    then: (resolve: (response: unknown) => void) => Promise.resolve(resolve({
+      data: writing && db.writeError ? null : data,
+      error: writing && db.writeError ? { message: '离线，请重试' } : null,
+    })),
+  }
   return query
 } } }))
 vi.mock('@/src/services/Auth', () => ({ getSession: async () => ({ user: { id: 'test-user' } }) }))
 vi.mock('@/src/utils/audit', () => ({ logAction: vi.fn() }))
-vi.mock('../useXlsxImport', () => ({ useXlsxImport: () => ({ uploading: false, importErrors: [], fileInputRef: { current: null }, setImportErrors: vi.fn(), downloadTemplate: vi.fn(), triggerUpload: vi.fn(), handleFileSelect: vi.fn() }) }))
-vi.mock('../useExcelExport', () => ({ useExcelExport: (_config: unknown, _dicts: unknown, rows: any[]) => ({ exportToExcel: () => { db.exported = rows } }) }))
+vi.mock('../useXlsxImport', () => ({ useXlsxImport: () => ({
+  uploading: excel.uploading, importErrors: [], fileInputRef: { current: null }, setImportErrors: vi.fn(),
+  downloadTemplate: vi.fn(), triggerUpload: vi.fn(), handleFileSelect: vi.fn(), cancelImport: excel.cancel,
+  preview: excel.count < 0 ? null : { inserted: excel.count, updated: 0, invalid: 0, errors: [], reviews: [], quarters: [],
+    entries: excel.count ? [{ row: { name: '测试' }, line: 2 }] : [] },
+}) }))
+vi.mock('../useExcelExport', () => ({ useExcelExport: (_config: unknown, _dicts: unknown, rows: GridRecord[]) => ({ exportToExcel: () => { db.exported = rows } }) }))
 import { GridPanel } from '../GridPanel'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
 import { useAppSession } from '@/src/components/SessionProvider'
@@ -22,6 +37,7 @@ import { formHarness } from '@/src/lib/drafts/__tests__/formHarness'
 const config: TableConfig = { table: 'synthetic', label: '合成记录', cols: [{ key: 'id', label: 'ID', type: 'uuid', hidden: true, readOnly: true }, { key: 'name', label: '名称', type: 'text', required: true }, { key: 'amount', label: '面积', type: 'number' }, { key: 'enabled', label: '启用', type: 'boolean' }, { key: 'building_id', label: '关联项目', type: 'uuid', foreignKey: 'buildings' }] }
 const dicts = { buildings: { b: '合成关联' } }
 beforeEach(() => {
+  excel.uploading = false; excel.count = -1; excel.cancel.mockReset()
   sessionStorage.clear(); db.writeError = false; db.writes.mockReset(); db.exported = []
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
 })
@@ -32,6 +48,34 @@ async function open() {
   return await screen.findByRole('dialog', { name: '编辑记录' })
 }
 describe('mobile record controller and confirmation', () => {
+  it('protects active imports and actionable previews, releasing the guard after writing or a blank preview', async () => {
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    vi.stubGlobal('confirm', confirm)
+    const leave = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const grid = () => <GridPanel config={config} dicts={dicts} />
+    const view = render(grid())
+    await screen.findByRole('button', { name: '合成甲' })
+    expect(leave()).toBe(false)
+    excel.count = 0
+    view.rerender(grid())
+    expect(leave()).toBe(false)
+    excel.count = 1
+    view.rerender(grid())
+    expect(leave()).toBe(true)
+    const cancel = within(screen.getByRole('dialog')).getByRole('button', { name: '取消' })
+    await act(async () => { fireEvent.click(cancel) })
+    expect(excel.cancel).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(cancel) })
+    expect(excel.cancel).toHaveBeenCalledOnce()
+    excel.count = -1
+    excel.uploading = true
+    view.rerender(grid())
+    expect(leave()).toBe(true)
+    excel.uploading = false
+    view.rerender(grid())
+    expect(leave()).toBe(false)
+    vi.unstubAllGlobals()
+  })
   it('continues editing or explicitly discards, without mutating saved list values', async () => {
     const editor = await open()
     fireEvent.change(within(editor).getByLabelText(/名称/), { target: { value: '未保存名称' } })
@@ -93,6 +137,44 @@ describe('mobile record controller and confirmation', () => {
     expect(screen.getByRole('button', { name: '合成乙' })).toBeVisible()
     expect(input).toHaveFocus()
     expect(input.selectionStart).toBe(1)
+  })
+  it('shows conflicting recovery values on desktop and never overwrites the newer record', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    const key = '__admin_record_draft_v1:test-user:' + JSON.stringify(['synthetic', null, null, ''])
+    sessionStorage.setItem(key, JSON.stringify({ kind: 'edit', original: { ...data[0], updated_at: 'v0' }, values: { ...data[0], name: '离线修改' } }))
+    render(<GridPanel config={config} dicts={dicts} />)
+    fireEvent.click(await screen.findByRole('button', { name: '恢复暂存' }))
+    const dialog = within(await screen.findByRole('dialog', { name: '核对暂存内容' }))
+    expect(dialog.getByText('离线修改')).toBeVisible()
+    expect(dialog.getByRole('alert')).toHaveTextContent('原记录已变化')
+    expect(dialog.queryByRole('button', { name: '保存' })).toBeNull()
+    fireEvent.click(dialog.getAllByRole('button', { name: '关闭' }).at(-1)!)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(sessionStorage.getItem(key)).toContain('离线修改')
+    expect(db.writes).not.toHaveBeenCalled()
+  })
+  it('displays official vacancy in percentage points and sends ratios from the mobile form', async () => {
+    const cfg: TableConfig = { ...config, table: 'building_metrics', cols: [
+      ...config.cols, { key: 'vacancy_rate', label: '空置率', type: 'number', suffix: '%' },
+    ] }
+    const measured = { ...data[0], vacancy_rate: 0.159, is_locked: true }
+    const original = data[0]
+    data[0] = measured
+    try {
+      render(<GridPanel config={cfg} dicts={dicts} />)
+      fireEvent.click((await screen.findAllByRole('button', { name: '编辑' }))[0])
+      const lock = within(await screen.findByRole('dialog', { name: '编辑锁定记录' }))
+      expect(lock.getByRole('button', { name: '确认编辑' })).toBeDisabled()
+      fireEvent.change(lock.getByLabelText('锁定记录编辑确认'), { target: { value: '我确认修改数据' } })
+      fireEvent.click(lock.getByRole('button', { name: '确认编辑' }))
+      const editor = within(await screen.findByRole('dialog', { name: '编辑记录' }))
+      const input = editor.getByLabelText('空置率（%）')
+      expect(input).toHaveValue(15.9)
+      fireEvent.change(input, { target: { value: '0.5' } })
+      fireEvent.click(editor.getByRole('button', { name: '保存' }))
+      await waitFor(() => expect(db.writes).toHaveBeenCalledWith(expect.objectContaining({ vacancy_rate: 0.005 })))
+      expect(db.writes).toHaveBeenCalledTimes(1)
+    } finally { data[0] = original }
   })
   it('native unload warns and keeps a recoverable account-scoped snapshot', async () => {
     const editor = await open()

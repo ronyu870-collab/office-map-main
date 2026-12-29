@@ -1,3 +1,4 @@
+import { projectionDenial } from '@/src/lib/server/impersonationGuard';
 import { printSharedDeck } from '@/src/lib/pitch-v2/print-slides';
 import { readV2ClientShare } from '@/src/lib/pitch-shared/workspace/sharing-v2';
 import { pitchSharePath } from '@/src/lib/pitch-shared/workspace/shareLink';
@@ -7,7 +8,7 @@ const denied = () => new Response(null, { status: 403, headers });
 
 export async function GET(request: Request, { params }: { params: Promise<{ shareId: string }> }) {
   const id = (await params).shareId.toLowerCase();
-  if (!pitchSharePath(id)) return denied();
+  if (!pitchSharePath(id) || await projectionDenial(request)) return denied();
   try {
     const snapshot = await readV2ClientShare(id, request);
     if (snapshot?.status !== 'ready' || !snapshot.allowPdf) return denied();

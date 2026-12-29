@@ -3,6 +3,9 @@ import { draftStore } from '@/src/lib/drafts/localStore';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { draftIdentity } from '@/src/lib/drafts/identity';
+import { ShareReadOnlyContext } from '@/src/contexts/ShareReadOnlyContext';
+import { bindImpersonationView } from '@/src/services/impersonationState';
+import { setImpersonationTransition } from '@/src/services/impersonationHeaders';
 import { useCloudDraft } from '../useCloudDraft';
 import { useDraftRecovery } from '../useDraftRecovery';
 import { useDraftCenter } from '../useDraftCenter';
@@ -12,10 +15,31 @@ vi.mock('@/src/lib/drafts/api', () => ({ draftRequest: request }));
 vi.mock('@/src/components/SessionProvider', () => ({
   useAppSession: () => ({ status: 'authenticated', session: { user: { id: owner }, session: { user: { id: owner } } } }),
 }));
-vi.mock('@/src/services/impersonationHeaders', () => ({ getImpersonationTargetUserId: () => null }));
 const owner = '11111111-1111-4111-8111-111111111111';
 const identity = draftIdentity(owner,'update','q4');
 afterEach(() => { request.mockReset(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(['provider', 'transition', 'lost-storage'])('只读模拟 %s 不打开管理员的本地队列或云端草稿', mode => {
+  const scan = vi.spyOn(draftStore, 'pending');
+  const release = mode === 'lost-storage' ? bindImpersonationView({
+    targetUserId: crypto.randomUUID(), targetEmail: 'employee@example.invalid', targetDisplayName: 'Employee',
+    targetRole: 'viewer', adminUserId: owner, adminEmail: 'admin@example.invalid', startedAt: Date.now(),
+  }) : undefined;
+  setImpersonationTransition(mode === 'transition');
+  try {
+    const hook = renderHook(() => useCloudDraft({ enabled:true, module:'update', draftId:'q4' }), {
+      wrapper: ({ children }) => <ShareReadOnlyContext.Provider value={mode === 'provider'}>{children}</ShareReadOnlyContext.Provider>,
+    });
+    expect(hook.result.current.identity).toBeUndefined();
+    expect(hook.result.current.update).toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+    hook.unmount();
+  } finally {
+    setImpersonationTransition(false);
+    release?.();
+  }
+});
 
 it('does not call any draft API for non-editing views or a closed recovery panel', () => {
   const { result } = renderHook(() => ({

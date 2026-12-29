@@ -1,5 +1,17 @@
 import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import { formDraft } from '@/src/lib/drafts/registry';
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('./adminRequest', () => ({
+  authFetch: async (path: string) => {
+    const params = new URL(path, location.origin).searchParams;
+    const quarterKey = params.get('year') + 'Q' + params.get('quarter');
+    const summary = { quarterKey, lockedCount: 0, fullSnapshotId: null, fullPublishedAt: null,
+      rolledBack: false, live: null, draft: null };
+    return params.get('summary') === '1' ? summary : {
+      summary, pending: [], snapshots: [], history: [], published: false, publishedAt: null, snapshotId: null,
+    };
+  },
+}));
 vi.mock('@/src/lib/system-config/client', async () => {
   const { adminPermissions } = await import('@/src/lib/permissions/testing');
   const { DEFAULT_SYSTEM_CONFIG } = await import('@/src/lib/system-config/defaults');
@@ -40,6 +52,7 @@ const mock = vi.hoisted(() => ({
   read: vi.fn<(state: QueryState) => QueryResponse | Promise<QueryResponse>>(),
   save: vi.fn<(file: Blob, filename: string) => void>(),
   report: vi.fn<typeof import('./quarterly-report/workbook').unifiedWorkbookBytes>(),
+  renderActions: false,
   rawColumns: vi.fn<(columns: GridProps['columns']) => void>(),
   queries: [] as QueryState[],
 }));
@@ -68,11 +81,27 @@ vi.mock('@/src/services/supabaseClient', () => {
 });
 vi.mock('./quarterly-report/workbook', () => ({ unifiedWorkbookBytes: mock.report, reportBytes: mock.report }));
 vi.mock('file-saver', () => ({ default: mock.save }));
-vi.mock('./BuildingSortManager', () => ({ BuildingSortManager: () => <div data-testid="building-sort-manager">楼宇排序内容</div> }));
+vi.mock('./ProjectAssignmentWorkbench', () => ({
+  ProjectAssignmentWorkbench: ({ year, quarter }: { year: number; quarter: number }) => {
+    const [filter] = React.useState(() => new URLSearchParams(window.location.search).get('filter'));
+    return <div data-testid="assignment-filter">{year}Q{quarter} {filter || 'all'}</div>;
+  },
+}));
+vi.mock('./BuildingSortManager', () => ({
+  BuildingSortManager: ({ onSaved }: { onSaved?: () => void }) =>
+    <button data-testid="building-sort-manager" onClick={onSaved}>楼宇排序内容</button>,
+}));
+vi.mock('./quarterly-report/RestoreVersionDialog', () => ({
+  RestoreVersionDialog: ({ onRestored, projectName }: { onRestored: (name: string) => void; projectName: string }) =>
+    <button onClick={() => onRestored(projectName)}>确认生成恢复版本</button>,
+}));
 vi.mock('./SubmissionGrid', () => ({
   SubmissionGrid: ({ data, loading, emptyMessage, columns }: GridProps) => {
     mock.rawColumns(columns);
-    return <div data-testid="grid">{loading ? 'Loading' : data.length ? JSON.stringify(data) : emptyMessage}</div>;
+    const actions = columns.find(column => column.headerName === '操作')?.cellRenderer;
+    return <div data-testid="grid">{loading ? 'Loading' : data.length ? JSON.stringify(data) : emptyMessage}
+      {mock.renderActions && actions && data.map((row, i) => <div key={i}>{actions({ data: row })}</div>)}
+    </div>;
   },
   ProgressRenderer: () => null,
   DateRenderer: () => null,
@@ -109,6 +138,7 @@ beforeEach(() => {
   mock.save.mockClear();
   mock.report.mockReset().mockResolvedValue(new Uint8Array([80, 75]));
   mock.queries.length = 0;
+  mock.renderActions = false;
 });
 afterEach(cleanup);
 
@@ -177,12 +207,15 @@ describe('admin submission UI regressions', () => {
     expect(mock.rawColumns.mock.lastCall?.[0][0]).toMatchObject({ field: 'building_id', pinned: 'left', lockPinned: true });
     expect(mock.rawColumns.mock.lastCall?.[0].reduce((width, column) => width + (column.width ?? 0), 0)).toBeLessThan(1750);
 
+    const stockReads = () => mock.queries.filter(q => q.table === 'quarterly_submissions').length;
+    const loaded = stockReads();
     const exportBtn = screen.getByRole('button', { name: /导出总表/ });
     await waitFor(() => expect(exportBtn).not.toBeDisabled());
     fireEvent.click(exportBtn);
     fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
     await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));
     expect(mock.report).toHaveBeenCalledTimes(1);
+    expect(stockReads()).toBe(loaded);
     expect(mock.report.mock.calls[0][0].raw).toHaveLength(1107);
     expect(mock.report.mock.calls[0][0].latest).toHaveLength(1);
     expect(mock.report.mock.calls[0][0].latest[0].source.id).toBe('1106');
@@ -204,17 +237,18 @@ describe('admin submission UI regressions', () => {
     fireEvent.click(screen.getByText('操作日志'));
     await waitFor(() => expect(mock.queries.some(q => q.table === 'audit_logs')).toBe(true));
     const query = mock.queries.filter(q => q.table === 'audit_logs').at(-1)!;
-    expect(query.filters).toContainEqual(['user_id', 'synthetic-user']);
+    expect(query.filters).toContainEqual(['or', 'user_id.eq.synthetic-user,details->>owner_user_id.eq.synthetic-user', 'or']);
     expect(query.filters).toContainEqual(['details->>year', '2026']);
     expect(query.filters).toContainEqual(['details->>quarter', '3']);
-    expect(query.filters).toContainEqual(['action_type', 'SUBMIT_QUARTERLY_DATA']);
+    expect(query.filters).toContainEqual(['or',
+      'action_type.eq.SUBMIT_QUARTERLY_DATA,and(action_type.eq.ADMIN_QUARTERLY_OVERRIDE,target_table.eq.quarterly_submissions)', 'or']);
     expect(mock.queries.some(q => q.table === 'quarterly_updates')).toBe(false);
   });
 
   it('reports progress query failure rather than zero coverage or fabricated unassigned projects', async () => {
     mock.read.mockImplementation(state => state.table === 'building_assignments' ? { data: null, error: { message: 'assignment read failed' } } : base(state));
     render(<SubmissionManager />);
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('assignment read failed'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('请检查网络或权限后重试'));
     expect(screen.queryByText('0%')).toBeNull();
     expect(screen.queryByText('未分配楼宇')).toBeNull();
   });
@@ -250,7 +284,7 @@ describe('admin submission UI regressions', () => {
 it('does not fabricate unassigned rows when the assignments read fails', async () => {
   mock.read.mockImplementation(state => state.table === 'building_assignments' ? { data: null, error: { message: 'assignments unavailable' } } : base(state));
   render(<SubmissionManager />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('assignments unavailable');
+  expect(await screen.findByRole('alert')).toHaveTextContent('请检查网络或权限后重试');
 });
 
 it('keeps the all-user denominator, deduplicated coverage, and one-click reminder copy', async () => {
@@ -409,7 +443,7 @@ it('waits for the configured quarter and renders one complete coverage snapshot 
   ]);
   expect(mock.queries.filter(query => query.table === 'get_quarterly_submission_summary').every(query => query.args?.p_quarter === 3)).toBe(true);
   await act(async () => releaseNames({ data: null, error: { message: 'directory unavailable' } }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('directory unavailable');
+  expect(await screen.findByRole('alert')).toHaveTextContent('请检查网络或权限后重试');
   expect(screen.getByRole('region', { name: '填报进度总览' })).toHaveTextContent('100%');
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(await screen.findByRole('button', { name: '查看 Synthetic User 的上传记录' })).toBeVisible();
@@ -497,6 +531,26 @@ it('has one quarter bar, four direct tabs and follows URL history', async () => 
   expect(await screen.findByTestId('building-sort-manager')).toBeVisible();
 });
 
+it('opens the native assignment link and restores its initial filter on back and forward', async () => {
+  window.history.replaceState(null, '', '/admin?section=submissions&tab=overview&quarter=2026Q3');
+  render(<SubmissionManager />);
+  const jump = await screen.findByRole('link', { name: /查看未分配项目/ });
+  const target = '/admin?section=submissions&tab=assign&quarter=2026Q3&filter=unassigned';
+  expect(jump).toHaveAttribute('href', target);
+  fireEvent.click(jump);
+  expect(await screen.findByTestId('assignment-filter')).toHaveTextContent('2026Q3 unassigned');
+  const clear = screen.getByRole('link', { name: '清除未分配筛选' });
+  expect(clear).toHaveAttribute('href', '/admin?section=submissions&tab=assign&quarter=2026Q3');
+  fireEvent.click(clear);
+  expect(window.location.search).not.toContain('filter');
+  expect(screen.getByTestId('assignment-filter')).toHaveTextContent('2026Q3 all');
+  act(() => {
+    window.history.replaceState(null, '', target.replace('2026Q3', '2026Q2'));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  expect(await screen.findByTestId('assignment-filter')).toHaveTextContent('2026Q2 unassigned');
+});
+
 it('matches drafts to the assigned project, owner and quarter, prioritizing a formal submission', async () => {
   const ids = ['A', 'B', 'C'];
   const rows: Record<string, unknown[]> = {
@@ -533,7 +587,7 @@ it('filters the actual record query by admin source and resets it when unchecked
   fireEvent.click(screen.getByRole('tab', { name: '提交流水与修改痕迹' }));
   await waitFor(() => expect(screen.getByRole('button', { name: /导出总表/ })).toBeEnabled());
   const toggle = screen.getByRole('checkbox', { name: '仅看管理员改过的记录' });
-  const last = () => mock.queries.filter(q => q.table === 'quarterly_submissions').at(-1)?.filters;
+  const last = () => mock.queries.filter(q => q.table === 'quarterly_submissions' && q.columns === '*').at(-1)?.filters;
   fireEvent.click(toggle);
   await waitFor(() => expect(last()).toContainEqual(['submission_source', 'admin_override']));
   fireEvent.click(screen.getByText('操作日志'));
@@ -608,7 +662,7 @@ it('matches admin override operator in user filter and filters audit rows by bui
   const userSelect = (await screen.findByRole('option', { name: '余航' })).closest('select')!;
   fireEvent.change(userSelect, { target: { value: 'admin-yu' } });
   await waitFor(() => {
-    const query = mock.queries.filter(q => q.table === 'quarterly_submissions').at(-1);
+    const query = mock.queries.filter(q => q.table === 'quarterly_submissions' && q.columns === '*').at(-1);
     expect(query?.filters).toContainEqual([
       'or',
       'user_id.eq.admin-yu,owner_user_id.eq.admin-yu,actual_operator_id.eq.admin-yu',
@@ -688,4 +742,198 @@ it.each(['overview', 'backfill'])('后台 %s 用已核验管理员保持文件�
     view.rerender(page());
     expect(original).not.toBeInTheDocument();
   } finally { cleanup(); ws.restore(); }
+});
+
+it('allows exporting a different quarter immediately and ignores the previous workbook when it completes', async () => {
+  let finish!: (bytes: Uint8Array) => void;
+  mock.report.mockImplementationOnce(() => new Promise<Uint8Array>(resolve => { finish = resolve; }));
+  render(<SubmissionManager />);
+  await screen.findByText('全员开放 2026 Q3');
+  const start = () => {
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
+  };
+  start();
+  await waitFor(() => expect(mock.report).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText('统计季度'), { target: { value: '2' } });
+  expect(screen.getByRole('button', { name: /导出总表/ })).toBeEnabled();
+  start();
+  await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(1));
+  expect(mock.save.mock.calls[0][1]).toBe('季度总表_2026Q2.xlsx');
+  await act(async () => finish(new Uint8Array([80, 75])));
+  expect(mock.save).toHaveBeenCalledTimes(1);
+});
+
+it('waits for both name directories and limits both reminders to the selected shared building and person', async () => {
+  let resolveNames!: (value: QueryResponse) => void;
+  const names = new Promise<QueryResponse>(resolve => { resolveNames = resolve; });
+  let resolveBuildings!: (value: QueryResponse) => void;
+  const addresses = new Promise<QueryResponse>(resolve => { resolveBuildings = resolve; });
+  const buildings = [{ id: 'a', name: '东楼' }, { id: 'b', name: '西楼' }];
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  mock.read.mockImplementation(state => {
+    if (state.from) return { data: [], error: null };
+    if (state.table === 'user_roles') return names;
+    if (state.table === 'buildings') return state.columns === 'id' ? { data: buildings, error: null } : addresses;
+    if (state.table === 'building_assignments') return { data: [
+      { building_id: 'a', user_id: 'A' }, { building_id: 'a', user_id: 'B' }, { building_id: 'b', user_id: 'A' },
+    ], error: null };
+    return base(state);
+  });
+  render(<SubmissionManager />);
+  const batch = await screen.findByRole('button', { name: '复制待交名单' });
+  expect(batch).toBeDisabled();
+  await act(async () => resolveNames({ data: [{ user_id: 'A', chinese_name: '甲负责人' }, { user_id: 'B', chinese_name: '乙负责人' }], error: null }));
+  expect(batch).toBeDisabled();
+  expect(screen.getByText('复制未交(2)')).toBeDisabled();
+  await act(async () => resolveBuildings({ data: buildings, error: null }));
+  expect(batch).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('搜索项目'), { target: { value: '东楼' } });
+  fireEvent.click(screen.getByRole('button', { name: '甲负责人' }));
+  expect(screen.getByLabelText('搜索项目')).toHaveValue('东楼');
+  expect(location.search).toContain('userId=A');
+  fireEvent.click(batch);
+  await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: '复制未交(1)' }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+  for (const [message] of writeText.mock.calls) {
+    expect(message).toContain('甲负责人（还差 1 栋）：东楼');
+    expect(message).not.toMatch(/乙负责人|西楼|—/);
+  }
+  fireEvent.click(screen.getByRole('button', { name: /清除/ }));
+  expect(location.search).not.toMatch(/userId=|q=/);
+});
+
+it('keeps filtered review state and success feedback after restoring a past record and never restores the active row', async () => {
+  history.replaceState(null, '', '/admin?section=submissions&tab=review&quarter=2026Q3&view=audit&filter=admin&userId=synthetic-user&log=1');
+  mock.renderActions = true;
+  const record = {
+    id: 'latest', building_id: 'synthetic-building', record_year: 2026, record_quarter: 3,
+    created_at: '2026-09-10T10:00:00Z', submission_source: 'admin_override', notes: '仅保留此筛选',
+  };
+  const older = { ...record, id: 'older', created_at: '2026-09-02T10:00:00Z' };
+  let restored = false;
+  mock.read.mockImplementation(state => {
+    if (state.from) return { data: [], error: null };
+    if (state.table === 'audit_logs') return {
+      data: [{ id: 'audit', occurred_at: record.created_at, action_type: 'ADMIN_QUARTERLY_OVERRIDE', details: { reason: '修改备注' } }], error: null,
+    };
+    if (state.table === 'quarterly_submissions') return { data: [
+      ...(restored ? [{ ...record, id: 'restored', created_at: '2026-09-20T12:30:00Z' }] : []), record, older,
+    ], error: null };
+    return base(state);
+  });
+  render(<SubmissionManager />);
+  expect(await screen.findByText('当前')).toBeVisible();
+  expect(screen.getByText('管理员修改 · 修改备注')).toBeVisible();
+  expect(screen.getAllByRole('button', { name: '恢复此历史版本' })).toHaveLength(1);
+  fireEvent.change(screen.getByLabelText('搜索存量提交记录'), { target: { value: '仅保留此筛选' } });
+  const allVersions = mock.queries.find(q => q.columns === 'id,building_id');
+  expect(allVersions?.filters).toEqual([['record_year', 2026], ['record_quarter', 3]]);
+  fireEvent.click(screen.getByRole('button', { name: '恢复此历史版本' }));
+  restored = true;
+  fireEvent.click(screen.getByText('确认生成恢复版本'));
+  expect(await screen.findByText(/已将「Synthetic Tower」恢复/)).toBeVisible();
+  await screen.findByText('3 / 3 条记录');
+  expect(screen.getByRole('tab', { name: '提交流水与修改痕迹' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.getByLabelText('按用户筛选')).toHaveValue('synthetic-user');
+  expect(screen.getByLabelText('搜索存量提交记录')).toHaveValue('仅保留此筛选');
+  expect(screen.getByRole('checkbox', { name: /管理员改过/ })).toBeChecked();
+  expect(screen.getAllByRole('button', { name: '恢复此历史版本' })).toHaveLength(2);
+  expect(mock.queries.filter(q => q.table === 'audit_logs' && q.from === 0)).toHaveLength(2);
+});
+
+it('identifies a future submission as historical when the current version falls outside the filter', async () => {
+  history.replaceState(null, '', '/admin?section=submissions&tab=review&quarter=2026Q3&view=audit&kind=future&filter=admin');
+  mock.renderActions = true;
+  let indexFailed = true;
+  mock.read.mockImplementation(state => {
+    if (state.table !== 'future_supply_submissions') return base(state);
+    if (state.from) return { data: [], error: null };
+    const entry = { id: 'older', future_supply_id: 'synthetic-future', record_year: 2026, record_quarter: 3,
+      created_at: '2026-08-14T11:00:00Z', submission_source: 'admin_override' };
+    if (state.columns === 'id,future_supply_id') return indexFailed ? { data: null, error: { message: '全季版本读取失败' } }
+      : { data: [{ ...entry, id: 'latest' }, entry], error: null };
+    return { data: [entry], error: null };
+  });
+  render(<SubmissionManager />);
+  expect(await screen.findByText(/全季版本读取失败/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '恢复此历史版本' })).toBeNull();
+  indexFailed = false;
+  fireEvent.click(screen.getByText('重试'));
+  expect(await screen.findByRole('button', { name: '恢复此历史版本' })).toBeEnabled();
+  expect(screen.queryByText('当前')).toBeNull();
+});
+
+it('re-reads the overview order after sorting and previews the requested historical quarter without opening the live form', async () => {
+  history.replaceState(null, '', '/admin?section=submissions&tab=overview&quarter=2026Q2');
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  let flipped = false;
+  const buildings = [{ id: 'a', name: '甲楼', grade: 'A', submarket: 'CBD' }, { id: 'b', name: '乙楼', grade: 'A', submarket: 'CBD' }];
+  mock.read.mockImplementation(state => {
+    if (state.from) return { data: [], error: null };
+    if (state.table === 'buildings') return { data: buildings.map((b, idx) => ({ ...b, sort_order: flipped ? 2 - idx : 1 + idx })), error: null };
+    if (state.table === 'building_assignments') return { data: [{ building_id: 'a', user_id: 'synthetic-user' }], error: null };
+    if (state.table === 'quarterly_submissions') return { data: [{
+      building_id: 'a', id: 'old', notes: '历史记录核对', created_at: '2026-06-10T00:00:00Z',
+    }], error: null };
+    return base(state);
+  });
+  render(<SubmissionManager />);
+  await screen.findByText('甲楼');
+  const first = () => within(screen.getByRole('region', { name: '项目进度' })).getAllByRole('link')[0];
+  expect(first()).toHaveTextContent('甲楼');
+  fireEvent.click(screen.getByRole('button', { name: '楼宇排序设置' }));
+  flipped = true;
+  fireEvent.click(await screen.findByTestId('building-sort-manager'));
+  fireEvent.keyDown(window, { key: 'Escape' });
+  await waitFor(() => expect(first()).toHaveTextContent('乙楼'));
+  fireEvent.click(screen.getByText('预览填报页'));
+  expect(await screen.findByText(/历史记录核对/)).toBeVisible();
+  expect(open).not.toHaveBeenCalled();
+  open.mockRestore();
+  const query = mock.queries.find(q => q.table === 'quarterly_submissions');
+  expect(query?.filters).toContainEqual(['record_year', 2026]);
+  expect(query?.filters).toContainEqual(['record_quarter', 2]);
+  expect(screen.getByRole('dialog', { name: /2026 Q2/ })).toBeVisible();
+});
+
+it('restores period, subview, filters and tab on history traversal and retains period across tab links', async () => {
+  history.replaceState(null, '', '/admin?section=submissions&tab=review&quarter=2026Q2&view=audit&filter=admin&userId=synthetic-user');
+  render(<SubmissionManager />);
+  const firstLink = screen.getByRole('tab', { name: '收数与催收' });
+  expect(firstLink.tagName).toBe('A');
+  expect(firstLink.getAttribute('href')).toContain('quarter=2026Q2');
+  expect(firstLink.getAttribute('href')).not.toMatch(/filter=|userId=|view=/);
+  expect(await screen.findByRole('checkbox', { name: /管理员改过/ })).toBeChecked();
+  fireEvent.click(screen.getByRole('checkbox', { name: /管理员改过/ }));
+  expect(location.search).not.toContain('filter=');
+  fireEvent.change(screen.getByLabelText('按用户筛选'), { target: { value: 'all' } });
+  expect(location.search).not.toContain('userId=');
+  act(() => {
+    history.replaceState(null, '', '/admin?section=submissions&tab=overview&quarter=2025Q4&filter=pending');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  expect(screen.getByLabelText('统计年份')).toHaveValue('2025');
+  expect(screen.getByLabelText('统计季度')).toHaveValue('4');
+  expect(await screen.findByRole('button', { name: '待交' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('exports a fresh read when the dashboard snapshot expires or the review tab closes', async () => {
+  window.history.replaceState(null, '', '/admin?section=submissions&tab=review');
+  render(<SubmissionManager />);
+  await screen.findByText('甲级写字楼');
+  const stockReads = () => mock.queries.filter(q => q.table === 'quarterly_submissions').length;
+  async function download(n: number) {
+    const before = stockReads();
+    fireEvent.click(screen.getByRole('button', { name: /导出总表/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /导出全部楼宇总表/ }));
+    await waitFor(() => expect(mock.save).toHaveBeenCalledTimes(n));
+    expect(stockReads()).toBeGreaterThan(before);
+  }
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+  try { await download(1); } finally { now.mockRestore(); }
+  fireEvent.click(screen.getByRole('tab', { name: '收数与催收' }));
+  await download(2);
 });

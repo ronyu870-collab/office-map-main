@@ -68,6 +68,7 @@ describe('反馈写入回执与沟通记录回读', () => {
     fireEvent.click(await screen.findByRole('button', { name: /隔离反馈/ }));
     await screen.findByText('暂无沟通记录');
     fireEvent.change(screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。'), { target: { value: '管理员回复' } });
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
     fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
     expect(await screen.findByText(comment.content)).toBeVisible();
     expect(within(screen.getByRole('region', { name: '反馈详情' })).getByLabelText('状态')).toHaveValue('in_progress');
@@ -132,12 +133,14 @@ it('同一事项丢回执后重选，管理员必须带同一草稿版本重试'
     await screen.findByText('暂无沟通记录');
     const box = screen.getByPlaceholderText('输入回复，例如：问题已经定位，正在处理。');
     fireEvent.change(box, { target: { value: '确认收到问题' } });
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
     const send = screen.getByRole('button', { name: '回复并开始处理' });
     fireEvent.click(send);
     await screen.findByText('回执未收到');
     fireEvent.click(open);
     expect(box).toHaveValue('确认收到问题');
-    fireEvent.click(send);
+    fireEvent.click(screen.getByRole('button', { name: '更多回复动作' }));
+    fireEvent.click(screen.getByRole('button', { name: '回复并开始处理' }));
     await waitFor(() => expect(fixture.adminReply).toHaveBeenCalledTimes(2));
     const first = fixture.adminReply.mock.calls[0][0].draft;
     expect(first).toBeDefined();

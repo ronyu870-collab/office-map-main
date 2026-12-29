@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   query:new URLSearchParams(), noTasks:false, userId: 'synthetic-user', operatorId: null as string | null, simulationTarget: null as string | null, role: 'editor', preview: null as string | null, loggedIn: true, settingsFailure: false, missingSettings: false, supplyFailure: false,
   impersonating: false, year: 2026, quarter: 4,
+  roleMissing: false, roleFailure: '',
   authCallback: null as ((event: string, session: { user: { id: string } } | null) => void) | null,
   router: { replace: vi.fn() }, rpc: vi.fn(),
   analyze: vi.fn(), refreshBuildings: vi.fn(),
@@ -65,6 +66,8 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
       if (table === 'update_drafts') return state.draftRead(String(filters.tab));
       if (table === 'quarterly_submissions' && state.formalReadFailure) return { data: null, error: new Error('formal records unavailable') };
       let data: unknown = [];
+      if (table === 'user_roles' && state.roleFailure) return { data: null, error: { code: state.roleFailure } };
+      if (table === 'user_roles' && state.roleMissing) return { data: null, error: null };
       if (table === 'user_roles') data = filters.user_id === state.userId ? { role: state.role } : { full_name: 'Synthetic Preview' };
       if (table === 'buildings') {
         if (state.latestArea === 'offline') return { data: null, error: new Error('offline') };
@@ -83,7 +86,7 @@ vi.mock('@/src/services/supabaseClient', () => ({ supabase: {
     };
     const query = {
       abortSignal: () => query, not: () => query, select: () => query, eq: (key: string, value: unknown) => { filters[key] = value; return query; },
-      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
+      in: (key: string, values: unknown[]) => { filters[key] = values; return query; }, order: () => query, limit: () => query, range: (from: number, to: number) => { range = [from, to]; return query; }, single: resolve, maybeSingle: resolve,
       then: <T,>(fulfilled: (value: Awaited<ReturnType<typeof resolve>>) => T, rejected?: (reason: unknown) => T) => resolve().then(fulfilled, rejected),
     };
     return query;
@@ -96,7 +99,7 @@ vi.mock('@/src/components/ui', () => ({
   Button: ({ children, onClick, disabled }: { children: React.ReactNode; onClick?: () => void; disabled?: boolean }) => <button onClick={onClick} disabled={disabled}>{children}</button>,
   Dialog: ({ open, children, title, footer }: { open: boolean; children: React.ReactNode; title: string; footer?: React.ReactNode }) => open ? <div role="dialog">{title}{children}{footer}</div> : null,
   EmptyState: ({ title }: { title: string }) => <div>{title}</div>,
-  ErrorState: ({ title, description }: { title: string; description: string }) => <div><h2>{title}</h2><p>{description}</p></div>,
+  ErrorState: ({ title, description, action }: { title: string; description: string; action?: React.ReactNode }) => <div><h2>{title}</h2><p>{description}</p>{action}</div>,
   LoadingState: ({ label }: { label: string }) => <div>{label}</div>,
 }));
 import { QuarterlyUpdateWorkspace } from './QuarterlyUpdateWorkspace';
@@ -116,6 +119,8 @@ function openRecovery() {
 function draft(quote: string) { return { data: { draft_data: { 'synthetic-a': { qQuote: quote }, 'synthetic-b': { qQuote: quote }, __quarterly_meta__: { version: 2, year: 2026, quarter: 4, revision: 1 } }, revision: 1, updated_at: '2026-10-08T00:00:00.000Z', record_year: 2026, record_quarter: 4 }, error: null }; }
 
 beforeEach(() => {
+  state.roleMissing = false;
+  state.roleFailure = '';
   state.query=new URLSearchParams();state.noTasks=false;state.userId = 'synthetic-user'; state.role = 'editor'; state.preview = null; state.formal = []; state.reads = []; state.extraAssignments = [];
   state.futureAssignments = []; state.futureSupplies = [];
   state.formalReadFailure = false;
@@ -133,7 +138,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem('quarterly-client-ack:20261008-v2:synthetic-user', 'saved-closed-legacy-pages');
 });
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { sessionStorage.removeItem('__impersonation_state'); cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('QuarterlyUpdateWorkspace reliability integration', () => {
   describe('存量面积复核', () => {
@@ -714,18 +719,23 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     state.impersonating = true;
     state.operatorId = 'synthetic-admin';
     state.simulationTarget = state.userId;
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: state.userId, sessionId: 'simulated-session' }));
     state.draftRead.mockResolvedValue(draft('321'));
     render(<QuarterlyUpdateWorkspace />); await ready();
     await waitFor(() => expect(quoteInputs()[0]?.value).toBe('321'));
+    expect(state.reads.some(read => read.table === 'user_roles')).toBe(false);
     const scopeReads = state.reads.filter(read => read.table === 'building_assignments').length;
+    expect(scopeReads).toBeGreaterThan(0);
     act(() => state.authCallback?.('INITIAL_SESSION', { user: { id: 'synthetic-admin' } }));
     act(() => state.authCallback?.('TOKEN_REFRESHED', { user: { id: 'synthetic-admin' } }));
     expect(quoteInputs()[0]?.value).toBe('321');
     expect(quoteInputs()[0]).toHaveAttribute('readonly');
     expect(state.reads.filter(read => read.table === 'building_assignments')).toHaveLength(scopeReads);
-    expect(state.fetch).toHaveBeenCalledWith('/api/update/preview-provenance?year=2026&quarter=4', expect.objectContaining({
-      headers: { Authorization: 'Bearer synthetic-token', 'X-Colliers-Impersonate-User': state.userId },
-    }));
+    const call = state.fetch.mock.calls.find(([url]) => url === '/api/update/preview-provenance?year=2026&quarter=4');
+    const headers = new Headers(call?.[1]?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer synthetic-token');
+    expect(headers.get('X-Colliers-Impersonate-User')).toBe(state.userId);
+    expect(headers.get('X-Colliers-Impersonate-Session')).toBe('simulated-session');
     openRecovery();
     expect(screen.queryByRole('button', { name: '导出备份' })).not.toBeInTheDocument();
     expect(state.rpc).not.toHaveBeenCalled();
@@ -831,6 +841,72 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
     expect(state.rpc).not.toHaveBeenCalled();
   });
 
+  it('offers reauthentication only for a revoked login and restores the same employee draft', async () => {
+    const initial = render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(state.rpc).not.toHaveBeenCalledWith('impersonation_target_v1', {}, { get: true });
+    fireEvent.change(quoteInputs()[0], { target: { value: '432' } });
+    initial.unmount();
+    const key = 'quarterly-draft:v1:synthetic-user:2026:Q4:GradeA';
+    const saved = localStorage.getItem(key);
+    expect(saved).toContain('432');
+    state.roleMissing = true;
+    state.reads = [];
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: null, error: { code: '42501', message: 'LOGIN_REVOKED' } }) });
+    const stale = render(<QuarterlyUpdateWorkspace />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新登录' }));
+    expect(state.router.replace).toHaveBeenCalledWith('/login?resume=quarterly');
+    expect(state.reads.some(read => read.table === 'building_assignments')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(saved);
+    stale.unmount();
+    state.roleMissing = false;
+    state.userId = 'synthetic-other';
+    const other = render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    expect(quoteInputs().some(input => input.value === '432')).toBe(false);
+    expect(localStorage.getItem(key)).toBe(saved);
+    other.unmount();
+    state.userId = 'synthetic-user';
+    render(<QuarterlyUpdateWorkspace />);
+    await ready();
+    await waitFor(() => expect(quoteInputs()[0].value).toBe('432'));
+  });
+
+  it.each([
+    [null, /未找到当前账号的填报角色/],
+    [{ code: '42501', message: 'IMPERSONATION_MISSING' }, /模拟身份已变化/],
+    [{ code: '', message: 'offline' }, /暂时无法核对账号权限/],
+  ] as const)('keeps a valid or unconfirmed login on role lookup failure %j', async (error, message) => {
+    state.roleMissing = true;
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => ({ data: null, error }) });
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新登录' })).toBeNull();
+    expect(state.draftRead).not.toHaveBeenCalled();
+    state.roleMissing = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await ready();
+  });
+
+  it.each(['PGRST301', 'PGRST303'])('recognizes a rejected login %s without a second request', async code => {
+    state.roleFailure = code;
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByRole('button', { name: '重新登录' })).toBeInTheDocument();
+    expect(state.rpc).not.toHaveBeenCalled();
+    expect(state.draftRead).not.toHaveBeenCalled();
+  });
+
+  it('allows a retry after a network interruption during login verification', async () => {
+    state.roleMissing = true;
+    state.rpc.mockReturnValueOnce({ abortSignal: async () => { throw new Error('offline'); } });
+    render(<QuarterlyUpdateWorkspace />);
+    expect(await screen.findByText(/暂时无法核对账号权限/)).toBeInTheDocument();
+    expect(state.router.replace).not.toHaveBeenCalled();
+    state.roleMissing = false;
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await ready();
+  });
+
   it('hides previous account fields on sign-out while preserving scoped recovery data', async () => {
     render(<QuarterlyUpdateWorkspace />); await ready();
     fireEvent.change(quoteInputs()[0], { target: { value: '432' } });
@@ -858,7 +934,7 @@ describe('QuarterlyUpdateWorkspace reliability integration', () => {
         tab, kind: 'stock', key: 'stock:' + state.buildings[index].id, id: state.buildings[index].id,
         name: state.buildings[index].name, defaultSelected: true, errors: [], warnings: [],
         draft: { qQuote: '350' }, diffs: [{ field: 'asking_rent', label: '报价', before: '', after: '350' }],
-        totalArea: 1000, computedRent: null, computedVacancyRate: null,
+        master: { fields: {}, notice: '' }, totalArea: 1000, computedRent: null, computedVacancyRate: null,
       })),
     });
     state.fetch.mockImplementationOnce(async () => {
@@ -2030,6 +2106,25 @@ describe('管理员代改与草稿隔离',()=>{
     expect(screen.queryByLabelText('Synthetic Tower A 报价')).toBeNull();
     expect(state.rpc).not.toHaveBeenCalled();
   });
+  it('恢复旧版本后仅改备注不携带业主、物业或主档同步意图',async()=>{
+    state.role='admin';state.noTasks=true;state.query=new URLSearchParams({mode:'all'});
+    state.formal=[{id:'restored',building_id:'synthetic-a',total_area:1000,owner:'历史业主',property_management:'历史物业'}];
+    state.rpc.mockResolvedValue({data:{projects:[],people:[]},error:null});
+    state.fetch.mockResolvedValue(Response.json({regular_count:1,future_count:0,submitted_at:'2026-12-15T00:00:00Z'}));
+    render(<QuarterlyUpdateWorkspace/>);
+    fireEvent.change(await screen.findByLabelText('Synthetic Tower A 备注'),{target:{value:'仅改备注'}});
+    fireEvent.click(screen.getByRole('button',{name:'仅提交已修改的 1 栋'}));
+    expect(screen.queryByText(/同步更新主档/)).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'确认提交'}));
+    await waitFor(()=>expect(state.fetch.mock.calls.some(c=>c[0]==='/api/update/admin-override')).toBe(true));
+    const call=state.fetch.mock.calls.find(c=>c[0]==='/api/update/admin-override');
+    const row=JSON.parse(call![1].body).p_regular_rows[0];
+    expect(row).toMatchObject({building_id:'synthetic-a',expected_id:'restored',notes:'仅改备注'});
+    expect(row).not.toHaveProperty('owner');
+    expect(row).not.toHaveProperty('property_management');
+    expect(row).not.toHaveProperty('master_expected');
+  });
+
   it('管理代改收到结构化面积拒绝时保留报价并要求重新核对', async () => {
     state.role = 'admin';
     state.query = new URLSearchParams({mode:'all'});

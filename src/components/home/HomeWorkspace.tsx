@@ -134,6 +134,7 @@ function HomeHeader({
   onAdminActivate: (event: React.MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const { language, setLanguage, t } = useLanguage();
+  const { isImpersonating, stopImpersonation, isStopping } = useImpersonation();
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const menuTriggerRef = React.useRef<HTMLButtonElement>(null);
@@ -288,7 +289,7 @@ function HomeHeader({
                 </div>
               </div>
               
-              <div className="p-1.5">
+              {!isImpersonating && <div className="p-1.5">
                 <HomeIntentLink
                   href="/settings"
                   mayPrefetch
@@ -315,7 +316,7 @@ function HomeHeader({
                     <span>{t("系统管理")}</span>
                   </HomeIntentLink>
                 ) : null}
-              </div>
+              </div>}
 
               <div className="border-t border-[var(--cd-color-border)] p-1.5">
                 <button
@@ -323,12 +324,13 @@ function HomeHeader({
                   role="menuitem"
                   onClick={() => {
                     setMenuOpen(false);
-                    onLogout();
+                    if (isImpersonating) void stopImpersonation();
+                    else onLogout();
                   }}
                   className="flex min-h-10 w-full items-center gap-2 rounded-[var(--cd-radius-sm)] px-2.5 text-left text-sm text-[var(--cd-color-text-secondary)] transition-colors hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/20"
                 >
                   <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />
-                  {t("退出登录")}
+                  {isImpersonating ? (isStopping ? '正在退出…' : '退出模拟') : t("退出登录")}
                 </button>
               </div>
             </div>
@@ -513,7 +515,7 @@ export function HomeWorkspace({ pitchStudioVisible = false }: { pitchStudioVisib
 
   return (
     <WorkspaceShell
-      className={`h-screen h-[100dvh] overflow-hidden ${styles.shell}`}
+      className={`h-screen h-[calc(100dvh-var(--simulation-height,0px))] overflow-hidden ${styles.shell}`}
       header={activeSession ? (
         <HomeHeader
           displayName={activeSession.displayName}

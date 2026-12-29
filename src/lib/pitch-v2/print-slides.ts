@@ -11,9 +11,12 @@ import { createPitchRemoteImageBudget, pitchEmbeddedImage, preparePitchImageMark
 import type { PitchDeck } from './types';
 import { layoutPitchExportPage, type PitchExportOptions } from './export-content';
 
-export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0}' +
-  // Keep Latin words searchable instead of splitting fi/fl ligatures into independent text runs.
-  'article{font-variant-ligatures:none;position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
+// Chrome on macOS maps some PingFang glyphs to radicals in the PDF text
+// layer. Prefer a searchable CJK face for print and keep Latin letters separate.
+const printFonts = pitchTypography.fonts.web.replace('"PingFang SC"', '"Arial", "STHeiti", "PingFang SC"');
+
+export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*{box-sizing:border-box}body{margin:0;font-variant-ligatures:none}' +
+  'article{position:relative;width:13.333in;height:7.5in;container-type:inline-size;overflow:hidden;break-inside:avoid}article+article{break-before:page}' +
   '.mark,.copy{position:absolute;overflow:hidden}.copy{white-space:pre-wrap;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}' +
   'article img,article>svg{position:absolute;inset:0;width:100%;height:100%}img{object-fit:contain}' +
   'table{width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.2;white-space:pre-line}' +
@@ -23,9 +26,6 @@ export const pitchPrintCss = '<style>@page { size: 13.333in 7.5in; margin: 0; }*
   '.plot{line-height:0}.plot>svg{display:block;width:100%;height:100%}</style>';
 
 const css = pitchPrintCss;
-// macOS Chrome splits PingFang into many Type 3 fonts. Prefer a single CJK
-// TrueType face when present so a title remains one searchable line.
-const printFonts = pitchTypography.fonts.web.replace('"PingFang SC"', '"STHeiti", "PingFang SC"');
 const escape = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const position = (box: PitchBox) => Object.entries(boxStyle(box)).map(([key, value]) => key + ':' + value).join(';');
 function frame(page: PresentationDeck['slides'][number], charts = '') {

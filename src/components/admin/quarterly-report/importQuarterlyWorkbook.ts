@@ -4,6 +4,7 @@ import type { SystemConfig } from '@/src/lib/system-config/schema';
 import { supabase } from '@/src/services/supabaseClient';
 import { sendOverride, type OverrideReceipt } from '@/src/lib/drafts/quarterly';
 import type { DraftDocument } from '@/src/lib/drafts/types';
+import { masterConfirmation, stockMasterColumns, type MasterSource } from './quarterlyMasterPatch';
 import { fetchAllSubmissionPages } from '../submissionReliability';
 import { restoreQuarterlyNotes } from '@/src/app/update/quarterlyBatch';
 import {
@@ -52,7 +53,7 @@ export interface ParsedQuarterlyWorkbook {
   futureRows: ParsedEditableRow[];
 }
 
-export interface LiveImportProject {
+export interface LiveImportProject extends MasterSource {
   id: string;
   name: string;
   grade: string | null;
@@ -118,6 +119,7 @@ export interface ImportCandidateRow {
   conflict: boolean;
   baselineChanged?: boolean;
   liveExpectedId: string | null;
+  master: ReturnType<typeof masterConfirmation>;
   exportedExpectedId: string | null;
   totalArea: number;
   diffs: ImportFieldDiff[];
@@ -128,7 +130,7 @@ export interface ImportCandidateRow {
   warnings: string[];
   defaultSelected: boolean;
   priorMetric?: LiveImportPriorMetric;
-  master?: { owner: string; property_management: string };
+  masterSource?: MasterSource;
 }
 
 export interface QuarterlyImportAnalysis {
@@ -148,7 +150,7 @@ export interface QuarterlyImportAnalysis {
 export type ImportReview = {
   analysis: QuarterlyImportAnalysis | null;
   index?: Array<[key: string, editOwner: boolean, editManagement: boolean, submission?: string | null,
-    owner?: string | null, management?: string | null]>;
+    owner?: string | null, management?: string | null, version?: string | null, brochureVersion?: string | null]>;
 };
 
 export function importReviewIndex(rows: ImportCandidateRow[]): NonNullable<ImportReview['index']> {
@@ -156,7 +158,9 @@ export function importReviewIndex(rows: ImportCandidateRow[]): NonNullable<Impor
     const owner = row.diffs.some(diff => diff.field === 'owner');
     const management = row.diffs.some(diff => diff.field === 'property_management');
     return [row.key, owner, management, row.liveExpectedId,
-      owner ? row.master?.owner ?? '' : null, management ? row.master?.property_management ?? '' : null];
+      owner ? row.masterSource?.owner ?? '' : null, management ? row.masterSource?.property_management ?? '' : null,
+      owner || management ? row.masterSource?.master_version ?? null : null,
+      management ? row.masterSource?.brochures?.[0]?.master_version ?? null : null];
   });
 }
 
@@ -167,9 +171,22 @@ export function reviewCheckpoint(analysis: QuarterlyImportAnalysis): ImportRevie
   return { analysis: null, index: importReviewIndex(analysis.candidates) };
 }
 
+// Recalculate the actual business command and its notice together. A correction
+// or refreshed preview must not keep a stale owner, manager or brochure change.
+export function withReviewedDiffs(row: ImportCandidateRow, diffs: ImportFieldDiff[]): ImportCandidateRow {
+  const changes: Partial<Record<'owner' | 'property_management', string | null>> = {};
+  for (const { field, before, after } of diffs) {
+    if ((field === 'owner' || field === 'property_management') && !valuesEqual(before, after, false)) {
+      changes[field] = after.trim() || null;
+    }
+  }
+  const master = masterConfirmation(row.masterSource ?? {}, row.kind === 'future', changes);
+  return { ...row, diffs, master };
+}
+
 export function recheckImportRows(fresh: ImportCandidateRow[], index: NonNullable<ImportReview['index']>): ImportCandidateRow[] {
-  const allowed = new Map(index.map(([key, editOwner, editManagement, submission, owner, management]) =>
-    [key, { editOwner, editManagement, submission, owner, management }]));
+  const allowed = new Map(index.map(([key, editOwner, editManagement, submission, owner, management, version, brochureVersion]) =>
+    [key, { editOwner, editManagement, submission, owner, management, version, brochureVersion }]));
   return fresh.flatMap(row => {
     const previous = allowed.get(row.key);
     if (!previous) return [];
@@ -178,9 +195,12 @@ export function recheckImportRows(fresh: ImportCandidateRow[], index: NonNullabl
       : field === 'property_management' ? previous.editManagement : true);
     if (!diffs.length) return [];
     const changed = previous.submission !== row.liveExpectedId ||
-      (previous.editOwner && previous.owner !== (row.master?.owner ?? '')) ||
-      (previous.editManagement && previous.management !== (row.master?.property_management ?? ''));
-    return changed ? [{ ...row, diffs, defaultSelected: false, conflict: true, baselineChanged: true }] : [{ ...row, diffs }];
+      (previous.editOwner && previous.owner !== (row.masterSource?.owner ?? '')) ||
+      (previous.editManagement && previous.management !== (row.masterSource?.property_management ?? '')) ||
+      ((previous.editOwner || previous.editManagement) && (previous.version ?? null) !== (row.masterSource?.master_version ?? null)) ||
+      (previous.editManagement && (previous.brochureVersion ?? null) !== (row.masterSource?.brochures?.[0]?.master_version ?? null));
+    const checked = withReviewedDiffs(row, diffs);
+    return changed ? [{ ...checked, defaultSelected: false, conflict: true, baselineChanged: true }] : [checked];
   });
 }
 
@@ -484,6 +504,10 @@ export function diffQuarterlyWorkbook(
       isNewSubmission: !latest,
       conflict,
       liveExpectedId,
+      master: masterConfirmation(project, isFuture, {
+        ...(diffs.some(d => d.field === 'owner') && { owner: row.owner.trim() || null }),
+        ...(diffs.some(d => d.field === 'property_management') && { property_management: row.property_management.trim() || null }),
+      }),
       exportedExpectedId: row.expectedId,
       totalArea,
       diffs,
@@ -494,7 +518,10 @@ export function diffQuarterlyWorkbook(
       warnings,
       defaultSelected: errors.length === 0 && !conflict,
       priorMetric: prior,
-      master: { owner: project.owner ?? '', property_management: project.property_management ?? '' },
+      masterSource: {
+        owner: project.owner ?? null, property_management: project.property_management ?? null,
+        master_version: project.master_version, brochures: project.brochures,
+      },
     });
   };
 
@@ -574,7 +601,7 @@ export function reviseCandidate(row: ImportCandidateRow, field: ImportFieldDiff[
   }
   const diffs = row.diffs.map(diff => diff.field === field ? { ...diff, after: text } : diff);
   const check = validateReview(draft, row.totalArea, period, row.kind === 'future', row.priorMetric, config);
-  return { ...row, draft, diffs, ...check, defaultSelected: !check.errors.length && !row.conflict };
+  return { ...withReviewedDiffs(row, diffs), draft, ...check, defaultSelected: !check.errors.length && !row.conflict };
 }
 
 export async function loadLiveImportState(period: Period): Promise<LiveImportState> {
@@ -583,7 +610,10 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('buildings')
-        .select('id,name,grade,submarket,leasable_area,owner,property_management')
+        .select(`id,name,grade,submarket,leasable_area,owner,property_management,${stockMasterColumns}`)
+        .order('created_at', { referencedTable: 'brochures', ascending: false })
+        .order('id', { referencedTable: 'brochures', ascending: false })
+        .limit(1, { referencedTable: 'brochures' })
         .eq('is_active', true)
         .eq('project_type', 'stock')
         .eq('tracking_scope', 'tracked')
@@ -594,7 +624,7 @@ export async function loadLiveImportState(period: Period): Promise<LiveImportSta
     fetchAllSubmissionPages<LiveImportProject>((from, to) =>
       supabase
         .from('future_supplies')
-        .select('id,name,grade,submarket,total_area,owner,property_management,notes')
+        .select('id,name,grade,submarket,total_area,owner,property_management,master_version,notes')
         .not('is_entered_market', 'is', true)
         .eq('quarterly_reporting_enabled', true)
         .order('id')
@@ -716,17 +746,15 @@ export async function commitQuarterlyImport(
         face_rent: payload.face_rent,
         rent_free_period: payload.rent_free_period,
         net_effective_rent: payload.net_effective_rent,
-        ...(row.diffs.some(d => d.field === 'owner') ? { owner: payload.owner } : {}),
-        ...(row.diffs.some(d => d.field === 'property_management')
-          ? { property_management: payload.property_management } : {}),
+        ...withReviewedDiffs(row, row.diffs).master.fields,
         notes: payload.notes,
         // Always lock against the latest live DB submission ID we just reviewed
         expected_id: row.liveExpectedId,
       };
-      if (row.master && ('owner' in entry || 'property_management' in entry)) {
+      if ('owner' in entry || 'property_management' in entry) {
         entry.master = { before: {
-          ...('owner' in entry && { owner: row.master.owner }),
-          ...('property_management' in entry && { property_management: row.master.property_management }),
+          ...('owner' in entry && { owner: row.masterSource?.owner ?? '' }),
+          ...('property_management' in entry && { property_management: row.masterSource?.property_management ?? '' }),
         } };
       }
       const command = row.kind === 'future' ? { ...entry, future_supply_id: row.id } : { ...entry, building_id: row.id };

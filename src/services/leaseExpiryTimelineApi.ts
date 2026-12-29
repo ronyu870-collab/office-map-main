@@ -1,5 +1,5 @@
 import type { ExpiryPage, SourceKind } from '@/src/lib/leaseExpiry/contracts';
-import { withImpersonationHeaders } from './impersonationHeaders';
+import { isImpersonationReadOnly, withImpersonationHeaders } from './impersonationHeaders';
 import { LeaseReviewError } from './leaseExpiryApi';
 
 async function request(token: string, params: URLSearchParams, signal?: AbortSignal) {
@@ -20,9 +20,12 @@ export async function listLeaseExpiries(token: string, page: number, signal?: Ab
 }
 
 export async function downloadLeaseExpiries(token: string, assignedTo: string, asOf: string, source: SourceKind = 'live') {
+  if (isImpersonationReadOnly()) throw new LeaseReviewError('模拟期间不能导出线索', 403);
   const params = new URLSearchParams({ scope: 'window', source, format: 'xlsx' });
   if (assignedTo) params.set('assignedTo', assignedTo);
   const response = await request(token, params);
   const { default: saveAs } = await import('file-saver');
-  saveAs(await response.blob(), `租约到期线索-${asOf}.xlsx`);
+  const file = await response.blob();
+  if (isImpersonationReadOnly()) throw new LeaseReviewError('账号已变更，请重试', 403);
+  saveAs(file, `租约到期线索-${asOf}.xlsx`);
 }

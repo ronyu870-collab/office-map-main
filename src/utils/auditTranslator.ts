@@ -54,7 +54,7 @@ function periodLabel(year: unknown, quarter: unknown): string {
   return [year, q].filter(Boolean).join(' ');
 }
 
-function exportDataLabel(payload: Record<string, any>): string {
+function exportDataLabel(payload: Record<string, unknown>): string {
   if (payload.table_label) return String(payload.table_label);
   const byType: Record<string, string> = {
     quarterly_submission_session: '季度填报单次提交',
@@ -119,7 +119,7 @@ function coreDescription(action: string, payload: Record<string, unknown>): stri
 /**
  * 将 action_type + details payload 翻译为一句人类可读的中文描述。
  */
-export function parseAuditLog(action: string, payload: Record<string, any> = {}): string {
+export function parseAuditLog(action: string, payload: Record<string, unknown> = {}): string {
   const p = payload ?? {};
   const actionKey = action.toUpperCase();
   const summary = coreDescription(actionKey, p);
@@ -261,7 +261,7 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
     case "CHANGELOG_DELETE":
       return `删除了更新日志：「${p.title ?? ""}」${p.code ? `(${p.code})` : ""}`;
     case "POST_MESSAGE": {
-      const preview = p.content ? `："${String(p.content).slice(0, 30)}${p.content.length > 30 ? "…" : ""}"` : "";
+      const preview = p.content ? `："${String(p.content).slice(0, 30)}${String(p.content).length > 30 ? "…" : ""}"` : "";
       return `在市场交流区发布了新消息${preview}`;
     }
 
@@ -334,16 +334,20 @@ export function parseAuditLog(action: string, payload: Record<string, any> = {})
     case "MAP_FILTER": {
       const parts: string[] = [];
       // filter 字段是 JSON.stringify 后的字符串，需要解析
-      let d: Record<string, any> = {};
-      try { d = typeof p.filter === 'string' ? JSON.parse(p.filter) : (p.filter ?? p); } catch { d = p; }
-      if (d.districts?.length) parts.push(`区域: ${d.districts.length}个`);
-      if (d.submarkets?.length) parts.push(`子市场: ${d.submarkets.length}个`);
-      if (d.projectTypes?.length) parts.push(`类型: ${d.projectTypes.join('、')}`);
-      if (d.leeds?.length && !d.leeds.includes('NULL')) parts.push(`LEED: ${d.leeds.join('、')}`);
+      let decoded: unknown = p.filter ?? p;
+      if (typeof decoded === 'string') {
+        try { decoded = JSON.parse(decoded); } catch { decoded = p; }
+      }
+      const d = decoded && typeof decoded === 'object' && !Array.isArray(decoded)
+        ? decoded as Record<string, unknown> : p;
+      if (Array.isArray(d.districts) && d.districts.length) parts.push(`区域: ${d.districts.length}个`);
+      if (Array.isArray(d.submarkets) && d.submarkets.length) parts.push(`子市场: ${d.submarkets.length}个`);
+      if (Array.isArray(d.projectTypes) && d.projectTypes.length) parts.push(`类型: ${d.projectTypes.join('、')}`);
+      if (Array.isArray(d.leeds) && d.leeds.length && !d.leeds.includes('NULL')) parts.push(`LEED: ${d.leeds.join('、')}`);
       if (d.subwayLine) parts.push(`地铁线: ${d.subwayLine}`);
       if (d.subwayStation) parts.push(`地铁站: ${d.subwayStation}`);
       if (d.showFutureSupply) parts.push('显示未来供应');
-      if (d.numericFilters?.length) parts.push(`${d.numericFilters.length}项数值筛选`);
+      if (Array.isArray(d.numericFilters) && d.numericFilters.length) parts.push(`${d.numericFilters.length}项数值筛选`);
       return parts.length > 0 ? `地图筛选 — ${parts.join('；')}` : '清除了地图筛选条件';
     }
 

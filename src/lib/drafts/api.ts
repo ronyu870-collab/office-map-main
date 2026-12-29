@@ -1,3 +1,5 @@
+import { getImpersonationTargetUserId } from '@/src/services/impersonationHeaders';
+import { getSessionIdFromAccessToken } from '@/src/utils/authSession';
 import { withRequestTimeout } from '../requestTimeout';
 import { cleanDraft } from './security';
 import type { DraftData, DraftRequest, DraftRequestOptions } from './types';
@@ -9,15 +11,16 @@ export class DraftError extends Error {
 }
 
 async function sessionFor(actor: string) {
-  const [{ getSessionFast }, { getImpersonationTargetUserId }] = await Promise.all([
-    import('@/src/services/Auth'), import('@/src/services/impersonationHeaders'),
-  ]);
+  if (getImpersonationTargetUserId()) throw new DraftError('DRAFT_FORBIDDEN', 403);
+  const { getSessionFast } = await import('@/src/services/Auth');
   const account = await getSessionFast();
   const session = account?.session;
   if (!actor || getImpersonationTargetUserId() || session?.user.id !== actor || account?.user?.id !== actor || !session.access_token) {
     throw new DraftError('DRAFT_ACCOUNT_CHANGED', 401);
   }
-  return session;
+  // A refresh keeps both bindings. Signing in again as the same account
+  // must not hand a stale draft or submission receipt to the new login.
+  return { session, device: account.sessionId, login: getSessionIdFromAccessToken(session.access_token) };
 }
 
 /** Never attach a new account's session to an earlier user's pending work. */
@@ -31,7 +34,8 @@ export const draftRequest: DraftRequest = async <T>(action: DraftAction, input: 
     throw new DraftError('DRAFT_SIZE_LIMIT', 413);
   // One deadline includes both identity checks, headers and the response body.
   return withRequestTimeout(20_000, options.signal, async signal => {
-    const session = await sessionFor(actor);
+    const { session, device, login } = await sessionFor(actor);
+    if (getImpersonationTargetUserId()) throw new DraftError('DRAFT_FORBIDDEN', 403);
     signal.throwIfAborted();
     const response = await fetch('/api/drafts/' + action, {
       method: 'POST', body, cache: 'no-store', credentials: 'omit', redirect: 'error',
@@ -53,7 +57,10 @@ export const draftRequest: DraftRequest = async <T>(action: DraftAction, input: 
     }
     const result = await response.json().catch(() => null);
     signal.throwIfAborted();
-    await sessionFor(actor);
+    const current = await sessionFor(actor);
+    if (current.device !== device || current.login !== login || getImpersonationTargetUserId()) {
+      throw new DraftError('DRAFT_ACCOUNT_CHANGED', 401);
+    }
     if (!response.ok || !result || result.error) {
       throw new DraftError(typeof result?.error === 'string' && /^DRAFT_[A-Z_]+$/.test(result.error)
         ? result.error : 'DRAFT_UNAVAILABLE', response.status);

@@ -1,5 +1,6 @@
 'use client';
 
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { forgetTourDraft, localTourExpiry, readTourDraft, rememberTourAttempt, storeTourDraft, tourAttemptKey, TOUR_DRAFT_LIFETIME, tourFields } from './localTourDraft';
 import { formDraft } from '@/src/lib/drafts/registry';
 import { useFormDraft } from '@/src/hooks/useFormDraft';
@@ -129,7 +130,7 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
   const visit = useRef<string>(undefined);
   const remainder = useRef(new Map<number, number>());
   useEffect(() => {
-    if (!shareId || expired) return;
+    if (!shareId || expired || isImpersonationReadOnly()) return;
     let visitId: string;
     try { visitId = visit.current ??= crypto.randomUUID(); }
     catch { return; }
@@ -137,7 +138,9 @@ export function useShareTelemetry(shareId: string | undefined, page: number, exp
     let recorded = false;
 
     function report() {
-      if (start === undefined) return;
+      // Recheck on every heartbeat, pagehide and effect cleanup, including
+      // the unmount caused by another tab starting a simulation.
+      if (start === undefined || isImpersonationReadOnly()) return;
       const now = performance.now();
       const elapsed = Math.max(0, now - start) + (remainder.current.get(page) ?? 0);
       const seconds = Math.min(3600, Math.floor(elapsed / 1000));
@@ -282,7 +285,7 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current) return;
+    if (pending.current || isImpersonationReadOnly()) return;
     setError('');
     const form = new FormData(event.currentTarget);
     const payload = { buildings: [...selected].sort(), slot: form.get('slot'),
@@ -296,7 +299,7 @@ export function TourBooking({ shareId, buildings, language, booked, onBooked, on
     const defaultError = tr('暂时无法提交，请重试', 'Could not submit. Try again.');
     try {
       const [digest] = await Promise.all([tourAttemptKey(shareId, payload), restoring.current]);
-      if (controller.signal.aborted || version !== generation.current) return;
+      if (controller.signal.aborted || version !== generation.current || isImpersonationReadOnly()) return;
       const now = Date.now();
       if (retryUntil && retryUntil <= now) clearAttempts(attempts.current);
       const requestId = attempts.current.get(digest) ?? crypto.randomUUID();

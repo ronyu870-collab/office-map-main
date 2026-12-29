@@ -5,18 +5,21 @@ import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { draftOriginal, useFileFormDraft } from '@/src/hooks/useFileFormDraft';
 import { useEffect, useRef, useState } from 'react'
 import { ImagePlus, Paperclip, Star, Trash2 } from 'lucide-react'
-import { type Material, bound, ledger, root, send, useOperation, useRead } from './model'
+import { type Material, bound, ledger, ledgerReadPath, root, send, useGuard, useOperation, useRead, useRefreshLedger } from './model'
 import s from './workspace.module.css'
 
 type Photo = { id: string; url: string | null; is_cover: boolean; eligible: boolean; caption: string }
 const path = root + '/photos'
 
-export function BuildingMedia({ id }: { id: string }) {
+export function BuildingMedia({ id, onBusyChange }: { id: string; onBusyChange?: (busy: boolean) => void }) {
   const params = '?building_id=' + id
   const photos = useRead<{ photos: Photo[] }>(path + params)
-  const materials = useRead<{ items: Material[] }>(ledger + params)
+  const materials = useRead<{ items: Material[] }>(ledgerReadPath(id))
+  const refreshLedger = useRefreshLedger()
   const input = useRef<HTMLInputElement>(null)
   const { busy, error, run } = useOperation()
+  useGuard(false, busy)
+  useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   const attachments = materials.data?.items.filter(item => item.mime_type !== 'text/markdown')
 
   const [editing, setEditing] = useState(false)
@@ -189,12 +192,17 @@ export function BuildingMedia({ id }: { id: string }) {
                         type="button"
                         className={item.status === 'ready' ? s.inlineDangerBtn : s.inlineActionBtn}
                         disabled={busy}
-                        onClick={() =>
+                        onClick={() => {
+                          const published = item.status !== 'ready'
+                          if (!published && !window.confirm(`确认下架「${item.original_name}」？`)) return
                           void run(async () => {
-                            await send(ledger, { action: 'publish', ...bound(item), published: item.status !== 'ready' })
-                            await materials.mutate()
+                            try {
+                              await send(ledger, { action: 'publish', ...bound(item), published })
+                            } finally {
+                              await refreshLedger(id)
+                            }
                           })
-                        }
+                        }}
                       >
                         {item.status === 'ready' ? '下架' : '上架'}
                       </button>

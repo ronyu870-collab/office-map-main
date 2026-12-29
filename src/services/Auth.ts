@@ -5,8 +5,10 @@ import { clearBrowserSessionResidue } from './browserSessionResidue';
 import { clearMapReadCache } from './mapReadCache';
 import { clearCompareSnapshot } from './compareSnapshot';
 import { isPasswordSignInPending, runPasswordSignIn } from './passwordSignInTransition';
-import { isAdminRole } from '@/src/utils/adminAccess';
-import { clearImpersonationView, readImpersonationView } from './impersonationState';
+import { clearImpersonationView } from './impersonationState';
+import { parseUserRole } from '@/src/types/auth';
+import { isImpersonationReadOnly, STORAGE_KEY } from './impersonationHeaders';
+import { simulationForLogin } from './impersonationSession';
 
 export const DEFAULT_APP_ROLE = 'viewer' as const;
 
@@ -38,31 +40,12 @@ function readRestoredProfile(session: Session): ReturnType<typeof fetchUserProfi
   return request;
 }
 
-/**
- * 生成唯一会话标识符（UUID v4）
- */
-function generateSessionId(): string {
-  // 使用 crypto.randomUUID（Node.js 内置，符合 UUID v4 标准）
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-    return crypto.randomUUID();
-  }
-  // 备用方法（浏览器环境或旧版本 Node.js）
-  return `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
-}
-
-/**
- * 更新用户的 session_id 到数据库
- */
-async function updateSessionId(userId: string, sessionId: string | null): Promise<void> {
-  const { error } = await supabase
-    .from('user_roles')
-    .update({ session_id: sessionId })
-    .eq('user_id', userId);
-
-  if (error) {
-    console.error('更新 session_id 失败:', error.message);
-    // 不抛出错误，降级处理（继续登录流程）
-  }
+// The database derives the user and the login from the verified JWT. It
+// issues the device marker and refuses superseded or revoked logins.
+export async function bindLoginDevice(phone: string): Promise<string> {
+  const { data, error } = await supabase.rpc('bind_login_device_v1', { p_phone: phone });
+  if (error || typeof data !== 'string' || !data) throw new Error('无法核验本次登录，请重新登录。');
+  return data;
 }
 
 export interface AuthSessionResult {
@@ -216,26 +199,17 @@ async function verifyPasswordSignIn(email: string, password: string, phone: stri
     throw new Error('登录失败：邮箱、手机号或密码不匹配');
   }
 
-  const sessionId = generateSessionId();
   const { role, displayName } = profile;
+  let sessionId: string;
+  try {
+    sessionId = await bindLoginDevice(phone);
+  } catch {
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    clearSessionCache();
+    throw new Error('无法核验本次登录，请重新登录。');
+  }
 
-  // 第三凭据验证通过后，再建立单设备会话状态。
-  const sessionIdUpdate = updateSessionId(userId, sessionId);
-  const metadataUpdate = supabase.auth.updateUser({
-    data: { session_id: sessionId },
-  });
-
-  const [sessionIdSettled, metadataSettled] = await Promise.allSettled([
-    sessionIdUpdate,
-    metadataUpdate,
-  ]);
-
-  // 非关键操作失败仅日志记录，不阻断已完成三项凭据校验的登录。
-  if (sessionIdSettled.status === 'rejected') console.error('更新 session_id 失败:', sessionIdSettled.reason);
-  if (metadataSettled.status === 'rejected') console.error('更新 user metadata 失败:', metadataSettled.reason);
-
-  // The metadata write can replace the SDK's cached User. Publish only if the
-  // credential that passed the phone check is still the current one.
+  // Publish only the credential that passed the phone check.
   const { data: current, error: sessionError } = await supabase.auth.getSession();
   if (sessionError || !current.session || !sameCredential(data.session, current.session)) {
     throw new Error('登录状态已变化，请重新登录');
@@ -252,18 +226,13 @@ async function verifyPasswordSignIn(email: string, password: string, phone: stri
 }
 
 export async function signOut(): Promise<void> {
-  // 获取当前用户 ID
-  const { data: { user } } = await supabase.auth.getUser();
-
-  // 清除数据库中的 session_id（防止令牌重放攻击）
-  if (user?.id) {
-    await updateSessionId(user.id, null);
-  }
-
+  if (isImpersonationReadOnly()) throw new Error('请先退出模拟，再退出登录。');
+  // An obsolete device must never revoke a newer Auth login.
+  try { await supabase.rpc('unbind_login_device_v1'); } catch { /* still sign out locally */ }
   clearBrowserSessionResidue();
   clearSessionCache();
   try {
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) throw new Error(`登出失败：${error.message}`);
   } finally {
     clearSessionCache();
@@ -353,44 +322,22 @@ async function getRealSession(): Promise<AuthSessionResult | null> {
  *   impersonationHeaders 显式携带被模拟 user id，由服务端验证管理员身份后再解析有效权限
  */
 export async function getSessionFast(): Promise<AuthSessionResult | null> {
-  // --- 模拟模式拦截 ---
-  if (typeof window !== 'undefined') {
-    try {
-      const currentView = () => readImpersonationView(() => sessionStorage.getItem('__impersonation_state'));
-      const imp = currentView();
-      if (imp) {
-        const realSession = await getRealSession();
-        if (JSON.stringify(currentView()) !== JSON.stringify(imp)) return realSession;
-        if (realSession && isAdminRole(realSession.role) &&
-          imp.adminUserId === realSession.user.id && imp.adminEmail === realSession.user.email) {
-          // 使用邮箱前缀作为 full_name，与 update_drafts.user_name 一致
-          const emailPrefix = imp.targetEmail ? imp.targetEmail.split('@')[0] : '';
-          return {
-            user: {
-              ...realSession.user,
-              id: imp.targetUserId,
-              email: imp.targetEmail,
-              user_metadata: {
-                ...realSession.user.user_metadata,
-                full_name: emailPrefix,
-              },
-            } as User,
-            session: realSession.session, // 真实管理员 JWT；服务端授权上下文由受验证的 impersonation header 决定
-            role: imp.targetRole || 'viewer',
-            displayName: imp.targetDisplayName || imp.targetEmail.split('@')[0],
-            sessionId: realSession.sessionId,
-          };
-        }
-        clearImpersonationCache();
-        return realSession;
-      }
-    } catch {
-      // fall through to normal flow
-    }
-  }
-  // --- 模拟模式拦截结束 ---
-
-  return getRealSession();
+  const real = await getRealSession();
+  if (!real || typeof window === 'undefined') return real;
+  // Resolve the marker after the credential read. A switch may have completed
+  // while the profile was in flight, so never return a stale real identity.
+  const state = simulationForLogin(real.session);
+  if (!state) return isImpersonationReadOnly() ? null : real;
+  return {
+    user: {
+      id: state.targetUserId, email: state.targetEmail ?? '', aud: 'authenticated',
+      created_at: '', app_metadata: {}, user_metadata: { full_name: state.targetEmail?.split('@')[0] ?? '' },
+    },
+    session: real.session,
+    role: parseUserRole(state.targetRole) ?? DEFAULT_APP_ROLE,
+    displayName: state.targetDisplayName || state.targetEmail?.split('@')[0] || '',
+    sessionId: real.sessionId,
+  };
 }
 
 /**
@@ -475,7 +422,8 @@ export function clearImpersonationCache(): void {
     clearMapReadCache();
     clearCompareSnapshot();
     try {
-      sessionStorage.removeItem('__impersonation_state');
+      sessionStorage.removeItem(STORAGE_KEY);
+      clearSessionCache();
     } catch {}
   }
 }

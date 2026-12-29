@@ -84,6 +84,9 @@ begin
  foreach t in array array['workspace_drafts','workspace_draft_versions','workspace_draft_operations',
     'workspace_draft_conflicts','workspace_draft_files','workspace_submission_receipts'] loop
     execute format('alter table private.%I enable row level security',t);
+    execute format('create or replace trigger reject_impersonation_writes_v1
+      before insert or update or delete or truncate on private.%I
+      for each statement execute function private.reject_impersonation_writes_v1()',t);
     execute format('revoke all on private.%I from public,anon,authenticated,service_role',t);
     -- Direct writes have no policy or grants. Only the checked functions below can mutate data.
     execute format('drop policy if exists own_workspace_rows on private.%I',t);
@@ -101,7 +104,7 @@ create or replace function private.workspace_allowed(p_module text,p_org text)
 returns boolean language plpgsql stable security definer set search_path='' as $$
 declare capability text;
 begin
- if auth.uid() is null or p_org is null or
+ if auth.uid() is null or p_org is null or public.impersonation_readonly_v1() is not false or
    coalesce(nullif(current_setting('request.headers',true),'')::jsonb,'{}') ? 'x-colliers-impersonate-user' then return false; end if;
  capability:=case
    when p_module in ('update','quarterly','backfill','lease-submission','lease','buildings','future-supply','research','feedback','map','stacking-plan') then 'business_write'

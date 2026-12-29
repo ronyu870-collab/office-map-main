@@ -52,8 +52,7 @@ export async function bundleEditor(owner, extra = '', fixture = {}) {
           const user={id:${JSON.stringify(owner)}};
           export const useAppSession=()=>({status:"authenticated",session:{user,session:{user}}});`;
         if (id.endsWith('/src/services/mapDataClient.ts')) return 'export const fetchSubmarketResearchHistory=async()=>[]';
-        if (id.endsWith('/src/services/impersonationHeaders.ts')) return 'export const getImpersonationTargetUserId=()=>null,withImpersonationHeaders=h=>h,getImpersonationRequestHeaders=()=>({})';
-        if (id.endsWith('/src/services/Auth.ts')) return 'export const getSessionFast=async()=>null,clearImpersonationCache=()=>{}';
+        if (id.endsWith('/src/services/Auth.ts')) return 'export const getSessionFast=async()=>null,clearImpersonationCache=()=>{},clearSessionCache=()=>{}';
         if (id.endsWith('/src/services/adminSubmission.ts')) return 'export const adminSubmission=()=>{throw Error("unexpected admin write")}';
         if (id.endsWith('/src/lib/system-config/client.tsx')) return `
           import {DEFAULT_SYSTEM_CONFIG} from './defaults'; export const useSystemConfig=()=>DEFAULT_SYSTEM_CONFIG;`;

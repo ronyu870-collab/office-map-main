@@ -7,35 +7,40 @@ import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel';
 import { closedPeriod } from './assignmentOwners';
 import { Backfill } from '@/src/app/update/backfill/Backfill';
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail';
-import { directEdit } from '@/src/app/update/quarterlyEditLinks';
+import { directEdit, readEditPeriod } from '@/src/app/update/quarterlyEditLinks';
 import { baselineComparator, baselineGrade, gradeGroups, gradeLabels, type BaselineBuilding } from '@/src/lib/buildings/baselineSort';
 import { overviewRows, ownerProgress, statuses, type Status, type DraftRow } from './submissionOverview';
 import { useSystemConfig } from '@/src/lib/system-config/client';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 
 import * as React from "react";
-import { ArrowUpDown, CalendarCog, Check, Copy, ExternalLink } from 'lucide-react';
+import { ArrowUpDown, CalendarCog, Check, ChevronDown, Copy, ExternalLink } from 'lucide-react';
 import { supabase } from "@/src/services/supabaseClient";
 import { ProjectAssignmentWorkbench } from './ProjectAssignmentWorkbench';
 import { BuildingSortManager } from "./BuildingSortManager";
 import { MaskedText } from "@/src/components/demo";
 import { attributionColumns, SubmissionRecords } from './quarterly-report/SubmissionRecords';
-import { formatUserDisplayName, type MetricRow, type SupplySubmission } from './quarterly-report/model';
+import { formatUserDisplayName, snapshotLabel, type MetricRow, type Report, type SupplySubmission } from './quarterly-report/model';
+import { createDirectoryReader } from './quarterly-report/data';
 import { exportUnifiedQuarterlyWorkbook } from './quarterly-report/exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './quarterly-report/QuarterlyExcelActions';
 import { RestoreVersionDialog } from './quarterly-report/RestoreVersionDialog';
-import { computeLatestRowIds } from './quarterly-report/restoreVersion';
 import type { QuarterlyExportScope } from './quarterly-report/workbook';
 import styles from './submission.module.css';
 import layout from './quarterly-report/market.module.css';
 import type { DictBundle } from "./types";
 import type { ColDef as AgColDef } from 'ag-grid-community';
 import { Button, Dialog } from '@/src/components/ui';
-import { fetchAllSubmissionPages, submissionPageResult, FIELD_LABELS } from './submissionReliability';
+import { businessError } from '@/src/components/ui/businessError';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
+import { draftEntries, fetchAllSubmissionPages, pageCount, submissionPageResult, FIELD_LABELS } from './submissionReliability';
 import { useSubmissionRead, useSubmissionPeriod } from './useSubmissionRead';
 import { logAction } from '@/src/utils/audit';
 import { QuarterlyReportPanel } from './quarterly-report/QuarterlyReportPanel';
-import { assessSubmissionPeriodLag } from '@/src/app/update/quarterlyPeriodStatus';
+import { useAdminDirtyGuard, useAdminEditProtection } from './AdminEditProtection';
+import { AdminNavigationLink } from './AdminSidebar';
+import { QuarterOverview, useQuarterQuery } from './quarterly-report/ReviewWorkspace';
+import { assessSubmissionPeriodLag, getShanghaiCalendarParts } from '@/src/app/update/quarterlyPeriodStatus';
 import { useDocumentTitle } from '@/src/hooks/useDocumentTitle';
 import { resolveAdminTitleSegments } from '@/src/lib/pageTitle';
 
@@ -49,18 +54,10 @@ function resolveGradeCode(raw: string): string {
 }
 
 function ReadError({ message, retry }: { message: string; retry: () => void }) {
-  return <div role="alert" className="my-2 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">读取失败：{message} <button type="button" className="underline" onClick={retry}>重试</button></div>;
+  return <div role="alert" className="my-2 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">读取失败：{businessError(message, '请检查网络或权限后重试')} <button type="button" className="underline" onClick={retry}>重试</button></div>;
 }
 
 // ─── 工具函数 ──────────────────────────────────────────────────────────────────
-
-function getCurrentQuarter() {
-  const now = new Date();
-  return {
-    year: now.getFullYear(),
-    quarter: Math.ceil((now.getMonth() + 1) / 3),
-  };
-}
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -108,30 +105,105 @@ function describeUploadGrades(buildingIds: string[], grades: Record<string, stri
   return gradeSet.size ? '含' + ['甲级', '乙级', '产业园'].filter(grade => gradeSet.has(grade)).join('') : '';
 }
 
+// Keep each export scoped to a single selected period. Unmount cancels stale downloads.
+interface ExportReads {
+  reportRef: React.RefObject<Report | null>;
+  loadUsers: ReturnType<typeof createDirectoryReader>;
+}
+
+function QuarterExport({ actorId, period, onImported, reportRef, loadUsers }: ExportReads & {
+  actorId?: string;
+  period: ReturnType<typeof useSubmissionPeriod>;
+  onImported?: () => void;
+}) {
+  const { year, quarter, configured } = period;
+  const config = useSystemConfig();
+  const [exporting, setExporting] = React.useState(false);
+  const [exportError, setExportError] = React.useState('');
+  const exportGen = React.useRef(0);
+  React.useEffect(() => () => { exportGen.current++; }, [year, quarter]);
+
+  async function handleUnifiedExport(scope: QuarterlyExportScope = 'all') {
+    if (exporting || !period.ready || configured.loading) return;
+    const req = ++exportGen.current;
+    setExporting(true);
+    setExportError('');
+    try {
+      const snapshot = reportRef.current;
+      const age = snapshot ? Date.now() - Date.parse(snapshot.capturedAt) : NaN;
+      const report = snapshot?.period.year === year && snapshot.period.quarter === quarter
+        && age >= 0 && age < 60_000 ? snapshot : undefined;
+      await exportUnifiedQuarterlyWorkbook({
+        report,
+        loadUsers,
+        period: { year, quarter },
+        scope,
+        config,
+        isCurrent: () => exportGen.current === req && (!report || reportRef.current === report),
+      });
+    } catch (cause) {
+      if (exportGen.current === req) {
+        setExportError(businessError(cause, '请核对所选季度并重试'));
+      }
+    } finally {
+      if (exportGen.current === req) setExporting(false);
+    }
+  }
+
+  return (
+    <>
+      <QuarterlyExcelActions
+        actorId={actorId}
+        onExport={handleUnifiedExport}
+        exporting={exporting}
+        exportDisabled={!period.ready || configured.loading}
+        openPeriod={configured.data ? { year: configured.data.year, quarter: configured.data.quarter } : null}
+        importDisabled={!period.ready || configured.loading}
+        onImported={() => onImported?.()}
+      />
+      {exportError && <p role="alert" className="mb-2 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">导出失败：{exportError}</p>}
+    </>
+  );
+}
+
 function QuarterBar({
   actorId,
   period,
   onOpenSort,
   onImported,
-}: {
+  reportRef,
+  loadUsers,
+}: ExportReads & {
   actorId?: string;
-  period: ReturnType<typeof useSubmissionPeriod>;
+  period: ReturnType<typeof useSubmissionPeriod> & { setPeriod: (year: number, quarter: number) => void };
   onOpenSort: () => void;
   onImported?: () => void;
 }) {
-  const config = useSystemConfig();
-  const dq = getCurrentQuarter();
+  const dq = getShanghaiCalendarParts();
   const { year, quarter, setYear, setQuarter, configured } = period;
   const [periodModalOpen, setPeriodModalOpen] = React.useState(false);
+  const [showActions, setShowActions] = React.useState(false);
+  const actionsId = React.useId();
   const [chosenYear, setCfgYear] = React.useState<number>();
   const [chosenQuarter, setCfgQuarter] = React.useState<number>();
   const cfgYear = chosenYear ?? configured.data?.year ?? dq.year;
   const cfgQuarter = chosenQuarter ?? configured.data?.quarter ?? dq.quarter;
   const [saving, setSaving] = React.useState(false);
-  const [exporting, setExporting] = React.useState(false);
-  const [exportError, setExportError] = React.useState('');
-  const exportGen = React.useRef(0);
-  React.useEffect(() => () => { exportGen.current++; }, [year, quarter]);
+  const [configError, setConfigError] = React.useState('');
+  const changed = !!configured.data && (cfgYear !== configured.data.year || cfgQuarter !== configured.data.quarter);
+  const discardPeriod = useAdminDirtyGuard(periodModalOpen && (saving || changed), '放弃尚未确认的开放季度修改？', saving);
+
+  async function closePeriod() {
+    if (saving || periodDraft.busy || !await discardPeriod()) return;
+    if (periodDraft.cloud.identity) {
+      try { await periodDraft.waitLocal(); }
+      catch { setConfigError('本机草稿未保存，请先导出。'); return; }
+    }
+    setCfgYear(undefined);
+    setCfgQuarter(undefined);
+    setConfigError('');
+    setPeriodModalOpen(false);
+  }
 
   const rollout = useSubmissionRead('quarterly-rollout-status', async () => {
     const { data, error } = await supabase.rpc('get_quarterly_rollout_status');
@@ -154,14 +226,9 @@ function QuarterBar({
     setPeriodModalOpen(true);
     return true;
   });
-  function closePeriod() {
-    if (saving || periodDraft.busy) return;
-    const close = () => { setPeriodModalOpen(false); setCfgYear(undefined); setCfgQuarter(undefined); };
-    if (!periodDraft.cloud.identity) close();
-    else void periodDraft.waitLocal().then(close).catch(() => alert('本机草稿未保存，请先导出。'));
-  }
   async function handleSaveConfig() {
-    if (quarterChangesBlocked || periodDraft.offered || periodDraft.busy || saving) return;
+    if (quarterChangesBlocked || periodDraft.offered || periodDraft.busy || saving || !configured.data) return;
+    setConfigError('');
     setSaving(true);
     try {
       const revision = await periodDraft.prepare(periodValue);
@@ -178,43 +245,21 @@ function QuarterBar({
         quarter: cfgQuarter,
         target_name: `${cfgYear} Q${cfgQuarter} 季度填报周期`,
       });
-      setYear(cfgYear);
-      setQuarter(cfgQuarter);
+      period.setPeriod(cfgYear, cfgQuarter);
       setCfgYear(undefined);
       setCfgQuarter(undefined);
       setPeriodModalOpen(false);
       configured.reload();
-    } catch (error: any) {
-      console.error('[SubmissionManager] failed to update submission period', error);
-      if (error?.message?.includes('quarter_configuration_frozen')) rollout.reload();
-      alert(error?.message?.includes('quarter_configuration_frozen')
+    } catch (error) {
+      const reason = error && typeof error === 'object' && 'message' in error ? String(error.message) : '';
+      if (reason.includes('quarter_configuration_frozen')) rollout.reload();
+      setConfigError(reason.includes('quarter_configuration_frozen')
         ? '季度切换暂时关闭，仍可保存草稿和提交。'
-        : error?.message?.includes('submission_period_cannot_move_backward')
+        : reason.includes('submission_period_cannot_move_backward')
         ? '为避免误覆盖草稿，当前填报周期不允许直接向过去回退。'
-        : `切换填报周期失败：${error?.message || '未知错误'}`);
+        : '切换填报周期失败，请核对开放季度后重试。');
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleUnifiedExport(scope: QuarterlyExportScope = 'all') {
-    if (exporting || !period.ready || configured.loading) return;
-    const req = ++exportGen.current;
-    setExporting(true);
-    setExportError('');
-    try {
-      await exportUnifiedQuarterlyWorkbook({
-        period: { year, quarter },
-        scope,
-        config,
-        isCurrent: () => exportGen.current === req,
-      });
-    } catch (cause) {
-      if (exportGen.current === req) {
-        setExportError(cause instanceof Error ? cause.message : '导出失败，请重试');
-      }
-    } finally {
-      if (exportGen.current === req) setExporting(false);
     }
   }
 
@@ -223,14 +268,14 @@ function QuarterBar({
   const isAdvancingPeriod = Boolean(configured.data && (cfgYear * 4 + cfgQuarter) > (configured.data.year * 4 + configured.data.quarter));
 
   return (
-    <section data-quarter aria-label="季度控制栏" className="shrink-0 border-b border-slate-200 bg-[var(--cd-color-surface)] px-3 py-2.5 text-sm sm:px-5">
+    <section data-quarter aria-label="季度控制栏" className="shrink-0 border-b border-slate-200 bg-[var(--cd-color-surface)] px-3 py-1 text-sm sm:px-5 sm:py-2.5">
       {configured.error && <ReadError message={configured.error} retry={configured.reload} />}
       {rollout.error && <ReadError message={`季度切换状态读取失败，暂不允许切换：${rollout.error}`} retry={rollout.reload} />}
-      {exportError && <p role="alert" className="mb-2 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">导出失败：{exportError}</p>}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+
+      <div className="flex flex-wrap items-center gap-x-4 sm:gap-y-2">
         {/* 查看统计季度 */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:gap-1 max-sm:[&_select]:px-1">
           <span className="text-xs font-semibold text-slate-500">查看季度</span>
           <select
             aria-label="统计年份"
@@ -252,10 +297,16 @@ function QuarterBar({
               <option key={q} value={q}>Q{q}</option>
             ))}
           </select>
+          <button type="button" aria-controls={actionsId} aria-expanded={showActions}
+            onClick={() => setShowActions(current => !current)}
+            className="ml-auto inline-flex items-center gap-0.5 rounded-md px-1 font-medium text-[var(--cd-color-brand)] sm:hidden">
+            {showActions ? '收起操作' : '导出等操作'}
+            <ChevronDown aria-hidden="true" size={14} className={showActions ? 'rotate-180' : ''} />
+          </button>
         </div>
 
         {/* 当前全员开放填报季度（收进独立弹窗，避免误操作） */}
-        <div className="flex flex-wrap items-center gap-2 border-l border-slate-200 pl-3 max-sm:border-l-0 max-sm:pl-0">
+        <div className="flex flex-wrap items-center gap-2 border-l border-slate-200 pl-3 max-sm:w-full max-sm:justify-between max-sm:border-l-0 max-sm:pl-0 max-sm:[&>span]:px-0">
           {configured.data ? (
             <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
               periodLag?.isLagging ? 'bg-amber-50 text-amber-900 ring-1 ring-amber-300' : 'bg-transparent text-teal-800'
@@ -274,19 +325,10 @@ function QuarterBar({
           </button>
         </div>
 
-        {/* 右侧常驻高频动作 + 右上角楼宇排序设置 */}
-        <div data-actions className="ml-auto flex flex-wrap items-center gap-2">
-          <QuarterlyExcelActions
-            actorId={actorId}
-            onExport={handleUnifiedExport}
-            exporting={exporting}
-            exportDisabled={!period.ready || configured.loading}
-            openPeriod={configured.data ? { year: configured.data.year, quarter: configured.data.quarter } : null}
-            importDisabled={!period.ready || configured.loading}
-            onImported={() => onImported?.()}
-          />
+        <div id={actionsId} data-actions className={`ml-auto flex flex-wrap items-center gap-2 max-sm:w-full max-sm:[&_[role=menu]]:left-0! max-sm:[&_[role=menu]]:right-auto! ${showActions ? '' : 'max-sm:hidden'}`}>
+          <QuarterExport actorId={actorId} reportRef={reportRef} loadUsers={loadUsers} key={year + 'Q' + quarter} period={period} onImported={onImported} />
           <a
-            href="/update?mode=all"
+            href={`/update?mode=all&year=${year}&quarter=${quarter}`}
             className="inline-flex h-[var(--cd-control-height-sm)] items-center gap-1 rounded-[var(--cd-radius-md)] border border-transparent bg-transparent px-3 text-xs font-medium text-[#003e7e] transition-colors hover:bg-blue-50"
           >
             去全部楼宇代改
@@ -326,7 +368,8 @@ function QuarterBar({
 
       <Dialog
         open={periodModalOpen}
-        onOpenChange={open => { if (!open) closePeriod(); }}
+        dismissible={!saving}
+        onOpenChange={open => { if (!open) void closePeriod(); }}
         title="切换全员开放填报季度"
         size="sm"
         description="修改后，全体顾问打开「季度数据填报」将默认进入新季度。为保护草稿，不允许向过去回退。"
@@ -344,6 +387,7 @@ function QuarterBar({
       >
         <div className="space-y-3 text-sm">
           <FormDraftPanel draft={periodDraft} />
+          {configError && <p role="alert" className="text-red-800">{configError}</p>}
           {rollout.data?.quarter_configuration_frozen ? (
             <div role="status" className="rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
               季度切换暂时关闭，仍可保存草稿和提交。
@@ -393,19 +437,65 @@ function QuarterBar({
 
 // ─── 标签一：收数与催收 ───────────────────────────────────────────────────────
 
+function PeriodPreview({ year, quarter, kind, user, drafts, projects, close }: {
+  year: number; quarter: number; kind: 'regular' | 'future';
+  user: { user_id: string; user_name: string }; drafts: DraftRow[];
+  projects: ReturnType<typeof overviewRows>; close: () => void;
+}) {
+  const stock = kind === 'regular';
+  const read = useSubmissionRead(JSON.stringify([kind, year, quarter, user.user_id]), signal =>
+    fetchAllSubmissionPages<SubmissionRecord>((from, to) =>
+      supabase.from(stock ? 'quarterly_submissions' : 'future_supply_submissions')
+        .select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter)
+        .or(`owner_user_id.eq.${user.user_id},and(owner_user_id.is.null,user_id.eq.${user.user_id})`)
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .range(from, to).abortSignal(signal), signal));
+  const latest = new Map<string, SubmissionRecord>();
+  for (const row of read.data ?? []) {
+    const id = 'building_id' in row ? row.building_id : row.future_supply_id;
+    if (!latest.has(id)) latest.set(id, row);
+  }
+  const entries = drafts.filter(d => d.user_id === user.user_id && d.record_year === year && d.record_quarter === quarter)
+    .flatMap(d => draftEntries(d.draft_data)).filter(entry => entry.kind === kind);
+  const names = new Map(projects.map(project => [project.id, project.name]));
+  const ids = new Set([...latest.keys(), ...entries.map(d => d.id),
+    ...projects.filter(project => project.owners.includes(user.user_id)).map(p => p.id)]);
+  return <Dialog open size="lg" title={`${year} Q${quarter} · ${user.user_name} · ${stock ? '存量楼宇' : '未来供应'}`}
+    description="只读预览。本季每个项目显示该负责人最近一次提交和留存的草稿。"
+    onOpenChange={open => { if (!open) close(); }}>
+    {read.error ? <ReadError message={read.error} retry={read.reload} /> : read.loading ? <p role="status">正在读取本季记录…</p> :
+      <ul className="divide-y divide-slate-200 text-sm">
+        {[...ids].map(id => {
+          const row = latest.get(id);
+          const draft = entries.find(entry => entry.id === id);
+          return <li key={id} className="space-y-1 py-3">
+            <strong>{names.get(id) || '未收录的项目'}</strong>
+            {row ? <>
+              <p>{snapshotLabel(row.created_at)} · {row.submission_source === 'admin_override' ? '管理员修改' : '本人提交'}</p>
+              <p>净有效租金 {formatGridDecimal1(row.net_effective_rent)} 元/㎡/月 · 空置面积 {formatGridNumber(row.vacant_area)} ㎡</p>
+              {row.notes && <p className="break-words">备注 {row.notes}</p>}
+            </> : <p>本季未提交</p>}
+            {draft && <p className="break-words text-slate-600">草稿 · {Object.entries(draft.values).map(([key, value]) =>
+              FIELD_LABELS[key] + ' ' + value).join(' · ')}</p>}
+          </li>;
+        })}
+      </ul>}
+  </Dialog>;
+}
+
 function SubmissionProgressSection({
   dicts,
   period,
   people,
   buildingNamesReady,
-  onJumpAssign,
+  assignLink,
   onUnassignedCount,
 }: {
   dicts: DictBundle;
   period: ReturnType<typeof useSubmissionPeriod>;
   people: PeopleDirectory;
   buildingNamesReady: boolean;
-  onJumpAssign: () => void;
+  assignLink: { href: string; navigate: () => void };
   onUnassignedCount?: (count: number) => void;
 }) {
   const orders = useSystemConfig().submarket_order;
@@ -419,20 +509,26 @@ function SubmissionProgressSection({
   const [expandedLoading, setExpandedLoading] = React.useState(false);
   const historical = closedPeriod({ year, quarter }, period.assignmentPeriod);
   const progressKey = `${year}:Q${quarter}:${historical ? 'history' : 'active'}`;
-  const [kind, setKind] = React.useState<'regular' | 'future'>('regular');
+  const { query, navigate } = useQuarterQuery();
+  const kind = query.get('kind') === 'future' ? 'future' : 'regular';
+  const [preview, setPreview] = React.useState<{ user_id: string; user_name: string }>();
   const [showPeople, setShowPeople] = React.useState(false);
   const [filtersOpen, setFiltersOpen] = React.useState(false);
-  const [status, setStatus] = React.useState('');
-  const [grade, setGrade] = React.useState('');
-  const [market, setMarket] = React.useState('');
-  const [owner, setOwner] = React.useState('');
-  const [keyword, setKeyword] = React.useState('');
-  const [copiedKey, setCopiedKey] = React.useState('');
+  const filter = query.get('filter') ?? '';
+  const status = Object.hasOwn(statuses, filter) || filter === 'pending' || filter === 'unassigned' ? filter : '';
+  const grade = query.get('grade') ?? '';
+  const market = query.get('market') ?? '';
+  const owner = safeUserId(query.get('userId'));
+  const keyword = query.get('q') ?? '';
+  const scopeKey = JSON.stringify([progressKey, kind, status, grade, market, owner, keyword]);
+  const [copied, setCopied] = React.useState<{ scope: string; id: string }>();
+  const copiedKey = copied?.scope === scopeKey ? copied.id : '';
+  const [copyFailed, setCopyFailed] = React.useState('');
   const progress = useSubmissionRead(progressKey, fetchData, period.ready && !configured.loading);
   const drafts = useSubmissionRead(
     'drafts:' + progressKey,
     signal => fetchAllSubmissionPages<DraftRow>((from, to) =>
-      supabase.from('update_drafts').select('user_id,record_year,record_quarter,draft_data')
+      supabase.from('update_drafts').select('user_id,record_year,record_quarter,draft_data', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter)
         .order('updated_at', { ascending: false }).order('id').range(from, to).abortSignal(signal),
       signal),
@@ -497,21 +593,26 @@ function SubmissionProgressSection({
     logAction(undefined, 'VIEW_USER_SUBMISSION', {
       subject_user_id: stat.user_id,
       subject_user_name: stat.user_name,
-      year: configured.data?.year ?? null,
-      quarter: configured.data?.quarter ?? null,
+      year, quarter,
       selected_statistics_year: year,
       selected_statistics_quarter: quarter,
       target_name: stat.user_name || stat.user_id,
     });
-    window.open(`/update?as=${stat.user_id}`, "_blank", "noopener,noreferrer");
+    if (configured.data?.year !== year || configured.data.quarter !== quarter) {
+      setPreview(stat);
+      return;
+    }
+    const params = new URLSearchParams({ as: stat.user_id, year: String(year), quarter: String(quarter) });
+    window.open('/update?' + params, '_blank', 'noopener,noreferrer');
   }
 
   async function handleCopyReminder(targetOwnerId?: string) {
     const kindLabel = kind === 'regular' ? '存量楼宇' : '未来供应';
-    const targetStats = targetOwnerId ? stats.filter(s => s.id === targetOwnerId) : stats.filter(s => s.completed < s.total);
+    if (!canCopy) return;
+    const targetStats = incompleteOwners.filter(s => !targetOwnerId || s.id === targetOwnerId);
     const lines: string[] = [];
     for (const s of targetStats) {
-      const pending = (targetOwnerId ? rows : visible).filter(r => r.owners.includes(s.id) && !r.done?.has(s.id));
+      const pending = scoped.filter(r => r.owners.includes(s.id) && !r.done?.has(s.id));
       if (!pending.length) continue;
       const items = pending.map(r => `${r.name}${r.status === 'draft' ? '（草稿未交）' : ''}`).join('、');
       lines.push(`${s.name}（还差 ${pending.length} 栋）：${items}`);
@@ -519,26 +620,27 @@ function SubmissionProgressSection({
     if (!lines.length) return;
     const text = `【${year} Q${quarter} ${kindLabel}填报待提交清单】\n${lines.join('\n')}`;
     if (await copyText(text)) {
-      const k = targetOwnerId || 'all';
-      setCopiedKey(k);
-      window.setTimeout(() => setCopiedKey(cur => (cur === k ? '' : cur)), 2500);
-    }
+      const receipt = { scope: scopeKey, id: targetOwnerId || 'all' };
+      setCopied(receipt);
+      setCopyFailed('');
+      window.setTimeout(() => setCopied(current => current === receipt ? undefined : current), 2500);
+    } else setCopyFailed(scopeKey);
   }
 
   async function fetchData(signal: AbortSignal) {
     const [stock, future, assigned, formal, futureAssigned, futureFormal, directory] = await Promise.all([
-      fetchAllSubmissionPages<{ id: string }>((from, to) => supabase.from('buildings').select('id').eq('is_active', true)
+      fetchAllSubmissionPages<{ id: string }>((from, to) => supabase.from('buildings').select('id', pageCount(from)).eq('is_active', true)
         .eq('tracking_scope', 'tracked').eq('project_type', 'stock').eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
-      fetchAllSubmissionPages<BaselineBuilding>((from, to) => supabase.from('future_supplies').select('id,name,grade,submarket')
+      fetchAllSubmissionPages<BaselineBuilding>((from, to) => supabase.from('future_supplies').select('id,name,grade,submarket', pageCount(from))
         .not('is_entered_market', 'is', true).eq('quarterly_reporting_enabled', true).order('id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('building_assignments').select('user_id, building_id').neq('user_id', '')
+      submissionPageResult((from, to) => supabase.from('building_assignments').select('user_id, building_id', pageCount(from)).neq('user_id', '')
         .order('id').range(from, to).abortSignal(signal), signal),
       // The summary RPC groups stock by COALESCE(owner_user_id, user_id).
-      submissionPageResult<{ user_id: string; building_id: string }>((from, to) => supabase.rpc('get_quarterly_submission_summary', { p_year: year, p_quarter: quarter })
+      submissionPageResult<{ user_id: string; building_id: string }>((from, to) => supabase.rpc('get_quarterly_submission_summary', { p_year: year, p_quarter: quarter }, pageCount(from))
         .order('building_id').order('user_id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('future_supply_assignments').select('future_supply_id,user_id')
+      submissionPageResult((from, to) => supabase.from('future_supply_assignments').select('future_supply_id,user_id', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter).order('id').range(from, to).abortSignal(signal), signal),
-      submissionPageResult((from, to) => supabase.from('future_supply_submissions').select('future_supply_id,user_id,owner_user_id')
+      submissionPageResult((from, to) => supabase.from('future_supply_submissions').select('future_supply_id,user_id,owner_user_id', pageCount(from))
         .eq('record_year', year).eq('record_quarter', quarter).order('id').range(from, to).abortSignal(signal), signal),
       historical ? null : supabase.rpc('project_assignment_snapshot_v1', {
         p_kind: 'people', p_year: year, p_quarter: quarter,
@@ -570,7 +672,7 @@ function SubmissionProgressSection({
     setExpandedError('');
     setExpandedLoading(true);
     try {
-      const data = await fetchAllSubmissionPages<any>((from, to) => supabase.from('quarterly_submissions').select('created_at, building_id').eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).order('created_at', { ascending: false }).order('id').range(from, to));
+      const data = await fetchAllSubmissionPages<Pick<MetricRow, 'created_at' | 'building_id'>>((from, to) => supabase.from('quarterly_submissions').select('created_at, building_id', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).order('created_at', { ascending: false }).order('id').range(from, to));
       if (request !== sessionRequest.current) return;
       const tsMap = new Map<string, Set<string>>();
       for (const row of data || []) {
@@ -589,12 +691,9 @@ function SubmissionProgressSection({
   }
 
   function buildSession(timestamps: string[], sessionIndex: number, buildingIds: string[]): UploadSession {
-    const first = new Date(timestamps[0]);
-    const last = new Date(timestamps[timestamps.length - 1]);
-    const dateStr = first.toLocaleDateString("zh-CN").replace(/\//g, "-");
-    const timeStr = timestamps.length === 1
-      ? first.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
-      : `${first.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}~${last.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+    const dateStr = formatBeijingTime(timestamps[0], { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll('/', '-');
+    const time = (stamp: string) => formatBeijingTime(stamp, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const timeStr = timestamps.length === 1 ? time(timestamps[0]) : time(timestamps[0]) + '~' + time(timestamps.at(-1)!);
     return { date: dateStr, time_range: timeStr, building_count: buildingIds.length, session_index: sessionIndex, timestamps, buildingIds };
   }
 
@@ -603,7 +702,7 @@ function SubmissionProgressSection({
     if (downloading || !buildingNamesReady || expandedKey !== progressKey || expandedUser !== userId) return;
     setDownloading(true);
     try {
-      const data = await fetchAllSubmissionPages<any>((from, to) => supabase.from('quarterly_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).in('created_at', session.timestamps).order('created_at').order('id').range(from, to));
+      const data = await fetchAllSubmissionPages<MetricRow>((from, to) => supabase.from('quarterly_submissions').select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter).eq('user_id', userId).in('created_at', session.timestamps).order('created_at').order('id').range(from, to));
       if (request !== sessionRequest.current) return;
       if (!data.length) throw new Error('该批次无可下载记录，请重新加载上传记录');
       const deduped = new Map<string, typeof data[0]>();
@@ -615,7 +714,7 @@ function SubmissionProgressSection({
         submarket: dicts.building_submarkets?.[id] ?? null, sort_order: Number(dicts.building_sort_orders?.[id]),
       });
       uniqueRows.sort((a, b) => compare(project(a.building_id), project(b.building_id)));
-      const excelRows: Record<string, any>[] = [];
+      const excelRows: Record<string, unknown>[] = [];
       const COL_HEADERS = ['项目名称', '年份', '季度', '总面积', '报价租金', '物业费', '表面租金', '免租期', '净有效租金', '空置率', '空置面积', '业主', '物业', '备注', '提交时间'];
       const groups = new Map<string, typeof uniqueRows>();
       for (const r of uniqueRows) {
@@ -627,7 +726,7 @@ function SubmissionProgressSection({
       for (const [g, groupRows] of groups) {
         if (groups.size > 1) {
           const label = GRADE_LABELS[g] ?? g;
-          const sepRow: Record<string, any> = { 项目名称: `━━ ${label} ━━` };
+          const sepRow: Record<string, unknown> = { 项目名称: `━━ ${label} ━━` };
           for (const col of COL_HEADERS) if (col !== '项目名称') sepRow[col] = null;
           excelRows.push(sepRow);
         }
@@ -638,7 +737,7 @@ function SubmissionProgressSection({
             物业费: r.management_fee, 表面租金: r.face_rent, 免租期: r.rent_free_period,
             净有效租金: r.net_effective_rent, 空置率: r.vacancy_rate, 空置面积: r.vacant_area,
             业主: r.owner, 物业: r.property_management, 备注: r.notes,
-            提交时间: new Date(r.created_at).toLocaleString("zh-CN", { hour12: false }),
+            提交时间: formatBeijingTime(r.created_at),
           });
         }
       }
@@ -647,9 +746,9 @@ function SubmissionProgressSection({
       const wb = createWorkbook();
       addRecords(wb, '填报数据', excelRows);
       const [file, { default: saveAs }] = await Promise.all([workbookBlob(wb), import('file-saver')]);
-      const firstTs = new Date(session.timestamps[session.timestamps.length - 1]);
-      const dateNum = `${firstTs.getFullYear()}${String(firstTs.getMonth() + 1).padStart(2, '0')}${String(firstTs.getDate()).padStart(2, '0')}`;
-      const timeNum = `${String(firstTs.getHours()).padStart(2, '0')}${String(firstTs.getMinutes()).padStart(2, '0')}`;
+      const firstTs = session.timestamps.at(-1)!;
+      const dateNum = formatBeijingTime(firstTs, { year: 'numeric', month: '2-digit', day: '2-digit' }).replace(/\D/g, '');
+      const timeNum = formatBeijingTime(firstTs, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).replace(/\D/g, '');
       const gradeSummary = describeUploadGrades(session.buildingIds, dicts.building_grades);
       const gradePart = gradeSummary ? `_${gradeSummary}` : '';
       const safeUserName = userName.replace(/[\/\\:*?"<>|]/g, "_");
@@ -661,7 +760,7 @@ function SubmissionProgressSection({
         export_type: 'quarterly_submission_session', record_count: uniqueRows.length, file_name: filename,
         subject_user_id: userId, subject_user_name: userName, year, quarter, session_index: session.session_index, target_name: filename,
       });
-    } catch (error) { if (request === sessionRequest.current) alert(`下载失败：${error instanceof Error ? error.message : '未知错误'}`); }
+    } catch { if (request === sessionRequest.current) setExpandedError('下载失败，请核对网络后重试。'); }
     finally { setDownloading(false); }
   }
 
@@ -681,16 +780,27 @@ function SubmissionProgressSection({
     (!owner || (owner === 'none' ? !row.owners.length : row.owners.includes(owner))) &&
     (!kw || [row.name, row.submarket, ...row.owners.map(id => people.data?.[id] ?? '')].join(' ').toLowerCase().includes(kw)),
   );
-  const incompleteOwners = stats.filter(s => s.completed < s.total);
+  const scoped = visible.map(row => ({
+    ...row, owners: row.owners.filter(id => (!owner || id === owner)
+      && (!kw || [row.name, row.submarket, people.data?.[id]].join(' ').toLowerCase().includes(kw))),
+  }));
+  const visibleStats = ownerProgress(scoped).map(s => ({ ...s, name: people.data?.[s.id] || '未署名' }))
+    .sort((a, b) => (b.total - b.completed) - (a.total - a.completed) || a.name.localeCompare(b.name, 'zh-CN'));
+  const incompleteOwners = status === 'submitted' ? [] : visibleStats.filter(s => s.completed < s.total);
+  const dictionariesReady = !!drafts.data && !!people.data && (kind === 'future' || buildingNamesReady);
+  const canCopy = dictionariesReady && incompleteOwners.every(s => s.name !== '未署名' && s.name !== s.id)
+    && scoped.every(row => !row.owners.some(id => !row.done?.has(id)) || (row.name?.trim() && row.name !== '—'));
   const selectClass = 'min-h-10 min-w-0 rounded-lg border border-slate-300 bg-[var(--cd-color-surface)] px-2.5 text-sm';
   const codes = Object.keys(statuses) as Status[];
-  const reset = () => { setStatus(''); setGrade(''); setOwner(''); setMarket(''); setKeyword(''); };
+  const reset = () => navigate(clearFilters);
 
   const submittedCount = rows.filter(row => row.done).length;
   const pendingCount = assigned.filter(row => !row.done).length;
   const activeFilters = [grade, market, owner].filter(Boolean).length;
   return (
     <div className={layout.collection}>
+      {preview && <PeriodPreview year={year} quarter={quarter} user={preview} kind={kind}
+        projects={rows} drafts={drafts.data ?? []} close={() => setPreview(undefined)} />}
       <section aria-label="填报进度总览" className={layout.strip}>
         <div className={layout.tabs}>
           {(['regular', 'future'] as const).map(key => (
@@ -699,7 +809,7 @@ function SubmissionProgressSection({
               type="button"
               aria-pressed={key === kind}
 
-              onClick={() => { setKind(key); reset(); setExpandedUser(null); sessionRequest.current++; }}
+              onClick={() => { navigate({ ...clearFilters, kind: key === 'regular' ? null : key }); setExpandedUser(null); sessionRequest.current++; }}
             >
               {key === 'regular' ? '存量楼宇' : '未来供应'} · {progress.data?.[key].projects.length}
             </button>
@@ -711,18 +821,20 @@ function SubmissionProgressSection({
           <span>
             未分配{' '}
             {unassignedCount > 0 ? (
-              <button type="button" onClick={onJumpAssign} className="font-semibold text-teal-800 underline underline-offset-2">
+              <AdminNavigationLink {...assignLink} className="inline-flex min-h-11 min-w-11 items-center justify-center font-semibold text-teal-800 underline underline-offset-2">
                 {unassignedCount}
-              </button>
+                <span className="sr-only">{kind === 'regular' ? '栋存量楼宇，查看未分配项目' : '项未来供应，打开项目分配后请选择未来供应'}</span>
+              </AdminNavigationLink>
             ) : (
               <strong>0</strong>
             )}
           </span>
           <span className="sr-only">已分配 {assigned.length}，记录覆盖率 <strong>{rate}%</strong></span>
         </div>
-            {incompleteOwners.length > 0 && visible.some(r => r.owners.some(id => !r.done?.has(id))) ? (
+            {incompleteOwners.length > 0 ? (
               <button
                 type="button"
+                disabled={!canCopy}
                 onClick={() => void handleCopyReminder()}
                 className={layout.primary}
               >
@@ -731,6 +843,10 @@ function SubmissionProgressSection({
               </button>
             ) : null}
       </section>
+      {incompleteOwners.length > 0 && !canCopy && <p className="mb-2 text-sm text-amber-900">
+        {dictionariesReady ? '名单中有未匹配的姓名或项目名称，请核对后再复制。' : '正在核对人员和项目名称，核对完成后可复制名单。'}
+      </p>}
+      {copyFailed === scopeKey && <p role="alert" className="mb-2 text-sm text-red-800">复制失败，请允许访问剪贴板后重试。</p>}
       {drafts.error ? <ReadError message={drafts.error} retry={drafts.reload} /> : !drafts.data && <span>正在读取草稿…</span>}
       <div className={layout.split}>
         <section className={layout.paper} aria-label="项目进度">
@@ -740,7 +856,7 @@ function SubmissionProgressSection({
               aria-label="搜索项目"
               placeholder="搜索楼宇、商圈或负责人"
               value={keyword}
-              onChange={e => setKeyword(e.target.value)}
+              onChange={e => navigate({ q: e.target.value }, true)}
               className="min-w-0 flex-1 bg-transparent py-2"
             />
             <button type="button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>
@@ -748,19 +864,19 @@ function SubmissionProgressSection({
             </button>
             <div className={layout.tabs}>
               {([['','全部'],['pending','待交'],['submitted','已交'],['unassigned','未分配']] as const).map(([value,label]) =>
-                <button type="button" key={value} aria-pressed={status === value} onClick={() => setStatus(value)}>{label}</button>)}
+                <button type="button" key={value} aria-pressed={status === value} onClick={() => navigate({ filter: value })}>{label}</button>)}
             </div>
           </div>
           <div hidden={!filtersOpen} className={layout.filters}>
-            <select aria-label="大类" className={selectClass} value={grade} onChange={e => setGrade(e.target.value)}>
+            <select aria-label="大类" className={selectClass} value={grade} onChange={e => navigate({ grade: e.target.value })}>
               <option value="">全部大类</option>
               {gradeGroups.map(g => <option key={g} value={g}>{gradeLabels[g]}</option>)}
             </select>
-            <select aria-label="商圈" className={selectClass} value={market} onChange={e => setMarket(e.target.value)}>
+            <select aria-label="商圈" className={selectClass} value={market} onChange={e => navigate({ market: e.target.value })}>
               <option value="">全部商圈</option>
               {markets.map(m => <option key={m}>{m}</option>)}
             </select>
-            <select aria-label="负责人" className={selectClass} value={owner} onChange={e => setOwner(e.target.value)}>
+            <select aria-label="负责人" className={selectClass} value={owner} onChange={e => navigate({ userId: e.target.value })}>
               <option value="">全部负责人</option>
               <option value="none">未分配</option>
               {stats.map(s => <option value={s.id} key={s.id}>{s.name}</option>)}
@@ -775,7 +891,7 @@ function SubmissionProgressSection({
                 type="button"
                 aria-pressed={status === code}
 
-                onClick={() => setStatus(status === code ? '' : code)}
+                onClick={() => navigate({ filter: status === code ? null : code })}
               >
                 {statuses[code].label} {rows.filter(row => row.status === code).length}
               </button>
@@ -838,14 +954,14 @@ function SubmissionProgressSection({
 
         <section aria-label="填报人员明细" className={layout.side}>
           <div className="mb-2.5 flex items-center justify-between gap-2">
-            <h3 className="hidden font-semibold text-slate-900 lg:block">负责人进度（{stats.length} 人）</h3>
+            <h3 className="hidden font-semibold text-slate-900 lg:block">负责人进度（{visibleStats.length} 人）</h3>
             <button
               type="button"
               className="flex min-h-10 flex-1 items-center justify-between font-semibold lg:hidden"
               aria-expanded={showPeople}
               onClick={() => setShowPeople(!showPeople)}
             >
-              负责人进度 · {stats.length} 人
+              负责人进度 · {visibleStats.length} 人
               <span className="font-normal text-[#003e7e]">{showPeople ? '收起' : '展开'}</span>
             </button>
           </div>
@@ -855,15 +971,14 @@ function SubmissionProgressSection({
           ) : (
             <div className={showPeople ? '' : 'max-lg:hidden'}>
               <div className={layout.person}><span>负责人</span><span>已交 / 总数</span><span>待交</span></div>
-              {stats.map(s => {
+              {visibleStats.map(s => {
                 const expanded = expandedUser === s.id && expandedKey === progressKey;
                 const remaining = s.total - s.completed;
                 return (
                   <article key={s.id} data-picked={owner === s.id}>
                     <div className={layout.person}>
                       <button type="button" aria-pressed={owner === s.id} onClick={() => {
-                        reset();
-                        if (owner !== s.id) { setOwner(s.id); setShowPeople(false); }
+                        navigate({ userId: owner === s.id ? null : s.id });
                       }}>
                         <MaskedText>{s.name}</MaskedText>
                       </button>
@@ -872,11 +987,12 @@ function SubmissionProgressSection({
                       </span>
                       <strong className={remaining ? layout.amber : ''}>{remaining}</strong>
                     </div>
-                    <div data-expanded={expanded} className={layout.actions}>
-                      {remaining > 0 ? (
+                    <div data-expanded={expanded || !!kw || !!status || !!activeFilters || showPeople} className={layout.actions}>
+                      {remaining > 0 && status !== 'submitted' ? (
                         <button
                           type="button"
                           className="inline-flex min-h-9 items-center gap-1 hover:underline"
+                          disabled={!canCopy}
                           onClick={() => void handleCopyReminder(s.id)}
                         >
                           {copiedKey === s.id ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
@@ -897,6 +1013,7 @@ function SubmissionProgressSection({
                       <button
                         type="button"
                         className="min-h-9 hover:underline"
+                        disabled={!drafts.data}
                         onClick={() => previewUserSubmission({ user_id: s.id, user_name: s.name })}
                       >
                         预览填报页
@@ -926,7 +1043,7 @@ function SubmissionProgressSection({
                   </article>
                 );
               })}
-              {!stats.length && <p className="text-slate-500">尚未分配项目</p>}
+              {!visibleStats.length && <p className="text-slate-500">当前筛选下没有负责人</p>}
             </div>
           )}
         </section>
@@ -949,44 +1066,81 @@ function formatGridDecimal1(value: unknown): string {
   return Number.isFinite(num) ? num.toFixed(1) : '-';
 }
 
+type SubmissionLog = {
+  id: string; user_id: string; user_name?: string; target_name?: string; action_type: string; occurred_at: string;
+  details?: { reason?: string; record_count?: number; count?: number; tab?: string; target_name?: string };
+};
+type SubmissionRecord = MetricRow | SupplySubmission;
+type VersionIdentity = Pick<MetricRow, 'id' | 'building_id'> | Pick<SupplySubmission, 'id' | 'future_supply_id'>;
+
+// The restore RPC orders by created_at, id. Let PostgreSQL keep sub-millisecond precision.
+// Person/source filters only affect the visible rows, never which version is current.
+function useVersionRows<T extends SubmissionRecord>(kind: 'stock' | 'future', year: number, quarter: number, revision: number) {
+  const { query: params, navigate } = useQuarterQuery();
+  const userId = safeUserId(params.get('userId')) || 'all';
+  const adminOnly = params.get('filter') === 'admin';
+  const searchTerm = params.get('q') ?? '';
+  const requestKey = JSON.stringify([kind, year, quarter, userId, adminOnly, revision]);
+  const table = kind === 'stock' ? 'quarterly_submissions' : 'future_supply_submissions';
+  const result = useSubmissionRead(requestKey, async signal => {
+    const base = (from: number) => supabase.from(table).select('*', pageCount(from)).eq('record_year', year).eq('record_quarter', quarter);
+    const rows = await fetchAllSubmissionPages<T>((from, to) => {
+      let query = base(from);
+      if (userId !== 'all') query = query.or(`user_id.eq.${userId},owner_user_id.eq.${userId},actual_operator_id.eq.${userId}`);
+      if (adminOnly) query = query.eq('submission_source', 'admin_override');
+      return query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to).abortSignal(signal);
+    }, signal);
+    const fields = kind === 'stock' ? 'id,building_id' : 'id,future_supply_id';
+    const versions = rows.length && (userId !== 'all' || adminOnly)
+      ? await fetchAllSubmissionPages<VersionIdentity>((from, to) => supabase.from(table)
+        .select(fields, pageCount(from)).eq('record_year', year).eq('record_quarter', quarter)
+        .order('created_at', { ascending: false }).order('id', { ascending: false })
+        .range(from, to).abortSignal(signal), signal) : rows;
+    const latest = new Map<string, string>();
+    const known = new Set<string>();
+    for (const row of versions) {
+      const project = 'building_id' in row ? row.building_id : row.future_supply_id;
+      if (project && !latest.has(project)) latest.set(project, String(row.id));
+      known.add(String(row.id));
+    }
+    if (rows.some(row => !known.has(String(row.id)))) throw new Error('提交记录发生变化，请重新读取当前版本。');
+    return { rows, latestIds: new Set(latest.values()) };
+  });
+  const rows = React.useMemo(() => result.data?.rows ?? [], [result.data]);
+  const latestIds = React.useMemo(() => result.data?.latestIds ?? new Set<string>(), [result.data]);
+  return {
+    rows, latestIds, userId, adminOnly, searchTerm, requestKey, result, loading: result.loading,
+    setSearchTerm: (q: string) => navigate({ q }, true),
+    setUserId: (id: string) => navigate({ userId: id === 'all' ? null : id }),
+    setAdminOnly: (checked: boolean) => navigate({ filter: checked ? 'admin' : null }),
+    showLog: params.get('log') === '1', toggleLog: () => navigate({ log: params.get('log') === '1' ? null : '1' }),
+  };
+}
+
 function SubmissionDataSection({
   dicts,
   period,
   onRestored,
+  revision,
 }: {
+  revision: number;
   dicts: DictBundle;
   period: ReturnType<typeof useSubmissionPeriod>;
   onRestored?: () => void;
 }) {
   const { year, quarter, configured } = period;
   const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
-  const [userId, setUserId] = React.useState("all");
-  const [adminOnly, setAdminOnly] = React.useState(false);
-  const [searchTerm, setSearchTerm] = React.useState("");
-  const [showLog, setShowLog] = React.useState(false);
+  const { userId, setUserId, adminOnly, setAdminOnly, searchTerm, setSearchTerm, showLog, toggleLog,
+    requestKey, result, rows, loading, latestIds } = useVersionRows<MetricRow>('stock', year, quarter, revision);
   const [restoreTarget, setRestoreTarget] = React.useState<MetricRow | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
-  const requestKey = `${year}:Q${quarter}:${userId}:${adminOnly}`;
-  const result = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<MetricRow>((from, to) => {
-    let query = supabase.from('quarterly_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter).order('created_at', { ascending: false }).order('id');
-    if (userId !== 'all') query = query.or(`user_id.eq.${userId},owner_user_id.eq.${userId},actual_operator_id.eq.${userId}`);
-    if (adminOnly) query = query.eq('submission_source', 'admin_override');
-    return query.range(from, to);
-  }));
-  const rows = React.useMemo(() => result.data ?? [], [result.data]);
-  const loading = result.loading;
   useDraftEntry('quarterlyRestore', target => {
     if (!isOpenPeriod || loading || restoreTarget || target.parts[2] !== 'stock') return false;
-    const row = rows.find(item => formDraft('quarterlyRestore', year, quarter, 'stock', item.building_id).draftId === target.draft_id);
+    const row = rows.find(item => !latestIds.has(String(item.id)) && formDraft('quarterlyRestore', year, quarter, 'stock', item.building_id).draftId === target.draft_id);
     if (!row) return false;
     setRestoreTarget(row);
     return true;
   });
-  const unfiltered = userId === 'all' && !adminOnly;
-  const latestIds = React.useMemo(
-    () => (unfiltered ? computeLatestRowIds(rows, 'stock') : new Set<string>()),
-    [rows, unfiltered],
-  );
   const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredRows = React.useMemo(() => {
     if (!normalizedSearch) return rows;
@@ -1002,16 +1156,16 @@ function SubmissionDataSection({
     });
   }, [rows, normalizedSearch, dicts.buildings, dicts.user_roles]);
   const periodObj = React.useMemo(() => ({ year, quarter }), [year, quarter]);
-  const logs = useSubmissionRead(requestKey, () => fetchAllSubmissionPages<any>((from, to) => {
-    let query = supabase.from('audit_logs').select('*').eq('action_type', adminOnly ? 'ADMIN_QUARTERLY_OVERRIDE' : 'SUBMIT_QUARTERLY_DATA').eq('details->>year', String(year)).eq('details->>quarter', String(quarter)).order('occurred_at', { ascending: false }).order('id');
-    if (adminOnly) query = query.eq('target_table', 'quarterly_submissions');
-    if (userId !== 'all') {
-      query = adminOnly
-        ? query.or(`user_id.eq.${userId},details->>owner_user_id.eq.${userId}`)
-        : query.eq('user_id', userId);
-    }
-    return query.range(from, to);
-  }), showLog);
+  const logs = useSubmissionRead(requestKey, signal => fetchAllSubmissionPages<SubmissionLog>((from, to) => {
+    let query = supabase.from('audit_logs').select('*', pageCount(from))
+      .eq('details->>year', String(year)).eq('details->>quarter', String(quarter))
+      .order('occurred_at', { ascending: false }).order('id');
+    query = adminOnly
+      ? query.eq('action_type', 'ADMIN_QUARTERLY_OVERRIDE').eq('target_table', 'quarterly_submissions')
+      : query.or('action_type.eq.SUBMIT_QUARTERLY_DATA,and(action_type.eq.ADMIN_QUARTERLY_OVERRIDE,target_table.eq.quarterly_submissions)');
+    if (userId !== 'all') query = query.or(`user_id.eq.${userId},details->>owner_user_id.eq.${userId}`);
+    return query.range(from, to).abortSignal(signal);
+  }, signal), showLog);
   const logRows = logs.data || [];
   const logLoading = logs.loading;
 
@@ -1068,7 +1222,7 @@ function SubmissionDataSection({
   }, [dicts.user_roles]);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto">
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
         <input
           type="search"
@@ -1080,7 +1234,7 @@ function SubmissionDataSection({
         />
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium text-zinc-500">用户</span>
-          <select value={userId} onChange={(e) => setUserId(e.target.value)} className={`${compactSelectClassName} min-w-[120px]`}>
+          <select aria-label="按用户筛选" value={userId} onChange={(e) => setUserId(e.target.value)} className={`${compactSelectClassName} min-w-[120px]`}>
             <option value="all">全部用户</option>
             {userOptions.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
@@ -1094,7 +1248,7 @@ function SubmissionDataSection({
         </span>
         <button
           type="button"
-          onClick={() => setShowLog(value => !value)}
+          onClick={toggleLog}
           className={`rounded-lg border px-3 py-1.5 text-xs transition ${showLog ? "border-zinc-400 bg-zinc-100 text-zinc-700" : "border-zinc-300 text-zinc-600 hover:bg-zinc-50"}`}
         >
           {showLog ? "收起操作日志" : "操作日志"}
@@ -1109,7 +1263,7 @@ function SubmissionDataSection({
 
       {result.error && <ReadError message={result.error} retry={result.reload} />}
 
-      <div className={`${styles.readingSurface} flex min-h-[420px] flex-1 flex-col overflow-hidden`}>
+      <div className={`${styles.readingSurface} flex min-h-[480px] flex-1 flex-col overflow-hidden`}>
         <SubmissionRecords
           dicts={dicts}
           columns={dataColumns}
@@ -1134,7 +1288,7 @@ function SubmissionDataSection({
           resolveUserName={row => row.actual_operator_name || dicts.user_roles?.[row.actual_operator_id ?? ''] || row.user_name || ''}
           onRestored={name => {
             setRestoreNotice(`已将「${name}」恢复至所选历史版本并生成最新记录。`);
-            result.reload();
+            setRestoreTarget(null);
             onRestored?.();
           }}
         />
@@ -1165,10 +1319,10 @@ function SubmissionDataSection({
                 <tbody className="divide-y divide-zinc-100">
                   {logRows.map((r, i) => {
                     const payload = r.details || {};
-                    const summary = adminOnly ? '管理员修改 · ' + (payload.reason || '未填写原因') : `提交 ${payload.record_count ?? payload.count ?? '-'} 项 · ${payload.tab ?? '-'}`;
+                    const summary = r.action_type === 'ADMIN_QUARTERLY_OVERRIDE' ? '管理员修改 · ' + (payload.reason || '未填写原因') : `提交 ${payload.record_count ?? payload.count ?? '-'} 项 · ${payload.tab ?? '-'}`;
                     return (
                       <tr key={r.id || i} className="hover:bg-zinc-50">
-                        <td className="px-3 py-1.5 text-zinc-500">{new Date(r.occurred_at).toLocaleString("zh-CN", { hour12: false })}</td>
+                        <td className="px-3 py-1.5 text-zinc-500">{formatBeijingTime(r.occurred_at)}</td>
                         <td className="px-3 py-1.5">{dicts.user_roles?.[r.user_id] || r.user_name || r.user_id || "-"}</td>
                         <td className="px-3 py-1.5">{r.target_name || payload.target_name || "批次事件"}</td>
                         <td className="px-3 py-1.5 text-zinc-500">{summary}</td>
@@ -1189,35 +1343,26 @@ function FutureSupplySubmissionsSection({
   dicts,
   period,
   onRestored,
+  revision,
 }: {
+  revision: number;
   dicts: DictBundle;
   period: ReturnType<typeof useSubmissionPeriod>;
   onRestored?: () => void;
 }) {
   const { year, quarter, configured } = period;
   const isOpenPeriod = Boolean(configured.data && configured.data.year === year && configured.data.quarter === quarter);
-  const [adminOnly, setAdminOnly] = React.useState(false);
-  const [searchTerm, setSearchTerm] = React.useState('');
+  const { userId, setUserId, adminOnly, setAdminOnly, searchTerm, setSearchTerm,
+    result, rows, loading, latestIds } = useVersionRows<SupplySubmission>('future', year, quarter, revision);
   const [restoreTarget, setRestoreTarget] = React.useState<SupplySubmission | null>(null);
   const [restoreNotice, setRestoreNotice] = React.useState('');
-  const result = useSubmissionRead(`${year}:Q${quarter}:${adminOnly}`, () => fetchAllSubmissionPages<SupplySubmission>((from, to) => {
-    let query = supabase.from('future_supply_submissions').select('*').eq('record_year', year).eq('record_quarter', quarter);
-    if (adminOnly) query = query.eq('submission_source', 'admin_override');
-    return query.order('created_at', { ascending: false }).order('id').range(from, to);
-  }));
-  const rows = React.useMemo(() => result.data ?? [], [result.data]);
-  const loading = result.loading;
   useDraftEntry('quarterlyRestore', target => {
     if (!isOpenPeriod || loading || restoreTarget || target.parts[2] !== 'future') return false;
-    const row = rows.find(item => formDraft('quarterlyRestore', year, quarter, 'future', item.future_supply_id).draftId === target.draft_id);
+    const row = rows.find(item => !latestIds.has(String(item.id)) && formDraft('quarterlyRestore', year, quarter, 'future', item.future_supply_id).draftId === target.draft_id);
     if (!row) return false;
     setRestoreTarget(row);
     return true;
   });
-  const latestIds = React.useMemo(
-    () => (!adminOnly ? computeLatestRowIds(rows, 'future') : new Set<string>()),
-    [rows, adminOnly],
-  );
   const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredRows = React.useMemo(() => {
     if (!normalizedSearch) return rows;
@@ -1279,7 +1424,7 @@ function FutureSupplySubmissionsSection({
   ], [dicts, year, quarter, latestIds, isOpenPeriod]);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto">
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-3">
         <input
           type="search"
@@ -1289,6 +1434,11 @@ function FutureSupplySubmissionsSection({
           aria-label="搜索未来供应记录"
           className={`${compactSelectClassName} w-52 sm:w-60`}
         />
+        <select aria-label="按用户筛选" value={userId} onChange={e => setUserId(e.target.value)} className={compactSelectClassName}>
+          <option value="all">全部用户</option>
+          {Object.entries(dicts.user_roles ?? {}).sort(([, a], [, b]) => a.localeCompare(b, 'zh-CN'))
+            .map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+        </select>
         <label className="flex min-h-9 items-center gap-2 text-sm text-slate-800">
           <input type="checkbox" checked={adminOnly} onChange={event => setAdminOnly(event.target.checked)} />
           仅看管理员改过的记录
@@ -1303,7 +1453,7 @@ function FutureSupplySubmissionsSection({
         </div>
       ) : null}
       {result.error && <ReadError message={result.error} retry={result.reload} />}
-      <div className={`${styles.readingSurface} flex min-h-[420px] flex-1 flex-col overflow-hidden`}>
+      <div className={`${styles.readingSurface} flex min-h-[480px] flex-1 flex-col overflow-hidden`}>
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#003e7e] border-t-transparent" />
@@ -1334,7 +1484,7 @@ function FutureSupplySubmissionsSection({
           resolveUserName={row => row.actual_operator_name || dicts.user_roles?.[row.actual_operator_id ?? ''] || row.user_name || ''}
           onRestored={name => {
             setRestoreNotice(`已将「${name}」恢复至所选历史版本并生成最新记录。`);
-            result.reload();
+            setRestoreTarget(null);
             onRestored?.();
           }}
         />
@@ -1353,72 +1503,61 @@ const tabs = [
 ] as const;
 type MainTabKey = typeof tabs[number]['key'];
 
-function readLocationTab(): { tab: MainTabKey; openSort: boolean } {
-  const key = new URLSearchParams(window.location.search).get('tab');
-  if (key === 'sort') return { tab: 'overview', openSort: true };
-  const found = tabs.find(t => t.key === key)?.key ?? 'overview';
-  return { tab: found, openSort: false };
-}
-
-function currentTab(): MainTabKey {
-  return readLocationTab().tab;
-}
-
-function subscribeTab(listener: () => void) {
-  window.addEventListener('popstate', listener);
-  window.addEventListener('submission-tab', listener);
-  return () => {
-    window.removeEventListener('popstate', listener);
-    window.removeEventListener('submission-tab', listener);
+function useSelectedQuarter() {
+  const base = useSubmissionPeriod();
+  const { requestNavigation } = useAdminEditProtection();
+  const { query, navigate } = useQuarterQuery();
+  const key = /^(20\d{2}|2100)Q([1-4])$/i.exec(query.get('quarter') ?? '');
+  const selected = key ? { year: Number(key[1]), quarter: Number(key[2]) }
+    : readEditPeriod(query, true) ?? readEditPeriod(query);
+  const { year, quarter } = selected ?? base.configured.data ?? getShanghaiCalendarParts();
+  function setPeriod(nextYear: number, nextQuarter: number) {
+    navigate({ section: 'submissions', quarter: nextYear + 'Q' + nextQuarter,
+      year: null, returnYear: null, returnQuarter: null,
+      ...(query.get('tab') === 'assign' && { ownerId: null, kind: null }) });
+  }
+  return {
+    ...base, year, quarter, ready: !!selected || !base.configured.loading,
+    setYear: (value: number) => { void requestNavigation(() => setPeriod(value, quarter)); },
+    setQuarter: (value: number) => { void requestNavigation(() => setPeriod(year, value)); },
+    setPeriod,
   };
+}
+
+const clearFilters = { q: null, grade: null, market: null, userId: null, filter: null };
+function safeUserId(value: string | null) {
+  return value && /^[a-zA-Z0-9_-]{1,100}$/.test(value) ? value : '';
 }
 
 export function SubmissionManager() {
   const actorId = useAdminOperator()?.userId;
-  const period = useSubmissionPeriod();
-  const subTab = React.useSyncExternalStore(subscribeTab, currentTab, () => 'overview' as const);
+  const period = useSelectedQuarter();
+  const reportRef = React.useRef<Report | null>(null);
+  const [loadUsers] = React.useState(createDirectoryReader);
+  const { query, href, navigate } = useQuarterQuery();
+  const { requestNavigation } = useAdminEditProtection();
+  const subTab = tabs.find(t => t.key === query.get('tab'))?.key ?? 'overview';
   useDocumentTitle(resolveAdminTitleSegments({ section: 'submissions', submissionTab: subTab }));
-  const [sortOpen, setSortOpen] = React.useState(() => (typeof window !== 'undefined' ? readLocationTab().openSort : false));
+  const unassigned = query.get('filter') === 'unassigned';
+  const sortOpen = query.get('tab') === 'sort' || query.get('sort') === '1';
   const [unassignedCount, setUnassignedCount] = React.useState(0);
   const [importNonce, setImportNonce] = React.useState(0);
-
-  React.useEffect(() => {
-    const syncSort = () => {
-      if (new URLSearchParams(window.location.search).get('tab') === 'sort') {
-        setSortOpen(true);
-      }
-    };
-    window.addEventListener('popstate', syncSort);
-    return () => window.removeEventListener('popstate', syncSort);
-  }, []);
-
-  const navigateTab = React.useCallback((key: MainTabKey) => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') === key) return;
-    url.searchParams.set('tab', key);
-    window.history.pushState(null, '', url);
-    window.dispatchEvent(new Event('submission-tab'));
-  }, []);
-
-  const closeSortDialog = React.useCallback(() => {
-    if (document.querySelector('[data-sort-dirty]') && !window.confirm('排序尚未确认保存，确定离开？')) return;
-    setSortOpen(false);
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') === 'sort') {
-      url.searchParams.set('tab', 'overview');
-      window.history.replaceState(null, '', url);
-      window.dispatchEvent(new Event('submission-tab'));
-    }
-  }, []);
-
+  const [reviewNonce, setReviewNonce] = React.useState(0);
+  const tabChanges = (tab: MainTabKey) => ({
+    section: 'submissions', tab, view: null, kind: null, ownerId: null, log: null, sort: null, ...clearFilters,
+  });
+  const assignmentChanges = { ...tabChanges('assign'), filter: query.get('kind') === 'future' ? null : 'unassigned' };
+  function closeSortDialog() {
+    void requestNavigation(() => navigate({ tab: subTab, sort: null }, true));
+  }
   const historical = closedPeriod(period, period.assignmentPeriod);
   const needsNames = subTab === 'overview' || subTab === 'review' || (subTab === 'assign' && historical);
-  const people = useSubmissionRead('submission-people', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('user_roles').select('user_id, chinese_name, full_name, is_offboarded').order('user_id').range(from, to).abortSignal(signal), signal);
+  const people = useSubmissionRead('submission-people', async () => {
+    const data = await loadUsers();
     return Object.fromEntries(data.map(row => [row.user_id, formatUserDisplayName(row, row.user_id)])) as Record<string, string>;
   }, needsNames);
   const buildingNames = useSubmissionRead<DictBundle>('submission-buildings', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('buildings').select('id, name, grade, submarket, sort_order').order('id').range(from, to).abortSignal(signal), signal);
+    const { data } = await submissionPageResult((from, to) => supabase.from('buildings').select('id, name, grade, submarket, sort_order', pageCount(from)).order('id').range(from, to).abortSignal(signal), signal);
     const names: Record<string, string> = {};
     const grades: Record<string, string> = {};
     const submarkets: Record<string, string> = {};
@@ -1432,7 +1571,7 @@ export function SubmissionManager() {
     return { buildings: names, building_grades: grades, building_submarkets: submarkets, building_sort_orders: sortOrders };
   }, needsNames);
   const futureNames = useSubmissionRead('submission-future-names', async signal => {
-    const { data } = await submissionPageResult((from, to) => supabase.from('future_supplies').select('id, name').order('id').range(from, to).abortSignal(signal), signal);
+    const { data } = await submissionPageResult((from, to) => supabase.from('future_supplies').select('id, name', pageCount(from)).order('id').range(from, to).abortSignal(signal), signal);
     return Object.fromEntries(data.map(row => [row.id, row.name])) as Record<string, string>;
   }, subTab === 'review');
   const dicts = React.useMemo<DictBundle>(() => {
@@ -1443,22 +1582,25 @@ export function SubmissionManager() {
   }, [buildingNames.data, people.data, futureNames.data]);
 
   return (
-    <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto`}>
+    <div className={`${styles.workspace} flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto max-md:[&_:is(button,a,summary,select)]:min-h-11! max-md:[&_:is(button,a)]:min-w-11!`}>
       {subTab !== 'backfill' && <QuarterBar
         actorId={actorId}
+        reportRef={reportRef}
+        loadUsers={loadUsers}
         period={period}
-        onOpenSort={() => setSortOpen(true)}
+        onOpenSort={() => { void requestNavigation(() => navigate({ section: 'submissions', tab: subTab, sort: '1' })); }}
         onImported={() => setImportNonce(n => n + 1)}
       />}
       <div role="tablist" aria-label="填报管理" className="grid shrink-0 grid-cols-4 border-b border-slate-200 bg-[var(--cd-color-surface)] px-1 sm:flex sm:gap-4 sm:px-5">
         {tabs.map(t => (
-          <button
-            type="button"
+          <AdminNavigationLink
+            href={subTab === t.key ? href({ section: 'submissions', tab: t.key }) : href(tabChanges(t.key))}
+            selected={subTab === t.key}
+            navigate={() => navigate(tabChanges(t.key))}
             role="tab"
             key={t.key}
             aria-selected={subTab === t.key}
             className="inline-flex min-h-11 items-center justify-center gap-1.5 border-b-2 border-transparent text-sm text-slate-600 transition-colors hover:text-[#003e7e] aria-selected:border-[var(--cd-color-brand)] aria-selected:font-semibold aria-selected:text-[var(--cd-color-brand)] sm:px-4"
-            onClick={() => navigateTab(t.key)}
           >
             <span>{t.label}</span>
             {t.key === 'assign' && unassignedCount > 0 ? (
@@ -1466,7 +1608,7 @@ export function SubmissionManager() {
                 {unassignedCount}
               </span>
             ) : null}
-          </button>
+          </AdminNavigationLink>
         ))}
       </div>
 
@@ -1477,6 +1619,8 @@ export function SubmissionManager() {
           : <ReadError message="无法确认当前填报季度，请先核对季度配置。" retry={period.configured.reload} />)}
         {needsNames && buildingNames.error && <ReadError message={buildingNames.error} retry={buildingNames.reload} />}
         {needsNames && futureNames.error && <ReadError message={futureNames.error} retry={futureNames.reload} />}
+        {(subTab === 'overview' || subTab === 'assign') && period.ready &&
+          <QuarterOverview quarterKey={period.year + 'Q' + period.quarter} revision={String(importNonce)} />}
         {subTab === 'overview' && (
           <SubmissionProgressSection
             key={`${period.year}:${period.quarter}:${importNonce}`}
@@ -1484,7 +1628,7 @@ export function SubmissionManager() {
             period={period}
             people={people}
             buildingNamesReady={Boolean(buildingNames.data)}
-            onJumpAssign={() => navigateTab('assign')}
+            assignLink={{ href: href(assignmentChanges), navigate: () => navigate(assignmentChanges) }}
             onUnassignedCount={setUnassignedCount}
           />
         )}
@@ -1492,20 +1636,33 @@ export function SubmissionManager() {
           <React.Fragment key={`review-${importNonce}`}>
             {people.error && <ReadError message={people.error} retry={people.reload} />}
             <QuarterlyReportPanel
+              reportRef={reportRef}
+              loadUsers={loadUsers}
               period={period}
               hideExportButton
-              history={<SubmissionDataSection dicts={dicts} period={period} onRestored={() => setImportNonce(n => n + 1)} />}
-              future={<FutureSupplySubmissionsSection dicts={dicts} period={period} onRestored={() => setImportNonce(n => n + 1)} />}
+              revision={reviewNonce}
+              onRefresh={() => setReviewNonce(n => n + 1)}
+              history={<SubmissionDataSection dicts={dicts} period={period} revision={reviewNonce} onRestored={() => setReviewNonce(n => n + 1)} />}
+              future={<FutureSupplySubmissionsSection dicts={dicts} period={period} revision={reviewNonce} onRestored={() => setReviewNonce(n => n + 1)} />}
             />
           </React.Fragment>
         )}
         {subTab === 'assign' && period.ready && !period.configured.loading && (
-          <ProjectAssignmentWorkbench
-            year={period.year}
-            quarter={period.quarter}
-            activePeriod={period.assignmentPeriod}
-            historicalNames={people.data}
-          />
+          <>
+            {unassigned && (
+              <AdminNavigationLink href={href({ filter: null })} navigate={() => navigate({ filter: null })}
+                className="inline-flex min-h-11 items-center self-start text-sm font-semibold text-[var(--cd-color-brand)] underline">
+                清除未分配筛选
+              </AdminNavigationLink>
+            )}
+            <ProjectAssignmentWorkbench
+              key={`${period.year}Q${period.quarter}:${unassigned}`}
+              year={period.year}
+              quarter={period.quarter}
+              activePeriod={period.assignmentPeriod}
+              historicalNames={people.data}
+            />
+          </>
         )}
       </div>
 
@@ -1517,7 +1674,7 @@ export function SubmissionManager() {
         size="xl"
       >
         <div className="max-h-[70vh] overflow-y-auto pr-1">
-          <BuildingSortManager />
+          <BuildingSortManager onSaved={() => { buildingNames.reload(); setReviewNonce(n => n + 1); }} />
         </div>
       </Dialog>
     </div>

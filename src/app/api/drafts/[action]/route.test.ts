@@ -44,6 +44,8 @@ it('rejects cross-site writes, anonymous requests, simulation, oversized streams
   expect((await post('save',input,{origin:'https://other.invalid'})).status).toBe(403);
   expect((await post('save',input,{authorization:''})).status).toBe(401);
   expect((await post('save',input,{'x-colliers-impersonate-user':'demo'})).status).toBe(403);
+  expect((await post('get',identity,{'x-colliers-impersonate-session':'demo'})).status).toBe(403);
+  expect((await post('save',input,{'x-colliers-impersonate-session':''})).status).toBe(403);
   expect((await post('save',{...input,patch:{message:'字'.repeat(DRAFT_BODY_LIMIT/3+1)}})).status).toBe(413);
   expect((await post('save',{...input,as_admin:true})).status).toBe(400);
   expect((await post('save',{...input,expected_version:-1})).status).toBe(400);

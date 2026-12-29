@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { ShareReadOnlyContext } from '@/src/contexts/ShareReadOnlyContext';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { draftIdentity } from '@/src/lib/drafts/identity';
 import type { DraftModule } from '@/src/lib/drafts/registry';
@@ -13,8 +14,11 @@ type Options = { enabled: boolean; module: DraftModule; draftId: string; organiz
 
 export function useDraftOwner(enabled: boolean) {
   const { session, status } = useAppSession() ?? {};
+  // Never open another user's local queue, including during a read-only
+  // transition while the last real session may still be in React context.
+  const readOnly = useContext(ShareReadOnlyContext);
   const realId = session?.session?.user?.id;
-  return enabled && status === 'authenticated' && typeof realId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(realId) && realId === session?.user?.id
+  return enabled && !readOnly && status === 'authenticated' && typeof realId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(realId) && realId === session?.user?.id
     && !getImpersonationTargetUserId() ? realId : null;
 }
 

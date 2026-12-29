@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
+import { hasImpersonationHeaders, IMPERSONATION_SESSION_HEADER } from '@/src/services/impersonationHeaders';
+import { parseUserRole } from '@/src/types/auth';
+import { projectionDenial } from './impersonationGuard';
 import { canReadBusiness } from '../permissions/businessRead';
 
 export const IMPERSONATION_REQUEST_HEADER = 'x-colliers-impersonate-user';
@@ -10,6 +13,7 @@ export type EffectiveRequestIdentity = {
   effectiveUserId: string;
   effectiveRole: string;
   isImpersonating: boolean;
+  impersonationSessionId?: string;
   targetEmail: string | null;
   targetDisplayName: string | null;
 };
@@ -27,9 +31,7 @@ export async function resolveEffectiveRequestIdentity(
   client: SupabaseClient,
   purpose: 'identity' | 'business-read' | 'complete-password-change' = 'identity',
 ): Promise<IdentityResult> {
-  const accessToken = (request.headers.get('authorization') ?? '')
-    .replace(/^Bearer\s+/i, '')
-    .trim();
+  const accessToken = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!accessToken) {
     return { response: NextResponse.json({ error: '未提供认证 Token' }, { status: 401 }) };
   }
@@ -46,7 +48,7 @@ export async function resolveEffectiveRequestIdentity(
   }
 
   const isPasswordChange = purpose === 'complete-password-change';
-  if (isPasswordChange && request.headers.has(IMPERSONATION_REQUEST_HEADER)) {
+  if (isPasswordChange && hasImpersonationHeaders(request.headers)) {
     return {
       response: NextResponse.json(
         { error: '用户模拟状态无效，请退出模拟后重试' },
@@ -67,7 +69,7 @@ export async function resolveEffectiveRequestIdentity(
     return { response: NextResponse.json({ error: '权限校验失败' }, { status: 500 }) };
   }
 
-  if (!callerProfile || callerProfile.is_offboarded === true || callerProfile.session_id === null
+  if (!callerProfile || callerProfile.is_offboarded === true || !callerProfile.session_id
     || (caller.banned_until && Date.parse(caller.banned_until) > Date.now())) {
     return { response: NextResponse.json({ error: '账号已停用或登录状态失效' }, { status: 403 }) };
   }
@@ -82,7 +84,10 @@ export async function resolveEffectiveRequestIdentity(
   const callerRole = normalizedRole(callerProfile?.role);
   const targetUserId = request.headers.get(IMPERSONATION_REQUEST_HEADER)?.trim() || null;
 
-  if (!targetUserId) {
+  if (!parseUserRole(callerRole)) {
+    return { response: NextResponse.json({ error: '账号角色无效' }, { status: 403 }) };
+  }
+  if (!hasImpersonationHeaders(request.headers)) {
     return authorized({
       caller,
       callerRole,
@@ -96,7 +101,9 @@ export async function resolveEffectiveRequestIdentity(
 
   // Only a real admin session may project another user's authorization context.
   // If a stale or forged header appears on any non-admin session, fail closed.
-  if (callerRole !== 'admin' || !/^[A-Za-z0-9_-]{1,100}$/.test(targetUserId)) {
+  const sid = request.headers.get(IMPERSONATION_SESSION_HEADER);
+  if (callerRole !== 'admin' || !sid || !targetUserId || !/^[A-Za-z0-9_-]{1,100}$/.test(targetUserId)
+    || targetUserId.toLowerCase() === caller.id.toLowerCase()) {
     return {
       response: NextResponse.json(
         { error: '用户模拟状态无效，请退出模拟后重试' },
@@ -104,6 +111,9 @@ export async function resolveEffectiveRequestIdentity(
       ),
     };
   }
+
+  const denial = await projectionDenial(request);
+  if (denial) return { response: denial };
 
   const { data: targetProfile, error: targetError } = await client
     .from('user_roles')
@@ -114,7 +124,7 @@ export async function resolveEffectiveRequestIdentity(
   if (targetError) {
     return { response: NextResponse.json({ error: '模拟用户权限校验失败' }, { status: 500 }) };
   }
-  if (!targetProfile?.user_id || targetProfile.is_offboarded) {
+  if (targetProfile?.user_id !== targetUserId || targetProfile.is_offboarded || !parseUserRole(targetProfile.role)) {
     return {
       response: NextResponse.json(
         { error: '被模拟用户不存在或已被删除，请结束模拟' },
@@ -136,13 +146,15 @@ export async function resolveEffectiveRequestIdentity(
     effectiveUserId: targetProfile.user_id,
     effectiveRole,
     isImpersonating: true,
+    impersonationSessionId: sid,
     targetEmail: typeof targetProfile.email === 'string' ? targetProfile.email : null,
     targetDisplayName: displayName,
   });
 }
 
 export function denyImpersonatedMutation(identity: EffectiveRequestIdentity): NextResponse | null {
-  if (!identity.isImpersonating) return null;
+  if (identity.isImpersonating === false && identity.impersonationSessionId === undefined && identity.caller?.id && identity.caller.id === identity.effectiveUserId
+    && parseUserRole(identity.callerRole) && identity.callerRole === identity.effectiveRole) return null;
   return NextResponse.json(
     { error: '用户模拟为只读模式，不能执行写入、删除或管理操作' },
     { status: 403 },

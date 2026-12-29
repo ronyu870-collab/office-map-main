@@ -1,13 +1,15 @@
 'use client';
 import { useDraftEntry } from '@/src/hooks/useDraftTarget';
-import { Checklist, EditLink, PublishQuarter } from './ReviewWorkspace';
+import { AdminNavigationLink } from '../AdminSidebar';
+import { Checklist, EditLink, PublishQuarter, QuarterOverview, useQuarterQuery } from './ReviewWorkspace';
 import styles from './market.module.css';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { usePermissionContext, useSystemConfig } from '@/src/lib/system-config/client';
 import * as React from 'react';
 import { Button } from '@/src/components/ui';
+import { businessError } from '@/src/components/ui/businessError';
 import { useSubmissionRead, type useSubmissionPeriod } from '../useSubmissionRead';
-import { loadReport } from './data';
+import { loadReport, type createDirectoryReader } from './data';
 import { exportUnifiedQuarterlyWorkbook } from './exportQuarterlyWorkbook';
 import { QuarterlyExcelActions } from './QuarterlyExcelActions';
 import type { QuarterlyExportScope } from './workbook';
@@ -31,7 +33,12 @@ function DeltaChip({ value, formatted }: { value: number | null; formatted: stri
 
 export function MarketDashboard({ report }: { report: Report }) {
   const [open, setOpen] = React.useState('');
-  const [grade, setGrade] = React.useState('');
+  const { query, navigate } = useQuarterQuery();
+  const grade = report.markets.find(group => group.key === query.get('grade'))?.key ?? '';
+  const setGrade = (key: string) => {
+    if (key !== grade) navigate({ grade: key || null });
+    setOpen('');
+  };
   const rows = React.useMemo(() => {
     const group = report.markets.find(g => g.key === grade);
     if (group) return group.rows;
@@ -54,10 +61,10 @@ export function MarketDashboard({ report }: { report: Report }) {
       <div className={styles.tools}>
         <h3>北京办公市场</h3>
         <div className={styles.tabs}>
-          <button type="button" aria-pressed={!grade} onClick={() => { setGrade(''); setOpen(''); }}>全部</button>
+          <button type="button" aria-pressed={!grade} onClick={() => setGrade('')}>全部</button>
           {report.markets.map(group => (
             <button type="button" key={group.key} aria-pressed={grade === group.key}
-              onClick={() => { setGrade(group.key); setOpen(''); }}>
+              onClick={() => setGrade(group.key)}>
               <span>{group.label}</span>{group.key === 'A' && '（含超甲）'}
             </button>
           ))}
@@ -131,22 +138,34 @@ export function QuarterlyReportPanel({
   period,
   history,
   future,
+  reportRef,
+  loadUsers,
   hideExportButton = false,
+  revision = 0,
+  onRefresh,
 }: {
   period: PeriodControl;
   history: React.ReactNode;
   future?: React.ReactNode;
+  reportRef?: React.RefObject<Report | null>;
+  loadUsers?: ReturnType<typeof createDirectoryReader>;
   hideExportButton?: boolean;
+  revision?: number;
+  onRefresh?: () => void;
 }) {
-  const [view, setView] = React.useState<'market' | 'audit'>('market');
-  const [auditKind, setAuditKind] = React.useState<'stock' | 'future'>('stock');
+  const { query, href, navigate } = useQuarterQuery();
+  const view = query.get('view') === 'audit' ? 'audit' : 'market';
+  const auditKind = query.get('kind') === 'future' ? 'future' : 'stock';
+  const viewChanges = (target: 'market' | 'audit') => ({
+    section: 'submissions', tab: 'review', view: target === 'audit' ? 'audit' : null, grade: null,
+    ...(target === 'market' ? { kind: null, userId: null, filter: null, q: null, log: null } : {}),
+  });
   const [refresh, setRefresh] = React.useState(0);
   const { year, quarter, configured } = period;
   useDraftEntry('quarterlyRestore', target => {
     const [y, q, kind] = target.parts;
     if (String(year) !== y || String(quarter) !== q || (kind !== 'stock' && kind !== 'future')) return false;
-    setView('audit');
-    setAuditKind(kind);
+    navigate({ ...viewChanges('audit'), kind: kind === 'future' ? 'future' : null }, true, true);
     return true;
   });
   const config = useSystemConfig();
@@ -160,9 +179,16 @@ export function QuarterlyReportPanel({
     return () => window.removeEventListener('pageshow', restored);
   }, [reload]);
 
-  const key = JSON.stringify([year, quarter, refresh, config.submarket_order, config.anomaly_thresholds]);
-  const read = useSubmissionRead(key, () => loadReport({ year, quarter }, config), !configured.loading);
-  const [exportState, setExportState] = React.useState<{ key: string; busy: boolean; error?: string }>({ key: '', busy: false });
+  const key = JSON.stringify([year, quarter, refresh, revision, config.submarket_order, config.anomaly_thresholds]);
+  const read = useSubmissionRead(key, () => loadReport({ year, quarter }, config, loadUsers), !configured.loading);
+  React.useLayoutEffect(() => {
+    if (!reportRef) return;
+    reportRef.current = allowed && !configured.loading && !read.error ? read.data ?? null : null;
+    return () => { reportRef.current = null; };
+  }, [reportRef, allowed, configured.loading, read.data, read.error]);
+  const [exportState, setExportState] = React.useState<{ key: string; busy: boolean; error?: string }>({ key, busy: false });
+  // Returning to a previous quarter must not revive its cancelled export.
+  if (exportState.key !== key) setExportState({ key, busy: false });
   const reviewControl = React.useRef<{ showErrors: () => void }>(null);
   const generation = React.useRef(0);
   const busyKey = React.useRef<string | null>(null);
@@ -190,7 +216,7 @@ export function QuarterlyReportPanel({
       if (generation.current === request) setExportState({ key, busy: false });
     } catch (cause) {
       if (generation.current === request) {
-        setExportState({ key, busy: false, error: cause instanceof Error ? cause.message : '导出失败，请重试' });
+        setExportState({ key, busy: false, error: businessError(cause, '导出失败，请重试') });
       }
     } finally {
       if (generation.current === request) busyKey.current = null;
@@ -201,33 +227,35 @@ export function QuarterlyReportPanel({
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <div className="mb-4 flex shrink-0 flex-wrap items-center gap-2">
         <div className={styles.tabs} role="tablist" aria-label="核查数据视图">
-          <button
-            type="button"
+          <AdminNavigationLink
+            href={href(viewChanges('market'))}
+            selected={view === 'market'}
+            navigate={() => navigate(viewChanges('market'))}
             role="tab"
             aria-selected={view === 'market'}
-            onClick={() => setView('market')}
-            className={`rounded-[7px] px-3.5 py-1.5 text-[13.5px] max-sm:min-h-11 ${
+            className={`inline-flex min-h-11 items-center rounded-lg px-3.5 py-1.5 text-[13.5px] max-sm:min-h-11 ${
               view === 'market' ? 'bg-white font-semibold text-[#003e7e] shadow-sm' : 'font-medium text-[#4a607a] hover:text-[#0f1e33]'
             }`}
           >
             核查与市场看板
-          </button>
-          <button
-            type="button"
+          </AdminNavigationLink>
+          <AdminNavigationLink
+            href={href(viewChanges('audit'))}
+            selected={view === 'audit'}
+            navigate={() => navigate(viewChanges('audit'))}
             role="tab"
             aria-label="提交流水与修改痕迹"
             aria-selected={view === 'audit'}
-            onClick={() => setView('audit')}
-            className={`rounded-[7px] px-3.5 py-1.5 text-[13.5px] max-sm:min-h-11 ${
+            className={`inline-flex min-h-11 items-center rounded-lg px-3.5 py-1.5 text-[13.5px] max-sm:min-h-11 ${
               view === 'audit' ? 'bg-white font-semibold text-[#003e7e] shadow-sm' : 'font-medium text-[#4a607a] hover:text-[#0f1e33]'
             }`}
           >
             提交记录
-          </button>
+          </AdminNavigationLink>
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={reload} disabled={read.loading || configured.loading || exporting}>
+          <Button size="sm" variant="secondary" onClick={onRefresh ?? reload} disabled={read.loading || configured.loading || exporting}>
             刷新
           </Button>
           {!hideExportButton ? (
@@ -244,7 +272,7 @@ export function QuarterlyReportPanel({
       {error ? <p role="alert" className="mb-2 text-sm text-red-700">{error}</p> : null}
       {read.error ? (
         <p role="alert" className="mb-2 text-sm text-red-700">
-          数据读取失败：{read.error}{' '}
+          数据读取失败：{businessError(read.error, '请稍后重试')}{' '}
           <button type="button" className="underline" onClick={() => setRefresh(n => n + 1)}>
             重试
           </button>
@@ -268,35 +296,38 @@ export function QuarterlyReportPanel({
           ) : null}
         </div>
       ) : (
-        <div key={key} className="flex min-h-0 flex-1 flex-col" role="tabpanel" aria-label="提交流水与修改痕迹">
+        <div key={year + 'Q' + quarter} className="flex min-h-0 flex-1 flex-col overflow-auto" role="tabpanel" aria-label="提交流水与修改痕迹">
+          {allowed && period.ready && <QuarterOverview quarterKey={year + 'Q' + quarter} revision={key} />}
           <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
             {future ? (
               <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
-                <button
-                  type="button"
-                  aria-pressed={auditKind === 'stock'}
-                  onClick={() => setAuditKind('stock')}
-                  className={`rounded-md px-3 py-1.5 font-medium transition ${
+                <AdminNavigationLink
+                  href={href({ kind: null, log: null })}
+                  navigate={() => navigate({ kind: null, log: null })}
+                  selected={auditKind === 'stock'}
+                  aria-current={auditKind === 'stock' ? 'page' : undefined}
+                  className={`inline-flex min-h-11 items-center rounded-md px-3 py-1.5 font-medium transition ${
                     auditKind === 'stock' ? 'bg-[#003e7e] text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   存量提交记录
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={auditKind === 'future'}
-                  onClick={() => setAuditKind('future')}
-                  className={`rounded-md px-3 py-1.5 font-medium transition ${
+                </AdminNavigationLink>
+                <AdminNavigationLink
+                  href={href({ kind: 'future', log: null })}
+                  navigate={() => navigate({ kind: 'future', log: null })}
+                  selected={auditKind === 'future'}
+                  aria-current={auditKind === 'future' ? 'page' : undefined}
+                  className={`inline-flex min-h-11 items-center rounded-md px-3 py-1.5 font-medium transition ${
                     auditKind === 'future' ? 'bg-[#003e7e] text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   未来供应记录
-                </button>
+                </AdminNavigationLink>
               </div>
             ) : null}
             <p className="text-xs text-zinc-500">筛选仅影响下方流水，导出季度总表始终包含所选季度全部存量与未来供应数据。</p>
           </div>
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-[32rem] flex-1 flex-col">
             {auditKind === 'future' && future ? future : history}
           </div>
         </div>

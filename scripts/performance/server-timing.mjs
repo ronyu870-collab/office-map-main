@@ -3,7 +3,7 @@ const routePhases = new Map([
   ['/api/map/data', [...base, 'database', 'overrides', 'photos', 'brochures']],
   ['/api/oss', [...base, 'object-list', 'sign', 'audit']],
   ['/api/lease-transactions/read', [...base, 'database']],
-  ['/api/admin/users', [...base, 'profiles', 'auth-directory', 'stock-assignments', 'future-assignments']],
+  ['/api/admin/users', [...base, 'profiles', 'auth-directory', 'database']],
 ]);
 
 export function isMeasuredApi(pathname) {

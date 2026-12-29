@@ -4,9 +4,10 @@ import { SWRConfig } from 'swr';
 import { NotificationBell } from './NotificationBell';
 import { AppHeader } from '@/src/components/ui/AppHeader';
 import styles from './NotificationBell.module.css';
+import { IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER, STORAGE_KEY } from '@/src/services/impersonationHeaders';
 
 const mocks = vi.hoisted(() => ({
-  push: vi.fn(), role: 'admin', impersonating: false,
+  push: vi.fn(), role: 'admin', impersonating: false, target: null as string | null,
   channel: vi.fn(), on: vi.fn(), subscribe: vi.fn(), removeChannel: vi.fn(),
 }));
 vi.mock('@/src/services/supabaseClient', () => ({
@@ -15,12 +16,12 @@ vi.mock('@/src/services/supabaseClient', () => ({
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock('@/src/components/SessionProvider', () => ({
   useAppSession: () => ({ status: 'authenticated', session: {
-    user: { id: 'owner' }, role: mocks.role, sessionId: 'session',
+    user: { id: mocks.target ?? 'owner' }, role: mocks.role, sessionId: 'session',
     session: { user: { id: 'owner' }, access_token: 'test-token' },
   } }),
 }));
 vi.mock('@/src/contexts/ImpersonationContext', () => ({
-  useImpersonation: () => ({ isImpersonating: mocks.impersonating }),
+  useImpersonation: () => ({ isImpersonating: mocks.impersonating, targetUserId: mocks.target }),
 }));
 
 const make = (category: string, title: string, index = 1) => ({
@@ -58,6 +59,7 @@ describe('NotificationBell', () => {
     mocks.push.mockReset();
     mocks.role = 'admin';
     mocks.impersonating = false;
+    mocks.target = null;
     request.mockReset().mockImplementation(async (_url, options) => {
       if (options.body) {
         const receipt = JSON.parse(options.body);
@@ -67,7 +69,7 @@ describe('NotificationBell', () => {
     });
     vi.stubGlobal('fetch', request);
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  afterEach(() => { cleanup(); sessionStorage.removeItem(STORAGE_KEY); vi.unstubAllGlobals(); });
 
   it('renders only a muted icon without a badge on the shared header and restores focus on Escape', async () => {
     mount(true);
@@ -135,6 +137,17 @@ describe('NotificationBell', () => {
       expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ id: quarter.id }) }));
   });
 
+  it('acknowledges an administrator notification and preserves the exact feedback ID', async () => {
+    const href = '/admin?section=operations&tab=feedback&issueId=13000000-0000-4000-8000-000000000031';
+    rows = [{ ...feedback, target_href: href }];
+    mount();
+    const dialog = await openInbox();
+    fireEvent.click(within(dialog).getByRole('link', { name: /收到用户反馈/ }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith(href));
+    expect(request).toHaveBeenLastCalledWith('/api/notifications',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ id: feedback.id }) }));
+  });
+
   it.each(['viewer', 'editor'])('hides admin feedback and its unread indicator for %s', async role => {
     mocks.role = role;
     rows = [feedback, { ...quarter, is_read: true }];
@@ -179,7 +192,59 @@ describe('NotificationBell', () => {
     expect(mocks.removeChannel).toHaveBeenCalledWith({ topic: 'personal-inbox' });
   });
 
-  it('does not query the personal inbox while impersonating', () => {
+  function preview(targetUserId: string) {
+    mocks.impersonating = true;
+    mocks.target = targetUserId;
+    mocks.role = 'editor';
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ targetUserId, sessionId: 'preview-' + targetUserId }));
+  }
+
+  it('uses the complete employee count, keeps the dot and follows links without posting a receipt', async () => {
+    preview('employee');
+    const mention = { ...make('lease_transfer_mention', '收到提及'), target_href: '/?message=108' };
+    request.mockImplementation(async () => Response.json({ notifications: [mention], unreadCount: 102 }));
+    mount();
+    for (let i = 0; i < 2; i++) {
+      const dialog = within(await openInbox());
+      expect(dialog.getByText(/102 条未读/)).toBeVisible();
+      expect(dialog.getByRole('button', { name: '全部标为已读' })).toBeDisabled();
+      const destination = dialog.getByRole('link', { name: /收到提及/ });
+      expect(destination).toHaveAttribute('data-unread', 'true');
+      fireEvent.click(destination);
+      expect(mocks.push).toHaveBeenLastCalledWith(mention.target_href);
+    }
+    expect(mocks.channel).not.toHaveBeenCalled();
+    for (const [url, options] of request.mock.calls) {
+      expect(url).toBe('/api/notifications');
+      expect(options).toMatchObject({ method: 'GET', cache: 'no-store', headers: {
+        [IMPERSONATION_REQUEST_HEADER]: 'employee', [IMPERSONATION_SESSION_HEADER]: 'preview-employee',
+      } });
+      expect(options.body).toBeUndefined();
+    }
+  });
+
+  it('clears the old inbox immediately when switching employees with a shared cache', async () => {
+    preview('first');
+    rows = [{ ...quarter, title: '第一位员工的提醒' }];
+    const cache = new Map();
+    const ui = () => <SWRConfig value={{ provider: () => cache }}><NotificationBell /></SWRConfig>;
+    const view = render(ui());
+    const first = await openInbox();
+    expect(within(first).getByText(rows[0].title)).toBeVisible();
+    preview('second');
+    rows = [{ ...quarter, title: '第二位员工的提醒', is_read: true }];
+    view.rerender(ui());
+    expect(screen.queryByText('第一位员工的提醒')).toBeNull();
+    const next = screen.getByRole('button', { name: '消息提醒' });
+    expect(next.querySelector('span')).toBeNull();
+    fireEvent.click(next);
+    expect(await screen.findByText(rows[0].title)).toBeVisible();
+    expect(request.mock.lastCall?.[1]?.headers).toMatchObject({
+      [IMPERSONATION_REQUEST_HEADER]: 'second', [IMPERSONATION_SESSION_HEADER]: 'preview-second',
+    });
+  });
+
+  it('never falls back to a personal inbox while the simulation identity is incomplete', () => {
     mocks.impersonating = true;
     mount();
     expect(screen.queryByRole('button')).toBeNull();

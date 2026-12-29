@@ -26,6 +26,20 @@ $$;
 revoke all on function private.is_failed_audit_login(jsonb) from public,anon,authenticated,service_role;
 create table public.user_roles(user_id uuid primary key,chinese_name text,full_name text,email text,role text,is_offboarded boolean default false);
 create or replace function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.actor',true),'')::uuid$$;
+-- The full native replay exercises the actual session functions. The smaller
+-- fault harness can toggle the same database-side read-only boundary per session.
+create function public.impersonation_readonly_v1() returns boolean language sql stable as $$
+ select coalesce(current_setting('test.impersonating',true)='yes',false)
+$$;
+create function private.reject_impersonation_writes_v1() returns trigger language plpgsql as $$
+begin
+ if public.impersonation_readonly_v1() then raise exception 'IMPERSONATION_READ_ONLY' using errcode='42501'; end if;
+ return null;
+end $$;
+create function private.assert_live_writer_v1(uuid,uuid) returns void language plpgsql as $$
+begin
+ if public.impersonation_readonly_v1() then raise exception 'IMPERSONATION_READ_ONLY' using errcode='42501'; end if;
+end $$;
 create function private.is_admin() returns boolean language sql stable security definer as $$
  select exists(select from public.user_roles where user_id=auth.uid() and role='admin' and not is_offboarded)
 $$;
@@ -80,7 +94,7 @@ create table public.audit_logs(
 create function private.snapshot_audit_actor() returns trigger language plpgsql as $$begin return new; end$$;
 create trigger audit_logs_snapshot_actor before insert on public.audit_logs for each row execute function private.snapshot_audit_actor();
 create table public.audit_storage_observations(day date primary key,bytes bigint,estimated_rows bigint,observed_at timestamptz default now());
-create table public.audit_operation_receipts(id uuid,actor_id text,action_type text,target_table text,target_id text,created_at timestamptz,state text);
+create table public.audit_operation_receipts(id uuid,actor_id text,action_type text,target_table text,target_id text,created_at timestamptz,state text,details jsonb not null default '{}');
 create table public.audit_retention_policy(id boolean primary key);
 grant insert on public.audit_logs to service_role;
 grant usage on sequence public.audit_logs_id_seq to service_role;

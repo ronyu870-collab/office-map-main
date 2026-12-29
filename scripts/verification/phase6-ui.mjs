@@ -26,7 +26,6 @@ const stubs={
   '@/src/utils/businessReadingAudit':'export const observeBusinessReading=()=>{}',
   '@/src/components/pitch-shared/PitchHandoffLink':'export const PitchHandoffLink=()=>null',
   '@/src/contexts/ImpersonationContext':'export const useImpersonation=()=>({isImpersonating:false})',
-  '@/src/services/impersonationHeaders':'export const withImpersonationHeaders=h=>h,getImpersonationTargetUserId=()=>null,getImpersonationRequestHeaders=()=>({})',
   '@/src/services/compareSnapshot':'export const subscribeCompareInvalidation=()=>()=>{}',
   '@/src/services/mapDataClient':`export const fetchComparePayload=async()=> (${JSON.stringify(comparison)})`,
   '@/src/lib/media-library/use-media-catalog':'export const useMediaCatalog=()=>[]',

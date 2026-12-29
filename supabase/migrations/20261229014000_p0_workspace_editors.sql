@@ -88,6 +88,7 @@ declare actor uuid:=auth.uid(); d private.workspace_drafts; v_receipt jsonb;
   op uuid:=(p_draft->>'operation_id')::uuid; revision bigint:=(p_draft->>'version')::bigint;
   is_final boolean:=coalesce((p_draft->>'final')::boolean,true); prior_lock text;
   item record; entity uuid; current_master jsonb; expected jsonb; v_key text;
+  write_notes boolean:=false;
 begin
   if actor is null or private.workspace_allowed('admin','colliers-china') is not true
      then raise insufficient_privilege; end if;
@@ -141,7 +142,6 @@ begin
     perform pg_advisory_xact_lock(hashtextextended('override:'||actor::text||p_request_id,0));
     if not exists(select from private.quarterly_override_requests where actor_id=actor and request_id=p_request_id) then
       perform pg_advisory_xact_lock(71405,p_year*10+p_quarter);
-      perform set_config('app.audit_batch_id',p_request_id,true);
       for item in
         select 0 kind,r as row_data,r->>'building_id' as object_id from jsonb_array_elements(p_regular_rows) r where r ? 'master'
         union all
@@ -171,11 +171,9 @@ begin
         if expected ? 'notes' then
           if jsonb_typeof(item.row_data#>'{master,notes}') is distinct from 'string' or
              length(item.row_data#>>'{master,notes}')>20000 then raise invalid_parameter_value; end if;
-          if item.kind=0 then
-            update public.buildings set notes=nullif(item.row_data#>>'{master,notes}','') where id=entity;
-          else
-            update public.future_supplies set notes=nullif(item.row_data#>>'{master,notes}','') where id=entity;
-          end if;
+          -- Changing notes also rotates master_version. Let the guarded writer
+          -- verify the reviewed version first, while these row locks are held.
+          write_notes:=true;
         end if;
       end loop;
     end if;
@@ -189,6 +187,40 @@ begin
         where r.actor_id=actor and r.request_id=p_request_id and r.receipt=v_receipt
           and r.body=jsonb_build_array(p_year,p_quarter,p_tab,p_regular_rows,p_future_rows,p_reason))
     then raise exception 'override_receipt_not_confirmed' using errcode='55000'; end if;
+  -- Identical retries return the original receipt without touching the master,
+  -- even if a newer edit has changed the notes since the first commit.
+  if write_notes then
+    -- Log each changed master once, without a copy of either private note.
+    -- The business updates remain outside the audit failure handler.
+    for item in
+      with stock as (
+        update public.buildings b set notes=nullif(r#>>'{master,notes}','')
+          from jsonb_array_elements(p_regular_rows) r
+          where r->'master' ? 'notes' and b.id=(r->>'building_id')::uuid
+            and b.notes is distinct from nullif(r#>>'{master,notes}','')
+          returning b.id
+      ), future as (
+        update public.future_supplies f set notes=nullif(r#>>'{master,notes}','')
+          from jsonb_array_elements(p_future_rows) r
+          where r->'master' ? 'notes' and f.id=(r->>'future_supply_id')::uuid
+            and f.notes is distinct from nullif(r#>>'{master,notes}','')
+          returning f.id
+      )
+      select id,'buildings' as relation,'building' as kind from stock
+      union all select id,'future_supplies','future_supply' from future
+    loop
+      begin
+        perform private.audit_business_event(gen_random_uuid()::text,actor::text,jsonb_build_object(
+          'action_type','ADMIN_FIELD_CHANGE','request_source','server_rpc','module','update',
+          'target_table',item.relation,'target_id',item.id,'object_type',item.kind,'object_id',item.id,
+          'quarter',private.audit_quarter(p_year::text,p_quarter::text),'audit_source','admin_override',
+          'batch_id',p_request_id,'operation_id',p_request_id,'audit_tier','A',
+          'details',jsonb_build_object('notes_changed',true,'is_admin_override',true,'outcome','success')));
+      exception when others then
+        raise log 'Quarterly note audit unavailable (%)',sqlstate;
+      end;
+    end loop;
+  end if;
   if p_draft is not null and is_final then
     perform private.workspace_archive_confirmed(actor,d.id,op,revision,op);
   end if;
@@ -246,6 +278,9 @@ create table if not exists private.lease_creation_receipts (
   primary key (actor_id,task_id),
   check ((draft_pk is null) = (version is null))
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.lease_creation_receipts
+  for each statement execute function private.reject_impersonation_writes_v1();
 alter table private.lease_creation_receipts enable row level security;
 revoke all on private.lease_creation_receipts from public, anon, authenticated, service_role;
 

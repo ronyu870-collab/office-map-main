@@ -1,4 +1,5 @@
 /** 统一审计日志采集层。实际发送由 utils/audit 的异步持久化队列完成。 */
+import { isImpersonationReadOnly } from './impersonationHeaders';
 import { clearAuditSessionContext, ensureAuditSessionContext, logAuditEvent } from '../utils/audit';
 
 export const ACTION_TYPES = {
@@ -52,7 +53,7 @@ export function audit(
 ) {
   try {
     if (!currentUserId && !options?.userId && !['PAGE_VIEW', 'ENTER_MODULE'].includes(actionType)) return;
-    if (typeof window !== 'undefined' && sessionStorage.getItem('__impersonation_state')) return;
+    if (isImpersonationReadOnly()) return;
 
     const context = getContext();
     logAuditEvent({

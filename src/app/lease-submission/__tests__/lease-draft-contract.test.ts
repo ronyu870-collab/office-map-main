@@ -53,7 +53,7 @@ describe('租赁成交云端草稿闭环', () => {
 });
 
 it('起租迁移在修订合并前检查字段成对，合并后保护已采集状态，新增写入前检查必填', () => {
-  const sql = readFileSync('supabase/migrations/20261228021000_add_lease_start_month.sql', 'utf8');
+  const sql = readFileSync('supabase/migrations/20261229021000_add_lease_start_month.sql', 'utf8');
   const original = readFileSync('supabase/migrations/20261215063000_quarterly_publish_and_lease_family_active_view.sql', 'utf8');
   const merge = 'current_row:=jsonb_populate_record(prior,patch);';
   expect(original.split(merge)).toHaveLength(2);

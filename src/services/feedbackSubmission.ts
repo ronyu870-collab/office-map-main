@@ -1,11 +1,11 @@
 import type { DraftDocument } from '@/src/lib/drafts/types';
-import { getImpersonationTargetUserId } from './impersonationHeaders';
+import { isImpersonationReadOnly } from './impersonationHeaders';
 import { supabase } from './supabaseClient';
 
 export type Submission = Pick<DraftDocument, 'owner_id' | 'id' | 'version'>;
 
 export async function ensureFeedbackOwner(owner?: string) {
-  if (getImpersonationTargetUserId()) throw new Error('模拟身份为只读模式。');
+  if (isImpersonationReadOnly()) throw new Error('模拟身份为只读模式。');
   if (owner && (await supabase.auth.getSession()).data.session?.user?.id !== owner)
     throw new Error('登录账号已变化，请切回原账号继续。');
 }
@@ -44,9 +44,9 @@ export async function putFeedbackImage(path: string, file: File, owner?: string,
 export async function submitFeedbackTransition(draft: Submission, issueId: string, content: string,
   images: string[], nextStatus: string | null, reopen: boolean) {
   await ensureFeedbackOwner(draft.owner_id);
-  const { error } = await supabase.rpc('feedback_submit_draft_once', {
+  const { data, error } = await supabase.rpc('feedback_submit_draft_once', {
     p_draft: draft.id, p_version: draft.version, p_issue: issueId, p_content: content.trim(),
     p_images: images, p_next_status: nextStatus, p_reopen: reopen,
   });
-  if (error) throw new Error('未能确认处理结果，请刷新并核对反馈记录。');
+  if (error || data !== true) throw new Error('未能确认处理结果，请刷新并核对反馈记录。');
 }

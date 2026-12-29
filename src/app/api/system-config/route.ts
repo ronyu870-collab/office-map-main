@@ -4,7 +4,7 @@ import { configClient, getSystemConfig, updateSystemConfig } from '@/src/lib/sys
 import { configUpdateSchema } from '@/src/lib/system-config/schema';
 import { evaluatePermission } from '@/src/lib/permissions';
 import { resolvePermissionContext } from '@/src/lib/permissions/server';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
+import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
 
 const editorPage = z.strictObject({
@@ -13,15 +13,15 @@ const editorPage = z.strictObject({
 });
 
 const reply = (body: unknown, status = 200) => Response.json(body, { status,
-  headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User' } });
+  headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization, X-Colliers-Impersonate-User, X-Colliers-Impersonate-Session' } });
 
 async function handle(request: Request, write: boolean) {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S{1,16377})$/i)?.[1];
   if (!token) return reply({ error: '请先登录' }, 401);
-  const simulated = request.headers.has(IMPERSONATION_REQUEST_HEADER);
+  const simulated = hasImpersonationHeaders(request.headers);
   if (write && (simulated || !isQuerySameOrigin(request))) return reply({ error: '无权修改配置' }, 403);
   try {
-    const client = configClient(token);
+    const client = configClient(token, request.headers);
     const { data, error } = await client.rpc('unified_permission_context').abortSignal(request.signal);
     if (error) return reply({ error: '无法验证登录状态' }, error.code === 'PGRST301' ? 401 : 503);
     if (!data?.active) return reply({ error: '账号不可用' }, 403);

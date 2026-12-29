@@ -11,19 +11,18 @@ beforeEach(() => rpc.mockReset())
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('unlock confirmation', () => {
   it('retains confirmation after network failure and allows retry', async () => {
-    const confirmed = vi.fn()
-    rpc.mockRejectedValueOnce(new Error('网络失败')).mockResolvedValueOnce({ error: null })
+    const confirmed = vi.fn().mockRejectedValueOnce(new Error('网络失败')).mockResolvedValueOnce(undefined)
     render(<UnlockConfirmModal row={{ id: 'synthetic', record_year: 2026, record_quarter: 3 }} onConfirm={confirmed} onCancel={vi.fn()} />)
-    fireEvent.change(screen.getByLabelText('解锁确认文字'), { target: { value: '我确认修改数据' } })
-    fireEvent.click(screen.getByRole('button', { name: '确认解锁并编辑' }))
+    fireEvent.change(screen.getByLabelText('锁定记录编辑确认'), { target: { value: '我确认修改数据' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认编辑' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('网络失败')
-    expect(confirmed).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '确认解锁并编辑' }))
-    await waitFor(() => expect(confirmed).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenCalledWith('unlock_row', { p_id: 'synthetic' })
+    expect(confirmed).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: '确认编辑' }))
+    await waitFor(() => expect(confirmed).toHaveBeenCalledTimes(2))
+    expect(rpc).not.toHaveBeenCalled()
   })
 
-  it('单行解锁只保存原因，关闭重开确认文字为空，不能自动解锁', async () => {
+  it('带锁编辑只保存原因，关闭重开确认文字为空，不会自动编辑或解锁', async () => {
     const workspace = formHarness()
     const row = { id: 731, record_year: 2026, record_quarter: 3 }
     const onConfirm = vi.fn()
@@ -31,9 +30,9 @@ describe('unlock confirmation', () => {
     const view = <UnlockConfirmModal row={row} onConfirm={onConfirm} onCancel={onCancel} />
     const first = render(view)
     const reason = '复核楼宇面积勘误'
-    fireEvent.change(screen.getByLabelText('解锁原因'), { target: { value: reason } })
-    fireEvent.change(screen.getByLabelText('解锁确认文字'), { target: { value: '我确认修改数据' } })
-    expect(screen.getByRole('button', { name: '确认解锁并编辑' })).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('编辑原因'), { target: { value: reason } })
+    fireEvent.change(screen.getByLabelText('锁定记录编辑确认'), { target: { value: '我确认修改数据' } })
+    expect(screen.getByRole('button', { name: '确认编辑' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1))
     first.unmount()
@@ -42,10 +41,14 @@ describe('unlock confirmation', () => {
     expect(JSON.stringify(workspace.actions)).not.toContain('我确认修改数据')
     render(view)
     fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
-    await waitFor(() => expect(screen.getByLabelText('解锁原因')).toHaveValue(reason))
-    expect(screen.getByLabelText('解锁确认文字')).toHaveValue('')
-    expect(screen.getByRole('button', { name: '确认解锁并编辑' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByLabelText('编辑原因')).toHaveValue(reason))
+    expect(screen.getByLabelText('锁定记录编辑确认')).toHaveValue('')
+    expect(screen.getByRole('button', { name: '确认编辑' })).toBeDisabled()
     expect(onConfirm).not.toHaveBeenCalled()
+    expect(rpc).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('锁定记录编辑确认'), { target: { value: '我确认修改数据' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认编辑' }))
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledExactlyOnceWith(reason))
     expect(rpc).not.toHaveBeenCalled()
   })
 

@@ -2,12 +2,13 @@
 import React from 'react'
 import type { TableConfig, DictBundle } from '../../types'
 import { Button } from '@/src/components/ui'
+import type { GridRecord } from '../recordModel'
 import type { GridCells } from '../useGridRecovery'
 import { RecordFields } from '../RecordFields'
 
 export function AddRowForm({ config, newRow, onChange, onSave, onCancel, saving, dicts, errors, cells, onQuery, children }: {
   cells?: GridCells; onQuery?: (key: string, text: string) => void; children?: React.ReactNode
-  config: TableConfig; newRow: Record<string, any>; onChange: (row: Record<string, any>) => void;
+  config: TableConfig; newRow: GridRecord; onChange: (row: GridRecord) => void;
   onSave: () => void; onCancel: () => void; saving: boolean; dicts: DictBundle; errors: Record<string, string>
 }) {
   return <div className="mb-4 rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface-alt)] p-4">

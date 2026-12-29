@@ -22,6 +22,7 @@ import {
   useGuard,
   useOperation,
   useRead,
+  useRefreshLedger,
 } from './model'
 import s from './workspace.module.css'
 
@@ -35,10 +36,17 @@ const sources = {
 type LedgerStatusFilter = 'all' | 'indexed' | 'pending_index' | 'unlinked' | 'archived'
 type Edit = { item?: Material; original?: File; filename: string; content: string; building_id: string; dirty: boolean }
 
+function indexAction(item: Material, indexing: string) {
+  if (item.original_location !== 'cloud' || item.status !== 'ready' || !item.linked || !item.ai_enabled
+    || item.ai_index_status === 'indexing' || item.id === indexing) return null
+  return item.ai_index_status === 'indexed' ? '重新入库' : '加入知识库'
+}
+
 const PAGE_SIZE = 25
 
 export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building[]; buildingId?: string | null }) {
   const { data, error, mutate } = useRead<{ items: Material[] }>(ledgerReadPath(buildingId))
+  const refreshLedger = useRefreshLedger()
   const [term, setTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<LedgerStatusFilter>('all')
   const [page, setPage] = useState(1)
@@ -55,8 +63,10 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
   const rawItems = data?.items
   const scopedItems = useMemo(() => {
     if (!rawItems) return undefined
-    return rawItems.filter(item => !buildingId || item.building_id === buildingId)
-  }, [rawItems, buildingId])
+    const q = term.trim().toLowerCase()
+    return rawItems.filter(item => (!buildingId || item.building_id === buildingId) &&
+      (!q || [item.building_name, item.original_name, item.markdown_filename].join(' ').toLowerCase().includes(q)))
+  }, [rawItems, buildingId, term])
 
   function editLinked(item: Material) {
     void run(async () => {
@@ -86,27 +96,22 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
     return {
       all: items.length,
       indexed: items.filter(i => i.ai_index_status === 'indexed').length,
-      pending_index: items.filter(i => i.ai_index_status !== 'indexed' && i.status === 'ready').length,
+      pending_index: items.filter(item => indexAction(item, indexing) === '加入知识库').length,
       unlinked: items.filter(i => !i.linked).length,
       archived: items.filter(i => i.status === 'archived').length,
     }
-  }, [scopedItems])
+  }, [scopedItems, indexing])
 
   const rows = useMemo(() => {
     if (!scopedItems) return undefined
-    const q = term.trim().toLowerCase()
     return scopedItems.filter(item => {
       if (statusFilter === 'indexed' && item.ai_index_status !== 'indexed') return false
-      if (statusFilter === 'pending_index' && !(item.ai_index_status !== 'indexed' && item.status === 'ready')) return false
+      if (statusFilter === 'pending_index' && indexAction(item, indexing) !== '加入知识库') return false
       if (statusFilter === 'unlinked' && item.linked) return false
       if (statusFilter === 'archived' && item.status !== 'archived') return false
-      if (!q) return true
-      return [item.building_name, item.original_name, item.markdown_filename]
-        .join(' ')
-        .toLowerCase()
-        .includes(q)
+      return true
     })
-  }, [scopedItems, statusFilter, term])
+  }, [scopedItems, statusFilter, indexing])
 
   useGuard(!!edit?.dirty, busy)
 
@@ -121,8 +126,7 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
       try {
         await send(ledger, { action, ...bound(item), ...changes })
       } finally {
-        setIndexing('')
-        await mutate()
+        try { await refreshLedger(item.building_id) } finally { setIndexing('') }
       }
     })
   }
@@ -291,7 +295,7 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
                   const standalone = item.mime_type === 'text/markdown'
                   const online = item.original_location === 'cloud'
                   const status = indexing === item.id ? 'indexing' : item.ai_index_status
-                  const available = online && item.status === 'ready' && item.linked && item.ai_enabled
+                  const action = indexAction(item, indexing)
                   return (
                     <article key={item.id} className={s.ledgerRow}>
                       <div className={s.ledgerCol}>
@@ -390,14 +394,14 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
                           </span>
                         )}
                         {item.ai_last_error && <span className={s.errorSub}>{item.ai_last_error}</span>}
-                        {available && status !== 'indexing' && (
+                        {action && (
                           <button
                             type="button"
                             className={s.inlineActionBtn}
                             disabled={busy}
                             onClick={() => update(item, 'index')}
                           >
-                            {status === 'indexed' ? '重新入库' : '加入知识库'}
+                            {action}
                           </button>
                         )}
                         {status === 'indexing' && (
@@ -495,7 +499,7 @@ export function KnowledgeLedger({ buildings, buildingId }: { buildings: Building
         )}
 
         {edit && <KnowledgeEditor key={edit.item?.id ?? 'new'} edit={edit} setEdit={setEdit}
-          buildingId={buildingId} buildings={buildings} busy={busy} warning={warning} run={run} refresh={mutate} />}
+          buildingId={buildingId} buildings={buildings} busy={busy} warning={warning} run={run} refresh={() => refreshLedger(edit.item?.building_id ?? edit.building_id)} />}
       </div>
     </section>
   )

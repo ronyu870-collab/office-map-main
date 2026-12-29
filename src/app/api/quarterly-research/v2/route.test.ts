@@ -87,7 +87,7 @@ beforeEach(() => {
         },
   );
   mock.role.mockImplementation(async (_: string, id: string) => ({
-    data: { user_id: id, role: ['admin', 'reset'].includes(id) ? 'admin' : id },
+    data: { user_id: id, session_id: 'active', role: ['admin', 'reset'].includes(id) ? 'admin' : id },
     error: null,
   }));
 });

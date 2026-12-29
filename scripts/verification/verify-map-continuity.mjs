@@ -64,6 +64,9 @@ try {
       const material={id:'chain-material',title:'任务链项目资料',source:'隔离业主',notes:'',original_name:'owner.png',mime_type:'image/png',file_size:1,document_date:null,created_at:'2026-11-21T00:00:00Z',content_types:['brochure']};
       return route.fulfill({json:url.searchParams.has('material_id')?{details:[],project_facts:[],preview_url:'https://synthetic.invalid/task-chain.svg',download_url:'',provenance:{document_date_evidence:'',received:null,version_recorded_at:material.created_at,source_sha256:'a'.repeat(64)}}:{records:[material],count:1}});
     }
+    if (url.pathname === '/api/admin/impersonate' && url.search === '?view=binding' && route.request().method() === 'GET') {
+      return route.fulfill({ json: { session_id: null, user_id: null, operation_seq: 0 } });
+    }
     if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
     if(url.pathname.startsWith('/api/'))return route.fulfill({status:204});
     return route.continue();

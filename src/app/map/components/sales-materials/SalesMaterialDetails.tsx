@@ -11,7 +11,7 @@ const number = (value: number | null) => value == null ? '—' : value.toLocaleS
 const rentUnit = (row: AvailabilityRow) => row.rent_basis === 'unspecified' || row.rent_unit === 'unspecified' ? '原文报价' : `元/${row.rent_unit === 'workstation' ? '工位' : '㎡'}/${row.rent_basis === 'month' ? '月' : '日'}`;
 
 export default function SalesMaterialDetails({ rows, material, provenance, onViewOriginal }: {
-  rows: AvailabilityRow[]; material: SalesMaterial; provenance: MaterialProvenance; onViewOriginal: () => void;
+  rows: AvailabilityRow[]; material: SalesMaterial; provenance: MaterialProvenance; onViewOriginal?: () => void;
 }) {
   const [expanded, setExpanded] = useState<number | null>(null);
   const prefix = useId();

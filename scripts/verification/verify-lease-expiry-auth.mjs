@@ -4,7 +4,7 @@
  * Only loopback endpoints are accepted. Credentials/tokens never enter result artifacts.
  */
 import assert from 'node:assert/strict';
-import { installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
+import { installImpersonationChecks, installLeasePrerequisites, read as migration } from '../../supabase/tests/phase0-foundations/fixture.mjs';
 import { leaseServiceBrowserBundle } from './lease-service-browser.mjs';
 import { verifyLeaseExpiryNavigation, verifyLeaseFormWorkflow } from './lease-form-browser.mjs';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -99,6 +99,7 @@ try{
  assert.ok(boundary>0);
  await db.query(searchSql.slice(0,boundary)+'commit;');
  await db.query(await migration('20261215213000'));
+ await installImpersonationChecks(db);
  await db.query("notify pgrst,'reload schema'");await pause(1500);
  const admin=await freshPerson('admin','admin-a'),other=await freshPerson('admin','admin-b'),editor=await freshPerson('editor','editor'),viewer=await freshPerson('viewer','viewer');
  pass('真实 Auth 登录与会话落库',{roles:['admin A','admin B','editor','viewer'],database:version});
@@ -171,16 +172,28 @@ try{
   },browserUser.id);
   assert.equal(submitted.success,true,submitted.error);const liveId=submitted.data.id;liveSources.push(liveId);
   assert.equal(submitted.data.transaction_date,null);assert.equal(submitted.data.lease_term_months,3);
-  const readLive=()=>call(browserUser,'GET',undefined,{},'live');
+  // The interactive login replaces the setup login. Keep the earlier
+  // session out of live reviews and prove that it can no longer read.
+  assert.equal((await call(browserUser,'GET',undefined,{},'live')).status,403);
+  const reviewInBrowser = input => page.evaluate(async payload => {
+    const response = await window.F6ActualSubmission.adminRequest('/api/intelligence/lease-expiry?source=live',
+      payload ? {method:'POST',body:JSON.stringify(payload)} : {});
+    return {status:response.status,body:await response.json()};
+  },input);
+  const readLive = async () => {
+    const response = await reviewInBrowser();
+    assert.equal(response.status,200);
+    return response;
+  };
   let live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.ok(live);assert.equal(live.review,null);
   assert.equal((await call(viewer)).status,403);
   await page.goto(app+'/lease-submission/expiry');await page.waitForURL(app+'/lease-submission/expiry');
   await page.getByText('合成日常填报接入',{exact:true}).waitFor();
   assert.equal(await page.locator('form').count(),0);
-  // Compatibility API still preserves prior notes; there is no write form in the new timeline.
-  assert.equal((await call(browserUser,'POST',{source_kind:'live',source_id:liveId,expected_revision:0,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'合成日常成交的补充记录',evidence_reference:''})).status,200);
-  live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
   await page.addScriptTag({content:serviceBundle});
+  // Compatibility API still preserves prior notes; there is no write form in the new timeline.
+  assert.equal((await reviewInBrowser({source_kind:'live',source_id:liveId,expected_revision:0,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'合成日常成交的补充记录',evidence_reference:''})).status,200);
+  live=(await readLive()).body.items.find(item=>item.source.id===liveId&&item.source_kind==='live');assert.equal(live.review.revision,1);
   const modified=await page.evaluate(async p=>window.F6ActualSubmission.updateTransaction(p.id,{lease_term_months:4},p.user,p.updatedAt),{id:liveId,user:browserUser.id,updatedAt:submitted.data.updated_at});assert.equal(modified.success,true,modified.error);
   const revisedId=modified.data.id;liveSources.push(revisedId);
   assert.notEqual(revisedId,liveId);assert.equal(modified.data.supersedes_id,liveId);
@@ -189,7 +202,7 @@ try{
   const [changed]=afterRevision;
   assert.equal(changed.source.id,revisedId);assert.notEqual(changed.proxy_start,live.proxy_start);assert.equal(changed.source.lease_term_months,4);
   assert.equal(changed.review.notes,'合成日常成交的补充记录');
-  assert.equal((await call(browserUser,'POST',{source_kind:'live',source_id:revisedId,expected_revision:1,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'旧依据',evidence_reference:''})).status,409);
+  assert.equal((await reviewInBrowser({source_kind:'live',source_id:revisedId,expected_revision:1,source_fingerprint:live.source_fingerprint,request_id:randomUUID(),status:'pending',notes:'旧依据',evidence_reference:''})).status,409);
   const removed=await page.evaluate(async id=>{const {error}=await window.F6ActualSubmission.getSupabaseClient().rpc('void_lease_transaction_v1',{p_id:id,p_reason:'合成验收作废'});return error?.message??null;},revisedId);assert.equal(removed,null);
   assert.ok(!(await readLive()).body.items.some(item=>[liveId,revisedId].includes(item.source.id)&&item.source_kind==='live'));
   await page.reload();await page.getByText('未来六个月暂无可估算的到期记录。',{exact:true}).waitFor();
@@ -197,7 +210,8 @@ try{
   assert.equal((await db.query("select notes from public.lease_expiry_reviews where source_kind='live' and source_id=$1",[revisedId])).rows[0].notes,'合成日常成交的补充记录');
   assert.equal((await db.query("select count(*)::int n from public.lease_expiry_review_events where source_kind='live' and source_id=$1",[revisedId])).rows[0].n,1);
   pass('实际日常填报→只读时间图→兼容备注API→修订继承→作废退出且旧备注保留');
-  const formResult=await verifyLeaseFormWorkflow({page,db,app,actorId:browserUser.id,dataClient:browserUser.client});pass('完整成交表单、重复确认、空白选填、编辑重算与断网重试',formResult);
+  await page.addScriptTag({content:serviceBundle});
+  const formResult=await verifyLeaseFormWorkflow({page,db,app,actorId:browserUser.id});pass('完整成交表单、重复确认、空白选填、编辑重算与断网重试',formResult);
   const timelineId=randomUUID();liveSources.push(timelineId);
   const {rows:[history]}=await db.query('select transaction_year,transaction_quarter from public.lease_transactions_history where id=$1',[id]);
   await db.query(`insert into public.lease_transactions(id,company,new_building,transaction_year,transaction_quarter,lease_term_months,submitter_id)

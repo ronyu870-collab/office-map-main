@@ -19,7 +19,7 @@ alter table public.audit_logs
   add column if not exists evidence text,
   add column if not exists is_admin_override boolean;
 
--- Large-table indexes follow separately in 20261228011500.
+-- Large-table indexes follow separately in 20261229011500.
 
 -- The durable event key survives retries and worker restarts. No public read/write policy.
 create table if not exists private.audit_outbox (
@@ -37,6 +37,9 @@ create table if not exists private.audit_outbox (
   compacted_at timestamptz,
   superseded_by text
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.audit_outbox
+  for each statement execute function private.reject_impersonation_writes_v1();
 alter table private.audit_outbox enable row level security;
 revoke all on private.audit_outbox from public,anon,authenticated,service_role;
 create index if not exists audit_outbox_fresh on private.audit_outbox(available_at,event_id)
@@ -327,6 +330,19 @@ drop trigger if exists audit_link_quarterly_request on public.quarterly_submissi
 create trigger audit_link_quarterly_request after insert on public.quarterly_submission_provenance
 referencing new table as added for each statement execute function private.audit_quarterly_request();
 
+-- BEFORE INSERT triggers run in name order. The impersonation validator
+-- must verify the original linkage BEFORE the snapshot sanitizes the payload.
+-- Keep the existing trigger's function, role, enabled state and privileges.
+do $order$
+begin
+  if exists(select from pg_trigger where tgrelid='public.audit_logs'::regclass
+    and tgname='audit_logs_snapshot_actor' and tgfoid='private.snapshot_audit_actor()'::regprocedure)
+    and exists(select from pg_trigger where tgrelid='public.audit_logs'::regclass
+    and tgname='validate_impersonation_receipt_v1' and tgenabled in ('O','A')) then
+    alter trigger audit_logs_snapshot_actor on public.audit_logs rename to workspace_audit_snapshot_actor;
+  end if;
+end $order$;
+
 -- Normalize authoritative events from existing RPCs as well as worker deliveries.
 create or replace function private.snapshot_audit_actor() returns trigger
 language plpgsql security definer set search_path='' set lock_timeout='40ms' as $$
@@ -356,6 +372,23 @@ begin
       'operation_id',case when d->>'operation_id' ~* '^[a-f0-9-]{36}$' then d->>'operation_id' end,
       'outcome',case when d->>'outcome' in ('success','partial','failed','denied') then d->>'outcome' end,
       '_delivery',case when d->>'_delivery'='audit_outbox' then 'audit_outbox' end));
+   -- Preserve the report editor's typed change indicators only. No title,
+   -- commentary, cover location or snapshot payload can enter the audit log.
+   if new.action_type='QUARTERLY_RESEARCH_DRAFT_CHANGE' and new.request_source='server'
+      and new.target_table='quarterly_research_drafts' then
+     d:=d||jsonb_strip_nulls(jsonb_build_object(
+       'operation',case when new.details->>'operation' in ('INSERT','UPDATE') then new.details->>'operation' end,
+       'quarter_key',case when new.details->>'quarter_key' ~ '^[0-9]{4}Q[1-4]$' then new.details->>'quarter_key' end,
+       'updated_at',case when new.details->>'updated_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+         and pg_input_is_valid(new.details->>'updated_at','timestamptz') then (new.details->>'updated_at')::timestamptz end,
+       'source_snapshot_before',case when pg_input_is_valid(new.details->>'source_snapshot_before','uuid')
+         then (new.details->>'source_snapshot_before')::uuid end,
+       'source_snapshot_after',case when pg_input_is_valid(new.details->>'source_snapshot_after','uuid')
+         then (new.details->>'source_snapshot_after')::uuid end,
+       'editorial_changed',case when jsonb_typeof(new.details->'editorial_changed')='boolean' then new.details->'editorial_changed' end,
+       'cover_changed',case when jsonb_typeof(new.details->'cover_changed')='boolean' then new.details->'cover_changed' end,
+       'data_changed',case when jsonb_typeof(new.details->'data_changed')='boolean' then new.details->'data_changed' end));
+   end if;
  elsif not coalesce(via_worker,false) then
    d:=private.workspace_clean(d,0,true);
    new.old_values:=private.workspace_clean(new.old_values,0,true);
@@ -384,7 +417,22 @@ begin
      end if;
      return null;
    end if;
-   if not front then new.user_id:=coalesce(actor::text,ctx->>'id',new.user_id); end if;
+   -- A forced logout can be initiated by a different administrator. The
+   -- already-validated start/end pair belongs to the original simulation.
+   if new.request_source='server' and new.action_type in ('impersonate_start','impersonate_end')
+       and pg_trigger_depth() in (2,3) and new.event_id=new.action_type||':'||(new.details->>'session_id')
+       and pg_input_is_valid(new.details->>'session_id','uuid') then
+     -- This is the non-authenticating simulation key already present in
+     -- event_id, not the Auth login. Keep the original join for audit pairs.
+     d:=jsonb_strip_nulls(jsonb_build_object(
+       'admin_user_id',new.user_id,'target_user_id',new.target_id,
+       'timestamp',d->'timestamp','expires_at',d->'expires_at','reason',d->'reason',
+       'session_id',(new.details->>'session_id')::uuid,
+       'previous_session_id',case when pg_input_is_valid(new.details->>'previous_session_id','uuid')
+         then (new.details->>'previous_session_id')::uuid end));
+   elsif not front then
+     new.user_id:=coalesce(actor::text,ctx->>'id',new.user_id);
+   end if;
    if new.action_type='ADMIN_QUARTERLY_OVERRIDE' and new.request_source='server_rpc'
      and d->>'actual_operator_id'=new.user_id and nullif(d->>'actual_operator_name','') is not null then
      -- The protected RPC has already resolved its administrator once for the whole batch.
@@ -778,10 +826,11 @@ begin
          'public.post_market_message','public.transfer_lease_submission_v1','public.update_submarket_cover',
          'public.admin_dev_plan_action','private.core_pitch_audit_projection','private.core_ai_management_audit_projection',
          'public.ai_knowledge_upsert_chunk_embeddings','public.admin_project_roadmap_save','private.site_config_change',
-         'private.write_quarterly_metrics_v1','private.change_lease_version_v1','public.assign_projects_v1',
+         'private.write_quarterly_metrics_v1','private.change_lease_version_v1','public.assign_projects_v1','private.assign_projects_v1',
          'public.submit_quarterly_admin_override_v1','private.write_building_sort_v1','private.media_audit_v1',
          'public.admin_health_v1','public.admin_industry_v1','public.user_inbox_v1','public.admin_update_ai_feedback_v1',
          'public.confirm_standard_company_registry_v1','private.audit_quarterly_research_publication',
+         'private.audit_quarterly_research_draft',
          'public.pitch_v2_share_revoke_v1','public.pitch_v2_tour_request_update_v1','public.stacking_plan_initialize_v1',
          'public.undo_project_assignment_batch_v1','public.restore_inactive_cleanup_v1',
          'public.admin_building_enrichment_stage_v1','public.admin_building_enrichment_review_v1',
@@ -844,7 +893,7 @@ begin
  end loop;
 end $ordinary_audit$;
 
--- These three historical functions MUST fail if a required receipt cannot be
+-- These protected functions MUST fail if a required receipt cannot be
 -- stored. Keep the exact checks, return types, idempotency and transaction.
 -- In particular, don't wait behind an audit table rebuild while holding a
 -- user's profile, assignments, Auth row or a shared export authorization.
@@ -857,6 +906,7 @@ begin
    select p.oid,p.proname,p.prosrc from pg_catalog.pg_proc p
    where p.oid in (
      to_regprocedure('public.set_user_status_v1(uuid,boolean)'),
+     to_regprocedure('public.admin_update_user_role_v1(uuid,text,text)'),
      to_regprocedure('public.offboard_user_and_release_assignments_v1(uuid,text,text)'),
      to_regprocedure('public.audit_complete_operation(uuid,text,jsonb)'))
      and pg_catalog.pg_get_userbyid(p.proowner) in (current_user,'postgres','supabase_admin')

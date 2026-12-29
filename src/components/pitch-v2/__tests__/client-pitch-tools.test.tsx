@@ -6,6 +6,8 @@ import { formDraft } from '@/src/lib/drafts/registry';
 import * as session from '@/src/components/SessionProvider';
 import { TourBooking } from '../ClientPitchTools';
 import { readTourDraft, TOUR_ATTEMPT_LIMIT, TOUR_DRAFT_LIFETIME } from '../localTourDraft';
+import { ShareReadOnlyContext } from '@/src/contexts/ShareReadOnlyContext';
+import { STORAGE_KEY } from '@/src/services/impersonationHeaders';
 import { PitchPresentation } from '../PitchPresentation';
 
 const id = '12345678-abcd-4123-8123-123456789abc';
@@ -25,7 +27,7 @@ const deck: PresentationDeck = { format: 'pitch-v2-presentation/1', title: '客�
   ],
 };
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); sessionStorage.removeItem(STORAGE_KEY); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 it('拖动两条滑杆立即重绘堆叠柱，可归零回原稿，放映时无试算', () => {
   const original = JSON.stringify(deck);
@@ -432,4 +434,39 @@ it('异步摘要晚于卸载完成时不能重新填入缓存或发送预约', a
   await act(async () => { finish(new ArrayBuffer(32)); });
   expect(attempts.current.size).toBe(0);
   expect(requests).not.toHaveBeenCalled();
+});
+
+it('模拟或登录核验中仍能看提案，不加载预约、下载和浏览心跳', () => {
+  const request = vi.fn();
+  vi.stubGlobal('fetch',request);
+  const view = render(<ShareReadOnlyContext.Provider value>
+    <PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2} expiresAt={expiry()} allowTourBooking allowPdf />
+  </ShareReadOnlyContext.Provider>);
+  expect(screen.getByRole('article')).toBeInTheDocument();
+  expect(screen.queryByText('预约看房')).toBeNull();
+  expect(screen.queryByText('下载 PDF')).toBeNull();
+  fireEvent(window,new Event('pagehide'));
+  view.unmount();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('进入模拟后旧页的预约、下载、心跳和卸载均不可写', () => {
+  vi.useFakeTimers();
+  const request = vi.fn().mockResolvedValue(new Response(null,{ status: 204 }));
+  vi.stubGlobal('fetch',request);
+  const view = render(<PitchPresentation mode="client" deck={deck} shareId={id} initialIndex={2}
+    expiresAt={expiry()} allowTourBooking allowPdf />);
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('预约看房'));
+  fireEvent.click(screen.getByLabelText('正大中心'));
+  fireEvent.change(screen.getByLabelText('意向时段'), { target: { value: 'weekday-morning' } });
+  fireEvent.change(screen.getByLabelText('姓名'), { target: { value: '合成用户' } });
+  fireEvent.change(screen.getByLabelText('手机号或微信'), { target: { value: 'client@example.test' } });
+  sessionStorage.setItem(STORAGE_KEY,JSON.stringify({ targetUserId: id }));
+  fireEvent.click(screen.getByRole('button',{name:'提交预约'}));
+  fireEvent.click(screen.getByRole('link',{name:'下载 PDF'}));
+  act(() => vi.advanceTimersByTime(16000));
+  fireEvent(window,new Event('pagehide'));
+  view.unmount();
+  expect(request).toHaveBeenCalledTimes(1);
 });

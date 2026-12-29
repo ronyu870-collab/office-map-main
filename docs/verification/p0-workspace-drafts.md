@@ -44,7 +44,7 @@
 
 ## 发布与恢复边界
 
-此页记录 P0 阶段的隔离检查。最终发布基线为 254 份历史迁移，按[完整顺序](p2-and-final-acceptance.md#迁移与发布顺序)新增 8 份，共 262 份。[P0 编辑器迁移](../../supabase/migrations/20261228014000_p0_workspace_editors.sql)列第 5，最后一份为 `20261228020000_p2_workspace_editors.sql`。隔离回归仅连续执行新增的 8 份两遍，未重放全部历史迁移。
+此页记录 P0 阶段的隔离检查。最终发布基线为 265 份历史迁移，按[完整顺序](../workspace-drafts.md#发布依赖和本地验证)新增 9 份，共 274 份。[P0 编辑器迁移](../../supabase/migrations/20261229014000_p0_workspace_editors.sql)列第 5，第 8 份为 `20261229020000_p2_workspace_editors.sql`，最后一份为 `20261229021000_add_lease_start_month.sql`。隔离回归仅连续执行新增的 8 份两遍，未重放全部历史迁移。
 
 管理员季度代改、总表末批和新增成交在同一数据库事务关联正式操作和草稿回执。其他编辑器确认正式写入后归档对应版本，归档失败单独重试。草稿和原件只有在完成云端同步后才能跨设备恢复。尚未上传的内容依赖原设备和浏览器存储，清除站点数据、存储失败或设备丢失可能影响恢复。
 
@@ -62,7 +62,7 @@
 | 修改 | [`docs/workspace-drafts.md`](../../docs/workspace-drafts.md) |
 | 修改 | [`scripts/audit-coverage-policy.mjs`](../../scripts/audit-coverage-policy.mjs) |
 | 修改 | [`scripts/audit-coverage-policy.node-test.mjs`](../../scripts/audit-coverage-policy.node-test.mjs) |
-| 新增 | [`supabase/migrations/20261228014000_p0_workspace_editors.sql`](../../supabase/migrations/20261228014000_p0_workspace_editors.sql) |
+| 新增 | [`supabase/migrations/20261229014000_p0_workspace_editors.sql`](../../supabase/migrations/20261229014000_p0_workspace_editors.sql) |
 | 新增 | [`supabase/tests/workspace-audit/p0-browser.mjs`](../../supabase/tests/workspace-audit/p0-browser.mjs) |
 | 新增 | [`supabase/tests/workspace-audit/p0-fixture.sql`](../../supabase/tests/workspace-audit/p0-fixture.sql) |
 | 修改 | [`supabase/tests/workspace-audit/run.mjs`](../../supabase/tests/workspace-audit/run.mjs) |

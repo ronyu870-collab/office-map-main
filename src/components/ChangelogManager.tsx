@@ -152,8 +152,10 @@ export function ChangelogManager({ adminEmail = '' }: { adminEmail?: string }) {
 
   React.useEffect(() => {
     mounted.current = true;
-    void fetchEntries();
+    let active = true;
+    queueMicrotask(() => { if (active) void fetchEntries(); });
     return () => {
+      active = false;
       mounted.current = false;
       listRequest.current?.abort();
       detailRequest.current?.abort();

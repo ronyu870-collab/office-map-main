@@ -4,7 +4,7 @@ import { DRAFT_FORMS, type DraftForm, type DraftModule } from './registry';
 // reviewed source map and the actual hooks. No source scan or telemetry at runtime.
 const attached = new Set<string>([
   // admin
-  'adminQuarter', 'quarterlyImport', 'adminBackfill', 'leaseVoid', 'gridNew', 'gridEdit', 'gridVoid', 'gridImport', 'knowledge', 'buildingMedia', 'ossFolder', 'ossRename', 'ossUpload', 'quarterlyPublish', 'quarterlyRestore', 'quarterlyRollback', 'submissionPeriod', 'buildingSort', 'baselineImport', 'displayOverride', 'issue', 'issueReply', 'devPlan', 'roadmap', 'changelog', 'adminMemo', 'markdownMemo', 'userCreate', 'userEdit', 'aiControl', 'aiModel', 'aiAlert', 'aiSimulation', 'aiEvaluation', 'aiTrace', 'aiEmergency', 'aiRollback', 'quarterLock', 'rowUnlock', 'auditRetention',
+  'adminQuarter', 'quarterlyImport', 'adminBackfill', 'leaseVoid', 'gridNew', 'gridEdit', 'gridVoid', 'gridImport', 'knowledge', 'buildingMedia', 'buildingReview', 'ossFolder', 'ossRename', 'ossUpload', 'quarterlyPublish', 'quarterlyRestore', 'quarterlyRollback', 'submissionPeriod', 'buildingSort', 'baselineImport', 'displayOverride', 'issue', 'issueReply', 'devPlan', 'roadmap', 'changelog', 'adminMemo', 'markdownMemo', 'userCreate', 'userEdit', 'aiControl', 'aiModel', 'aiAlert', 'aiSimulation', 'aiEvaluation', 'aiTrace', 'aiEmergency', 'aiRollback', 'quarterLock', 'rowUnlock', 'auditRetention',
   // update
   'quarter', 'quarterPaste',
   // backfill
@@ -32,7 +32,7 @@ const attached = new Set<string>([
   // feedback
   'feedback', 'feedbackReply', 'communication',
   // notice
-  'notice',
+  'notice', 'noticeEdit',
   // settings
   'rolePermission', 'moduleFlags', 'submarketOrder', 'monitorExclusions', 'anomalyThresholds', 'industry',
 ]);

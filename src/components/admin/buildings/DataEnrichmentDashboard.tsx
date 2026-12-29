@@ -1,6 +1,10 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useFormDraft } from '@/src/hooks/useFormDraft'
+import { useDraftEntry } from '@/src/hooks/useDraftTarget'
+import { formDraft } from '@/src/lib/drafts/registry'
+import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import {
   Check,
   CheckCheck,
@@ -27,7 +31,7 @@ import {
   type MetricCellState,
 } from '@/src/lib/buildings/enrichment'
 import { BuildingDetailDrawer } from './BuildingDetailDrawer'
-import { type BuildingFormSection } from './BuildingForm'
+import { reviewBuildingFields, type BuildingFormSection } from './BuildingForm'
 import { type Building, type Directory, enrichmentRoot, grades, send } from './model'
 import s from './workspace.module.css'
 
@@ -44,6 +48,202 @@ const CELL_STATE_LABEL: Record<MetricCellState, string> = {
   partial: '部分缺失',
   missing: '缺失',
   na: '已确认无此项',
+}
+
+// An edit belongs to one exact candidate. Regeneration must never inherit the old override.
+function reviewEditKey(building: Building, field: EnrichableFieldKey) {
+  const entry = building.field_provenance?.[field]
+  return JSON.stringify([building.id, field, entry?.pending_generated_at, entry?.pending_value])
+}
+
+type PrepareReview = () => Promise<(processed: EnrichableFieldKey[]) => Promise<void>>
+
+function PendingReviewCard({ building, summary, edits, setEdits, resume, busy, runReview, openDrawer }: {
+  building: Building
+  summary: ReturnType<typeof summarizeBuildingEnrichment>
+  edits: Record<string, string>
+  setEdits: Dispatch<SetStateAction<Record<string, string>>>
+  resume: boolean
+  busy: boolean
+  runReview: (building: Building, action: 'accept' | 'reject', fields: EnrichableFieldKey[], prepare?: PrepareReview) => Promise<void>
+  openDrawer: (building: Building, section: BuildingFormSection) => void
+}) {
+  const prov = building.field_provenance ?? {}
+  const clearedCount = summary.pendingFields.filter(field =>
+    edits[reviewEditKey(building, field)]?.trim() === '',
+  ).length
+  const [editing, setEditing] = useState(false)
+  const changes = summary.pendingFields.flatMap(field => {
+    const candidate = reviewEditKey(building, field)
+    return edits[candidate] === undefined ? [] : [{ field, candidate, value: edits[candidate] }]
+  })
+  const dirty = changes.length > 0
+  const draft = useFormDraft({
+    form: formDraft('buildingReview', building.id), enabled: editing || dirty || resume,
+    value: { changes }, dirty, paused: !dirty && !resume, matchLoaded: true,
+    onRecover: saved => {
+      if (!Array.isArray(saved.changes) || !saved.changes.length ||
+          saved.changes.some(row => !row || !summary.pendingFields.includes(row.field)
+            || row.candidate !== reviewEditKey(building, row.field)
+            || typeof row.value !== 'string' || row.value.length > 300)
+          || new Set(saved.changes.map(row => row.field)).size !== saved.changes.length) {
+        throw Error('待核验建议已变更，请核对最新候选值。')
+      }
+      setEditing(true)
+      setEdits(previous => ({
+        ...previous, ...Object.fromEntries(saved.changes.map(row => [row.candidate, row.value])),
+      }))
+    },
+  })
+  const locked = busy || draft.busy || draft.showRecovery
+  const prepare = async () => {
+    const revision = await draft.prepare({ changes })
+    return async (processed: EnrichableFieldKey[]) => {
+      const remaining = changes.filter(item => !processed.includes(item.field))
+      if (!remaining.length) await draft.complete(revision)
+      else if (remaining.length < changes.length) await draft.capture({ changes: remaining })
+    }
+  }
+  const review = (action: 'accept' | 'reject', fields: EnrichableFieldKey[]) => {
+    if (locked) return
+    void runReview(building, action, fields, dirty ? prepare : undefined)
+  }
+  return (
+    <section className={s.reviewCard} aria-label={`${building.name} 待核验参数`}>
+      <header className={s.reviewCardHead}>
+        <div className={s.reviewCardTitle}>
+          <strong>{building.name}</strong>
+          <span className={s.gradeBadge} data-grade={building.grade}>
+            {grades[building.grade] || '待定'}
+          </span>
+          <span className={s.mutedMeta}>{building.submarket || '商圈待定'}</span>
+          <span className={s.pillWarn}>{summary.pendingFields.length} 项待核验</span>
+        </div>
+        <div className={s.reviewHeadActions}>
+          <button
+            type="button"
+            className={s.primaryBtn}
+            disabled={locked || clearedCount === summary.pendingFields.length}
+            onClick={() => review('accept', summary.pendingFields)}
+          >
+            <CheckCheck size={15} aria-hidden="true" />
+            整栋一键采纳
+          </button>
+          <button
+            type="button"
+            className={s.secondaryBtn}
+            onClick={() => openDrawer(building, 'basic')}
+          >
+            查看完整档案
+          </button>
+        </div>
+      </header>
+
+      <FormDraftPanel draft={draft} />
+      {clearedCount > 0 && (
+        <p className={s.warnBanner}>已清空 {clearedCount} 项，整栋采纳时会跳过这些字段，保留待核验建议。</p>
+      )}
+      <div className={s.reviewFieldList}>
+        {summary.pendingFields.map(fieldKey => {
+          const entry = prov[fieldKey]
+          if (!entry?.pending_value) return null
+          const meta = ENRICHABLE_FIELD_META[fieldKey]
+          const editKey = reviewEditKey(building, fieldKey)
+          const valueDraft = edits[editKey] ?? entry.pending_value
+          const currentVal = building[fieldKey]
+          return (
+            <div key={fieldKey} className={s.reviewFieldRow}>
+              <div className={s.reviewFieldInfo}>
+                <div className={s.reviewFieldTop}>
+                  <strong className={s.reviewFieldName}>
+                    {meta.label}
+                    {meta.unit ? `（${meta.unit}）` : ''}
+                  </strong>
+                  <span
+                    className={
+                      entry.pending_source_kind === 'brochure_extract' ? s.pillGood : s.pillWarn
+                    }
+                  >
+                    {entry.pending_source_kind
+                      ? PENDING_SOURCE_LABELS[entry.pending_source_kind]
+                      : 'AI 建议 · 待核验'}
+                  </span>
+                  {entry.pending_confidence && (
+                    <span className={s.pillNeutral}>
+                      {CONFIDENCE_LABELS[entry.pending_confidence]}
+                    </span>
+                  )}
+                </div>
+                <div className={s.reviewCurrentVal}>
+                  当前值：{currentVal !== null && currentVal !== undefined && String(currentVal).trim() ? String(currentVal) : '—'}
+                </div>
+                {(entry.pending_source_label || entry.pending_evidence) && (
+                  <div className={s.pendingEvidence}>
+                    {entry.pending_source_label && (
+                      <span>
+                        出处：{entry.pending_source_label}
+                        {entry.pending_source_url && (
+                          <>
+                            {' '}
+                            <a
+                              href={entry.pending_source_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={s.evidenceLink}
+                            >
+                              查看来源
+                              <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                          </>
+                        )}
+                      </span>
+                    )}
+                    {entry.pending_evidence && <span>依据：{entry.pending_evidence}</span>}
+                  </div>
+                )}
+              </div>
+
+              <div className={s.reviewFieldControl}>
+                <input
+                  type={meta.type === 'text' ? 'text' : 'number'}
+                  aria-label={`${building.name} ${meta.label} 待采纳值`}
+                  className={s.reviewInput}
+                  value={valueDraft}
+                  onFocus={() => setEditing(true)}
+                  maxLength={300}
+                  disabled={locked}
+                  onChange={e =>
+                    setEdits(prev => ({
+                      ...prev,
+                      [editKey]: e.target.value,
+                    }))
+                  }
+                />
+                <button
+                  type="button"
+                  className={s.acceptMiniBtn}
+                  disabled={locked || !valueDraft.trim()}
+                  onClick={() => review('accept', [fieldKey])}
+                >
+                  <Check size={14} aria-hidden="true" />
+                  采纳
+                </button>
+                <button
+                  type="button"
+                  className={s.rejectMiniBtn}
+                  disabled={locked}
+                  onClick={() => review('reject', [fieldKey])}
+                >
+                  <X size={14} aria-hidden="true" />
+                  驳回
+                </button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
 }
 
 function MetricDot({ state }: { state: MetricCellState }) {
@@ -81,6 +281,14 @@ export function DataEnrichmentDashboard({
   const [enrichingId, setEnrichingId] = useState('')
   const [reviewingKey, setReviewingKey] = useState('')
   const [edits, setEdits] = useState<Record<string, string>>({})
+  const [reviewTarget, setReviewTarget] = useState('')
+  useDraftEntry('buildingReview', target => {
+    const row = buildings.find(building => formDraft('buildingReview', building.id).draftId === target.draft_id)
+    if (!row || !summarizeBuildingEnrichment(row).pendingFields.length) return false
+    setReviewTarget(row.id)
+    setView('pending')
+    return true
+  })
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
 
@@ -145,8 +353,9 @@ export function DataEnrichmentDashboard({
     () =>
       enrichedRows
         .filter(r => r.summary.pendingFields.length > 0)
-        .sort((a, b) => b.summary.pendingFields.length - a.summary.pendingFields.length),
-    [enrichedRows],
+        .sort((a, b) => Number(b.building.id === reviewTarget) - Number(a.building.id === reviewTarget)
+          || b.summary.pendingFields.length - a.summary.pendingFields.length),
+    [enrichedRows, reviewTarget],
   )
 
   const legacyRows = useMemo(
@@ -186,7 +395,7 @@ export function DataEnrichmentDashboard({
   }
 
   async function runAiEnrich(building: Building) {
-    if (enrichingId) return
+    if (enrichingId || reviewingKey) return
     setEnrichingId(building.id)
     setError('')
     setNotice('')
@@ -196,7 +405,12 @@ export function DataEnrichmentDashboard({
         { action: 'generate', building_id: building.id, mode: 'brochure_first' },
         'POST',
       )
-      await onMutate()
+      try {
+        await onMutate()
+      } catch {
+        setError('AI 补齐已完成，列表刷新失败。请刷新核对，无需重复生成。')
+        return
+      }
       if (result.count > 0) {
         setNotice(`「${building.name}」已生成 ${result.count} 项待核验建议，已进入 AI 待核验队列。`)
       } else {
@@ -213,39 +427,38 @@ export function DataEnrichmentDashboard({
     building: Building,
     action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy',
     fields: EnrichableFieldKey[],
+    prepare?: PrepareReview,
   ) {
     const lockKey = `${building.id}:${action}:${fields.join(',')}`
-    if (reviewingKey) return
+    if (reviewingKey || enrichingId) return
     setReviewingKey(lockKey)
     setError('')
     setNotice('')
     try {
-      const overrides: Record<string, string> = {}
+      const overrides: Partial<Record<EnrichableFieldKey, string>> = {}
       if (action === 'accept') {
-        for (const f of fields) {
-          const edited = edits[`${building.id}:${f}`]
-          if (edited !== undefined && edited.trim()) {
-            overrides[f] = edited.trim()
-          }
+        for (const field of fields) {
+          const edited = edits[reviewEditKey(building, field)]
+          // A deliberate clear stays explicit, including in whole-building acceptance.
+          if (edited !== undefined) overrides[field] = edited.trim()
         }
       }
-      await send(
-        enrichmentRoot,
-        {
-          action,
-          building_id: building.id,
-          fields,
-          ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
-        },
-        'PATCH',
-      )
-      await onMutate()
-      if (action === 'accept') {
-        setNotice(`已采纳「${building.name}」的 ${fields.length} 项参数并正式入库。`)
-      } else if (action === 'reject') {
-        setNotice(`已驳回「${building.name}」的待核验建议。`)
-      } else if (action === 'confirm_legacy') {
-        setNotice(`已复核确认「${building.name}」的历史 AI 标注参数。`)
+      const complete = await prepare?.()
+      const result = await reviewBuildingFields(building, action, fields, overrides)
+      await complete?.(result.fields)
+      const verb = { accept: '采纳', reject: '驳回', confirm_legacy: '复核', mark_na: '标记' }[action]
+      setNotice(result.count
+        ? '已' + verb + '「' + building.name + '」的 ' + result.count + ' 项参数。'
+        : '「' + building.name + '」未更改任何参数，请核对最新建议。')
+      setEdits(current => {
+        const next = { ...current }
+        for (const field of result.fields) delete next[reviewEditKey(building, field)]
+        return next
+      })
+      try {
+        await onMutate()
+      } catch {
+        setError('操作已完成，列表刷新失败。请刷新后核对，无需重复操作。')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '核验操作未完成，请刷新后重试')
@@ -566,7 +779,7 @@ export function DataEnrichmentDashboard({
                                 <button
                                   type="button"
                                   className={s.aiMiniBtn}
-                                  disabled={Boolean(enrichingId)}
+                                  disabled={Boolean(enrichingId || reviewingKey)}
                                   onClick={() => void runAiEnrich(building)}
                                 >
                                   <Sparkles size={13} aria-hidden="true" />
@@ -636,7 +849,7 @@ export function DataEnrichmentDashboard({
                           <button
                             type="button"
                             className={s.aiMiniBtn}
-                            disabled={Boolean(enrichingId)}
+                            disabled={Boolean(enrichingId || reviewingKey)}
                             onClick={() => void runAiEnrich(building)}
                           >
                             <Sparkles size={13} aria-hidden="true" />
@@ -725,138 +938,11 @@ export function DataEnrichmentDashboard({
             </div>
           ) : (
             <div className={s.reviewQueueList}>
-              {pendingRows.map(({ building, summary }) => {
-                const prov = building.field_provenance ?? {}
-                return (
-                  <section key={building.id} className={s.reviewCard} aria-label={`${building.name} 待核验参数`}>
-                    <header className={s.reviewCardHead}>
-                      <div className={s.reviewCardTitle}>
-                        <strong>{building.name}</strong>
-                        <span className={s.gradeBadge} data-grade={building.grade}>
-                          {grades[building.grade] || '待定'}
-                        </span>
-                        <span className={s.mutedMeta}>{building.submarket || '商圈待定'}</span>
-                        <span className={s.pillWarn}>{summary.pendingFields.length} 项待核验</span>
-                      </div>
-                      <div className={s.reviewHeadActions}>
-                        <button
-                          type="button"
-                          className={s.primaryBtn}
-                          disabled={Boolean(reviewingKey)}
-                          onClick={() => void runReview(building, 'accept', summary.pendingFields)}
-                        >
-                          <CheckCheck size={15} aria-hidden="true" />
-                          整栋一键采纳
-                        </button>
-                        <button
-                          type="button"
-                          className={s.secondaryBtn}
-                          onClick={() => openDrawer(building, 'basic')}
-                        >
-                          查看完整档案
-                        </button>
-                      </div>
-                    </header>
-
-                    <div className={s.reviewFieldList}>
-                      {summary.pendingFields.map(fieldKey => {
-                        const entry = prov[fieldKey]
-                        if (!entry?.pending_value) return null
-                        const meta = ENRICHABLE_FIELD_META[fieldKey]
-                        const editKey = `${building.id}:${fieldKey}`
-                        const valueDraft = edits[editKey] ?? entry.pending_value
-                        const currentVal = building[fieldKey]
-                        return (
-                          <div key={fieldKey} className={s.reviewFieldRow}>
-                            <div className={s.reviewFieldInfo}>
-                              <div className={s.reviewFieldTop}>
-                                <strong className={s.reviewFieldName}>
-                                  {meta.label}
-                                  {meta.unit ? `（${meta.unit}）` : ''}
-                                </strong>
-                                <span
-                                  className={
-                                    entry.pending_source_kind === 'brochure_extract' ? s.pillGood : s.pillWarn
-                                  }
-                                >
-                                  {entry.pending_source_kind
-                                    ? PENDING_SOURCE_LABELS[entry.pending_source_kind]
-                                    : 'AI 建议 · 待核验'}
-                                </span>
-                                {entry.pending_confidence && (
-                                  <span className={s.pillNeutral}>
-                                    {CONFIDENCE_LABELS[entry.pending_confidence]}
-                                  </span>
-                                )}
-                              </div>
-                              <div className={s.reviewCurrentVal}>
-                                当前值：{currentVal !== null && currentVal !== undefined && String(currentVal).trim() ? String(currentVal) : '—'}
-                              </div>
-                              {(entry.pending_source_label || entry.pending_evidence) && (
-                                <div className={s.pendingEvidence}>
-                                  {entry.pending_source_label && (
-                                    <span>
-                                      出处：{entry.pending_source_label}
-                                      {entry.pending_source_url && (
-                                        <>
-                                          {' '}
-                                          <a
-                                            href={entry.pending_source_url}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className={s.evidenceLink}
-                                          >
-                                            查看来源
-                                            <ExternalLink size={11} aria-hidden="true" />
-                                          </a>
-                                        </>
-                                      )}
-                                    </span>
-                                  )}
-                                  {entry.pending_evidence && <span>依据：{entry.pending_evidence}</span>}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className={s.reviewFieldControl}>
-                              <input
-                                type={meta.type === 'text' ? 'text' : 'number'}
-                                aria-label={`${building.name} ${meta.label} 待采纳值`}
-                                className={s.reviewInput}
-                                value={valueDraft}
-                                onChange={e =>
-                                  setEdits(prev => ({
-                                    ...prev,
-                                    [editKey]: e.target.value,
-                                  }))
-                                }
-                              />
-                              <button
-                                type="button"
-                                className={s.acceptMiniBtn}
-                                disabled={Boolean(reviewingKey) || !valueDraft.trim()}
-                                onClick={() => void runReview(building, 'accept', [fieldKey])}
-                              >
-                                <Check size={14} aria-hidden="true" />
-                                采纳
-                              </button>
-                              <button
-                                type="button"
-                                className={s.rejectMiniBtn}
-                                disabled={Boolean(reviewingKey)}
-                                onClick={() => void runReview(building, 'reject', [fieldKey])}
-                              >
-                                <X size={14} aria-hidden="true" />
-                                驳回
-                              </button>
-                            </div>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </section>
-                )
-              })}
+              {pendingRows.map(({ building, summary }) => (
+                <PendingReviewCard key={building.id} building={building} summary={summary}
+                  edits={edits} setEdits={setEdits} resume={reviewTarget === building.id}
+                  busy={Boolean(reviewingKey || enrichingId)} runReview={runReview} openDrawer={openDrawer} />
+              ))}
             </div>
           )
         )}
@@ -886,7 +972,7 @@ export function DataEnrichmentDashboard({
                         <button
                           type="button"
                           className={s.primaryBtn}
-                          disabled={Boolean(reviewingKey)}
+                          disabled={Boolean(reviewingKey || enrichingId)}
                           onClick={() => void runReview(building, 'confirm_legacy', summary.legacyFields)}
                         >
                           <CheckCheck size={15} aria-hidden="true" />
@@ -923,7 +1009,7 @@ export function DataEnrichmentDashboard({
                               <button
                                 type="button"
                                 className={s.acceptMiniBtn}
-                                disabled={Boolean(reviewingKey)}
+                                disabled={Boolean(reviewingKey || enrichingId)}
                                 onClick={() => void runReview(building, 'confirm_legacy', [fieldKey])}
                               >
                                 <Check size={14} aria-hidden="true" />

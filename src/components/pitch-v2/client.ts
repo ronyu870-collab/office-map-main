@@ -15,9 +15,10 @@ import { getImpersonationRequestHeaders } from '@/src/services/impersonationHead
 
 export async function pitchHeaders() {
   const impersonation = getImpersonationRequestHeaders();
-  if (Object.keys(impersonation).length) throw new PitchRequestError('请退出模拟身份后再打开 PPT Studio。', 403, 'PITCH_IMPERSONATION');
+  if (Object.keys(impersonation).length) throw new PitchRequestError('模拟期间仅可浏览历史提案。', 403, 'PITCH_IMPERSONATION');
   const { data, error } = await supabase.auth.getSession();
   if (error && (!error.status || error.status === 429 || error.status >= 500)) throw error;
+  if (Object.keys(getImpersonationRequestHeaders()).length) throw new PitchRequestError('模拟期间仅可浏览历史提案。', 403, 'PITCH_IMPERSONATION');
   if (!data.session) throw new PitchRequestError('登录已失效，请重新登录。', 401);
   return { Authorization: 'Bearer ' + data.session.access_token };
 }

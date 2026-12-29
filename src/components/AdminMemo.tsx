@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
 import {
   getAdminMemo,
   updateAdminMemoWithConflictCheck,
@@ -92,6 +92,15 @@ interface AdminMemoProps {
   adminEmail: string;
 }
 
+function subscribeNetwork(notify: () => void) {
+  window.addEventListener('online', notify);
+  window.addEventListener('offline', notify);
+  return () => {
+    window.removeEventListener('online', notify);
+    window.removeEventListener('offline', notify);
+  };
+}
+
 export function AdminMemo({ adminEmail }: AdminMemoProps) {
   // 数据状态
   const [memo, setMemo] = useState<AdminMemoType | null>(null);
@@ -104,7 +113,8 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+  const isOffline = useSyncExternalStore(subscribeNetwork, () => !navigator.onLine, () => false);
+  const readGeneration = useRef(0);
 
   // 冲突状态
   const [conflictData, setConflictData] = useState<ConflictData | null>(null);
@@ -132,27 +142,14 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
   // 模板管理
   const { insertTemplate } = useTemplateManager();
 
-  // 网络状态监听
-  useEffect(() => {
-    function handleOnline() { setIsOffline(false); }
-    function handleOffline() { setIsOffline(true); }
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    setIsOffline(!navigator.onLine);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
   // 加载备忘录
   const loadMemo = useCallback(async () => {
+    const generation = ++readGeneration.current;
     setLoading(true);
     setLoadError(null);
     try {
       const data = await getAdminMemo();
+      if (generation !== readGeneration.current) return;
       setMemo(data);
       setInitialTimestamp(data.updated_at);
 
@@ -174,16 +171,19 @@ export function AdminMemo({ adminEmail }: AdminMemoProps) {
         setContent(data.content);
       }
     } catch (err) {
+      if (generation !== readGeneration.current) return;
       const message = err instanceof Error ? err.message : '加载失败';
       console.error('[AdminMemo] 加载备忘录失败:', err);
       setLoadError(message);
     } finally {
-      setLoading(false);
+      if (generation === readGeneration.current) setLoading(false);
     }
   }, [adminEmail, owner]);
 
   useEffect(() => {
-    loadMemo();
+    let active = true;
+    queueMicrotask(() => { if (active) void loadMemo(); });
+    return () => { active = false; readGeneration.current += 1; };
   }, [loadMemo]);
 
   // 保存函数（带冲突检测）

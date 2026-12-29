@@ -5,7 +5,9 @@ import { plainPitchText } from '@/src/lib/pitch-v2/emphasis';
 import { pitchCopy, type PitchLanguage } from '@/src/lib/pitch-v2/locale';
 
 import { ArrowLeft, ArrowRight, Maximize, Minimize, PanelsTopLeft, StickyNote, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { ShareReadOnlyContext } from '@/src/contexts/ShareReadOnlyContext';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { PresentationDeck } from '@/src/lib/pitch-v2/presentation';
 import { forgetTourDraft } from './localTourDraft';
 import { ClientFloorDetails, ClientTrialControls, clientTrialPage, TourBooking, shareAccessDenied, useShareTelemetry } from './ClientPitchTools';
@@ -59,6 +61,7 @@ function ClientReading({ page, comparison }: { page: PresentationDeck['slides'][
 
 export function PitchPresentation(props: Props) {
   const { deck, mode } = props;
+  const readOnly = useContext(ShareReadOnlyContext) || isImpersonationReadOnly();
   const [index, setIndex] = useState(() => Math.max(0, Math.min(props.initialIndex ?? 0, deck.slides.length - 1)));
   const [notesOpen, setNotesOpen] = useState(false);
   const trialOwner = useDraftOwner(mode === 'client');
@@ -80,9 +83,9 @@ export function PitchPresentation(props: Props) {
     setRevoked(true);
   }, []);
   useEffect(() => {
-    if (expired) pendingDownload.current?.abort();
+    if (expired || readOnly) pendingDownload.current?.abort();
     return () => pendingDownload.current?.abort();
-  }, [expired]);
+  }, [expired, readOnly]);
   const frame = useRef<HTMLElement>(null);
   const wasFullscreen = useRef(false);
   const usingFullscreenButton = useRef(false);
@@ -99,15 +102,15 @@ export function PitchPresentation(props: Props) {
   const reading = !playback && !trials[trialKey] && page.reading;
   const comparison = Boolean(reading && reading.some(block => 'columns' in block && block.columns.length && block.rows.length));
   const reflow = !page.hasVisual && !floor && !model && Boolean(comparison || (reading && reading.some(block => 'text' in block && block.text)));
-  const bookingEnabled = mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length
+  const bookingEnabled = !readOnly && mode === 'client' && props.allowTourBooking && shareId && deck.tourBuildings?.length
     && deck.slides.some(s => s.interaction?.kind === 'closing-contact');
   const booking = bookingEnabled && interaction?.kind === 'closing-contact';
   const flow = Boolean(model || comparison || booking);
   const presentation = usePitchPresenter(deck, mode === 'present' ? props.notes : undefined, index, setIndex);
-  useShareTelemetry(shareId, index + 1, expired, onRevoked);
+  useShareTelemetry(readOnly ? undefined : shareId, index + 1, expired, onRevoked);
 
   async function downloadPdf(url: string) {
-    if (pendingDownload.current || expired) return;
+    if (pendingDownload.current || expired || readOnly || isImpersonationReadOnly()) return;
     const controller = new AbortController();
     pendingDownload.current = controller;
     setDownloadError(false);
@@ -116,7 +119,7 @@ export function PitchPresentation(props: Props) {
       if (shareAccessDenied(response)) return onRevoked();
       if (!response.ok || !response.headers.get('content-type')?.startsWith('application/pdf')) throw Error();
       const file = await response.blob();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || isImpersonationReadOnly()) return;
       const link = document.createElement('a');
       const objectUrl = URL.createObjectURL(file);
       link.href = objectUrl;
@@ -278,7 +281,7 @@ export function PitchPresentation(props: Props) {
           setIndex(deck.slides.findIndex(s => s.interaction?.kind === 'closing-contact'));
         }}>
         {tr('预约看房', 'Book a tour')}</button>}
-      {mode === 'client' && !playback && props.allowPdf && shareId &&
+      {!readOnly && mode === 'client' && !playback && props.allowPdf && shareId &&
         <a className={styles.downloadPdf} href={`/api/intelligence/pitch/shared/${shareId}/pdf`} download
           onClick={event => { event.preventDefault(); void downloadPdf(event.currentTarget.href); }}>{tr('下载 PDF', 'Download PDF')}</a>}
       {downloadError && !playback && <span role="alert">{tr('下载失败，请重试', 'Download failed. Try again.')}</span>}

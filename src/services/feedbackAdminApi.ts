@@ -59,25 +59,42 @@ async function currentUserId(): Promise<string> {
   return data.user.id;
 }
 
+// A direct issue link must also work beyond the first PostgREST response page.
+async function readPages<T>(
+  label: string,
+  fetch: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null; count?: number | null }>,
+) {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (;;) {
+    const { data, error, count } = await fetch(rows.length, rows.length + pageSize - 1);
+    if (error) throw new Error(`${label}：${error.message}`);
+    rows.push(...(data ?? []));
+    if (!data?.length || (count != null ? rows.length >= count : data.length < pageSize)) return rows;
+  }
+}
+
 export async function getAdminFeedbackIssues(): Promise<AdminFeedbackIssue[]> {
   const userId = await currentUserId();
-  const [{ data: issues, error: issueError }, { data: reads, error: readError }] = await Promise.all([
-    supabase
+  const [issues, reads] = await Promise.all([
+    readPages('获取需求反馈失败', (from, to) => supabase
       .from('admin_issues')
-      .select(ISSUE_SELECT)
+      .select(ISSUE_SELECT, { count: 'exact' })
       .order('last_activity_at', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false }),
-    supabase
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(from, to)),
+    readPages('获取已读状态失败', (from, to) => supabase
       .from('admin_issue_reads')
-      .select('issue_id,last_read_at')
-      .eq('user_id', userId),
+      .select('issue_id,last_read_at', { count: 'exact' })
+      .eq('user_id', userId)
+      .order('issue_id')
+      .range(from, to)),
   ]);
 
-  if (issueError) throw new Error(`获取需求反馈失败：${issueError.message}`);
-  if (readError) throw new Error(`获取已读状态失败：${readError.message}`);
-
-  const readMap = new Map((reads ?? []).map((row) => [row.issue_id as string, row.last_read_at as string]));
-  return ((issues ?? []) as unknown as Omit<AdminFeedbackIssue, 'last_read_at' | 'has_unread_user_activity'>[]).map((issue) => {
+  const readMap = new Map(reads.map((row) => [row.issue_id as string, row.last_read_at as string]));
+  const rows = issues as unknown as Omit<AdminFeedbackIssue, 'last_read_at' | 'has_unread_user_activity'>[];
+  return Array.from(new Map(rows.map(issue => [issue.id, issue])).values(), issue => {
     const lastReadAt = readMap.get(issue.id) ?? null;
     return {
       ...issue,
@@ -96,23 +113,32 @@ export async function adminReplyToFeedback(params: {
 }): Promise<void> {
   if (params.draft) return submitFeedbackTransition(params.draft, params.issueId, params.content,
     params.images ?? [], params.nextStatus ?? null, false);
-  const { error } = await supabase.rpc('feedback_admin_reply', {
+  const { data, error } = await supabase.rpc('feedback_admin_reply', {
     p_issue_id: params.issueId,
     p_content: params.content.trim(),
     p_images: params.images ?? [],
     p_next_status: params.nextStatus ?? null,
   });
   if (error) throw new Error(`回复反馈失败：${error.message}`);
+  const receipt = Array.isArray(data) ? (data.length === 1 ? data[0] : null) : data;
+  if (receipt?.id !== params.issueId) throw new Error('未能确认回复结果。已保留草稿，请刷新核对沟通记录后再发送。');
 }
 
-export async function updateAdminFeedbackStatus(issueId: string, status: AdminFeedbackStatus): Promise<void> {
-  const { error } = await supabase.from('admin_issues').update({ status }).eq('id', issueId);
-  if (error) throw new Error(`更新状态失败：${error.message}`);
+function checkMutation(result: { data: { id: string } | null; error: { message: string } | null }, issueId: string, label: string) {
+  if (result.error) throw new Error(`${label}失败：${result.error.message}`);
+  if (result.data?.id !== issueId) throw new Error('工单已变更、已删除或无权操作，请刷新后重试。');
 }
 
-export async function updateAdminFeedbackPriority(issueId: string, priority: AdminFeedbackPriority): Promise<void> {
-  const { error } = await supabase.from('admin_issues').update({ priority }).eq('id', issueId);
-  if (error) throw new Error(`更新优先级失败：${error.message}`);
+export async function updateAdminFeedbackStatus(issueId: string, status: AdminFeedbackStatus, expected: AdminFeedbackStatus) {
+  const result = await supabase.from('admin_issues').update({ status })
+    .eq('id', issueId).eq('status', expected).select('id').maybeSingle();
+  checkMutation(result, issueId, '更新状态');
+}
+
+export async function updateAdminFeedbackPriority(issueId: string, priority: AdminFeedbackPriority, expected: AdminFeedbackPriority) {
+  const result = await supabase.from('admin_issues').update({ priority })
+    .eq('id', issueId).eq('priority', expected).select('id').maybeSingle();
+  checkMutation(result, issueId, '更新优先级');
 }
 
 export async function createAdminFeedback(input: {
@@ -148,7 +174,10 @@ export async function createAdminFeedback(input: {
   if (error) throw new Error(`创建问题失败：${error.message}`);
 }
 
-export async function deleteAdminFeedback(issueId: string): Promise<void> {
-  const { error } = await supabase.from('admin_issues').delete().eq('id', issueId);
-  if (error) throw new Error(`删除问题失败：${error.message}`);
+export async function deleteAdminFeedback(issueId: string, expected: Pick<AdminFeedbackIssue, 'status' | 'priority' | 'last_activity_at'>) {
+  const query = supabase.from('admin_issues').delete().eq('id', issueId)
+    .eq('status', expected.status).eq('priority', expected.priority);
+  if (expected.last_activity_at === null) query.is('last_activity_at', null);
+  else query.eq('last_activity_at', expected.last_activity_at);
+  checkMutation(await query.select('id').maybeSingle(), issueId, '删除问题');
 }

@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import { z } from 'zod';
 import { useAppSession } from '@/src/components/SessionProvider';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
+import { withImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { DEFAULT_SYSTEM_CONFIG } from './defaults';
 import { systemConfigSchema } from './schema';
 import type { PermissionContext } from '../permissions';
@@ -19,10 +20,10 @@ export type ClientPermissionContext = PermissionContext & {
 const Context = createContext<ClientPermissionContext | null>(null);
 export function SystemConfigProvider({ children }: { children: ReactNode }) {
   const { session, status } = useAppSession();
-  const { isImpersonating, targetUserId } = useImpersonation();
+  const { isImpersonating, targetUserId, impersonationSessionId } = useImpersonation();
   const token = status === 'authenticated' && session?.session?.access_token;
-  const { data, error, isLoading, mutate } = useSWR(token ? ['/api/system-config', session?.user.id, session?.sessionId, session?.role] : null, async () => {
-    const result = await fetch('/api/system-config', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+  const { data, error, isLoading, mutate } = useSWR(token ? ['/api/system-config', session?.user.id, session?.sessionId, session?.role, impersonationSessionId] : null, async () => {
+    const result = await fetch('/api/system-config', { headers: withImpersonationHeaders({ Authorization: 'Bearer ' + token }), cache: 'no-store' });
     if (!result.ok) throw new Error('CONFIG_UNAVAILABLE');
     return response.parse(await result.json());
   }, { revalidateOnFocus: true, refreshInterval: 60_000 });
@@ -35,7 +36,7 @@ export function SystemConfigProvider({ children }: { children: ReactNode }) {
   const value: ClientPermissionContext = {
     role: session?.role,
     isImpersonating: isImpersonating || !!targetUserId,
-    active: !!data && !!token && !session?.user.app_metadata?.must_change_password,
+    active: !!data && !!token && (!isImpersonating || (!error && !!impersonationSessionId && session?.user.id === targetUserId)) && !session?.user.app_metadata?.must_change_password,
     configLoading: Boolean(token && isLoading && !data && !error),
     configError: Boolean(token && error && !data),
     reloadConfig: () => { void mutate(); },

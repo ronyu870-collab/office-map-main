@@ -139,15 +139,17 @@ export function RolePermissionPanel() {
   if (!allowed) return null
   const { role_ai_policy: policy, module_flags: flags } = context.config
   const open = flags.ai_entry === 'role_based' && policy.editor.ai_chat
+  const ai = explainPermission({ ...context, role: 'editor' }, 'ai_chat')
+  const adminAi = explainPermission({ ...context, role: 'admin' }, 'ai_chat')
 
   return (
     <section className="overflow-hidden rounded-xl border border-[#e8ecf2] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eff2f6] bg-white px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12.5px] text-[#6b7280]">
           <span className="text-[14px] font-semibold tracking-[-0.01em] text-[#111827]">角色权限矩阵</span>
-          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${open ? 'bg-emerald-50 text-emerald-700' : 'bg-[#f3f5f8] text-[#4b5563]'}`}>
-            <span className={`h-1.5 w-1.5 rounded-full ${open ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-            {flags.ai_entry === 'off' ? 'AI 入口已关闭' : open ? 'AI 已向全体编辑开放' : 'AI 仅管理员可用'}
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${ai.allowed ? 'bg-emerald-50 text-emerald-700' : 'bg-[#f3f5f8] text-[#4b5563]'}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${ai.allowed ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+            {ai.allowed ? 'AI 已向全体编辑开放' : adminAi.allowed ? 'AI 仅管理员可用' : adminAi.reason}
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className={`h-1.5 w-1.5 rounded-full ${context.aiPaused ? 'bg-amber-500' : 'bg-emerald-500'}`} />
@@ -227,8 +229,8 @@ export function RolePermissionPanel() {
                             onChange={event => void apply({ capability: editKey, enabled: event.target.checked })}
                             className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                           />
-                          <span className={checked ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
-                            {checked ? '已向编辑开放' : restricted ? editorState.reason : '未向编辑开放'}
+                          <span className={editorState.allowed ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
+                            {editorState.allowed ? '已向编辑开放' : checked || restricted ? editorState.reason : '未向编辑开放'}
                           </span>
                         </label>
                       )
@@ -242,8 +244,8 @@ export function RolePermissionPanel() {
                           onChange={() => void apply({ capability: 'ai_chat', enabled: !open })}
                           className="h-3.5 w-3.5 rounded border-slate-300 accent-[#003e7e]"
                         />
-                        <span className={open ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
-                          {open ? '已向编辑开放' : flags.ai_entry === 'off' ? '全站入口已关闭' : '仅管理员可用'}
+                        <span className={ai.allowed ? 'font-medium text-emerald-700' : 'text-[#6b7280]'}>
+                          {ai.allowed ? '已向编辑开放' : ai.reason}
                         </span>
                       </label>
                     ) : (

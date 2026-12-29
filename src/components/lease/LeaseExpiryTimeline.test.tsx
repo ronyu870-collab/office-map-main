@@ -1,13 +1,13 @@
 import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import { formDraft } from '@/src/lib/drafts/registry';
 import * as React from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Candidate, CandidatePage } from '@/src/lib/leaseExpiry/contracts';
 const state = vi.hoisted(() => ({ role: 'admin', status: 'authenticated', user: 'synthetic-admin', token: 'synthetic-token', impersonating: false, list: vi.fn(), assign: vi.fn(), download: vi.fn(), replace: vi.fn() }));
 vi.mock('@/src/components/SessionProvider', () => ({ useAppSession: () => ({ status: state.status, session: { role: state.role, user: { id: state.user }, session: { access_token: state.token, user: { id: state.user } } } }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: state.replace }) }));
-vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating }) }));
+vi.mock('@/src/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: state.impersonating, targetUserId: state.impersonating ? state.user : null }) }));
 vi.mock('@/src/services/leaseExpiryTimelineApi', () => ({ listLeaseExpiries: state.list, downloadLeaseExpiries: state.download }));
 vi.mock('@/src/services/leaseExpiryApi', async importOriginal => ({
   ...await importOriginal<typeof import('@/src/services/leaseExpiryApi')>(),
@@ -45,6 +45,28 @@ describe('assign and export expiry leads', () => {
     expect(state.list).toHaveBeenCalledWith('synthetic-token', 1, expect.any(AbortSignal), consultant, source);
     fireEvent.click(screen.getByRole('button', { name: '导出到期线索清单 Excel' }));
     expect(state.download).toHaveBeenCalledWith('synthetic-token', consultant, data.as_of, source);
+  });
+
+  it('allows consultant filtering but ignores write flags while simulating', async () => {
+    state.impersonating = true;
+    state.list.mockResolvedValue({
+      ...data, can_assign: true, assignees: [{ id: consultant, name: '周佳', canReadHistory: true }],
+      items: [{ ...item, assigned_name: '周佳', review: { status: 'missing_info', assigned_to: consultant, notes: '下月核对日期' } }],
+    });
+    render(<LeaseExpiryTimeline />);
+    await screen.findByText('合成验证企业');
+    expect(screen.getByText('资料不足')).toBeVisible();
+    fireEvent.click(screen.getByText('查看核实记录'));
+    expect(screen.getByText(/下月核对日期/)).toBeVisible();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByText('周佳', { selector: 'strong' })).toBeVisible();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /分派/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '模拟期间不可导出' }));
+    fireEvent.change(screen.getByLabelText('跟进顾问'), { target: { value: consultant } });
+    await waitFor(() => expect(state.list).toHaveBeenLastCalledWith('synthetic-token', 1, expect.any(AbortSignal), consultant, 'live'));
+    expect(state.assign).not.toHaveBeenCalled();
+    expect(state.download).not.toHaveBeenCalled();
   });
 
   it('retries a single lead with the same request key and verified revision', async () => {
@@ -101,7 +123,7 @@ describe('read-only expiry under leasing', () => {
     expect(state.replace).not.toHaveBeenCalled();
     expect(state.list).not.toHaveBeenCalled();
   });
-  it('hides the entry and explains the permission requirement while impersonating a role without access, and previews safely when permitted', () => {
+  it('checks the simulated role and reads the actual leads when authorized', async () => {
     state.impersonating = true;
     state.role = 'viewer';
     const view = render(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
@@ -114,8 +136,9 @@ describe('read-only expiry under leasing', () => {
     state.role = 'admin';
     view.rerender(<><LeaseExpiryLink /><LeaseExpiryTimeline /></>);
     expect(screen.getByRole('link', { name: '租约到期' })).toHaveAttribute('href', '/lease-submission/expiry');
-    expect(screen.getByRole('alert')).toHaveTextContent('当前处于用户模拟只读预览');
-    expect(state.list).not.toHaveBeenCalled();
+    await screen.findByText('合成验证企业');
+    expect(state.list).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '模拟期间不可导出' })).toBeDisabled();
   });
   it('keeps the feature hidden while checking the session and sends signed-out users to login', () => {
     state.status = 'loading';
@@ -134,7 +157,8 @@ describe('read-only expiry under leasing', () => {
     fireEvent.focus(window); await screen.findByText('权限已撤回');
     expect(screen.queryByText('合成验证企业')).toBeNull();
   });
-  it('discards a delayed response after an account/token change', async () => {
+  it.each([true, false])('discards a delayed response after changing accounts (simulated=%s)', async simulated => {
+    state.impersonating = simulated;
     let resolveOld!: (result: CandidatePage) => void;
     state.list.mockImplementationOnce(() => new Promise<CandidatePage>(resolve => { resolveOld = resolve; }));
     const view = render(<LeaseExpiryTimeline />);

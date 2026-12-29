@@ -29,8 +29,8 @@ describe('P0 表单边界', () => {
       formDraft('gridEdit', 'buildings', 'one'), formDraft('gridEdit', 'different', 'one'),
     ];
     expect(new Set(keys.map(k => k.module + '/' + k.draftId))).toHaveLength(keys.length);
-    expect(Object.entries(DRAFT_FORMS)).toHaveLength(78);
-    expect(new Set(Object.values(DRAFT_FORMS).map(([module, prefix]) => module + '/' + prefix))).toHaveLength(78);
+    expect(Object.entries(DRAFT_FORMS)).toHaveLength(80);
+    expect(new Set(Object.values(DRAFT_FORMS).map(([module, prefix]) => module + '/' + prefix))).toHaveLength(80);
     expect(keys.map(k => k.draftId).join()).not.toContain('金融街');
   });
 

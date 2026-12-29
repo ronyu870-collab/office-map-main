@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { ResearchHubPage } from './ResearchHubPage';
 
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function ResearchHubRoute() {
-  return <ResearchHubPage />;
+  return <Suspense fallback={null}><ResearchHubPage /></Suspense>;
 }

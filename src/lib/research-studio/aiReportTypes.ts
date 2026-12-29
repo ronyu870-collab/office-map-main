@@ -1,3 +1,4 @@
+import type { PublicationVersion } from './publicationVersions';
 import type { BrochureMatrix, EvidenceReference, ToolTablePayload } from '@/src/features/colliers-ai/client/types';
 import type { ResultChart } from '@/src/lib/shared-intelligence/delivery/query-results/charts';
 
@@ -126,6 +127,7 @@ export type AiReportListItem = {
 
 export type QuarterlyEditionSummary = {
   publicationSource?: 'dynamic';
+  keywords?: string[];
   title?: string;
   coverImageUrl?: string | null;
   edition: string;
@@ -137,6 +139,32 @@ export type QuarterlyEditionSummary = {
 
 export type ResearchPublicationCategory = 'quarterly' | 'insights' | 'special' | 'atlas';
 
+export type PublicationLink = { label: string; href: string };
+export type PublicationMetric = { label: string; value: string };
+
+export type ResearchPublicationVersion = PublicationLink & {
+  id: PublicationVersion;
+  /** 有审阅资格也不代表新版正文页已经开放。 */
+  reviewOnly?: boolean;
+};
+
+export type ResearchPublicationEdition = {
+  id: string;
+  label: string;
+  periodLabel: string;
+  title?: string;
+  headline: string;
+  summary: string;
+  keywords?: string[];
+  metrics: PublicationMetric[];
+  coverImageUrl?: string | null;
+  href: string;
+  compareHref?: string;
+  versions?: ResearchPublicationVersion[];
+  defaultVersionId?: PublicationVersion;
+  compareOptions?: PublicationLink[];
+};
+
 export type ResearchPublicationItem = {
   id: string;
   category: ResearchPublicationCategory;
@@ -145,24 +173,15 @@ export type ResearchPublicationItem = {
   summary: string;
   href: string;
   periodLabel: string;
+  keywords?: string[];
   featured?: boolean;
   heroImage?: string;
   heroImageAlt?: string;
-  metrics?: Array<{ label: string; value: string }>;
-  editions?: Array<{
-    id: string;
-    label: string;
-    periodLabel: string;
-    headline: string;
-    summary: string;
-    href: string;
-    title?: string;
-    coverImageUrl?: string | null;
-    compareHref?: string;
-    metrics: Array<{ label: string; value: string }>;
-  }>;
-  secondaryLink?: { label: string; href: string };
-  archiveLinks?: Array<{ label: string; href: string }>;
+  metrics?: PublicationMetric[];
+  defaultEditionId?: string;
+  editions?: ResearchPublicationEdition[];
+  secondaryLink?: PublicationLink;
+  archiveLinks?: PublicationLink[];
 };
 
 export type ResearchHubPayload = {
@@ -171,7 +190,10 @@ export type ResearchHubPayload = {
   canAccessQuarterly: boolean;
   publications?: ResearchPublicationItem[];
   quarterlyEditions?: QuarterlyEditionSummary[];
+  /** 已锁定、非草稿楼宇指标的最新季度，独立于刊期。 */
+  latestOfficialQuarter?: string | null;
   latestDataPeriod?: string | null;
   aiReports: AiReportListItem[];
   quickSubmarkets: string[];
+  submarkets?: string[];
 };

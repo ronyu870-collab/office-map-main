@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Server misconfiguration' }, { status: 500 });
   }
 
-  const accessToken = (request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+  const accessToken = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   if (!accessToken) return NextResponse.json({ error: '未认证' }, { status: 401 });
 
   const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {

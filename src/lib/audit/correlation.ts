@@ -8,6 +8,6 @@ export function auditWindow(at: string) {
   return { from: new Date(anchor - offset).toISOString(), to: new Date(anchor + offset).toISOString() };
 }
 export function localAuditTime(iso: string) {
-  const time = new Date(iso);
-  return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0,23);
+  // datetime-local fields on this page are always interpreted as Beijing time.
+  return new Date(Date.parse(iso) + 8 * 60 * 60_000).toISOString().slice(0,23);
 }

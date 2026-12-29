@@ -4,6 +4,7 @@ import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import { formDraft } from '@/src/lib/drafts/registry'
 import React, { useState } from 'react'
 import { supabase } from '@/src/services/supabaseClient'
+import { businessError } from '@/src/components/ui/businessError'
 import { Button, Dialog, Input } from '@/src/components/ui'
 
 interface LockManagerModalProps {
@@ -54,8 +55,8 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
       const count = data?.[0]?.locked_count ?? 0
       setResult({ ok: true, msg: `已锁定 ${year}Q${quarter}：${count} 条记录` })
       onSuccess()
-    } catch (e: any) {
-      setResult({ ok: false, msg: `锁定失败：${e.message}` })
+    } catch (e) {
+      setResult({ ok: false, msg: `锁定失败：${businessError(e, '请核对季度状态后重试。')}` })
     } finally {
       setLoading(false)
     }
@@ -82,8 +83,8 @@ export function LockManagerModal({ onClose, onSuccess }: LockManagerModalProps) 
       setUnlockConfirm(false)
       setUnlockReason('')
       onSuccess()
-    } catch (e: any) {
-      setResult({ ok: false, msg: `解锁失败：${e.message}` })
+    } catch (e) {
+      setResult({ ok: false, msg: `解锁失败：${businessError(e, '请核对季度状态后重试。')}` })
     } finally {
       setLoading(false)
     }

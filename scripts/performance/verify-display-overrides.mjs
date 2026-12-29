@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fixture, installAdminSession, systemConfig } from './admin-browser-fixture.mjs';
 
 const base = new URL(process.argv[2]);
 const baseline = process.argv.includes('--baseline');
@@ -29,6 +30,12 @@ try {
       await context.route('**/*', async route => {
         const request = route.request();
         const url = new URL(request.url());
+        if (url.origin === base.origin && url.pathname === '/api/system-config') {
+          return route.fulfill({ json: systemConfig });
+        }
+        if (url.origin === base.origin && url.pathname === '/api/admin/impersonate' && request.method() === 'GET') {
+          return route.fulfill({ json: { session_id: null, user_id: null } });
+        }
         if (url.origin === base.origin && url.pathname === '/api/audit-events') {
           const events = request.postDataJSON().events;
           for (const event of events) {
@@ -43,12 +50,15 @@ try {
           return route.fulfill({ json: { accepted_event_ids: events.map(event => event.event_id) } });
         }
         if (url.origin === base.origin) return url.pathname.startsWith('/api/') ? route.fulfill({ status: 204 }) : route.continue();
-        if (url.origin !== 'https://example.supabase.co') return route.abort();
+        if (url.origin !== fixture.origin) return route.abort();
         const headers = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, PATCH, DELETE, HEAD, OPTIONS', 'access-control-allow-headers': '*' };
         const json = data => route.fulfill({ headers, json: data });
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         if (url.pathname === '/auth/v1/user') return json(user);
-        if (url.pathname === '/rest/v1/user_roles') return json([{ role: 'admin', user_id: user.id, session_id: user.id, full_name: '合成用户' }]);
+        if (url.pathname === '/rest/v1/user_roles') {
+          const row = { role: 'admin', user_id: user.id, session_id: user.id, full_name: '合成用户', is_offboarded: false };
+          return json(request.headers().accept?.includes('vnd.pgrst.object') ? row : [row]);
+        }
         if (url.pathname === '/rest/v1/buildings') {
           if (url.searchParams.has('is_active')) {
             calls.picker++;
@@ -64,9 +74,10 @@ try {
             assert.equal(url.searchParams.get('id'), 'eq.r');
             const change = request.postDataJSON();
             assert.deepEqual(change, { field_name: 'grade', display_label: '市场分类', display_value: '更新后的展示值' });
+            assert.equal(url.searchParams.get('select'), 'id');
             Object.assign(overrides[0], change);
             calls.writes++;
-            return route.fulfill({ status: 204, headers });
+            return json([{ id: 'r' }]);
           }
           if (request.method() === 'POST') {
             const change = request.postDataJSON();
@@ -93,11 +104,7 @@ try {
         }
         return json([]);
       });
-      await context.addInitScript(({ origin, session }) => {
-        if (location.origin !== origin) return;
-        localStorage.setItem('colliers_trusted_device_until', String(Date.now() + 86_400_000));
-        localStorage.setItem('sb-example-auth-token', JSON.stringify(session));
-      }, { origin: base.origin, session });
+      await installAdminSession(context, base, session);
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       await page.goto(new URL('/admin/display-overrides', base).href);
@@ -154,8 +161,8 @@ try {
           if (new URL(request.url()).pathname !== '/api/audit-events') return false;
           return request.postDataJSON().events.some(event => event.target_table === 'building_display_overrides' && event.action_type === 'CLIENT_MUTATION_OBSERVED' && event.details.operation === 'DELETE');
         });
-        page.once('dialog', confirm => confirm.accept());
         await created.getByRole('button', { name: '删除' }).click();
+        await page.getByRole('dialog').getByRole('button', { name: '确认删除' }).click();
         await created.waitFor({ state: 'hidden' });
         await row.getByText('更新后的展示值', { exact: true }).waitFor();
         await (await deleteAudit).response();

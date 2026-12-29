@@ -1,7 +1,7 @@
 const SERVER_AUDIT_CALL = /\b(?:withCriticalAudit|writeAuditBestEffort|writeAuditStackingSpace|writeCoreAudit)\s*\(/gi;
 export const RELIABLE_ROUTES = new Map([
   ['src/app/api/drafts/[action]/route.ts', [
-    'normalizeDraftAction(', 'validateDraftInput(action, await readBody(request))', 'isQuerySameOrigin(request)',
+    'normalizeDraftAction(', 'validateDraftInput(action, await readBody(request))', 'isQuerySameOrigin(request)', 'hasImpersonationHeaders(request.headers)',
     'configClient(bearer)', 'await withRequestTimeout(8000, request.signal, async signal =>\n      client.rpc(DRAFT_ACTIONS[action], { p_input: input }).abortSignal(signal))',
     'if (error || !data)', "typeof data.error === 'string'",
   ]],
@@ -11,6 +11,7 @@ export const RELIABLE_ROUTES = new Map([
   ]],
   ['src/app/api/admin/quarterly-reports/route.ts', [
     'await managementClient(request)', 'generateInput.safeParse(', 'patchInput.safeParse(',
+    'releaseInput.safeParse(', "await client.rpc('release_quarterly_research_v1'", 'row.visibility !== visibility', 'row.published_at === null',
     'client.from(publicationTable)', 'table.insert(', 'table.update(refreshed)', '.update(changes)',
     'if (saved.error)', 'if (!saved.data)',
   ]],
@@ -84,9 +85,14 @@ export const RELIABLE_ROUTES = new Map([
   ['src/app/api/admin/users/route.ts', ['withCriticalAudit(', "await actor.rpc('offboard_user_and_release_assignments_v1'", "await actor.rpc('set_user_status_v1'"]],
   ['src/app/api/admin/building-sort/route.ts', ["await client.rpc('save_building_sort_group_v1'", "await client.rpc('import_building_baseline_sort_v1'", 'if (error)', 'data?.requestId !== body.requestId']],
   ['src/app/api/admin/transfer-submission/route.ts',["await client.rpc('transfer_lease_submission_v1'",'if (error)',"'TRANSFER_UNCONFIRMED'"]],
-  ['src/app/api/admin/impersonate/route.ts',[
-    'return await withCriticalAudit(supabaseAdmin,', "target_table: 'user_roles'", 'action_type: action',
-    "'admin/impersonate', async () => NextResponse.json({ success: true }), true)",
+  ['src/app/api/admin/impersonate/route.ts', [
+    "const request = configClient(token).rpc('impersonation_control_v1'", 'await new AuditBudget().wait(', 'request.abortSignal(signal)',
+    'if (error || !data) return unavailable()', 'data.admin_user_id !== operation.actor',
+    'data.operation_seq !== operation.seq', 'data.operation_id !== operation.id',
+    "'impersonate_start'", "'impersonate_switch'", "'impersonate_end'", "'impersonate_cancel'",
+    'p_operation_seq: operation.seq', 'p_operation_id: operation.id',
+    'return await control(token, action, target, sid, operation)',
+    'return await control(token, action, null, sid, operation)',
   ]],
   ['src/app/api/communication/route.ts',[".rpc('post_market_message'"]],
   ['src/app/api/stacking-plan/[buildingId]/route.ts',[".rpc('stacking_plan_space_save'",".rpc('stacking_plan_source_attach'",'withCriticalAudit(',"action_type:'STACKING_PLAN_EXPORT'","action_type:'STACKING_PLAN_ORIGINAL_DOWNLOAD'"]],
@@ -110,17 +116,17 @@ export function reliableSourceGaps(path,text){return (RELIABLE_ROUTES.get(path)|
 export const CORE_AUDIT_SOURCES = new Map([
   ['src/lib/drafts/registry.ts', ['draft_restart', 'draft_save_batch', 'draft_file_complete', 'draft_resolve_conflict', 'draft_authorize_restore']],
   ['trigger/audit-outbox.ts', ["await client.rpc('audit_drain_outbox'", 'if (!data) break', 'deferred++', "await client.rpc('audit_compact_outbox')"]],
-  ['supabase/migrations/20261228011000_audit_outbox_and_identity.sql', [
+  ['supabase/migrations/20261229011000_audit_outbox_and_identity.sql', [
     'private.freeze_audit_outbox()', 'private.audit_resolve_actor(', 'private.process_audit_outbox(',
     'for update skip locked', 'dead_lettered_at', 'private.compact_processed_audit_outbox(', 'server_authoritative', 'client_observed', 'superseded_by=new.event_id',
   ]],
-  ['supabase/migrations/20261228012000_workspace_drafts.sql', [
+  ['supabase/migrations/20261229012000_workspace_drafts.sql', [
     'private.workspace_api(', 'private.workspace_clean(p_input)', 'private.workspace_audit(',
     'DRAFT_ADMIN_RESTORE', 'DRAFT_PERMISSION_DENIED', 'DRAFT_SAVE_FAILED', 'DRAFT_CONFLICT',
     'private.workspace_record_submission(', 'auth.uid()', 'private.workspace_allowed(',
   ]],
-  ['supabase/migrations/20261228013000_audit_draft_health.sql', ['public.admin_audit_health()', 'private.audit_outbox', 'private.workspace_draft_conflicts']],
-  ['supabase/migrations/20261228014000_p0_workspace_editors.sql', [
+  ['supabase/migrations/20261229013000_audit_draft_health.sql', ['public.admin_audit_health()', 'private.audit_outbox', 'private.workspace_draft_conflicts']],
+  ['supabase/migrations/20261229014000_p0_workspace_editors.sql', [
     'public.draft_restart(p_input jsonb)', "private.workspace_snapshot(d,'before_restart',actor)",
     "private.workspace_audit('DRAFT_CREATE'", "private.workspace_audit('DRAFT_PERMISSION_DENIED'",
     "private.workspace_audit('DRAFT_SAVE_FAILED'", 'public.submit_quarterly_admin_override_draft_v1(',
@@ -136,10 +142,17 @@ export const CORE_AUDIT_SOURCES = new Map([
     'insert into private.lease_creation_receipts(', 'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
     "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
   ]],
-  ['supabase/migrations/20261228021000_add_lease_start_month.sql', [
+  ['supabase/migrations/20261229021000_add_lease_start_month.sql', [
     'public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)',
     'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
     "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
+  ]],
+  ['supabase/migrations/20261227020100_true_impersonation_session_and_rls.sql', [
+    'public.impersonation_control_v1(', 'insert into private.impersonation_sessions', "end_reason='switch'",
+    'create trigger impersonation_receipt_v1 after insert or update of ended_at on private.impersonation_sessions',
+    'execute function private.audit_impersonation_v1()', 'insert into public.audit_logs(',
+    "then 'impersonate_start' else 'impersonate_end'", "raise exception 'IMPERSONATION_RECEIPT_MISSING'",
+    'create trigger validate_impersonation_receipt_v1 before insert on public.audit_logs',
   ]],
   ['supabase/migrations/20261217143000_building_field_provenance_and_enrichment.sql', [
     'perform private.require_assignment_admin_v1()', 'public.admin_building_enrichment_stage_v1(',

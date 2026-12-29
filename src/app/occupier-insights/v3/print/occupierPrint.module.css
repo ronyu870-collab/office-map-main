@@ -1,0 +1,33 @@
+@media print {
+  p.lead { color: #003e7e; font-size: 15pt; margin-top: 8mm; }
+  figure.survey { margin-block: 6mm 0; }
+  .survey dl { margin-top: 3mm; }
+  .survey dl > div {
+    display: grid;
+    grid-template-columns: 38% 1fr;
+    padding: 1.6mm 0;
+    border-bottom: .5pt solid #d7dfe2;
+  }
+  .survey dd { display: grid; grid-template-columns: 1fr 4.5em; align-items: center; text-align: right; }
+  .survey dd span { height: 2.6mm; background: #eaf1f6; }
+  .items > div {
+    display: grid;
+    grid-template-columns: 11em 1fr;
+    gap: 3mm;
+    padding-block: 2.5mm;
+    border-bottom: .5pt solid #ccd6db;
+    break-inside: avoid;
+  }
+  .items dt { color: #003e7e; font-weight: 600; }
+  .checks { list-style: none; margin: 0; padding: 0; }
+  .checks li {
+    display: grid;
+    grid-template-columns: 4.3mm 1fr;
+    align-items: start;
+    gap: 3mm;
+    border-bottom: .5pt solid #ccd6db;
+    padding: 2.5mm 0;
+  }
+  .checks li > span { margin-top: .8mm; height: 4.3mm; border: 1pt solid #326a78; }
+  .survey i { display: block; height: 100%; background: #326a78; }
+}

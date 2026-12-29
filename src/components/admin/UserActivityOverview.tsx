@@ -129,14 +129,24 @@ async function readRecent(userId: string, email: string | null, signal: AbortSig
 export function UserPermissionsCard({
   role,
   previewRole,
+  offboarded,
+  disabled,
+  mustChangePassword,
 }: {
   role: string | null
   previewRole?: string | null
+  offboarded?: boolean
+  disabled?: boolean
+  mustChangePassword?: boolean
 }) {
-  const effectiveRole = previewRole ?? role
-  const isRolePreview = Boolean(previewRole && previewRole !== role)
+  const restriction = offboarded ? '账号已离职' : disabled ? '账号临时停用' : mustChangePassword ? '须先完成密码修改' : ''
+  const effectiveRole = restriction ? role : previewRole ?? role
+  const isRolePreview = Boolean(!restriction && previewRole && previewRole !== role)
   const permissions = { ...usePermissionContext(effectiveRole), role: effectiveRole }
-  const openCount = CAPABILITY_ITEMS.filter(([key]) => explainPermission(permissions, key).allowed).length
+  const permission = (key: Capability) => restriction
+    ? { allowed: false, reason: restriction }
+    : explainPermission(permissions, key)
+  const openCount = CAPABILITY_ITEMS.filter(([key]) => permission(key).allowed).length
 
   return (
     <ProfileSection
@@ -146,17 +156,17 @@ export function UserPermissionsCard({
     >
       <div className="divide-y divide-[#f2f4f8]">
         {CAPABILITY_ITEMS.map(([key, label]) => {
-          const state = explainPermission(permissions, key)
+          const state = permission(key)
           return (
             <div key={key} className="flex items-center justify-between gap-3 py-2 text-[13px] first:pt-0 last:pb-0">
-              <span className="font-medium text-[#1f2937]">{label}</span>
+              <span className="shrink-0 font-medium text-[#1f2937]">{label}</span>
               {state.allowed ? (
                 <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-medium text-emerald-700">
                   <Check size={13} strokeWidth={2.2} aria-hidden="true" />
-                  已开放
+                  {isRolePreview ? '保存后可用' : '已开放'}
                 </span>
               ) : (
-                <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-[#9ca3af]">
+                <span className="inline-flex min-w-0 items-center gap-1 text-right text-[12.5px] text-slate-600">
                   <Lock size={11} aria-hidden="true" />
                   {state.reason}
                 </span>

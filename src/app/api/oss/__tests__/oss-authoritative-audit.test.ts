@@ -13,7 +13,10 @@ const auditCoverage = source('scripts/check-audit-coverage.mjs')+source('scripts
 describe('OSS authoritative audit contract', () => {
   it('persists create, delete, and move mutations from the authenticated server route', () => {
     expect(route).toContain("import { scheduleAuditBestEffort, withCriticalAudit } from '@/src/lib/serverAudit'");
-    expect(route).toContain('return await withCriticalAudit(verified.admin');
+    expect(route).toContain('const result = await withCriticalAudit(verified.admin, {user_id:verified.user.id,action_type:mutationAction');
+    expect(route).toContain("legacy ? false : 'after-response'");
+    expect(route).toContain('succeeded = result.ok;');
+    expect(route).toContain("await closeClaims(verified.admin, [reservation], succeeded ? 'success' : 'failed')");
     expect(route).toContain("authority: 'server'");
     expect(route).toContain("'OSS_CREATE_FOLDER'");
     expect(route).toContain("'OSS_DELETE'");
@@ -30,7 +33,9 @@ describe('OSS authoritative audit contract', () => {
 
   it('treats file copy success plus source-delete failure as a partial move', () => {
     expect(route).toContain("const stats: MoveStats = { total: 1, copied: 1, deleted: 0, failed: 1 }");
-    expect(route).toContain("const message = '新文件已创建，但旧文件未能删除'");
+    expect(route).toContain('新文件已创建，但原位置状态未确认');
+    expect(route).toContain('await deleteCopiedVersion(client, pair)');
+    expect(route).toContain('versionId: source.versionId');
     expect(route).toContain("outcome: 'partial'");
     expect(route).toContain("target_name: oldKey");
   });

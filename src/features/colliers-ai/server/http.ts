@@ -40,7 +40,7 @@ import { feedbackReasons, type FeedbackReason } from '../feedback';
 import { assertClientEvidence, confirmStackingDelivery } from './deliveryPolicy';
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
 import { buildTurnBundle } from './turnBundle';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/lib/server/impersonationAuth';
+import { hasHistoryHeaders, historyReader, isHistoryReader } from './historyReader';
 import { InvalidBriefImage, readBriefImage, recognizeBriefImage } from './briefImage';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' };
@@ -90,7 +90,7 @@ const feedbackSchema = z.strictObject({
   reasonTag: z.enum(Object.keys(feedbackReasons) as FeedbackReason[]).optional(),
   note: z.string().optional(),
 }).refine(({ rating, reasonTag, note }) => rating === 'needs_fix' ? reasonTag !== undefined : reasonTag === undefined && note === undefined);
-const account = (d: { client: SupabaseClient; keys?: AuditKeys }, actor: VerifiedQueryIdentity) => privateConversationStore(d.client, actor, d.keys?.encryptionKey);
+const account = (d: { client: SupabaseClient; keys?: AuditKeys }, actor: VerifiedQueryIdentity) => privateConversationStore(d.client, actor, d.keys?.encryptionKey, isHistoryReader(d.client));
 const context = (client: SupabaseClient, request: Request, actor: VerifiedQueryIdentity) => ({ client, request, actor });
 
 function dependencies() {
@@ -115,7 +115,7 @@ type RequestContext = {
   setFileAudit: (summary: Partial<Pick<CoreAuditEvent, 'action' | 'module' | 'target' | 'format' | 'targetId' | 'targetTable'>>) => void;
   keys?: AuditKeys; feature: ReturnType<typeof getColliersAiV2Status>;
 };
-export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { always?: boolean; rejectImpersonation?: boolean; auditFile?: 'artifact' | 'original' | 'research' } = {}) {
+export function withAiRequest(handler: (context: RequestContext) => Promise<Response>, options: { historyGet?: boolean; always?: boolean; rejectImpersonation?: boolean; auditFile?: 'artifact' | 'original' | 'research' } = {}) {
   return async (request: Request) => {
     const startedAt = performance.now();
     let fileAudit: { client: SupabaseClient; event: CoreAuditEvent } | undefined;
@@ -127,9 +127,13 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
     }, response) : response;
     try {
       if (!request.headers.has('authorization')) throw new ColliersError('UNAUTHENTICATED');
-      if (options.rejectImpersonation && request.headers.has(IMPERSONATION_REQUEST_HEADER)) throw new ColliersError('FORBIDDEN');
-      const { client, keys } = dependencies();
-      const actor = await verifyQueryIdentity(request, client);
+      const simulated = hasHistoryHeaders(request);
+      if (simulated && (!options.historyGet || request.method !== 'GET' || options.auditFile || options.rejectImpersonation)) {
+        throw new ColliersError('FORBIDDEN');
+      }
+      const { client: service, keys } = dependencies();
+      const { actor, client } = simulated
+        ? await historyReader(request, service, 'ai') : { client: service, actor: await verifyQueryIdentity(request, service) };
       if (options.auditFile) {
         const original = options.auditFile === 'original';
         const research = options.auditFile === 'research';
@@ -146,6 +150,7 @@ export function withAiRequest(handler: (context: RequestContext) => Promise<Resp
       const response = await handler({ request, startedAt, client, keys, actor, authority, feature,
         setFileAudit: summary => { if (fileAudit) Object.assign(fileAudit.event, summary); },
       });
+      if (simulated) response.headers.set('Vary', 'Authorization, X-Colliers-Impersonate-User, X-Colliers-Impersonate-Session');
       return finish(response);
     } catch (error) {
       const failure = errorDetails(error);
@@ -189,7 +194,7 @@ export const listConversations = withAiRequest(async data => {
   const items = await account(data, actor).list();
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
   return json({ conversations: items.map(conversationRef) });
-});
+}, { historyGet: true });
 
 const conversationRef = ({ id, createdAt, title }: ConversationSummary) => ({ id, createdAt, title });
 
@@ -201,11 +206,13 @@ export const readConversation = (id: string) => withAiRequest(async data => {
   const { actor, client, request, authority } = data;
   const record = await account(data, actor).read(z.uuid().parse(id));
   const restored = await restoreConversation(context(client, request, actor), authority, record);
-  const confirmed = await Promise.all(record.turns.map(async turn =>
+  // The ordinary reconciliation path may complete an unfinished job.
+  // A simulation never polls, repairs or synthesizes a terminal receipt.
+  const confirmed = isHistoryReader(client) ? [] : await Promise.all(record.turns.map(async turn =>
     await confirmStoredTurn(data, record.conversation.id, turn) ? turn.user.id : null));
   await mayReadBusinessEvidence(context(client, request, actor), authority.permissionRevision);
   return json({ conversation: conversationRef(record.conversation), ...restored, confirmedMessageIds: confirmed.filter(id => id !== null) });
-});
+}, { historyGet: true });
 
 export const deleteConversation = (id: string) => withAiRequest(async data => {
   await account(data, data.actor).remove(z.uuid().parse(id));

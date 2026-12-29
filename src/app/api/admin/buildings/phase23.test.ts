@@ -153,6 +153,18 @@ it('returns the saved identity from the admin RPC and preserves its specific con
   mock.rpc.mockImplementation(name => ({ data: name === 'unified_permission_context' ? permissionFixture() : saved }))
   expect(await (await buildings.PATCH(request(payload))).json()).toEqual(saved)
   expect(mock.rpc).toHaveBeenCalledWith('admin_save_building_v1', { p_action: 'edit', p_data: { ...payload, city: '北京市' } })
+  const reassign = { ...payload, assignee_id: id }
+  expect((await buildings.PATCH(request(reassign))).status).toBe(409)
+  expect((await buildings.PATCH(request({ ...reassign, assignment_version: '8' }))).status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_save_building_v1', {
+    p_action: 'edit', p_data: expect.objectContaining({ assignee_id: id, assignment_version: '8' }),
+  })
+  const conversion = { id: building, revision, assignee_id: id, submarket: '丽泽', grade: 'A' }
+  expect((await pipeline.POST(request(conversion))).status).toBe(409)
+  expect((await pipeline.POST(request({ ...conversion, assignment_version: '0' }))).status).toBe(200)
+  expect(mock.rpc).toHaveBeenLastCalledWith('admin_save_building_v1', {
+    p_action: 'promote', p_data: expect.objectContaining({ assignee_id: id, assignment_version: '0' }),
+  })
   const message = '名称「锐中心」已是其他楼宇的曾用名，请核对后重试。'
   mock.rpc.mockImplementation(name => name === 'unified_permission_context' ? { data: permissionFixture() } : { error: { code: '23505', message } })
   const denied = await buildings.PATCH(request(payload))

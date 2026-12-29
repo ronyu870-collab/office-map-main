@@ -16,8 +16,8 @@ describe('租赁成交期间一致性', () => {
     );
 
     expect(page).toContain("'成交年份','成交季度'");
-    expect(page).toContain("{item.transaction_year || '-'}");
-    expect(page).toContain("{item.transaction_quarter || '-'}");
+    expect(page).toContain("{item.transaction_year || '—'}");
+    expect(page).toContain("{item.transaction_quarter || '—'}");
     expect(form).toContain('current.transaction_year,item.transaction_year');
     expect(form).toContain('current.transaction_quarter,item.transaction_quarter');
   });

@@ -25,6 +25,8 @@ export async function reviewDataHandoff(ctx: PitchContext,
   const comparison = source.kind === 'buildings' ? source.comparison : undefined;
   const lease = source.kind === 'lease-search' ? source : undefined;
   const research = source.kind === 'quarterly-research' ? source : undefined;
+  if (research?.view?.reader === 'publication' && input.period && input.period !== research.edition.replace('Q', '-Q'))
+    throw new Error('PITCH_HANDOFF_CHANGED');
   if (research && current && current.project.city !== '北京') throw new Error('QUERY_DENIED');
   const analysis = source.kind === 'analysis-result' ? await readAnalysisPlan(ctx, source.id, source.resultId) : undefined;
   const sourcedBuildings = analysis?.plan.scope.buildingIds;
@@ -69,7 +71,8 @@ export async function reviewDataHandoff(ctx: PitchContext,
       // Review the complete authorized table, including diagnostics that belong in data sources after generation.
       const page = analysis && index === 0 && snapshot.dataAsOf
         ? resultContent(snapshot.results[0], parameters, language, snapshot.dataAsOf, 0, 'review') : content;
-      return { title: page.title, blocks: page.blocks, sources: page.sources };
+      return { title: page.title, blocks: page.blocks, sources: page.sources,
+        ...(research?.view?.reader === 'publication' && { subtitle: page.subtitle, disclosure: page.disclosure }) };
     }),
   };
 }

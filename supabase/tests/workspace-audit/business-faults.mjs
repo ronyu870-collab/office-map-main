@@ -81,7 +81,7 @@ async function installBusinessFixture({read,sql}) {
   await sql(sync.slice(sync.indexOf('create function public.submit_quarterly_backfill_v2'),sync.indexOf('revoke all on function public.read_quarterly_backfill')));
   // These writers were installed after the initial migration replay, so apply
   // the exact same reviewed boundaries once more and verify a no-op repeat.
-  const audit = await migrations('20261228011000_audit_outbox_and_identity');
+  const audit = await migrations('20261229011000_audit_outbox_and_identity');
   const guard = audit.match(/do \$ordinary_audit\$[\s\S]*?end \$ordinary_audit\$;/i)[0];
   const compat = audit.match(/do \$backfill_compat\$[\s\S]*?end \$backfill_compat\$;/i)[0];
   for (let pass=0;pass<2;pass++) { await sql(compat); await sql(guard); }
@@ -178,8 +178,10 @@ async function exerciseQuarter({sql,one,as,admin,owner,viewer,other},fault,kind)
   await sql("insert into public.building_assignments(building_id,user_id) values($1,$2)",[stock,owner]);
   await sql('insert into public.future_supply_assignments(future_supply_id,user_id,record_year,record_quarter) values($1,$2,2026,4)',[future,owner]);
   const self=kind==='self';
+  const snapshot = await one(`select jsonb_build_object('owner',owner,'property_management',property_management,
+    'master_version',master_version,'latest_brochure',null) as current from public.buildings where id=$1`,[stock]);
   const regular={building_id:stock,total_area:1000,asking_rent:155,owner:'已核实',
-    ...(self?{owner_edited:true}:{expected_id:null,master:{before:{owner:'原业主',notes:''},notes:'确认过的主档备注'}})};
+    ...(self?{owner_edited:true}:{expected_id:null,master_expected:snapshot.current,master:{before:{owner:'原业主',notes:''},notes:'确认过的主档备注'}})};
   const upcoming={future_supply_id:future,asking_rent:222,...(self?{}:{expected_id:null})};
   const body={p_year:2026,p_quarter:4,p_tab:'GradeA',p_reason:'核对',p_regular_rows:[regular],p_future_rows:[upcoming]};
   let binding=null;
@@ -376,12 +378,12 @@ async function exerciseUnboundLease({sql,one,as,owner}) {
 async function installReceiptWriter({sql,read}) {
   await sql(`
     alter table public.audit_operation_receipts add column module text, add column completed_at timestamptz,
-      add column details jsonb not null default '{}', alter column state set default 'pending';
+      alter column state set default 'pending';
     grant select,insert,update on public.audit_operation_receipts to service_role;
     grant select,update on public.user_roles to service_role;`);
   const old = await read('../../migrations/20261121140949_fix_audit_export_role_check.sql');
   await sql(old.slice(old.indexOf('create or replace function'),old.lastIndexOf('commit;')));
-  const latest = await read('../../migrations/20261228011000_audit_outbox_and_identity.sql');
+  const latest = await read('../../migrations/20261229011000_audit_outbox_and_identity.sql');
   const guard = latest.match(/do \$required_audit\$[\s\S]*?end \$required_audit\$;/i)[0];
   await sql(guard);
   await sql(guard);

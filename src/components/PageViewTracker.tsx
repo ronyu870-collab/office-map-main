@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { useAppSession } from './SessionProvider';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { AuditService } from '@/src/services/auditService';
 
 /**
@@ -19,7 +20,7 @@ export function PageViewTracker() {
   const signedOut = useRef(false);
   useEffect(() => {
     try {
-      if (status === 'unauthenticated' || (status === 'authenticated' && !userId)) {
+      if (isImpersonationReadOnly() || status === 'unauthenticated' || (status === 'authenticated' && !userId)) {
         visit.current = null;
         signedOut.current = true;
         AuditService.clearCurrentUser();

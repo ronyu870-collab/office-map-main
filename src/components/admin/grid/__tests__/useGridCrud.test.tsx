@@ -1,9 +1,17 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TableConfig } from '../../types'
-const state = vi.hoisted(() => ({ persist: vi.fn(), traces: [] as unknown[][] }))
+const state = vi.hoisted(() => ({ persist: vi.fn(), dependencies: vi.fn(), traces: [] as unknown[][] }))
 vi.mock('@/src/services/supabaseClient', () => ({ supabase: { from: (table: string) => {
-  const query: any = { insert: (data: any) => { state.traces.push(['insert', table, data]); return query }, update: (data: any) => { state.traces.push(['update', table, data]); return query }, eq: (key: string, value: any) => { state.traces.push(['eq', key, value]); return query }, select: () => state.persist() }
+  const query = {
+    insert: (data: unknown) => { state.traces.push(['insert', table, data]); return query },
+    update: (data: unknown) => { state.traces.push(['update', table, data]); return query },
+    delete: () => { state.traces.push(['delete', table]); return query },
+    eq: (key: string, value: unknown) => { state.traces.push(['eq', key, value]); return query },
+    select: (field?: string, options?: { head?: boolean }) => options?.head
+      ? { eq: (key: string, value: unknown) => state.dependencies(table, field, options, key, value) }
+      : state.persist(),
+  }
   return query
 }, rpc: (name: string, args: unknown) => { state.traces.push(['rpc', name, args]); return state.persist() } } }))
 vi.mock('@/src/services/Auth', () => ({ getSession: async () => ({ user: { id: 'synthetic-user' } }) }))
@@ -17,7 +25,11 @@ function setup(refresh = vi.fn(async () => true), tableConfig: TableConfig = con
   const hook = renderHook(() => useGridCrud(tableConfig, {}, [original], refresh, toast))
   return { ...hook, refresh, toast }
 }
-beforeEach(() => { state.traces = []; state.persist.mockReset(); state.persist.mockResolvedValue({ data: [row], error: null }) })
+beforeEach(() => {
+  state.traces = []
+  state.persist.mockReset().mockResolvedValue({ data: [row], error: null })
+  state.dependencies.mockReset().mockResolvedValue({ count: 0, error: null })
+})
 describe('shared grid write session', () => {
   it('revises by stable ID and voids only with a reason, preserving the original row', async () => {
     const { result, refresh } = setup(undefined, { ...config, table: 'lease_transactions',
@@ -27,17 +39,79 @@ describe('shared grid write session', () => {
     act(() => result.current.setEditBuf({ ...row, remarks: '已核实' }))
     state.persist.mockResolvedValueOnce({ data: { ...row, id: 'row-2' }, error: null })
     await act(async () => { expect(await result.current.saveEdit()).toBe(true) })
-    await act(async () => { await result.current.deleteRow('row-2') })
-    expect(result.current.pendingVoid?.id).toBe('row-2')
-    await expect(result.current.confirmVoid('  ', 'attempt')).rejects.toThrow('作废原因')
+    await act(async () => { expect(await result.current.deleteRow('row-2', undefined, '  ')).toBe(false) })
     expect(state.traces).toHaveLength(1)
-    await act(async () => { await result.current.confirmVoid(' 重复 ', 'attempt') })
+    await act(async () => { expect(await result.current.deleteRow('row-2', undefined, ' 重复 ', 'attempt')).toBe(true) })
     expect(state.traces).toEqual([
       ['rpc', 'revise_lease_transaction_v1', { p_source_id: row.id, p_expected_updated_at: row.updated_at, p_patch: { remarks: '已核实' }, p_request_id: expect.any(String) }],
       ['rpc', 'void_lease_transaction_v1', { p_id: 'row-2', p_reason: '重复', p_request_id: 'attempt' }],
     ])
     expect(refresh).toHaveBeenCalledTimes(2)
   })
+  it('checks visible cascade dependencies by building_id and deletes only the confirmed ID and version', async () => {
+    const { result } = setup(undefined, { ...config, table: 'buildings', uploadMatchKeys: ['name'] })
+    await act(async () => { expect(await result.current.deleteRow(row.id, row)).toBe(true) })
+    for (const table of ['building_metrics', 'building_current_data', 'building_assignments', 'quarterly_submissions',
+      'building_display_overrides', 'building_brochure_data']) {
+      expect(state.dependencies).toHaveBeenCalledWith(table, 'building_id', { count: 'exact', head: true }, 'building_id', row.id)
+    }
+    expect(state.traces).toEqual([['delete', 'buildings'], ['eq', 'id', row.id], ['eq', 'updated_at', row.updated_at]])
+  })
+
+  it('protects a new building with only a quarterly submission', async () => {
+    const { result } = setup(undefined, { ...config, table: 'buildings' })
+    state.dependencies.mockImplementation(async (table: string) => ({ count: table === 'quarterly_submissions' ? 1 : 0 }))
+    await act(async () => { expect(await result.current.deleteRow(row.id, row)).toBe(false) })
+    expect(result.current.deleteError).toContain('季度填报（1 条）')
+    expect(state.traces).toEqual([])
+  })
+
+  it.each([{ count: 1 }, { count: null }, { count: 0, error: { message: 'failed' } }])(
+    'stops a deletion for linked rows or an inconclusive check (%j)', async response => {
+      const { result } = setup(undefined, { ...config, table: 'buildings', uploadMatchKeys: ['name'] })
+      state.dependencies.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce(response)
+      await act(async () => { expect(await result.current.deleteRow(row.id, row)).toBe(false) })
+      expect(result.current.deleteError).toContain('实时动态数据')
+      expect(state.traces).toEqual([])
+    },
+  )
+
+  it('rejects a missing or mismatched identity, and accepts the current-data primary key', async () => {
+    const first = setup(undefined, { ...config, table: 'buildings', uploadMatchKeys: ['name'] })
+    await act(async () => {
+      expect(await first.result.current.deleteRow(undefined, { name: '同名' })).toBe(false)
+      expect(await first.result.current.deleteRow('other', row)).toBe(false)
+    })
+    expect(state.traces).toEqual([])
+    const second = setup(undefined, { ...config, table: 'building_current_data' })
+    await act(async () => { expect(await second.result.current.deleteRow(undefined, { building_id: 'b2' })).toBe(true) })
+    expect(state.traces).toEqual([['delete', 'building_current_data'], ['eq', 'building_id', 'b2']])
+  })
+
+  it('does not unlock a protected row, including when cancelling or when the original version is stale', async () => {
+    const locked = { ...row, is_locked: true, vacancy_rate: 0.1 }
+    const { result } = setup(undefined, { ...config, table: 'building_metrics',
+      cols: [{ key: 'vacancy_rate', label: '空置率', type: 'number', suffix: '%' }] }, locked)
+    act(() => result.current.startEdit(locked))
+    expect(result.current.editingId).toBeNull()
+    act(() => result.current.startEdit(locked, true))
+    act(() => result.current.cancelEdit())
+    expect(state.traces).toEqual([])
+    act(() => result.current.startEdit(locked, true))
+    act(() => result.current.setEditBuf({ ...locked, vacancy_rate: 1.01 }))
+    await act(async () => { expect(await result.current.saveEdit()).toBe(false) })
+    expect(result.current.fieldErrors.vacancy_rate).toContain('100%')
+    expect(state.traces).toEqual([])
+    act(() => result.current.setEditBuf({ ...locked, vacancy_rate: 0.25 }))
+    state.persist.mockResolvedValueOnce({ data: [] })
+    await act(async () => { expect(await result.current.saveEdit()).toBe(false) })
+    expect(result.current.editBuf).toMatchObject({ is_locked: true, vacancy_rate: 0.25 })
+    expect(state.traces).toEqual([
+      ['update', 'building_metrics', { vacancy_rate: 0.25 }],
+      ['eq', 'id', row.id], ['eq', 'is_locked', true], ['eq', 'updated_at', row.updated_at],
+    ])
+  })
+
   it('invalidates map snapshots after a published metric edit', async () => {
     clearMapReadCache()
     const readMap = vi.fn(async () => ({}))
@@ -120,10 +194,14 @@ describe('shared grid write session', () => {
     await act(async () => { expect(await result.current.saveEdit()).toBe(true) })
   })
   it('does not repeat a confirmed write when readback fails', async () => {
-    const { result } = setup(vi.fn(async () => false))
+    const refresh = vi.fn(async () => false)
+    const { result } = setup(refresh)
     act(() => result.current.startEdit(row))
     await act(async () => { expect(await result.current.saveEdit()).toBe(true) })
     expect(result.current.refreshFailed).toBe(true)
+    refresh.mockResolvedValueOnce(true)
+    await act(async () => { expect(await result.current.refreshAfterWrite(true)).toBe(true) })
+    expect(result.current.refreshFailed).toBe(false)
     expect(result.current.editingId).toBeNull()
     expect(state.persist).toHaveBeenCalledTimes(1)
   })

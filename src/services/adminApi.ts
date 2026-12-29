@@ -326,17 +326,14 @@ export async function createIssue(
 
 export async function updateIssue(
   id: string,
-  updates: Partial<Pick<AdminIssue, 'title' | 'description' | 'status' | 'priority' | 'category' | 'module' | 'images'> & { resolved_by?: string }>
+  updates: Partial<Pick<AdminIssue, 'title' | 'description' | 'status' | 'priority' | 'category' | 'module' | 'images' | 'resolved_by' | 'reopened_at'>>
 ): Promise<AdminIssue> {
-  if (updates.status === 'resolved') {
-    (updates as any).resolved_at = new Date().toISOString();
-  }
-  if (updates.status === 'open' && (updates as any).reopened_at !== undefined) {
-    (updates as any).reopened_at = new Date().toISOString();
-  }
+  const patch: Partial<AdminIssue> = { ...updates };
+  if (patch.status === 'resolved') patch.resolved_at = new Date().toISOString();
+  if (patch.status === 'open' && patch.reopened_at !== undefined) patch.reopened_at = new Date().toISOString();
   const { data, error } = await supabase
     .from('admin_issues')
-    .update(updates)
+    .update(patch)
     .eq('id', id)
     .select()
     .single();

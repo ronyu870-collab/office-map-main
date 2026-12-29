@@ -1,6 +1,6 @@
 import { useDraftEntry } from '@/src/hooks/useDraftTarget';
 import { cleanAliases, type SavedBuilding } from './identity'
-import { useEffect, useState, useImperativeHandle, type ComponentProps, type Ref } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useImperativeHandle, type ComponentProps, type Ref } from 'react'
 import { useFormDraft } from '@/src/hooks/useFormDraft'
 import { formDraft } from '@/src/lib/drafts/registry'
 import { DraftPicker, FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
@@ -62,6 +62,25 @@ const numbers = new Set<string>([
 const integers = new Set<string>(['building_floors', 'elevator_passenger', 'parking_total'])
 
 export type BuildingFormSection = 'basic' | 'location' | 'media'
+
+export async function reviewBuildingFields(
+  row: Building,
+  action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy',
+  fields: EnrichableFieldKey[],
+  overrides: Partial<Record<EnrichableFieldKey, string>> = {},
+): Promise<{ fields: EnrichableFieldKey[]; count: number }> {
+  const expected_versions = Object.fromEntries(fields.map(key => {
+    const entry = row.field_provenance?.[key]
+    return [key, {
+      pending_value: entry?.pending_value ?? null,
+      pending_generated_at: entry?.pending_generated_at ?? null,
+    }]
+  }))
+  return send(enrichmentRoot, {
+    action, building_id: row.id, fields, expected_versions,
+    ...(Object.keys(overrides).length ? { overrides } : {}),
+  }, 'PATCH')
+}
 
 function FieldSourceTag({
   fieldKey,
@@ -211,6 +230,9 @@ function BuildingEditor({
   onRefresh,
   formId,
   activeSection,
+  onSectionChange,
+  onReviewNotice,
+  aiBusy = false,
   hideSubmit = false,
 }: {
   draftId: string
@@ -225,6 +247,9 @@ function BuildingEditor({
   onRefresh?: () => Promise<void>
   formId?: string
   activeSection?: BuildingFormSection
+  onSectionChange?: (section: BuildingFormSection) => void
+  onReviewNotice?: (message: string) => void
+  aiBusy?: boolean
   hideSubmit?: boolean
 }) {
   const [name, setName] = useState(row?.name ?? '')
@@ -245,20 +270,44 @@ function BuildingEditor({
   const [details, setDetails] = useState(() => fieldsFor([...hardware, ...amenities]))
   const [changed, setChanged] = useState(false)
   const [areas, setAreas] = useState({ basic: false, location: false, coordinates: false })
-  const base = { revision: row?.revision ?? null, brochure: row?.brochure_revision ?? null }
+  const base = { revision: row?.revision ?? null, brochure: row?.brochure_revision ?? null, assignment: row?.assignment_version ?? null }
   const [versions, setVersions] = useState({ basic: base, location: base, coordinates: base })
   const [visited, setVisited] = useState({ basic: false, location: false })
   const { busy, error, run } = useOperation()
+  const [locating, setLocating] = useState(false)
+  const locked = busy || aiBusy || locating
+  const reviewLocked = locked || changed
+  const formRef = useRef<HTMLFormElement>(null)
+  const errorId = useId()
+  const [invalid, setInvalid] = useState<{ name: string; message: string } | null>(null)
+
+  useLayoutEffect(() => {
+    if (!invalid) return
+    const field = formRef.current?.elements.namedItem(invalid.name)
+    if (!(field instanceof HTMLElement)) return
+    const previousOutline = field.style.outline
+    field.style.outline = '2px solid var(--danger-ink)'
+    field.setAttribute('aria-invalid', 'true')
+    field.setAttribute('aria-describedby', errorId)
+    field.focus({ preventScroll: true })
+    field.scrollIntoView?.({ block: 'center' })
+    return () => {
+      field.style.outline = previousOutline
+      field.removeAttribute('aria-invalid')
+      field.removeAttribute('aria-describedby')
+    }
+  }, [invalid, errorId])
   const orders = useSystemConfig().submarket_order
   const markets = Array.from(
     new Set([...(orders[grade] || []), ...(grade === row?.grade && row?.submarket ? [row.submarket] : [])]),
   )
 
   useEffect(() => {
-    onBusyChange?.(busy)
-  }, [busy, onBusyChange])
+    onBusyChange?.(busy || locating)
+  }, [busy, locating, onBusyChange])
 
   const mark = (area: keyof typeof areas) => {
+    setInvalid(null)
     setAreas(old => ({ ...old, [area]: true }))
     setChanged(true)
     onDirty(true)
@@ -271,7 +320,8 @@ function BuildingEditor({
   }
   const validVersion = (version: typeof base) => version &&
     (typeof version.revision === 'string' || (!row && version.revision === null)) &&
-    (version.brochure === null || typeof version.brochure === 'string')
+    (version.brochure === null || typeof version.brochure === 'string') &&
+    (version.assignment == null || typeof version.assignment === 'string')
   const textFields = (fields: Record<string, unknown>) => !!fields && typeof fields === 'object' &&
     !Array.isArray(fields) && Object.values(fields).every(value => typeof value === 'string')
   const validPoints = (value: typeof points) => textFields(value) &&
@@ -323,21 +373,30 @@ function BuildingEditor({
     },
   })
   const stale = (Object.keys(areas) as (keyof typeof areas)[]).filter(area => areas[area] &&
-    (versions[area].revision !== base.revision || versions[area].brochure !== base.brochure))
+    (versions[area].revision !== base.revision || versions[area].brochure !== base.brochure ||
+      (area === 'basic' && !!assigneeId && (versions[area].assignment ?? null) !== base.assignment)))
   const editing = [basicDraft, detailDraft, pointDraft].filter((_, i) =>
     i === 0 ? areas.basic || !row || promote : i === 1 ? areas.location : !!row && areas.coordinates)
-  const blocked = !!stale.length || editing.some(item => item.busy || item.offered)
+  const missingAssignee = !!assigneeId && reportingEnabled && !people.some(person => person.id === assigneeId)
+  const blocked = missingAssignee || !!stale.length || editing.some(item => item.busy || item.offered)
   useImperativeHandle(closeGuard, () => async () => {
     await Promise.all(editing.map(item => item.waitLocal()))
   })
-  useGuard(changed, busy)
+  useGuard(changed, locked)
 
   function handleFieldReview(action: 'accept' | 'reject' | 'mark_na' | 'confirm_legacy', key: EnrichableFieldKey) {
-    if (!row) return
+    if (!row || reviewLocked) return
+    onReviewNotice?.('')
     void run(async () => {
-      await send(enrichmentRoot, { action, building_id: row.id, fields: [key] }, 'PATCH')
-      if (onRefresh) await onRefresh()
-      else await onSave(row.id)
+      const result = await reviewBuildingFields(row, action, [key])
+      const verb = { accept: '采纳', reject: '驳回', mark_na: '标记', confirm_legacy: '复核' }[action]
+      onReviewNotice?.(result.count ? '已' + verb + ' ' + result.count + ' 项参数。' : '未更改任何参数，请核对最新建议。')
+      try {
+        if (onRefresh) await onRefresh()
+        else await onSave(row.id)
+      } catch {
+        throw new Error('核验已完成，档案刷新失败。请刷新核对，无需重复操作。')
+      }
     })
   }
 
@@ -361,14 +420,14 @@ function BuildingEditor({
               <FieldSourceTag
                 fieldKey={key}
                 entry={entry}
-                busy={busy}
+                busy={reviewLocked}
                 onReview={row && !promote ? handleFieldReview : undefined}
               />
               {canMarkNA && (
                 <button
                   type="button"
                   className={s.microActionBtn}
-                  disabled={busy}
+                  disabled={reviewLocked}
                   onClick={e => {
                     e.preventDefault()
                     handleFieldReview('mark_na', key as EnrichableFieldKey)
@@ -391,6 +450,7 @@ function BuildingEditor({
               maxLength={300}
               step={integers.has(key) ? 1 : 'any'}
               min={key === 'leasable_area' ? 0.01 : 0}
+              max={numbers.has(key) && key !== 'leasable_area' ? integers.has(key) ? 100000 : 100000000 : undefined}
               placeholder={entry?.source_kind === 'not_applicable' ? '已确认无此项' : undefined}
             />
           </label>
@@ -398,7 +458,7 @@ function BuildingEditor({
             <PendingSuggestionBox
               fieldKey={key as EnrichableFieldKey}
               entry={entry}
-              busy={busy}
+              busy={reviewLocked}
               onReview={(action, fieldKey) => handleFieldReview(action, fieldKey)}
             />
           )}
@@ -408,11 +468,28 @@ function BuildingEditor({
 
   return (
     <form
+      ref={formRef}
       id={formId}
+      noValidate
       className={s.form}
       hidden={segmented && activeSection === 'media'}
       onSubmit={e => {
         e.preventDefault()
+        if (locked) return
+        // Native form validation cannot focus a control in another (hidden) drawer tab.
+        for (const field of Array.from(e.currentTarget.elements)) {
+          if (!(field instanceof HTMLInputElement || field instanceof HTMLSelectElement) || !field.willValidate) continue
+          const empty = field.required && !field.value.trim()
+          if (field.validity.valid && !empty) continue
+          const caption = field.labels?.[0]?.querySelector('span')
+          const label = (caption?.querySelector('span') ?? caption)?.textContent?.trim() || field.name
+          const message = field.validity.customError ? field.validationMessage
+            : empty ? '请填写' + label : '请检查' + label + '的格式或取值范围'
+          if (segmented) onSectionChange?.(field.closest('[data-section="location"]') ? 'location' : 'basic')
+          setInvalid({ name: field.name, message })
+          return
+        }
+        setInvalid(null)
         const form = new FormData(e.currentTarget)
         const body: Record<string, unknown> = {}
         form.forEach((v, key) => {
@@ -422,7 +499,16 @@ function BuildingEditor({
         })
         body.quarterly_reporting_enabled = reportingEnabled
         if (!reportingEnabled) body.assignee_id = null
-        if (row) Object.assign(body, { id: row.id, revision: row.revision })
+        if (row) {
+          Object.assign(body, { id: row.id, revision: row.revision })
+          if (body.assignee_id) {
+            if (!row.assignment_version) {
+              setInvalid({ name: 'assignee_id', message: '负责人版本缺失，请刷新后重新核对。' })
+              return
+            }
+            body.assignment_version = row.assignment_version
+          }
+        }
         if (!promote) {
           if (row) body.brochure_revision = row.brochure_revision
           body.former_names = cleanAliases(String(form.get('former_names') ?? ''), String(body.name ?? ''))
@@ -432,6 +518,7 @@ function BuildingEditor({
           if (blocked) throw new Error('请先核对本次修改的草稿和档案版本。')
           const revisions = await Promise.all(editing.map(item => item.prepare()))
           const result = await send(root + (promote ? '/pipeline' : ''), body, row && !promote ? 'PATCH' : 'POST')
+          if (!result?.id || (row && !promote && result.id !== row.id)) throw new Error('未确认保存的楼宇，请刷新后核对。')
           await Promise.all(editing.map((item, index) => item.complete(revisions[index])))
           setAreas({ basic: false, location: false, coordinates: false })
           await onSave(result.id, result)
@@ -440,13 +527,14 @@ function BuildingEditor({
         })
       }}
     >
-      {!row && <DraftPicker prefix={formDraft('buildingNew')} disabled={busy} label="继续新增楼宇"
+      {!row && <DraftPicker prefix={formDraft('buildingNew')} disabled={locked} label="继续新增楼宇"
         onSelect={async id => { await basicDraft.waitLocal(); switchDraft(id) }} />}
       {showBasic && <FormDraftPanel draft={basicDraft} />}
       {showLocation && row && !promote && <>
         <FormDraftPanel draft={pointDraft}><span>地址与坐标</span></FormDraftPanel>
         <FormDraftPanel draft={detailDraft} allowDialog={!pointDraft.showRecovery}><span>硬件与配套</span></FormDraftPanel>
       </>}
+      {missingAssignee && <p className={s.warnBanner} role="alert">原负责人已不在可选名单，请重新选择。</p>}
       {!!stale.length && <div className={s.warnBanner} role="alert">
         楼宇档案在这份草稿之后有过更新，请核对草稿与当前档案再保存。
         <details><summary>查看已更新的档案</summary>
@@ -458,7 +546,8 @@ function BuildingEditor({
           已核对，保留草稿内容
         </button>
       </div>}
-      <fieldset disabled={busy} className={s.fieldset}>
+      <fieldset disabled={busy || aiBusy} className={s.fieldset}>
+        {invalid && <p role="alert" id={errorId} className={s.alertBanner}>{invalid.message}</p>}
         <div className={s.formSectionStack} hidden={!showBasic} onChange={() => mark('basic')}>
           {!promote && (
             <section className={s.formGroup}>
@@ -579,16 +668,16 @@ function BuildingEditor({
         </div>
 
         {!promote && (
-          <div className={s.formSectionStack} hidden={!showLocation}>
+          <div className={s.formSectionStack} data-section="location" hidden={!showLocation}>
             <section className={s.formGroup}>
               <h3 className={s.groupHeading}>地址与坐标</h3>
-              <Coordinates row={row} value={points} visible={showLocation}
+              <Coordinates row={row} value={points} visible={showLocation} disabled={busy || aiBusy} onBusyChange={setLocating}
                 onChange={next => { setPoints(next); mark('coordinates') }} />
               {row && provenance.address?.pending_value && (
                 <PendingSuggestionBox
                   fieldKey="address"
                   entry={provenance.address}
-                  busy={busy}
+                  busy={reviewLocked}
                   onReview={(action, fieldKey) => handleFieldReview(action, fieldKey)}
                 />
               )}
@@ -616,7 +705,7 @@ function BuildingEditor({
         {error && <p className={s.alertBanner} role="alert">{error}</p>}
         {!hideSubmit && (
           <div className={s.formFooterActions}>
-            <button className={s.primaryBtn} disabled={busy || blocked || (!!row && !promote && !changed)}>
+            <button className={s.primaryBtn} disabled={locked || blocked || (!!row && !promote && !changed)}>
               {busy ? '正在保存…' : promote ? '确认转正' : row ? '保存档案' : '保存并进入档案'}
             </button>
           </div>

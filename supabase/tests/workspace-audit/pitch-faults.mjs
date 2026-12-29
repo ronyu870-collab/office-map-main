@@ -33,8 +33,7 @@ async function bundleWorkbench() {
         if (id.endsWith('/src/components/SessionProvider.tsx')) return 'const user={id:' + JSON.stringify(owner) +
           '}; export const useAppSession=()=>({status:"authenticated",session:{user,session:{user}}});';
         if (id.endsWith('/src/services/supabaseClient.ts')) return 'export const supabase={};';
-        if (id.endsWith('/src/services/impersonationHeaders.ts')) return 'export const getImpersonationTargetUserId=()=>null,withImpersonationHeaders=h=>h,getImpersonationRequestHeaders=()=>({});';
-        if (id.endsWith('/src/services/Auth.ts')) return 'export const getSessionFast=async()=>null,clearImpersonationCache=()=>{};';
+        if (id.endsWith('/src/services/Auth.ts')) return 'export const getSessionFast=async()=>null,clearImpersonationCache=()=>{},clearSessionCache=()=>{};';
         if (id.endsWith('/src/lib/system-config/client.tsx')) return 'import {DEFAULT_SYSTEM_CONFIG} from "./defaults"; export const useSystemConfig=()=>DEFAULT_SYSTEM_CONFIG;';
         if (id.endsWith('/src/utils/audit.ts')) return 'export const logAuditEvent=()=>{},logAction=()=>{};';
       },

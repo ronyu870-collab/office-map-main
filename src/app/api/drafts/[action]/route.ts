@@ -1,7 +1,7 @@
 import { runAbortable, withRequestTimeout } from '@/src/lib/requestTimeout';
 import { configClient } from '@/src/lib/system-config/service';
 import { isQuerySameOrigin } from '@/src/lib/intelligence/query/sameOrigin';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
+import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders';
 import { DRAFT_ACTIONS, DRAFT_BODY_LIMIT } from '@/src/lib/drafts/registry';
 import { normalizeDraftAction, validateDraftInput } from '@/src/lib/drafts/validation';
 
@@ -43,7 +43,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
   if (!action) return reject('DRAFT_NOT_FOUND', 404);
   const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(\S{1,16377})$/i)?.[1];
   if (!bearer) return reject('DRAFT_UNAUTHENTICATED', 401);
-  if (!isQuerySameOrigin(request) || request.headers.has(IMPERSONATION_REQUEST_HEADER)) return reject('DRAFT_FORBIDDEN', 403);
+  if (!isQuerySameOrigin(request) || hasImpersonationHeaders(request.headers)) return reject('DRAFT_FORBIDDEN', 403);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return reject('DRAFT_INVALID_INPUT', 415);
   if (Number(request.headers.get('content-length')) > DRAFT_BODY_LIMIT) return reject('DRAFT_SIZE_LIMIT', 413);
   let input;

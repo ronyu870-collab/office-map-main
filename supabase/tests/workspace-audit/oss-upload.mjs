@@ -23,6 +23,8 @@ export async function testOssUpload({sql,one,as,owner,other,admin,viewer}) {
       await denied(() => save(admin,[file]));
       await denied(() => read(admin,true));
       await denied(() => sql('select id from private.oss_upload_intents'));
+      await denied(() => sql('select id from public.oss_operation_claims'));
+      await denied(() => sql("update public.oss_operation_claims set state='success'"));
     }
     await as(null,'service_role');
     await denied(() => save(owner,[file]));
@@ -45,6 +47,44 @@ export async function testOssUpload({sql,one,as,owner,other,admin,viewer}) {
     const confirmed = await read(admin,true);
     assert.equal(confirmed.state,'success');
     assert.deepEqual(await read(admin,true),confirmed);
+
+    // A prepared upload must reserve its path against previous-version workers
+    // using the old receipt table as well as workers reading the new claims.
+    const next={...file,id:randomUUID(),reservation:randomUUID(),upload_expires_at:Date.now()+600000};
+    const claim = key => one('select * from public.oss_operation_claims where id=$1',[key]);
+    const legacy = (key,path,details,action='OSS_UPLOAD') =>
+      sql(`insert into public.audit_operation_receipts(id,actor_id,action_type,target_table,target_id,created_at,state,details)
+           values($1,$2,$3,'oss_objects',$4,clock_timestamp(),'pending',$5)`,[key,admin,action,path,details]);
+    const lookup = async (key,confirm=false) =>
+      (await one('select public.oss_upload_lookup_v1($1,$2,$3) item',[admin,key,confirm])).item;
+    await save(admin,[next]);
+    assert.equal((await claim(next.id)).details.reservation,next.reservation);
+    await denied(() => sql("update public.oss_operation_claims set actor_id=$1 where id=$2",[other,next.id]));
+    await denied(() => sql("delete from public.oss_operation_claims where id=$1",[next.id]));
+    await as(null,'postgres');
+    const oldId=randomUUID(), oldDetails={reservation:randomUUID(),upload_lease_until:10};
+    await denied(() => legacy(oldId,'research/',oldDetails,'OSS_DELETE'),'55P03');
+    await denied(() => legacy(oldId,'another/',{...oldDetails,targetPath:'research/'},'OSS_MOVE'),'55P03');
+    await as(null,'service_role');
+    assert.equal((await lookup(next.id,true)).state,'success');
+    assert.equal((await claim(next.id)).state,'success');
+    await as(null,'postgres');
+    await legacy(oldId,file.target_id,oldDetails);
+    await as(null,'service_role');
+    assert.equal((await lookup(oldId)).details.reservation,oldDetails.reservation);
+    const release = async expected => (await sql(`update public.oss_operation_claims
+       set details=details||'{"upload_lease_until":0}'::jsonb where id=$1 and state='pending'
+       and details->>'upload_lease_until'=$2 returning id`,[oldId,expected])).length;
+    assert.equal(await release('9'),0);
+    assert.equal(await release('10'),1);
+    await as(null,'postgres');
+    await denied(() => sql(`update public.audit_operation_receipts set details=details||'{"upload_lease_until":20}'::jsonb
+      where id=$1`,[oldId]),'55P03');
+    await sql("update public.audit_operation_receipts set state='success' where id=$1",[oldId]);
+    assert.equal((await claim(oldId)).state,'success');
+    await as(null,'service_role');
+    assert.equal((await lookup(oldId,true)).state,'success');
+    console.log('PASS: storage claims, service scope, legacy folder and move conflicts, stale renewal rejection and replay');
     await as(null,'postgres');
     await sql("update public.user_roles set is_offboarded=true where user_id=$1",[admin]);
     await as(null,'service_role');

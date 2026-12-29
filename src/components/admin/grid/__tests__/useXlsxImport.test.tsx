@@ -3,13 +3,17 @@ import * as attachments from '@/src/hooks/useDraftAttachments';
 import { DraftError } from '@/src/lib/drafts/api';
 import { draftStore } from '@/src/lib/drafts/localStore';
 import { logAction } from '@/src/utils/audit';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { CORE_TABLE_CONFIGS } from '../../tableConfigs';
 import { useXlsxImport } from '../useXlsxImport';
+import { ImportPreviewModal } from '../modals/ImportPreviewModal';
+
 import { useAppSession } from '@/src/components/SessionProvider';
 import * as adminOperator from '@/src/app/admin/adminOperatorEmail';
+
+afterEach(cleanup);
 
 const mocks = vi.hoisted(() => ({
   save: vi.fn(), insert: vi.fn(), update: vi.fn(), rpc: vi.fn(), page: vi.fn(),
@@ -51,10 +55,10 @@ function renderImport(dicts = { buildings: { id: '甲楼' } } as import('../../t
   const refresh = vi.fn(async () => {});
   const toast = vi.fn();
   const { result, unmount, rerender } = renderHook(() => useXlsxImport(config, dicts, refresh, toast));
-  const upload = (values: number[], partial = false) => {
+  const upload = (values: number[], partial = false, year = 2026) => {
     const header = cols.map(col => col.key === 'vacancy_rate' ? '空置率（%）' : col.label);
     const sheet = XLSX.utils.aoa_to_sheet([header, ...values.map((value, index) => {
-      const fields: Record<string, string | number> = { building_id: '甲楼', record_year: 2026, record_quarter: index + 1,
+      const fields: Record<string, string | number> = { building_id: '甲楼', record_year: year, record_quarter: index + 1,
         vacancy_rate: value, ...(!partial && { total_area: 100, vacant_area: 15 }) };
       return cols.map(col => fields[col.key] ?? '');
     })]);
@@ -62,11 +66,11 @@ function renderImport(dicts = { buildings: { id: '甲楼' } } as import('../../t
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, '测试');
     const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx' });
-    act(() => result.current.handleFileSelect({
-      target: { files: [new File([bytes], '测试.xlsx')] },
-    } as unknown as React.ChangeEvent<HTMLInputElement>));
+    act(() => result.current.handleFileSelect({ target: { files: [new File([bytes], '测试.xlsx')] } } as unknown as React.ChangeEvent<HTMLInputElement>));
   };
-  return { result, upload, refresh, toast, unmount, rerender };
+  const modal = () => render(<ImportPreviewModal preview={result.current.preview!} config={config} dicts={dicts}
+    uploading={false} cancelImport={result.current.cancelImport} confirmImport={result.current.confirmImport} />);
+  return { result, upload, refresh, toast, modal, unmount, rerender };
 }
 
 const existingMetric = { id: 1001, building_id: 'id', record_year: 2026, record_quarter: 2, total_area: 100, vacant_area: 15, vacancy_rate: 0.15 };
@@ -230,6 +234,7 @@ it('只读列表不加载草稿。重开部分成功的预览须先重读原件�
     await act(async () => second.result.current.transfer.recheck());
     await waitFor(() => expect(second.result.current.transfer.review).toBe(false));
     expect(second.result.current.preview?.entries.map(row => row.line)).toEqual([3]);
+    expect(second.result.current.preview?.quarters).toEqual([]);
     await act(async () => second.result.current.confirmImport());
     expect(workspace.first().status).toBe('archived');
     expect(mocks.insert).toHaveBeenCalledTimes(1);
@@ -241,12 +246,12 @@ it('只读列表不加载草稿。重开部分成功的预览须先重读原件�
 
 it('租赁成交导入即使沿用可写行业旧模板也不修订行业', async () => {
   const lease = CORE_TABLE_CONFIGS.find(table => table.table === 'lease_transactions')!;
-  const cols = lease.cols.filter(col => ['company', 'new_building', 'area_sqm', 'industry', 'sub_industry', 'remarks'].includes(col.key))
+  const cols = lease.cols.filter(col => ['company', 'new_building', 'area_sqm', 'transaction_year', 'transaction_quarter', 'industry', 'sub_industry', 'remarks'].includes(col.key))
     .map(col => ({ ...col, readOnly: false }));
   const config = { ...lease, cols };
   const { result } = renderHook(() => useXlsxImport(config, {}, vi.fn(), vi.fn()));
   mocks.rpc.mockResolvedValue({ error: null, data: { id: 'confirmed' } });
-  const fields: Record<string, string | number> = { company: '测试企业', new_building: '甲楼', area_sqm: 123, remarks: '已核实' };
+  const fields: Record<string, string | number> = { company: '测试企业', new_building: '甲楼', area_sqm: 123, transaction_year: 2026, transaction_quarter: 'Q1', remarks: '已核实' };
   mocks.existing = [{ ...fields, id: 1, updated_at: 'v1' }];
   const input = { ...fields, industry: '旧行业', sub_industry: '旧分类' } as Record<string, string | number>;
   const sheet = XLSX.utils.aoa_to_sheet([cols.map(c => c.label), cols.map(c => input[c.key])]);
@@ -318,7 +323,7 @@ it('正式行已写入但锁季回执不完整，仅提示锁定未确认，不�
   act(() => upload([15, 0.15]));
   await waitFor(() => expect(result.current.preview?.entries).toHaveLength(2));
   await act(async () => result.current.confirmImport());
-  expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('2 个季度锁定未确认'), false);
+  expect(toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('2026Q1、2026Q2 锁定未确认'), false);
   expect(result.current.preview).toBeNull();
   await act(async () => result.current.confirmImport());
   expect(mocks.insert).toHaveBeenCalledTimes(2);
@@ -369,4 +374,50 @@ it('首行提交期间补齐同一管理员身份，不丢回执、不中止剩�
     expect(refresh).toHaveBeenCalledOnce();
     expect(result.current.preview).toBeNull();
   } finally { cleanup(); ws.restore(); }
+});
+
+it('shows the full affected quarter beyond the workbook and reports the confirmed lock count', async () => {
+  const { result, upload, modal, toast } = renderImport();
+  mocks.existing = [{ ...existingMetric, record_quarter: 1, building_id: 'not-in-workbook' }];
+  mocks.rpc.mockResolvedValue({ error: null, data: [{ locked_count: '2' }] });
+  upload([15]);
+  await waitFor(() => expect(result.current.preview).toMatchObject({ inserted: 1, invalid: 0 }));
+  modal();
+  expect(screen.getByRole('region', { name: '整季锁定范围' })).toHaveTextContent('2026Q1 · 预计锁定 2 行');
+  expect(screen.getByRole('button', { name: /导入 1 条并锁定 1 个季度/ })).toBeEnabled();
+  await act(async () => result.current.confirmImport());
+  expect(toast).toHaveBeenCalledWith('新增 1 条，已锁定 2 行', true);
+});
+
+it('keeps error counts and source lines visible, and does not offer a lock for a partial batch', async () => {
+  const { result, upload, modal } = renderImport();
+  upload([103, 1.5, 15]);
+  await waitFor(() => expect(result.current.preview?.invalid).toBe(2));
+  modal();
+  expect(screen.getByRole('region', { name: '错误汇总' })).toHaveTextContent('校验错误共 2 处');
+  expect(screen.getByText(/第 2 行/)).toBeVisible();
+  expect(screen.getByText(/第 3 行/)).toBeVisible();
+  expect(screen.getByText(/不会自动锁定季度/)).toBeVisible();
+  expect(screen.queryByRole('region', { name: '整季锁定范围' })).toBeNull();
+});
+
+it.each([undefined, 0, '', 'rejected'])('identifies the quarter when the lock result is uncertain (%s)', async count => {
+  const { result, upload, toast } = renderImport();
+  if (count === 'rejected') mocks.rpc.mockRejectedValueOnce(new Error('offline'));
+  else mocks.rpc.mockResolvedValue({ error: null, data: count == null ? [] : [{ locked_count: count }] });
+  upload([15]);
+  await waitFor(() => expect(result.current.preview?.inserted).toBe(1));
+  await act(async () => result.current.confirmImport());
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining('新增 1 条，2026Q1 锁定未确认'), false);
+  expect(mocks.insert).toHaveBeenCalledOnce();
+});
+
+it.each([0, 26, 2026.5])('excludes a non-calendar year %s from both writes and lock scope', async year => {
+  const { result, upload } = renderImport();
+  upload([15], false, year);
+  await waitFor(() => expect(result.current.preview).toMatchObject({ invalid: 1, quarters: [], entries: [] }));
+  expect(result.current.importErrors[0]).toContain('年份');
+  await act(async () => result.current.confirmImport());
+  expect(mocks.rpc).not.toHaveBeenCalled();
+  expect(mocks.insert).not.toHaveBeenCalled();
 });

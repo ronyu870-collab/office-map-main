@@ -1,12 +1,17 @@
 'use client'
 
 import * as React from 'react'
-import type { TableConfig, ColDef } from './types'
+import './database-tables.css'
+import type { TableConfig, ColDef, DictBundle } from './types'
+import type { GridRecord } from './grid/recordModel'
+import { vacancyForDisplay } from './grid/columnMapper'
 import { Button, Dialog } from '@/src/components/ui'
 
 interface DataDiagnosticModalProps {
   config: TableConfig
-  rows: any[]
+  rows: GridRecord[]
+  dicts?: DictBundle
+  visibleFields?: ReadonlySet<string>
   onClose: () => void
 }
 
@@ -24,8 +29,8 @@ interface FieldDiag {
   hasExtremeWarning: boolean
 }
 
-function computeDiagnostics(config: TableConfig, rows: any[]): FieldDiag[] {
-  return config.cols.filter(c => !c.hidden).map(col => {
+export function computeDiagnostics(config: TableConfig, rows: GridRecord[], dicts: DictBundle = {}): FieldDiag[] {
+  return config.cols.filter(c => !c.hidden && (!c.sourceKey || !c.foreignKey || dicts[c.foreignKey])).map(col => {
     const total = rows.length
     let nullCount = 0
     const nums: number[] = []
@@ -33,18 +38,21 @@ function computeDiagnostics(config: TableConfig, rows: any[]): FieldDiag[] {
     let trueCount = 0
     let falseCount = 0
 
+    const dictionary = col.sourceKey && col.foreignKey ? dicts[col.foreignKey] : undefined
     for (const row of rows) {
-      const val = row[col.key]
+      const source = row[col.sourceKey ?? col.key]
+      const val = dictionary ? dictionary[String(source)] : source
       if (val === null || val === undefined || val === '') {
         nullCount++
         continue
       }
       if (col.type === 'number') {
-        const n = Number(val)
-        if (Number.isFinite(n)) nums.push(n)
+        const n = col.key === 'vacancy_rate' ? vacancyForDisplay(val, col.suffix === '%') : Number(val)
+        if (n != null && Number.isFinite(n)) nums.push(n)
         else nullCount++
       } else if (col.type === 'boolean') {
-        val ? trueCount++ : falseCount++
+        if (val) trueCount++
+        else falseCount++
       } else {
         uniqueVals.add(String(val))
       }
@@ -88,8 +96,10 @@ function computeDiagnostics(config: TableConfig, rows: any[]): FieldDiag[] {
   })
 }
 
-function formatNum(n: number | null): string {
-  if (n === null || !Number.isFinite(n)) return '-'
+function formatNum(n: number | null, col: ColDef): string {
+  if (n === null || !Number.isFinite(n)) return '—'
+  if (col.key === 'vacancy_rate') return n.toFixed(col.decimals ?? 1) + '%'
+  if (col.suffix === '%') return (n * 100).toFixed(col.decimals ?? 1) + '%'
   if (Math.abs(n) >= 1000) return n.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
   return n.toFixed(1)
 }
@@ -165,8 +175,8 @@ const TABLE_DESCRIPTIONS: Record<string, string> = {
   "数据质量诊断"可帮助识别空值率异常和极端值。`,
 }
 
-export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticModalProps) {
-  const diagnostics = React.useMemo(() => computeDiagnostics(config, rows), [config, rows])
+export function DataDiagnosticModal({ config, rows, dicts, visibleFields, onClose }: DataDiagnosticModalProps) {
+  const diagnostics = React.useMemo(() => computeDiagnostics(config, rows, dicts), [config, rows, dicts])
   const desc = TABLE_DESCRIPTIONS[config.table] || ''
 
   return (
@@ -179,12 +189,15 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
       footer={<Button variant="secondary" onClick={onClose}>关闭</Button>}
     >
         <div className="space-y-6">
+          {diagnostics.length < config.cols.filter(col => !col.hidden).length && <p role="status" className="text-sm">
+            部分关联字典尚未加载，已跳过对应字段的空值检查。
+          </p>}
 
           {/* 表说明 */}
           {desc && (
             <section>
               <h3 className="mb-2 text-sm font-semibold text-zinc-800">表说明</h3>
-              <div className="rounded-lg bg-zinc-50 p-3 text-xs leading-relaxed text-zinc-600 whitespace-pre-line">{desc}</div>
+              <div className="break-words rounded-lg bg-zinc-50 p-3 text-sm leading-relaxed text-zinc-600 whitespace-pre-line">{desc}</div>
             </section>
           )}
 
@@ -192,14 +205,14 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
           <section>
             <h3 className="mb-2 text-sm font-semibold text-zinc-800">字段映射</h3>
             <div className="overflow-auto rounded-lg border border-zinc-200">
-              <table className="w-full text-xs">
+              <table role="table" className="db-report-table w-full text-sm">
                 <thead className="bg-zinc-50 sticky top-0">
                   <tr>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">数据库列名</th>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">中文标签</th>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">数据类型</th>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">显示状态</th>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">备注</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">数据库列名</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">中文标签</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">数据类型</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">显示状态</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">备注</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -208,21 +221,22 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
                     if (d.col.readOnly) notes.push('只读')
                     if (d.col.required) notes.push('必填')
                     if (d.col.foreignKey) notes.push(`外键→${d.col.foreignKey}`)
+                    if (d.col.sourceKey) notes.push(`来自 ${d.col.sourceKey} 的关联字段`)
                     if (d.col.masked) notes.push('脱敏')
                     if (d.col.decimals != null) notes.push(`${d.col.decimals}位小数`)
                     return (
                       <tr key={d.col.key + (d.col.sourceKey || '')} className="hover:bg-zinc-50">
-                        <td className="px-3 py-1.5 font-mono text-xs text-zinc-700">{d.col.key}</td>
-                        <td className="px-3 py-1.5 font-medium text-zinc-800">{d.col.label}</td>
-                        <td className="px-3 py-1.5 text-zinc-500">{d.col.type}</td>
-                        <td className="px-3 py-1.5">
-                          {d.col.hidden ? (
+                        <td data-label="数据库列名" className="px-3 py-1.5 font-mono text-xs text-zinc-700">{d.col.key}</td>
+                        <td data-label="中文标签" className="px-3 py-1.5 font-medium text-zinc-800">{d.col.label}</td>
+                        <td data-label="数据类型" className="px-3 py-1.5 text-zinc-500">{d.col.type}</td>
+                        <td data-label="显示状态" className="px-3 py-1.5">
+                          {visibleFields && !visibleFields.has(d.col.key) ? (
                             <span className="inline-block rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-medium text-zinc-500">隐藏</span>
                           ) : (
                             <span className="inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-600">显示</span>
                           )}
                         </td>
-                        <td className="px-3 py-1.5 text-zinc-400">{notes.join('、') || '-'}</td>
+                        <td data-label="备注" className="px-3 py-1.5 text-[var(--cd-color-text-secondary)]">{notes.join('、') || '-'}</td>
                       </tr>
                     )
                   })}
@@ -235,18 +249,18 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
           <section>
             <h3 className="mb-2 text-sm font-semibold text-zinc-800">数据质量诊断</h3>
             <div className="overflow-auto rounded-lg border border-zinc-200">
-              <table className="w-full text-xs">
+              <table role="table" className="db-report-table w-full text-sm">
                 <thead className="bg-zinc-50 sticky top-0">
                   <tr>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">字段</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">总行数</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">空值数</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">空值率</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">最小值</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">最大值</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">中位数</th>
-                    <th className="px-3 py-2 text-right font-semibold text-zinc-600">唯一值</th>
-                    <th className="px-3 py-2 text-left font-semibold text-zinc-600">状态</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">字段</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">总行数</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">空值数</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">空值率</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">最小值</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">最大值</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">中位数</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold text-zinc-600">唯一值</th>
+                    <th scope="col" className="px-3 py-2 text-left font-semibold text-zinc-600">状态</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -254,21 +268,21 @@ export function DataDiagnosticModal({ config, rows, onClose }: DataDiagnosticMod
                     const isHighNull = d.nullPct > 0.3
                     return (
                       <tr key={d.col.key + (d.col.sourceKey || '')} className={`hover:bg-zinc-50 ${isHighNull ? 'bg-red-50/50' : ''}`}>
-                        <td className="px-3 py-1.5 font-medium text-zinc-800">{d.col.label}</td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.total}</td>
-                        <td className={`px-3 py-1.5 text-right tabular-nums ${isHighNull ? 'font-semibold text-red-600' : 'text-zinc-600'}`}>{d.nullCount}</td>
-                        <td className={`px-3 py-1.5 text-right tabular-nums ${isHighNull ? 'font-semibold text-red-600' : 'text-zinc-600'}`}>{(d.nullPct * 100).toFixed(1)}%</td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.min) : '-'}</td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.max) : '-'}</td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.median) : '-'}</td>
-                        <td className="px-3 py-1.5 text-right tabular-nums text-zinc-600">
+                        <td data-label="字段" className="px-3 py-1.5 font-medium text-zinc-800">{d.col.label}</td>
+                        <td data-label="总行数" className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.total}</td>
+                        <td data-label="空值数" className={`px-3 py-1.5 text-right tabular-nums ${isHighNull ? 'font-semibold text-red-600' : 'text-zinc-600'}`}>{d.nullCount}</td>
+                        <td data-label="空值率" className={`px-3 py-1.5 text-right tabular-nums ${isHighNull ? 'font-semibold text-red-600' : 'text-zinc-600'}`}>{(d.nullPct * 100).toFixed(1)}%</td>
+                        <td data-label="最小值" className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.min, d.col) : '—'}</td>
+                        <td data-label="最大值" className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.max, d.col) : '—'}</td>
+                        <td data-label="中位数" className="px-3 py-1.5 text-right tabular-nums text-zinc-600">{d.col.type === 'number' ? formatNum(d.median, d.col) : '—'}</td>
+                        <td data-label="唯一值" className="px-3 py-1.5 text-right tabular-nums text-zinc-600">
                           {d.col.type === 'boolean' ? (
                             <span>{d.trueCount} 是 / {d.falseCount} 否</span>
                           ) : (
                             d.uniqueCount
                           )}
                         </td>
-                        <td className="px-3 py-1.5">
+                        <td data-label="状态" className="px-3 py-1.5">
                           {isHighNull && (
                             <span className="inline-block rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-600">空值率高</span>
                           )}

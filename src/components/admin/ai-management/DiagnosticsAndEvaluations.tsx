@@ -17,6 +17,7 @@ export function DiagnosticsPanel({data,act,busy,canEdit}:{data:z.infer<typeof di
  const [editingAction,setEditingAction]=React.useState(false);
  const [dirtyAction,setDirtyAction]=React.useState(false);
  const [selection, setSelection] = React.useState('');
+ const [missingRevision, setMissingRevision] = React.useState(false);
  const [task,setTask]=React.useState<string>(() => crypto.randomUUID());
  const [switchError,setSwitchError]=React.useState('');
  const actions = useControlDraft(formDraft('aiAlert','action'),
@@ -36,24 +37,36 @@ export function DiagnosticsPanel({data,act,busy,canEdit}:{data:z.infer<typeof di
      if (!item.rule || !alertRuleSchema.shape.metric.safeParse(item.rule.metric).success ||
        (selection && selection!==item.rule.id) || typeof item.reason !== 'string') throw Error('请核对告警规则。');
      setRule(item.rule); setRevision(item.revision); setReason(item.reason); setDirty(true);
-   }, act, dirty);
+   }, async input => {
+     const response = await act(input);
+     const saved = z.object({ result: z.object({ id: z.literal(rule.id), revision: z.uuid() }) }).safeParse(response);
+     if (!saved.success) {
+       setMissingRevision(true);
+       throw Error('请刷新后重新选择规则。');
+     }
+     setRevision(saved.data.result.revision);
+     setMissingRevision(false);
+     setSelection(rule.id);
+     return response;
+   }, dirty);
  const openRule = React.useCallback((row?: NonNullable<typeof data>['rules'][number], newId?: string) => {
    setSelection(row?.id ?? '');
    setTask(newId ?? crypto.randomUUID());
    setRule(row?.definition ?? {id:'request-failures',metric:'failure_rate',enabled:true,threshold:20,minimumSamples:20,windowMinutes:60,cooldownMinutes:5});
    setRevision(row?.revision ?? null);
+   setMissingRevision(false);
    setReason(''); setDirty(false); setEditing(true); setSwitchError('');
  }, []);
  async function changeRule(row?: NonNullable<typeof data>['rules'][number], newId?: string) {
-   if (selection && row?.id === selection) return;
+   if (selection && row?.id === selection && !missingRevision) return;
    if (!selection && task === newId) return;
    try {
-     await workspace.waitLocal();
+     if (dirty) await workspace.waitLocal();
      openRule(row,newId);
    } catch { setSwitchError('本条规则尚未保存，请先核对输入。'); }
  }
  useDraftEntry('aiAlert', target => {
-   if (!canEdit || !data) return false;
+   if (!canEdit || busy || !data) return false;
    if (target.parts[0]==='new' && /^[a-f0-9-]{36}$/i.test(target.parts[1])) openRule(undefined,target.parts[1]);
    if (target.parts[0]==='rule') {
      const row=data.rules.find(rule=>businessKeyPart(rule.id)===target.parts[1]);
@@ -88,10 +101,11 @@ export function DiagnosticsPanel({data,act,busy,canEdit}:{data:z.infer<typeof di
     <DraftPicker prefix={formDraft('aiAlert','new')} label="继续新建规则" disabled={busy||workspace.saving}
       onSelect={id=>changeRule(undefined,id.split(':')[2])} />
     <FormDraftPanel draft={workspace} />
-    <fieldset disabled={busy || workspace.saving} onFocusCapture={()=>setEditing(true)} onChangeCapture={()=>setDirty(true)}>
+    <fieldset className="cc-editor-fields" disabled={busy || workspace.saving} onFocusCapture={()=>setEditing(true)} onChangeCapture={()=>setDirty(true)}>
     <legend>{selection ? '编辑告警规则' : '新建告警规则'}</legend>
     <label>规则变更原因<input value={reason} maxLength={500} onChange={e=>setReason(e.target.value)}/></label>
-   <div className="cc-grid"><label>规则 ID<input disabled={!!selection} value={rule.id} onChange={e=>{setRule({...rule,id:e.target.value});setRevision(null);}}/></label><label>指标<select value={rule.metric} onChange={e=>setRule({...rule,metric:e.target.value as typeof rule.metric})}>{alertRuleSchema.shape.metric.options.map(m=><option key={m} value={m}>{{failure_rate:'请求失败率（%）',p95_ms:'P95 请求耗时（毫秒）',budget_percent:'预算占用（%）',unknown_percent:'未知用量（%）',fallback_percent:'模型回退（%）',file_failure_percent:'文件未完成（%）',stalled:'可能中断请求数',telemetry_gap:'投影缺口最短间隔（分钟）',calls_per_request:'平均每请求模型调用',estimated_usd:'区间估算 USD',consecutive_failures:'最近连续失败数',configuration_failures:'配置读取或凭据错误数'}[m]}</option>)}</select></label>{(['threshold','minimumSamples','windowMinutes','cooldownMinutes'] as const).map(k=><label key={k}>{{threshold:'阈值',minimumSamples:'最低样本数',windowMinutes:'窗口（分钟）',cooldownMinutes:'冷却（分钟）'}[k]}<input type="number" value={rule[k]} onChange={e=>setRule({...rule,[k]:Number(e.target.value)})}/></label>)}<label><input type="checkbox" checked={rule.enabled} onChange={e=>setRule({...rule,enabled:e.target.checked})}/>启用规则</label></div><button disabled={busy||workspace.saving||!reason.trim()||!alertRuleSchema.safeParse(rule).success} onClick={()=>void save({action:'alert_rule',rule,expectedRevision:revision,reason}).catch(()=>{})}>保存规则</button>
+   <div className="cc-grid"><label>规则 ID<input disabled={!!selection} value={rule.id} onChange={e=>{setRule({...rule,id:e.target.value});setRevision(null);setMissingRevision(false);}}/></label><label>指标<select value={rule.metric} onChange={e=>setRule({...rule,metric:e.target.value as typeof rule.metric})}>{alertRuleSchema.shape.metric.options.map(m=><option key={m} value={m}>{{failure_rate:'请求失败率（%）',p95_ms:'P95 请求耗时（毫秒）',budget_percent:'预算占用（%）',unknown_percent:'未知用量（%）',fallback_percent:'模型回退（%）',file_failure_percent:'文件未完成（%）',stalled:'可能中断请求数',telemetry_gap:'投影缺口最短间隔（分钟）',calls_per_request:'平均每请求模型调用',estimated_usd:'区间估算 USD',consecutive_failures:'最近连续失败数',configuration_failures:'配置读取或凭据错误数'}[m]}</option>)}</select></label>{(['threshold','minimumSamples','windowMinutes','cooldownMinutes'] as const).map(k=><label key={k}>{{threshold:'阈值',minimumSamples:'最低样本数',windowMinutes:'窗口（分钟）',cooldownMinutes:'冷却（分钟）'}[k]}<input type="number" value={rule[k]} onChange={e=>setRule({...rule,[k]:Number(e.target.value)})}/></label>)}<label><input type="checkbox" checked={rule.enabled} onChange={e=>setRule({...rule,enabled:e.target.checked})}/>启用规则</label></div><button disabled={busy||workspace.saving||missingRevision||!reason.trim()||!alertRuleSchema.safeParse(rule).success} onClick={()=>void save({action:'alert_rule',rule,expectedRevision:revision,reason}).catch(()=>{})}>保存规则</button>
+    {missingRevision && <p role="alert">规则已提交，请刷新并重新选择规则后再编辑。</p>}
     </fieldset>
    </>}
   </details>

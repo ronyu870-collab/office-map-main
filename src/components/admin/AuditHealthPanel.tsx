@@ -5,14 +5,16 @@ import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import { draftCoverage } from '@/src/lib/drafts/coverage';
 import { DRAFT_MODULES, formDraft } from '@/src/lib/drafts/registry'
 import { useDraftTarget } from '@/src/hooks/useDraftTarget';
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { useAdminDirtyGuard } from './AdminEditProtection';
+import { formatBeijingTime } from '@/src/lib/time/beijingTime';
 import { supabase } from '@/src/services/supabaseClient';
 import { getAuditQueueHealth } from '@/src/utils/audit';
 import { getLogBadgeStyle } from '@/src/utils/auditTranslator';
 import type { AuditHealth } from './useAuditHealth';
 import styles from './AuditLogPage.module.css';
 
-const dateTime = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '范围内无记录';
+const dateTime = (value?: string | null) => value ? formatBeijingTime(value) : '范围内无记录';
 
 function PendingOperations({ health, open }: { health: AuditHealth; open: boolean }) {
   return <details className={styles.raw} open={open || undefined}>
@@ -30,42 +32,54 @@ function PendingOperations({ health, open }: { health: AuditHealth; open: boolea
 }
 
 function RetentionForm({ health, refresh }: { health: AuditHealth; refresh: () => void }) {
-  const [days, setDays] = useState(health.retention.ordinary_days);
+  const [original, setOriginal] = useState(health.retention.ordinary_days);
+  const [input, setInput] = useState(String(original));
+  const days = Number(input);
+  const valid = Number.isInteger(days) && days >= 30 && days <= 3650;
+  const dirty = days !== original;
+  const inFlight = useRef(false);
+  const errorId = useId();
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
   const target = useDraftTarget();
-  const dirty = days !== health.retention.ordinary_days;
   const draft = useFormDraft({
     form: formDraft('auditRetention'), enabled: editing || dirty || target?.form === 'auditRetention',
     value: { days }, dirty, onRecover: item => {
       if (!Number.isInteger(item.days)) throw Error('请核对保留天数。');
-      setDays(item.days);
+      setInput(String(item.days));
       setEditing(true);
       setNotice('已找回建议天数。请核对后保存，清理设置保持不变。');
     },
   });
+  useAdminDirtyGuard(dirty, '保留天数还没保存，确定放弃修改吗？', saving);
   async function save() {
+    if (!dirty || !valid || inFlight.current) return;
+    inFlight.current = true;
     setSaving(true);
     try {
       const revision = await draft.prepare({ days });
       const result = await supabase.rpc('admin_set_audit_retention', { p_days: days });
       if (result.error) throw result.error;
+      setOriginal(days);
       await draft.complete(revision);
       setEditing(false);
       refresh();
       setNotice('保留策略已保存。');
     } catch {
       setNotice('保留策略未保存，请检查权限后重试。');
-    } finally { setSaving(false); }
+    } finally { inFlight.current = false; setSaving(false); }
   }
   return <section className="mt-4 border-t border-zinc-200 py-4">
     <h3>保留策略</h3>
     <FormDraftPanel draft={draft} />
     <div className="flex flex-wrap items-end gap-3">
-      <label className="grid gap-1">普通事件建议保留天数<input type="number" min={30} max={3650} disabled={saving} onFocus={() => setEditing(true)} value={days} onChange={event => setDays(Number(event.target.value))} /></label>
-      <button type="button" className={styles.control} disabled={saving || !Number.isInteger(days) || days < 30 || days > 3650} onClick={() => void save()}>保存策略</button>
+      <label className="grid gap-1">普通事件建议保留天数<input type="number" inputMode="numeric" min={30} max={3650} step={1}
+        disabled={saving} value={input} onFocus={() => setEditing(true)} onChange={event => { setInput(event.target.value); setNotice(''); }}
+        aria-invalid={!valid} aria-describedby={valid ? undefined : errorId} /></label>
+      <button type="button" className={styles.control} disabled={saving || !dirty || !valid} onClick={() => void save()}>{saving ? '保存中…' : '保存策略'}</button>
     </div>
+    {!valid && <p id={errorId} role="alert" className={styles.error}>请输入 30 至 3650 之间的整数。</p>}
     <p className="mt-2">策略用于归档规划，自动清理{health.retention.automatic_cleanup ? '开启' : '关闭'}。</p>
     {notice && <p className="mt-2" role="status">{notice}</p>}
   </section>;
@@ -120,7 +134,9 @@ export function AuditHealthPanel({ health, error, refresh, pendingOnly = false, 
   pendingOnly?: boolean;
   onShowComplete: () => void;
 }) {
-  if (error) return <p role="alert" className={styles.error}>{error}</p>;
+  if (error) return <div role="alert" className={styles.error}>{error}
+    <button type="button" className={styles.control} onClick={refresh}>重试读取</button>
+  </div>;
   if (!health) return <p role="status" className={styles.empty}>正在读取系统健康…</p>;
   if (pendingOnly) return <section className={styles.healthPanel} aria-label="未确认关键操作">
     <PendingOperations health={health} open />
@@ -158,6 +174,6 @@ export function AuditHealthPanel({ health, error, refresh, pendingOnly = false, 
     {!!health.repeated_operations && <p role="status">有 {health.repeated_operations} 组关联记录重复，请复核业务结果。</p>}
     <PendingOperations health={health} open={false} />
     <details className={styles.raw}><summary>本浏览器的审计队列</summary><pre>{JSON.stringify(getAuditQueueHealth(), null, 2)}</pre></details>
-    <RetentionForm key={health.retention.ordinary_days} health={health} refresh={refresh} />
+    <RetentionForm health={health} refresh={refresh} />
   </section>;
 }

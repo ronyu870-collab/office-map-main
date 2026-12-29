@@ -108,3 +108,17 @@ it('定位请求期间手动调整地址或点位，不会被延迟响应覆盖'
   expect(field('location_lng')).toHaveValue(116.91)
   expect(field('location_lat')).toHaveValue(39.9)
 })
+
+it('定位成功且输入未改动时，写入坐标并保存到当前坐标草稿', async () => {
+  const geocode = Promise.withResolvers<{ location_lng: number; location_lat: number }>()
+  api.mockReturnValueOnce(geocode.promise)
+  render(<BuildingForm row={row} people={[]} onSave={vi.fn()} onDirty={vi.fn()} />)
+  fireEvent.click(screen.getByText('高德定位'))
+  expect(screen.getByText('保存档案')).toBeDisabled()
+  await act(async () => geocode.resolve({ location_lng: 116.22, location_lat: 39.99 }))
+  expect(field('location_lng')).toHaveValue(116.22)
+  expect(field('location_lat')).toHaveValue(39.99)
+  await waitFor(() => expect(workspace.first()?.data.form).toMatchObject({
+    points: { lng: '116.220000', lat: '39.990000' },
+  }), { timeout: 4000 })
+})

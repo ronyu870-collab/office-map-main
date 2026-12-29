@@ -1,5 +1,6 @@
 /** Client events are supplementary observations; critical evidence lives in trusted transactions. */
 import { withRequestTimeout } from '@/src/lib/requestTimeout';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { supabase } from '../services/supabaseClient';
 import { getOrCreateDeviceId } from '../services/deviceIdentity';
 import { getSessionIdFromAccessToken } from './authSession';
@@ -244,7 +245,7 @@ function sanitizedObservation(event: AuditInput, action: string): AuditInput {
 export function logAuditEvent(event: AuditInput, expectedUser?: string): void {
   if (typeof window === 'undefined') return;
   try {
-    if (sessionStorage.getItem('__impersonation_state')) return;
+    if (isImpersonationReadOnly()) return;
     const actionType = event.action_type.slice(0,100).trim().toUpperCase();
     if (isAuthorityOwnedAuthAction(actionType)) return;
     if (auditDefinition(actionType).tier === 'C') return;
@@ -329,7 +330,7 @@ function boundedEvent(key: IDBValidKey, row: unknown): AuditEvent | null {
 }
 /** Lifecycle only. HTTP success is insufficient; remove only explicit, in-batch acknowledgements. */
 export async function flushAuditLogs(): Promise<void> {
-  if (typeof window === 'undefined' || isFlushing || !currentAuditContext) return;
+  if (typeof window === 'undefined' || isFlushing || !currentAuditContext || isImpersonationReadOnly()) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (flushTimer) clearTimeout(flushTimer);
   flushTimer = null;
@@ -378,7 +379,7 @@ export async function flushAuditLogs(): Promise<void> {
       return;
     }
     const result = await withRequestTimeout(10_000, undefined, async signal => {
-      if (revision !== contextRevision) throw new Error('AUDIT_CONTEXT_CHANGED');
+      if (revision !== contextRevision || isImpersonationReadOnly()) throw new Error('AUDIT_CONTEXT_CHANGED');
       const response = await fetch('/api/audit-events', { method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify({ events: batch }), keepalive: true, signal });

@@ -6,6 +6,7 @@ import type { DraftDocument, DraftIdentity } from '@/src/lib/drafts/types';
 import { formDraft } from '@/src/lib/drafts/registry';
 import { containsSensitiveText } from '@/src/lib/drafts/security';
 import { buildingSelectionSchema, newAiConversationHref, readMapQueryContext, type BuildingSelection } from '@/src/lib/business-core/entities/buildingNavigation';
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import type { Draft } from './types';
 
 export type PendingTurn = { id: string; conversationId?: string; sourceKey?: string };
@@ -70,7 +71,7 @@ export function restoreQuestion(value: ReturnType<typeof questionFields>): Draft
 
 export function createQuestionHandoff(question: string, { actorId, effectiveId }: HandoffIdentity, pending?: PendingTurn): string | null {
   const text = question.trim();
-  if (!text || text.length > 8000 || !actorId || !effectiveId || containsSensitiveText(text)) return null;
+  if (isImpersonationReadOnly() || !text || text.length > 8000 || !actorId || !effectiveId || containsSensitiveText(text)) return null;
   try {
     const id = crypto.randomUUID();
     const slot = restoreQuestion(questionFields({ text: question, pending }));
@@ -85,7 +86,7 @@ export function readQuestionHandoff(id: string | null, identity: HandoffIdentity
 }
 
 export function readQuestionHandoffSlot(id: string | null, identity: HandoffIdentity | null): DraftSlot | null {
-  if (!id || !conversationSlotId.test(id) || !identity) return null;
+  if (isImpersonationReadOnly() || !id || !conversationSlotId.test(id) || !identity) return null;
   try {
     const saved = JSON.parse(sessionStorage.getItem(handoffKey(id, identity)) ?? 'null') as Handoff | null;
     if (!saved || saved.actorId !== identity.actorId || saved.effectiveId !== identity.effectiveId
@@ -100,12 +101,12 @@ export function readQuestionHandoffSlot(id: string | null, identity: HandoffIden
 }
 
 export function removeQuestionHandoff(id: string, identity: HandoffIdentity | null) {
-  if (!identity || !conversationSlotId.test(id)) return;
+  if (isImpersonationReadOnly() || !identity || !conversationSlotId.test(id)) return;
   try { sessionStorage.removeItem(handoffKey(id, identity)); } catch { /* Storage is optional. */ }
 }
 
 export function readDrafts(scope: string | null): Drafts {
-  if (scope) try {
+  if (scope && !isImpersonationReadOnly()) try {
     const saved = JSON.parse(sessionStorage.getItem(prefix + scope) ?? 'null') as Drafts | null;
     const slots: Drafts['slots'] = {};
     for (const [key, slot] of Object.entries(saved?.slots ?? {})) {
@@ -143,7 +144,7 @@ export function openWorkspaceDrafts(scope: string | null, search: string): Draft
 }
 
 export function writeDrafts(scope: string | null, drafts: Drafts, excluded?: ReadonlySet<string>) {
-  if (!scope) return;
+  if (!scope || isImpersonationReadOnly()) return;
   try {
     const slots = Object.fromEntries(Object.entries(drafts.slots)
       .filter(([id, slot]) => !excluded?.has(id) && !containsSensitiveText(slot.text))

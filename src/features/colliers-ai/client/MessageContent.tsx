@@ -57,6 +57,7 @@ export function toolProgress(message: UIMessage) {
 type Result = { id: string; name: string; label: string; input: unknown; output: ToolOutputPayload };
 
 type CitationAccess = {
+  readOnly?: boolean;
   revokedDocuments: ReadonlySet<string>;
   revokeDocument: (documentId: string) => void;
   onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
@@ -114,7 +115,7 @@ function isZeroSampleGhostRow(table: ToolTablePayload, row: ToolTablePayload['ro
   return metricKeys.length > 0 && metricKeys.every(key => row.cells[key]?.kind === 'unknown');
 }
 
-export function MessageContent({ message, suggestions, conversationId, streaming, confirmed, unconfirmed, onAskFollowUp, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
+export function MessageContent({ message, readOnly, suggestions, conversationId, streaming, confirmed, unconfirmed, onAskFollowUp, onAccessError, revokedDocuments, revokeDocument }: CitationAccess & {
   suggestions?: ReactNode;
   message: UIMessage; conversationId: string; streaming: boolean; confirmed?: boolean; unconfirmed?: boolean;
   onAskFollowUp?: (question: string) => void;
@@ -207,7 +208,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   const displayProse = fullProse.replace(/\s*〔[^〔〕\n]+〕/g, '');
   const dataPanelOpen = openPanel === 'data';
   const metaPanelOpen = openPanel === 'meta';
-  const usable = !streaming && !hasRevokedCitation && !hasUnavailableCitation;
+  const usable = !readOnly && !streaming && !hasRevokedCitation && !hasUnavailableCitation;
   const primary = visualResults.find(item => item.id === activeResultId) ?? rankedVisuals[0];
   const exportTarget = (() => {
     if (primary && toolExportReference(primary.output) && (edition === 'internal' || canExportToolForClient(primary.name, primary.output))) {
@@ -237,7 +238,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
         const out = item.output;
         if (out.status !== 'ok') return [];
         const list = out.charts?.length ? out.charts : out.chart ? [out.chart] : [];
-        const ref = !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(out) : undefined;
+        const ref = !readOnly && !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(out) : undefined;
         // Prefer full-coverage charts (unknownCount === 0) and core economic metrics over partial hardware charts.
         const indexed = list.map((chart, index) => ({ chart, ref, chartIndex: index, english: out.chartLanguage === 'en' }));
         indexed.sort((a, b) => {
@@ -282,7 +283,7 @@ export function MessageContent({ message, suggestions, conversationId, streaming
   </div> : null;
   const supportingPanels = supportingVisuals.map(item => {
     const visible = !useSupportingTabs || item.id === activeResultId;
-    const panel = <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+    const panel = <ToolResultPanel readOnly={readOnly} key={item.id} item={item} conversationId={conversationId}
       streaming={streaming} unconfirmed={unconfirmed} visible={visible && (!collapseSupporting || dataPanelOpen)}
       revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />;
     return useSupportingTabs ? <div key={item.id} role="tabpanel" hidden={!visible}>{panel}</div> : panel;
@@ -354,13 +355,13 @@ export function MessageContent({ message, suggestions, conversationId, streaming
       </div>
     )}
     {!isResearching && directResults.map(item => (
-      <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+      <ToolResultPanel readOnly={readOnly} key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
         revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
     ))}
     {!isResearching && supportingVisuals.length > 0 && !collapseSupporting && supportingContent}
     {!isResearching && !hasAnyOkResult && displayableResults.filter(item => !directIds.has(item.id) && !supportingIds.has(item.id)).map(item => (
-      <ToolResultPanel key={item.id} item={item} conversationId={conversationId}
+      <ToolResultPanel readOnly={readOnly} key={item.id} item={item} conversationId={conversationId}
         streaming={streaming} unconfirmed={unconfirmed} visible revokedDocuments={revokedDocuments}
         revokeDocument={revokeDocument} onAccessError={onAccessError} onAskFollowUp={onAskFollowUp} />
     ))}
@@ -407,9 +408,9 @@ export function MessageContent({ message, suggestions, conversationId, streaming
             {lines.map(line => <p key={line}>{line}</p>)}
           </div>)}
           {!unconfirmed && results.map(({ output, label, id, name }) => output.status !== 'clarification' && output.evidence.length > 0
-            ? <EvidenceActions key={id} output={output} label={label} clientExportable={canExportToolForClient(name, output)}
+            ? <EvidenceActions readOnly={readOnly} key={id} output={output} label={label} clientExportable={canExportToolForClient(name, output)}
                 conversationId={conversationId} streaming={streaming} onAccessError={onAccessError} /> : null)}
-          {bundleArtifacts >= 2 && <TurnBundleActions key={conversationId + message.id} conversationId={conversationId}
+          {!readOnly && bundleArtifacts >= 2 && <TurnBundleActions key={conversationId + message.id} conversationId={conversationId}
             messageId={message.id} clientExportable={clientBundleArtifacts >= 2} onAccessError={onAccessError} />}
           {suggestions}
         </section>
@@ -502,7 +503,7 @@ function TurnBundleActions({ conversationId, messageId, clientExportable, onAcce
   </div>;
 }
 
-function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError, onAskFollowUp }: CitationAccess & {
+function ToolResultPanel({ item, readOnly, conversationId, streaming, unconfirmed, visible = true, revokedDocuments, revokeDocument, onAccessError, onAskFollowUp }: CitationAccess & {
   item: Result; conversationId: string; streaming: boolean; unconfirmed?: boolean; visible?: boolean;
   onAskFollowUp?: (question: string) => void;
 }) {
@@ -510,7 +511,7 @@ function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible
   const [selectedBuildingIds, setSelectedBuildingIds] = useState<string[]>([]);
   const hasRevokedCitation = (output.status === 'ok' || output.status === 'no_data')
     && output.citations?.some(citation => revokedDocuments.has(citation.documentId));
-  const exportReference = !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(output) : undefined;
+  const exportReference = !readOnly && !streaming && !unconfirmed && !hasRevokedCitation ? toolExportReference(output) : undefined;
   const allBuildingIds = (output.status === 'ok' || output.status === 'no_data') && output.buildings?.length
     ? output.buildings.map(building => building.buildingId) : [];
   const activeBuildingIds = selectedBuildingIds.length > 0 ? selectedBuildingIds : allBuildingIds;
@@ -527,7 +528,7 @@ function ToolResultPanel({ item, conversationId, streaming, unconfirmed, visible
         }
       }
     : undefined;
-  return <ToolResult label={label} output={output} actions={navigation && <div className={styles.actions}>{navigation}</div>}
+  return <ToolResult readOnly={readOnly} label={label} output={output} actions={navigation && <div className={styles.actions}>{navigation}</div>}
     buildingIds={allBuildingIds} selectedBuildingIds={selectedBuildingIds} onSelectedBuildingIdsChange={setSelectedBuildingIds}
     onDownloadPng={onDownloadPng} onAskFollowUp={onAskFollowUp} visible={visible} revokedDocuments={revokedDocuments} revokeDocument={revokeDocument} onAccessError={onAccessError} />;
 }
@@ -675,7 +676,7 @@ function CopyAnswer({ content, client, rich }: { client: string; rich: boolean; 
   </button>;
 }
 
-function ToolResult({ label, output, actions, buildingIds = [], selectedBuildingIds = [], onSelectedBuildingIdsChange, onDownloadPng, onAskFollowUp, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
+function ToolResult({ label, readOnly, output, actions, buildingIds = [], selectedBuildingIds = [], onSelectedBuildingIdsChange, onDownloadPng, onAskFollowUp, visible = true, revokedDocuments, revokeDocument, onAccessError }: CitationAccess & {
   label: string; output: ToolOutputPayload; actions?: ReactNode;
   buildingIds?: string[]; selectedBuildingIds?: string[]; onSelectedBuildingIdsChange?: (ids: string[]) => void;
   onDownloadPng?: (chartIndex: number, signal: AbortSignal) => Promise<void>;
@@ -690,7 +691,7 @@ function ToolResult({ label, output, actions, buildingIds = [], selectedBuilding
   const showMatrix = !!matrix && !hasRevoked && matrix.buildings.length > 0 && matrix.topics.length > 0;
   const citationNodes = output.citations?.map(citation => revokedDocuments.has(citation.documentId)
     ? <p key={citation.documentId} className={styles.muted} role="alert">{documentUnavailableMessage}</p>
-    : <Citation key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />);
+    : <Citation readOnly={readOnly} key={citation.documentId} citation={citation} revokeDocument={revokeDocument} onAccessError={onAccessError} />);
   return <section className={styles.result} aria-label={label}>
     {showMatrix && <BrochureMatrixTable matrix={matrix} title={label} />}
     {showMatrix && citationNodes && citationNodes.length > 0 ? (
@@ -756,7 +757,7 @@ export function BrochureMatrixTable({ matrix, title }: { matrix: BrochureMatrix;
   </div>;
 }
 
-function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAccess, 'revokeDocument' | 'onAccessError'> & { citation: KnowledgeCitation }) {
+function Citation({ citation, readOnly, revokeDocument, onAccessError }: Pick<CitationAccess, 'readOnly' | 'revokeDocument' | 'onAccessError'> & { citation: KnowledgeCitation }) {
   const operation = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -788,9 +789,9 @@ function Citation({ citation, revokeDocument, onAccessError }: Pick<CitationAcce
         <blockquote>{excerpt}</blockquote>
       </div>;
     })}
-    <button className={styles.control} type="button" disabled={loading} onClick={() => void download()}>
+    {!readOnly && <button className={styles.control} type="button" disabled={loading} onClick={() => void download()}>
       <Download aria-hidden />{loading ? '正在读取原件…' : '查看原件'}
-    </button>
+    </button>}
     {error && <p role="alert" className={styles.muted}>{error}</p>}
   </section>;
 }
@@ -931,7 +932,8 @@ function PageControls({ count, page, onPage }: { count: number; page: number; on
   </div>;
 }
 
-function EvidenceActions({ output, label, clientExportable, conversationId, streaming, onAccessError }: {
+function EvidenceActions({ output, label, readOnly, clientExportable, conversationId, streaming, onAccessError }: {
+  readOnly?: boolean;
   output: Exclude<ToolOutputPayload, { status: 'clarification' }>; label: string;
   clientExportable?: boolean; conversationId: string; streaming: boolean; onAccessError: (error: unknown, workspaceAccess?: boolean) => boolean;
 }) {
@@ -946,7 +948,7 @@ function EvidenceActions({ output, label, clientExportable, conversationId, stre
       <button type="button" aria-expanded={expanded} aria-controls={panelId} onClick={() => setExpanded(value => !value)}>
         <ChevronDown aria-hidden />查看依据
       </button>
-      {reference && <EvidenceDownload conversationId={conversationId} reference={reference} clientExportable={clientExportable} disabled={streaming} onAccessError={onAccessError} />}
+      {!readOnly && reference && <EvidenceDownload conversationId={conversationId} reference={reference} clientExportable={clientExportable} disabled={streaming} onAccessError={onAccessError} />}
     </div>
     <section id={panelId} aria-label={label + '依据'} className={styles.evidenceBlock} hidden={!expanded}>
       <dl className={styles.metadata}>

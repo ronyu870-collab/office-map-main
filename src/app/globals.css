@@ -47,7 +47,7 @@ body {
 #nprogress .bar {
   background: var(--cd-color-brand);
   position: fixed;
-  z-index: 9999;
+  z-index: var(--cd-z-progress);
   top: 0;
   left: 0;
   width: 100%;
@@ -321,4 +321,19 @@ table th, table td { font-variant-numeric: tabular-nums; }
   .animate-spin, .animate-bounce, .animate-pulse { animation: none; }
   #nprogress .bar { transition: none !important; }
   #nprogress .peg { display: none; }
+}
+
+/* The shared simulation banner precedes the page and any portal overlays. */
+body > [role="status"].sticky.top-0[class~="z-[9999]"] {
+  z-index: var(--cd-z-impersonation);
+}
+body:has(> [role="status"].sticky.top-0[class~="z-[9999]"]) > [data-session-warning] {
+  top: auto;
+  bottom: 0;
+  padding-bottom: max(.5rem, env(safe-area-inset-bottom));
+}
+@media (max-width: 639px) {
+  body > [role="status"].sticky.top-0[class~="z-[9999]"] button {
+    min-height: var(--cd-touch-size);
+  }
 }

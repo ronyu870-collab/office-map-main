@@ -1,3 +1,4 @@
+import { hasImpersonationHeaders, isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { backgroundPack } from './draft-background';
 import { unpackDraft } from './draft-packing';
 import { z } from 'zod';
@@ -54,10 +55,20 @@ export const archiveIndex = indexSchema(archivedRowSchema);
 const draftDetailSchema = z.object({ organizationId: organizationSchema, item: cloudDraftPayloadSchema.nullable() });
 
 export type DraftRejection = 'rejected' | 'size' | 'quota' | 'invalid';
-export type DraftFailure = 'expired' | 'denied' | 'timeout' | 'unavailable';
+export type DraftFailure = 'expired' | 'revoked' | 'denied' | 'timeout' | 'unavailable';
 
 function requestError(status: number) {
   return Object.assign(new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE'), { status });
+}
+
+async function responseError(response: Response) {
+  const error = requestError(response.status);
+  if (response.status === 403) {
+    // Ordinary permission errors (including empty or non-JSON responses) stay denied.
+    const body = await response.json().catch(() => null);
+    if (body?.code === 'LOGIN_REVOKED') return Object.assign(error, { code: 'LOGIN_REVOKED' });
+  }
+  return error;
 }
 
 export interface PitchDraftCloud {
@@ -76,7 +87,9 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
   const bounded = <T>(task: (signal: AbortSignal) => Promise<T>) => withRequestTimeout(15_000, undefined, task);
   async function request(signal: AbortSignal, method: 'GET' | 'PUT' | 'PATCH', search = '', body?: unknown) {
     signal.throwIfAborted();
+    if (isImpersonationReadOnly()) throw requestError(403);
     const headers = new Headers(await authorize());
+    if (isImpersonationReadOnly() || hasImpersonationHeaders(headers)) throw requestError(403);
     headers.set(draftOwnerHeader, userId);
     if (personalOrg) headers.set(personalDraftHeader, '1');
     if (body !== undefined) headers.set('Content-Type', 'application/json');
@@ -84,20 +97,21 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     const response = await fetch(path + search, { method, headers, cache: 'no-store', signal,
       body: body === undefined ? undefined : JSON.stringify(body) });
     signal.throwIfAborted();
+    if (isImpersonationReadOnly()) throw requestError(403);
     return response;
   }
 
   return {
     list: () => bounded(async signal => {
       const response = await request(signal, 'GET');
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const index = draftIndexSchema.parse(await response.json());
       if (personalOrg && index.organizationId !== personalOrg) throw requestError(403);
       return index;
     }),
     archived: (offset = 0) => bounded(async signal => {
       const response = await request(signal, 'GET', '?archived=1&offset=' + offset);
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const index = archiveIndex.parse(await response.json());
       if (personalOrg && index.organizationId !== personalOrg) throw requestError(403);
       return index;
@@ -105,7 +119,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     restore: input => bounded(async signal => {
       if (personalOrg && personalOrg !== input.organizationId) throw requestError(403);
       const response = await request(signal, 'PATCH', '', { ...input, action: 'restore' });
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const receipt = draftReceiptSchema.parse(await response.json());
       if (receipt.id !== input.id || receipt.revision !== input.revision + 1) throw requestError(503);
       return receipt;
@@ -113,7 +127,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
     read: (id, organizationId) => bounded(async signal => {
       if (personalOrg && personalOrg !== organizationId) throw requestError(403);
       const response = await request(signal, 'GET', '?' + new URLSearchParams({ id, organizationId }));
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const raw = await response.json();
       signal.throwIfAborted();
       if (raw?.item) raw.item.payload = restorePitchMetadata(await unpackDraft(raw.item.payload), raw.item.updated_at);
@@ -140,7 +154,7 @@ export function createPitchDraftCloud(userId: string, authorize: () => Promise<H
       if (response.status === 413) return 'size';
       if (response.status === 422) return 'quota';
       if (response.status === 400) return 'invalid';
-      if (!response.ok) throw requestError(response.status);
+      if (!response.ok) throw await responseError(response);
       const receipt = draftReceiptSchema.parse(await response.json());
       if (receipt.id !== input.id || receipt.revision !== input.revision + 1) throw new Error('PITCH_DRAFT_CLOUD_UNAVAILABLE');
       return receipt;

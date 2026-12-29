@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   realtimeHandler: null as null | ((payload: { new: unknown }) => void),
   getNotices: vi.fn(),
   fetch: vi.fn(),
+  loadParents: vi.fn(),
   notificationLoad: vi.fn(),
   notificationUpdate: vi.fn(),
 }));
@@ -22,6 +23,7 @@ vi.mock('@/src/services/supabaseClient', () => ({
       if (table === 'messages') {
         return { select: vi.fn(() => ({
           order: vi.fn(() => ({ limit: vi.fn(async () => state.loadResult) })),
+          in: state.loadParents,
         })) };
       }
       if (table === 'message_notifications') {
@@ -31,7 +33,7 @@ vi.mock('@/src/services/supabaseClient', () => ({
               order: vi.fn(() => ({ limit: state.notificationLoad })),
             })),
           })),
-          update: vi.fn(() => ({ in: state.notificationUpdate })),
+          update: vi.fn(() => ({ is: () => ({ in: state.notificationUpdate }) })),
         };
       }
       throw new Error('Unexpected table: ' + table);
@@ -52,6 +54,7 @@ vi.mock('@/src/services/supabaseClient', () => ({
 vi.mock('@/src/components/demo', () => ({ MaskedText: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock('@/src/services/apiClient', () => ({ getAllActiveNotices: state.getNotices }));
 import { CommunicationBoard } from '@/src/components/CommunicationBoard';
+import { IMPERSONATION_REQUEST_HEADER, IMPERSONATION_SESSION_HEADER, STORAGE_KEY } from '@/src/services/impersonationHeaders';
 import { NoticeBanner } from '@/src/components/NoticeBanner';
 
 function installFrame() {
@@ -63,6 +66,7 @@ describe('market communication on homepage', () => {
   beforeEach(() => {
     state.loadResult = { data: [], error: null };
     state.removeChannel.mockReset();
+    state.loadParents.mockReset().mockResolvedValue({ data: [], error: null });
     state.realtimeHandler = null;
     state.getNotices.mockReset().mockResolvedValue([]);
     state.notificationLoad.mockReset().mockResolvedValue({ data: [], error: null });
@@ -84,9 +88,80 @@ describe('market communication on homepage', () => {
     });
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  afterEach(() => { cleanup(); sessionStorage.removeItem(STORAGE_KEY); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   const editor = () => screen.getByRole('textbox', { name: '市场交流消息内容' });
+
+  const older = { id: 1, user_name: '同事', content: '历史原帖' };
+  const reply = { id: 52, user_name: '同事', user_email: 'user@example.test', content: '最近回复',
+    reply_to_id: older.id, created_at: '2026-12-15T06:00:00Z' };
+  const simulate = () => sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ targetUserId: 'employee', sessionId: 'preview' }));
+
+  it('preserves 101 mentions on fullscreen preview, never subscribing, writing or opening the composer', async () => {
+    simulate();
+    state.fetch.mockImplementation(async () => Response.json({ messages: [reply], parents: [older],
+      unreadMentions: 101, linkedMessage: null }));
+    render(<CommunicationBoard userEmail="employee@example.test" userName="员工" />);
+    expect(await screen.findByText('101 条提及')).toBeVisible();
+    expect(screen.getByText(/历史原帖/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /打开市场交流/ }));
+    expect(screen.getByText('101 条提及')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /回复|发送市场交流消息/ })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByText(/不会清除提及/)).toBeVisible();
+    expect(state.notificationUpdate).not.toHaveBeenCalled();
+    expect(state.notificationLoad).not.toHaveBeenCalled();
+    expect(state.loadParents).not.toHaveBeenCalled();
+    expect(state.realtimeHandler).toBeNull();
+    expect(state.fetch).toHaveBeenCalledExactlyOnceWith('/api/communication?view=board',
+      expect.objectContaining({ method: 'GET', cache: 'no-store' }));
+    const headers = new Headers(state.fetch.mock.calls[0][1].headers);
+    expect(headers.get(IMPERSONATION_REQUEST_HEADER)).toBe('employee');
+    expect(headers.get(IMPERSONATION_SESSION_HEADER)).toBe('preview');
+  });
+
+  it('refreshes linked older posts and their quotes without touching receipts', async () => {
+    simulate();
+    window.history.replaceState({}, '', '/?message=52');
+    const endpoint = '/api/communication?view=board&message=52';
+    state.fetch.mockImplementation(async (url: string) => Response.json({
+      messages: [], parents: url === endpoint ? [older] : [], unreadMentions: 3, linkedMessage: url === endpoint ? reply : null,
+    }));
+    render(<CommunicationBoard userEmail="employee@example.test" userName="员工" messageId={52} />);
+    expect(await screen.findByText(/历史原帖/)).toBeVisible();
+    expect(screen.getByText(reply.content).closest('[data-target]')).toHaveAttribute('data-target', 'true');
+    expect(window.location.search).toBe('');
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(state.fetch).toHaveBeenLastCalledWith(endpoint, expect.objectContaining({ method: 'GET' }));
+    expect(screen.getByText(/历史原帖/)).toBeVisible();
+    expect(screen.getByText('3 条提及')).toBeVisible();
+    expect(state.notificationUpdate).not.toHaveBeenCalled();
+  });
+
+  it('batches missing normal reply previews without any realtime activity', async () => {
+    state.loadResult.data = [reply, { ...reply, id: 53, content: '第二条回复' }];
+    state.loadParents.mockResolvedValue({ data: [older], error: null });
+    state.notificationLoad.mockResolvedValue({ count: 103, data: null, error: null });
+    render(<CommunicationBoard userEmail="me@example.test" userName="Me" />);
+    expect(await screen.findByText('103 条提及')).toBeVisible();
+    expect(await screen.findAllByText(/历史原帖/)).toHaveLength(2);
+    expect(state.loadParents).toHaveBeenCalledExactlyOnceWith('id', [older.id]);
+  });
+
+  it.each([true, false])('echoes the confirmed send before realtime and de-duplicates it (readback %s)', async readback => {
+    const user = userEvent.setup();
+    const row = { ...reply, user_name: '我', user_email: 'me@example.test', reply_to_id: null,
+      content: readback ? '服务端确认' : '本地内容' };
+    state.fetch.mockImplementation(async () => Response.json({ id: row.id, message: readback ? row : undefined }, { status: 201 }));
+    render(<CommunicationBoard userEmail="me@example.test" userName="我" />);
+    await screen.findByText('暂无市场交流');
+    await user.type(editor(), '本地内容');
+    await user.click(screen.getByRole('button', { name: '发送市场交流消息' }));
+    expect(await screen.findByText(row.content)).toBeVisible();
+    await act(async () => { state.realtimeHandler?.({ new: row }); });
+    expect(screen.getAllByText(row.content)).toHaveLength(1);
+    expect(state.fetch).toHaveBeenCalledTimes(1);
+  });
 
   it('opens the specific post from an inbox link, even when it is not the last message', async () => {
     state.loadResult.data = [2, 1].map(id => ({

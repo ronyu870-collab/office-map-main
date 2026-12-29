@@ -674,10 +674,11 @@ function Comparison({ slide, onChange, nonOffice }: { slide: SlideOf<'comparison
       onChange={name => editOption(index, { name })} />;
   }
 
-  function cell(index: number, { key, label }: (typeof columns)[number]) {
+  function cell(index: number, { key, label, numeric }: (typeof columns)[number]) {
     const option = options[index];
+    const missingNumber = numeric && option.values[key] === '—';
     return <InlineText label={`${plainPitchText(option.name)} · ${plainPitchText(label).replace(/\n/g, ' ')}`}
-      value={Object.hasOwn(option.values, key) ? String(option.values[key]) : ''} placeholder={generic ? undefined : "—"} hideEmpty={generic}
+      value={Object.hasOwn(option.values, key) ? String(option.values[key]) : ''} placeholder={generic ? undefined : "—"} hideEmpty={generic && !missingNumber}
       onChange={value => {
         const values = { ...option.values, [key]: value };
         if (!value.trim()) delete values[key];

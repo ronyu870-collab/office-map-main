@@ -22,6 +22,37 @@ begin
    execute format('alter table %s drop constraint %I',fk.relation,fk.conname);
  end loop;
 end $detach_owner$;
+-- Keep the session-bound history reader in sync with the owner's active list.
+-- No simulation can restore drafts or open an archived payload by its old id.
+create or replace function private.ih_drafts(h jsonb,q jsonb)
+returns jsonb language plpgsql stable security invoker set search_path='' as $$
+declare
+  owner uuid:=(h->>'target')::uuid;
+  org text;
+  rows jsonb;
+begin
+  -- Same legacy namespace selection as pitch_v2_draft_scope. A revision-bound
+  -- source that the employee could no longer open cannot appear in the index.
+  select coalesce((select d.organization_id from public.pitch_v2_drafts d where d.owner_id=owner
+    order by (d.organization_id='colliers-china') desc,d.updated_at desc limit 1),'colliers-china') into org;
+  if q ? 'id' then
+    if q->>'organizationId' is distinct from org then raise exception 'PITCH_DENIED' using errcode='42501'; end if;
+    select jsonb_build_object('draft_id',d.draft_id,'revision',d.revision,'updated_at',d.updated_at,'payload',d.payload)
+    into rows from public.pitch_v2_drafts d where d.owner_id=owner and d.archived_at is null and d.organization_id=org and d.draft_id=q->>'id'
+      and coalesce(d.payload->>'draftAccessRevision','personal') in ('personal',h->>'pitchRevision');
+    return jsonb_build_object('organizationId',org,'item',rows);
+  end if;
+  select coalesce(jsonb_agg(to_jsonb(x) order by x.updated_at desc,x.draft_id),'[]') into rows from (
+    select d.draft_id,d.revision,d.updated_at,d.title from public.pitch_v2_drafts d
+      where d.owner_id=owner and d.archived_at is null and d.organization_id=org
+        and coalesce(d.payload->>'draftAccessRevision','personal') in ('personal',h->>'pitchRevision')
+      order by d.updated_at desc,d.draft_id limit 100
+  ) x;
+  return jsonb_build_object('organizationId',org,'items',rows);
+end $$;
+
+revoke all on function private.ih_drafts(jsonb,jsonb) from public,anon,authenticated,service_role;
+
 -- Guard old delete paths before unlocking the table for the first batch.
 drop trigger if exists no_physical_removal on public.pitch_v2_drafts;
 create trigger no_physical_removal before delete on public.pitch_v2_drafts
@@ -39,6 +70,9 @@ create table if not exists private.pitch_v2_draft_snapshots (
   actor_id uuid not null, operation_id uuid not null, created_at timestamptz not null default clock_timestamp(),
   primary key (draft_pk,revision), unique(owner_id,organization_id,operation_id)
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.pitch_v2_draft_snapshots
+  for each statement execute function private.reject_impersonation_writes_v1();
 alter table private.pitch_v2_draft_snapshots enable row level security;
 revoke all on private.pitch_v2_draft_snapshots from public,anon,authenticated,service_role;
 drop trigger if exists no_physical_removal on private.pitch_v2_draft_snapshots;
@@ -75,6 +109,7 @@ declare
   saved boolean;
   next_revision integer;
 begin
+  perform private.assert_live_writer_v1(p_actor,p_session);
   if p_org is null or p_owner is null or (p_owner is distinct from p_actor and
     (op<>'delete' or not private.unified_allowed(private.unified_context(p_actor,p_session),'manage'))) then
     raise exception 'PITCH_DENIED' using errcode='42501';
@@ -248,7 +283,7 @@ create or replace function private.workspace_allowed(p_module text,p_org text)
 returns boolean language plpgsql stable security definer set search_path='' as $$
 declare capability text;
 begin
- if auth.uid() is null or p_org is null or
+ if auth.uid() is null or p_org is null or public.impersonation_readonly_v1() is not false or
    coalesce(nullif(current_setting('request.headers',true),'')::jsonb,'{}') ? 'x-colliers-impersonate-user' then return false; end if;
  capability:=case
    when p_module in ('update','quarterly','backfill','lease-submission','lease','buildings','future-supply','research','map','stacking-plan','pitch-management') then 'business_write'
@@ -373,6 +408,7 @@ begin
      or private.workspace_allowed('pitch',p_org) is not true then
     raise insufficient_privilege;
   end if;
+  perform private.assert_live_writer_v1(actor,sess);
   if p_id is null or p_id !~ '^[A-Za-z0-9_-]{1,128}$' or p_operation is null or p_expected is null or p_expected < 1 then
     raise exception 'PITCH_DRAFT_INVALID' using errcode='22023';
   end if;
@@ -428,6 +464,9 @@ create table if not exists private.feedback_draft_receipts (
   primary key(draft_pk, version),
   foreign key(draft_pk,owner_id) references private.workspace_drafts(id,owner_id)
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.feedback_draft_receipts
+  for each statement execute function private.reject_impersonation_writes_v1();
 alter table private.feedback_draft_receipts enable row level security;
 revoke all on private.feedback_draft_receipts from public,anon,authenticated,service_role;
 

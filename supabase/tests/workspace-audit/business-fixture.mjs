@@ -23,7 +23,8 @@ export const application = `
     {key:'name',label:'名称',type:'text',required:true},
     {key:'amount',label:'面积',type:'number'}]};
   const record={...legacy,id:'${leaseId}',updated_at:'2026-12-12T09:00:00Z',user_id:user.id,
-    created_by:user.id,submitter_id:user.id,lease_start_month:null,is_lease_start_unknown:true};
+    created_by:user.id,submitter_id:user.id,family_id:'${leaseId}',version_no:1,record_status:'active',
+    lease_start_month:null,is_lease_start_unknown:true};
   const leaseProps={isOpen:true,onClose:noop,onSubmitSuccess:()=>window.finished=true,userId:user.id,userName:'合成顾问'};
   window.account=auth;
   window.appSession={status:'authenticated',session:auth};
@@ -101,7 +102,9 @@ const supabase = `
     }
     if (name==='revise_lease_transaction_v1') {
       window.done(args.p_patch.company);
-      return {data:{...window.record,...args.p_patch}};
+      return {data:{...window.record,...args.p_patch,id:crypto.randomUUID(),supersedes_id:args.p_source_id,
+        modification_reason:args.p_reason,version_no:window.record.version_no+1,
+        updated_at:new Date(Date.parse(args.p_expected_updated_at)+1000).toISOString()}};
     }
     return {data:{projects:[{id:'${towerId}',owners:[state().user.id]}],people:[{id:state().user.id,name:'合成顾问'}]}};
   }
@@ -115,11 +118,9 @@ const supabase = `
 export const fixture = {
   useRealDraftClient:true,
   modules:{
-    '/src/services/impersonationHeaders.ts':`export const IMPERSONATION_REQUEST_HEADER='x-fixture',
-      getImpersonationTargetUserId=()=>null,withImpersonationHeaders=h=>new Headers(h),getImpersonationRequestHeaders=()=>({});`,
     '/src/components/SessionProvider.tsx':'export const useAppSession=()=>window.appSession;',
     '/src/services/Auth.ts':`export const getSessionFast=async()=>window.account,
-      getSession=getSessionFast,clearImpersonationCache=()=>{};`,
+      getSession=getSessionFast,clearImpersonationCache=()=>{},clearSessionCache=()=>{};`,
     '/src/services/supabaseClient.ts':supabase,
     '/src/services/adminSubmission.ts':`export const adminSubmission=async(path,body)=>{
       if(path==='update/admin-override'){

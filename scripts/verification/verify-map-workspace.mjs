@@ -152,6 +152,9 @@ try {
               trends: { all: [], a: [], b: [] }, trendError: false, quarterMethod: 'same quarter', source: 'building_metrics',
             } });
           }
+          if (url.pathname === '/api/admin/impersonate' && url.search === '?view=binding' && route.request().method() === 'GET') {
+            return route.fulfill({ json: { session_id: null, user_id: null, operation_seq: 0 } });
+          }
           if (url.pathname === '/api/system-config') return route.fulfill({ json: { config: DEFAULT_SYSTEM_CONFIG, aiPaused: false, budgetExhausted: false } });
           if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 204 });
           return route.continue();

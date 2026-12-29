@@ -93,6 +93,20 @@ describe('floating map building list comparison', () => {
     expect(screen.getByRole('checkbox', { name: '选择项目59' })).toBeChecked();
   });
 
+  it('disables PNG export before opening the export dialog in simulation', () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'staff', sessionId: 'simulation' }));
+    try {
+      render(<Fixture />);
+      fireEvent.click(screen.getByRole('button', { name: '选择项目' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: '选择项目00' }));
+      const button = screen.getByRole('button', { name: '模拟期间不可导出对比图' });
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(exports.download).not.toHaveBeenCalled();
+    } finally { sessionStorage.removeItem('__impersonation_state'); }
+  });
+
   it('downloads only chosen buildings with the user-selected B layout', async () => {
     render(<Fixture />);
     fireEvent.click(screen.getByRole('button', { name: '选择项目' }));

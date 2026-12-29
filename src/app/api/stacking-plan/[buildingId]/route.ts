@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withCriticalAudit } from '@/src/lib/serverAudit';
 import { createHash } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { IMPERSONATION_REQUEST_HEADER, resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { resolveEffectiveRequestIdentity } from '@/src/lib/server/impersonationAuth';
+import { hasSimulationHeaders, impersonationBusinessRead } from '@/src/lib/server/impersonationBusinessRead';
 import { createAdminSessionGuard } from '@/src/lib/intelligence/adminSession';
 import { managementClient } from '@/src/app/api/admin/managementAccess';
 import { readRequestedFloors, requestSchema } from '@/src/lib/stacking-plan/initialization';
@@ -14,7 +15,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const HEADERS = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-colliers-impersonate-user' };
+const HEADERS = { 'Cache-Control': 'private, no-store', Vary: 'Authorization, x-colliers-impersonate-user, x-colliers-impersonate-session' };
 const EVIDENCE_BUCKET = 'stacking-plan-evidence';
 // Stay below Vercel Functions' 4.5 MB request and response payload cap.
 const MAX_EVIDENCE_BYTES = 4 * 1024 * 1024;
@@ -24,11 +25,11 @@ const ORIGINAL_MIMES: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
 };
 type RouteContext = { params: Promise<{ buildingId: string }> };
-type Authorized = { client: SupabaseClient; actorId: string; guard: () => Promise<void> };
+type Authorized = { client: SupabaseClient; actorId: string; readOnly: boolean; guard: () => Promise<void> };
 type Failure = { response: NextResponse };
 const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: HEADERS });
 
-async function authorize(request: NextRequest): Promise<Authorized | Failure> {
+async function authorize(request: NextRequest, operation: 'view' | 'manage' = 'manage'): Promise<Authorized | Failure> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) return { response: reply({ error: 'Stacking Plan 尚未配置' }, 503) };
@@ -38,10 +39,19 @@ async function authorize(request: NextRequest): Promise<Authorized | Failure> {
     identity.response.headers.set('Cache-Control', 'private, no-store');
     return identity;
   }
-  // A genuine admin only: no editor, viewer, demo or impersonated session.
-  if (identity.identity.callerRole !== 'admin' || identity.identity.effectiveRole !== 'admin'
-      || identity.identity.isImpersonating || request.headers.has(IMPERSONATION_REQUEST_HEADER)) {
-    return { response: reply({ error: '仅真实管理员可访问 Stacking Plan' }, 403) };
+  const actor = identity.identity;
+  // Viewing a floor plan requires the same target grant as a direct visit.
+  // Original files, export receipts, imports and edits always require a real operator.
+  if (actor.callerRole !== 'admin' || actor.effectiveRole !== 'admin') {
+    return { response: reply({ error: '当前账号无权查看叠楼图' }, 403) };
+  }
+  if (actor.isImpersonating || hasSimulationHeaders(request)) {
+    if (operation !== 'view') return { response: reply({ error: '模拟期间仅可查看叠楼图' }, 403) };
+    const allowed = async () => (await impersonationBusinessRead(request, actor, 'stacking_plan'))?.can_read_history === true;
+    if (!await allowed()) return { response: reply({ error: '当前账号无权查看叠楼图' }, 403) };
+    return { client, actorId: actor.effectiveUserId, readOnly: true, guard: async () => {
+      if (!await allowed()) throw new Error('MANAGEMENT_DENIED');
+    } };
   }
   try {
     if (!await managementClient(request)) return { response: reply({ error: '管理权限已变更' }, 403) };
@@ -50,7 +60,7 @@ async function authorize(request: NextRequest): Promise<Authorized | Failure> {
       await sessionGuard();
       if (!await managementClient(request)) throw new Error('MANAGEMENT_DENIED');
     };
-    return { client, actorId: identity.identity.caller.id, guard };
+    return { client, actorId: actor.caller.id, guard, readOnly: false };
   } catch {
     return { response: reply({ error: '管理员身份或会话无法通过校验' }, 403) };
   }
@@ -84,15 +94,19 @@ export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const id = await getId(context);
     if (!id) return reply({ error: '无效的楼宇 ID' }, 400);
-    const auth = await authorize(request);
+    const params = new URL(request.url).searchParams;
+    const auth = await authorize(request, params.has('original') || params.has('export_history') ? 'manage' : 'view');
     if ('response' in auth) return auth.response;
     const { client, guard, actorId } = auth;
     // Original bytes are never exposed by a public or signed Storage URL.
-    const originalSourceId = new URL(request.url).searchParams.get('original');
-    if(new URL(request.url).searchParams.get('export_history')==='1'){
-      const cursor=new URL(request.url).searchParams.get('before');
+    const originalSourceId = params.get('original');
+    if(params.get('export_history')==='1'){
+      const actors = params.getAll('actor_id');
+      if (actors.some(value => !UUID.test(value))) return reply({ error: '导出人标识无效' }, 400);
+      const cursor=params.get('before');
       if(cursor && !/^\d{1,20}$/.test(cursor))return reply({error:'分页标识无效'},400);
       let query=client.from('stacking_plan_export_events').select('id,building_id,actor_id,export_format,recorded_at').eq('building_id',id).order('id',{ascending:false}).limit(51);
+      if (actors.length) query = query.in('actor_id', actors);
       if(cursor)query=query.lt('id',cursor);
       const {data,error}=await query.abortSignal(AbortSignal.any([request.signal,AbortSignal.timeout(10000)]));if(error)return databaseUnavailable(error);
       await guard();
@@ -126,6 +140,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
       readQuarterlyReference(client, id, request.signal),
     ]);
     await guard();
+    if (auth.readOnly) {
+      const sources = snapshot.sources.map(source => ({
+        id: source.id, building_id: source.building_id, title: source.title,
+        source_as_of: source.source_as_of, as_of_kind: source.as_of_kind,
+        review_state: source.review_state, source_note: source.source_note,
+      }));
+      return reply({ building, ...snapshot, ...quarterly, sources, read_only: true });
+    }
     return reply({ building, ...snapshot, ...quarterly });
   } catch (error) {
     return databaseUnavailable(error);

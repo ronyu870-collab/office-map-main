@@ -94,7 +94,8 @@ export async function restoreConversation(context: BusinessQueryContext, authori
   const refreshed = new Map<string, Awaited<ReturnType<typeof restoreKnowledgeCitations>> & { buildingNames?: ReadonlyMap<string, string> }>();
   const unavailable = new Set<ToolReceipt>();
   const controlled = receipts.filter(receipt => ['query_lease_expiry_leads', 'search_vacant_units', 'query_transaction_records',
-    'query_transaction_summary', 'get_building_assets', 'query_floor_info', 'query_inventory'].includes(receipt.name));
+    'query_transaction_summary', 'get_building_assets', 'query_floor_info', 'query_inventory'].includes(receipt.name)
+    || (receipt.name === 'query_future_supply' && (receipt.input.source ?? 'catalog') !== 'catalog'));
   for (let offset = 0; offset < unique.length; offset += 4) {
     await Promise.all(unique.slice(offset, offset + 4).map(async ([key, receipt]) => {
       const read = await restoreKnowledgeCitations(context, receipt.evidence, receipt.knowledgeRevision, { historical: true });

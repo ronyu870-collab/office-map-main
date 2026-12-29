@@ -51,3 +51,13 @@ it('首屏先于身份就绪时仍只记录一次', () => {
   expect(fixture.audit.pageView).toHaveBeenCalledOnce();
   expect(fixture.audit.setCurrentUser).toHaveBeenCalledWith('verified');
 });
+
+it('模拟只读时不把员工页面访问记到真实管理员名下', () => {
+  sessionStorage.setItem('__impersonation_state', JSON.stringify({targetUserId:'target',sessionId:'binding'}));
+  try {
+    render(page());
+    expect(fixture.audit.pageView).not.toHaveBeenCalled();
+    expect(fixture.audit.setCurrentUser).not.toHaveBeenCalled();
+    expect(fixture.audit.clearCurrentUser).toHaveBeenCalledOnce();
+  } finally { sessionStorage.removeItem('__impersonation_state'); }
+});

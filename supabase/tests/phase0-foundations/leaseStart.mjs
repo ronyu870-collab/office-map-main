@@ -4,7 +4,7 @@ import { read } from './fixture.mjs';
 export async function verifyLeaseStart({ query, login, owner, second, value, live }) {
   await query('reset role');
   await query(await read('20261225091000'));
-  const migration=await read('20261228021000');
+  const migration=await read('20261229021000');
   await second.query('begin;select id from public.lease_transactions limit 1');
   try {
     await assert.rejects(query(migration),{code:'55P03'});

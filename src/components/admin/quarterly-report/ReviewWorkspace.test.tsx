@@ -10,6 +10,7 @@ import { loadReport, loadFutureSupply } from './data';
 import { authorizeCriticalExport } from '@/src/utils/criticalExport';
 import saveAs from 'file-saver';
 
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/src/lib/system-config/client', async () => {
   const { adminPermissions } = await import('@/src/lib/permissions/testing');
   return { usePermissionContext: () => adminPermissions, useSystemConfig: () => DEFAULT_SYSTEM_CONFIG };
@@ -30,9 +31,14 @@ function snapshot(overrides:Partial<MetricRow>={},limits=DEFAULT_SYSTEM_CONFIG.a
     previousMetrics:[{...submission,record_quarter:3,net_effective_rent:100,vacant_area:25,vacancy_rate:0.025}]},
   {...DEFAULT_SYSTEM_CONFIG,anomaly_thresholds:limits});
 }
-const empty={published:false,snapshotId:null,publishedAt:null,history:[],pending:[],snapshots:[]};
-const published={...empty,published:true,snapshotId:'full',publishedAt:stamp};
-const pending={building_id:'one',submission_id:'first',name:'核查一号楼',operator_name:'管理员甲',submitted_at:stamp,source:'admin_override'};
+const summary={quarterKey:'2026Q4',lockedCount:12,fullSnapshotId:null,fullPublishedAt:null,rolledBack:false,live:null,draft:null};
+const live={updatedAt:stamp,sourceSnapshotId:'full',sourceSnapshotAt:stamp,sourceKind:'full_publish',visibility:'all',sourceChanged:false};
+const fingerprint='d'.repeat(64);
+const empty={metricsFingerprint:fingerprint,published:false,summary,snapshotId:null,publishedAt:null,history:[],pending:[],snapshots:[]};
+const full={id:'full',snapshot_kind:'full_publish',published_at:stamp,building_count:1};
+const lastPatch={...full,id:'patch',snapshot_kind:'single_patch'};
+const published={...empty,snapshots:[full],published:true,snapshotId:'full',publishedAt:stamp,summary:{...summary,fullSnapshotId:'full',fullPublishedAt:stamp,live}};
+const pending={revision:'451:321',changes:[{field:'vacancy_rate',before:9,after:12.5}],building_id:'one',submission_id:'first',name:'核查一号楼',operator_name:'管理员甲',submitted_at:stamp,source:'admin_override'};
 const show=()=>render(<QuarterlyReportPanel period={{...period,ready:true,setYear:vi.fn(),setQuarter:vi.fn(),
   configured:{data:period,loading:false,error:undefined,reload:vi.fn()}}} history={null}/>);
 const api=vi.fn();
@@ -69,34 +75,60 @@ describe('quarterly review workflow',()=>{
     fireEvent(window,new PageTransitionEvent('pageshow',{persisted:true}));
     const button=await screen.findByRole('button',{name:/一键正式发布/});
     await waitFor(()=>expect(button).not.toBeDisabled());
-    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    api.mockImplementationOnce(async()=>Response.json({action:'publish'})).mockImplementation(async()=>Response.json(published));
+    api.mockImplementationOnce(async()=>Response.json({action:'publish',snapshotIds:['full']})).mockImplementation(async()=>Response.json(published));
     fireEvent.click(button);
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/1 栋.*快照/));
+    expect(screen.getByText(/1 栋.*快照/)).toBeTruthy();
     expect(api.mock.calls.every(([,options])=>options.method==='GET')).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'取消'}));
+    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
     fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button',{name:'确认发布'}));
     expect(await screen.findByText('2026 Q4 已发布')).toBeTruthy();
     expect(screen.getByRole('link', { name: '去生成/发布本季季报 →' }))
       .toHaveAttribute('href', '/admin?section=buildings-materials&tab=quarterly-reports&quarter=2026Q4');
-    expect(JSON.parse(api.mock.calls.find(([,options])=>options.method==='POST')![1].body)).toEqual({...period,action:'publish',expectedIds:['first']});
+    expect(JSON.parse(api.mock.calls.find(([,options])=>options.method==='POST')![1].body)).toEqual({...period,action:'publish',expectedIds:['first'],expectedEventId:null,expectedMetricsFingerprint:fingerprint});
   });
   it.each(['同步此栋','一键增量同步至正式地图与看板'])('clears one post-publish correction through %s and rolls back the full snapshot',async label=>{
     api.mockImplementationOnce(async()=>Response.json({...published,pending:[pending]}))
-      .mockImplementationOnce(async()=>Response.json({action:'patch_buildings'}))
-      .mockImplementationOnce(async()=>Response.json(published))
-      .mockImplementationOnce(async()=>Response.json({action:'rollback'}));
+      .mockImplementationOnce(async()=>Response.json({action:'patch_buildings',snapshotIds:['patch']}))
+      .mockImplementationOnce(async()=>Response.json({...published,snapshots:[lastPatch,full],summary:{...published.summary,live:{...live,sourceChanged:true}}}))
+      .mockImplementationOnce(async()=>Response.json({action:'rollback',snapshotIds:['rollback']}))
+      .mockImplementationOnce(async()=>Response.json({...empty,summary:{...summary,rolledBack:true,live:{...live,sourceChanged:true}}}));
     show();
     await screen.findByText('已有 1 栋发布后新修订');
     fireEvent.click(screen.getByRole('button',{name:label}));
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('9% → 12.5%')).toBeTruthy();
+    expect(screen.getByText(/线上季报将保留/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'确认同步'}));
     await waitFor(()=>expect(api).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText(/线上季报与地图来源不一致/)).toBeTruthy();
     expect(screen.queryByText('已有 1 栋发布后新修订')).toBeNull();
-    expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({...period,action:'patch_buildings',buildingIds:['one'],expectedIds:['first']});
+    expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({...period,action:'patch_buildings',snapshotId:'full',buildingIds:['one'],expectedIds:['first'],expectedRevisions:['451:321']});
     fireEvent.click(await screen.findByRole('button',{name:'回滚至发布前快照'}));
-    fireEvent.change(await screen.findByLabelText(/回滚原因/), { target: { value: '核对原值' } });
+    expect(screen.getByText(/最近一次单栋勘误/)).toBeVisible();
+    const rollback=screen.getByRole('button',{name:'确认回滚'});
+    expect(rollback).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('回滚原因'),{target:{value:'核对原值'}});
     expect(api).toHaveBeenCalledTimes(3);
-    fireEvent.click(screen.getByRole('button', {name:'确认回滚'}));
+    fireEvent.click(rollback);
     await screen.findByText('2026 Q4 未发布');
-    expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',reason:'核对原值'});
+    expect(screen.getByText('已回滚')).toBeTruthy();
+    expect(screen.getByText('12 栋')).toBeTruthy();
+    expect(screen.getByRole('link',{name:'处理本季季报'})).toHaveAttribute('href',expect.stringContaining('quarter=2026Q4'));
+    expect(JSON.parse(api.mock.calls[3][1].body)).toEqual({...period,action:'rollback',snapshotId:'full',expectedEventId:'patch',expectedMetricsFingerprint:fingerprint,reason:'核对原值'});
+  });
+  it('keeps the original rollback confirmation and reason when a newer correction arrives', async () => {
+    api.mockImplementationOnce(async()=>Response.json(published))
+      .mockImplementationOnce(async()=>Response.json({error:'其他管理员刚刚完成勘误，请刷新后重新核对'},{status:409}));
+    show();
+    fireEvent.click(await screen.findByRole('button',{name:'回滚至发布前快照'}));
+    fireEvent.change(screen.getByLabelText('回滚原因'),{target:{value:'待重新核对'}});
+    fireEvent.click(screen.getByRole('button',{name:'确认回滚'}));
+    expect(await screen.findByText(/请刷新后重新核对/)).toBeVisible();
+    expect(screen.getByLabelText('回滚原因')).toHaveValue('待重新核对');
+    expect(JSON.parse(api.mock.calls[1][1].body)).toMatchObject({snapshotId:'full',expectedEventId:'full'});
+    expect(screen.queryByText('已回滚')).toBeNull();
   });
   it('exports unified stock and future projects in one workbook with delivery authorization',async()=>{
     const rows=futureRows(period,[...buildings,{...buildings[0],id:'two',is_entered_market:true,launch_year:'2026',launch_quarter:'Q4'},

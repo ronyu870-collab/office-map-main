@@ -40,7 +40,7 @@ function context(responses: Record<string, unknown> = {}, header?: [string, stri
   }));
   const client = {
     rpc, auth: { getUser: async () => ({ data: { user: { id: buildingId } }, error: null }) },
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'admin' }, error: null }) }) }) }),
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role: 'admin', session_id: sessionId }, error: null }) }) }) }),
   } as unknown as SupabaseClient;
   return { client, request: new Request('https://example.test', { headers }), rpc };
 }

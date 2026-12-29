@@ -41,6 +41,10 @@ vi.mock('@/src/services/supabaseClient', () => {
       },
       not() { return q; },
       order() { return q; },
+      limit(count: number, options: { referencedTable: string }) {
+        expect([table, count, options.referencedTable]).toEqual(['buildings', 1, 'brochures']);
+        return q;
+      },
       range(fromIdx: number, toIdx: number) {
         let rows: Record<string, unknown>[] = [];
         if (table === 'buildings') rows = mockState.buildings;
@@ -304,6 +308,28 @@ describe('AdminQuarterlyEditor workbench', () => {
     expect(mockState.submitMock.mock.calls[1][1]).toMatchObject({ p_tab: 'GradeB', p_regular_rows: [expect.objectContaining({ building_id: 'stock-b1', asking_rent: 260 })] });
   });
 
+  it('confirms only the edited master property and pins the exact brochure visible at review', async () => {
+    const version = '16000000-0000-4000-8000-000000000001';
+    const brochure = { id: '16000000-0000-4000-8000-000000000002', master_version: version, property_management: '旧楼书物业' };
+    Object.assign(mockState.buildings[0], { master_version: version, brochures: [brochure] });
+    Object.assign(mockState.stockFormal[0], { owner: '恢复的旧业主', property_management: '恢复的旧物业' });
+    render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: '国贸一期 业主与物业' }));
+    fireEvent.change(screen.getByLabelText('国贸一期 物业公司'), { target: { value: '新物业' } });
+    fireEvent.click(screen.getByRole('button', { name: '仅提交已修改的 1 栋' }));
+    const notice = await screen.findByText(/同步更新主档物业/);
+    expect(notice).toHaveTextContent('最新楼书物业 旧楼书物业 → 新物业');
+    expect(notice).not.toHaveTextContent('主档业主');
+    expect(mockState.submitMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认提交' }));
+    await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
+    const row = mockState.submitMock.mock.calls[0][1].p_regular_rows[0];
+    expect(row).not.toHaveProperty('owner');
+    expect(row).toMatchObject({ property_management: '新物业', master: { before: { property_management: '物业甲' } }, master_expected: {
+      master_version: version, owner: '业主甲', property_management: '物业甲', latest_brochure: brochure,
+    } });
+  });
+
   it('triggers unified Excel export directly from the admin header', async () => {
     render(<AdminQuarterlyEditor year={2026} quarter={4} actorId="admin-1" target={null} returnTo={null} lag={false} />);
     await screen.findByText('国贸一期');
@@ -441,7 +467,11 @@ it('代改、未来供应及主档修改只落在管理员范围，重开与提�
     await waitFor(() => expect(mockState.submitMock).toHaveBeenCalledOnce());
     const command = mockState.submitMock.mock.calls[0][1];
     expect(command.p_draft).toMatchObject({ draft_pk: doc.id, operation_id: command.p_request_id, final: true });
-    expect(command.p_regular_rows[0].master).toMatchObject({ before: { notes: '旧主档' }, notes: '主档备注单独保存' });
+    expect(command.p_regular_rows[0]).toMatchObject({
+      master: { before: { notes: '旧主档', property_management: '物业甲' }, notes: '主档备注单独保存' },
+      master_expected: { owner: '业主甲', property_management: '物业甲' },
+      property_management: '核对后物业',
+    });
     expect(command.p_future_rows[0]).toMatchObject({ future_supply_id: 'future-a1', asking_rent: 300 });
     expect(mockState.drafts).toEqual([]);
   } finally { cleanup(); workspace.restore(); }

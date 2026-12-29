@@ -23,29 +23,16 @@ interface SubmissionDetailModalProps {
 // ─── 工具函数 ─────────────────────────────────────────────────────────────────
 
 function fmt(val: string | null | undefined): string {
-  return val?.trim() || '-';
+  return val?.trim() || '—';
 }
 
 function fmtNum(val: number | null | undefined, unit = ''): string {
-  if (val === null || val === undefined) return '-';
+  if (val === null || val === undefined) return '—';
   return `${val.toLocaleString('zh-CN')}${unit}`;
 }
 
-function fmtDate(dateStr: string | null | undefined): string {
-  if (!dateStr) return '-';
-  try {
-    return new Date(dateStr).toLocaleDateString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-  } catch {
-    return dateStr;
-  }
-}
-
 function fmtDateTime(dateStr: string | null | undefined): string {
-  if (!dateStr) return '-';
+  if (!dateStr) return '—';
   try {
     return new Date(dateStr).toLocaleString('zh-CN', {
       year: 'numeric',
@@ -64,6 +51,7 @@ function fmtDateTime(dateStr: string | null | undefined): string {
 interface ColDef {
   label: string;
   width: string;
+  relocationOnly?: boolean;
   render: (row: LeaseTransaction) => React.ReactNode;
 }
 
@@ -126,17 +114,20 @@ const COLUMNS: ColDef[] = [
     render: (r) => <span className="text-zinc-600">{fmt(r.building_grade)}</span>,
   },
   {
-    label: '旧址',
+    label: '原址楼宇',
+    relocationOnly: true,
     width: 'min-w-[160px]',
     render: (r) => <MaskedCell masked><span className="text-zinc-600">{fmt(r.old_address)}</span></MaskedCell>,
   },
   {
-    label: '旧址子市场',
+    label: '原址子市场',
+    relocationOnly: true,
     width: 'min-w-[88px]',
     render: (r) => <span className="text-zinc-600">{fmt(r.old_sub_market)}</span>,
   },
   {
-    label: '旧址级别',
+    label: '原址等级',
+    relocationOnly: true,
     width: 'min-w-[72px]',
     render: (r) => <span className="text-zinc-600">{fmt(r.old_building_grade)}</span>,
   },
@@ -234,12 +225,17 @@ export function SubmissionDetailModal({
   title,
 }: SubmissionDetailModalProps) {
   const [currentPage, setCurrentPage] = React.useState(1);
+  const columns = submissions.some(row => row.demand_type === '搬迁')
+    ? COLUMNS : COLUMNS.filter(column => !column.relocationOnly);
   const PAGE_SIZE = 20;
 
-  // 重置分页（每次打开或数据变化时）
-  React.useEffect(() => {
-    if (isOpen) setCurrentPage(1);
-  }, [isOpen, submissions]);
+  // 关闭或换数据时重置页码，避免重开后短暂显示上次的页码。
+  const visibleRows = isOpen ? submissions : null;
+  const [pagedRows, setPagedRows] = React.useState(visibleRows);
+  if (pagedRows !== visibleRows) {
+    setPagedRows(visibleRows);
+    setCurrentPage(1);
+  }
 
   // ESC 关闭
   React.useEffect(() => {
@@ -321,7 +317,7 @@ export function SubmissionDetailModal({
                   <th className="px-4 py-3 text-left text-xs font-semibold text-zinc-500 min-w-[48px]">
                     #
                   </th>
-                  {COLUMNS.map((col) => (
+                  {columns.map((col) => (
                     <th
                       key={col.label}
                       className={`px-4 py-3 text-left text-xs font-semibold text-zinc-600 whitespace-nowrap ${col.width}`}
@@ -340,12 +336,12 @@ export function SubmissionDetailModal({
                     <td className="px-4 py-3 text-xs text-zinc-400 tabular-nums">
                       {(currentPage - 1) * PAGE_SIZE + idx + 1}
                     </td>
-                    {COLUMNS.map((col) => (
+                    {columns.map((col) => (
                       <td
                         key={col.label}
                         className={`px-4 py-3 ${col.width}`}
                       >
-                        {col.render(row)}
+                        {(!col.relocationOnly || row.demand_type === '搬迁') && col.render(row)}
                       </td>
                     ))}
                   </tr>

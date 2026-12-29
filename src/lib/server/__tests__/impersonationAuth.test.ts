@@ -7,6 +7,12 @@ import {
   type EffectiveRequestIdentity,
 } from '../impersonationAuth';
 
+const targetId = '22222222-2222-4222-8222-222222222222';
+const sessionId = '33333333-3333-4333-8333-333333333333';
+vi.mock('../../system-config/service', () => ({ configClient: () => ({
+  rpc: () => ({ abortSignal: async () => ({ data: targetId, error: null }) }),
+}) }));
+
 function createClient(params: {
   callerId?: string;
   callerRole: string;
@@ -49,7 +55,7 @@ function createClient(params: {
 }
 
 describe('resolveEffectiveRequestIdentity', () => {
-  it.each([{must_change_password:true},{session_id:null},{is_offboarded:true},{banned_until:'2099-01-01T00:00:00Z'}])('rejects inactive callers with a valid JWT %j',async invalid=>{
+  it.each([{must_change_password:true},{session_id:null},{session_id:undefined},{is_offboarded:true},{banned_until:'2099-01-01T00:00:00Z'}])('rejects inactive callers with a valid JWT %j',async invalid=>{
     const {client}=createClient({callerRole:'admin',invalid});
     const result=await resolveEffectiveRequestIdentity(new Request('https://example.test/api',{headers:{Authorization:'Bearer verified-token'}}),client);
     expect('response' in result && result.response.status).toBe(403);
@@ -72,16 +78,17 @@ describe('resolveEffectiveRequestIdentity', () => {
     const { client } = createClient({
       callerRole: 'admin',
       target: {
-        user_id: 'editor-7',
+        user_id: targetId,
         role: 'editor',
         email: 'editor@colliers.test',
         chinese_name: '编辑用户',
       },
     });
-    const request = new Request('https://example.test/api', {
+    const request = new Request('https://example.test/api/notifications', {
       headers: {
         Authorization: 'Bearer verified-token',
-        'X-Colliers-Impersonate-User': 'editor-7',
+        'X-Colliers-Impersonate-User': targetId,
+        'X-Colliers-Impersonate-Session': sessionId,
       },
     });
 
@@ -90,7 +97,8 @@ describe('resolveEffectiveRequestIdentity', () => {
     if (!('identity' in result)) return;
     expect(result.identity.caller.id).toBe('admin-1');
     expect(result.identity.callerRole).toBe('admin');
-    expect(result.identity.effectiveUserId).toBe('editor-7');
+    expect(result.identity.effectiveUserId).toBe(targetId);
+    expect(result.identity.impersonationSessionId).toBe(sessionId);
     expect(result.identity.effectiveRole).toBe('editor');
     expect(result.identity.isImpersonating).toBe(true);
     expect(result.identity.targetDisplayName).toBe('编辑用户');
@@ -134,7 +142,10 @@ describe('resolveEffectiveRequestIdentity', () => {
     };
 
     expect(denyImpersonatedMutation(identity)?.status).toBe(403);
-    expect(denyImpersonatedMutation({ ...identity, isImpersonating: false })).toBeNull();
+    expect(denyImpersonatedMutation({ ...identity, isImpersonating: false })?.status).toBe(403);
+    const real = { ...identity, isImpersonating: false, effectiveUserId: 'admin-1', effectiveRole: 'admin' };
+    expect(denyImpersonatedMutation({ ...real, impersonationSessionId: sessionId })?.status).toBe(403);
+    expect(denyImpersonatedMutation(real)).toBeNull();
   });
 });
 

@@ -21,6 +21,19 @@ export async function waitForBlockedWriter(query, writer) {
   assert.fail('second connection did not wait for the first writer');
 }
 
+// The HTTP proxy checks each login before dispatch, and the admin browser
+// checks for a current binding on startup. Load the real RPCs and their
+// permissions in the isolated HTTP fixtures before starting PostgREST or reloading it.
+export async function installImpersonationChecks(db) {
+  const sql = await read('20261227020100');
+  await db.query([
+    section(sql, 'create table if not exists private.impersonation_sessions', 'revoke update on public.user_roles'),
+    section(sql, 'create or replace function private.login_bound_v1', '-- Preserve ordinary sessions'),
+    section(sql, 'create or replace function public.bind_login_device_v1', '-- Management RPCs'),
+    section(sql, '-- Control requests are authenticated', '-- Expiry is enforced'),
+  ].join('\n'));
+}
+
 export async function installLeasePrerequisites(db) {
   const query = sql => db.query(sql);
   const parity = await read('20260927045505');

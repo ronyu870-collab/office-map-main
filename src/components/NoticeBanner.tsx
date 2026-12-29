@@ -3,26 +3,8 @@
 import * as React from 'react';
 import { getAllActiveNotices } from '@/src/services/apiClient';
 import type { NoticeRow } from '@/src/services/apiClient';
+import { formatBeijingNoticeDate } from '@/src/lib/time/beijingTime';
 import styles from './NoticeBanner.module.css';
-
-const BEIJING_TIME_ZONE = 'Asia/Shanghai';
-
-function formatNoticeDate(value: string) {
-  const date = new Date(value);
-  const now = new Date();
-  const yearFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: BEIJING_TIME_ZONE,
-    year: 'numeric',
-  });
-  const includeYear = yearFormatter.format(date) !== yearFormatter.format(now);
-
-  return date.toLocaleDateString('zh-CN', {
-    timeZone: BEIJING_TIME_ZONE,
-    ...(includeYear ? { year: 'numeric' as const } : {}),
-    month: 'numeric',
-    day: 'numeric',
-  });
-}
 
 export function NoticeBanner() {
   const [notices, setNotices] = React.useState<NoticeRow[] | null>(null);
@@ -93,7 +75,7 @@ export function NoticeBanner() {
           <button
             type="button"
             onClick={retry}
-            className="min-h-9 rounded-[var(--cd-radius-sm)] px-2.5 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25"
+            className="min-h-11 min-w-11 rounded-[var(--cd-radius-sm)] px-2.5 text-sm font-medium text-[var(--cd-color-brand)] hover:bg-[var(--cd-color-brand-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-color-brand)]/25"
           >
             重试
           </button>
@@ -126,7 +108,7 @@ export function NoticeBanner() {
           <div key={notice.id} className={styles.row}>
             <span className={`${styles.node} ${index === 0 ? styles.nodeCurrent : ''}`} aria-hidden="true" />
             <p className={`${styles.content} ${index === 0 ? styles.contentCurrent : ''}`}>{notice.content}</p>
-            <time dateTime={notice.updated_at} className={`${styles.time} whitespace-nowrap`}>{formatNoticeDate(notice.updated_at)}</time>
+            <time dateTime={notice.updated_at} className={`${styles.time} whitespace-nowrap`}>{formatBeijingNoticeDate(notice.updated_at)}</time>
           </div>
         ))}
       </div>

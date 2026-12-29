@@ -26,7 +26,10 @@ import { canViewLeaseTeamSubmissions, canWriteBusinessData, isUserAdmin } from '
 import { retryAsync } from '@/src/utils/retryAsync';
 import { MaskedCell } from '@/src/components/demo';
 import { ValidationMessage } from '@/src/components/data-entry/ValidationMessage';
+import { LeasePagination } from './components/LeasePagination';
+import { useLeaseTableScroll } from './components/useLeaseTableScroll';
 import { SubmissionDetailTable } from './components/SubmissionDetailTable';
+import { ReadonlyCompanyRegistry } from './components/ReadonlyCompanyRegistry';
 import { BuildingDealsDrawer } from './components/BuildingDealsDrawer';
 import type { LeaseTransaction, WeeklyProgress } from '@/src/types/lease-transaction';
 import { AppHeader, Badge, Button, Dialog, LoadingState } from '@/src/components/ui';
@@ -109,14 +112,16 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
     }) ?? null;
   },[recent,query,match]);
   const [page, setPage] = React.useState(1);
-  const pageSize = 12;
+  const [pageSize, setPageSize] = React.useState(20);
+  const { ref: scrollRef, requestScroll } = useLeaseTableScroll(page, pageSize, { visible: Boolean(items?.length) });
   const totalPages = Math.max(1, Math.ceil((items?.length ?? 0) / pageSize));
-  const current = React.useMemo(() => items?.slice((page - 1) * pageSize, page * pageSize) ?? [], [items, page]);
+  const current = React.useMemo(() => items?.slice((page - 1) * pageSize, page * pageSize) ?? [], [items, page, pageSize]);
 
-  React.useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
+  // Clamp before committing the render so a shorter result never paints an empty last page.
+  if (page > totalPages) setPage(totalPages);
 
   return (
-    <section className="overflow-hidden rounded-lg border border-[#d9e0e8] bg-white shadow-[0_1px_3px_rgba(23,32,51,0.04)]" aria-label="我的提交记录" aria-busy={pending}>
+    <section className="rounded-lg border border-[#d9e0e8] bg-white shadow-[0_1px_3px_rgba(23,32,51,0.04)]" aria-label="我的提交记录" aria-busy={pending}>
       <div className={`flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5 ${items?.length ? 'border-b border-slate-200/80' : ''}`}>
         <div>
           <h2 className="text-[13px] font-semibold text-slate-900">我的提交记录</h2>
@@ -129,32 +134,25 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
         <span role="status" className="text-xs text-slate-600 empty:hidden">{query
           ? !match ? '搜索中…' : !match.rows ? '搜索暂不可用，仅筛选近期记录' : !items?.length ? '没有匹配的成交' : ''
           : items?.length===0 ? '暂无提交记录' : ''}</span>
-        {totalPages > 1 && (
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
-            <button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page === 1} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">上一页</button>
-            <span className="min-w-9 text-center tabular-nums">{page}/{totalPages}</span>
-            <button type="button" onClick={() => setPage((value) => Math.min(totalPages, value + 1))} disabled={page === totalPages} className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">下一页</button>
-          </div>
-        )}
       </div>
       {!items ? (
         <div className="px-4 py-4 text-xs text-slate-500">{pending ? '正在加载提交记录…' : '暂时无法显示提交记录'}</div>
       ) : items.length > 0 && (
-        <div className="overflow-x-auto">
+        <div ref={scrollRef} className="overflow-x-auto overflow-y-visible min-[1150px]:overflow-x-clip">
           <table className="w-full min-w-[900px] text-[13px]">
-            <thead className="bg-slate-50/90 text-xs text-slate-500">
+            <thead className="sticky top-[calc(var(--simulation-height,0px)+var(--cd-header-height)+1px)] z-10 bg-slate-50 text-xs text-slate-500">
               <tr>{['公司','楼宇','面积 (㎡)','净有效租金','成交年份','成交季度','起租时间','提交日期','操作'].map((label, index) => <th key={label} className={`border-b border-slate-200 px-3 py-2.5 font-semibold ${index >= 2 && index <= 3 ? 'text-right' : index >= 4 ? 'text-center' : 'text-left'}`}>{label}</th>)}</tr>
             </thead>
             <tbody>{current.map((item, index) => (
               <tr key={item.id ?? index} className="border-b border-slate-100 last:border-0 transition-colors hover:bg-slate-50/70">
-                <td className="max-w-48 truncate px-3 py-2.5 font-medium text-slate-900"><MaskedCell masked>{item.company || '-'}</MaskedCell></td>
-                <td className="max-w-48 truncate px-3 py-2.5 text-slate-600"><MaskedCell masked>{item.new_building || '-'}</MaskedCell></td>
-                <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{item.area_sqm?.toLocaleString('zh-CN') ?? '-'}</td>
+                <td className="max-w-48 truncate px-3 py-2.5 font-medium text-slate-900"><MaskedCell masked>{item.company || '—'}</MaskedCell></td>
+                <td className="max-w-48 truncate px-3 py-2.5 text-slate-600"><MaskedCell masked>{item.new_building || '—'}</MaskedCell></td>
+                <td className="px-3 py-2.5 text-right tabular-nums text-slate-700">{item.area_sqm?.toLocaleString('zh-CN') ?? '—'}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums font-medium text-[#003e7e]">{formatLeaseRent(item.effective_rent)}</td>
-                <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '-'}</td>
-                <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '-'}</td>
+                <td className="px-3 py-2.5 text-center tabular-nums text-slate-600">{item.transaction_year || '—'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-600">{item.transaction_quarter || '—'}</td>
                 <td className="px-3 py-2.5 text-center text-slate-600">{formatLeaseStartMonth(item.lease_start_month, item.is_lease_start_unknown)}</td>
-                <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '-'}</td>
+                <td className="px-3 py-2.5 text-center text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleDateString('zh-CN') : '—'}</td>
                 <td className="px-3 py-2.5 text-center">
                   {canWrite ? (
                     <div className="inline-flex gap-1.5">
@@ -167,6 +165,11 @@ function MySubmissionTable({ items: recent, pending, userName, canWrite, onEdit,
             ))}</tbody>
           </table>
         </div>
+      )}
+      {!!items?.length && (
+        <LeasePagination page={Math.min(page, totalPages)} total={totalPages} count={items.length}
+          size={pageSize} fullscreen={false} avoidFloatingAction onPage={next => { if (next !== page) requestScroll(); setPage(next); }}
+          onSize={size => { if (size !== pageSize) requestScroll(); setPageSize(size); setPage(1); }} />
       )}
     </section>
   );
@@ -200,9 +203,10 @@ export default function LeaseSubmissionPage() {
   const transferBusyRef = React.useRef(false);
   const transferDialogRef = React.useRef(0);
   const activeUserRef = React.useRef(userId);
-  const { isImpersonating, targetUserId } = useImpersonation();
+  const { isImpersonating, targetUserId, isReadOnly } = useImpersonation();
+  const readOnly = Boolean(isImpersonating || isReadOnly || targetUserId || getImpersonationTargetUserId());
   const [buildingSelection, setBuildingSelection] = React.useState<{ record: LeaseTransaction; trigger: HTMLButtonElement } | null>(null);
-  const canWrite = canWriteBusinessData(userRole) && !isImpersonating && !targetUserId;
+  const canWrite = canWriteBusinessData(userRole) && !readOnly;
 
   const targetDraft = useDraftTarget();
   const transferDraft = useFormDraft({
@@ -453,18 +457,18 @@ export default function LeaseSubmissionPage() {
 
   if (!ready) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[var(--cd-color-workspace)] p-4"><LoadingState label="正在进入租赁成交填报" rows={0} /></div>
+      <div className="flex h-[calc(100dvh-var(--simulation-height,0px))] items-center justify-center bg-[var(--cd-color-workspace)] p-4"><LoadingState label="正在进入租赁成交填报" rows={0} /></div>
     );
   }
 
   const complete = Boolean(progress && progress.submittedCount >= progress.targetCount);
   const progressLabel = progress ? complete ? '本周已完成' : '本周进行中' : progressPending ? '周进度加载中' : '周进度暂不可用';
-  const admin = isUserAdmin(userRole) && !getImpersonationTargetUserId();
+  const admin = isUserAdmin(userRole) && !readOnly;
   const monitoringLinkClass = 'items-center rounded-[var(--cd-radius-md)] px-2 text-[var(--cd-font-size-sm)] font-medium text-[var(--cd-color-text-secondary)] hover:bg-[var(--cd-color-surface-alt)] hover:text-[var(--cd-color-brand)] focus-visible:outline-2 focus-visible:outline-[var(--cd-color-brand)]';
 
   return (
-    <div className="min-h-screen bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
-      <header className="sticky top-0 z-[var(--cd-z-sticky)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
+    <div className="min-h-[calc(100dvh-var(--simulation-height,0px))] bg-[var(--cd-color-workspace)] text-[var(--cd-color-text-primary)]" inert={buildingSelection !== null}>
+      <header className="sticky top-[var(--simulation-height,0px)] z-[var(--cd-z-sticky)] border-b border-[var(--cd-color-border)] bg-[var(--cd-color-surface)]">
         <AppHeader
           leading={<BrokerSearchLink />}
           className="max-sm:gap-1 max-sm:px-3"
@@ -476,7 +480,7 @@ export default function LeaseSubmissionPage() {
           actions={(
             <>
               {admin && <Link href="/lease-submission/monitoring" className={`hidden min-h-8 sm:inline-flex ${monitoringLinkClass}`}>团队监控</Link>}
-              {admin && !getImpersonationTargetUserId() && <LeaseExpiryLink variant="compact" />}
+              <LeaseExpiryLink variant="compact" />
               {canWrite ? <Button type="button" size="sm" aria-label="新增成交" title="新增成交" className="max-sm:min-h-11 max-[384px]:min-w-11 max-[384px]:px-0" onClick={openCreate}><Plus size={13} aria-hidden="true" /><span className="max-[384px]:hidden">新增成交</span></Button> : <span className="text-[13px] font-medium text-slate-500">{isImpersonating ? '模拟只读' : '只读模式'}</span>}
             </>
           )}
@@ -484,7 +488,7 @@ export default function LeaseSubmissionPage() {
         {admin && <div className="flex justify-end px-3 sm:hidden"><Link href="/lease-submission/monitoring" className={`inline-flex min-h-11 ${monitoringLinkClass}`}>团队监控</Link></div>}
       </header>
 
-      <main className="mx-auto max-w-[1800px] space-y-3 px-4 py-3 sm:p-6">
+      <main className="mx-auto max-w-[1800px] space-y-3 px-4 py-3 sm:py-6 min-[1280px]:px-6">
         <section className="overflow-hidden rounded-[var(--cd-radius-lg)] border border-[var(--cd-color-border)] bg-[var(--cd-color-surface)] sm:px-5" aria-label="租赁成交填报状态">
           <dl className="grid grid-cols-2 px-3 py-3 sm:max-w-md sm:px-0">
             <div className="min-w-0 pr-3">
@@ -515,6 +519,8 @@ export default function LeaseSubmissionPage() {
             </div>
           </dl>
         </section>
+
+        {isImpersonating && targetUserId === userId && <ReadonlyCompanyRegistry userId={userId} role={userRole} />}
 
         {resumeError && <p role="status" className="flex items-center gap-2 text-sm text-amber-800">{resumeError}
           {getLeaseResume(userId) && <button type="button" className="underline" onClick={retryResume}>重试恢复</button>}
@@ -550,7 +556,7 @@ export default function LeaseSubmissionPage() {
         <MySubmissionTable items={submissions} pending={submissionsPending} userName={userName} canWrite={canWrite} onEdit={openEdit} onTransfer={openTransfer} />
 
         </div>
-        {teamAccessEnabled && <div id="lease-panel-1" role="tabpanel" aria-labelledby="lease-tab-1" hidden={!teamSelected}><section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onRecordsChanged={(id)=>{ if (id) setTeamSubmissions(rows=>rows.filter(r=>r.id!==id)); void refreshData(); }} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section></div>}
+        {teamAccessEnabled && <div id="lease-panel-1" role="tabpanel" aria-labelledby="lease-tab-1" hidden={!teamSelected}><section aria-label="团队成交汇总">{teamError ? <div className="flex items-center gap-2"><ValidationMessage severity="error">团队成交：{teamError}</ValidationMessage><button onClick={() => { void loadTeamData(userRole); }} className="rounded-md border border-slate-200 bg-white p-2 text-slate-500" aria-label="重试加载团队成交"><RotateCcw size={13} /></button></div> : teamLoading && teamSubmissions.length === 0 ? <div className="rounded-lg border border-[#d9e0e8] bg-white p-10 text-center text-xs text-slate-400">正在加载团队成交数据…</div> : <SubmissionDetailTable avoidFloatingAction submissions={teamSubmissions} title="团队成交汇总" highlightUserId={userId} canManageTeamRecords={admin} onRecordsChanged={(id)=>{ if (id) setTeamSubmissions(rows=>rows.filter(r=>r.id!==id)); void refreshData(); }} onEdit={openEdit} onViewBuilding={(record, trigger) => setBuildingSelection({ record, trigger })} />}</section></div>}
       </main>
 
       {buildingSelection && <BuildingDealsDrawer record={buildingSelection.record} trigger={buildingSelection.trigger} onClose={() => setBuildingSelection(null)} />}

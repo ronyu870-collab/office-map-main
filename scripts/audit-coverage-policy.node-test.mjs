@@ -10,7 +10,7 @@ test('critical routes cannot pass through an audit keyword or ordinary managed t
 test('simulation cannot use an unchecked insert, a detached receipt or an unconfirmed result',()=>{
  const path='src/app/api/admin/impersonate/route.ts';
  const guarded="return await withCriticalAudit(supabaseAdmin, {action_type: action, target_table: 'user_roles'}, 'admin/impersonate', async () => NextResponse.json({ success: true }), true)";
- assert.deepEqual(reliableSourceGaps(path,guarded),[]);
+ assert.ok(reliableSourceGaps(path,guarded).length, "the pre-session audit wrapper cannot start a simulation");
  for(const altered of [guarded.replace('return await','void'),guarded.replace('), true)', '), false)'),guarded.replace('user_roles','other'),"client.from('audit_logs').insert({}); if (insertError) return denied();"]){
    assert.ok(reliableSourceGaps(path,altered).length);
  }
@@ -20,6 +20,22 @@ test('managed ordinary summaries need no awaited network write while reliable ef
  assert.deepEqual(unawaitedServerAuditCalls('await withCriticalAudit(client,payload,context,run);'),[]);
  assert.deepEqual(unawaitedServerAuditCalls('return withCriticalAudit(client,payload,context,run);'),[]);
  assert.deepEqual(unawaitedServerAuditCalls('void withCriticalAudit(client,payload,context,run);'),['withCriticalAudit']);
+});
+test('simulation start, switch and exit require the awaited transaction and error handling', () => {
+  const path = 'src/app/api/admin/impersonate/route.ts';
+  const source = "const request = configClient(token).rpc('impersonation_control_v1',p); " +
+    'const {data,error} = await new AuditBudget().wait(signal => request.abortSignal(signal)); ' +
+    'if (error || !data) return unavailable(); ' +
+    'if (data.admin_user_id !== operation.actor || data.operation_seq !== operation.seq || data.operation_id !== operation.id) return unavailable(); ' +
+    "['impersonate_start','impersonate_switch','impersonate_end','impersonate_cancel']; " +
+    'p_operation_seq: operation.seq, p_operation_id: operation.id; ' +
+    'return await control(token, action, target, sid, operation); return await control(token, action, null, sid, operation)';
+  assert.deepEqual(reliableSourceGaps(path, source), []);
+  for (const marker of ['const request = configClient', 'await new AuditBudget', 'request.abortSignal',
+    'data.admin_user_id', 'data.operation_seq', 'data.operation_id', 'if (error || !data)', 'impersonate_switch', 'impersonate_cancel',
+    'p_operation_seq', 'p_operation_id', 'return await control', 'null, sid, operation', 'target, sid, operation']) {
+    assert.ok(reliableSourceGaps(path, source.replace(marker, '')).length);
+  }
 });
 test('transactional stacking contracts include both mutations and export evidence',()=>{
  const path='src/app/api/stacking-plan/[buildingId]/route.ts';
@@ -60,11 +76,11 @@ test('legacy personal requests delegate to the standard audited download handler
 
 test('draft writes require both the caller-bound RPC and validation of its denial envelope',()=>{
  const path='src/app/api/drafts/[action]/route.ts';
- const guarded="normalizeDraftAction(raw); isQuerySameOrigin(request); validateDraftInput(action, await readBody(request)); configClient(bearer); await withRequestTimeout(8000, request.signal, async signal =>\n      client.rpc(DRAFT_ACTIONS[action], { p_input: input }).abortSignal(signal)); if (error || !data) return; if (typeof data.error === 'string') return;";
+ const guarded="normalizeDraftAction(raw); isQuerySameOrigin(request); hasImpersonationHeaders(request.headers); validateDraftInput(action, await readBody(request)); configClient(bearer); await withRequestTimeout(8000, request.signal, async signal =>\n      client.rpc(DRAFT_ACTIONS[action], { p_input: input }).abortSignal(signal)); if (error || !data) return; if (typeof data.error === 'string') return;";
  assert.deepEqual(reliableSourceGaps(path,guarded),[]);
  assert.ok(reliableSourceGaps(path,guarded.replace('configClient(bearer)','admin()')).length);
  assert.ok(reliableSourceGaps(path,guarded.replace('typeof data.error','typeof other')).length);
- for(const removed of ['await withRequestTimeout(', 'request.signal', '.abortSignal(signal)', 'DRAFT_ACTIONS[action]']){
+ for(const removed of ['hasImpersonationHeaders(request.headers)', 'await withRequestTimeout(', 'request.signal', '.abortSignal(signal)', 'DRAFT_ACTIONS[action]']){
    assert.ok(reliableSourceGaps(path,guarded.replace(removed,'')).length,removed);
  }
 });

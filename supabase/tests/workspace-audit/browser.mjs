@@ -9,12 +9,13 @@ import ts from 'typescript';
 export async function verifyBrowserDrafts({ executablePath, open, owner, other }) {
   const modules = new Map();
   for (const name of ['api','conflictResolver','crossTab','health','identity','lifecycle','localStore',
-    'outbox','registry','security','syncEngine','indexedDb','../requestTimeout']) {
+    'outbox','registry','security','syncEngine','indexedDb','../requestTimeout',
+    '../../services/impersonationHeaders','../../services/impersonationState','../../types/auth','../../utils/authSession']) {
     const source = await readFile(new URL('../../../src/lib/drafts/'+name+'.ts',import.meta.url),'utf8');
     const { outputText } = ts.transpileModule(source,{compilerOptions:{
       module:ts.ModuleKind.ESNext, target:ts.ScriptTarget.ES2022,
     }});
-    modules.set('/'+name.split('/').at(-1),outputText);
+    modules.set('/'+name.split('/').at(-1),outputText.replace(/@\/src\/(?:services|utils|types)\//g,'/'));
   }
   const origin = 'https://draft-fixture.invalid/';
   const browser = await puppeteer.launch({executablePath,pipe:true,headless:true,

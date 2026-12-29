@@ -3,7 +3,8 @@
  * Does not read dotenv or use Supabase, a URL, an existing project database or a password.
  * PGHOST=/private/tmp/... PGPORT=... WORKSPACE_TEST_DISPOSABLE=yes node supabase/tests/workspace-audit/run.mjs
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import { mainMigrationCount, mainMigrationTip, workspaceMigrations } from './migrations.mjs';
 import { randomUUID as uuid } from 'node:crypto';
 import assert from 'node:assert/strict';
 import pg from 'pg';
@@ -134,16 +135,13 @@ async function testMigrations() {
     from generate_series(1,1001) i`,[historical]);
   const relfile=async()=>one("select pg_relation_filenode('public.pitch_v2_drafts') oid");
   const original=await relfile();
-  const migrations=[
-    '20261228011000_audit_outbox_and_identity.sql',
-    '20261228011500_audit_logs_indexes_concurrent.sql',
-    '20261228012000_workspace_drafts.sql',
-    '20261228013000_audit_draft_health.sql',
-    '20261228014000_p0_workspace_editors.sql',
-    '20261228015000_p1_workspace_editors.sql',
-    '20261228015500_p1_pitch_drafts_indexes_concurrent.sql',
-    '20261228020000_p2_workspace_editors.sql',
-  ];
+  const all = (await readdir(new URL('../../migrations/', import.meta.url))).filter(f => /^\d{14}_.+\.sql$/.test(f)).sort();
+  assert.equal(all[mainMigrationCount - 1], mainMigrationTip);
+  assert.deepEqual(all.slice(mainMigrationCount), workspaceMigrations);
+  assert.equal(new Set(all.map(file => file.slice(0,14))).size, all.length);
+  // Preserve the upgrade window needed by lease-rollout. The native PG17
+  // replay runs all nine files in full twice, including the historical views.
+  const migrations = workspaceMigrations.slice(0, -1);
   let previousIds;
   for (let i=0;i<2;i++) {
     let concurrent=0;
@@ -151,7 +149,7 @@ async function testMigrations() {
       const migration=await read('../../migrations/'+file);
       try {
         if (file.endsWith('_concurrent.sql')) {
-          if (i===0 && file.startsWith('20261228011500_')) {
+          if (i===0 && file === workspaceMigrations[1]) {
             // Valid historical text can exceed PostgreSQL's B-tree tuple limit.
             await sql(`with wide as (select string_agg(md5(i::text),'') v from generate_series(1,200) i)
               insert into public.audit_logs(user_id,action_type,module,object_id,object_type,batch_id,operation_id)
@@ -169,7 +167,7 @@ async function testMigrations() {
           assert.doesNotMatch(migration,/create (unique )?index [^;]*on public\.(audit_logs|pitch_v2_drafts)\b/i);
           for (const [index, part] of migration.split('-- statement-breakpoint').entries()) {
             await sql(part);
-            if (i === 0 && file.startsWith('20261228015000_') && index === 0) {
+            if (i === 0 && file === workspaceMigrations[5] && index === 0) {
               await assertBackfillProtection(historical);
             }
           }
@@ -516,6 +514,19 @@ async function testAudit() {
   assert.equal(sanitized.target_name,'[REDACTED]');
   assert.equal(sanitized.error_message,'[REDACTED]');
   assert.deepEqual(sanitized.details.meta,{label:'ok'});
+  const snapshot=uuid();
+  const report=await one(`insert into public.audit_logs(user_id,action_type,request_source,target_table,details)
+      values($1,'QUARTERLY_RESEARCH_DRAFT_CHANGE','server','quarterly_research_drafts',$2) returning details`,
+    [admin,{operation:'UPDATE',quarter_key:'2026Q4',source_snapshot_before:'discard',source_snapshot_after:snapshot,
+      updated_at:'2026-11-02T03:04:05Z',editorial_changed:true,cover_changed:false,data_changed:'discard',
+      commentary_markdown:'discard',cover_storage_path:'discard',snapshot_payload:{copy:'discard'}}]);
+  assert.equal(report.details.operation,'UPDATE');
+  assert.equal(report.details.quarter_key,'2026Q4');
+  assert.equal(report.details.source_snapshot_after,snapshot);
+  assert.equal(report.details.editorial_changed,true);
+  assert.equal(report.details.cover_changed,false);
+  assert.equal(Date.parse(report.details.updated_at),Date.parse('2026-11-02T03:04:05Z'));
+  assert(!JSON.stringify(report).includes('discard'));
   await as(null,'postgres');
   await sql("begin;set local app.audit_actor_id='tool:local';set local app.audit_actor_name='导入助手';set local app.audit_actor_kind='tool';set local app.audit_source='bulk_import';set local app.audit_batch_id='import:01';update public.buildings set name='导入名称';commit");
   await sql("begin;set local app.audit_suppress_row_trigger='on';update public.buildings set name='授权业务处理';commit");
@@ -958,22 +969,31 @@ async function testP0Submission() {
   assert.equal((await one('select notes from public.buildings where id=$1',[stock])).notes,'更新后的主档备注');
   assert.equal((await one('select notes from public.future_supplies where id=$1',[future])).notes,'未来已核对');
   await drain();
-  console.log('PASS: master field versions, separate quarterly and master notes, partial category replay');
+  const metadata=await sql(`select object_id,operation_id,quarter,details from public.audit_logs
+    where user_id=$1 and object_id in ($2,$3) and details->'notes_changed'='true'::jsonb`,[admin,stock,future]);
+  assert.equal(metadata.length,2);
+  assert.deepEqual(new Set(metadata.map(r=>r.object_id)),new Set([stock,future]));
+  assert.equal(new Set(metadata.map(r=>r.operation_id)).size,1);
+  assert(metadata.every(r=>r.operation_id && r.quarter==='2026 Q4'));
+  assert(!JSON.stringify(metadata).includes('主档备注'));
+  console.log('PASS: master field versions, separate quarterly and master notes, metadata-only receipts, partial category replay');
   console.log('PASS: P0 draft submission rollback, isolation, replay, snapshot and clean restart');
 }
 
 async function testBoundOverride() {
   await as(null,'postgres');
   await sql(await read('./p0-fixture.sql'));
-  // Exercise the deployed code verbatim. Loading only these two functions
-  // keeps unrelated migrations and all existing project databases untouched.
+  const masterGuard = await read('../../migrations/20261227010200_p0_quarterly_restore_and_enrichment_guards.sql');
+  await sql(masterGuard.slice(masterGuard.indexOf('create or replace function private.stamp_quarterly_master_version_v1'),
+    masterGuard.indexOf('-- Restores name their source')));
+  // Use both live overloads and the same version trigger as the merged baseline.
   for (const [file, signature] of [
     ['20261217202000_sync_quarterly_owner_pm_to_master.sql', 'private.sync_quarterly_owner_pm_to_master_v1'],
-    ['20261228001000_quarterly_master_area_guard.sql', 'public.submit_quarterly_admin_override_v1'],
+    ['20261228002000_quarterly_area_and_restore_guards.sql', 'public.submit_quarterly_admin_override_v1'],
   ]) {
     const source = await read('../../migrations/' + file);
     const start = source.indexOf('create or replace function ' + signature + '(');
-    const end = source.indexOf('revoke all on function ', start);
+    const end = source.indexOf('revoke all on function', start);
     assert(start >= 0 && end > start);
     await sql(source.slice(start, end));
   }
@@ -983,14 +1003,21 @@ async function testBoundOverride() {
   await sql("insert into public.building_brochure_data(building_id) values($1)", [stock]);
   await sql("insert into public.building_assignments(building_id,user_id) values($1,$2)", [stock,owner]);
   await sql("insert into public.future_supply_assignments(future_supply_id,user_id,record_year,record_quarter) values($1,$2,2026,4)", [future,owner]);
+  const masterSnapshot = async () => one(`select
+    (select jsonb_build_object('owner',owner,'property_management',property_management,'master_version',master_version,
+      'latest_brochure',(select jsonb_build_object('id',id,'property_management',property_management,'master_version',master_version)
+        from public.building_brochure_data where building_id=$1)) from public.buildings where id=$1) stock,
+    (select jsonb_build_object('owner',owner,'property_management',property_management,'master_version',master_version)
+      from public.future_supplies where id=$2) future`, [stock,future]);
+  const reviewed = await masterSnapshot();
   const target = {owner_id:admin,organization_id:'colliers-china',module:'admin',draft_id:'import:2026:Q4:'+uuid()};
   const rpc = async (name, values={}) => (await one('select public.draft_'+name+'($1) result',[{...target,...values}])).result;
   const prepare = async (version, area, expectedId) => {
     const id = uuid();
     const body = {p_year:2026,p_quarter:4,p_tab:'GradeA',p_reason:'核对',
-      p_regular_rows:[{building_id:stock,expected_id:null,total_area:area,asking_rent:355,owner:'新业主',
+      p_regular_rows:[{building_id:stock,expected_id:null,total_area:area,asking_rent:355,owner:'新业主',master_expected:reviewed.stock,
         property_management:'楼宇物业',notes:'季度填报备注',master:{before:{owner:'原业主',property_management:'',notes:'主档原注'},notes:'主档新注'}}],
-      p_future_rows:[{future_supply_id:future,expected_id:expectedId,asking_rent:379,property_management:'新物业',
+      p_future_rows:[{future_supply_id:future,expected_id:expectedId,asking_rent:379,property_management:'新物业',master_expected:reviewed.future,
         notes:'未来季度备注',master:{before:{property_management:'原物业',notes:'旧注'},notes:'未来主档备注'}}]};
     const saved = await rpc('save',{operation_id:uuid(),expected_version:version,
       patch:{form:{request:{id,body:JSON.stringify(body),tab:'GradeA',final:true}}}});
@@ -1028,6 +1055,21 @@ async function testBoundOverride() {
       create trigger fault_override_receipt before insert on private.quarterly_override_requests
         for each row execute function private.fault_override_receipt();
     `);
+    // An intervening no-op write still changes the authoritative version.
+    await peer.query('begin');
+    try {
+      await peer.query('update public.buildings set notes=notes where id=$1',[stock]);
+      const changed = (await peer.query('select master_version from public.buildings where id=$1',[stock])).rows[0];
+      assert.notEqual(changed.master_version, reviewed.stock.master_version);
+    } finally { await peer.query('rollback'); }
+    await sql('begin');
+    try {
+      await as(null,'postgres');
+      await sql('update public.buildings set notes=notes where id=$1',[stock]);
+      await as(admin);
+      await assert.rejects(final.run(), {code:'40001',message:'quarterly_master_conflict'});
+    } finally { await sql('rollback'); }
+    await as(admin);
     for (const fault of ['suppress','wrong-body','wrong-count']) {
       await sql("select set_config('test.override_receipt',$1,false)",[fault]);
       await assert.rejects(final.run(),{code:'55000',message:'override_receipt_not_confirmed'});
@@ -1056,7 +1098,10 @@ async function testBoundOverride() {
       assert.equal((await one('show lock_timeout')).lock_timeout,'790ms');
       assert.equal((await rpc('get')).draft.status,'active');
       assert.equal((await rpc('submission_status',{operation_id:final.id})).submitted,false);
+      const priorVersion = async () => (await peer.query('select master_version from public.buildings where id=$1',[stock])).rows[0];
+      const committedVersion = await priorVersion();
       assert.deepEqual(await final.run(),receipt);
+      assert.deepEqual(await priorVersion(),committedVersion);
       assert.equal((await peer.query('select from public.quarterly_submissions where building_id=$1',[stock])).rowCount,1);
       await sql('reset lock_timeout; reset statement_timeout');
     } finally { await peer.query('rollback'); }

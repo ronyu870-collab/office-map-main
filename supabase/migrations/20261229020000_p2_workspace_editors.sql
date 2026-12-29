@@ -170,11 +170,17 @@ create table if not exists private.workspace_sync_minutes (
   saves bigint not null, saved bigint not null, elapsed_ms numeric not null,
   restores bigint not null, restored bigint not null, primary key(slot,shard)
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.workspace_sync_minutes
+  for each statement execute function private.reject_impersonation_writes_v1();
 create table if not exists private.workspace_sync_issues (
   draft_pk uuid not null references private.workspace_drafts(id),
   kind text not null check(kind in ('sync','file','receipt')), reference uuid not null,
   first_seen timestamptz not null default clock_timestamp(), primary key(draft_pk,kind,reference)
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.workspace_sync_issues
+  for each statement execute function private.reject_impersonation_writes_v1();
 -- A draft id can be reused. An inactive snapshot closes the previous cycle.
 create index if not exists workspace_closed_cycles on private.workspace_draft_versions(draft_pk,created_at)
  where status<>'active';
@@ -688,9 +694,81 @@ create table if not exists private.oss_upload_intents (
   created_at timestamptz not null default clock_timestamp(),
   confirmed_at timestamptz
 );
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on private.oss_upload_intents
+  for each statement execute function private.reject_impersonation_writes_v1();
 alter table private.oss_upload_intents enable row level security;
 revoke all on private.oss_upload_intents from public, anon, authenticated, service_role;
 create index if not exists oss_upload_intent_expiry on private.oss_upload_intents(created_at);
+
+-- Per-worker path reservations belong to storage, not to the audit service.
+-- No browser role can inspect object names or alter an active transfer.
+create table if not exists public.oss_operation_claims (
+  id uuid primary key,
+  actor_id uuid not null,
+  action_type text not null check (action_type in ('OSS_UPLOAD','OSS_MOVE','OSS_DELETE','OSS_CREATE_FOLDER')),
+  target_table text not null default 'oss_objects' check (target_table='oss_objects'),
+  target_id text not null check (length(target_id) between 1 and 1024),
+  details jsonb not null,
+  state text not null default 'pending' check (state in ('pending','failed','success')),
+  created_at timestamptz not null default clock_timestamp()
+);
+create or replace trigger reject_impersonation_writes_v1
+  before insert or update or delete or truncate on public.oss_operation_claims
+  for each statement execute function private.reject_impersonation_writes_v1();
+alter table public.oss_operation_claims enable row level security;
+revoke all on public.oss_operation_claims from public,anon,authenticated,service_role;
+grant select,insert,update(details,state) on public.oss_operation_claims to service_role;
+do $$ begin
+  if not exists(select from pg_policy where polrelid='public.oss_operation_claims'::regclass and polname='storage_workers') then
+    create policy storage_workers on public.oss_operation_claims to service_role using (true) with check (true);
+  end if;
+end $$;
+create index if not exists oss_pending_claims on public.oss_operation_claims(id) where state='pending';
+create index if not exists oss_claim_retention on public.oss_operation_claims(created_at);
+
+-- During a rolling deploy a worker on the previous release still presents
+-- the receipt as its reservation. This bridge runs only for those old writes.
+-- A new worker never needs to scan, update or wait for the audit table.
+create or replace function private.oss_legacy_claim_v1() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+  if tg_op='INSERT' then
+    if exists (
+      select from public.oss_operation_claims c
+      cross join lateral (values(c.target_id),(c.details->>'targetPath')) a(path)
+      cross join lateral (values(new.target_id),(new.details->>'targetPath')) b(path)
+      where c.state='pending' and c.details->>'reservation' is distinct from new.details->>'reservation'
+        and (c.created_at >= clock_timestamp()-interval '15 minutes' or c.action_type='OSS_UPLOAD')
+        and coalesce(c.details->>'upload_lease_until','') <> '0'
+        and (a.path=b.path or right(a.path,1)='/' and starts_with(b.path,a.path)
+             or right(b.path,1)='/' and starts_with(a.path,b.path))
+    ) then raise lock_not_available; end if;
+    insert into public.oss_operation_claims(id,actor_id,action_type,target_id,details,state,created_at)
+    values(new.id,new.actor_id::uuid,new.action_type,new.target_id,new.details,new.state,new.created_at);
+  else
+    -- A stale old worker cannot revive a released upload or overwrite a
+    -- renewal observed by a new worker during the release.
+    update public.oss_operation_claims set state=new.state, details=details || new.details
+     where id=new.id and state='pending' and (new.state <> 'pending' or
+       (details->>'upload_lease_until') is not distinct from (old.details->>'upload_lease_until'));
+    if not found and new.state='pending' then raise lock_not_available; end if;
+  end if;
+  return new;
+end $$;
+revoke all on function private.oss_legacy_claim_v1() from public,anon,authenticated,service_role;
+create or replace trigger bridge_legacy_oss_claims after insert or update on public.audit_operation_receipts
+  for each row when (new.target_table='oss_objects' and new.details ? 'reservation'
+    and new.action_type in ('OSS_UPLOAD','OSS_MOVE','OSS_DELETE','OSS_CREATE_FOLDER'))
+  execute function private.oss_legacy_claim_v1();
+
+insert into public.oss_operation_claims(id,actor_id,action_type,target_id,details,state,created_at)
+select id,actor_id::uuid,action_type,target_id,details,state,created_at from public.audit_operation_receipts
+ where target_table='oss_objects' and state='pending' and details ? 'reservation'
+   and action_type in ('OSS_UPLOAD','OSS_MOVE','OSS_DELETE','OSS_CREATE_FOLDER')
+   and (created_at>=now()-interval '15 minutes' or action_type='OSS_UPLOAD')
+   and pg_input_is_valid(actor_id,'uuid') and length(target_id) between 1 and 1024
+on conflict(id) do nothing;
 
 create or replace function public.oss_upload_prepare_v1(p_actor uuid, p_files jsonb)
 returns integer language plpgsql security definer set search_path='' as $$
@@ -704,10 +782,23 @@ begin
     select f.id,p_actor,f.target_id,f.expected_bytes,f.version_evidence
       from jsonb_to_recordset(p_files) f(id uuid,target_id text,expected_bytes integer,version_evidence boolean);
   get diagnostics inserted = row_count;
+  insert into public.oss_operation_claims(id,actor_id,action_type,target_id,details,created_at)
+    select i.id,p_actor,'OSS_UPLOAD',i.target_id,jsonb_build_object(
+             'expected_bytes',i.expected_bytes,'version_evidence',1,'reservation',f.reservation,
+             'upload_expires_at',f.upload_expires_at),i.created_at
+      from jsonb_to_recordset(p_files) f(id uuid,reservation uuid,upload_expires_at bigint)
+      join private.oss_upload_intents i on i.id=f.id
+     where f.reservation is not null and f.upload_expires_at is not null and i.version_evidence;
 
   -- Permits expire in ten minutes. Keep a month for interrupted transfers,
   -- retiring at most a small batch per new manifest without waiting on retries.
   begin
+    delete from public.oss_operation_claims where id in (
+      select id from public.oss_operation_claims
+       where (action_type <> 'OSS_UPLOAD' and created_at < now()-interval '15 minutes')
+          or (action_type='OSS_UPLOAD' and created_at < now()-interval '30 days'
+             and coalesce(details->>'upload_lease_until','0')::bigint < extract(epoch from now())*1000)
+       order by created_at limit 128 for update skip locked);
     delete from private.oss_upload_intents where id in (
       select id from private.oss_upload_intents
        where created_at < now()-interval '30 days'
@@ -722,20 +813,26 @@ end $$;
 -- response can be replayed even after the confirmed file is renamed.
 create or replace function public.oss_upload_lookup_v1(p_actor uuid,p_id uuid,p_confirm boolean default false)
 returns jsonb language plpgsql security definer set search_path='' as $$
-declare item private.oss_upload_intents;
+declare item private.oss_upload_intents; claim public.oss_operation_claims;
 begin
   if not exists(select from public.user_roles where user_id=p_actor and role='admin' and not is_offboarded)
     then raise insufficient_privilege; end if;
   if p_confirm then
+    update public.oss_operation_claims set state='success'
+      where id=p_id and actor_id=p_actor and action_type='OSS_UPLOAD' and state='pending';
+  end if;
+  select * into claim from public.oss_operation_claims
+    where id=p_id and actor_id=p_actor and action_type='OSS_UPLOAD';
+  if p_confirm and claim.state is distinct from 'failed' then
     update private.oss_upload_intents set confirmed_at=clock_timestamp()
       where id=p_id and actor_id=p_actor and confirmed_at is null;
   end if;
   select * into item from private.oss_upload_intents where id=p_id and actor_id=p_actor;
-  if not found then return null; end if;
+  if not found then return case when claim.id is not null then to_jsonb(claim) end; end if;
   return jsonb_build_object(
     'id',item.id, 'actor_id',item.actor_id, 'target_id',item.target_id, 'created_at',item.created_at,
-    'state',case when item.confirmed_at is null then 'pending' else 'success' end,
-    'details',jsonb_strip_nulls(jsonb_build_object('expected_bytes',item.expected_bytes,
+    'state',coalesce(claim.state,case when item.confirmed_at is null then 'pending' else 'success' end),
+    'details',coalesce(claim.details,'{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('expected_bytes',item.expected_bytes,
       'version_evidence',case when item.version_evidence then 1 end)));
 end $$;
 

@@ -2,6 +2,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST } from '../route';
 
+const LOGIN = '77777777-7777-4777-8777-777777777779';
+const verified = 'Bearer fixture.' + Buffer.from(JSON.stringify({ session_id: LOGIN })).toString('base64url') + '.fixture';
 const OWNER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const RECORD = '55555555-5555-4555-8555-000000000001';
@@ -11,7 +13,7 @@ const mocks = vi.hoisted(() => ({ getUser: vi.fn(), rpc: vi.fn(), from: vi.fn(),
 vi.mock('@supabase/supabase-js', () => ({ createClient: () => ({ auth: { getUser: mocks.getUser }, from: mocks.from, rpc: mocks.rpc }) }));
 const body = () => ({ requestId: REQUEST, submissionId: RECORD, targetUserId: OTHER, expectedSubmitterId: OWNER, expectedUpdatedAt: stamp });
 const receipt = () => ({ requestId: REQUEST, submissionId: RECORD, targetUserId: OTHER, targetUserName: 'Verified recipient', updatedAt: stamp, transferredAt: stamp, replayed: false });
-const request = (payload: unknown = body(), headers: Record<string, string> = { authorization: 'Bearer synthetic' }) => new NextRequest('https://synthetic.invalid/api/admin/transfer-submission', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+const request = (payload: unknown = body(), headers: Record<string, string> = { authorization: verified }) => new NextRequest('https://synthetic.invalid/api/admin/transfer-submission', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
 function query(result: () => unknown) {
   const q: any = { then: (resolve: (v: unknown) => void) => Promise.resolve(result()).then(resolve) };
   for (const method of ['select', 'eq', 'single', 'maybeSingle', 'update', 'insert']) q[method] = vi.fn(() => q);
@@ -24,12 +26,19 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_SECRET_KEY', 'synthetic-only');
   mocks.role = 'editor'; mocks.targetRole = 'editor';
   mocks.getUser.mockResolvedValue({ data: { user: { id: OWNER } }, error: null });
-  mocks.from.mockImplementation((table: string) => query(() => ({ data: table === 'user_roles' ? { user_id: OTHER, role: mocks.role } : { id: RECORD, submitter_id: OWNER, submitter_name: 'Previous owner' }, error: null })));
+  mocks.from.mockImplementation((table: string) => query(() => ({ data: table === 'user_roles' ? { user_id: OTHER, role: mocks.role, session_id: 'active' } : { id: RECORD, submitter_id: OWNER, submitter_name: 'Previous owner' }, error: null })));
   mocks.rpc.mockResolvedValue({ data: receipt(), error: null });
 });
 afterEach(() => vi.unstubAllEnvs());
 
 describe('lease transfer trusted HTTP boundary', () => {
+  it('requires an Auth login and rejects late transfers during simulation', async () => {
+    expect((await POST(request({ ...body(), login_id: LOGIN }, { authorization: 'Bearer synthetic' }))).status).toBe(403);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    mocks.rpc.mockResolvedValueOnce({ error: { code: '42501', message: 'IMPERSONATION_READ_ONLY' } });
+    expect((await POST(request({ ...body(), login_id: OWNER }))).status).toBe(403);
+    expect(mocks.rpc).toHaveBeenCalledWith('transfer_lease_submission_v1', expect.objectContaining({ p_login_id: LOGIN }));
+  });
   it('regression F09 rejects nonexistent recipients even when an old caller supplies a name', async () => {
     mocks.rpc.mockResolvedValue({ data: null, error: { code: '22023', message: 'TRANSFER_TARGET_INVALID' } });
     const response = await POST(request({ ...body(), targetUserName: 'Unverified recipient' }));
@@ -44,9 +53,9 @@ describe('lease transfer trusted HTTP boundary', () => {
     const response = await POST(request({ ...body(), actorId: OTHER, targetUserName: 'Forged' }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true, ...receipt() });
-    expect(mocks.getUser).toHaveBeenCalledWith('synthetic');
+    expect(mocks.getUser).toHaveBeenCalledWith(verified.slice('Bearer '.length));
     expect(mocks.rpc).toHaveBeenCalledWith('transfer_lease_submission_v1', {
-      p_request_id: REQUEST, p_actor_id: OWNER, p_submission_id: RECORD, p_target_user_id: OTHER,
+      p_request_id: REQUEST, p_actor_id: OWNER, p_login_id: LOGIN, p_submission_id: RECORD, p_target_user_id: OTHER,
       p_expected_submitter_id: OWNER, p_expected_updated_at: stamp,
     });
     expect(mocks.from.mock.calls.every(([table]) => table === 'user_roles')).toBe(true);

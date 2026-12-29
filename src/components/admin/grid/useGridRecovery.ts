@@ -1,6 +1,7 @@
 'use client'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getSession } from '@/src/services/Auth'
+import { usesVacancyRatio, vacancyForStorage } from './columnMapper'
 import { recordIsDirty, writableColumns, type GridRecord } from './recordModel'
 import { useFormDraft } from '@/src/hooks/useFormDraft'
 import { formDraft } from '@/src/lib/drafts/registry'
@@ -57,7 +58,7 @@ export function useGridRecovery(scope: string, readDraft: () => RecordDraft | nu
   return { recovery: recovery?.scope === scope ? recovery.draft : null, clear, flush, storageError }
 }
 
-export type GridCellDraft = { key: string; text: string; foreign: boolean }
+export type GridCellDraft = { key: string; text: string; foreign: boolean; percent?: boolean }
 export type GridCells = Record<string, GridCellDraft>
 type WorkingRecord = RecordDraft & { cells?: GridCells; cell?: GridCellDraft | null; review?: boolean }
 
@@ -71,7 +72,8 @@ export function gridInputCell(input: EventTarget, config: TableConfig, editingId
   const field = cell.getAttribute('col-id')
   const col = config.cols.find(candidate => candidate.key === field)
   return col && !col.foreignKey && !col.readOnly && !col.sourceKey && !forbiddenDraftField(col.key)
-    ? { key: col.key, text: input.value, foreign: false } : null
+    ? { key: col.key, text: input.value, foreign: false,
+      ...(col.key === 'vacancy_rate' && usesVacancyRatio(config) ? { percent: true } : {}) } : null
 }
 export function gridTask(config: TableConfig, kind: 'gridImport' | 'gridNew', id?: string) {
   return formDraft(kind, config.table, ...(config.filterField ? [config.filterField + '=' + config.filterValue] : []),
@@ -142,7 +144,9 @@ export function useGridRecordDraft({
         if (!entry || entry.key !== key || typeof entry.text !== 'string' || forbiddenDraftField(key) ||
           !writableColumns(config).some(col => col.key === key && !!col.foreignKey === entry.foreign)) continue
         if (entry.foreign) queries[key] = entry
-        else next[key] = entry.text
+        else if (entry.percent && key === 'vacancy_rate' && usesVacancyRatio(config)) {
+          next[key] = vacancyForStorage(entry.text, true)
+        } else next[key] = entry.text
       }
       setCells(queries)
       setReview(stale || !!saved.review)

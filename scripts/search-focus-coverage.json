@@ -133,6 +133,16 @@
     ]
   },
   {
+    "id": "admin-stacking-export-search",
+    "roots": [
+      "src/components/admin/StackingExportHistory.tsx"
+    ],
+    "file": "src/components/admin/StackingExportHistory.test.tsx",
+    "cases": [
+      "keeps the building filter focused through mid-word edits and stacking export results"
+    ]
+  },
+  {
     "id": "lease-personal-query-focus",
     "roots": ["src/app/lease-submission/page.tsx"],
     "file": "src/app/lease-submission/__tests__/lease-workspace-read.test.tsx",
@@ -439,6 +449,30 @@
     ]
   },
   {
+    "id": "impersonation-banner-directory-focus",
+    "roots": ["src/components/ImpersonationBanner.tsx"],
+    "file": "src/components/__tests__/ImpersonationBanner.test.tsx",
+    "cases": [
+      "keeps the employee search focused while filtering the simulation directory"
+    ]
+  },
+  {
+    "id": "impersonation-pitch-history-focus",
+    "roots": ["src/components/pitch-v2/PitchHistoryReader.tsx"],
+    "file": "src/components/pitch-v2/__tests__/pitch-entry.test.tsx",
+    "cases": [
+      "模拟查看项目时按标题连续筛选保留焦点和光标，并更新项目与预览"
+    ]
+  },
+  {
+    "id": "impersonation-company-registry-focus",
+    "roots": ["src/app/lease-submission/components/ReadonlyCompanyRegistry.tsx"],
+    "file": "src/app/lease-submission/__tests__/readonly-company-registry.test.tsx",
+    "cases": [
+      "preserves search focus and caret while showing existing internal matches without paid or save actions"
+    ]
+  },
+  {
     "id": "lease-company-registry-focus",
     "roots": [
       "src/app/lease-submission/components/CompanyRegistryField.tsx"
@@ -701,6 +735,16 @@
     "file": "src/components/admin/SubmissionManager.reliability.test.tsx",
     "cases": [
       "has one quarter bar, four direct tabs and follows URL history"
+    ]
+  },
+  {
+    "id": "admin-quarterly-report-title",
+    "roots": [
+      "src/components/admin/quarterly-report/QuarterlyReportPublishPanel.tsx"
+    ],
+    "file": "src/components/admin/quarterly-report/QuarterlyReportPublishPanel.test.tsx",
+    "cases": [
+      "keeps the report title focused when the unsaved draft indicator appears"
     ]
   },
   {

@@ -1,29 +1,55 @@
 'use client'
 import { useState, useMemo, useCallback } from 'react'
+import { useWorkspaceSearch, writeWorkspaceLocation } from '@/src/components/ui/useWorkspaceSearch'
 import type { TableConfig, DictBundle, ColDef } from '../types'
+import type { GridRecord } from './recordModel'
+import { vacancyForDisplay } from './columnMapper'
 
-function getLookupValue(col: ColDef, row: Record<string, any>): any {
-  return row[col.sourceKey ?? col.key]
+function getLookupValue(col: ColDef, row: GridRecord) {
+  const raw = row[col.sourceKey ?? col.key]
+  return col.key === 'vacancy_rate' ? vacancyForDisplay(raw, col.suffix === '%') : raw
 }
 
 /**
  * 搜索筛选 hook — 全局搜索 + 列筛选 + showInactive
  */
 export function useGridFilters(
-  rows: any[],
+  rows: GridRecord[],
   config: TableConfig,
   dicts: DictBundle,
+  active = true,
 ) {
-  const [search, setSearch] = useState(() => {
-    if (typeof window === 'undefined') return ''
-    const params = new URLSearchParams(window.location.search)
-    return params.get('repair') === config.table ? params.get('name') ?? '' : ''
-  })
+  // A repair name belongs to its history entry. Keep ordinary per-table searches
+  // local so returning from a repair does not leave its name on an unrelated view.
+  const query = useWorkspaceSearch()
+  const params = new URLSearchParams(query)
+  const [localSearch, setLocalSearch] = useState('')
+  const repairing = active && params.get('repair') === config.table
+  const search = repairing ? params.get('name') ?? '' : localSearch
+
+  const setSearch = useCallback((value: string) => {
+    if (!repairing) { setLocalSearch(value); return }
+    const url = new URL(window.location.href)
+    if (value.trim()) url.searchParams.set('name', value)
+    else {
+      setLocalSearch('')
+      url.searchParams.delete('name')
+      url.searchParams.delete('repair')
+      url.searchParams.set('table', config.filterValue ? `${config.table}.${config.filterValue}` : config.table)
+    }
+    writeWorkspaceLocation(url.pathname + url.search + url.hash, true)
+  }, [repairing, config.table, config.filterValue, setLocalSearch])
+
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({})
   const [showInactive, setShowInactive] = useState(false)
 
   const setColumnFilter = useCallback((colKey: string, value: string) => {
-    setColumnFilters(prev => ({ ...prev, [colKey]: value }))
+    setColumnFilters(prev => {
+      const next = { ...prev }
+      if (value) next[colKey] = value
+      else delete next[colKey]
+      return next
+    })
   }, [])
 
   const clearColumnFilter = useCallback((colKey: string) => {
@@ -37,7 +63,7 @@ export function useGridFilters(
   const clearAllFilters = useCallback(() => {
     setSearch('')
     setColumnFilters({})
-  }, [])
+  }, [setSearch])
 
   const filtered = useMemo(() => {
     let result = rows
@@ -48,7 +74,7 @@ export function useGridFilters(
       if (buildingCol) {
         result = result.filter(r => {
           const bid = r[buildingCol.sourceKey ?? buildingCol.key]
-          return bid && dicts.active_building_ids![bid]
+          return bid && dicts.active_building_ids![String(bid)]
         })
       }
     }
@@ -60,12 +86,15 @@ export function useGridFilters(
         config.cols.some(c => {
           const lookupVal = getLookupValue(c, r)
           const raw = String(lookupVal ?? '').toLowerCase()
+          if (c.key === 'vacancy_rate' && lookupVal != null) {
+            return raw.includes(kw) || (raw + '%').includes(kw) || (Number(lookupVal).toFixed(c.decimals ?? 1) + '%').includes(kw)
+          }
           if (c.displayMap) {
             const label = (c.displayMap[String(lookupVal)] ?? '').toLowerCase()
             return raw.includes(kw) || label.includes(kw)
           }
           if (c.foreignKey && dicts[c.foreignKey]) {
-            const name = (dicts[c.foreignKey][lookupVal] ?? '').toLowerCase()
+            const name = (dicts[c.foreignKey][String(lookupVal)] ?? '').toLowerCase()
             return raw.includes(kw) || name.includes(kw)
           }
           return raw.includes(kw)
@@ -81,6 +110,11 @@ export function useGridFilters(
       const exact = col?.exactFilter
       result = result.filter(r => {
         const lookupVal = col ? getLookupValue(col, r) : r[colKey]
+        if (col?.key === 'vacancy_rate') {
+          const percent = kw.replace(/[%％]$/, '').trim()
+          return lookupVal != null && !!percent && (Number(lookupVal) === Number(percent) ||
+            Number(Number(lookupVal).toFixed(col.decimals ?? 1)) === Number(percent))
+        }
         if (col?.displayMap) {
           const label = (col.displayMap[String(lookupVal)] ?? '').toLowerCase()
           return exact
@@ -88,7 +122,7 @@ export function useGridFilters(
             : label.includes(kw) || String(lookupVal ?? '').toLowerCase().includes(kw)
         }
         if (col?.foreignKey && dicts[col.foreignKey]) {
-          const name = (dicts[col.foreignKey][lookupVal] ?? '').toLowerCase()
+          const name = (dicts[col.foreignKey][String(lookupVal)] ?? String(lookupVal ?? '')).toLowerCase()
           return exact ? name === kw : name.includes(kw)
         }
         return exact

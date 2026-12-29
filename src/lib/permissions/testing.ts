@@ -9,4 +9,20 @@ export function permissionFixture(role: UserRole = 'admin', enabled = false) {
   }
   return { role, active: true, aiPaused: false, budgetExhausted: false, config: { role_ai_policy, module_flags } };
 }
+// Use a full, JWT-scoped pair in route tests. A lone target is intentionally invalid.
+export const simulationFixture = {
+  'X-Colliers-Impersonate-User': '77777777-7777-4777-8777-777777777777',
+  'X-Colliers-Impersonate-Session': '88888888-8888-4888-8888-888888888888',
+};
+export const simulatedEmployee = simulationFixture['X-Colliers-Impersonate-User'];
+export type ClientFixtureOptions = { accessToken?: () => Promise<string>; global?: { headers?: Record<string, string> } };
+export function isProjectedFixture(options?: ClientFixtureOptions) {
+  return !!options?.accessToken && Object.entries(simulationFixture).every(([key, value]) => options.global?.headers?.[key] === value);
+}
+export function withProjectionFixture<T, Args extends unknown[]>(options: ClientFixtureOptions | undefined, rpc: (name: string, ...args: Args) => T) {
+  return (name: string, ...args: Args) => name === 'impersonation_target_v1'
+    ? { abortSignal: async () => ({ data: isProjectedFixture(options) ? simulatedEmployee : null, error: null }) }
+    : rpc(name, ...args);
+}
+
 export const adminPermissions = { ...permissionFixture(), isImpersonating: false };

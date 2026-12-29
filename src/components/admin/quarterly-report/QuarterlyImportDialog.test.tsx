@@ -26,11 +26,15 @@ function analysis(area: number): QuarterlyImportAnalysis {
     kind: 'stock', submarket: 'CBD', excelRowNumber: 8, isNewSubmission: true,
     conflict: false, defaultSelected: true, liveExpectedId: null, exportedExpectedId: null,
     errors: [], warnings: [], totalArea: area, computedRent: null, computedVacancyRate: 1000 / area,
+    master: { fields: {}, notice: '' },
     draft: { qQuote: '300', qVacArea: '10', qOwner: '旧默认值' },
     diffs: [{ field: 'asking_rent', label: '报价', before: '', after: '300' }],
   });
   const b = row('GradeB');
-  if (area === 200) b.diffs.push({ field: 'owner', label: '业主', before: '期间新业主', after: '旧默认值' });
+  if (area === 200) {
+    b.diffs.push({ field: 'owner', label: '业主', before: '期间新业主', after: '旧默认值' });
+    b.master = { fields: { owner: '旧默认值', master_expected: { owner: '期间新业主' } }, notice: '同步更新主档业主' };
+  }
   return { period, scope: 'all', workbookId: 'same-file', capturedAt: null, scannedStock: 2, scannedFuture: 0,
     skippedMissingCount: 0, candidates: [row('GradeA'), b] };
 }
@@ -79,7 +83,9 @@ describe('Excel 跨分类导入', () => {
       original.candidates.push({ ...original.candidates[1], id: 'other', key: 'stock:other', name: '未选乙楼' });
     }
     const receipt = { regular_count: 1, future_count: 0, submitted_at: '2026-12-01T00:00:00Z' };
-    analyze.mockResolvedValueOnce(original).mockResolvedValue(action === '刷新并重新分析' ? analysis(200) : original);
+    const fresh = analysis(200);
+    if (action === '重新打开同一文件') fresh.candidates.push(original.candidates[2]);
+    analyze.mockResolvedValueOnce(original).mockResolvedValue(action === '直接重试' ? original : fresh);
     send.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error('主档面积已变化')).mockResolvedValue(receipt);
     const open = () => {
       render(<QuarterlyImportControl openPeriod={period} actorId="admin" onCommitted={refreshed} />);
@@ -114,7 +120,8 @@ describe('Excel 跨分类导入', () => {
     expect(requests.map(r => r.p_tab)).toEqual(['GradeA', 'GradeB', 'GradeB']);
     expect(requests[2].p_regular_rows).toMatchObject([{ building_id: 'GradeB' }]);
     expect(requests[2].p_regular_rows[0]).not.toHaveProperty('owner');
-    expect(requests[2].p_regular_rows[0].vacancy_rate).toBe(action === '刷新并重新分析' ? 5 : 10);
+    expect(requests[2].p_regular_rows[0]).not.toHaveProperty('master_expected');
+    expect(requests[2].p_regular_rows[0].vacancy_rate).toBe(action === '直接重试' ? 10 : 5);
     expect(await screen.findByText('已导入更新 2 个项目的数据。')).toBeVisible();
   });
 });

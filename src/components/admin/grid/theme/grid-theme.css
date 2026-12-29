@@ -9,6 +9,56 @@
   background: var(--cd-color-surface);
 }
 
+/* On short screens keep all commands reachable, including a long add form. */
+.grid-workspace-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.grid-workspace-body > :not(.grid-panel-container) {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.grid-workspace-body .grid-table-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.grid-workspace-body .grid-panel-container {
+  min-height: 210px;
+}
+.grid-workspace-body .grid-add-form {
+  overflow-y: auto;
+  max-height: min(52dvh, 520px);
+  overscroll-behavior: contain;
+}
+.grid-add-form > div > div:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--cd-color-surface-alt);
+  padding-block: 6px;
+  z-index: 1;
+}
+.grid-add-form [aria-invalid="true"] { scroll-margin-top: 72px; }
+.admin-grid-workspace .ag-cell.ag-right-aligned-cell {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.admin-grid-workspace .ag-right-aligned-cell .tabular-nums {
+  padding-inline-end: 0;
+}
+.admin-grid-workspace .ag-header-cell {
+  padding-inline: 10px;
+}
+.admin-grid-workspace .ag-cell[col-id="__actions"] .grid-action-btn {
+  padding-inline: 5px;
+}
+.admin-grid-workspace .ag-cell[col-id="__actions"] > .ag-cell-wrapper {
+  justify-content: center;
+  align-items: center;
+}
+.admin-grid-workspace .ag-cell[col-id="__actions"] .ag-cell-value {
+  height: 100%;
+}
+
 /* 列分隔线 */
 .ag-root-wrapper .ag-cell {
   border-right: 1px solid rgb(243 244 246);
@@ -66,20 +116,22 @@
 }
 .grid-action-btn:active { background: var(--cd-color-surface-alt); }
 .grid-action-btn-primary {
-  border-color: #003e7e;
-  color: #003e7e;
-  background: rgb(239 246 255);
+  border-color: var(--cd-color-border);
+  color: var(--cd-color-brand);
+  background: var(--cd-color-brand-soft);
 }
 .grid-action-btn-primary:hover {
   background: rgb(219 234 254);
 }
 .grid-action-btn-danger {
-  border-color: rgb(239 68 68);
-  color: rgb(239 68 68);
-  background: rgb(254 242 242);
+  color: var(--cd-color-danger);
+  border-color: transparent;
+  background: transparent;
 }
 .grid-action-btn-danger:hover {
-  background: rgb(254 226 226);
+  color: var(--cd-color-danger);
+  border-color: currentColor;
+  background: var(--cd-color-danger-soft, #fef2f2);
 }
 .grid-action-btn:disabled {
   opacity: 0.5;
@@ -144,6 +196,22 @@
 .grid-record-input[aria-invalid="true"] { border-color: var(--cd-color-danger); }
 .grid-record-select input, .grid-record-select [role="option"] { min-height: 44px; font-size: 16px; }
 @media (max-width: 639px) {
+  .grid-workspace-body > [aria-busy] {
+    overflow: visible;
+    flex: none;
+    border: 1px solid var(--cd-color-border);
+    border-radius: var(--cd-radius-lg);
+    background: var(--cd-color-surface);
+  }
+  .grid-workspace-body .grid-stats-bar > .w-px { display: none; }
+  .grid-workspace-body .grid-stats-bar {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .grid-workspace-body .grid-stats-bar > div { flex-wrap: wrap; }
+  .grid-workspace-body .grid-stats-bar button { min-width: 44px; }
+  .grid-workspace-body .grid-action-btn { white-space: normal; overflow-wrap: anywhere; }
+  .grid-workspace-body dl dd { margin-inline-start: auto; text-align: right; font-variant-numeric: tabular-nums; }
   .admin-grid-workspace .grid-action-btn { min-height: 44px; min-width: 44px; font-size: 13px; }
   .admin-grid-workspace .grid-table-actions { width: 100%; flex-wrap: wrap; margin-left: 0; }
   .admin-grid-workspace .grid-table-actions > button { min-height: 44px; }

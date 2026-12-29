@@ -1,7 +1,7 @@
 import { withAuditOutcome } from '@/src/lib/audit/routeOutcome';
 import { configClient } from '@/src/lib/system-config/service';
 import { bookingReceipt, revokeReceipt, shareManagementMutation, shareManagementSnapshot } from '@/src/lib/pitch-v2/share-management';
-import { IMPERSONATION_REQUEST_HEADER } from '@/src/services/impersonationHeaders';
+import { hasImpersonationHeaders } from '@/src/services/impersonationHeaders';
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store', Vary: 'Authorization' } });
@@ -21,7 +21,7 @@ function unavailable() {
 }
 
 function identity(request: Request) {
-  if (request.headers.has(IMPERSONATION_REQUEST_HEADER)) return json({ error: '请切回本人账号管理分享与预约。' }, 403);
+  if (hasImpersonationHeaders(request.headers)) return json({ error: '请切回本人账号管理分享与预约。' }, 403);
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
   return token ?? json({ error: '请先登录。' }, 401);
 }

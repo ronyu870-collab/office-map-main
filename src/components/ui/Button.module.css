@@ -48,8 +48,9 @@
   .busy .spinner { animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   @media (max-width: 639px), (pointer: coarse) {
-    .button { min-height: 44px; }
-    .icon { min-width: 44px; }
+    .button { min-height: var(--cd-touch-size); min-width: var(--cd-touch-size); }
+    .sm, .md { height: auto; padding-block: 8px; overflow-wrap: anywhere; }
+    .icon { width: var(--cd-touch-size); height: var(--cd-touch-size); }
   }
   @media (prefers-reduced-motion: reduce) {
     .button:enabled:active { transform: none; }

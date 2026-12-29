@@ -95,11 +95,11 @@ describe('项目管理', () => {
     const { rerender } = render(<AdminSidebar active="operations" />);
     const toggle = screen.getByRole('button', { name: '高级维护（技术排查）' });
     const system = toggle.closest('section')!;
-    expect(within(system).queryByRole('button', { name: '项目管理' })).toBeNull();
+    expect(within(system).queryByRole('link', { name: '项目管理' })).toBeNull();
     await user.click(toggle);
-    const entry = within(system).getByRole('button', { name: '项目管理' });
+    const entry = within(system).getByRole('link', { name: '项目管理' });
     await user.click(entry);
-    expect(push).toHaveBeenCalledWith('/admin?section=pm');
+    expect(push).toHaveBeenCalledWith('/admin?section=pm', { scroll: false });
     rerender(<AdminSidebar active="pm" />);
     expect(entry).toHaveAttribute('aria-current', 'page');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');

@@ -1,3 +1,4 @@
+import { isImpersonationReadOnly } from '@/src/services/impersonationHeaders';
 import { observeBusinessReading } from '@/src/utils/businessReadingAudit';
 import { buildingReadingContext } from '@/src/utils/readingAuditContext';
 import { getBuildingMediaPilot,type PilotPhoto } from '@/src/lib/sales-materials/building-media-pilot';
@@ -88,7 +89,9 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     || !status || !caption || !retry || !images.length || images.length !== photos.length) return null;
 
   const context={...buildingReadingContext(buildingId)};
+  const readOnly = isImpersonationReadOnly;
   const observe=(observation:string,selected:number)=>{
+    if (readOnly()) return;
     const photo=photos[selected];
     observeBusinessReading('VIEW_BUILDING_PHOTO','map',{building_id:buildingId,target_table:'id' in photo?'building_photos':'building_sales_materials',target_id:'id' in photo?photo.id:getBuildingMediaPilot(buildingId)?.materialId,photo_id:'id' in photo?photo.id:photo.file,photo_index:selected,observation},context);
   };
@@ -137,7 +140,16 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   const remember = () => reading?.onChange({ open: !gallery.hidden, index });
   const showViewerAction = () => {
     const ready = loaded.has(index);
-    const externalUrl = externalPhotos.get(index);
+    const locked = readOnly();
+    const externalUrl = locked ? undefined : externalPhotos.get(index);
+    downloadButton.disabled = locked;
+    if (locked) {
+      downloadButton.setAttribute('aria-disabled', 'true');
+      downloadStatus.textContent = '模拟期间仅可查看，不能下载原图。';
+    } else if (!pendingDownload) {
+      downloadButton.removeAttribute('aria-disabled');
+      downloadStatus.textContent = '';
+    }
     downloadButton.hidden = !ready || Boolean(externalUrl);
     originalLink.hidden = !ready || !externalUrl;
     if (ready && externalUrl) originalLink.href = externalUrl;
@@ -220,7 +232,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
         const credit = resolvePhotoCredit(access);
         // Keep compact hyperlinked attribution visible for licensed photos; other photos show the caption alone.
         if (credit && credit.authorUrl && credit.licenseUrl) sources.set(selected, credit);
-        if (access.can_download === false) {
+        if (!readOnly() && access.can_download === false) {
           const originalUrl = publicPhotoUrl(access.url);
           if (originalUrl) externalPhotos.set(selected, originalUrl);
         }
@@ -301,6 +313,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     // Keep the map popup's layout and reuse the current image, caption and navigation in the top layer.
     gallery.style.minHeight = `${figure.offsetHeight}px`;
     viewerContent.insertBefore(figure, downloadStatus);
+    showViewerAction();
     viewer.showModal();observe('enlarged',index);
     viewer.scrollTop = 0;
   };
@@ -314,7 +327,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
   }, eventOptions);
   downloadButton.addEventListener('click', async event => {
     event.stopPropagation();
-    if (!viewer.open || downloadButton.hidden || pendingDownload || !loaded.has(index)) return;
+    if (readOnly() || !viewer.open || downloadButton.disabled || downloadButton.hidden || pendingDownload || !loaded.has(index)) return;
     const selected = index;
     const photo = photos[selected];
     const controller = new AbortController();
@@ -322,7 +335,7 @@ export function bindBuildingPhotoGallery(root: HTMLElement, buildingId: string, 
     downloadButton.setAttribute('aria-disabled', 'true');
     downloadLabel.textContent = '正在准备…';
     downloadStatus.textContent = '';
-    const isCurrent = () => pendingDownload === controller && root.isConnected && viewer.open && selected === index;
+    const isCurrent = () => !readOnly() && pendingDownload === controller && root.isConnected && viewer.open && selected === index;
     try {
       const url = 'id' in photo
         ? await import('../buildingPhotosClient').then(async ({ loadStoredBuildingPhoto }) =>

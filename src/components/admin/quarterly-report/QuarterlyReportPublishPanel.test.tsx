@@ -1,6 +1,7 @@
 import { formHarness } from '@/src/lib/drafts/__tests__/formHarness';
 import { formDraft } from '@/src/lib/drafts/registry';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { SWRConfig } from 'swr'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AdminOperatorContext } from '@/src/app/admin/adminOperatorEmail'
@@ -10,10 +11,15 @@ import { QuarterlyReportPublishPanel } from './QuarterlyReportPublishPanel'
 
 const mocks = vi.hoisted(() => ({
   authFetch: vi.fn(),
+  summary: vi.fn(),
   role: 'admin' as 'admin' | 'viewer',
 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
-vi.mock('../adminRequest', () => ({ authFetch: mocks.authFetch }))
+vi.mock('../adminRequest', () => ({
+  authFetch: (url: string, options?: RequestInit) => url.startsWith('/api/admin/quarterly-publish?')
+    ? mocks.summary(url) : mocks.authFetch(url, options),
+}))
+vi.mock('@/src/services/supabaseClient', () => ({ supabase: {} }))
 vi.mock('@/src/lib/system-config/client', async () => {
   const { permissionFixture } = await import('@/src/lib/permissions/testing')
   return { usePermissionContext: () => ({ ...permissionFixture(mocks.role), isImpersonating: false }) }
@@ -35,7 +41,8 @@ const generated: QuarterlyReportPublication = {
   publishedAt: null,
   visibility: 'draft',
 }
-const list: QuarterlyReportAdminPayload = {
+const list: QuarterlyReportAdminPayload & { drafts: QuarterlyReportPublication[] } = {
+  drafts: [],
   publications: [],
   availableQuarters: ['2027Q1', '2026Q4', '2026Q3'].map(quarterKey => ({ quarterKey, publishedAt })),
   staticEditions: [
@@ -58,14 +65,50 @@ function requestBody(method: string) {
   return body instanceof FormData ? body : JSON.parse(body)
 }
 
+function currentSummary(draft?: QuarterlyReportPublication, live?: QuarterlyReportPublication, stale = false) {
+  const version = (value?: QuarterlyReportPublication) => value ? {
+    updatedAt: value.updatedAt, visibility: value.visibility, sourceChanged: stale,
+    sourceKind: 'full_publish', sourceSnapshotId: 'current', sourceSnapshotAt: publishedAt,
+  } : null
+  return {
+    quarterKey: '2026Q4', lockedCount: 32, fullSnapshotId: 'current', fullPublishedAt: publishedAt, rolledBack: false, releaseUpdatedAt: live?.updatedAt ?? null,
+    live: version(live), draft: version(draft),
+  }
+}
 beforeEach(() => {
+  history.replaceState(null, '', '/admin?section=buildings-materials&tab=quarterly-reports')
+  mocks.summary.mockReset().mockImplementation(async (url: string) => {
+    const q = new URL(url, location.origin).searchParams
+    return { ...currentSummary(), quarterKey: q.get('year') + 'Q' + q.get('quarter') }
+  })
   mocks.role = 'admin'
   mocks.authFetch.mockReset()
   mocks.authFetch.mockResolvedValue(list)
 })
 
+it('keeps the report title focused when the unsaved draft indicator appears', async () => {
+  const user = userEvent.setup()
+  const draft = { ...generated, title: '季报' }
+  mocks.summary.mockResolvedValue(currentSummary(draft))
+  mocks.authFetch.mockResolvedValue({ ...list, drafts: [draft] })
+  mount()
+  const title = await screen.findByRole<HTMLInputElement>('textbox', { name: '标题' })
+  await waitFor(() => expect(title).toBeEnabled())
+  await user.click(title)
+  title.setSelectionRange(0, 0)
+  await user.keyboard('北')
+  expect(screen.getByText('有未保存的修改')).toBeVisible()
+  expect(title).toHaveFocus()
+  expect(title.selectionStart).toBe(1)
+  await user.keyboard('京')
+  expect(title).toHaveValue('北京季报')
+  expect(title).toHaveFocus()
+  expect([title.selectionStart, title.selectionEnd]).toEqual([2, 2])
+  expect(screen.getByRole('button', { name: '保存草稿' })).toBeEnabled()
+})
+
 it('opens the quarter from the publishing shortcut and saves editorial copy and an uploaded cover', async () => {
-  const updated = {
+  const updated: QuarterlyReportPublication = {
     ...generated,
     commentaryMarkdown: '## 关注企业续租',
     coverImageUrl: 'https://example.test/signed-cover',
@@ -74,12 +117,15 @@ it('opens the quarter from the publishing shortcut and saves editorial copy and 
     updatedAt: '2026-12-15T11:02:00Z',
   }
   mocks.authFetch.mockResolvedValueOnce(list)
-    .mockResolvedValueOnce({ publication: generated })
-    .mockResolvedValueOnce({ publication: updated })
+    .mockResolvedValueOnce({ draft: generated })
+    .mockResolvedValueOnce({ draft: updated })
+  mocks.summary.mockResolvedValueOnce(currentSummary()).mockResolvedValueOnce(currentSummary(generated))
+    .mockResolvedValueOnce(currentSummary(updated))
   mount()
 
   const generate = await screen.findByRole('button', { name: '生成季报草稿' })
   expect(screen.getByLabelText('报告季度')).toHaveValue('2026Q4')
+  await waitFor(() => expect(generate).toBeEnabled())
   fireEvent.click(generate)
   const commentary = await screen.findByLabelText('市场点评')
   await waitFor(() => expect(commentary).toBeEnabled())
@@ -89,10 +135,9 @@ it('opens the quarter from the publishing shortcut and saves editorial copy and 
   fireEvent.change(screen.getByLabelText('上传封面'), { target: { files: [image] } })
   expect(screen.getByRole('button', { name: '全员可见' })).toBeDisabled()
   expect(screen.queryByRole('link', { name: '预览季报' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: '保存内容' }))
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
 
-  expect(await screen.findByRole('link', { name: '预览季报' }))
-    .toHaveAttribute('href', '/quarterly-research/v2?edition=2026Q4&preview=1')
+  expect(await screen.findByRole('button', { name: '预览草稿' })).toBeEnabled()
   const body = requestBody('PATCH') as FormData
   expect(body.get('cover')).toEqual(image)
   expect(JSON.parse(String(body.get('payload')))).toMatchObject({
@@ -105,27 +150,86 @@ it('opens the quarter from the publishing shortcut and saves editorial copy and 
   expect(screen.getByRole('img', { name: '季报封面预览' })).toHaveAttribute('src', updated.coverImageUrl)
 })
 
-it('updates visibility using the current revision and takes the publication down without losing local edits', async () => {
-  let report = { ...generated }
-  mocks.authFetch.mockResolvedValueOnce({ ...list, publications: [report] }).mockImplementation(async (_url, init) => {
-    const { updatedAt, visibility } = JSON.parse(init.body)
-    expect(updatedAt).toBe(report.updatedAt)
-    report = { ...report, visibility, updatedAt: report.updatedAt + '0' }
-    return { publication: report }
+it('accepts legacy locked data without a full snapshot but blocks a rollback when returning to the tab', async () => {
+  const legacy = { ...currentSummary(), fullSnapshotId: null, fullPublishedAt: null }
+  mocks.summary.mockResolvedValueOnce(legacy).mockResolvedValue({ ...legacy, rolledBack: true })
+  mount()
+  expect(await screen.findByText('本季使用历史锁定数据，暂无整季快照。')).toBeVisible()
+  const generate = screen.getByRole('button', { name: '生成季报草稿' })
+  expect(generate).toBeEnabled()
+  fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }))
+  expect(await screen.findByText('已回滚')).toBeVisible()
+  expect(generate).toBeDisabled()
+})
+
+it('requires an exact draft preview, then a separate release or withdrawal confirmation preserving unsaved copy', async () => {
+  let live: QuarterlyReportPublication | undefined
+  mocks.summary.mockImplementation(async () => currentSummary(generated, live))
+  mocks.authFetch.mockResolvedValueOnce({ ...list, drafts: [generated] }).mockImplementation(async (url, init) => {
+    if (url.includes('?preview=')) {
+      expect(new URL(url, location.origin).searchParams.get('updatedAt')).toBe(generated.updatedAt)
+      return { updatedAt: generated.updatedAt, payload: {
+        edition: '2026Q4', title: generated.title, publication: generated, citySummary: { vacancyQoqReported: '2%' }, shortTitle: '2026 Q4',
+      } }
+    }
+    const { action, updatedAt, visibility, liveUpdatedAt } = JSON.parse(init.body)
+    expect(updatedAt).toBe(generated.updatedAt)
+    expect(liveUpdatedAt).toBe(live?.updatedAt ?? null)
+    live = action === 'withdraw' ? undefined : { ...generated, publishedAt, visibility, updatedAt: '2026-12-15T11:03:00Z' }
+    return { publication: live ?? null }
   })
   mount()
-  expect(await screen.findByRole('button', { name: '草稿' })).toHaveAttribute('aria-pressed', 'true')
-  for (const [label, visibility] of [['仅管理员', 'admin_only'], ['全员可见', 'all'], ['草稿', 'draft']]) {
-    if (visibility === 'draft') fireEvent.change(screen.getByLabelText('市场点评'), { target: { value: '修订点评' } })
-    const button = screen.getByRole('button', { name: label })
+  expect(await screen.findByRole('button', { name: '全员可见' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: '预览草稿' }))
+  const preview = await screen.findByRole('dialog', { name: /仅管理员预览/ }, { timeout: 5000 })
+  expect(within(preview).getByRole('heading', { name: generated.title })).toBeVisible()
+  fireEvent.click(within(preview).getByRole('button', { name: '已核对草稿' }))
+  for (const [label, visibility] of [['仅管理员', 'admin_only'], ['全员可见', 'all'], ['下架季报', 'draft']]) {
+    const withdrawal = visibility === 'draft'
+    if (withdrawal) fireEvent.change(screen.getByLabelText('市场点评'), { target: { value: '修订点评' } })
+    const button = await screen.findByRole('button', { name: label })
+    await waitFor(() => expect(button).toBeEnabled())
+    const before = mocks.authFetch.mock.calls.length
     fireEvent.click(button)
-    await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'))
-    expect(requestBody('PATCH')).toMatchObject({ quarterKey: '2026Q4', visibility })
+    const confirm = screen.getByRole('button', { name: withdrawal ? '确认下架' : '确认发布' })
+    expect(mocks.authFetch).toHaveBeenCalledTimes(before)
+    fireEvent.click(confirm)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(requestBody('POST')).toMatchObject({
+      quarterKey: '2026Q4', ...(withdrawal ? { action: 'withdraw' } : { action: 'publish', visibility }),
+    })
   }
-  expect(requestBody('PATCH')).not.toHaveProperty('commentaryMarkdown')
+  expect(requestBody('POST')).not.toHaveProperty('commentaryMarkdown')
   expect(screen.getByLabelText('市场点评')).toHaveValue('修订点评')
   expect(screen.getByRole('button', { name: '刷新季度数据' })).toBeEnabled()
-  expect(screen.getByText('季报已下架并转为草稿。')).toBeVisible()
+  expect(screen.getByText('已下架，草稿已保留。')).toBeVisible()
+})
+
+it('keeps a stale published copy visible during editing and blocks release after a map correction', async () => {
+  const live: QuarterlyReportPublication = { ...generated, title: '线上版', publishedAt, visibility: 'all' }
+  mocks.summary.mockResolvedValue({ ...currentSummary(generated, live, true), lastPatchAt: '2026-12-20T11:02:00Z' })
+  mocks.authFetch.mockResolvedValueOnce({ ...list, drafts: [generated], publications: [live] })
+  mount()
+  expect(await screen.findByText(/线上季报与地图来源不一致/)).toBeVisible()
+  expect(screen.getByText(/最新勘误.*19:02:00/)).toBeVisible()
+  const edit = screen.getByLabelText('市场点评')
+  fireEvent.change(edit, { target: { value: '保留草稿修改' } })
+  expect(screen.getByRole('button', { name: '全员可见' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '下架季报' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: '刷新季度数据' }))
+  fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
+  expect(edit).toHaveValue('保留草稿修改')
+  expect(mocks.authFetch).toHaveBeenCalledTimes(1)
+})
+
+it('preserves the selected quarter in history and never substitutes an unpublished historical quarter', async () => {
+  mount('2022Q3')
+  expect(await screen.findByLabelText('报告季度')).toHaveValue('2022Q3')
+  fireEvent.change(screen.getByLabelText('报告季度'), { target: { value: '2026Q4' } })
+  await waitFor(() => expect(location.search).toContain('quarter=2026Q4'))
+  history.replaceState(null, '', '/admin?section=buildings-materials&tab=quarterly-reports&quarter=2026Q3')
+  fireEvent(window, new PopStateEvent('popstate'))
+  expect(screen.getByLabelText('报告季度')).toHaveValue('2026Q3')
 })
 
 it('keeps older static reports read-only through the quarter shortcut and the archive', async () => {
@@ -143,16 +247,17 @@ it('keeps older static reports read-only through the quarter shortcut and the ar
 })
 
 it('keeps incomplete edits when the save is rejected and can save an external cover link on retry', async () => {
-  mocks.authFetch.mockResolvedValueOnce({ ...list, publications: [generated] })
+  mocks.summary.mockResolvedValue(currentSummary(generated))
+  mocks.authFetch.mockResolvedValueOnce({ ...list, drafts: [generated] })
     .mockRejectedValueOnce(new Error('保存未完成，请重试'))
-    .mockResolvedValueOnce({ publication: { ...generated, coverImageUrl: 'https://example.test/latest.jpg', coverKind: 'external', hasCover: true } })
+    .mockResolvedValueOnce({ draft: { ...generated, coverImageUrl: 'https://example.test/latest.jpg', coverKind: 'external', hasCover: true } })
   mount()
   fireEvent.change(await screen.findByLabelText('或填写图片链接'), { target: { value: 'https://example.test/latest.jpg' } })
-  fireEvent.click(screen.getByRole('button', { name: '保存内容' }))
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('保存未完成，请重试')
   expect(screen.getByLabelText('或填写图片链接')).toHaveValue('https://example.test/latest.jpg')
-  fireEvent.click(screen.getByRole('button', { name: '保存内容' }))
-  await screen.findByText('内容已保存。')
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText('已保存草稿。')
   expect(requestBody('PATCH')).toMatchObject({ coverImageUrl: 'https://example.test/latest.jpg' })
 })
 
@@ -170,7 +275,8 @@ it('编辑前不查草稿，按季度、报告和编辑位置恢复，找回范�
     const recovered = '上次编辑的标题'
     ws.seed(key('content'), { edits: { title: recovered }, coverChange: null, updatedAt: generated.updatedAt, originals: [] })
     ws.seed(key('visibility'), { visibility: 'all' })
-    mocks.authFetch.mockResolvedValue({ ...list, publications: [generated] })
+    mocks.summary.mockResolvedValue(currentSummary(generated))
+    mocks.authFetch.mockResolvedValue({ ...list, drafts: [generated] })
     mount()
     const button = await screen.findByText('继续编辑季报草稿')
     expect(ws.actions).toHaveLength(0)
@@ -180,7 +286,9 @@ it('编辑前不查草稿，按季度、报告和编辑位置恢复，找回范�
     fireEvent.click(screen.getByText('找回上次选择的范围'))
     fireEvent.click(await screen.findByRole('button', { name: '继续编辑' }))
     expect(await screen.findByText(/上次选择了“全员可见”，尚未确认/)).toBeVisible()
-    expect(screen.getByRole('button', { name: '草稿' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '全员可见' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '确认发布' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '确认下架' })).toBeNull()
     expect(mocks.authFetch.mock.calls.filter(([, options]) => !!options?.body)).toEqual([])
     expect(ws.actions.filter(a => a.action === 'archive')).toEqual([])
   } finally { ws.restore() }

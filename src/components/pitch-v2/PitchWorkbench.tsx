@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight, CheckCircle2, ChevronLeft, House } from 'lucide-react';
 import { ZodError } from 'zod';
-import type { PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
+import { isPublicationHandoff, type PitchHandoffNavigation } from '@/src/lib/pitch-shared/handoff-navigation';
 import { paginateCandidatePages } from '@/src/lib/pitch-v2/candidate-pages';
 import { canRegeneratePitchSlide, preserveEditedPages, retainsRegeneratedPitchSource, retryPropertyCleanup } from '@/src/lib/pitch-v2/regenerate';
 import { orderPitchRegeneration, runPitchDeckPages } from '@/src/lib/pitch-v2/per-slide-runner';
@@ -56,6 +56,7 @@ import { pitchHeaders, pitchPrepareRegeneration, pitchRefineStream, pitchRequest
 import styles from './workbench.module.css';
 
 const sensitiveNotice = '含敏感信息，已暂停保存。移除后可继续。';
+const loginRevokedNotice = '当前登录已更新，请重新登录后继续同步，草稿已保存在本机';
 const sessionOnlyStatus = '浏览器暂时无法保存，草稿仅保留在当前页面';
 function subscribeNetwork(notify: () => void) {
   window.addEventListener('online', notify);
@@ -161,6 +162,9 @@ function newDraft(handoff?: PitchHandoffNavigation | null, projectId?: string, l
     : source?.kind === 'stacking-plan' ? [source.buildingId] : undefined;
   const aiEvidence = source?.kind === 'ai-evidence' && !source.turnId ? source : undefined;
   const prompt = pitchHandoffPrompt(handoff, projectId, language);
+  if (isPublicationHandoff(handoff)) return { id: crypto.randomUUID(), title: '季报单图', prompt,
+    scenario: 'quarterly-brief', selectedScenario: 'quarterly-brief', pageCount: 1, mode: 'guided',
+    step: 'brief', handoff: handoff ?? undefined, projectId, language };
   return { id: crypto.randomUUID(), title: '未命名演示', scenario: pinnedBuildingIds?.length || aiEvidence || projectId || handoff ? 'site-selection' : pitchIntent(prompt).scenario, mode: 'guided', step: 'brief', prompt,
     pinnedBuildingIds, aiEvidence, handoff: handoff ?? undefined, projectId, language };
 }
@@ -409,7 +413,16 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
           openDraft(active, store.hasSessionOnlyDrafts() ? sessionOnlyStatus : '已自动保存', active.updatedAt);
         } else if (incoming) {
           let initial = entry.current;
-          if (handoff?.source.kind === 'ai-evidence' && handoff.source.turnId) {
+          if (isPublicationHandoff(handoff)) {
+            try {
+              const plan = pitchOutlinePlanSchema.parse(await pitchRequest('plan', { ...briefSource(initial), authoring: 'guided' }));
+              if (cancelled) return;
+              initial = { ...initial, plan, step: 'outline', title: plan.title, language: plan.language };
+            } catch {
+              if (cancelled) return;
+              setError('暂时无法读取季报单图，请确认权限后重试。');
+            }
+          } else if (handoff?.source.kind === 'ai-evidence' && handoff.source.turnId) {
             try {
               const preview = await pitchRequest<Pick<PitchDraftContent, 'prompt' | 'pinnedBuildingIds' | 'selectedScenario'>>(
                 'plan', { previewHandoff: handoff });
@@ -459,7 +472,7 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   useEffect(() => {
     if (!cloudStatus.pending.length) backoff.current = 0;
     if (!cloud || offline || syncing || !cloudStatus.pending.length || backoff.current >= 3
-      || cloudStatus.failure === 'expired' || cloudStatus.failure === 'denied') return;
+      || cloudStatus.failure === 'expired' || cloudStatus.failure === 'revoked' || cloudStatus.failure === 'denied') return;
     const timer = window.setTimeout(() => {
       backoff.current++;
       void syncDrafts().catch(() => undefined);
@@ -1054,11 +1067,13 @@ export function PitchWorkbench({ userId, canManage = false, handoff: incomingHan
   const pendingCloudNotice = offline ? '离线暂存本机，联网后自动同步'
     : syncing ? '正在同步云端草稿…'
     : cloudStatus.failure === 'expired' ? '登录已过期，重新登录后可继续同步'
+    : cloudStatus.failure === 'revoked' ? loginRevokedNotice
     : cloudStatus.failure === 'denied' ? '当前账号暂无云端草稿权限，内容已保存在本机'
     : cloudStatus.failure === 'timeout' ? '同步超时，已存本机，可重试'
     : '云端暂不可用，已存本机';
   const currentPending = cloudStatus.pending.includes(draft.id);
   const cloudNotice = store.hasSessionOnlyDrafts() ? sessionOnlyStatus
+    : cloudStatus.failure === 'revoked' ? loginRevokedNotice
     : cloudStatus.failure === 'denied' ? '当前账号暂无云端草稿权限'
     : cloudStatus.failure === 'expired' ? '登录已过期，重新登录后可继续同步'
     : linkUnavailable ? '暂时无法读取云端草稿。'

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setImpersonationTransition } from '@/src/services/impersonationHeaders';
 import { draftRequest } from '../api';
 import { draftIdentity } from '../identity';
 
 const { check } = vi.hoisted(() => ({ check: vi.fn() }));
 vi.mock('@/src/services/Auth', () => ({ getSessionFast: check }));
-vi.mock('@/src/services/impersonationHeaders', () => ({ getImpersonationTargetUserId: () => null }));
 const identity = draftIdentity(crypto.randomUUID(), 'update', 'quarter:2026-Q4');
 const user = { id: identity.owner_id };
 const account = { session: { user, access_token: 'mock' }, user };
@@ -15,7 +15,7 @@ beforeEach(() => {
   check.mockReset().mockResolvedValue(account);
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ draft: null }) }));
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { setImpersonationTransition(false); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it.each(['first', 'fetch', 'body', 'last'])('总时限覆盖 %s 阶段，无需等待下游配合取消', async where => {
   if (where === 'first') check.mockImplementationOnce(stuck);
@@ -54,4 +54,25 @@ it.each([401, 403, 409])('状态 %i 已知时不等待挂起的错误正文或�
   await vi.advanceTimersByTimeAsync(110);
   await denied;
   expect(check.mock.calls.length).toBe(1);
+});
+
+it('模拟切换中不读管理员草稿，也不提交本地队列', async () => {
+  setImpersonationTransition(true);
+  await expect(draftRequest('get', identity)).rejects.toMatchObject({ status: 403 });
+  await expect(draftRequest('save', identity)).rejects.toMatchObject({ status: 403 });
+  expect(check).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('读取响应中切换模拟时拒绝旧回执', async () => {
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    setImpersonationTransition(true);
+    return Response.json({ draft: null });
+  });
+  await expect(draftRequest('get', identity)).rejects.toMatchObject({ status: 403 });
+});
+
+it('同一账号重新登录也不接收上一个登录的草稿结果', async () => {
+  check.mockResolvedValueOnce({ ...account, sessionId: 'first' }).mockResolvedValueOnce({ ...account, sessionId: 'next' });
+  await expect(draftRequest('get', identity)).rejects.toMatchObject({ status: 401 });
 });

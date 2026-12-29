@@ -60,10 +60,18 @@ function JobRow({ job }: { job: TraceJob }) {
   </article>;
 }
 
-function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save: (value: object) => Promise<boolean | undefined> }) {
-  const [tags, setTags] = React.useState(entry.error_tags);
-  const [notes, setNotes] = React.useState(entry.review_notes ?? '');
-  const [status, setStatus] = React.useState<ReviewStatus>(entry.review_status);
+type ReviewDraft = Pick<Review, 'review_status' | 'error_tags' | 'review_notes' | 'reviewed_at'>;
+type ReviewUpdate = ReviewDraft & Pick<Review, 'id'>;
+
+function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save: (value: ReviewUpdate) => Promise<boolean> }) {
+  const [localEdit, setDraft] = React.useState<ReviewDraft | null>(null);
+  const current = localEdit ?? entry;
+  const tags = current.error_tags;
+  const stale = current.reviewed_at !== entry.reviewed_at;
+  const edit = (patch: Partial<ReviewDraft>) => setDraft({
+    error_tags: tags, review_notes: current.review_notes, review_status: current.review_status,
+    reviewed_at: current.reviewed_at, ...patch,
+  });
   const [open, setOpen] = React.useState(false);
   useDraftEntry('aiTrace', target => {
     if (target.draft_id !== formDraft('aiTrace', entry.id).draftId) return false;
@@ -72,25 +80,25 @@ function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save
   });
   const [pending, setPending] = React.useState(false);
   const [issue, setIssue] = React.useState('');
-  const value = { status, notes, tags, reviewedAt: entry.reviewed_at };
-  const dirty = status !== entry.review_status || notes !== (entry.review_notes ?? '') ||
-    JSON.stringify(tags) !== JSON.stringify(entry.error_tags);
+  const value = { status: current.review_status, notes: current.review_notes ?? '', tags, reviewedAt: current.reviewed_at };
+  const dirty = !!localEdit;
   const draft = useFormDraft({
     form: formDraft('aiTrace', entry.id), enabled: open || dirty, value, dirty,
     onRecover: item => {
       if (item.reviewedAt !== entry.reviewed_at || !reviewStatuses.includes(item.status)
         || !Array.isArray(item.tags) || !item.tags.every(tag => errorTags.some(value => value === tag))) throw Error('请核对复盘版本。');
-      setTags(item.tags); setStatus(item.status); setNotes(item.notes);
+      if (typeof item.notes !== 'string') throw Error('请核对复盘备注。');
+      edit({ error_tags: item.tags, review_status: item.status, review_notes: item.notes, reviewed_at: item.reviewedAt });
     },
   });
   async function submit() {
-    if (busy || pending) return;
+    if (busy || pending || stale || draft.offered || draft.busy) return;
     setPending(true);
     setIssue('');
     try {
       const revision = draft.cloud.identity ? await draft.prepare(value) : null;
-      const saved = await save({ id: entry.id, review_status: status, error_tags: tags, review_notes: notes, reviewed_at: entry.reviewed_at });
-      if (saved) await draft.complete(revision);
+      const saved = await save({ id: entry.id, review_status: current.review_status, error_tags: tags, review_notes: value.notes, reviewed_at: current.reviewed_at });
+      if (saved) { await draft.complete(revision); setDraft(null); }
     } catch { setIssue('请核对复盘及草稿状态后重试。'); }
     finally { setPending(false); }
   }
@@ -110,12 +118,15 @@ function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save
       <form onSubmit={event => { event.preventDefault(); void submit(); }}>
         <fieldset disabled={busy || pending}><legend>错因标签</legend>
           <div className={styles.tags}>{errorTags.map(tag => <button type="button" key={tag} aria-pressed={tags.includes(tag)}
-            onClick={() => setTags(tags.includes(tag) ? tags.filter(value => value !== tag) : [...tags, tag])}>{tag}</button>)}</div>
-          <label>复盘备注<textarea rows={3} maxLength={2000} value={notes} onChange={event => setNotes(event.target.value)} /></label>
+            onClick={() => edit({ error_tags: tags.includes(tag) ? tags.filter(value => value !== tag) : [...tags, tag] })}>{tag}</button>)}</div>
+          <label>复盘备注<textarea rows={3} maxLength={2000} value={current.review_notes ?? ''} onChange={event => edit({ review_notes: event.target.value })} /></label>
           <div className={styles.line}>
-            <select aria-label="复盘状态" value={status} onChange={event => setStatus(event.target.value as ReviewStatus)}>{labels}</select>
-            <button className={styles.save} type="submit">保存复盘</button>
+            <select aria-label="复盘状态" value={current.review_status} onChange={event => edit({ review_status: event.target.value as ReviewStatus })}>{labels}</select>
+            <button className={styles.save} disabled={stale || draft.offered || draft.busy} type="submit">保存复盘</button>
           </div>
+          {stale && <div role="alert">这条复盘已被更新，本页修改尚未保存。
+            <button type="button" onClick={() => setDraft(null)}>放弃本地修改并载入最新复盘</button>
+          </div>}
         </fieldset>
       </form>
     </details>
@@ -124,17 +135,21 @@ function ReviewEntry({ entry, busy, save }: { entry: Review; busy: boolean; save
   </article>;
 }
 
-function Pager({ page, size, total, move }: { page: number; size: number; total: number; move: (n: number) => void }) {
+function Pager({ page, size, total, move, busy }: { page: number; size: number; total: number; busy: boolean; move: (n: number) => void }) {
   if (!page && total <= size) return null;
   return <div className={styles.line}>
-    <button disabled={!page} onClick={() => move(page - 1)}>上一页</button>
+    <button disabled={busy || !page} onClick={() => move(page - 1)}>上一页</button>
     <span>第 {page+1} 页</span>
-    <button disabled={(page+1)*size >= total} onClick={() => move(page + 1)}>下一页</button>
+    <button disabled={busy || (page+1)*size >= total} onClick={() => move(page + 1)}>下一页</button>
   </div>;
 }
 
-export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: ManagementScope; revision?: number; actor?: string }) {
-  const [board, setBoard] = React.useState<TraceBoard>();
+export function AiTraceAndFeedbackPanel({ scope, revision, actor, actorName, onClearActor }: {
+  scope: ManagementScope; revision?: number; actor?: string; actorName?: string; onClearActor?: () => void;
+}) {
+  const [snapshot, setSnapshot] = React.useState<{ query: string; board: TraceBoard }>();
+  const [clearedActor, setClearedActor] = React.useState<string>();
+  const selectedActor = actor === clearedActor ? undefined : actor;
   const target = useDraftTarget();
   const [followDraft, setFollowDraft] = React.useState(true);
   const feedbackId = followDraft && target?.form === 'aiTrace' && /^[a-f\d-]{36}$/i.test(target.parts[0])
@@ -144,61 +159,91 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
   const [message, setMessage] = React.useState('');
   const [error, setError] = React.useState('');
   const active = React.useRef<AbortController | null>(null);
-  const load = React.useCallback(async (update?: object) => {
+  const writing = React.useRef(false);
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...filters, actor: selectedActor, feedback_id: feedbackId })) if (value) params.set(key, String(value));
+  const query = '?' + params;
+  const board = snapshot?.query === query ? snapshot.board : undefined;
+  const load = React.useCallback(async (update?: ReviewUpdate) => {
+    if (writing.current) return false;
     active.current?.abort();
+    writing.current = !!update;
     const controller = active.current = new AbortController();
     const { signal } = controller;
     setBusy(true);
     setMessage('');
     setError('');
-    let saved = false;
+    let saved: ReviewUpdate | null = null;
     try {
       if (update) {
-        await requestTraceReview(scope, signal, '', update);
-        saved = true;
+        const receipt = await requestTraceReview(scope, signal, '', update);
+        if (receipt?.id !== update.id || receipt.review_status !== update.review_status || !receipt.reviewed_at) {
+          throw new ManagementError('unavailable');
+        }
+        saved = { ...update, reviewed_at: receipt.reviewed_at, review_notes: update.review_notes?.trim() || null };
         setMessage('复盘已保存。');
       }
-      const query = new URLSearchParams();
-      for (const [key, value] of Object.entries({ ...filters, actor, feedback_id: feedbackId })) if (value) query.set(key, String(value));
-      const result = await requestTraceReview(scope, signal, '?' + query, undefined);
+      const result = await requestTraceReview(scope, signal, query, undefined);
       if (!signal.aborted) {
-        setBoard(result);
+        setSnapshot({ query, board: result });
         if (filters.feedback_page && !result.feedback.length || filters.job_page && !result.jobs.length) {
           setFilters(old => ({ ...old, ...(!result.feedback.length && { feedback_page: 0 }),
             ...(!result.jobs.length && { job_page: 0 }) }));
         }
       }
     } catch (cause) {
-      if (signal.aborted) return saved;
+      if (signal.aborted) return false;
       const denied = cause instanceof ManagementError && cause.reason === 'denied';
-      if (!update || saved || denied) setBoard(undefined);
-      setError(denied ? '请使用管理员本人账号。' : saved ? '复盘已保存，清单刷新失败。'
-        : cause instanceof ManagementError && cause.reason === 'conflict' ? '反馈已变更或撤回，请核对后再复盘。'
+      if (denied) setSnapshot(undefined);
+      else if (saved) {
+        // If only the follow-up read failed, retain the confirmed text and the new concurrency token.
+        const confirmed = saved;
+        setSnapshot(previous => previous?.query === query ? { query, board: {
+          ...previous.board, feedback: previous.board.feedback.map(entry => entry.id === confirmed.id
+            ? { ...entry, ...confirmed, reviewed_by_name: null } : entry),
+        } } : previous);
+      }
+      setError(denied ? '请使用管理员本人账号。' : saved ? '复盘已保存，清单刷新失败，请刷新核对。'
+        : cause instanceof ManagementError && cause.reason === 'conflict' ? '反馈已变更，请刷新后再复盘。'
           : update ? '未能确认保存结果，请刷新核对。' : '读取失败，请稍后刷新。');
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (active.current === controller) {
+        writing.current = false;
+        if (!signal.aborted) setBusy(false);
+      }
     }
-    return saved;
-  }, [scope, filters, actor, feedbackId]);
+    return !!saved;
+  }, [scope, filters, query]);
   React.useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === 'hidden') {
-        active.current?.abort();
-        setBoard(undefined);
+        if (!writing.current) active.current?.abort();
       } else void load();
     };
     refresh();
     document.addEventListener('visibilitychange', refresh);
-    return () => { active.current?.abort(); document.removeEventListener('visibilitychange', refresh); };
+    return () => {
+      if (!writing.current) active.current?.abort();
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [load, revision]);
+  React.useEffect(() => () => active.current?.abort(), []);
 
   const summary = board?.summary;
   return <div className={styles.board} aria-busy={busy}>
     <div className={styles.line}>
       <h2>AI 全链路追踪</h2>
       <div className={styles.tools}>
+        {selectedActor && <>
+          <span>当前成员 · {actorName || selectedActor}</span>
+          <button type="button" disabled={busy} onClick={() => {
+            setClearedActor(selectedActor);
+            setFilters(old => ({ ...old, feedback_page: 0, run_page: 0, job_page: 0 }));
+            onClearActor?.();
+          }}>清除成员筛选</button>
+        </>}
         <select aria-label="追踪时段" disabled={busy} value={filters.days}
-          onChange={event => setFilters({ ...filters, days: event.target.value, run_page: 0, job_page: 0 })}>
+          onChange={event => setFilters({ ...filters, days: event.target.value, run_page: 0, job_page: 0, feedback_page: 0 })}>
           <option value="7">近 7 天</option><option value="30">近 30 天</option>
         </select>
         <button disabled={busy} onClick={() => void load()}>刷新看板</button>
@@ -221,12 +266,12 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
             <h2>整稿任务 · {board.job_total} 项</h2>
             {board.jobs.map(job => <JobRow key={job.actor_id + job.job_id} job={job} />)}
             {!board.jobs.length && <p>所选时段没有整稿任务。</p>}
-            <Pager page={filters.job_page} total={board.job_total} size={6} move={job_page => setFilters({ ...filters, job_page })} />
+            <Pager busy={busy} page={filters.job_page} total={board.job_total} size={6} move={job_page => setFilters({ ...filters, job_page })} />
           </section>
           <h2>逐次调用</h2>
           {board.runs.map(run => <TraceRow key={run.id} run={run} />)}
           {!board.runs.length && <p>所选时段没有调用记录。</p>}
-          <Pager page={filters.run_page} total={summary.total} size={6} move={run_page => setFilters({ ...filters, run_page })} />
+          <Pager busy={busy} page={filters.run_page} total={summary.total} size={6} move={run_page => setFilters({ ...filters, run_page })} />
         </div>
         <div>
           <h2>AI 回答差评复盘清单 · {board.feedback_total} 条</h2>
@@ -238,9 +283,9 @@ export function AiTraceAndFeedbackPanel({ scope, revision, actor }: { scope: Man
               onChange={event => { setFollowDraft(false); setFilters({ ...filters, tag: event.target.value, feedback_page: 0 }); }}>
               <option value="">全部错因</option>{errorTags.map(tag => <option key={tag}>{tag}</option>)}</select>
           </div>
-          {board.feedback.map(entry => <ReviewEntry key={entry.id + entry.reviewed_at} entry={entry} busy={busy} save={load} />)}
+          {board.feedback.map(entry => <ReviewEntry key={entry.id} entry={entry} busy={busy} save={load} />)}
           {!board.feedback.length && <p>没有符合条件的差评。</p>}
-          <Pager page={board.feedback_page ?? filters.feedback_page} total={board.feedback_total} size={5}
+          <Pager busy={busy} page={board.feedback_page ?? filters.feedback_page} total={board.feedback_total} size={5}
             move={feedback_page => { setFollowDraft(false); setFilters({ ...filters, feedback_page }); }} />
         </div>
       </div>

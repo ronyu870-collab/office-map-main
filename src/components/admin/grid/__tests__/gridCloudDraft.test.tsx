@@ -9,6 +9,7 @@ import type { GridRecord } from '../recordModel';
 const config: TableConfig = { table: 'records', label: '资料', cols: [
   { key: 'name', label: '名称', type: 'text' },
   { key: 'amount', label: '面积', type: 'number' },
+  { key: 'vacancy_rate', label: '空置率', type: 'number', suffix: '%' },
   { key: 'building_id', label: '楼宇', type: 'uuid', foreignKey: 'buildings' },
   { key: 'show', label: '展示', type: 'text', sourceKey: 'name' },
   { key: 'comment', label: '备注', type: 'text', readOnly: true },
@@ -95,4 +96,32 @@ it('桌面整行同时编辑两个字段和一个外键，刷新时按实际单�
   act(() => second.result.current.draft.recover());
   expect(second.result.current.values).toEqual({ name: '尚未保存', amount: '123.40', building_id: 'a' });
   expect(second.result.current.cells.building_id?.text).toBe('待选关联');
+});
+
+it('接续未回车的空置率时只换算一次，兼容旧版已按小数存储的草稿', async () => {
+  const initial = { vacancy_rate: 0.16 };
+  const first = open('edit', 'r2', initial);
+  const row = document.createElement('div');
+  row.className = 'ag-row';
+  row.setAttribute('row-id', 'r2');
+  row.innerHTML = '<div class="ag-cell" col-id="vacancy_rate"><input value="0.5"></div>';
+  const cell = gridInputCell(row.querySelector('input')!, config, 'r2')!;
+  act(() => first.result.current.setCell(cell));
+  await waitFor(() => expect(workspace.first()?.data.form).toMatchObject({
+    cells: { vacancy_rate: { text: '0.5', percent: true } },
+  }), { timeout: 4000 });
+  first.unmount();
+  const second = open('edit', 'r2', initial);
+  await waitFor(() => expect(second.result.current.draft.offered).toBe(true));
+  act(() => second.result.current.draft.recover());
+  expect(second.result.current.values.vacancy_rate).toBe(0.005);
+  second.unmount();
+  const previous = open('edit', 'r3', initial);
+  act(() => previous.result.current.setCell({ key: 'vacancy_rate', foreign: false, text: '0.16' }));
+  await waitFor(() => expect(workspace.saved().length).toBe(2), { timeout: 4000 });
+  previous.unmount();
+  const restored = open('edit', 'r3', initial);
+  await waitFor(() => expect(restored.result.current.draft.offered).toBe(true));
+  act(() => restored.result.current.draft.recover());
+  expect(Number(restored.result.current.values.vacancy_rate)).toBe(0.16);
 });

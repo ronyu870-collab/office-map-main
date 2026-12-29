@@ -14,6 +14,8 @@ import { ArrowLeft, ArrowUp, AtSign, Check, FileText, PanelLeft, Paperclip, Penc
 import Link from 'next/link';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useAppSession } from '@/src/components/SessionProvider';
+import { getImpersonationSessionId } from '@/src/services/impersonationHeaders';
+import type { HistoryScope } from './http';
 import { useImpersonation } from '@/src/contexts/ImpersonationContext';
 import { explainPermission } from '@/src/lib/permissions';
 import { usePermissionContext } from '@/src/lib/system-config/client';
@@ -77,12 +79,11 @@ export function ColliersAiWorkspace() {
     const roleLabel = getUserRoleLabel(session?.role);
     const check = explainPermission(permissions, 'ai_chat');
     if (check.allowed) {
-      return (
-        <WorkspaceState
-          title="模拟只读预览 · 已开通 Colliers AI"
-          description={`${targetDisplayName || '该用户'}（${roleLabel}）已具备 Colliers AI 使用权限。为保护个人对话与模型额度，模拟期间不读取历史记录、不可发起提问；退出模拟后可使用自己的账号访问。`}
-        />
-      );
+      const sessionId = getImpersonationSessionId();
+      if (!sessionId || !targetUserId || targetUserId !== effectiveId || status !== 'authenticated') {
+        return <WorkspaceState title="模拟只读预览" description="正在核对模拟身份，暂不读取会话。" />;
+      }
+      return <HistoryReader key={scope + sessionId} owner={targetUserId} sessionId={sessionId} />;
     }
     return (
       <WorkspaceState
@@ -92,6 +93,90 @@ export function ColliersAiWorkspace() {
     );
   }
   return <AccessGate key={scope} draftScope={draftScope} identity={identity} />;
+}
+
+// Never mount the normal chat, model discovery, composer, handoff or draft
+// recovery hooks for a simulated account. Changing scope unmounts both reads.
+function HistoryReader({ owner, sessionId }: HistoryScope) {
+  const [items, setItems] = useState<ConversationSummary[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  const [current, setCurrent] = useState<string>();
+  const [sidebar, setSidebar] = useState(true);
+  const [drawer, setDrawer] = useState(false);
+  const wide = useSyncExternalStore(subscribeWide, isWide, serverIsWide);
+  const drawerElement = useRef<HTMLDialogElement>(null);
+  const active = items.find(item => item.id === current);
+  useEffect(() => {
+    const controller = new AbortController();
+    const wanted = aiConversationId(new URLSearchParams(window.location.search).get('conversation'));
+    void fetchConversations(controller.signal, { owner, sessionId }).then(list => {
+      if (controller.signal.aborted) return;
+      setItems(list);
+      setCurrent(list.find(item => item.id === wanted)?.id ?? list[0]?.id);
+      setState('ready');
+    }).catch(() => { if (!controller.signal.aborted) setState('error'); });
+    return () => controller.abort();
+  }, [owner, sessionId, attempt]);
+  function retry() {
+    setState('loading');
+    setAttempt(value => value + 1);
+  }
+  const history = <ConversationList items={items} current={current} state={state} busy={null}
+    onOpen={id => { setCurrent(id); setDrawer(false); }} onRetry={retry}
+    onClose={() => wide ? setSidebar(false) : setDrawer(false)} />;
+  return <main className={styles.workspace}>
+    {wide && sidebar && <aside className={styles.sidebar} aria-label="会话历史">{history}</aside>}
+    {!wide && drawer && <HistoryDrawer dialogRef={drawerElement} onClose={() => setDrawer(false)}>{history}</HistoryDrawer>}
+    <div className={styles.workspaceBody}>
+      <header className={styles.header}>
+        {(!wide || !sidebar) && <div className={styles.brandGroup}>
+          <button type="button" className={styles.iconButton} aria-label="会话历史" aria-expanded={drawer}
+            onClick={() => wide ? setSidebar(true) : setDrawer(true)}><PanelLeft aria-hidden /></button>
+          <Brand />
+        </div>}
+        <h1 className={styles.threadTitle}>{active?.title || '会话历史'}</h1>
+        <div className={styles.headerActions}><Link className={styles.control} href="/" prefetch={false}>
+          <ArrowLeft aria-hidden />返回主页</Link></div>
+      </header>
+      <div className={styles.thread}>
+        {active ? <HistoryTranscript key={active.id} id={active.id} owner={owner} sessionId={sessionId} />
+          : <div className={styles.scroll}><div className={styles.reading} role="status">
+            {state === 'loading' ? '正在读取会话…' : state === 'ready' ? '这位员工暂无历史会话。'
+              : <button type="button" className={styles.control} onClick={retry}>会话读取失败，重新加载</button>}
+          </div></div>}
+        <div className={styles.footer}><p className={styles.historyNotice}>只读模拟 · 仅查看历史会话，不调用模型。</p></div>
+      </div>
+    </div>
+  </main>;
+}
+
+function HistoryTranscript({ id, owner, sessionId }: HistoryScope & { id: string }) {
+  const [messages, setMessages] = useState<UIMessage[]>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchConversationDetail(id, controller.signal, { owner, sessionId }).then(result => {
+      if (result.conversation.id !== id) throw new Error('INVALID_CONVERSATION');
+      if (!controller.signal.aborted) setMessages(result.messages);
+    }).catch(reason => { if (!controller.signal.aborted) setError(friendlyError(reason)); });
+    return () => controller.abort();
+  }, [id, owner, sessionId, attempt]);
+  useLayoutEffect(() => {
+    if (messages && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  }, [messages]);
+  return <div className={styles.scroll} ref={scroll}>
+    <div className={styles.reading + ' ' + styles.transcript}>
+      {error ? <div role="alert">{error} <button type="button" onClick={() => {
+        setError(''); setAttempt(value => value + 1);
+      }}>重新读取</button></div> : !messages ? <p role="status">正在读取会话…</p>
+        : !messages.length ? <p className={styles.muted}>会话中暂无已保存的消息。</p>
+          : messages.map(message => <MessageContent key={message.id} readOnly message={message} conversationId={id}
+            streaming={false} onAccessError={() => false} revokedDocuments={new Set()} revokeDocument={() => {}} />)}
+    </div>
+  </div>;
 }
 
 function AccessGate({ draftScope, identity }: { draftScope: string | null; identity: HandoffIdentity | null }) {
@@ -1137,8 +1222,8 @@ function Brand() {
 
 function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete, onRename, onRetry, onClose, closeRef }: {
   items: ConversationSummary[]; current?: string; state: 'loading' | 'ready' | 'error'; busy: WorkspaceOperation | null;
-  onNew: () => void; onOpen: (id: string) => void; onDelete: (id: string) => void; onRetry: () => void; onClose: () => void;
-  onRename: (id: string, title: string) => Promise<boolean>;
+  onNew?: () => void; onOpen: (id: string) => void; onDelete?: (id: string) => void; onRetry: () => void; onClose: () => void;
+  onRename?: (id: string, title: string) => Promise<boolean>;
   closeRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const [search, setSearch] = useState('');
@@ -1183,7 +1268,7 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
         <button type="button" ref={closeRef} className={styles.iconButton} aria-label="关闭会话历史" title="收起会话历史"
           disabled={busy === 'rename'} onClick={onClose}><PanelLeft aria-hidden /></button>
       </div>
-      <button type="button" className={styles.newChat} disabled={!!busy} onClick={onNew}><Plus aria-hidden />新建对话</button>
+      {onNew && <button type="button" className={styles.newChat} disabled={!!busy} onClick={onNew}><Plus aria-hidden />新建对话</button>}
       <div className={styles.historySearch}>
         <Search aria-hidden />
         <input ref={searchInput} type="search" aria-label="搜索历史会话" placeholder="搜索历史会话"
@@ -1206,7 +1291,7 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
                 <div className={styles.historyRow} hidden={isEditing} data-current={isCurrent || undefined} data-confirm={confirm === item.id || undefined}>
                   <button type="button" className={styles.openChat} title={label} aria-current={isCurrent ? 'true' : undefined}
                     disabled={!!busy || state === 'loading'} onClick={() => onOpen(item.id)}><span>{label}</span></button>
-                  <div className={styles.historyActions}>
+                  {onRename && onDelete && <div className={styles.historyActions}>
                     <button type="button" className={styles.iconButton} aria-label={`重命名 ${label} 的会话`} title="重命名"
                       disabled={!!busy || state === 'loading'} onClick={event => {
                         renameTrigger.current = event.currentTarget;
@@ -1218,11 +1303,11 @@ function ConversationList({ items, current, state, busy, onNew, onOpen, onDelete
                         confirmTrigger.current = event.currentTarget;
                         setConfirm(confirm === item.id ? null : item.id);
                       }}><Trash2 aria-hidden /></button>
-                  </div>
+                  </div>}
                 </div>
-                {isEditing && <ConversationTitleEditor id={item.id} title={label} busy={!!busy}
+                {onRename && isEditing && <ConversationTitleEditor id={item.id} title={label} busy={!!busy}
                   onSave={title => onRename(item.id, title)} onClose={closeRename} />}
-                {confirm === item.id && <div className={styles.confirm}>
+                {onDelete && confirm === item.id && <div className={styles.confirm}>
                   <p>删除后无法恢复。</p>
                   <div className={styles.actions}>
                     <button type="button" disabled={!!busy} onClick={() => {

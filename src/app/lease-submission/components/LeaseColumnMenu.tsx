@@ -28,7 +28,7 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
   const menuRef = React.useRef<HTMLDivElement>(null);
   const [draft, setDraft] = React.useState<LeaseColumnFilter>({});
   const [optionSearch, setOptionSearch] = React.useState('');
-  const [position, setPosition] = React.useState({ top: 0, left: 0, maxHeight: 640, width: 360, transform: 'none' });
+  const [position, setPosition] = React.useState({ top: 0, left: 0, maxHeight: 640, width: 268, transform: 'none' });
   const dialogId = React.useId();
   const active = isLeaseFilterActive(filter);
   const sorted = sort?.key === columnKey;
@@ -48,7 +48,7 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
       const top = (viewport?.offsetTop ?? 0) + 8;
       const space = (viewport?.height ?? window.innerHeight) - 16;
       const right = edge + (viewport?.width ?? window.innerWidth) - 16;
-      const width = Math.min(360, right - edge);
+      const width = Math.min(268, right - edge);
       const below = top + space - rect.bottom - 4;
       const above = rect.top - top - 4;
       // Leave room for a usable list even when the trigger is mid-screen.
@@ -94,8 +94,7 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
     close();
   };
   const chooseSort = (direction: 'asc' | 'desc') => {
-    onSort({ key: columnKey, direction });
-    close();
+    onSort(sorted && sort.direction === direction ? null : { key: columnKey, direction });
   };
   const toggleValue = (value: string) => {
     setDraft((previous) => {
@@ -126,9 +125,15 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
         className={`flex min-w-0 items-center gap-1 rounded max-sm:min-h-11 pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#003e7e]/40 ${variant === 'toolbar' ? 'border px-2 py-1 text-xs' : 'w-full py-0.5 text-left text-xs font-semibold lg:gap-0.5'} ${active || sorted ? 'border-[#003e7e] bg-blue-50 text-[#003e7e]' : 'border-zinc-200 text-zinc-500 hover:bg-zinc-100'}`}
       >
         <span className={variant === 'header' ? 'truncate lg:text-balance lg:whitespace-normal lg:[overflow-wrap:anywhere]' : 'truncate'}>{label}</span>
-        {sorted
-          ? sort.direction === 'asc' ? <ArrowUp size={11} className="shrink-0" /> : <ArrowDown size={11} className="shrink-0" />
-          : active ? <Filter size={11} className="shrink-0" /> : <ChevronDown size={11} className="shrink-0" />}
+        {(active || sorted) && (
+          <span className="flex shrink-0 flex-col items-center">
+            {active && <Filter strokeWidth={1.75} size={12} />}
+            {sorted && (sort.direction === 'asc'
+              ? <ArrowUp strokeWidth={1.75} size={13} />
+              : <ArrowDown strokeWidth={1.75} size={13} />)}
+          </span>
+        )}
+        {!sorted && !active && <ChevronDown strokeWidth={1.75} size={12} className="shrink-0" />}
       </button>
       {open && createPortal(
         <div
@@ -155,17 +160,17 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
         >
           <header className={styles.header}>
             <h3>{label}</h3>
-            <button type="button" onClick={close} aria-label="关闭筛选菜单"><X size={17} /></button>
+            <button type="button" onClick={close} aria-label="关闭筛选菜单"><X strokeWidth={1.75} size={14} /></button>
           </header>
           <div className={styles.body}>
             <div className={styles.sort} role="group" aria-label="排序">
-              <button type="button" onClick={() => chooseSort('asc')} aria-pressed={sorted && sort.direction === 'asc'}><ArrowUp size={15} />{type === 'period' ? '从远到近' : type === 'number' || columnKey === 'year' ? '从小到大' : '升序'}</button>
-              <button type="button" onClick={() => chooseSort('desc')} aria-pressed={sorted && sort.direction === 'desc'}><ArrowDown size={15} />{type === 'period' ? '从近到远' : type === 'number' || columnKey === 'year' ? '从大到小' : '降序'}</button>
+              <button type="button" onClick={() => chooseSort('asc')} aria-pressed={sorted && sort.direction === 'asc'}><ArrowUp strokeWidth={1.75} size={13} />{type === 'period' ? '从远到近' : type === 'number' || columnKey === 'year' ? '从小到大' : '升序'}</button>
+              <button type="button" onClick={() => chooseSort('desc')} aria-pressed={sorted && sort.direction === 'desc'}><ArrowDown strokeWidth={1.75} size={13} />{type === 'period' ? '从近到远' : type === 'number' || columnKey === 'year' ? '从大到小' : '降序'}</button>
             </div>
-            {sorted && <button type="button" onClick={() => { onSort(null); close(); }} className={styles.reset}>恢复默认顺序</button>}
+            {sorted && <button type="button" onClick={() => onSort(null)} className={styles.reset}>恢复默认顺序</button>}
             {type === 'number' ? (
               <div>
-                <p className="mb-2 text-slate-600">{columnKey === 'area' ? '面积范围（㎡）' : '租金范围（元/㎡/月）'}</p>
+                <p className="mb-1 text-slate-600">{columnKey === 'area' ? '面积范围（㎡）' : '租金范围（元/㎡/月）'}</p>
                 <div className={styles.range}>
                   <label>最小值<input type="number" min="0" step="any" aria-label={`${label}最小值`} value={draft.min ?? ''} onChange={(event) => setDraft({ ...draft, values: undefined, min: event.target.value })} className={inputClass} /></label>
                   <label>最大值<input type="number" min="0" step="any" aria-label={`${label}最大值`} value={draft.max ?? ''} onChange={(event) => setDraft({ ...draft, values: undefined, max: event.target.value })} className={inputClass} /></label>
@@ -177,7 +182,7 @@ export function LeaseColumnMenu({ columnKey, filter, sort, options, open, onOpen
                 {type === 'text' ? <label className={styles.keyword}>包含关键词<input aria-label={`${label}包含关键词`} value={draft.search ?? ''} onChange={(event) => setDraft({ ...draft, search: event.target.value })} className={inputClass} /></label> : null}
                 {type === 'period' ? <div className={styles.range}>{(['min', 'max'] as const).map((bound) => <label key={bound}>{bound === 'min' ? '起始季度' : '结束季度'}<select aria-label={bound === 'min' ? '起始季度' : '结束季度'} value={draft[bound] ?? ''} onChange={(event) => setDraft({ ...draft, [bound]: event.target.value })} className={inputClass}><option value="">不限</option>{options.filter((option) => option.value).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>)}</div> : null}
                 <div className={styles.search}>
-                  <Search size={16} aria-hidden="true" />
+                  <Search strokeWidth={1.75} size={14} aria-hidden="true" />
                   <input type="search" aria-label={`搜索${label}选项`} placeholder="搜索选项" value={optionSearch} onChange={(event) => setOptionSearch(event.target.value)} className={inputClass} />
                 </div>
                 <div className={styles.tools}>

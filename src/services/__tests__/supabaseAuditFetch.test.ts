@@ -24,36 +24,51 @@ async function capture(call: (auditedFetch: typeof fetch) => Promise<unknown>): 
 }
 
 describe('Supabase audit-aware fetch', () => {
-  it('forwards simulation context to the protected RPCs without losing the signed caller or double auditing', async () => {
-    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'demo' }));
+  it('blocks mutation RPCs at the transport and permits only reviewed reads with the authenticated binding', async () => {
+    sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'demo', sessionId: 'binding' }));
     try {
+      const transport = successfulFetch();
+      const fetcher = createAuditAwareFetch(transport);
+      const endpoint = 'https://example.supabase.co/rest/v1/rpc/';
       for (const rpc of ['assign_projects_v1', 'undo_project_assignment_batch_v1', 'project_assignment_snapshot_v1', 'set_current_submission_period_v2',
-        'lease_creation_receipt_v1', 'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1',
-        'submit_quarterly_batch_v2', 'read_quarterly_backfill_v1', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2',
-        'lease_expiry_review_save', 'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1']) {
-        const transport = successfulFetch();
-        const url = 'https://example.supabase.co/rest/v1/rpc/' + rpc;
-        await createAuditAwareFetch(transport)(url, { method: 'POST', headers: { authorization: 'Bearer synthetic' } });
-        const headers = new Headers(vi.mocked(transport).mock.calls[0][1]?.headers);
-        expect(headers.get('x-colliers-impersonate-user')).toBe('demo');
-        expect(headers.get('authorization')).toBe('Bearer synthetic');
-        expect(await capture(fetcher => fetcher(url, { method: 'POST' }))).toEqual([]);
+        'lease_creation_receipt_v1', 'submit_lease_transaction_draft_v1', 'submit_quarterly_admin_override_draft_v1',
+        'draft_save', 'draft_restart', 'draft_restore', 'feedback_submit_draft_once', 'bind_login_device_v1', 'unbind_login_device_v1',
+        'revise_lease_transaction_v1', 'void_lease_transaction_v1', 'restore_lease_transaction_v1', 'feedback_mark_read', 'feedback_open_thread',
+        'submit_quarterly_batch_v2', 'save_quarterly_backfill_drafts_v1', 'submit_quarterly_backfill_v1', 'submit_quarterly_backfill_v2',
+        'lease_expiry_review_save', 'publish_quarterly_metrics_v1', 'rollback_quarterly_publish_v1', 'patch_published_building_metric_v1', 'unknown']) {
+        for (const method of ['GET', 'POST']) {
+          expect((await fetcher(endpoint + rpc, { method })).status).toBe(403);
+        }
       }
+      expect(transport).not.toHaveBeenCalled();
+      const options = { method: 'POST', headers: { authorization: 'Bearer synthetic' } };
+      const url = endpoint + 'read_quarterly_backfill_v1';
+      expect((await fetcher(url, options)).status).toBe(204);
+      const headers = new Headers(vi.mocked(transport).mock.calls[0][1]?.headers);
+      expect(headers.get('x-colliers-impersonate-user')).toBe('demo');
+      expect(headers.get('x-colliers-impersonate-session')).toBe('binding');
+      expect(headers.get('authorization')).toBe('Bearer synthetic');
+      expect(await capture(send => send(url, options))).toEqual([]);
     } finally { sessionStorage.removeItem('__impersonation_state'); }
   });
 
-  it('forwards simulation on direct lease inserts but leaves read requests untouched', async () => {
+  it('blocks tables, attachments and account mutations, even while the saved projection is incomplete', async () => {
     sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'demo' }));
     try {
       const transport = successfulFetch();
       const fetcher = createAuditAwareFetch(transport);
-      const url = 'https://example.supabase.co/rest/v1/lease_transactions?select=id';
-      await fetcher(url, { method: 'POST', headers: { authorization: 'Bearer synthetic' } });
-      await fetcher(url, { method: 'GET' });
-      const [write, read] = vi.mocked(transport).mock.calls;
-      expect(new Headers(write[1]?.headers).get('x-colliers-impersonate-user')).toBe('demo');
-      expect(new Headers(write[1]?.headers).get('authorization')).toBe('Bearer synthetic');
-      expect(new Headers(read[1]?.headers).has('x-colliers-impersonate-user')).toBe(false);
+      const host = 'https://example.supabase.co';
+      for (const path of ['/rest/v1/lease_transactions?select=id', '/storage/v1/object/issue-images/x', '/auth/v1/user', '/auth/v1/logout']) {
+        for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) expect((await fetcher(host + path, { method })).status).toBe(403);
+      }
+      expect(transport).not.toHaveBeenCalled();
+      await fetcher(host + '/rest/v1/lease_transactions', { method: 'GET' });
+      const headers = new Headers(vi.mocked(transport).mock.calls[0][1]?.headers);
+      expect(headers.get('x-colliers-impersonate-user')).toBe('demo');
+      expect(headers.get('x-colliers-impersonate-session')).toBe('pending');
+      await fetcher(host + '/auth/v1/token?grant_type=refresh_token', { method: 'POST' });
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(new Headers(vi.mocked(transport).mock.calls[1][1]?.headers).has('x-colliers-impersonate-user')).toBe(false);
     } finally { sessionStorage.removeItem('__impersonation_state'); }
   });
 
@@ -173,9 +188,16 @@ it.each(['lease_transactions', 'rpc/submit_quarterly_batch_v2', 'rpc/submit_leas
     expect(vi.mocked(transport).mock.calls[0][1]).toBe(init);
     sessionStorage.setItem('__impersonation_state', JSON.stringify({ targetUserId: 'demo' }));
     try {
-      await send(input, init);
+      expect((await send(input, init)).status).toBe(403);
+      expect(transport).toHaveBeenCalledTimes(1);
+      // Only a reviewed read may be forwarded. Its replacement headers,
+      // cookie policy, signal and original Request must remain intact.
+      const read = new Request(new URL('rpc/read_quarterly_backfill_v1', input.url.split('/rest/v1/')[0] + '/rest/v1/'), {
+        method: 'POST', headers: input.headers,
+      });
+      await send(read, init);
       const [request, config] = vi.mocked(transport).mock.calls[1];
-      expect(request).toBe(input);
+      expect(request).toBe(read);
       expect(config?.credentials).toBe('include');
       expect(config?.signal).toBe(init.signal);
       const forwarded = new Headers(config?.headers);
@@ -185,7 +207,7 @@ it.each(['lease_transactions', 'rpc/submit_quarterly_batch_v2', 'rpc/submit_leas
       expect(forwarded.has('prefer')).toBe(false);
       expect(input.headers.has('x-old-scope')).toBe(true);
       expect(headers.has('x-colliers-impersonate-user')).toBe(false);
-      await send(input, {});
+      await send(read, {});
       expect(new Headers(vi.mocked(transport).mock.calls[2][1]?.headers).get('x-old-scope')).toBe('must-not-return');
     } finally { sessionStorage.removeItem('__impersonation_state'); }
   });
@@ -220,8 +242,36 @@ it.each(['过期缓存','a\r\nb','x'.repeat(500),{},17])(
       expect(vi.mocked(transport).mock.calls[0][1]).toBe(init);
       expect(vi.mocked(transport).mock.calls[1][1]).toBe(init);
       sessionStorage.setItem('__impersonation_state',JSON.stringify({targetUserId,targetEmail:'fixture'}));
-      await send('https://test.invalid/rest/v1/rpc/submit_quarterly_batch_v2',init);
+      const blocked = await send('https://test.invalid/rest/v1/rpc/submit_quarterly_batch_v2',init);
+      expect(blocked.status).toBe(403);
+      expect(transport).toHaveBeenCalledTimes(2);
+      await send('/rest/v1/buildings');
       const forwarded = vi.mocked(transport).mock.calls[2][1];
       expect(new Headers(forwarded?.headers).get('x-colliers-impersonate-user')).toBe('!');
     } finally { sessionStorage.removeItem('__impersonation_state'); }
   });
+
+it('keeps login device maintenance out of ordinary business reports even when the request fails', async () => {
+  const events: SupabaseMutationNotice[] = [];
+  const off = subscribeSupabaseMutations(event => events.push(event));
+  try {
+    const send = createAuditAwareFetch(async () => new Response(null, {status: 503}));
+    for (const name of ['bind_login_device_v1', 'unbind_login_device_v1']) {
+      const response = await send('/rest/v1/rpc/' + name, {method: 'POST'});
+      expect(response.status).toBe(503);
+    }
+    await settleAuditMicrotasks();
+    expect(events).toEqual([]);
+  } finally { off(); }
+});
+
+it('does not treat an unavailable store as an employee projection for a normal business submission', async () => {
+  const storage = vi.spyOn(window, 'sessionStorage', 'get').mockImplementation(() => { throw new DOMException('denied'); });
+  try {
+    const transport = successfulFetch();
+    const send = createAuditAwareFetch(transport);
+    const init = { method: 'POST', body: '{}' };
+    expect((await send('/rest/v1/rpc/submit_quarterly_batch_v2', init)).status).toBe(204);
+    expect(vi.mocked(transport).mock.calls[0][1]).toBe(init);
+  } finally { storage.mockRestore(); }
+});

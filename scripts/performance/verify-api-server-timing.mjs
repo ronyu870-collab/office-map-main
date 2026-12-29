@@ -4,13 +4,18 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DEFAULT_SYSTEM_CONFIG } from '../../src/lib/system-config/defaults.ts';
 import { parseServerTiming } from './server-timing.mjs';
 
 const require = createRequire(import.meta.url);
 const fixtureId = '11111111-1111-4111-8111-111111111111';
 const adminId = '22222222-2222-4222-8222-222222222222';
+const projectionId = '33333333-3333-4333-8333-333333333333';
+const impact = { period: { year: 2026, quarter: 4 }, assignments: [
+  { user_id: fixtureId, stock_assignment_count: 2, future_assignment_count: 1, review_version: 'a'.repeat(32) },
+] };
 const leaseCalls = [];
-const directoryCalls = { profiles: 0, authDirectory: 0, stock: 0, future: 0 };
+const directoryCalls = { profiles: 0, authDirectory: 0, impact: 0 };
 let releaseAssignments;
 const heldAssignments = new Promise(resolve => { releaseAssignments = resolve; });
 let lag = { auth: 160, database: 10 };
@@ -27,10 +32,24 @@ const fixture = createServer((req, res) => {
   if (pathname === '/auth/v1/user' && req.headers.authorization === 'Bearer synthetic-admin-access') {
     return respond(200, { id: adminId, email: 'admin@example.test', aud: 'authenticated' });
   }
+  const operator = req.headers.authorization === 'Bearer synthetic-admin-access';
+  const projected = operator && req.headers['x-colliers-impersonate-user'] === fixtureId &&
+    req.headers['x-colliers-impersonate-session'] === projectionId;
+  if (pathname === '/rest/v1/rpc/impersonation_target_v1') return respond(200, projected ? fixtureId : null);
+  if (pathname === '/rest/v1/rpc/unified_permission_context') {
+    const { role_ai_policy, module_flags } = DEFAULT_SYSTEM_CONFIG;
+    return respond(200, { active: true, role: operator && !projected ? 'admin' : 'viewer',
+      aiPaused: false, budgetExhausted: false, config: { role_ai_policy, module_flags } });
+  }
+  if (pathname === '/auth/v1/admin/users/' + fixtureId) return respond(200, { id: fixtureId, app_metadata: {} });
   if (pathname === '/rest/v1/user_roles') {
     const user = searchParams.get('user_id');
     if (searchParams.get('select') === 'role') return respond(200, [{ role: user === `eq.${adminId}` ? 'admin' : 'viewer' }]);
-    if (user) return respond(200, [{ user_id: fixtureId, role: 'viewer', email: 'fixture@example.test' }]);
+    if (user) {
+      const id = user === `eq.${adminId}` ? adminId : fixtureId;
+      return respond(200, [{ user_id: id, role: id === adminId ? 'admin' : 'viewer',
+        session_id: id, is_offboarded: false, email: 'fixture@example.test' }]);
+    }
     directoryCalls.profiles++;
     return respond(200, [{ user_id: fixtureId, role: 'viewer', email: 'profile@example.test' }]);
   }
@@ -38,16 +57,11 @@ const fixture = createServer((req, res) => {
     directoryCalls.authDirectory++;
     return respond(200, { users: [{ id: fixtureId, email: 'directory@example.test', banned_until: '2099-01-01T00:00:00Z' }], aud: 'authenticated' });
   }
-  if (pathname === '/rest/v1/building_assignments') {
-    directoryCalls.stock++;
-    return void heldAssignments.then(() => respond(200, [{ user_id: fixtureId }, { user_id: fixtureId }]));
-  }
-  if (pathname === '/rest/v1/future_supply_assignments') {
-    directoryCalls.future++;
-    return void heldAssignments.then(() => respond(200, [
-      { user_id: fixtureId, record_year: 2020, record_quarter: 4 },
-      { user_id: fixtureId, record_year: 2099, record_quarter: 1 },
-    ]));
+  if (pathname === '/rest/v1/rpc/admin_user_assignment_impact_v1') {
+    assert.equal(operator, true);
+    assert.equal(req.method, 'POST');
+    directoryCalls.impact++;
+    return void heldAssignments.then(() => respond(200, impact));
   }
   if (pathname === '/rest/v1/buildings') {
     queries++;
@@ -68,20 +82,21 @@ const fixture = createServer((req, res) => {
   }
   return respond(404, { error: 'unhandled fixture route' });
 });
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
+async function listen(server, port = 0) {
+  server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   return server.address().port;
 }
 
 let child;
 try {
-  const fixturePort = await listen(fixture);
+  // A production build may inline its public loopback origin.
+  const fixturePort = await listen(fixture, Number(process.env.PERF_FIXTURE_PORT ?? 0));
   const reservation = createServer();
   const nextPort = await listen(reservation);
   await new Promise(resolve => reservation.close(resolve));
   const env = { ...process.env, NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${fixturePort}`,
-    SUPABASE_SECRET_KEY: 'synthetic', PERF_ISOLATED_SERVER_TIMING: 'local' };
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'synthetic-public', SUPABASE_SECRET_KEY: 'synthetic', PERF_ISOLATED_SERVER_TIMING: 'local' };
   delete env.VERCEL;
   delete env.VERCEL_ENV;
   child = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', String(nextPort)],
@@ -130,16 +145,16 @@ try {
     assert.equal(denied.status, 401);
     const viewer = await getAdminView(view, { Authorization: 'Bearer synthetic-access' });
     assert.equal(viewer.status, 403);
-    const simulatedViewer = await getAdminView(view, { ...adminHeaders, 'x-colliers-impersonate-user': fixtureId });
+    const simulatedViewer = await getAdminView(view, { ...adminHeaders, 'x-colliers-impersonate-user': fixtureId, 'x-colliers-impersonate-session': projectionId });
     assert.equal(simulatedViewer.status, 403);
     assert.equal(simulatedViewer.headers.get('server-timing'), null);
   }
-  assert.deepEqual(directoryCalls, { profiles: 0, authDirectory: 0, stock: 0, future: 0 });
+  assert.deepEqual(directoryCalls, { profiles: 0, authDirectory: 0, impact: 0 });
   const countResponse = getAdminView('assignments', adminHeaders);
   // Observe failures even if the assertion about the independent directory fails first.
   void countResponse.catch(() => {});
-  for (let i = 0; i < 60 && (directoryCalls.stock === 0 || directoryCalls.future === 0); i++) await delay(50);
-  assert.deepEqual(directoryCalls, { profiles: 0, authDirectory: 0, stock: 1, future: 1 });
+  for (let i = 0; i < 60 && directoryCalls.impact === 0; i++) await delay(50);
+  assert.deepEqual(directoryCalls, { profiles: 0, authDirectory: 0, impact: 1 });
 
   const directory = await getAdminView('directory', adminHeaders);
   assert.equal(directory.status, 200, `directory did not return while assignments were held: ${output}`);
@@ -149,28 +164,29 @@ try {
   assert.deepEqual([users[0].email, users[0].role, users[0].disabled], ['directory@example.test', 'viewer', true]);
   assert.ok(!Object.hasOwn(users[0], 'stock_assignment_count'));
   assert.deepEqual(Object.keys(parseServerTiming(adminRoute, directory.headers.get('server-timing'))).sort(), ['auth', 'auth-directory', 'handler', 'json', 'profiles']);
-  assert.deepEqual(directoryCalls, { profiles: 1, authDirectory: 1, stock: 1, future: 1 });
+  assert.deepEqual(directoryCalls, { profiles: 1, authDirectory: 1, impact: 1 });
 
   releaseAssignments();
   const counts = await countResponse;
   assert.equal(counts.status, 200);
   assert.equal(counts.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await counts.json(), { assignments: [{ user_id: fixtureId, stock_assignment_count: 2, future_assignment_count: 1 }] });
-  assert.deepEqual(Object.keys(parseServerTiming(adminRoute, counts.headers.get('server-timing'))).sort(), ['auth', 'future-assignments', 'handler', 'json', 'stock-assignments']);
+  assert.deepEqual(await counts.json(), impact);
+  assert.deepEqual(Object.keys(parseServerTiming(adminRoute, counts.headers.get('server-timing'))).sort(), ['auth', 'database', 'handler', 'json']);
   const leaseRoute = '/api/lease-transactions/read';
   const viewerHeaders = { Authorization: 'Bearer synthetic-access' };
-  const impersonated = { ...adminHeaders, 'x-colliers-impersonate-user': fixtureId };
+  const impersonated = { ...adminHeaders, 'x-colliers-impersonate-user': fixtureId, 'x-colliers-impersonate-session': projectionId };
   const getLease = (query, headers) => fetch(`${origin}${leaseRoute}?${query}`, { headers, signal: AbortSignal.timeout(7000) });
   assert.equal((await getLease('count_only=1')).status, 401);
   assert.equal((await getLease('count_only=1&record_source=history', viewerHeaders)).status, 403);
   assert.equal((await getLease('count_only=1&record_source=history', impersonated)).status, 403);
+  assert.equal((await getLease('count_only=1&record_source=all', impersonated)).status, 403);
   assert.equal(leaseCalls.length, 0);
   const leaseFilters = 'company=Alpha&year_from=2020&area_max=100';
-  const rows = await getLease(`include_count=0&limit=50&offset=0&${leaseFilters}`, adminHeaders);
+  const rows = await getLease(`include_count=0&record_source=all&limit=50&offset=0&${leaseFilters}`, adminHeaders);
   assert.equal(rows.status, 200);
   assert.deepEqual(await rows.json(), { records: [{ read_id: 'synthetic-record', record_source: 'history' }], count: null, limit: 50, offset: 0,
     access: { canReadHistory: true, effectiveSource: 'all', effectiveRole: 'admin', impersonating: false } });
-  const total = await getLease(`count_only=1&${leaseFilters}`, adminHeaders);
+  const total = await getLease(`count_only=1&record_source=all&${leaseFilters}`, adminHeaders);
   assert.equal(total.status, 200);
   assert.equal(total.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await total.json(), { records: [], count: 73, limit: 30, offset: 0,
@@ -191,6 +207,11 @@ try {
   assert.equal(leaseCalls[1].select, 'read_id');
   assert.equal(leaseCalls[1].order, null);
   assert.equal(leaseCalls[3].building, `cs.{${fixtureId}}`);
+
+  const defaultAdminRead = await getLease('count_only=1', adminHeaders);
+  assert.equal(defaultAdminRead.status, 200);
+  assert.equal((await defaultAdminRead.json()).access.effectiveSource, 'live');
+  assert.equal(leaseCalls.at(-1).source, 'eq.live');
 
   console.log(JSON.stringify({ status: 'pass', environment: 'local production build with loopback Supabase fixture', observations,
     adminDirectory: { listBeforeAssignments: true, directoryCalls, deniedRoles: ['anonymous', 'viewer', 'simulated-viewer'] },

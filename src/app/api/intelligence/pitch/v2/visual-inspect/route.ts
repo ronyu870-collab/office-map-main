@@ -7,7 +7,7 @@ import { pitchDeckSchema } from '@/src/lib/pitch-v2/types';
 import { inspectPitchVisuals } from '@/src/lib/pitch-v2/visual-inspection';
 
 export const runtime = 'nodejs';
-export const maxDuration = 55;
+export const maxDuration = 60;
 
 const bodySchema = z.strictObject({ deck: pitchDeckSchema.refine(({ slides }) => slides.length <= 120) });
 const maxDeckBytes = 8 * 1024 * 1024;

@@ -77,12 +77,18 @@ export function createPasswordChangeFixture() {
       validSessions.clear();
       return new Response(null, { status: 204 });
     }
+    if (url.pathname === '/rest/v1/rpc/bind_login_device_v1') {
+      if ((await request.json()).p_phone !== phone) return json({ code: '42501' }, 403);
+      customSessionId = crypto.randomUUID();
+      return json(customSessionId);
+    }
+    if (url.pathname === '/rest/v1/rpc/unbind_login_device_v1') {
+      customSessionId = null;
+      return json(true);
+    }
     if (url.pathname === '/rest/v1/user_roles') {
       if (faults.profile) return json({ code: 'XX000', message: 'Synthetic profile unavailable' }, 500);
-      if (request.method === 'PATCH') {
-        customSessionId = (await request.json()).session_id;
-        return new Response(null, { status: 204 });
-      }
+      if (request.method === 'PATCH') return json({ code: '42501' }, 403);
       return json({ user_id: userId, email, role: 'editor', full_name: 'Fixture User', chinese_name: '测试用户', session_id: customSessionId, phone });
     }
     if(url.pathname==='/rest/v1/audit_operation_receipts'&&request.method==='POST'){

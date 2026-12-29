@@ -14,7 +14,7 @@ export async function verifyLeaseExpiryNavigation({ page, app, company }) {
   await page.waitForURL(app + '/lease-submission');
 }
 
-export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClient }) {
+export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
   assert.equal(new URL(app).hostname, '127.0.0.1');
   assert.ok([55792, 55892].includes(Number(db.connectionParameters.port)));
   const suffix = randomUUID().slice(0, 8);
@@ -46,7 +46,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     // only the insert/view and revision contracts used by the browser workflow.
     await db.query(await load('supabase/migrations/20261225091000_lease_manual_flags.sql'));
     if (!(await db.query("select 1 from information_schema.columns where table_schema='public' and table_name='lease_transactions' and column_name='lease_start_month'")).rowCount) {
-      const migration = await load('supabase/migrations/20261228021000_add_lease_start_month.sql');
+      const migration = await load('supabase/migrations/20261229021000_add_lease_start_month.sql');
       const end = migration.indexOf('create or replace view public.lease_transactions_read_v1');
       assert.ok(end > 0);
       await db.query(migration.slice(0, end) + `
@@ -67,14 +67,19 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId, dataClie
     await db.query("notify pgrst,'reload schema'");
     // NOTIFY requests an asynchronous schema refresh. SQL commit alone does not mean
     // PostgREST can serve a newly created table/column to the signed-in account yet.
-    assert.ok(dataClient, 'The real signed-in Data API client is required');
+    assert.equal(await page.evaluate(async () =>
+      (await window.F6ActualSubmission.getSupabaseClient().auth.getUser()).data.user?.id),
+    actorId, 'The Data API must use the current browser login');
     const deadline = Date.now() + 15000;
     for (;;) {
       fixtureReadinessAttempts++;
-      const responses = await Promise.all([
-        dataClient.from('buildings').select('id,tracking_scope').eq('id', buildingId),
-        dataClient.from('lease_transaction_drafts').select('user_id').limit(1),
-      ]);
+      const responses = await page.evaluate(({ buildingId }) => {
+        const dataClient = window.F6ActualSubmission.getSupabaseClient();
+        return Promise.all([
+          dataClient.from('buildings').select('id,tracking_scope').eq('id', buildingId),
+          dataClient.from('lease_transaction_drafts').select('user_id').limit(1),
+        ]);
+      }, { buildingId });
       schemaCacheMisses += responses.filter(response => ['PGRST200', 'PGRST204', 'PGRST205'].includes(response.error?.code)).length;
       for (const response of responses) if (response.error && !['PGRST200', 'PGRST204', 'PGRST205'].includes(response.error.code)) {
         throw new Error('Form fixture Data API access failed: ' + response.error.code);

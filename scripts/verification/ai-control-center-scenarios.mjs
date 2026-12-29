@@ -9,8 +9,14 @@ export async function verifyAiControlCenter({db,app,check,person}){
    assert.equal((await call(null,{action:'read'})).status,401);assert.equal((await call(ordinary,{action:'read'})).status,403);assert.equal((await call(operator,{action:'read'})).status,403);
    await db.query("insert into private.ai_management_grants(user_id,capabilities,valid_until,reason) values($1,$2,now()+interval '1 day','synthetic HTTP operator'),($3,$4,now()+interval '1 day','synthetic read-only operator')",[operator.id,caps,reader.id,['operations:read']]);
    assert.equal((await call(operator,{action:'read'})).status,200);
-   assert.equal((await call(operator,{action:'read'},{'x-colliers-impersonate-user':operator.id})).status,401);
-   assert.equal((await call(operator,{action:'read'},{'x-colliers-impersonate-user':reader.id})).status,401);
+   // Authenticated simulation requests are denied by the proxy before the
+   // management handler runs. A missing login still returns 401 above.
+   for (const target of [operator.id, reader.id]) {
+     const denied = await call(operator, {action:'read'}, {'x-colliers-impersonate-user':target});
+     assert.equal(denied.status, 403);
+     assert.deepEqual(Object.keys(denied.body), ['error']);
+     assert.ok(typeof denied.body.error === 'string' && denied.body.error.length > 0);
+   }
    const read=await call(reader,{action:'read'});assert.equal(read.status,200);
    assert.equal((await call(reader,{action:'emergency',expectedRevision:read.body.data.state.revision,paused:true,disabledProviders:[],disabledModels:[],reason:'must reject read-only operator'})).status,403);
    // The per-account grants action has been removed from the HTTP contract.

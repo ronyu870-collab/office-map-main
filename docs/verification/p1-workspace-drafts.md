@@ -27,7 +27,7 @@
 | `npm run audit:coverage` | 10 项契约检查通过，检查 40 条写入路由，保留 1 项明示豁免 |
 | `npm run lint` | 0 个错误、1,092 条警告。本次涉及文件由 27 条降至 24 条，未新增警告 |
 | `npm run build` | 编译和页面生成通过，76 / 76 页。类型由独立全量检查覆盖 |
-| PostgreSQL 17 与 Chrome | [工作区和审计验证](../../supabase/tests/workspace-audit/run.mjs) P1 阶段 17 组通过，最终迁移验证见[联合验收](p2-and-final-acceptance.md#本轮数据库和审计专项) |
+| PostgreSQL 17 与 Chrome | [工作区和审计验证](../../supabase/tests/workspace-audit/run.mjs) P1 阶段 17 组通过，最终迁移验证见[合并回归](2026-12-29-merged-acceptance.md#数据库和浏览器) |
 
 在与项目改动一致的隔离副本中使用锁文件依赖，未载入部署配置。Node.js 24.24.0、TypeScript 5.9.3、Next.js 16.2.12、Vitest 4.1.6、ESLint 9.39.4。`npm test` 在同一轮启用本机 Chrome 和一次性 PostgreSQL，包含客户阅读器、AI 路由及预约事务。逐项核对 `vitest list --filesOnly`，没有遗漏或重复计数。
 
@@ -45,7 +45,7 @@
 
 ## 发布与恢复边界
 
-最终按[完整顺序](p2-and-final-acceptance.md#迁移与发布顺序)在 254 份历史迁移上新增 8 份，共 262 份。第 6 份 [20261228015000_p1_workspace_editors.sql](../../supabase/migrations/20261228015000_p1_workspace_editors.sql)在首个短事务启用行级删除保护，再分批回填。第 7 份单独并发建索引，第 8 份为 `20261228020000_p2_workspace_editors.sql`。隔离库只连续执行新增的 8 份两遍，未重放完整历史库。已打开的旧网页应刷新，才能在截图操作中携带编辑时的版本。此次未连接生产数据库，未部署或推送。没有调用真实 AI、地图或远端对象存储服务，外部接口通过测试替身验证。
+最终按[完整顺序](../workspace-drafts.md#发布依赖和本地验证)在 265 份历史迁移上新增 9 份，共 274 份。第 6 份 [20261229015000_p1_workspace_editors.sql](../../supabase/migrations/20261229015000_p1_workspace_editors.sql)在首个短事务启用行级删除保护，再分批回填。第 7 份单独并发建索引，第 8 份为 `20261229020000_p2_workspace_editors.sql`。隔离库只连续执行新增的 8 份两遍，未重放完整历史库。已打开的旧网页应刷新，才能在截图操作中携带编辑时的版本。此次未连接生产数据库，未部署或推送。没有调用真实 AI、地图或远端对象存储服务，外部接口通过测试替身验证。
 
 文字和原件分别确认同步。跨设备恢复需要相应内容已经上传完成。私有草稿单件上限为 25 MiB，超限或格式不支持的业务文件仅保留在原设备。中断后按原编号核对回执和重试，不承诺从断点字节续传。AI 需求文件在本机检查通过前只保留检查中的状态，此时关闭须重新选文件。未完成同步前清除站点存储、浏览器配额不足或原设备丢失都会影响恢复。
 
@@ -215,7 +215,7 @@
 | 修改 | [`docs/workspace-drafts.md`](../../docs/workspace-drafts.md) |
 | 修改 | [`scripts/audit-coverage-policy.mjs`](../../scripts/audit-coverage-policy.mjs) |
 | 修改 | [`scripts/audit-coverage-policy.node-test.mjs`](../../scripts/audit-coverage-policy.node-test.mjs) |
-| 新增 | [`supabase/migrations/20261228015000_p1_workspace_editors.sql`](../../supabase/migrations/20261228015000_p1_workspace_editors.sql) |
+| 新增 | [`supabase/migrations/20261229015000_p1_workspace_editors.sql`](../../supabase/migrations/20261229015000_p1_workspace_editors.sql) |
 | 修改 | [`supabase/tests/workspace-audit/fixture.sql`](../../supabase/tests/workspace-audit/fixture.sql) |
 | 修改 | [`supabase/tests/workspace-audit/p0-browser.mjs`](../../supabase/tests/workspace-audit/p0-browser.mjs) |
 | 新增 | [`supabase/tests/workspace-audit/p1-browser.mjs`](../../supabase/tests/workspace-audit/p1-browser.mjs) |

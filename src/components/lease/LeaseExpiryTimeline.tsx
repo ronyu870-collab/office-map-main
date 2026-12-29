@@ -9,7 +9,7 @@ import { Download } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useLeaseExpiryAccess } from './useLeaseExpiryAccess';
 import { AppHeader, Button, LoadingState } from '@/src/components/ui';
-import type { AssignExpiry, ExpiryAssignee, ExpiryPage, ExpiryCandidate, SourceKind } from '@/src/lib/leaseExpiry/contracts';
+import { reviewStatusLabels, type AssignExpiry, type ExpiryAssignee, type ExpiryPage, type ExpiryCandidate, type SourceKind } from '@/src/lib/leaseExpiry/contracts';
 import { expiryBar, expiryLabel, expiryAxisMonths, expiryNeedsReview } from '@/src/lib/leaseExpiry/timeline';
 import { assignLeaseExpiries, LeaseReviewError } from '@/src/services/leaseExpiryApi';
 import { downloadLeaseExpiries, listLeaseExpiries } from '@/src/services/leaseExpiryTimelineApi';
@@ -19,23 +19,20 @@ type TimelineProps = { initialAssignee?: string; source?: SourceKind };
 
 export function LeaseExpiryTimeline({ initialAssignee = '', source = 'live' }: TimelineProps = {}) {
   const router = useRouter();
-  const { permitted, simulatedPreview, session, status } = useLeaseExpiryAccess();
+  const { permitted, readOnly, canEdit, session, status } = useLeaseExpiryAccess();
   React.useEffect(() => {
     if (status === 'unauthenticated') router.replace('/login');
   }, [router, status]);
 
   if (status === 'loading') return <LoadingState label="正在校验账号" rows={0} />;
   if (status !== 'authenticated' || !session) return null;
-  const accessMessage = !permitted
-    ? '当前账号无法查看租约到期记录，请核对权限或退出用户模拟。'
-    : simulatedPreview
-      ? '当前处于用户模拟只读预览：目标角色具备该入口权限，模拟态不拉取或修改真实租约到期线索。'
-      : null;
   return <div className={styles.workspace}>
     <header className={styles.header}><AppHeader title={source === 'history' ? '历史租约到期' : '租约到期'} homeHref="/lease-submission" homeLabel="返回租赁成交" /></header>
     <main className={styles.main}>
-      {accessMessage ? <p role="alert" className={styles.error}>{accessMessage}</p>
-        : <LeaseExpiryTimelinePanel key={session.user.id + ':' + source + ':' + initialAssignee} source={source} token={session.session.access_token} initialAssignee={initialAssignee} />}
+      {!permitted ? <p role="alert" className={styles.error}>当前账号无法查看租约到期记录，请核对权限。</p>
+        : <LeaseExpiryTimelinePanel key={[session.user.id, session.role, readOnly, source, initialAssignee].join(':')}
+            source={source} token={session.session.access_token} initialAssignee={initialAssignee}
+            readOnly={readOnly} canEdit={canEdit} />}
     </main>
   </div>;
 }
@@ -52,7 +49,9 @@ function errorMessage(reason: unknown, fallback: string) {
   return reason instanceof LeaseReviewError ? reason.message : fallback;
 }
 
-export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source = 'live' }: TimelineProps & { token: string }) {
+export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source = 'live', readOnly = false, canEdit = true }: TimelineProps & {
+  token: string; readOnly?: boolean; canEdit?: boolean;
+}) {
   const [page, setPage] = React.useState(1);
   const [assignedTo, setAssignedTo] = React.useState(initialAssignee);
   const [data, setData] = React.useState<{ assignedTo: string; result: ExpiryPage } | null>(null);
@@ -106,13 +105,14 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   const loading = settled?.assignedTo !== assignedTo || settled?.page !== page || settled?.reload !== reload;
   const error = loading ? '' : settled?.error;
   const visible = data?.assignedTo === assignedTo && data.result.page === page ? data.result : null;
+  const canAssign = !readOnly && canEdit && visible?.can_assign === true;
   const assignees = data?.result.assignees ?? [];
   const checked = visible?.items.filter(item => item.source_available && selected.includes(leadKey(item))) ?? [];
 
   const assignmentValue = { selected, openRow, batchOwner, rowOwner, bases };
   const protection = useFormDraft({
     form: formDraft('expiryAssign', source, assignedTo || 'all', page),
-    enabled: !!visible?.can_assign && editing,
+    enabled: canAssign && editing,
     value: assignmentValue, dirty: !!(selected.length || openRow),
     onRecover: value => {
       setSelected(value.selected); setOpenRow(value.openRow); setBatchOwner(value.batchOwner); setRowOwner(value.rowOwner);
@@ -137,7 +137,7 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   }
 
   async function assign(items: ExpiryCandidate[], assignee: string) {
-    if (disabled || !visible?.can_assign || !items.length) return;
+    if (disabled || !canAssign || !items.length) return;
     const references = items.map(assignmentRef);
     const signature = JSON.stringify([assignee, references]);
     const input: AssignExpiry = receipt.current?.signature === signature ? receipt.current.input : {
@@ -175,7 +175,7 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
   }
 
   async function exportLeads() {
-    if (!visible) return;
+    if (readOnly || !visible) return;
     setExporting(true);
     setActionError('');
     try {
@@ -208,19 +208,20 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
           {assignees.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
         </select>
       </label>
-      <Button variant="secondary" className={styles.export} disabled={!visible?.total || working}
+      <Button variant="secondary" className={styles.export} disabled={readOnly || !visible?.total || working}
+        title={readOnly ? '模拟期间不能导出或分派线索' : undefined}
         loading={exporting} loadingLabel="正在导出" onClick={exportLeads}>
-        <Download size={16} aria-hidden="true" />导出到期线索清单 Excel
+        <Download size={16} aria-hidden="true" />{readOnly ? '模拟期间不可导出' : '导出到期线索清单 Excel'}
       </Button>
     </div>
-    {visible?.can_assign && !editing && <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>继续分派草稿</Button>}
-    <FormDraftPanel draft={protection} />
-    {!!changed.length && <div role="alert">{changed.length} 条线索已更新或不在当前清单，请重新选择。
+    {canAssign && !editing && <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>继续分派草稿</Button>}
+    {canAssign && <FormDraftPanel draft={protection} />}
+    {canAssign && !!changed.length && <div role="alert">{changed.length} 条线索已更新或不在当前清单，请重新选择。
       <Button variant="secondary" onClick={() => {
         setSelected(ids => ids.filter(key => !changed.includes(key))); if (changed.includes(openRow)) setOpenRow('');
       }}>移除已变更线索</Button>
     </div>}
-    {visible?.can_assign && checked.length > 0 && <div className={styles.batch}>
+    {canAssign && checked.length > 0 && <div className={styles.batch}>
       <span>已选 {checked.length} 条线索</span>
       <AssignmentForm assignees={assignees} requiresHistory={checked.some(item => item.source_kind === 'history')}
         busy={disabled} value={batchOwner} setValue={setBatchOwner} label="批量跟进顾问" onSave={assignee => assign(checked, assignee)} />
@@ -242,7 +243,7 @@ export function LeaseExpiryTimelinePanel({ token, initialAssignee = '', source =
           {visible.items.map(item => {
             const key = leadKey(item);
             const bar = item.source_available ? expiryBar(item.proxy_start, item.proxy_end, visible.as_of, visible.window_end) : null;
-            const selectable = visible.can_assign && item.source_available;
+            const selectable = canAssign && item.source_available;
             const company = item.source.company || item.source.building || '到期线索';
             return <div className={styles.row} role="row" key={key}>
               <LeaseDetails item={item} selection={selectable ? <label className={styles.selection}>
@@ -312,7 +313,13 @@ function LeaseDetails({ item, selection }: { item: ExpiryCandidate; selection?: 
     </dl>
     <div className={styles.context}>
       <div><span className={styles.label}>行业</span><span>{recorded ? `${recorded}${details?.sub_industry?.trim() && details.sub_industry.trim() !== recorded ? ` / ${details.sub_industry.trim()}` : ''}` : '—'}</span></div>
+      {item.review && <div><span className={styles.label}>核实状态</span><span>{reviewStatusLabels[item.review.status]}</span></div>}
       <div><span className={styles.label}>子市场</span><span>{details?.sub_market?.trim() || '—'}</span></div>
     </div>
+    {(item.review?.notes || item.review?.evidence_reference) && <details>
+      <summary className="cursor-pointer text-[var(--cd-color-brand)]">查看核实记录</summary>
+      {item.review.notes && <p className="mt-2 whitespace-pre-wrap">备注　{item.review.notes}</p>}
+      {item.review.evidence_reference && <p className="mt-2 whitespace-pre-wrap">依据　{item.review.evidence_reference}</p>}
+    </details>}
   </div>;
 }

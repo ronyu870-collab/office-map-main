@@ -7,7 +7,7 @@ import { createAdminFeedback } from '../feedbackAdminApi';
 const api = vi.hoisted(() => ({
   current: vi.fn(), session: vi.fn(), upload: vi.fn(), download: vi.fn(), insert: vi.fn(), single: vi.fn(), rpc: vi.fn(),
 }));
-vi.mock('../impersonationHeaders', () => ({ getImpersonationTargetUserId: api.current }));
+vi.mock('../impersonationHeaders', () => ({ isImpersonationReadOnly: () => Boolean(api.current()) }));
 vi.mock('../supabaseClient', () => {
   const table = { insert: api.insert, select: () => table, eq: () => table, single: api.single };
   return { supabase: { auth: { getSession: api.session }, storage: { from: () => ({
@@ -59,4 +59,9 @@ it('反馈、补充说明和管理员事项遇到重复主键时读取原记录�
   expect(api.insert.mock.calls.every(([data]) => data.id === id)).toBe(true);
   api.single.mockResolvedValueOnce({ data: { ...record, content: '别人修改过' } });
   await expect(addFeedbackComment(issue, '补充', fields.images, fields.createdBy, draft)).rejects.toThrow('核对反馈记录');
+});
+
+it.each([false, null, undefined, {}, [true]])('反馈回复缺少明确回执时保留草稿 (%j)', async data => {
+  api.rpc.mockResolvedValueOnce({ data, error: null });
+  await expect(submitFeedbackTransition(draft, crypto.randomUUID(), '回复', [], 'resolved', false)).rejects.toThrow('核对反馈记录');
 });

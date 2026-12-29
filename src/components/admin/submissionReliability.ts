@@ -1,19 +1,29 @@
 import { configuredSubmissionPeriod } from '@/src/app/update/quarterlyPeriodStatus';
 
-export interface PageResult<T> { data: T[] | null; error: { message?: string } | null; }
+export interface PageResult<T> { count?: number | null; data: T[] | null; error: { message?: string } | null; }
 
-/** Continue to an empty page: server row caps can be smaller than our page size. */
+// Ask for the total once. Short pages alone cannot distinguish EOF from a server cap.
+export function pageCount(from: number) {
+  return from === 0 ? { count: 'exact' as const } : undefined;
+}
+
 export async function fetchAllSubmissionPages<T>(fetchPage: (from: number, to: number) => PromiseLike<PageResult<T>>, signal?: AbortSignal): Promise<T[]> {
   const rows: T[] = [];
+  let total: number | undefined;
   for (;;) {
     signal?.throwIfAborted();
     const result = await fetchPage(rows.length, rows.length + 499);
     signal?.throwIfAborted();
     if (result.error) throw new Error(result.error.message || '读取失败');
     if (!result.data) throw new Error('数据响应不完整');
-    if (result.data.length === 0) return rows;
+    if (rows.length === 0 && result.count != null) total = result.count;
+    if (result.data.length === 0) {
+      if (total !== undefined && rows.length < total) throw new Error('数据响应不完整');
+      return rows;
+    }
     if (rows.length + result.data.length > 100_000) throw new Error('结果超过安全读取上限，无法确认完整性；请缩小筛选范围');
     rows.push(...result.data);
+    if (rows.length === total) return rows;
   }
 }
 

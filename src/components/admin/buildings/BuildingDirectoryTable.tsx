@@ -154,7 +154,9 @@ export function BuildingDirectoryTable({
   }, [rows])
 
   if (viewMode === 'grouped') {
-    const allCollapsed = grouped.length > 0 && grouped.every(g => collapsedGroups[g.submarket])
+    const collapsed = (market: string, index: number) => Object.hasOwn(collapsedGroups, market)
+      ? collapsedGroups[market] : grouped.length > 6 && index >= 3
+    const hasCollapsed = grouped.some((group, index) => collapsed(group.submarket, index))
     return (
       <div className={s.groupedContainer}>
         <div className={s.groupToolbar}>
@@ -164,23 +166,17 @@ export function BuildingDirectoryTable({
           <button
             type="button"
             className={s.ghostBtn}
-            onClick={() => {
-              if (allCollapsed) {
-                setCollapsedGroups({})
-              } else {
-                const next: Record<string, boolean> = {}
-                for (const g of grouped) next[g.submarket] = true
-                setCollapsedGroups(next)
-              }
-            }}
+            onClick={() => setCollapsedGroups(Object.fromEntries(
+              grouped.map(({ submarket }) => [submarket, !hasCollapsed]),
+            ))}
           >
-            {allCollapsed ? '展开全部商圈' : '收起全部商圈'}
+            {hasCollapsed ? '展开全部商圈' : '收起全部商圈'}
           </button>
         </div>
 
         <div className={s.groupList}>
           {grouped.map((group, index) => {
-            const isCollapsed = collapsedGroups[group.submarket] ?? (grouped.length > 6 && index >= 3)
+            const isCollapsed = collapsed(group.submarket, index)
             return (
               <section key={group.submarket} className={s.groupCard}>
                 <button

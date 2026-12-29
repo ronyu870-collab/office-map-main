@@ -2,6 +2,21 @@ import { describe, expect, it } from 'vitest';
 import { draftEntries, draftProjectLabel, fetchAllSubmissionPages, parseSubmissionPeriod, summarizeAdminDraft } from './submissionReliability';
 
 describe('admin submission pagination', () => {
+  it.each([[0, 500], [500, 500], [1000, 500], [1207, 73]])('stops at exact total %i under a %i-row cap', async (total, cap) => {
+    const source = Array.from({ length: total }, (_, i) => i);
+    const starts: number[] = [];
+    const result = await fetchAllSubmissionPages(async from => {
+      starts.push(from);
+      return { data: source.slice(from, from + cap), count: from ? null : total, error: null };
+    });
+    expect(result).toEqual(source);
+    expect(starts).toHaveLength(Math.max(1, Math.ceil(total / cap)));
+  });
+  it('rejects a truncated result even when the last response was successful', async () => {
+    await expect(fetchAllSubmissionPages(async from => ({
+      data: from ? [] : [1], count: from ? null : 2, error: null,
+    }))).rejects.toThrow('数据响应不完整');
+  });
   it('reads all 1207 rows even when the server silently caps pages below the requested size', async () => {
     const source = Array.from({ length: 1207 }, (_, id) => ({ id }));
     const result = await fetchAllSubmissionPages(async from => ({ data: source.slice(from, from + 100), error: null }));

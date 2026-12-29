@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import { useAdminOperator } from '@/src/app/admin/adminOperatorEmail'
 import { usePermissionContext } from '@/src/lib/system-config/client'
 import { evaluatePermission } from '@/src/lib/permissions'
@@ -20,7 +20,7 @@ export function ledgerReadPath(buildingId?: string | null) {
 }
 export const grades = { P: '超甲级', A: '甲级', B: '乙级', BP: '产业园' } as const
 export type Building = {
-  id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string
+  id: string; name: string; grade: keyof typeof grades; submarket: string; revision: string; assignment_version?: string
   project_type: 'stock' | 'entering' | 'future'; former_names: string[] | null; assignee: string | null
   quarterly_reporting_enabled?: boolean
   location_lng: number | null; location_lat: number | null; leasable_area: number | null; total_area: number | null
@@ -87,6 +87,16 @@ export function useRead<T>(path: string | null) {
   const allowed = evaluatePermission(usePermissionContext(), 'manage') && !!operator
   return useSWR<T>(allowed && path ? [path, operator.userId, operator.sessionId] : null, () => authFetch(path!),
     { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false, revalidateOnMount: true })
+}
+// Invalidate both views, including an unmounted tab in the same login's cache.
+export function useRefreshLedger() {
+  const operator = useAdminOperator()
+  const { mutate } = useSWRConfig()
+  return async (buildingId: string) => {
+    if (!operator) return
+    await Promise.all([ledger, ledgerReadPath(buildingId)].map(path =>
+      mutate([path, operator.userId, operator.sessionId], undefined, { revalidate: true })))
+  }
 }
 export function useOperation() {
   const [busy, setBusy] = useState(false)

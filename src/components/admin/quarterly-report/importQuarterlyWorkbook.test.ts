@@ -3,7 +3,7 @@ import { createWorkbook } from '@/src/lib/excel';
 import { buildReport, futureRows, type MetricRow } from './model';
 import { reportBytes, type FutureSupplyReport } from './workbook';
 import {
-  commitQuarterlyImport, importReviewIndex, reviewCheckpoint, recheckImportRows,
+  commitQuarterlyImport, reviseCandidate, importReviewIndex, reviewCheckpoint, recheckImportRows,
   diffQuarterlyWorkbook,
   parseQuarterlyWorkbook,
   type LiveImportState,
@@ -117,6 +117,36 @@ function fixtureData() {
 }
 
 describe('quarterly workbook round-trip import', () => {
+  it('imports notes after a historical restore without synchronizing the restored owner or manager', async () => {
+    const { period, report, future, live } = fixtureData()
+    live.stockProjects[0] = { ...live.stockProjects[0], owner:'当前主档', property_management:'当前物业', master_version:IDS.bA }
+    const workbook = createWorkbook()
+    await workbook.xlsx.load(new Uint8Array(await reportBytes(report, future)).buffer)
+    workbook.getWorksheet('全部楼宇最新汇总')!.getCell('AH8').value = '仅改备注'
+    const parsed = await parseQuarterlyWorkbook(new Uint8Array(await workbook.xlsx.writeBuffer()))
+    const { candidates } = diffQuarterlyWorkbook(parsed,live,period)
+    expect(candidates[0].master).toEqual({ fields:{},notice:'' })
+    send.mockReset().mockResolvedValue({ regular_count: 1, future_count: 0, submitted_at: '2026-12-01T00:00:00Z' });
+    await commitQuarterlyImport(candidates,period,'合成备注')
+    const row = send.mock.calls[0][1].p_regular_rows[0]
+    expect(row).toMatchObject({expected_id:IDS.subA,notes:'仅改备注'})
+    expect(row).not.toHaveProperty('owner')
+    expect(row).not.toHaveProperty('property_management')
+    expect(row).not.toHaveProperty('master_expected')
+  })
+
+  it('distinguishes edits from master changes made after export even with no submission id',async()=>{
+    const { report, future, live, period } = fixtureData();
+    const workbook = createWorkbook();
+    await workbook.xlsx.load(new Uint8Array(await reportBytes(report,future)).buffer);
+    live.stockProjects[1] = { ...live.stockProjects[1], owner:'更新后的业主', property_management:'更新后的物业' };
+    const parse = async () => diffQuarterlyWorkbook(await parseQuarterlyWorkbook(
+      new Uint8Array(await workbook.xlsx.writeBuffer())),live,period);
+    expect((await parse()).candidates.some(c=>c.id===IDS.bUn)).toBe(false);
+    workbook.getWorksheet('全部楼宇最新汇总')!.getCell('AH9').value = '仅改备注';
+    expect((await parse()).candidates.find(c=>c.id===IDS.bUn)?.master.fields).toEqual({});
+  });
+
   it('detects only genuine edits across Sheet 1 stock and Sheet 3 future supply, skips submarket headers and untouched rows', async () => {
     const { period, report, future, live } = fixtureData();
     const bytes = await reportBytes(report, future);
@@ -153,6 +183,9 @@ describe('quarterly workbook round-trip import', () => {
     expect(cA.conflict).toBe(false);
     expect(cA.defaultSelected).toBe(true);
     expect(cA.diffs.map(d => d.field).sort()).toEqual(['face_rent', 'owner']);
+    expect(cA.master.fields).toMatchObject({ owner:'新业主集团', master_expected:{ owner:'原业主甲' } })
+    expect(cA.master.fields).not.toHaveProperty('property_management')
+    expect(cA.master.notice).toContain('原业主甲 → 新业主集团')
     expect(cA.computedRent).toBe(272);
     expect(cA.computedVacancyRate).toBe(10);
 
@@ -342,11 +375,39 @@ it('大表恢复保留原有勾选依据，主档或正式版本在复核后变�
   const index = importReviewIndex([reviewed]);
   expect(recheckImportRows([reviewed], index)).toEqual([reviewed]);
   for (const fresh of [
-    { ...row, master: { ...row.master!, owner: '另一管理人修改' } },
+    { ...row, masterSource: { ...row.masterSource, owner: '另一管理人修改' } },
+    { ...row, masterSource: { ...row.masterSource, master_version: crypto.randomUUID() } },
     { ...row, liveExpectedId: crypto.randomUUID() },
   ]) {
     expect(recheckImportRows([fresh], index)[0]).toMatchObject({
       key, conflict: true, baselineChanged: true, defaultSelected: false,
     });
   }
+});
+
+it('总表校对物业后同时更新确认文字、楼书版本和提交内容，刷新时不得新增主档变更', async () => {
+  const { period, report, future, live } = fixtureData();
+  const parsed = await parseQuarterlyWorkbook(await reportBytes(report, future));
+  const key = 'stock:' + IDS.bA;
+  const brochure = { id: IDS.f1, master_version: IDS.bUn, property_management: '楼书原值' };
+  Object.assign(live.stockProjects[0], { master_version: IDS.bA, brochures: [brochure] });
+  const edit = { asking_rent: '333', property_management: '导入物业' };
+  const [row] = diffQuarterlyWorkbook(parsed, live, period, undefined, { [key]: edit }).candidates;
+  const revised = reviseCandidate(row, 'property_management', '校对物业', period);
+  expect(revised.master.notice).toContain('最新楼书物业 楼书原值 → 校对物业');
+  send.mockReset().mockResolvedValue({ regular_count: 1, future_count: 0, submitted_at: '2026-12-01T00:00:00Z' });
+  await commitQuarterlyImport([revised], period, '复核');
+  expect(send.mock.calls[0][1].p_regular_rows[0]).toMatchObject({
+    property_management: '校对物业', master: { before: { property_management: '原物业甲' } },
+    master_expected: { master_version: IDS.bA, latest_brochure: brochure },
+  });
+  const saved = importReviewIndex([revised]);
+  const updated = { ...revised, masterSource: { ...revised.masterSource,
+    brochures: [{ ...brochure, master_version: crypto.randomUUID() }] } };
+  expect(recheckImportRows([updated], saved)[0]).toMatchObject({ baselineChanged: true, defaultSelected: false });
+  const [clean] = recheckImportRows([revised], [[key, false, false, row.liveExpectedId]]);
+  expect(clean.master).toEqual({ fields: {}, notice: '' });
+  await commitQuarterlyImport([clean], period, '复核');
+  expect(send.mock.calls[1][1].p_regular_rows[0]).not.toHaveProperty('property_management');
+  expect(send.mock.calls[1][1].p_regular_rows[0]).not.toHaveProperty('master');
 });

@@ -15,7 +15,7 @@
 
 ## 第二阶段接入清单
 
-所有键都带组织、实际登录人和模块。下表省略组织和登录人。用户姓名、商圈中文名、筛选内容和表单正文不直接拼进键。统一入口见 [统一表单登记表，第二阶段 20 项、第三阶段 31 项、第四阶段 27 项](../src/lib/drafts/registry.ts)。
+所有键都带组织、实际登录人和模块。下表省略组织和登录人。用户姓名、商圈中文名、筛选内容和表单正文不直接拼进键。统一入口见 [统一表单登记表，第二阶段 20 项、第三阶段 31 项、第四阶段及合并补充 29 项](../src/lib/drafts/registry.ts)。
 
 | 业务入口 | 模块与业务键 | 重开后保留的内容 |
 | --- | --- | --- |
@@ -34,6 +34,7 @@
 ### 提交、恢复与边界
 
 - 普通浏览、地图、列表、代看和被禁用的编辑器不启动草稿引擎。打开编辑器不等待读取结果。已有内容会提示恢复，未看过的版本不会被当作当前填报基准。不同字段可自动合并，同字段冲突保留两份。即使是自动合并，提交时也会比对屏幕所见与云端内容。
+- 代改同时核对主档面积、指定字段原值、主档及楼书版本。恢复历史版本时仍走主线恢复校验，主档同步需另行确认。只改主档备注时记录对象和变更标识，不复制备注正文。
 - 代改与总表导入使用同一套受保护的正式提交函数。每批提交使用固定请求编号和请求正文，由数据库核对实际登录人、模块、季度、版本及请求。未取得私人草稿版本时仍校验原业务权限及主档版本。绑定私人草稿版本时，非末批按原编号查询或重试，业务回执与成功项目保存在导入进度里。每批都核对正式回执里的操作人、请求、内容、时间和行数。末批确认后尝试登记快照，成功时草稿状态改为 `submitted`。回包丢失时应按原编号核实。
 - 成交新增调用 `submit_lease_transaction_draft_v1`，用登录人的原有列权限和行权限写入，由数据库生成成交编号。新增任务使用按账号隔离的稳定编号。正式回执只记录标识和服务端摘要，可独立核实，避免断网重试重复成交。绑定私人草稿时先验证对应版本。正式成交记录和同一任务的回执须同时存在，回执缺失时保留输入，按原编号重试。代报恢复后必须从人员名单重新核实编号和姓名。
 - 上述两种提交已绑定草稿时，仍须能核对权限、版本、冲突和操作编号。通过这些检查且正式回执有效后，若仅写入私人草稿归档或快照失败，会保留正式结果和未归档副本。遇到旧稿提示时请先核对正式记录，不要换一个编号重新提交。
@@ -77,15 +78,16 @@
 
 ## 第四阶段接入清单
 
-第四阶段增加 27 项表单定义，合计 78 项。当前页面能进入的 74 项均有对应保护。另有更新日志、两种管理员备忘录和旧到期复核 4 项保留实现，目前没有页面调用。保留其恢复逻辑，不重新开放停用入口。明细见[全站核对清单](../scripts/draft-coverage-catalog.mjs)。
+第四阶段增加 27 项表单，合并主线后补齐已发布公告编辑和楼宇资料核验，合计 80 项。当前 76 项在用表单均有保护。另有更新日志、两种管理员备忘录和旧到期复核 4 项保留实现，目前没有页面调用。保留其恢复逻辑，不重新开放停用入口。明细见[全站核对清单](../scripts/draft-coverage-catalog.mjs)。
 
 | 业务入口 | 模块与业务键 | 恢复边界 |
 | --- | --- | --- |
-| 公告、更新日志、备忘录 | `notice / board`，`admin / changelog、memo、markdown` | 公告按栏位保留未完成编辑，沿用旧草稿的本人校验。更新日志按新建编号或原记录区分。图文备忘录可恢复正文、标签和待传图片，发布仍须手动进行 |
+| 公告、更新日志、备忘录 | `notice / board、edit`，`admin / changelog、memo、markdown` | 需修改的已发布公告按原记录编号单独存稿，恢复不发布。新公告按栏位保留未完成编辑，沿用旧草稿的本人校验。更新日志按新建编号或原记录区分。图文备忘录可恢复正文、标签和待传图片，发布仍须手动进行 |
 | 账号与角色 | `admin / user-new、user-edit`，`settings / roles` | 新建以独立编号隔开，编辑绑定原用户。只接收允许的资料字段。角色修改保存目标权限和期望值，失败时可先核验，重试前读取现状，已生效不重复写入 |
+| 楼宇资料核验 | `admin / building-review` | 绑定楼宇编号。保留对候选字段的人工编辑和核验意见。恢复后需核对当前资料及版本，不自动采纳建议 |
 | 系统设置与行业字典 | `settings / flags、submarkets、exclusions、thresholds、industry` | 模块、商圈与顺序、排除名单、阈值和分类分别保存。恢复时核对最新目录与基准，保留尚未填完的内容 |
-| AI 管理 | `admin / ai-control、ai-model、ai-alert、ai-simulation、ai-evaluation、ai-trace、ai-emergency、ai-rollback` | 普通配置与预算、候选模型、规则、模拟问题、测试设置、复盘、紧急操作及回滚原因按用途分开。规则变更和静默原因互不覆盖。模型访问凭据不参与，恢复不启动模拟、付费评测或执行操作 |
-| 锁定与治理 | `admin / quarter-lock、row-unlock、retention` | 按季度、操作或具体记录恢复原因。保留期限只恢复建议天数。不得恢复确认状态、启用自动清理或发起清理 |
+| AI 管理 | `admin / ai-control、ai-model、ai-alert、ai-simulation、ai-evaluation、ai-trace、ai-emergency、ai-rollback` | 全局开关、普通配置与预算、候选模型、规则、模拟问题、测试设置、复盘、紧急操作及回滚原因按用途分开。规则变更和静默原因互不覆盖。模型访问凭据不参与，恢复不启动模拟、付费评测或执行操作 |
+| 锁定与治理 | `admin / quarter-lock、row-unlock、retention` | 按季度、操作或具体记录恢复原因。锁定记录只恢复编辑原因，原锁定状态不变。保留期限只恢复建议天数。不得恢复确认状态、启用自动清理或发起清理 |
 | 客户分享 | `pitch-management / share` | 绑定项目和修订号。只恢复有效天数、PDF 和带看选项。关闭、恢复、生成后清空分享密码与批准状态，用户重新核对后才能生成链接 |
 | 成交转交、文件管理 | `lease-submission / transfer`，`admin / oss-folder、oss-rename` | 转交选择绑定原成交，回执只结清当次版本。新文件夹和改名绑定目录或对象，恢复不改动任何文件 |
 
@@ -125,6 +127,7 @@
 
 - 独立 IndexedDB 库 `colliers.workspace-drafts.v1` 保存已核对的云端副本和未同步操作。每次编辑立即异步写本机。未发出的相容字段可以合并，已尝试发送的请求体和操作编号保持不变。不会按条数、存储时长或重试次数清除待同步内容。
 - 默认停笔 800 毫秒后保存，持续编辑最多等待 5 秒。网络故障按 1 至 60 秒退避。各标签通过 BroadcastChannel 通知变化，IndexedDB 事务为同一份草稿串行分配发送权。页面隐藏或关闭时，小请求尝试使用带认证头的 keepalive，传输未确认则仍从本机续传。
+- 模拟期间不读取或同步私人草稿。断网时退出模拟仍保持只读，待服务端确认会话结束后才恢复写入。
 - 退出后停止原账号的同步。原账号再次进入具备编辑权限的编辑页时，检查该账号其他未同步草稿并恢复。切换账号不会转移内容、回执或重试请求。浏览器清除站点数据、设备损坏、配额不足都会影响本机副本。存储失败时及时使用导出入口保留修改。
 - 客户端、接口及数据库分别过滤敏感字段。密码、验证码、访问凭据、分享密码和最终授权勾选不能作为草稿字段。最终授权必须在正式操作时重新取得。主审计只收草稿编号和操作元信息，不收正文、冲突值或文件名。
 
@@ -151,21 +154,21 @@
 
 ## 发布依赖和本地验证
 
-[本轮验收记录](verification/2026-12-28-business-continuity.md)列出浏览器故障组合、数据库停搬运和并发测试结果，以及本地验证的限制。
+[合并回归记录](verification/2026-12-29-merged-acceptance.md)列出浏览器故障组合、数据库停搬运和并发测试结果，以及本地验证的限制。
 
-基线为 **254 份既有迁移**，已包含季度主档面积保护和历史身份快照。本次新增 **9 份**，应用后共 263 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
+基线为 **265 份既有迁移**，截至 `20261228020000_optimize_rls_initplan_queries.sql`，含季度主档与恢复保护、模拟登录和行级权限优化。本次新增 **9 份**，应用后共 274 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
 
 | 顺序 | 新增迁移 | 执行方式 |
 | --- | --- | --- |
-| 1 | [`20261228011000_audit_outbox_and_identity.sql`](../supabase/migrations/20261228011000_audit_outbox_and_identity.sql) | 事务 |
-| 2 | [`20261228011500_audit_logs_indexes_concurrent.sql`](../supabase/migrations/20261228011500_audit_logs_indexes_concurrent.sql) | 非事务，5 条并发建索引语句 |
-| 3 | [`20261228012000_workspace_drafts.sql`](../supabase/migrations/20261228012000_workspace_drafts.sql) | 事务 |
-| 4 | [`20261228013000_audit_draft_health.sql`](../supabase/migrations/20261228013000_audit_draft_health.sql) | 事务 |
-| 5 | [`20261228014000_p0_workspace_editors.sql`](../supabase/migrations/20261228014000_p0_workspace_editors.sql) | 事务 |
-| 6 | [`20261228015000_p1_workspace_editors.sql`](../supabase/migrations/20261228015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
-| 7 | [`20261228015500_p1_pitch_drafts_indexes_concurrent.sql`](../supabase/migrations/20261228015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
-| 8 | [`20261228020000_p2_workspace_editors.sql`](../supabase/migrations/20261228020000_p2_workspace_editors.sql) | 事务 |
-| 9 | [`20261228021000_add_lease_start_month.sql`](../supabase/migrations/20261228021000_add_lease_start_month.sql) | 分段事务，短锁变更与约束验证分开 |
+| 1 | [`20261229011000_audit_outbox_and_identity.sql`](../supabase/migrations/20261229011000_audit_outbox_and_identity.sql) | 事务 |
+| 2 | [`20261229011500_audit_logs_indexes_concurrent.sql`](../supabase/migrations/20261229011500_audit_logs_indexes_concurrent.sql) | 非事务，5 条并发建索引语句 |
+| 3 | [`20261229012000_workspace_drafts.sql`](../supabase/migrations/20261229012000_workspace_drafts.sql) | 事务 |
+| 4 | [`20261229013000_audit_draft_health.sql`](../supabase/migrations/20261229013000_audit_draft_health.sql) | 事务 |
+| 5 | [`20261229014000_p0_workspace_editors.sql`](../supabase/migrations/20261229014000_p0_workspace_editors.sql) | 事务 |
+| 6 | [`20261229015000_p1_workspace_editors.sql`](../supabase/migrations/20261229015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
+| 7 | [`20261229015500_p1_pitch_drafts_indexes_concurrent.sql`](../supabase/migrations/20261229015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
+| 8 | [`20261229020000_p2_workspace_editors.sql`](../supabase/migrations/20261229020000_p2_workspace_editors.sql) | 事务 |
+| 9 | [`20261229021000_add_lease_start_month.sql`](../supabase/migrations/20261229021000_add_lease_start_month.sql) | 分段事务，短锁变更与约束验证分开 |
 
 第 2、7 份的每条 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 都要独立发送并自动提交，唯一索引同样处理。第 6 份在首个短事务内添加可空列、设置默认值，同时启用行级删除保护和清表保护。提交后再单独执行顶层 `DO`，每 500 行提交。回填期间旧入口无法物理删稿，无草稿账号仍可回滚。两个约束各自先安装 `NOT VALID`、提交，再另开事务验证。每段锁等待上限 75 毫秒。禁止给整个文件或整组迁移加外层事务。
 
@@ -175,7 +178,9 @@
 
 完成 9 份迁移并核对索引及约束后，部署 [`trigger/audit-outbox.ts`](../trigger/audit-outbox.ts) 的投递与压缩任务，再更新接口和网页。仅回退网页时保留数据库结构、历史版本和消费者。
 
-`supabase/tests/workspace-audit/run.mjs` 只接受明确标记为一次性的本地 PostgreSQL，要求 Unix 套接字位于临时目录且关闭 TCP。它新建隔离数据库，用合成角色及最小历史结构按上述顺序执行前 8 份新增迁移两次，另检查第 9 份的租赁提交和升级边界。并发索引逐条独立提交，核对 1,001 条历史提案的批次、标识及物理表文件，另开连接验证回填前旧删除入口执行归档，删除账号不连带删除提案，空账号可回滚。另测已有草稿保护、死信与压缩。此演练不重放 254 份历史基线。另从历史迁移加载开发计划、代改和业主物业联动函数，核对回滚、提交、身份与重放。配置 `WORKSPACE_TEST_CHROME` 为本机 Chrome 程序路径时，另测真实浏览器离线重开、账号隔离与双标签冲突、商圈私人草稿跨设备恢复，载入旧版成交后丢失提交回包的结果核验、开发计划 10 万字跨设备恢复，以及带多份本机离线稿的提案画布编辑。前几阶段的浏览器测试将引擎请求转到临时 PostgreSQL，第四阶段的页面请求对照使用受控响应模拟延迟和失败。API 认证边界由路由单元测试另外验证。
+[原生回放](../scripts/verification/unified-replay-pg17.node-test.mjs)用 PG17 自带的 `psql` 执行 265 份历史迁移，再完整执行 9 份新增迁移两遍。每轮检查 7 个索引、两条成交约束、16 个审计触发器、14 张新增表的模拟只读保护，并重跑主线的账号、模拟会话、收件箱、业务和 AI/Pitch 测试。两个回归入口共用[迁移清单](../supabase/tests/workspace-audit/migrations.mjs)，核对基线末号、日期有效性、唯一性与依赖顺序。
+
+`supabase/tests/workspace-audit/run.mjs` 只接受明确标记为一次性的本地 PostgreSQL，要求 Unix 套接字位于临时目录且关闭 TCP。它新建隔离数据库，用合成角色及最小历史结构按上述顺序执行前 8 份新增迁移两次，另检查第 9 份的租赁提交和升级边界。并发索引逐条独立提交，核对 1,001 条历史提案的批次、标识及物理表文件，另开连接验证回填前旧删除入口执行归档，删除账号不连带删除提案，空账号可回滚。另测已有草稿保护、死信与压缩。这一组专项演练配合原生回放验证故障与锁等待。另从历史迁移加载开发计划、代改和业主物业联动函数，核对回滚、提交、身份与重放。配置 `WORKSPACE_TEST_CHROME` 为本机 Chrome 程序路径时，另测真实浏览器离线重开、账号隔离与双标签冲突、商圈私人草稿跨设备恢复，载入旧版成交后丢失提交回包的结果核验、开发计划 10 万字跨设备恢复，以及带多份本机离线稿的提案画布编辑。前几阶段的浏览器测试将引擎请求转到临时 PostgreSQL，第四阶段的页面请求对照使用受控响应模拟延迟和失败。API 认证边界由路由单元测试另外验证。
 
 - `node supabase/tests/workspace-audit/business-browser-faults.mjs` 使用本机 Chrome 的隔离窗口和合成业务服务。每个测试实际输入并核对正式请求次数和内容。五种存储异常分别配合草稿接口报错或挂起，另测仅云端故障和本机写入中途耗尽配额。草稿引擎发现本机不可用时可主动跳过云端读取。
 - `node supabase/tests/workspace-audit/pitch-faults.mjs` 验证提案首屏、后续各页生成与继续编辑。两个浏览器套件均拦截外部请求，使用本机 `WORKSPACE_TEST_CHROME` 指定的浏览器。
@@ -230,9 +235,9 @@
 - `src/lib/drafts/types.ts`
 - `src/lib/drafts/validation.ts`
 - `src/utils/__tests__/auditInitialization.test.ts`
-- `supabase/migrations/20261228011000_audit_outbox_and_identity.sql`
-- `supabase/migrations/20261228012000_workspace_drafts.sql`
-- `supabase/migrations/20261228013000_audit_draft_health.sql`
+- `supabase/migrations/20261229011000_audit_outbox_and_identity.sql`
+- `supabase/migrations/20261229012000_workspace_drafts.sql`
+- `supabase/migrations/20261229013000_audit_draft_health.sql`
 - `supabase/tests/workspace-audit/browser.mjs`
 - `supabase/tests/workspace-audit/fixture.sql`
 - `supabase/tests/workspace-audit/run.mjs`

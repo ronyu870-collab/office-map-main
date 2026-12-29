@@ -9,11 +9,11 @@ import { useGridCellEditor } from 'ag-grid-react'
  */
 export function ForeignKeyEditor(props: CustomCellEditorProps) {
   const { value, onValueChange, stopEditing } = props
-  const fk = (props.colDef as any)?.cellEditorParams?.foreignKey as string
-  const optionsMap = (props.colDef as any)?.cellEditorParams?.options as Record<string, string> ?? {}
+  const params: { options?: Record<string, string> } | undefined = props.colDef?.cellEditorParams
+  const optionsMap = params?.options
 
   const options = useMemo(
-    () => Object.entries(optionsMap).map(([val, label]) => ({ value: val, label })),
+    () => Object.entries(optionsMap ?? {}).map(([val, label]) => ({ value: val, label })),
     [optionsMap],
   )
 
@@ -49,7 +49,7 @@ export function ForeignKeyEditor(props: CustomCellEditorProps) {
     }
   }, [stopEditing, filtered, select, props.context, field])
 
-  const displayLabel = optionsMap[String(value ?? '')] ?? ''
+  const displayLabel = optionsMap?.[String(value ?? '')] ?? ''
 
   return (
     <div

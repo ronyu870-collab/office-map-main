@@ -2,9 +2,9 @@
 
 2026 年 12 月 28 日 · `codex/quarterly-area-master-priority` · 本地隔离验证
 
-> 以下为起租年月迁移加入前的阶段记录。当前结果见[本轮故障注入与独立复核](2026-12-28-business-continuity.md)，发布时见[9 份迁移顺序与执行方式](../workspace-drafts.md#发布依赖和本地验证)。
+> 以下为 12 月 28 日的阶段记录，表单数与测试数保留当时口径。当前结果见[主线合并回归](2026-12-29-merged-acceptance.md)，部署时按[9 份迁移顺序与执行方式](../workspace-drafts.md#发布依赖和本地验证)操作。
 
-当前在用的 **74 项表单**均已接入。另有 4 项停用表单保留实现，合计登记 78 项。**20 项事故场景全部通过**。首页、地图楼宇列表、租约到期列表和公告页在未开始编辑、未打开个人草稿中心时，草稿请求均为 0，首屏绘制不等待审计回执。登录身份确认后会异步上报 `/api/audit-events`，四页各观测到 1 次。
+当时在用的 **74 项表单**均已接入。另有 4 项停用表单保留实现，合计登记 78 项。**20 项事故场景全部通过**。首页、地图楼宇列表、租约到期列表和公告页在未开始编辑、未打开个人草稿中心时，草稿请求均为 0，首屏绘制不等待审计回执。登录身份确认后会异步上报 `/api/audit-events`，四页各观测到 1 次。
 
 本机暂存只保护当前浏览器的内容。收到对应版本的云端保存回执后，其他设备才能取回。写入完成前关闭页面、清除站点数据、设备损坏或存储空间不足，都可能使尚未上云的内容丢失。修改超过 2 MiB 且被拒时，可先导出原稿再精简。未完成上传的原件须在原设备续传。
 
@@ -127,27 +127,30 @@
 
 验证副本使用工作区源码、锁文件对应的本机依赖和独立的临时目录。全量测试使用 `LANG=en_US.UTF-8`，时区为上海。首轮发现共用凭据错误提示改变，恢复原有提示后复测。四进程复测时，提案预览有一次未在断言前收到更新回执。保持原断言和超时，单独复测该文件 10 项通过，随后按三进程重新运行全量测试全部通过。Node.js 24.24.0、Next.js 16.2.12、TypeScript 5.9.3、Vitest 4.1.6、ESLint 9.39.4、PostgreSQL 17.12。全量测试包含浏览器和数据库依赖用例，测试中有 Vite 配置兼容、计时器、模拟页面跳转和 React 异步更新提示。没有通过放宽超时、屏蔽新警告或跳过失败用例来验收。
 
-## 四阶段验收时的历史迁移范围
+## 迁移与发布顺序
 
-这份历史清单保留当时的 8 份迁移及演练方式。当前还包括起租年月迁移，正式发布使用[完整的 9 份清单](../workspace-drafts.md#发布依赖和本地验证)。
+下表已同步 12 月 29 日合并后的迁移编号和发布顺序，包含后来增加的起租年月迁移。
 
-基线为 **254 份既有迁移**，已包含季度主档面积保护和历史身份快照。本次新增 **8 份**，应用后共 262 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
+基线为 **265 份既有迁移**，截至 `20261228020000_optimize_rls_initplan_queries.sql`，含季度主档与恢复保护、模拟登录和行级权限优化。本次新增 **9 份**，应用后共 274 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
 
 | 顺序 | 新增迁移 | 执行方式 |
 | --- | --- | --- |
-| 1 | [`20261228011000_audit_outbox_and_identity.sql`](../../supabase/migrations/20261228011000_audit_outbox_and_identity.sql) | 事务 |
-| 2 | [`20261228011500_audit_logs_indexes_concurrent.sql`](../../supabase/migrations/20261228011500_audit_logs_indexes_concurrent.sql) | 非事务，5 条并发建索引语句 |
-| 3 | [`20261228012000_workspace_drafts.sql`](../../supabase/migrations/20261228012000_workspace_drafts.sql) | 事务 |
-| 4 | [`20261228013000_audit_draft_health.sql`](../../supabase/migrations/20261228013000_audit_draft_health.sql) | 事务 |
-| 5 | [`20261228014000_p0_workspace_editors.sql`](../../supabase/migrations/20261228014000_p0_workspace_editors.sql) | 事务 |
-| 6 | [`20261228015000_p1_workspace_editors.sql`](../../supabase/migrations/20261228015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
-| 7 | [`20261228015500_p1_pitch_drafts_indexes_concurrent.sql`](../../supabase/migrations/20261228015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
-| 8 | [`20261228020000_p2_workspace_editors.sql`](../../supabase/migrations/20261228020000_p2_workspace_editors.sql) | 事务 |
+| 1 | [`20261229011000_audit_outbox_and_identity.sql`](../../supabase/migrations/20261229011000_audit_outbox_and_identity.sql) | 事务 |
+| 2 | [`20261229011500_audit_logs_indexes_concurrent.sql`](../../supabase/migrations/20261229011500_audit_logs_indexes_concurrent.sql) | 非事务，5 条并发建索引语句 |
+| 3 | [`20261229012000_workspace_drafts.sql`](../../supabase/migrations/20261229012000_workspace_drafts.sql) | 事务 |
+| 4 | [`20261229013000_audit_draft_health.sql`](../../supabase/migrations/20261229013000_audit_draft_health.sql) | 事务 |
+| 5 | [`20261229014000_p0_workspace_editors.sql`](../../supabase/migrations/20261229014000_p0_workspace_editors.sql) | 事务 |
+| 6 | [`20261229015000_p1_workspace_editors.sql`](../../supabase/migrations/20261229015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
+| 7 | [`20261229015500_p1_pitch_drafts_indexes_concurrent.sql`](../../supabase/migrations/20261229015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
+| 8 | [`20261229020000_p2_workspace_editors.sql`](../../supabase/migrations/20261229020000_p2_workspace_editors.sql) | 事务 |
+| 9 | [`20261229021000_add_lease_start_month.sql`](../../supabase/migrations/20261229021000_add_lease_start_month.sql) | 分段事务，短锁变更与约束验证分开 |
 
 第 2、7 份的每条 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 都要独立发送并自动提交，唯一索引同样处理。第 6 份在首个短事务内添加可空列、设置默认值，同时启用行级删除保护和清表保护。提交后再单独执行顶层 `DO`，每 500 行提交。回填期间旧入口无法物理删稿，无草稿账号仍可回滚。两个约束各自先安装 `NOT VALID`、提交，再另开事务验证。每段锁等待上限 75 毫秒。禁止给整个文件或整组迁移加外层事务。
 
 本机演练使用 `psql -X -v ON_ERROR_STOP=1 -f` 逐文件执行。该命令只运行 SQL。正式发布还要逐份核对并登记迁移版本，分段文件的全部步骤成功后才登记该版本。中断后核对 7 个索引的定义及 `pg_index.indisready`、`indisvalid`，同名无效索引不会因 `IF NOT EXISTS` 自动修复。
 
-完成 8 份迁移并核对索引及约束后，部署 [`trigger/audit-outbox.ts`](../../trigger/audit-outbox.ts) 的投递与压缩任务，再更新接口和网页。仅回退网页时保留数据库结构、历史版本和消费者。
+第 9 份先尝试无等待独占锁。成交表有活动时直接退出，择空闲窗口重试。第二段独立验证两条起租年月约束，不阻塞普通行写入。详见[起租年月执行说明](../workspace-drafts.md#发布依赖和本地验证)。
 
-本轮在关闭 TCP 的一次性 PostgreSQL 17.12 上，以合成账号、最小历史结构和实际历史业务函数验证新增迁移。254 份已跟踪迁移保持原样，未全量重放历史库。没有连接生产数据库、推送或部署。
+完成 9 份迁移并核对索引及约束后，部署 [`trigger/audit-outbox.ts`](../../trigger/audit-outbox.ts) 的投递与压缩任务，再更新接口和网页。仅回退网页时保留数据库结构、历史版本和消费者。
+
+12 月 28 日的阶段测试以最小历史结构和实际历史业务函数验证。合并后已在关闭 TCP 的 PostgreSQL 17.12 中重放全部 265 份历史迁移和两轮新增迁移，见[原生回放](../../scripts/verification/unified-replay-pg17.node-test.mjs)。

@@ -1,16 +1,17 @@
 'use client'
-import React, { useEffect, useState } from 'react'
+import React, { useState } from 'react'
 import { Button } from '@/src/components/ui'
 import type { TableConfig, DictBundle } from '../types'
-import { ActionCellRenderer } from './renderers/ActionCellRenderer'
+import { ActionCellRenderer, type GridActionContext } from './renderers/ActionCellRenderer'
 import { displayRecordValue, gridRowKey, type GridRecord } from './recordModel'
 
 export function MobileRecordList({ rows, config, dicts, context, onOpen, selected, onToggle, statsEnabled, loading, loadError }: {
-  rows: GridRecord[]; config: TableConfig; dicts: DictBundle; context: any; onOpen: (row: GridRecord) => void;
+  rows: GridRecord[]; config: TableConfig; dicts: DictBundle; context: GridActionContext; onOpen: (row: GridRecord) => void;
   selected: Set<string>; onToggle: (id: string) => void; statsEnabled: boolean; loading: boolean; loadError?: string
 }) {
-  const [limit, setLimit] = useState(30)
-  useEffect(() => setLimit(30), [rows])
+  const [page, setPage] = useState({ rows, limit: 30 })
+  if (rows !== page.rows) setPage({ rows, limit: 30 })
+  const limit = page.limit
   const visible = config.cols.filter(col => !col.hidden)
   const keyCol = visible.find(col => col.pinned === 'left') ?? visible.find(col => ['name', 'company', 'building_id', 'title'].includes(col.key)) ?? visible[0]
   const summary = visible.filter(col => col !== keyCol).slice(0, 3)
@@ -28,11 +29,11 @@ export function MobileRecordList({ rows, config, dicts, context, onOpen, selecte
           <dl className="mt-1 grid gap-1 text-sm">{summary.map(col => <div key={col.key} className="flex gap-3"><dt className="shrink-0 text-[var(--cd-color-text-secondary)]">{col.label}</dt><dd className="min-w-0 break-words">{text(col)}</dd></div>)}</dl>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button variant="secondary" onClick={() => onOpen(row)} className="min-h-11">完整详情</Button>
-            {config.cols.some(col => !col.readOnly && !col.sourceKey) && <ActionCellRenderer {...{ data: row, context } as any} />}
+            {config.cols.some(col => !col.readOnly && !col.sourceKey) && <ActionCellRenderer data={row} context={context} />}
           </div>
         </li>
       })}
     </ul>
-    {rows.length > limit && <div className="p-3"><Button variant="secondary" className="min-h-11 w-full" onClick={() => setLimit(value => value + 30)}>继续显示记录（{Math.min(limit, rows.length)} / {rows.length}）</Button></div>}
+    {rows.length > limit && <div className="p-3"><Button variant="secondary" className="min-h-11 w-full" onClick={() => setPage(current => ({ rows, limit: current.limit + 30 }))}>继续显示记录（{Math.min(limit, rows.length)} / {rows.length}）</Button></div>}
   </div>
 }

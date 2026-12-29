@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useImperativeHandle, useRef, type Ref } from 'react';
-import { Save, Eye, Edit3, History, Loader2 } from 'lucide-react';
+import { Save, Eye, Edit3, History } from 'lucide-react';
 import { useFileFormDraft, draftOriginal, type DraftOriginal } from '@/src/hooks/useFileFormDraft'
 import { FormDraftPanel } from '@/src/components/drafts/FormDraftPanel'
 import { formDraft } from '@/src/lib/drafts/registry'

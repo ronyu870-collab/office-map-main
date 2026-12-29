@@ -35,7 +35,7 @@ export function normalizeMarketSegments(value: unknown, draft = false): MarketSe
     });
   }
   if (draft) return result;
-  return result.map((segment, index) => {
+  return result.map(segment => {
     // Ignore harmless whitespace outside the message, without changing mention tokens.
     if (result.length === 1 && !segment.mentionUserId && !segment.everyone) {
       return { ...segment, text: segment.text.trim() };

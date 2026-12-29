@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it } from 'vitest';
 
-// Isolated local cluster. Only the project access decision and identity are test fixtures.
+// Isolated local cluster. Use real media, inventory and share gates with synthetic upstream decisions.
 const setup = `
 create role anon;
 create role authenticated;
@@ -14,17 +14,14 @@ create schema private;
 create schema auth;
 create table auth.users(id uuid primary key);
 create table public.pitch_projects(id uuid primary key, created_by uuid, version integer);
--- The share bridge also upgrades an older delivery gate. Supply its missing
--- schema dependencies without authorizing any legacy document deliveries.
-create function private.pitch_delivery_blockers(uuid,uuid,text,jsonb) returns text[]
-  language plpgsql as $$ begin raise exception 'unexpected legacy delivery in tour fixture'; end $$;
-create table public.pitch_media_assets(id uuid,version integer,source_page_id uuid,state text,valid_from date,valid_until date);
-create table public.pitch_source_pages(id uuid,document_id uuid,hidden boolean);
-create table public.pitch_source_documents(id uuid,library_managed boolean,upload_state text,allow_client_export boolean,
-  is_test_data boolean,state text,valid_from date,valid_until date);
 create table private.pitch_events(actor_id uuid,session_id uuid,action text,target_id text,after_value jsonb);
 create function auth.uid() returns uuid language sql as $$ select null::uuid $$;
 create function private.pitch_session() returns uuid language sql as $$ select null::uuid $$;
+-- The inventory gate runs before the client-media gate even for media-only requests.
+create table public.pitch_content_assets(id uuid primary key, generated_project_id uuid);
+create table public.pitch_business_generations(project_id uuid primary key, snapshots jsonb);
+create function private.pitch_business_data_allowed(uuid,uuid,jsonb) returns boolean language sql as $$ select false $$;
+create function private.pitch_delivery_blockers(uuid,uuid,text,jsonb) returns text[] language sql as $$ select '{}'::text[] $$;
 create function private.pitch_project_visible(uuid,uuid,uuid,text) returns boolean language sql as $$ select true $$;
 create function private.pitch_studio_access(uuid,uuid,jsonb) returns jsonb language sql as $$ select '{"projectVersion":1,"audienceAllowed":true,"pages":[{"id":"1","reasons":[]}]}'::jsonb $$;
 `;
@@ -32,6 +29,10 @@ const verify = `
 do $$
 declare actor uuid:=gen_random_uuid(); pr uuid:=gen_random_uuid(); link uuid; req uuid:=gen_random_uuid();
 begin
+assert 'source_permission'=any(private.pitch_delivery_blockers(actor,gen_random_uuid(),'client',
+  '{"inventoryRefs":[{}]}'::jsonb));
+assert 'media_permission'=any(private.pitch_delivery_blockers(actor,gen_random_uuid(),'client',
+  jsonb_build_object('media',jsonb_build_array(jsonb_build_object('id',gen_random_uuid(),'version',1)))));
 insert into auth.users values(actor);
 insert into public.pitch_projects values(pr,actor,1);
 link:=(public.pitch_workspace_v2_share_create(actor,gen_random_uuid(),gen_random_uuid(),pr,1,7,
@@ -65,8 +66,19 @@ it.runIf(bin)('stores a single assigned tour and enforces expiry and revocation 
     run('pg_ctl', '-l', join(dir, 'server.log'), '-o', "-h '' -k " + dir + " -p 54595", '-w', 'start');
     started = true;
     const contracts = read('20261215133000_phase2_clear_legacy_ai_and_share_contracts').split('-- Only the retired')[0];
+    // The bridge also upgrades the earlier client-media gate. Load its actual prerequisites in the empty cluster.
+    const foundation = read('20261125165826_pitch_studio_foundation');
+    const media = foundation.slice(foundation.indexOf('create table public.pitch_asset_categories'),
+      foundation.indexOf('create table public.pitch_content_assets'));
+    const library = read('20261125182357_pitch_studio_material_library')
+      .split('alter table public.pitch_source_pages add column asset_id')[0];
+    const inventory = read('20261201173000_pitch_proposal_inventory');
+    const binding = inventory.slice(inventory.indexOf('create function private.pitch_inventory_ref_bound('),
+      inventory.indexOf('create function private.pitch_inventory_pins_valid('));
+    const blockers = inventory.slice(inventory.indexOf('alter function private.pitch_delivery_blockers('),
+      inventory.indexOf('alter function private.pitch_share_page_allowed('));
     const bridge = read('20261215201500_pitch_delivery_share_bridge');
-    const input = [setup, read('20261207041106_pitch_v2_client_shares'), read('20261208022000_pitch_v2_share_engagement'),
+    const input = [setup, media, library, binding, blockers, read('20261207041106_pitch_v2_client_shares'), read('20261208022000_pitch_v2_share_engagement'),
       contracts, 'commit;', bridge, bridge, verify].join('\n');
     execFileSync(join(bin!, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', '-h', dir, '-p', '54595', '-U', 'postgres', 'postgres'], { input, stdio: 'pipe' });
   } finally {
