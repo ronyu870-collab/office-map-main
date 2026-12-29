@@ -87,18 +87,19 @@ try{
  if(!(await db.query("select to_regclass('public.lease_transactions_active_v1') r")).rows[0].r){
   await installLeasePrerequisites(db);
   await installLeaseFamily();
-  // The disposable stack omits the AI snapshot functions. Keep the real
-  // form columns, active view and revision guard without installing AI.
+  // This fixture has a reduced read view and no impersonation snapshot.
+  // Install the form columns and the real revision guard as a unit, keeping
+  // the existing fingerprint logic paired with its original read view.
   await db.query(await migration('20261225091000'));
   const startSql=await migration('20261228021000');
   const readView=startSql.indexOf('create or replace view public.lease_transactions_read_v1');
-  assert.ok(readView>startSql.indexOf('create or replace view public.lease_transactions_active_v1') && readView>0);
-  const revision = startSql.slice(startSql.indexOf('do $migration$'))
-    .replace(/^  (?:ih_)?snapshot text:=.*$/gm, '')
-    .replace(/if cardinality.*snapshot,old_hash[\s\S]*?or cardinality\(string_to_array\(revision,old_hash/, 'if cardinality(string_to_array(revision,old_hash')
-    .replace(/^  execute replace\((?:ih_)?snapshot,.*$/gm, '');
-  assert.ok(revision.includes('LEASE_START_CANNOT_CLEAR') && !revision.includes('snapshot'));
-  await db.query(startSql.slice(0,readView)+revision);
+  const guardStart=startSql.indexOf('  revision:=replace(revision,anchor,');
+  const guardEnd=startSql.indexOf('  execute replace(snapshot,');
+  assert.ok(readView>0 && guardStart>readView && guardEnd>guardStart);
+  const revision=startSql.slice(startSql.indexOf('  revision text:='),startSql.indexOf('  old_hash constant'));
+  const fields=startSql.slice(startSql.indexOf('  merge_step constant'),startSql.indexOf('  if cardinality(string_to_array(snapshot'));
+  await db.query(startSql.slice(0,readView)+'do $fixture$ declare\n'+revision+fields+
+    startSql.slice(guardStart,guardEnd)+'  execute revision; end $fixture$; commit;');
  }
  const authPrivileges=(await db.query(`select
    has_table_privilege('authenticated','auth.sessions','select') as sessions,
