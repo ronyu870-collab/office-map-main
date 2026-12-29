@@ -64,6 +64,7 @@ declare
   owner_id uuid:=gen_random_uuid(); owner_login uuid:=gen_random_uuid();
   officer_id uuid:=gen_random_uuid(); officer_login uuid:=gen_random_uuid();
   editor_id uuid:=gen_random_uuid(); simulation uuid; binding jsonb; notice_id uuid; report_id uuid;
+  request_key uuid; intent jsonb; payload jsonb; previous jsonb; issued jsonb;
 begin
   insert into auth.users(id,email) values
     (owner_id,'simulation-owner@example.invalid'),(officer_id,'simulation-reviewer@example.invalid'),
@@ -139,6 +140,54 @@ begin
       and details->'data_changed'='false'::jsonb and details->'cover_changed'='false'::jsonb
       and details::text not like '%核实内容不应入审计%' and old_values is null and new_values is null)<>1 then
     raise exception 'Missing restored role receipt or report change metadata';
+  end if;
+  -- Check the real mainline lease view, login guards and audit functions with
+  -- both generations of clients. The idempotency key survives a date spelling
+  -- change, but cannot be reused for a different month.
+  set local timezone='Asia/Shanghai';
+  insert into public.industry_classification(industry_level1,sub_industry) values('历史分类','保留');
+  request_key:=gen_random_uuid();
+  intent:=jsonb_build_object('owner_id',officer_id,'operation_id',request_key,'draft_id','new:'||request_key);
+  payload:=jsonb_build_object('company','合并回放成交','new_building','本地验收楼宇','submitter_id',officer_id,
+    'transaction_year',2026,'transaction_quarter','Q4','industry','历史分类','sub_industry','保留');
+  set local role authenticated;
+  previous:=public.submit_lease_transaction_draft_v1(payload,intent);
+  if previous->>'id' is null or previous->>'industry' is distinct from '历史分类'
+    or previous->>'lease_start_month' is not null or previous->>'is_lease_start_unknown' is distinct from 'false'
+    or not (previous @> '{"is_manual_building":false,"is_manual_old_building":false,"is_face_rent_estimated":false,"is_effective_rent_estimated":false}'::jsonb)
+    or public.submit_lease_transaction_draft_v1(payload,intent)->>'id' is distinct from previous->>'id' then
+    raise exception 'Legacy creation failed on the combined schema';
+  end if;
+  issued:=public.revise_lease_transaction_v1((previous->>'id')::uuid,(previous->>'updated_at')::timestamptz,
+    '{"lease_start_month":"2027-03","is_lease_start_unknown":false}'::jsonb,'核实起租年月','month-'||request_key);
+  if issued->>'id' is null or issued->>'lease_start_month' is distinct from '2027-03-01'
+    or issued->>'industry' is distinct from '历史分类' or issued->>'sub_industry' is distinct from '保留'
+    or public.revise_lease_transaction_v1((previous->>'id')::uuid,(previous->>'updated_at')::timestamptz,
+      '{"lease_start_month":"2027-03-01","is_lease_start_unknown":false}'::jsonb,'核实起租年月','month-'||request_key)
+      ->>'id' is distinct from issued->>'id' then
+    raise exception 'Month normalization or replay changed the existing industry';
+  end if;
+  begin
+    perform public.revise_lease_transaction_v1((issued->>'id')::uuid,(issued->>'updated_at')::timestamptz,
+      '{"lease_start_month":"2027-03-02","is_lease_start_unknown":false}'::jsonb,'日期测试','date-'||request_key);
+    raise exception 'Non-first day accepted';
+  exception when invalid_parameter_value then
+    if sqlerrm<>'INVALID_LEASE_START_PAIR' then raise; end if;
+  end;
+  request_key:=gen_random_uuid();
+  intent:=jsonb_build_object('owner_id',officer_id,'operation_id',request_key,'draft_id','new:'||request_key);
+  payload:=payload||'{"lease_start_month":"2027-07","is_lease_start_unknown":false}'::jsonb;
+  previous:=public.submit_lease_transaction_draft_v1(payload,intent);
+  if previous->>'id' is null or previous->>'industry' is not null or previous->>'sub_industry' is not null
+    or previous->>'lease_start_month' is distinct from '2027-07-01'
+    or public.submit_lease_transaction_draft_v1(payload||'{"lease_start_month":"2027-07-01"}'::jsonb,intent)
+      ->>'id' is distinct from previous->>'id' then
+    raise exception 'Month-aware creation or replay diverged on the combined schema';
+  end if;
+  reset role;
+  if (select count(*) from public.lease_transactions where company='合并回放成交' and record_status='active')<>2
+    or (select count(*) from private.lease_creation_receipts where actor_id=officer_id)<>2 then
+    raise exception 'Combined lease workflow issued a duplicate row or receipt';
   end if;
 end $test$;
 rollback;

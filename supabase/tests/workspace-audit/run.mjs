@@ -106,6 +106,12 @@ async function assertBackfillProtection(historical) {
 
 async function testMigrations() {
   await sql(await read('./fixture.sql'));
+  // Use the immutable mainline column DDL before installing the P0 writer.
+  // The native replay exercises the full mainline projections and both AI readers.
+  const leaseStart = await read('../../migrations/'+mainMigrationTip);
+  const endOfColumns=leaseStart.indexOf('-- Both new columns');
+  assert(endOfColumns>0);
+  await sql(leaseStart.slice(0,endOfColumns)+'commit;');
   await sql(await read('./p1-fixture.sql'));
   await sql('create table public.building_metrics(id bigint primary key, record_year int, record_quarter int, is_locked boolean, locked_at timestamptz, locked_by uuid)');
   const locking = await read('../../migrations/20260801110130_restore_quarterly_oss_admin.sql');
@@ -139,8 +145,8 @@ async function testMigrations() {
   assert.equal(all[mainMigrationCount - 1], mainMigrationTip);
   assert.deepEqual(all.slice(mainMigrationCount), workspaceMigrations);
   assert.equal(new Set(all.map(file => file.slice(0,14))).size, all.length);
-  // Preserve the upgrade window needed by lease-rollout. The native PG17
-  // replay runs all nine files in full twice, including the historical views.
+  // This minimal schema lacks the historical revision and AI readers. The
+  // native replay applies the ninth (revision) fix twice on top of all 266 files.
   const migrations = workspaceMigrations.slice(0, -1);
   let previousIds;
   for (let i=0;i<2;i++) {
@@ -983,6 +989,8 @@ async function testP0Submission() {
 async function testBoundOverride() {
   await as(null,'postgres');
   await sql(await read('./p0-fixture.sql'));
+  // The synthetic older column grant above resets the authenticated permissions.
+  await sql("grant insert(lease_start_month,is_lease_start_unknown) on public.lease_transactions to authenticated");
   const masterGuard = await read('../../migrations/20261227010200_p0_quarterly_restore_and_enrichment_guards.sql');
   await sql(masterGuard.slice(masterGuard.indexOf('create or replace function private.stamp_quarterly_master_version_v1'),
     masterGuard.indexOf('-- Restores name their source')));
@@ -1023,7 +1031,7 @@ async function testBoundOverride() {
       patch:{form:{request:{id,body:JSON.stringify(body),tab:'GradeA',final:true}}}});
     assert.equal(saved.version, version+1);
     const intent = {draft_pk:saved.id,operation_id:id,version:saved.version,final:true};
-    return {id, run:async () => (await one(
+    return {id, body, run:async () => (await one(
       "select public.submit_quarterly_admin_override_draft_v1($1,2026,4,'GradeA',$2,$3,$4,'核对') receipt",
       [id, JSON.stringify(body.p_regular_rows), JSON.stringify(body.p_future_rows), intent])).receipt};
   };
@@ -1078,6 +1086,24 @@ async function testBoundOverride() {
       assert.equal((await peer.query('select notes from public.buildings where id=$1',[stock])).rows[0].notes,'主档原注');
     }
     await sql('reset test.override_receipt');
+    // An ordinary override on a new connection cannot rely on cached draft
+    // type information. The blocked private tables must remain untouched.
+    const fresh=await connect(name);
+    try {
+      await peer.query('begin; lock table private.workspace_drafts,private.workspace_submission_receipts,private.workspace_draft_conflicts in access exclusive mode');
+      await fresh.query("begin;set local statement_timeout='1500ms';set local lock_timeout='180ms'");
+      await fresh.query("select set_config('test.actor',$1,true)",[admin]);
+      await fresh.query('set local role authenticated');
+      const direct=async ()=>(await fresh.query(
+        "select public.submit_quarterly_admin_override_draft_v1($1,2026,4,'GradeA',$2,$3,null,'核对') receipt",
+        [final.id,JSON.stringify(final.body.p_regular_rows),JSON.stringify(final.body.p_future_rows)])).rows[0].receipt;
+      const saved=await direct();
+      assert.equal(saved.regular_count,1);
+      assert.equal(saved.future_count,1);
+      assert.deepEqual(await direct(),saved);
+    } finally {
+      await peer.query('rollback'); await fresh.query('rollback'); await fresh.end();
+    }
     // Even when the snapshot table is unavailable, do not silently reuse
     // a different submission's operation key.
     await peer.query('begin; lock table private.workspace_draft_versions in access exclusive mode');

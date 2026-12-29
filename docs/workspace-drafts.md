@@ -156,7 +156,7 @@
 
 [合并回归记录](verification/2026-12-29-merged-acceptance.md)列出浏览器故障组合、数据库停搬运和并发测试结果，以及本地验证的限制。
 
-基线为 **265 份既有迁移**，截至 `20261228020000_optimize_rls_initplan_queries.sql`，含季度主档与恢复保护、模拟登录和行级权限优化。本次新增 **9 份**，应用后共 274 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
+基线为 **266 份既有迁移**，截至 `20261228021000_add_lease_start_month.sql`，含季度主档与恢复保护、模拟登录、行级权限优化和起租年月。本次新增 **9 份**，应用后共 275 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
 
 | 顺序 | 新增迁移 | 执行方式 |
 | --- | --- | --- |
@@ -168,24 +168,26 @@
 | 6 | [`20261229015000_p1_workspace_editors.sql`](../supabase/migrations/20261229015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
 | 7 | [`20261229015500_p1_pitch_drafts_indexes_concurrent.sql`](../supabase/migrations/20261229015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
 | 8 | [`20261229020000_p2_workspace_editors.sql`](../supabase/migrations/20261229020000_p2_workspace_editors.sql) | 事务 |
-| 9 | [`20261229021000_add_lease_start_month.sql`](../supabase/migrations/20261229021000_add_lease_start_month.sql) | 分段事务，短锁变更与约束验证分开 |
+| 9 | [`20261229021000_lease_start_compatibility.sql`](../supabase/migrations/20261229021000_lease_start_compatibility.sql) | 分段事务，先修订月份校验与重试，再只读复核 |
 
 第 2、7 份的每条 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 都要独立发送并自动提交，唯一索引同样处理。第 6 份在首个短事务内添加可空列、设置默认值，同时启用行级删除保护和清表保护。提交后再单独执行顶层 `DO`，每 500 行提交。回填期间旧入口无法物理删稿，无草稿账号仍可回滚。两个约束各自先安装 `NOT VALID`、提交，再另开事务验证。每段锁等待上限 75 毫秒。禁止给整个文件或整组迁移加外层事务。
 
 本机演练使用 `psql -X -v ON_ERROR_STOP=1 -f` 逐文件执行。该命令只运行 SQL。正式发布还要逐份核对并登记迁移版本，分段文件的全部步骤成功后才登记该版本。中断后核对 7 个索引的定义及 `pg_index.indisready`、`indisvalid`，同名无效索引不会因 `IF NOT EXISTS` 自动修复。
 
-第 9 份需要前序的成交回执和已安装的修订、检索函数。由能逐段提交的执行器运行，不能包在一个外层事务中。首段以 `NOWAIT` 尝试短暂独占成交表，已有读写活动时直接退出，择空闲窗口重试。持锁期间新到请求仍可能短暂等待。第二段单独验证约束，不与普通行写入互斥。中断后核对两条约束的 `convalidated` 和视图、函数定义，完整重试再登记版本，无需新增索引。
+主线第 266 份 `20261228021000_add_lease_start_month.sql` 已添加起租列、约束和读视图。该历史迁移只执行一次，版本已登记的库禁止重放。尚缺这份迁移的库要先按历史发布顺序处理，原文件涉及成交表结构变更和校验，需单独评估锁等待。第 5 份新增迁移直接支持新旧两种成交提交和原有回执。
+
+第 9 份为向前兼容修复。首段以 `ACCESS SHARE NOWAIT` 保护已安装的表结构，允许普通读写。它核对普通与模拟查询、修订共四处指纹，保留审计隔离，仅在现有修订函数中统一月份格式并拒绝非月初日期。第二段用独立只读事务复核修订、新增、回执触发器和权限。中断后核对状态，完整重试通过再登记版本。
 
 完成 9 份迁移并核对索引及约束后，部署 [`trigger/audit-outbox.ts`](../trigger/audit-outbox.ts) 的投递与压缩任务，再更新接口和网页。仅回退网页时保留数据库结构、历史版本和消费者。
 
-[原生回放](../scripts/verification/unified-replay-pg17.node-test.mjs)用 PG17 自带的 `psql` 执行 265 份历史迁移，再完整执行 9 份新增迁移两遍。每轮检查 7 个索引、两条成交约束、16 个审计触发器、14 张新增表的模拟只读保护，并重跑主线的账号、模拟会话、收件箱、业务和 AI/Pitch 测试。两个回归入口共用[迁移清单](../supabase/tests/workspace-audit/migrations.mjs)，核对基线末号、日期有效性、唯一性与依赖顺序。
+[原生回放](../scripts/verification/unified-replay-pg17.node-test.mjs)用 PG17 自带的 `psql` 执行 266 份历史迁移，再完整执行 9 份新增迁移两遍。每轮检查 7 个索引、两条成交约束、16 个审计触发器、14 张新增表的模拟只读保护，并重跑主线的账号、模拟会话、收件箱、业务和 AI/Pitch 测试。两个回归入口共用[迁移清单](../supabase/tests/workspace-audit/migrations.mjs)，核对基线末号、日期有效性、唯一性与依赖顺序。
 
-`supabase/tests/workspace-audit/run.mjs` 只接受明确标记为一次性的本地 PostgreSQL，要求 Unix 套接字位于临时目录且关闭 TCP。它新建隔离数据库，用合成角色及最小历史结构按上述顺序执行前 8 份新增迁移两次，另检查第 9 份的租赁提交和升级边界。并发索引逐条独立提交，核对 1,001 条历史提案的批次、标识及物理表文件，另开连接验证回填前旧删除入口执行归档，删除账号不连带删除提案，空账号可回滚。另测已有草稿保护、死信与压缩。这一组专项演练配合原生回放验证故障与锁等待。另从历史迁移加载开发计划、代改和业主物业联动函数，核对回滚、提交、身份与重放。配置 `WORKSPACE_TEST_CHROME` 为本机 Chrome 程序路径时，另测真实浏览器离线重开、账号隔离与双标签冲突、商圈私人草稿跨设备恢复，载入旧版成交后丢失提交回包的结果核验、开发计划 10 万字跨设备恢复，以及带多份本机离线稿的提案画布编辑。前几阶段的浏览器测试将引擎请求转到临时 PostgreSQL，第四阶段的页面请求对照使用受控响应模拟延迟和失败。API 认证边界由路由单元测试另外验证。
+`supabase/tests/workspace-audit/run.mjs` 只接受明确标记为一次性的本地 PostgreSQL，要求 Unix 套接字位于临时目录且关闭 TCP。它新建隔离数据库，用合成角色及最小历史结构按上述顺序执行前 8 份新增迁移两次，另检查第 5 份的新旧成交提交与重放。第 9 份依赖完整历史修订函数，由原生回放验证。并发索引逐条独立提交，核对 1,001 条历史提案的批次、标识及物理表文件，另开连接验证回填前旧删除入口执行归档，删除账号不连带删除提案，空账号可回滚。另测已有草稿保护、死信与压缩。这一组专项演练配合原生回放验证故障与锁等待。另从历史迁移加载开发计划、代改和业主物业联动函数，核对回滚、提交、身份与重放。配置 `WORKSPACE_TEST_CHROME` 为本机 Chrome 程序路径时，另测真实浏览器离线重开、账号隔离与双标签冲突、商圈私人草稿跨设备恢复，载入旧版成交后丢失提交回包的结果核验、开发计划 10 万字跨设备恢复，以及带多份本机离线稿的提案画布编辑。前几阶段的浏览器测试将引擎请求转到临时 PostgreSQL，第四阶段的页面请求对照使用受控响应模拟延迟和失败。API 认证边界由路由单元测试另外验证。
 
 - `node supabase/tests/workspace-audit/business-browser-faults.mjs` 使用本机 Chrome 的隔离窗口和合成业务服务。每个测试实际输入并核对正式请求次数和内容。五种存储异常分别配合草稿接口报错或挂起，另测仅云端故障和本机写入中途耗尽配额。草稿引擎发现本机不可用时可主动跳过云端读取。
 - `node supabase/tests/workspace-audit/pitch-faults.mjs` 验证提案首屏、后续各页生成与继续编辑。两个浏览器套件均拦截外部请求，使用本机 `WORKSPACE_TEST_CHROME` 指定的浏览器。
 - `node supabase/tests/workspace-audit/run.mjs --burst` 用 6 个写入连接、3 个消费者验证 9,000 条业务写入。分别覆盖发件箱锁住、两个审计目标均锁住、恢复投递时遇到一条损坏记录。
-- `node supabase/tests/workspace-audit/run.mjs --hour-outage` 保持消费者停止一小时，核对期间的业务提交、队列积压与恢复后按事件编号去重。第 9 份完整视图、历史搜索、旧版请求和版本回执另由 `supabase/tests/phase0-foundations/leaseStart.mjs` 在独立 PostgreSQL 环境验证。
+- `node supabase/tests/workspace-audit/run.mjs --hour-outage` 保持消费者停止一小时，核对期间的业务提交、队列积压与恢复后按事件编号去重。主线起租视图、历史搜索、旧版请求、版本回执和第 9 份的修订补丁另由 `supabase/tests/phase0-foundations/leaseStart.mjs` 在独立 PostgreSQL 环境验证。
 
 [下载审计](audit-identity.md)的 3 秒上限仅覆盖受保护下载链接或文件响应放行前的审计等待。文件准备、权限检查与实际下载耗时另计。
 

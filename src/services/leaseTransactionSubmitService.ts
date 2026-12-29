@@ -237,7 +237,7 @@ async function insertLeaseTask(row: Record<string, unknown>, task: CreationTask,
 }
 
 function validLeaseStart(month: unknown, unknownFlag: unknown) {
-  if (unknownFlag === true) return month == null;
+  if (unknownFlag === true) return month === null;
   return unknownFlag === false && typeof month === 'string' &&
     month.endsWith('-01') && leaseMonthPattern.test(month.slice(0, -3));
 }
@@ -287,7 +287,7 @@ export async function submitTransaction(
       return { success: false, error: "成交年份须为 2000–2050 年" };
     }
 
-    if (!validLeaseStart(transaction.lease_start_month, transaction.is_lease_start_unknown ?? false)) {
+    if (!validLeaseStart(transaction.lease_start_month, transaction.is_lease_start_unknown)) {
       return { success: false, error: "请选择起租年月，或勾选未知" };
     }
 

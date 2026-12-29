@@ -131,7 +131,7 @@
 
 下表已同步 12 月 29 日合并后的迁移编号和发布顺序，包含后来增加的起租年月迁移。
 
-基线为 **265 份既有迁移**，截至 `20261228020000_optimize_rls_initplan_queries.sql`，含季度主档与恢复保护、模拟登录和行级权限优化。本次新增 **9 份**，应用后共 274 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
+基线为 **266 份既有迁移**，截至 `20261228021000_add_lease_start_month.sql`，含季度主档与恢复保护、模拟登录、行级权限优化和起租年月。本次新增 **9 份**，应用后共 275 份。先核对基线，缺少前置版本时先按原顺序补齐。禁止跳序、单独重放旧迁移或只执行最后一份。
 
 | 顺序 | 新增迁移 | 执行方式 |
 | --- | --- | --- |
@@ -143,14 +143,16 @@
 | 6 | [`20261229015000_p1_workspace_editors.sql`](../../supabase/migrations/20261229015000_p1_workspace_editors.sql) | 分段事务，回填单独执行 |
 | 7 | [`20261229015500_p1_pitch_drafts_indexes_concurrent.sql`](../../supabase/migrations/20261229015500_p1_pitch_drafts_indexes_concurrent.sql) | 非事务，2 条并发建索引语句 |
 | 8 | [`20261229020000_p2_workspace_editors.sql`](../../supabase/migrations/20261229020000_p2_workspace_editors.sql) | 事务 |
-| 9 | [`20261229021000_add_lease_start_month.sql`](../../supabase/migrations/20261229021000_add_lease_start_month.sql) | 分段事务，短锁变更与约束验证分开 |
+| 9 | [`20261229021000_lease_start_compatibility.sql`](../../supabase/migrations/20261229021000_lease_start_compatibility.sql) | 分段事务，先修订月份校验与重试，再只读复核 |
 
 第 2、7 份的每条 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 都要独立发送并自动提交，唯一索引同样处理。第 6 份在首个短事务内添加可空列、设置默认值，同时启用行级删除保护和清表保护。提交后再单独执行顶层 `DO`，每 500 行提交。回填期间旧入口无法物理删稿，无草稿账号仍可回滚。两个约束各自先安装 `NOT VALID`、提交，再另开事务验证。每段锁等待上限 75 毫秒。禁止给整个文件或整组迁移加外层事务。
 
 本机演练使用 `psql -X -v ON_ERROR_STOP=1 -f` 逐文件执行。该命令只运行 SQL。正式发布还要逐份核对并登记迁移版本，分段文件的全部步骤成功后才登记该版本。中断后核对 7 个索引的定义及 `pg_index.indisready`、`indisvalid`，同名无效索引不会因 `IF NOT EXISTS` 自动修复。
 
-第 9 份先尝试无等待独占锁。成交表有活动时直接退出，择空闲窗口重试。第二段独立验证两条起租年月约束，不阻塞普通行写入。详见[起租年月执行说明](../workspace-drafts.md#发布依赖和本地验证)。
+主线第 266 份 `20261228021000_add_lease_start_month.sql` 已添加起租列、约束和读视图。该历史迁移只执行一次，版本已登记的库禁止重放。尚缺这份迁移的库要先按历史发布顺序处理，原文件涉及成交表结构变更和校验，需单独评估锁等待。第 5 份新增迁移直接支持新旧两种成交提交和原有回执。
+
+第 9 份为向前兼容修复。首段以 `ACCESS SHARE NOWAIT` 保护已安装的表结构，允许普通读写。它核对普通与模拟查询、修订共四处指纹，保留审计隔离，仅在现有修订函数中统一月份格式并拒绝非月初日期。第二段用独立只读事务复核修订、新增、回执触发器和权限。中断后核对状态，完整重试通过再登记版本。
 
 完成 9 份迁移并核对索引及约束后，部署 [`trigger/audit-outbox.ts`](../../trigger/audit-outbox.ts) 的投递与压缩任务，再更新接口和网页。仅回退网页时保留数据库结构、历史版本和消费者。
 
-12 月 28 日的阶段测试以最小历史结构和实际历史业务函数验证。合并后已在关闭 TCP 的 PostgreSQL 17.12 中重放全部 265 份历史迁移和两轮新增迁移，见[原生回放](../../scripts/verification/unified-replay-pg17.node-test.mjs)。
+12 月 28 日的阶段测试以最小历史结构和实际历史业务函数验证。合并后已在关闭 TCP 的 PostgreSQL 17.12 中重放全部 266 份历史迁移和两轮新增迁移，见[原生回放](../../scripts/verification/unified-replay-pg17.node-test.mjs)。

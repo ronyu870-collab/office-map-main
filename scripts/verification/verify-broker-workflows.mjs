@@ -79,7 +79,7 @@ async function checkWorkspaceLayout(page, width) {
       // The full journey left a local draft before visiting the map.
       const restored = page.getByPlaceholder('请输入企业名称');
       await restored.waitFor();
-      await page.waitForFunction(() => document.querySelector('#lease_start_month')?.value === '2027-01');
+      await page.waitForFunction(expected => document.querySelector('#lease_start_month')?.value === expected, '2027-03');
       assert.equal(await restored.inputValue(), company, 'the previous entry must be restored');
       await page.getByRole('button', { name: '取消', exact: true }).click();
       await page.getByRole('button', { name: '放弃修改并关闭', exact: true }).click();
@@ -194,6 +194,7 @@ try {
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         if (url.pathname === '/auth/v1/user') return route.fulfill({ headers, json: user });
         if (url.pathname === '/rest/v1/user_roles') return route.fulfill({ headers, json: [{ role, session_id: user.id, full_name: '合成账号' }] });
+        if (url.pathname === '/rest/v1/industry_classification') return route.fulfill({ headers, json: [{ industry_level1: industry, sub_industry: '合成子行业' }] });
         if (url.pathname === '/rest/v1/buildings') return route.fulfill({ headers, json: Number(params.get('offset') ?? 0) === 0 ? [tower] : [] });
         return route.fulfill({ headers, json: [] });
       });
@@ -261,8 +262,8 @@ try {
           assert.equal(authorizations.length, 1, 'filtered Excel requires explicit export authorization');
           const path = await download.path();
           const book = XLSX.readFile(path);
-          assert.equal(book.Sheets['筛选成交'].O2.v, 123.456789);
-          assert.equal(book.Sheets['筛选成交'].O3.v, 0);
+          assert.equal(book.Sheets['筛选成交'].P2.v, 123.456789);
+          assert.equal(book.Sheets['筛选成交'].P3.v, 0);
           assert.equal(book.Sheets['导出范围'].B2.v, 2);
           if (process.env.BROKER_EVIDENCE_DIR) await download.saveAs(join(process.env.BROKER_EVIDENCE_DIR, 'filtered-deals.xlsx'));
         } else {
@@ -310,9 +311,11 @@ try {
         await page.getByRole('button', { name: '查看近期成交' }).click();
         const suggestion = page.getByRole('button', { name: /采用子市场：CBD/ });
         await suggestion.waitFor();
-        assert.equal(await page.locator('#industry,#sub_industry').count(), 0);
+        assert.equal(await page.getByRole('button', { name: /采用行业/ }).count(), 0);
+        assert.equal(await page.locator('#industry, #sub_industry').count(), 0);
         await suggestion.click();
-        await page.locator('#lease_start_month').fill('2027-01');
+        await suggestion.waitFor({ state: 'hidden' });
+        await page.locator('#lease_start_month').fill('2027-03');
         const towerInput = page.locator('#new_building');
         await towerInput.fill('合成旧楼');
         const match = page.getByRole('option', { name: tower.name });

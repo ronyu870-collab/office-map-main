@@ -1,27 +1,14 @@
 begin;
-set local lock_timeout='100ms';
--- Never queue an ACCESS EXCLUSIVE lock behind a running query. Retry the
--- migration later if a reader or writer is active. Adding constant defaults is
--- metadata-only. Validation scans run after this short transaction commits.
-lock table public.lease_transactions in access exclusive mode nowait;
+
 alter table public.lease_transactions
-  add column if not exists lease_start_month date,
-  add column if not exists is_lease_start_unknown boolean not null default false;
-do $constraints$
-begin
-  if not exists (select from pg_constraint where conrelid='public.lease_transactions'::regclass
-      and conname='lease_start_month_first_day') then
-    alter table public.lease_transactions add constraint lease_start_month_first_day check (
-      lease_start_month is null or (isfinite(lease_start_month) and extract(day from lease_start_month)=1)
-    ) not valid;
-  end if;
-  if not exists (select from pg_constraint where conrelid='public.lease_transactions'::regclass
-      and conname='lease_start_unknown_excludes_month') then
-    alter table public.lease_transactions add constraint lease_start_unknown_excludes_month check (
-      not (is_lease_start_unknown and lease_start_month is not null)
-    ) not valid;
-  end if;
-end $constraints$;
+  add column lease_start_month date,
+  add column is_lease_start_unknown boolean not null default false,
+  add constraint lease_start_month_first_day check (
+    lease_start_month is null or (isfinite(lease_start_month) and date_trunc('month', lease_start_month)::date = lease_start_month)
+  ),
+  add constraint lease_start_unknown_excludes_month check (
+    not (is_lease_start_unknown and lease_start_month is not null)
+  );
 
 grant insert(lease_start_month,is_lease_start_unknown) on public.lease_transactions to authenticated;
 
@@ -167,7 +154,7 @@ end $view$;
 
 -- Preserve the v1 JSON shape for legacy live rows and every imported history row.
 -- Recorded months and explicit unknowns participate in new identity fingerprints.
-create or replace function private.lease_read_fingerprint_v1(v public.lease_transactions_read_v1)
+create function private.lease_read_fingerprint_v1(v public.lease_transactions_read_v1)
 returns text language sql stable strict set search_path='' set timezone='UTC' as $$
   select encode(sha256(convert_to((
     case when (v).lease_start_month is null and not (v).is_lease_start_unknown
@@ -180,40 +167,28 @@ revoke all on function private.lease_read_fingerprint_v1(public.lease_transactio
 grant execute on function private.lease_read_fingerprint_v1(public.lease_transactions_read_v1) to service_role;
 
 -- Preserve the installed audit, manual-building flags, permissions and request receipts.
--- Fail atomically if any of the three hash sites or the editable list has drifted.
+-- Fail atomically if any of the four hash sites or the editable list has drifted.
 do $migration$
 declare
   snapshot text:=pg_get_functiondef('private.ai_lease_research_snapshot(uuid,uuid,uuid,text)'::regprocedure);
+  ih_snapshot text:=pg_get_functiondef('private.ih_ai_lease_research_snapshot(jsonb,uuid,uuid,uuid,text)'::regprocedure);
   revision text:=pg_get_functiondef('private.change_lease_version_v1(text,uuid,timestamptz,jsonb,text,text)'::regprocedure);
   old_hash constant text:=$hash$encode(sha256(convert_to(to_jsonb(v)::text,'UTF8')),'hex')$hash$;
   new_hash constant text:='private.lease_read_fingerprint_v1(v)';
   merge_step constant text:='current_row:=jsonb_populate_record(prior,patch);';
-  entry_step constant text:='if source_id_arg is null or op not in';
   anchor constant text:=$fields$'relocation_area_change','floor','old_district'$fields$;
 begin
-  if cardinality(string_to_array(snapshot,new_hash))=2
-    and cardinality(string_to_array(revision,new_hash))=3
-    and position('LEASE_START_CANNOT_CLEAR' in revision)>0
-    and position('INVALID_LEASE_START_PAIR' in revision)>0 then return; end if;
   if cardinality(string_to_array(snapshot,old_hash)) <> 2
+    or cardinality(string_to_array(ih_snapshot,old_hash)) <> 2
     or cardinality(string_to_array(revision,old_hash)) <> 3
-    or cardinality(string_to_array(revision,entry_step)) <> 2
     or cardinality(string_to_array(revision,merge_step)) <> 2
     or cardinality(string_to_array(revision,anchor)) <> 2 then
     raise exception 'LEASE_START_MIGRATION_CONTRACT_MISMATCH';
   end if;
   revision:=replace(revision,anchor,anchor||$fields$,'lease_start_month','is_lease_start_unknown'$fields$);
-  -- Normalize before comparing the immutable request body as well as before
-  -- creating a new version. YYYY-MM and YYYY-MM-01 identify the same month.
-  revision:=replace(revision,entry_step,$normalize$
-    if op='revise' and patch->>'lease_start_month' ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
-      patch:=jsonb_set(patch,'{lease_start_month}',to_jsonb((patch->>'lease_start_month')||'-01'));
-    end if;
-    $normalize$||entry_step);
   revision:=replace(revision,merge_step,$guard$
     if (patch ? 'lease_start_month') <> (patch ? 'is_lease_start_unknown')
       or (patch ? 'is_lease_start_unknown' and jsonb_typeof(patch->'is_lease_start_unknown') <> 'boolean')
-      or (patch->>'lease_start_month' is not null and patch->>'lease_start_month' !~ '^[0-9]{4}-(0[1-9]|1[0-2])-01$')
       then raise exception 'INVALID_LEASE_START_PAIR' using errcode='22023'; end if;
     current_row:=jsonb_populate_record(prior,patch);
     if current_row.lease_start_month is not null and current_row.is_lease_start_unknown
@@ -223,119 +198,8 @@ begin
       then raise exception 'LEASE_START_CANNOT_CLEAR' using errcode='22023'; end if;
   $guard$);
   execute replace(snapshot,old_hash,new_hash);
+  execute replace(ih_snapshot,old_hash,new_hash);
   execute replace(revision,old_hash,new_hash);
 end $migration$;
 
-create or replace function public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)
-returns jsonb language plpgsql security invoker set search_path='' as $$
-declare actor uuid:=auth.uid(); item public.lease_transactions; saved jsonb; status jsonb;
-  pk uuid:=(p_draft->>'draft_pk')::uuid;
-  task uuid; prior jsonb; ctx jsonb; prior_lock text;
-  previous_intent text:=current_setting('app.workspace_lease_intent',true);
-begin
-  if actor is null or jsonb_typeof(p_transaction) is distinct from 'object'
-    or coalesce(p_draft->>'draft_id','') !~ '^new:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-    or p_transaction ?| array['id','family_id','supersedes_id','record_status','version_no']
-    then raise invalid_parameter_value; end if;
-  task:=substring(p_draft->>'draft_id',5)::uuid;
-  if pk is null then
-    if p_draft ?| array['draft_pk','version'] or (p_draft->>'operation_id')::uuid is distinct from task
-      or (p_draft->>'owner_id')::uuid is distinct from actor then raise insufficient_privilege; end if;
-  elsif (p_draft->>'operation_id')::uuid is distinct from pk or (p_draft->>'version')::bigint is null then
-    raise invalid_parameter_value;
-  end if;
-  -- A legacy client sends neither field. Preserve its industry values and the
-  -- distinction between a missing answer and an explicit "unknown" selection.
-  if (p_transaction ? 'lease_start_month') <> (p_transaction ? 'is_lease_start_unknown')
-     or (p_transaction ? 'is_lease_start_unknown' and jsonb_typeof(p_transaction->'is_lease_start_unknown') <> 'boolean')
-     then raise exception 'INVALID_LEASE_START_PAIR' using errcode='22023'; end if;
-  if p_transaction->>'lease_start_month' ~ '^[0-9]{4}-[0-9]{2}$' then
-    p_transaction:=jsonb_set(p_transaction,'{lease_start_month}',to_jsonb((p_transaction->>'lease_start_month')||'-01'));
-  end if;
-  if p_transaction ? 'lease_start_month' then
-    if p_transaction->>'lease_start_month' is not null and
-      (p_transaction->>'lease_start_month' !~ '^[0-9]{4}-(0[1-9]|1[0-2])-01$' or (p_transaction->>'is_lease_start_unknown')::boolean)
-      then raise exception 'INVALID_LEASE_START_PAIR' using errcode='22023'; end if;
-    p_transaction:=p_transaction||jsonb_build_object('industry',null,'sub_industry',null);
-  end if;
-  item:=jsonb_populate_record(null::public.lease_transactions,p_transaction);
-  item.is_lease_start_unknown:=coalesce(item.is_lease_start_unknown,false);
-  perform pg_advisory_xact_lock(hashtextextended('lease-create:'||actor::text||':'||task::text,0));
-  prior:=public.lease_creation_receipt_v1(task,p_transaction);
-  -- Also recognize receipts produced by the original bound-only writer.
-  if prior is null and pk is not null then
-    -- The original submission-status RPC has no NOWAIT clause. Bound its
-    -- private reads only, preserving any shorter caller timeout and restoring
-    -- normal lock behavior before touching the business row.
-    prior_lock:=current_setting('lock_timeout');
-    if prior_lock='0' or prior_lock::interval>interval '100 milliseconds' then
-      perform set_config('lock_timeout','100ms',true);
-    end if;
-    status:=public.draft_submission_status(jsonb_build_object('owner_id',actor,'organization_id','colliers-china',
-      'module','lease-submission','draft_id',p_draft->>'draft_id','operation_id',pk));
-    perform set_config('lock_timeout',prior_lock,true);
-    if status ? 'error' then raise insufficient_privilege; end if;
-    if status->>'submitted'='true' then prior:=status->'receipt'||jsonb_build_object('draft_pk',pk); end if;
-  end if;
-  if prior is not null then
-    if pk is not null and prior->>'draft_pk' is not null and
-       ((prior->>'draft_pk')::uuid is distinct from pk or (prior->>'version')::bigint is distinct from (p_draft->>'version')::bigint)
-      then raise exception 'draft_version_conflict' using errcode='40001'; end if;
-    select to_jsonb(t) into saved from public.lease_transactions t where t.id=(prior->>'submission_id')::uuid;
-    if saved is null or exists(select from jsonb_object_keys(p_transaction) k
-      where saved->k is distinct from to_jsonb(item)->k) then
-      raise exception 'submission_request_payload_mismatch' using errcode='22023';
-    end if;
-    return saved;
-  end if;
-  if p_transaction ? 'lease_start_month' then
-    if item.lease_start_month is null and not item.is_lease_start_unknown
-      then raise exception 'LEASE_START_REQUIRED' using errcode='22023'; end if;
-  end if;
-  ctx:=p_draft||jsonb_build_object('_workspace_tx',pg_current_xact_id()::text,
-    '_payload_hash',encode(sha256(convert_to(p_transaction::text,'UTF8')),'hex'));
-  perform set_config('app.workspace_lease_intent',pg_current_xact_id()::text||':'||ctx::text,true);
-  insert into public.lease_transactions as t(
-    company,suspected_company_fullname,enterprise_type,industry,sub_industry,
-    demand_type,relocation_area_change,new_building,floor_info,floor,
-    sub_market,district,building_grade,old_address,old_district,
-    old_sub_market,old_building_grade,area_sqm,face_rent,lease_term_months,
-    fit_out_months,rent_free_months,effective_rent,transaction_date,is_manual_building,
-    is_manual_old_building,is_face_rent_estimated,is_effective_rent_estimated,transaction_year,transaction_quarter,
-    lease_start_month,is_lease_start_unknown,
-    remarks,submitter_id,submitter_name,original_submitter_id,original_submitter_name)
-  values (
-    item.company,item.suspected_company_fullname,item.enterprise_type,item.industry,item.sub_industry,
-    item.demand_type,item.relocation_area_change,item.new_building,item.floor_info,item.floor,
-    item.sub_market,item.district,item.building_grade,item.old_address,item.old_district,
-    item.old_sub_market,item.old_building_grade,item.area_sqm,item.face_rent,item.lease_term_months,
-    item.fit_out_months,item.rent_free_months,item.effective_rent,item.transaction_date,item.is_manual_building,
-    item.is_manual_old_building,item.is_face_rent_estimated,item.is_effective_rent_estimated,item.transaction_year,item.transaction_quarter,
-    item.lease_start_month,item.is_lease_start_unknown,
-    item.remarks,item.submitter_id,item.submitter_name,item.original_submitter_id,item.original_submitter_name)
-  returning to_jsonb(t) into saved;
-  perform set_config('app.workspace_lease_intent',coalesce(previous_intent,''),true);
-  if saved->>'id' is null then raise exception 'lease_insert_not_confirmed' using errcode='40001'; end if;
-  -- RETURNING on the business row cannot attest that its AFTER trigger ran.
-  -- Check the durable business receipt even if a trigger silently skipped it.
-  prior:=public.lease_creation_receipt_v1(task,p_transaction);
-  if prior->>'submission_id' is distinct from saved->>'id'
-     or (prior->>'draft_pk')::uuid is distinct from pk
-     or (prior->>'version')::bigint is distinct from (p_draft->>'version')::bigint then
-    raise exception 'lease_receipt_not_confirmed' using errcode='55000';
-  end if;
-  return saved;
-end $$;
-
-revoke all on function public.submit_lease_transaction_draft_v1(jsonb,jsonb) from public,anon,authenticated,service_role;
-grant execute on function public.submit_lease_transaction_draft_v1(jsonb,jsonb) to authenticated;
-commit;
-
--- SHARE UPDATE EXCLUSIVE permits ordinary INSERT, UPDATE and DELETE.
-begin;
-set local lock_timeout='100ms';
-lock table public.lease_transactions in share update exclusive mode nowait;
-alter table public.lease_transactions
-  validate constraint lease_start_month_first_day,
-  validate constraint lease_start_unknown_excludes_month;
 commit;

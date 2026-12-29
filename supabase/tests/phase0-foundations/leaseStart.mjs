@@ -4,16 +4,25 @@ import { read } from './fixture.mjs';
 export async function verifyLeaseStart({ query, login, owner, second, value, live }) {
   await query('reset role');
   await query(await read('20261225091000'));
-  const migration=await read('20261229021000');
-  await second.query('begin;select id from public.lease_transactions limit 1');
-  try {
-    await assert.rejects(query(migration),{code:'55P03'});
-    await query('rollback');
-    await login(owner);
-    await query("set statement_timeout='500ms'");
-    await query("insert into public.lease_transactions(company,submitter_id) values('升级前旧版直写',$1)",[owner]);
-    await query('reset role;reset statement_timeout');
-  } finally { await second.query('rollback'); }
+  // The small fixture has the live AI reader but omits T13's generated twin.
+  // Reproduce its call shape for the historical fingerprint upgrade. The
+  // complete native replay separately installs and checks the actual T13 body.
+  await query(`do $fixture$
+    declare source_definition text:=pg_get_functiondef('private.ai_lease_research_snapshot(uuid,uuid,uuid,text)'::regprocedure);
+    begin
+      execute replace(source_definition,'private.ai_lease_research_snapshot(',
+        'private.ih_ai_lease_research_snapshot(history_scope jsonb,');
+      revoke all on function private.ih_ai_lease_research_snapshot(jsonb,uuid,uuid,uuid,text) from public,anon,authenticated,service_role;
+    end $fixture$`);
+  const main=await read('20261228021000');
+  const forward=await read('20261229021000');
+  const stop=forward.indexOf('begin read only;');
+  assert(stop>0);
+  // P0 draft grants are checked by the second phase in the full native replay.
+  const migration=forward.slice(0,stop);
+  await login(owner);
+  await query("insert into public.lease_transactions(company,submitter_id) values('升级前旧版直写',$1)",[owner]);
+  await query('reset role');
   // The existing revision and AI snapshot functions serialize timestamps in UTC.
   await query("set timezone='UTC'");
   const projection = "from public.lease_transactions_read_v1 t where source_record_id=$1";
@@ -24,27 +33,32 @@ export async function verifyLeaseStart({ query, login, owner, second, value, liv
   const prior=await value('select to_jsonb(t) '+projection,[live]);
   const storageId=()=>value("select pg_relation_filenode('public.lease_transactions'::regclass)");
   const before=await storageId();
-  const validation=migration.indexOf('alter table public.lease_transactions\n  validate constraint');
-  const lock=migration.indexOf('lock table public.lease_transactions in share update exclusive mode nowait;');
-  assert(lock>0 && validation>lock);
-  // Exercise the actual validation lock in both directions. An old writer can
-  // insert while it is held. Validation can finish with that writer still open.
-  await query(migration.slice(0,validation));
-  assert.equal(await value(`select count(*)::int from pg_locks where pid=pg_backend_pid()
-    and relation='public.lease_transactions'::regclass and granted and mode='ShareUpdateExclusiveLock'`),1);
-  assert.equal(await storageId(),before);
-  assert.equal(await value(`select count(*)::int from pg_constraint where conrelid='public.lease_transactions'::regclass
-    and not convalidated and conname in ('lease_start_month_first_day','lease_start_unknown_excludes_month')`),2);
+  await query(main);
+  const fourSites=async()=>value(`select array_agg(cardinality(string_to_array(pg_get_functiondef(fn),
+    'private.lease_read_fingerprint_v1(v)'))-1 order by i) from unnest(array[
+    'private.ai_lease_research_snapshot(uuid,uuid,uuid,text)'::regprocedure,
+    'private.ih_ai_lease_research_snapshot(jsonb,uuid,uuid,uuid,text)'::regprocedure,
+    'private.change_lease_version_v1(text,uuid,timestamptz,jsonb,text,text)'::regprocedure]) with ordinality f(fn,i)`);
+  assert.deepEqual(await fourSites(),[1,1,2]);
+  await second.query('reset role; begin; lock table public.lease_transactions in access exclusive mode');
+  try {
+    await assert.rejects(query(migration),{code:'55P03'});
+    await query('rollback');
+  } finally { await second.query('rollback'); }
+  // Existing readers and inserts must be able to keep operating throughout
+  // the forward change. Mainline performed all column and constraint DDL.
   await login(owner,second);
   await second.query("begin;set local lock_timeout='300ms';set local statement_timeout='1500ms'");
   try {
-    const concurrent=await second.query("insert into public.lease_transactions(company,submitter_id) values('校验期间并发写入',$1)",[owner]);
+    await second.query("select id from public.lease_transactions limit 1");
+    const concurrent=await second.query("insert into public.lease_transactions(company,submitter_id) values('升级期间并发写入',$1)",[owner]);
     assert.equal(concurrent.rowCount,1);
-    await query(migration.slice(validation));
+    await query(migration);
+    await query(migration);
   } finally { await second.query('rollback;reset role'); }
-  await query(migration);
+  assert.deepEqual(await fourSites(),[1,1,2]);
   assert.equal(await storageId(),before);
-  console.log('PASS: no lease heap rewrite, old INSERT and actual constraint validation both finish under concurrent locks');
+  console.log('PASS: immutable mainline upgrade, four UTC hash calls, repeatable forward fix under active readers and writers');
   const legacyView = "select to_jsonb(t)-array['lease_start_month','is_lease_start_unknown'] "+projection;
   assert.deepEqual(await value(legacyView,[live]),prior);
   assert.deepEqual(await value(legacyView,[target]),old);
@@ -84,5 +98,5 @@ export async function verifyLeaseStart({ query, login, owner, second, value, liv
   const found=await value("select is_lease_start_unknown from public.search_lease_transactions_fuzzy_v1('升级前旧版直写','live') where id=$1",[unknown.id]);
   assert.equal(found,true);
   await query('reset role;reset timezone');
-  console.log('PASS: full lease migration, old fingerprints, version replay, strict dates, unknown, legacy revision and non-queued DDL');
+  console.log('PASS: full lease migration, old fingerprints, version replay, strict dates, unknown, legacy revision and non-queued forward upgrade');
 }

@@ -1,6 +1,6 @@
 // One ordered release manifest for the native replay and the focused fault harness.
-export const mainMigrationCount = 265;
-export const mainMigrationTip = '20261228020000_optimize_rls_initplan_queries.sql';
+export const mainMigrationCount = 266;
+export const mainMigrationTip = '20261228021000_add_lease_start_month.sql';
 export const workspaceMigrations = [
   '20261229011000_audit_outbox_and_identity.sql',
   '20261229011500_audit_logs_indexes_concurrent.sql',
@@ -10,7 +10,7 @@ export const workspaceMigrations = [
   '20261229015000_p1_workspace_editors.sql',
   '20261229015500_p1_pitch_drafts_indexes_concurrent.sql',
   '20261229020000_p2_workspace_editors.sql',
-  '20261229021000_add_lease_start_month.sql',
+  '20261229021000_lease_start_compatibility.sql',
 ];
 
 // Audit only the new filenames. Historical versions are immutable even if

@@ -53,7 +53,7 @@ describe('租赁成交云端草稿闭环', () => {
 });
 
 it('起租迁移在修订合并前检查字段成对，合并后保护已采集状态，新增写入前检查必填', () => {
-  const sql = readFileSync('supabase/migrations/20261229021000_add_lease_start_month.sql', 'utf8');
+  const sql = readFileSync('supabase/migrations/20261228021000_add_lease_start_month.sql', 'utf8');
   const original = readFileSync('supabase/migrations/20261215063000_quarterly_publish_and_lease_family_active_view.sql', 'utf8');
   const merge = 'current_row:=jsonb_populate_record(prior,patch);';
   expect(original.split(merge)).toHaveLength(2);
@@ -63,7 +63,13 @@ it('起租迁移在修订合并前检查字段成对，合并后保护已采集�
   expect(before).toContain("(patch ? 'lease_start_month') <> (patch ? 'is_lease_start_unknown')");
   expect(after).toContain('current_row.lease_start_month is not null and current_row.is_lease_start_unknown');
   expect(after).toMatch(/if current_row.lease_start_month is null and not current_row.is_lease_start_unknown\s+and \(prior.lease_start_month is not null or prior.is_lease_start_unknown\)\s+then raise exception 'LEASE_START_CANNOT_CLEAR'/);
-  const draft = sql.split('function public.submit_lease_transaction_draft_v1')[1];
+  const forward = readFileSync('supabase/migrations/20261229021000_lease_start_compatibility.sql','utf8');
+  expect(forward).toContain('revision:=replace(revision,entry_step,normalize||entry_step)');
+  expect(forward).toContain('revision:=replace(revision,pair_step,pair_step||strict_month)');
+  expect(forward).toContain('private.ih_ai_lease_research_snapshot');
+  expect(forward).not.toMatch(/alter table|create (?:or replace )?view|add column/i);
+  const p0 = readFileSync('supabase/migrations/20261229014000_p0_workspace_editors.sql','utf8');
+  const draft = p0.split('function public.submit_lease_transaction_draft_v1')[1];
   expect(draft.split('return saved;')[1].split('insert into public.lease_transactions')[0])
     .toMatch(/if item.lease_start_month is null and not item.is_lease_start_unknown\s+then raise exception 'LEASE_START_REQUIRED'/);
 });

@@ -8,8 +8,8 @@ const text = z.string().nullable()
 const numeric = z.number().nonnegative().nullable()
 const patch = z.strictObject({
   company:text, suspected_company_fullname:text, enterprise_type:text,
-  // Older admin tabs send both industry fields in place of the start-month
-  // pair. Keep these fields in the patch so the RPC applies its usual checks.
+  // Accept the legacy field pair from older admin tabs, but never write
+  // stale classifications back over the stored industry.
   industry:text, sub_industry:text,
   lease_start_month:z.iso.date().endsWith('-01').nullable(), is_lease_start_unknown:z.boolean(),
   demand_type:text, new_building:text, sub_market:text, district:text, building_grade:text, floor_info:text,
@@ -25,6 +25,13 @@ const patch = z.strictObject({
   .refine(value => !('industry' in value && 'lease_start_month' in value))
   .refine(value => ('lease_start_month' in value) === ('is_lease_start_unknown' in value))
   .refine(value => !(value.is_lease_start_unknown && value.lease_start_month))
+  .transform(value => {
+    const edit = { ...value }
+    delete edit.industry
+    delete edit.sub_industry
+    return edit
+  })
+  .refine(value => Object.keys(value).length > 0)
 
 const revisionSource = z.object({
   family_id:z.uuid(), version_no:z.int().positive(), submitter_id:z.string().trim().min(1),

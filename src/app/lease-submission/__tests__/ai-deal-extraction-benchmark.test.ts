@@ -395,3 +395,23 @@ it('keeps a distinct deal date and ignores industry fields', () => {
     transaction_date: '2026-12-01', transaction_year: 2026, transaction_quarter: 'Q4', lease_start_month: '2027-01',
   });
 });
+
+it.each(['起租日为：2027年3月1日', '2027年3月1日起租日', '2027年3月起租', '起租日期：为 2027-03-01'])('不把%s转为成交日期或季度', text => {
+  const result = extractDeal(text, ctx, [
+    { field: 'transaction_date', value: '2027-03-01', sourceSnippet: text, confidence: 'high' },
+    { field: 'transaction_year', value: 2027, sourceSnippet: '2027', confidence: 'high' },
+    { field: 'transaction_quarter', value: 'Q1', sourceSnippet: text, confidence: 'high' },
+  ]);
+  expect(result.values).toMatchObject([{ field: 'lease_start_month', value: '2027-03' }]);
+});
+
+it.each(['起租季度为：2027年第一季度', '2027Q1起租', '起租时间：Q1'])('不把%s当成成交季度，也不推算月份', text => {
+  expect(extractDeal(text, ctx).values).toEqual([]);
+});
+
+it('相邻的成交日和起租日各自保留', () => {
+  const result = extractDeal('成交日期：2026年12月1日 起租日为：2027年3月1日', ctx);
+  expect(Object.fromEntries(result.values.map(row => [row.field, row.value]))).toEqual({
+    transaction_date: '2026-12-01', transaction_year: 2026, transaction_quarter: 'Q4', lease_start_month: '2027-03',
+  });
+});

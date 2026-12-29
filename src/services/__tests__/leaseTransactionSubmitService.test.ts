@@ -115,7 +115,7 @@ describe('leaseTransactionSubmitService', () => {
       data:{},files:[],conflicts:[],conflict_count:0,
     };
     const creation: LeaseTransaction = {
-      is_lease_start_unknown: true,
+      lease_start_month: null, is_lease_start_unknown: true,
       company:'示例公司', new_building:'示例楼宇',transaction_date:null,transaction_year:2024,transaction_quarter:'Q1',
       submitter_id:'user-123',submitter_name:'测试用户',
     };
@@ -125,10 +125,11 @@ describe('leaseTransactionSubmitService', () => {
 
     it.each([
       {}, {lease_start_month:null, is_lease_start_unknown:false},
+      {lease_start_month:'2027-01-01'}, {is_lease_start_unknown:true},
       {lease_start_month:'2027-01-01', is_lease_start_unknown:true},
       {lease_start_month:'2027-01-02', is_lease_start_unknown:false},
     ])('拒绝缺失或矛盾的新增起租信息 %o', async fields => {
-      const input = {...creation, is_lease_start_unknown:undefined, ...fields};
+      const input = {...creation, lease_start_month:undefined, is_lease_start_unknown:undefined, ...fields};
       expect(await submitTransaction(input)).toMatchObject({success:false,error:'请选择起租年月，或勾选未知'});
       expect(await submitTransaction(input,draft)).toMatchObject({success:false});
       expect(mockedSupabase.from).not.toHaveBeenCalled();
@@ -284,7 +285,7 @@ describe('leaseTransactionSubmitService', () => {
         transaction_date: null,
         is_manual_building:true, is_manual_old_building:true, is_face_rent_estimated:true, is_effective_rent_estimated:true,
         transaction_year: year,
-        industry:"旧行业", sub_industry:"旧子行业", lease_start_month:"2027-01-01",
+        industry:"旧行业", sub_industry:"旧子行业", lease_start_month:"2027-01-01", is_lease_start_unknown:false,
         transaction_quarter: quarter,
         submitter_id: 'user-123',
         submitter_name: '测试用户',
@@ -305,7 +306,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when company is missing', async () => {
       const transaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -327,7 +328,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when new_building is missing', async () => {
       const transaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         transaction_date: '2024-03-15',
         transaction_year: 2024,
@@ -359,7 +360,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const transaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -395,7 +396,7 @@ describe('leaseTransactionSubmitService', () => {
       mockedSupabase.from = vi.fn().mockReturnValue({ insert: mockInsert });
 
       const result = await submitTransaction({
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2026,
@@ -417,7 +418,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when submitter_id is missing', async () => {
       const transaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -439,7 +440,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when area_sqm is NaN', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -462,7 +463,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should fail when face_rent is invalid type', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -481,7 +482,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -500,7 +501,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject a face rent above 1000 yuan per sqm per month', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -519,7 +520,7 @@ describe('leaseTransactionSubmitService', () => {
 
     it('should reject an effective rent above the face rent', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -543,7 +544,7 @@ describe('leaseTransactionSubmitService', () => {
      */
     it('should reject an invalid quarter format', async () => {
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_year: 2024,
@@ -588,7 +589,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -622,7 +623,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -670,7 +671,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',
@@ -724,7 +725,7 @@ describe('leaseTransactionSubmitService', () => {
       });
 
       const transaction: LeaseTransaction = {
-        is_lease_start_unknown: true,
+        lease_start_month: null, is_lease_start_unknown: true,
         company: '测试公司',
         new_building: '测试楼宇',
         transaction_date: '2024-03-15',

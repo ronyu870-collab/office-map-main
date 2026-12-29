@@ -138,14 +138,17 @@ export const CORE_AUDIT_SOURCES = new Map([
     "private.workspace_api('file_prepare',p_input)", 'f.completed_at is null',
     'public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)',
     'workspace_lease_creation_receipt after insert on public.lease_transactions',
-    'perform private.workspace_archive_confirmed(actor,d.id,d.id,d.version,new.id)',
+    'LEASE_START_REQUIRED', 'INVALID_LEASE_START_PAIR', 'item.is_lease_start_unknown',
+    'perform private.workspace_archive_confirmed(actor,receipt_draft,receipt_draft,receipt_version,new.id)',
+    'values(actor,task,new.id,receipt_draft,receipt_version,',
     'insert into private.lease_creation_receipts(', 'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
     "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
   ]],
-  ['supabase/migrations/20261229021000_add_lease_start_month.sql', [
-    'public.submit_lease_transaction_draft_v1(p_transaction jsonb,p_draft jsonb)',
-    'prior:=public.lease_creation_receipt_v1(task,p_transaction)',
-    "prior->>'submission_id' is distinct from saved->>'id'", 'lease_receipt_not_confirmed',
+  ['supabase/migrations/20261229021000_lease_start_compatibility.sql', [
+    'private.ih_ai_lease_research_snapshot(jsonb,uuid,uuid,uuid,text)',
+    'revision:=replace(revision,entry_step,normalize||entry_step)',
+    'revision:=replace(revision,pair_step,pair_step||strict_month)',
+    'LEASE_START_COMPATIBILITY_VERIFICATION_FAILED',
   ]],
   ['supabase/migrations/20261227020100_true_impersonation_session_and_rls.sql', [
     'public.impersonation_control_v1(', 'insert into private.impersonation_sessions', "end_reason='switch'",

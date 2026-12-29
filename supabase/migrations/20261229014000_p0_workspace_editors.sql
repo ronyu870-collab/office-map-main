@@ -84,7 +84,9 @@ create or replace function public.submit_quarterly_admin_override_draft_v1(
   p_request_id text,p_year int,p_quarter int,p_tab text,p_regular_rows jsonb,p_future_rows jsonb,
   p_draft jsonb,p_reason text default null
 ) returns jsonb language plpgsql security definer set search_path='' as $$
-declare actor uuid:=auth.uid(); d private.workspace_drafts; v_receipt jsonb;
+-- A relation-typed variable can take a draft table lock while compiling the
+-- function on a new connection, even when the caller has no draft at all.
+declare actor uuid:=auth.uid(); d record; v_receipt jsonb;
   op uuid:=(p_draft->>'operation_id')::uuid; revision bigint:=(p_draft->>'version')::bigint;
   is_final boolean:=coalesce((p_draft->>'final')::boolean,true); prior_lock text;
   item record; entity uuid; current_master jsonb; expected jsonb; v_key text;
@@ -295,7 +297,7 @@ begin
   lock table private.lease_creation_receipts in access share mode nowait;
   select * into r from private.lease_creation_receipts where actor_id=actor and task_id=p_task_id;
   if not found then return null; end if;
-  -- The later start-month writer accepts YYYY-MM as well as the first day.
+  -- The start-month writer accepts YYYY-MM as well as the first day.
   -- Its industry pair is server-managed. Compare the stored representation
   -- for either spelling, without touching old clients' industry values.
   if p_transaction ?& array['lease_start_month','is_lease_start_unknown'] then
@@ -315,7 +317,10 @@ grant execute on function public.lease_creation_receipt_v1(uuid,jsonb) to authen
 -- current transaction marker before parsing any JSON or touching draft tables.
 create or replace function private.workspace_lease_inserted()
 returns trigger language plpgsql security definer set search_path='' as $$
-declare actor uuid; d private.workspace_drafts; intent jsonb; task uuid;
+-- Resolve draft fields only after an explicit binding passes its NOWAIT locks.
+-- A cold unbound insert must not load the private draft table's row type.
+declare actor uuid; d record; intent jsonb; task uuid;
+  receipt_draft uuid; receipt_version bigint;
   context text:=current_setting('app.workspace_lease_intent',true);
   prefix text:=pg_current_xact_id()::text||':';
 begin
@@ -344,14 +349,16 @@ begin
       or exists(select from private.workspace_draft_conflicts where draft_pk=d.id and resolved_at is null)
       or exists(select from private.workspace_submission_receipts where draft_pk=d.id or (owner_id=actor and operation_id=d.id))
       then raise exception 'draft_version_conflict' using errcode='40001'; end if;
+    receipt_draft:=d.id;
+    receipt_version:=d.version;
   elsif (intent->>'owner_id')::uuid is distinct from actor or (intent->>'operation_id')::uuid is distinct from task then
     raise insufficient_privilege;
   end if;
   insert into private.lease_creation_receipts(actor_id,task_id,submission_id,draft_pk,version,payload_hash)
-    values(actor,task,new.id,d.id,d.version,decode(intent->>'_payload_hash','hex'));
+    values(actor,task,new.id,receipt_draft,receipt_version,decode(intent->>'_payload_hash','hex'));
   if not found then raise exception 'lease_receipt_not_confirmed' using errcode='55000'; end if;
-  if d.id is not null then
-    perform private.workspace_archive_confirmed(actor,d.id,d.id,d.version,new.id);
+  if receipt_draft is not null then
+    perform private.workspace_archive_confirmed(actor,receipt_draft,receipt_draft,receipt_version,new.id);
   end if;
   return new;
 end $$;
@@ -378,10 +385,27 @@ begin
   elsif (p_draft->>'operation_id')::uuid is distinct from pk or (p_draft->>'version')::bigint is null then
     raise invalid_parameter_value;
   end if;
-  -- Never report success while discarding a new client's start date during rollout.
-  if p_transaction ?| array['lease_start_month','is_lease_start_unknown']
-    then raise exception 'LEASE_START_UPDATE_REQUIRED' using errcode='22023'; end if;
-  item:=jsonb_populate_record(null::public.lease_transactions,p_transaction);
+  -- A legacy client sends neither field. Preserve its industry values and the
+  -- distinction between a missing answer and an explicit "unknown" selection.
+  if (p_transaction ? 'lease_start_month') <> (p_transaction ? 'is_lease_start_unknown')
+     or (p_transaction ? 'is_lease_start_unknown' and jsonb_typeof(p_transaction->'is_lease_start_unknown') <> 'boolean')
+     then raise exception 'INVALID_LEASE_START_PAIR' using errcode='22023'; end if;
+  if p_transaction->>'lease_start_month' ~ '^[0-9]{4}-[0-9]{2}$' then
+    p_transaction:=jsonb_set(p_transaction,'{lease_start_month}',to_jsonb((p_transaction->>'lease_start_month')||'-01'));
+  end if;
+  if p_transaction ? 'lease_start_month' then
+    if p_transaction->>'lease_start_month' is not null and
+      (p_transaction->>'lease_start_month' !~ '^[0-9]{4}-(0[1-9]|1[0-2])-01$' or (p_transaction->>'is_lease_start_unknown')::boolean)
+      then raise exception 'INVALID_LEASE_START_PAIR' using errcode='22023'; end if;
+    p_transaction:=p_transaction||jsonb_build_object('industry',null,'sub_industry',null);
+  end if;
+  -- The deployed table has four NOT NULL flags with false defaults. An
+  -- explicit column list bypasses those defaults for sparse legacy requests.
+  -- Apply the defaults only to missing fields, without changing the receipt body.
+  item:=jsonb_populate_record(null::public.lease_transactions,
+    jsonb_build_object('is_manual_building',false,'is_manual_old_building',false,
+      'is_face_rent_estimated',false,'is_effective_rent_estimated',false)||p_transaction);
+  item.is_lease_start_unknown:=coalesce(item.is_lease_start_unknown,false);
   perform pg_advisory_xact_lock(hashtextextended('lease-create:'||actor::text||':'||task::text,0));
   prior:=public.lease_creation_receipt_v1(task,p_transaction);
   -- Also recognize receipts produced by the original bound-only writer.
@@ -410,6 +434,10 @@ begin
     end if;
     return saved;
   end if;
+  if p_transaction ? 'lease_start_month' then
+    if item.lease_start_month is null and not item.is_lease_start_unknown
+      then raise exception 'LEASE_START_REQUIRED' using errcode='22023'; end if;
+  end if;
   ctx:=p_draft||jsonb_build_object('_workspace_tx',pg_current_xact_id()::text,
     '_payload_hash',encode(sha256(convert_to(p_transaction::text,'UTF8')),'hex'));
   perform set_config('app.workspace_lease_intent',pg_current_xact_id()::text||':'||ctx::text,true);
@@ -420,6 +448,7 @@ begin
     old_sub_market,old_building_grade,area_sqm,face_rent,lease_term_months,
     fit_out_months,rent_free_months,effective_rent,transaction_date,is_manual_building,
     is_manual_old_building,is_face_rent_estimated,is_effective_rent_estimated,transaction_year,transaction_quarter,
+    lease_start_month,is_lease_start_unknown,
     remarks,submitter_id,submitter_name,original_submitter_id,original_submitter_name)
   values (
     item.company,item.suspected_company_fullname,item.enterprise_type,item.industry,item.sub_industry,
@@ -428,6 +457,7 @@ begin
     item.old_sub_market,item.old_building_grade,item.area_sqm,item.face_rent,item.lease_term_months,
     item.fit_out_months,item.rent_free_months,item.effective_rent,item.transaction_date,item.is_manual_building,
     item.is_manual_old_building,item.is_face_rent_estimated,item.is_effective_rent_estimated,item.transaction_year,item.transaction_quarter,
+    item.lease_start_month,item.is_lease_start_unknown,
     item.remarks,item.submitter_id,item.submitter_name,item.original_submitter_id,item.original_submitter_name)
   returning to_jsonb(t) into saved;
   perform set_config('app.workspace_lease_intent',coalesce(previous_intent,''),true);
@@ -442,7 +472,7 @@ begin
   end if;
   return saved;
 end $$;
+
 revoke all on function public.submit_lease_transaction_draft_v1(jsonb,jsonb) from public,anon,authenticated,service_role;
 grant execute on function public.submit_lease_transaction_draft_v1(jsonb,jsonb) to authenticated;
-
 commit;

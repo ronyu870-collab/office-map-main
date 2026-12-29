@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CORE_TABLE_CONFIGS } from '../../tableConfigs';
-import { recordPayload } from '../recordModel';
+import { leaseRevisionPatch, recordPayload } from '../recordModel';
 import { getGridReadPlan } from '../gridReadPlan';
 
 const TABLES = ['building_metrics', 'building_current_data', 'lease_transactions'];
@@ -27,6 +27,7 @@ it('管理表格读取起租信息和行业，编辑时四列均只读', () => {
   const config = CORE_TABLE_CONFIGS.find(item => item.table === 'lease_transactions')!;
   const columns = getGridReadPlan(config.table)!.columns.split(',');
   const values = { industry: '', sub_industry: '银行', lease_start_month: '2027-01-01', is_lease_start_unknown: false };
+  expect(leaseRevisionPatch({industry: '', sub_industry: '银行', area_sqm: 70})).toEqual({area_sqm: 70});
   const { payload } = recordPayload(config, values);
   for (const key of Object.keys(values)) {
     expect(columns).toContain(key);

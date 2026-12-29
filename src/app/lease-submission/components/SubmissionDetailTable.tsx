@@ -78,12 +78,12 @@ const TABLE_COLUMNS: { key: LeaseColumnKey; width: number; compact: number; alig
   // ── 时间/提交人 ──
   { key: 'year', width: 90, compact: 64 },
   { key: 'quarter', width: 80, compact: 56 },
-  { key: 'leaseStart', width: 112, compact: 84 },
+  { key: 'leaseStart', width: 112, compact: 88 },
   { key: 'submitter', width: 104, compact: 58 },
 ];
 
 // Leave room for all three actions even at the narrowest fitted width.
-const actionWeight = { wide: 122, compact: 110 };
+const actionWeight = { wide: 120, compact: 110 };
 const fullWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.width, 40);
 const compactWeight = TABLE_COLUMNS.reduce((sum, col) => sum + col.compact, 36);
 const desktopWrap = 'whitespace-normal [overflow-wrap:anywhere]';

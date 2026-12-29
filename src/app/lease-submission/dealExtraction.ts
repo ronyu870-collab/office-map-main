@@ -174,14 +174,18 @@ function reviewReason(...reasons: (string | undefined)[]) {
 
 // Remove only the start expression so a separate deal date in the same sentence survives.
 function withoutLeaseStarts(text: string, onMonth?: (month: string) => void) {
-  return text.replace(
-    /(?<!\d)(起租(?:时间|日期|日|年月)?\s*[:：]?\s*(?:为|是|于)?\s*)?(\d{4})\s*(?:年|[-/.])\s*(\d{1,2})(?!\d)(?:月(?:\s*\d{1,2}[日号]?)?|[-/.]\d{1,2})?(\s*(?:开始|正式)?起租(?!时间|日期|日|年月|[:：]))?/g,
-    (match, before, year, month, after) => {
-      if (!before && !after) return match;
-      onMonth?.(year + '-' + month.padStart(2, '0'));
-      return ' ';
-    },
-  );
+  const label = /起租(?:时间|日期|日|年月|月份|月|季度|年份)?/;
+  const prefix = /起租(?:时间|日期|日|年月|月份|月|季度|年份)?[\s:：]*(?:为|是|于)?[\s:：]*/;
+  const suffix = /\s*(?:开始|正式)?起租(?!时间|日期|日|年月|月份|月|季度|年份|[:：])|\s*(?:为|是)?起租(?:日期|日|时间|年月|月份|月|季度|年份)(?![\s:：]*(?:为|是|于|\d))/;
+  if (!label.test(text)) return text;
+  const period = /(?:(?:20\d\d)\s*年?\s*)?(?:Q\s*[1-4](?!\d)|第?[一二三四1-4]季度)/;
+  const date = /(?<!\d)(\d{4})\s*(?:年|[-/.])\s*(\d{1,2})(?!\d)(?:月(?:\s*\d{1,2}[日号]?)?|[-/.]\d{1,2})?/;
+  const expression = new RegExp('(' + prefix.source + ')?(?:' + date.source + '|' + period.source + ')(' + suffix.source + ')?', 'gi');
+  return text.replace(expression, (match, before, year, month, after) => {
+    if (!before && !after) return match;
+    if (month) onMonth?.(year + '-' + month.padStart(2, '0'));
+    return ' ';
+  });
 }
 
 // Evidence is a quote, while the value may be a normalized number, unit, dictionary entry or name.
@@ -533,12 +537,12 @@ export function extractDeal(raw: string, ctx: Context, ai: Suggestion[] = []): D
         add('transaction_quarter', 'Q' + Math.ceil(+m[2] / 3));
       }
     }
-    for (const m of t.matchAll(/(?:(20\d\d)\s*年?\s*)?(?:Q\s*([1-4])(?!\d)|第?([一二三四1-4])季度)/gi)) {
+    for (const m of dealText.matchAll(/(?:(20\d\d)\s*年?\s*)?(?:Q\s*([1-4])(?!\d)|第?([一二三四1-4])季度)/gi)) {
       if (m[1]) add('transaction_year', +m[1]);
       add('transaction_quarter', 'Q' + number(m[2] || m[3]));
     }
     if (/^免租期?(?:没有|无)$/.test(t)) add('rent_free_months', 0);
-    const year = t.match(/成交年份[:： ]*(20\d\d)/);
+    const year = dealText.match(/成交年份[:： ]*(20\d\d)/);
     if (year) add('transaction_year', +year[1]);
   }
   for (const item of suggestions) mergeSuggestion(found, item, ctx);

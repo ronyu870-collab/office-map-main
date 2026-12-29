@@ -3,12 +3,7 @@ import assert from 'node:assert/strict';
 
 // This fixture intentionally lacks search/AI projections. Their complete view,
 // revision and fingerprint upgrade is exercised by phase0-foundations/leaseStart.
-export async function verifyLeaseRollout({ read, sql, one, as, owner, other, viewer, connect, name, drain }) {
-  const migration = await read('../../migrations/20261229021000_add_lease_start_month.sql');
-  const start = migration.indexOf('-- Both new columns');
-  const command = migration.indexOf('create or replace function public.submit_lease_transaction_draft_v1');
-  assert(start > 0 && command > start);
-  const install = migration.slice(0,start) + migration.slice(command);
+export async function verifyLeaseRollout({ sql, one, as, owner, other, viewer, connect, name, drain }) {
   const payload = {company:'兼容回查',new_building:'测试楼',industry:'原有行业',sub_industry:'原有子行业',
     area_sqm:400,submitter_id:owner,submitter_name:'编辑甲',transaction_year:2026,transaction_quarter:'Q4'};
   const unknown = { ...payload, is_lease_start_unknown:true, lease_start_month:null };
@@ -28,7 +23,12 @@ export async function verifyLeaseRollout({ read, sql, one, as, owner, other, vie
   const old = await bind(unbound());
   const prior = await create(payload,old);
   const inProgress = await bind(unbound());
-  await assert.rejects(create(month,inProgress),/LEASE_START_UPDATE_REQUIRED/);
+  // Both deployed shapes must work as soon as P0 is installed.
+  const monthIntent = await bind(unbound());
+  const initialPayload = { ...month, company:'P0 起租年月回执' };
+  const firstMonth = await create(initialPayload,monthIntent);
+  assert.equal(firstMonth.lease_start_month,'2026-09-01');
+  assert.equal((await create({...initialPayload,lease_start_month:'2026-09-01'},monthIntent)).id,firstMonth.id);
   await as(null,'postgres');
   const peer = await connect(name);
   try {
@@ -97,18 +97,8 @@ export async function verifyLeaseRollout({ read, sql, one, as, owner, other, vie
       }
       await as(null,'postgres');
     }
-    await verifyProof(payload,'第5份');
-    await peer.query('begin; select 1 from public.lease_transactions limit 1');
-    await assert.rejects(sql(install),{code:'55P03'});
-    await sql('rollback');
-    await as(owner);
-    await sql("set statement_timeout='400ms'");
-    await sql("insert into public.lease_transactions(company,submitter_id) values('升级避让期间的新增',$1)",[owner]);
-    await sql('reset statement_timeout');
-    await as(null,'postgres');
-    await peer.query('rollback');
-    await sql(install); await sql(install);
-    await verifyProof(month,'第9份');
+    await verifyProof(payload,'旧页面');
+    await verifyProof(month,'起租月份');
     await as(owner);
     assert.equal((await create(payload,old)).id,prior.id);
     const legacy = await create(payload,inProgress);
@@ -155,6 +145,21 @@ export async function verifyLeaseRollout({ read, sql, one, as, owner, other, vie
     await sql("select set_config('request.headers',$1,false)",[JSON.stringify({'x-colliers-impersonate-user':other})]);
     await assert.rejects(create(unknown,unbound()),{code:'42501'});
     await sql('reset request.headers');
+    // This connection has no cached draft row type or compiled trigger plan.
+    // An unbound create must not touch the draft relations even on its first call.
+    const cold=await connect(name);
+    try {
+      await cold.query("select set_config('test.actor',$1,false)",[owner]);
+      await cold.query("set role authenticated;set statement_timeout='1200ms';set lock_timeout='180ms'");
+      await peer.query('begin;lock table private.workspace_drafts,private.workspace_submission_receipts,private.workspace_draft_conflicts in access exclusive mode');
+      const coldPayload={...month,company:'首笔无绑定成交'};
+      const coldIntent=unbound();
+      const coldCreate=async ()=>(await cold.query(rpc,[coldPayload,coldIntent])).rows[0].result;
+      const created=await coldCreate();
+      assert.ok(created.id);
+      assert.equal((await coldCreate()).id,created.id);
+      assert.equal(await count(coldPayload.company),1);
+    } finally { await peer.query('rollback'); await cold.end(); }
     const stale=await bind(unbound());
     await sql("set statement_timeout='1200ms';set lock_timeout='780ms'");
     for (const table of ['workspace_drafts','workspace_submission_receipts','workspace_draft_conflicts']) {
@@ -214,6 +219,6 @@ export async function verifyLeaseRollout({ read, sql, one, as, owner, other, vie
     assert.equal((await one('select count(*)::int n from public.lease_transactions where company=$1',[payload.company])).n,5);
     await drain();
   } finally { await peer.end(); await as(null,'postgres'); }
-  console.log('PASS: #5 and #9 lost/incorrect receipts, disabled trigger, suppressed drafts, archive locks and one business row after retry');
+  console.log('PASS: P0 legacy and month-aware lost/incorrect receipts, disabled trigger, suppressed drafts, archive locks and one business row after retry');
   console.log('PASS: legacy, in-flight and new lease submissions, month validation, idempotency across draft outages, role checks and lock avoidance');
 }

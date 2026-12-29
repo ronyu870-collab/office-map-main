@@ -51,20 +51,22 @@ it('拒绝空白作废原因、身份注入和未确认回执',async()=>{
   rpc.mockResolvedValueOnce({data:permissionFixture()}).mockResolvedValueOnce({data:null})
   expect((await restore(req({p_id:id,p_request_id:'key'}))).status).toBe(503)
 })
-it.each([['金融','银行'],[null,null]] as const)('旧管理员页面成对保留行业字段 %s / %s', async (industry,sub_industry) => {
+it.each([['金融','银行'],[null,null]] as const)('旧管理员页面成对附带行业时仅修订其他字段，保留库中分类 %s / %s', async (industry,sub_industry) => {
   const payload = {
     p_request_id:'legacy-admin-edit',p_source_id:id,p_expected_updated_at:'2026-12-10T10:00:00Z',
     p_patch:{company:'样例企业',industry,sub_industry,area_sqm:1200,is_manual_building:false},
   }
   expect((await revise(req(payload))).status).toBe(200)
-  expect(rpc).toHaveBeenLastCalledWith('revise_lease_transaction_v1',payload)
+  expect(rpc).toHaveBeenLastCalledWith('revise_lease_transaction_v1',{
+    ...payload, p_patch:{company:'样例企业',area_sqm:1200,is_manual_building:false},
+  })
   rpc.mockResolvedValueOnce({data:permissionFixture('viewer')})
   expect((await revise(req(payload))).status).toBe(403)
   expect(rpc.mock.calls.filter(([name])=>name==='revise_lease_transaction_v1')).toHaveLength(1)
 })
 
 it.each([
-  {industry:null}, {sub_industry:null},
+  {industry:null}, {sub_industry:null}, {industry:null,sub_industry:null}, {industry:'金融',sub_industry:'银行'},
   {industry:'金融',sub_industry:'银行',lease_start_month:'2027-01-01',is_lease_start_unknown:false},
   {industry:null,sub_industry:null,lease_start_month:null,is_lease_start_unknown:true},
 ])('拒绝孤立的旧字段与新旧混合租赁修订 %#', async p_patch => {

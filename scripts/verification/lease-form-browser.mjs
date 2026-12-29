@@ -20,7 +20,8 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
   const suffix = randomUUID().slice(0, 8);
   const company = '合成完整表单验收 ' + suffix;
   const building = '合成表单楼宇 ' + suffix;
-  const buildingId = randomUUID(), seedId = randomUUID();
+  const industry = '合成验收行业 ' + suffix;
+  const buildingId = randomUUID(), industryId = randomUUID(), seedId = randomUUID();
   const load = file => readFile(file, 'utf8');
   const context = page.context();
   const now = new Date();
@@ -42,27 +43,14 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
   let fixtureReadinessAttempts = 0, schemaCacheMisses = 0;
   try {
     if (!(await db.query("select to_regclass('public.lease_transaction_drafts') r")).rows[0].r) await db.query(await load('supabase/migrations/20260916053811_create_lease_transaction_drafts.sql'));
-    // This isolated fixture predates AI snapshots and workspace RPCs. Install
-    // only the insert/view and revision contracts used by the browser workflow.
-    await db.query(await load('supabase/migrations/20261225091000_lease_manual_flags.sql'));
-    if (!(await db.query("select 1 from information_schema.columns where table_schema='public' and table_name='lease_transactions' and column_name='lease_start_month'")).rowCount) {
-      const migration = await load('supabase/migrations/20261229021000_add_lease_start_month.sql');
-      const end = migration.indexOf('create or replace view public.lease_transactions_read_v1');
-      assert.ok(end > 0);
-      await db.query(migration.slice(0, end) + `
-        do $fixture$
-        declare
-          definition text := pg_get_functiondef('private.change_lease_version_v1(text,uuid,timestamptz,jsonb,text,text)'::regprocedure);
-          anchor text := $fields$'relocation_area_change','floor','old_district'$fields$;
-        begin
-          if strpos(definition,anchor)=0 then raise exception 'LEASE_REVISION_ALLOWLIST_NOT_FOUND'; end if;
-          execute replace(definition,anchor,anchor||$fields$,'lease_start_month','is_lease_start_unknown'$fields$);
-        end $fixture$;
-        commit;`);
+    if (!(await db.query("select to_regclass('public.industry_classification') r")).rows[0].r) {
+      const sql = await load('supabase/migrations/20260801181214_align_database_content.sql');
+      await db.query(sql.slice(0, sql.indexOf('insert into public.industry_classification')));
     }
     // The minimal integration fixture starts at the core schema; reproduce its current read column.
     await db.query("alter table public.buildings add column if not exists tracking_scope text default 'tracked'");
     await db.query("insert into public.buildings(id,name,submarket,grade,city,district,leasable_area) values($1,$2,'合成测试子市场','甲级','北京','朝阳区',10000)", [buildingId, building]);
+    await db.query('insert into public.industry_classification(id,industry_level1,sub_industry) values($1,$2,$3)', [industryId, industry, '合成验收子行业']);
     await db.query("insert into public.lease_transactions(id,company,new_building,transaction_year,transaction_quarter,lease_term_months,area_sqm,submitter_id,submitter_name) values($1,$2,$3,$4,$5,3,100,$6,'合成重复检测样本')", [seedId, company + '（既有样本）', building, year, quarter, actorId]);
     await db.query("notify pgrst,'reload schema'");
     // NOTIFY requests an asynchronous schema refresh. SQL commit alone does not mean
@@ -73,18 +61,19 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     const deadline = Date.now() + 15000;
     for (;;) {
       fixtureReadinessAttempts++;
-      const responses = await page.evaluate(({ buildingId }) => {
+      const responses = await page.evaluate(({ industryId, buildingId }) => {
         const dataClient = window.F6ActualSubmission.getSupabaseClient();
         return Promise.all([
+          dataClient.from('industry_classification').select('id,industry_level1').eq('id', industryId),
           dataClient.from('buildings').select('id,tracking_scope').eq('id', buildingId),
           dataClient.from('lease_transaction_drafts').select('user_id').limit(1),
         ]);
-      }, { buildingId });
+      }, { industryId, buildingId });
       schemaCacheMisses += responses.filter(response => ['PGRST200', 'PGRST204', 'PGRST205'].includes(response.error?.code)).length;
       for (const response of responses) if (response.error && !['PGRST200', 'PGRST204', 'PGRST205'].includes(response.error.code)) {
         throw new Error('Form fixture Data API access failed: ' + response.error.code);
       }
-      if (responses.every(response => !response.error) && responses[0].data?.[0]?.id === buildingId) break;
+      if (responses.every(response => !response.error) && responses[0].data?.[0]?.industry_level1 === industry && responses[1].data?.[0]?.id === buildingId) break;
       assert.ok(Date.now() < deadline, 'Form fixtures did not become visible through the signed-in Data API');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
@@ -94,8 +83,8 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     const select = async (locator, value) => { await locator.click(); await page.getByRole('option', { name: value, exact: true }).click(); };
     await page.locator('#company').fill(company);
     await select(page.locator('#enterprise_type'), '其他');
-    assert.equal(await page.locator('#industry,#sub_industry').count(), 0);
-    await page.locator('#lease_start_month').fill('2027-01');
+    assert.equal(await page.locator('#industry, #sub_industry').count(), 0);
+    await page.locator('#lease_start_month').fill('2027-03');
     await select(page.getByPlaceholder('搜索楼宇名称…'), building);
     const demandType = page.locator('#demand_type');
     const newLeaseDefinition = page.getByRole('button', { name: '新租定义', exact: true });
@@ -115,10 +104,8 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     await verifyReceiptAndReturn('成交已提交');
     const records = (await db.query('select id,industry,sub_industry,lease_start_month::text,is_lease_start_unknown,lease_term_months,fit_out_months,rent_free_months from public.lease_transactions_active_v1 where company=$1', [company])).rows;
     assert.equal(records.length, 1); recordId = records[0].id;
-    assert.equal(records[0].industry, null);
-    assert.equal(records[0].sub_industry, null);
-    assert.equal(records[0].lease_start_month, '2027-01-01');
-    assert.equal(records[0].is_lease_start_unknown, false);
+    assert.equal(records[0].industry, null); assert.equal(records[0].sub_industry, null);
+    assert.equal(records[0].lease_start_month, '2027-03-01'); assert.equal(records[0].is_lease_start_unknown, false);
     assert.equal(Number(records[0].lease_term_months), 3);
     assert.equal(records[0].fit_out_months, null); assert.equal(records[0].rent_free_months, null);
     const candidate = () => page.getByRole('row').filter({ has: page.getByText(company, { exact: true }) });
@@ -126,7 +113,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
     const interval = await candidate().innerText();
     await page.goto(app + '/lease-submission');
     await personalRecord.getByRole('button', { name: '编辑', exact: true }).click();
-    assert.equal(await page.locator('#lease_start_month').inputValue(), '2027-01');
+    assert.equal(await page.locator('#lease_start_month').inputValue(), '2027-03');
     await page.locator('#lease_term_months').fill('4');
     await page.getByRole('button', { name: '更新记录', exact: true }).click();
     await page.getByRole('button', { name: '仍要继续提交', exact: true }).click();
@@ -157,6 +144,7 @@ export async function verifyLeaseFormWorkflow({ page, db, app, actorId }) {
       await db.query('delete from public.lease_expiry_reviews where source_kind=\'live\' and source_id=any($1::uuid[])', [ids]);
       await db.query('delete from public.lease_transactions where id=any($1::uuid[])', [ids]);
     }
+    await db.query('delete from public.industry_classification where id=$1', [industryId]);
     await db.query('delete from public.buildings where id=$1', [buildingId]);
   }
 }
